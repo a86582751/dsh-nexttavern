@@ -331,7 +331,7 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
                 preparation: marker.preparation, refs: marker.refs, actualTurn: linked.turn, startSeq,
                 firstStepStartSeq, claimSpliceSeqs: [...new Set(original.map(entry => entry.claimSeq))] } };
     };
-    const durableWork = (selector) => {
+    const durableWork = (selector, admittedStartSeq) => {
         let preparation, refs;
         try {
             preparation = nativePreparationReceipt(selector?.preparation);
@@ -343,7 +343,9 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
         const workSha256 = nativeInputWorkSha256(sessionId, preparation, refs);
         // Refused root claims remain terminal after later explicit inputs. Unlike
         // recoverable work below, these facts grant no latest-turn resume rights.
-        for (const linked of linkedTurns.values()) {
+        if (admittedStartSeq !== undefined && admittedStartSeq !== lastStartSeq)
+            return { status: 'unknown', code: 'INPUT_LINK_HISTORY_UNKNOWN' };
+        for (const linked of admittedStartSeq === undefined ? linkedTurns.values() : []) {
             const marker = linked.marker;
             if (invalid || !marker || marker.mode !== 'claim' || !linked.proposalMatches
                 || linked.startSeq < inheritedBoundary || linked.badStep || linked.firstStepStartSeq !== undefined

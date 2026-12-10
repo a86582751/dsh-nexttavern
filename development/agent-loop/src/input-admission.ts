@@ -5,9 +5,10 @@ import type {NativeInputLinkV1, NativeInputRef, NativePreparationReceiptV1, Sess
 import type {NativePublishedInputAssociationV1} from 'dsh-nexttavern-native-session/types'
 import {createNativePublishedInputHistory} from './published-input.js'
 import type {NativePublishedInputHistory,NativePublishedUserInputV1,NativePublishedUserInputResultV1,
-  NativePublishedTriggerInputV1,NativePublishedTriggerResultV1} from './published-input.js'
+  NativePublishedNumericalSeedV1,NativePublishedTriggerInputV1,NativePublishedTriggerResultV1} from './published-input.js'
 export type {NativePublishedUserInputV1,NativePublishedUserInputResultV1,NativePublishedInputReceiptV1,
-  NativePublishedTriggerInputV1,NativePublishedTriggerResultV1,NativePublishedTriggerReceiptV1} from './published-input.js'
+  NativePublishedNumericalSeedV1,NativePublishedTriggerInputV1,NativePublishedTriggerResultV1,
+  NativePublishedTriggerReceiptV1} from './published-input.js'
 export type {NativeInputLinkV1, NativeInputRef, NativePreparationReceiptV1} from 'dsh-nexttavern-native-session'
 
 export const INPUT_ADMISSION_ABORT_REASON = 'native-input-admission-before-message'
@@ -164,6 +165,14 @@ export interface NativeCompletedInputWorkReceiptV1 {
   readonly admittedUsers: readonly {ref: NativeInputRef; userSeq: number;published?:NativePublishedInputAssociationV1}[]
   readonly flushed: true
 }
+/** A provider failed in the first step and the closed turn published no
+ * assistant message or tool effects. The failed player input stays in history. */
+export interface NativeProviderFailedInputWorkV1 {
+  readonly schemaVersion: 1
+  readonly checkpoint: NativeDurableInputWorkReceiptV1
+  readonly turnEndSeq: number
+  readonly turnEndSha256: string
+}
 export type NativeCompletedInputWorkAcknowledgementV1 = {
   readonly kind: 'settled'
   readonly receiptSha256: string
@@ -202,6 +211,8 @@ export interface NativeInputAdmissionHookV2 {
    * operation after cancellation: irreversible writes may still settle. */
   completedWork?(receipt: NativeCompletedInputWorkReceiptV1, signal: AbortSignal):
     Promise<NativeCompletedInputWorkAcknowledgementV1>
+  /** Await the owner retiring exactly this work before admitting more input. */
+  providerFailedWork?(receipt: NativeProviderFailedInputWorkV1): Promise<boolean>
   /** Durable successful input notification. Persist downstream pending facts
    * here, then run background models outside the Native driver. Numerical
    * completion reuses its existing flush and receipt. */
@@ -254,6 +265,7 @@ export interface NativeInputAdmissionCapabilityV2 {
   readonly nativePublishedInputVersion:1
   appendPublishedUserInput(input:NativePublishedUserInputV1):Promise<NativePublishedUserInputResultV1>
   readPublishedUserInput(operationId:string):readonly UserMessage[]|undefined
+  readPendingPublishedNumericalSeed(triggerOperationId:string):NativePublishedNumericalSeedV1|undefined
   triggerPublishedInput(input:NativePublishedTriggerInputV1):Promise<NativePublishedTriggerResultV1>
   readonly nativeInputAdmissionVersion: 2
   readonly nativeRequestMaterialVersion:1
@@ -267,6 +279,7 @@ export interface NativeInputAdmissionCapabilityV2 {
    * Even recoverable requires the owner's exact persisted checkpoint/credential,
    * current Source/head/token and stop checks before a recovery can be allowed. */
   lookupDurableInputWork(selector: NativeDurableInputWorkSelector): NativeDurableInputWorkLookup
+  lookupProviderFailedInputWork?(checkpoint: NativeDurableInputWorkReceiptV1): NativeProviderFailedInputWorkV1 | undefined
   /** Diagnostic only; neither a Source receipt nor replay permission. */
   lookupInputCompletion(): NativeInputCompletionLookupV1
   wakePending(): NativeInputWakeResult
@@ -389,7 +402,7 @@ export interface NativeInboxHistory {
   hasPromptRequest(requestId:string):boolean
   resume(refs: readonly NativeInputRef[]): {messages: readonly UserMessage[]; turn: number} | undefined
   ownsClaim(claim: NativeInputClaim): boolean
-  durableWork(selector: NativeDurableInputWorkSelector): NativeDurableInputWorkLookup
+  durableWork(selector: NativeDurableInputWorkSelector, admittedStartSeq?: number): NativeDurableInputWorkLookup
   linkReceipt(startSeq: number): NativeDurableInputWorkReceiptV1 | undefined
   /** Structural history only; an actual flush and publisher acknowledgement
    * remain the live Agent's responsibility. */
@@ -563,14 +576,16 @@ export function createNativeInboxHistoryOwner(
       preparation: marker.preparation, refs: marker.refs, actualTurn: linked.turn, startSeq,
       firstStepStartSeq, claimSpliceSeqs: [...new Set(original.map(entry => entry.claimSeq!))]}}
   }
-  const durableWork = (selector: NativeDurableInputWorkSelector): NativeDurableInputWorkLookup => {
+  const durableWork = (selector: NativeDurableInputWorkSelector, admittedStartSeq?: number): NativeDurableInputWorkLookup => {
     let preparation: NativePreparationReceiptV1 | undefined, refs: readonly NativeInputRef[] | undefined
     try {preparation = nativePreparationReceipt(selector?.preparation); refs = linkRefs(selector?.refs, sessionId)} catch {}
     if (!preparation || !refs) return {status: 'unknown', code: 'INPUT_LINK_SELECTOR_INVALID'}
     const workSha256 = nativeInputWorkSha256(sessionId, preparation, refs)
     // Refused root claims remain terminal after later explicit inputs. Unlike
     // recoverable work below, these facts grant no latest-turn resume rights.
-    for (const linked of linkedTurns.values()) {
+    if(admittedStartSeq!==undefined&&admittedStartSeq!==lastStartSeq)
+      return {status:'unknown',code:'INPUT_LINK_HISTORY_UNKNOWN'}
+    for (const linked of admittedStartSeq===undefined ? linkedTurns.values() : []) {
       const marker = linked.marker
       if (invalid || !marker || marker.mode !== 'claim' || !linked.proposalMatches
         || linked.startSeq < inheritedBoundary || linked.badStep || linked.firstStepStartSeq !== undefined

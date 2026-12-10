@@ -233,6 +233,11 @@ export class ReactLoopInbox implements InboxContract {
   lookupDurableWork(selector: NativeDurableInputWorkSelector): NativeDurableInputWorkLookup {
     return deepFreeze(structuredClone(this.history().durableWork(selector)))
   }
+  matchesLatestProviderFailure(checkpoint:NativeDurableInputWorkReceiptV1):boolean {
+    const lookup=this.history().durableWork(checkpoint,checkpoint.startSeq)
+    return lookup.status==='admitted'&&lookup.closedReason.kind==='error'
+      &&nativeInputSha256(lookup.receipt)===nativeInputSha256(checkpoint)
+  }
   linkReceipt(startSeq: number): NativeDurableInputWorkReceiptV1 | undefined {
     const receipt = this.history().linkReceipt(startSeq)
     return receipt && deepFreeze(structuredClone(receipt))

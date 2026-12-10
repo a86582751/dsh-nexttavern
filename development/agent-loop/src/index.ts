@@ -242,6 +242,7 @@ export type {NativeInputAdmissionAgentV2, NativeInputAdmissionCapabilityV2, Nati
   NativeInputAdmissionCheckV2, NativeDurableInputWorkReceiptV1, NativeDurableInputWorkSelector,
   NativeInputRefusalBeforeFirstStepV1,
   NativeDurableInputWorkLookup, NativeExistingInputWorkV2, NativeExistingInputWork, NativeInputProposal,
+  NativeProviderFailedInputWorkV1,
   NativeInputClaim, NativeInputOwnership, NativeInputBlocked, NativeInputWakeResult} from './input-admission.js'
 export type {NativeInputStopCapabilityV1, NativeInputStopNoticeV1, NativeInputStopAcknowledgementV1,
   NativeInputStopLookupV1} from './input-admission.js'

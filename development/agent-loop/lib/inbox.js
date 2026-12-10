@@ -208,6 +208,11 @@ export class ReactLoopInbox {
     lookupDurableWork(selector) {
         return deepFreeze(structuredClone(this.history().durableWork(selector)));
     }
+    matchesLatestProviderFailure(checkpoint) {
+        const lookup = this.history().durableWork(checkpoint, checkpoint.startSeq);
+        return lookup.status === 'admitted' && lookup.closedReason.kind === 'error'
+            && nativeInputSha256(lookup.receipt) === nativeInputSha256(checkpoint);
+    }
     linkReceipt(startSeq) {
         const receipt = this.history().linkReceipt(startSeq);
         return receipt && deepFreeze(structuredClone(receipt));
