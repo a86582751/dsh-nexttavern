@@ -1,5 +1,6 @@
 // Generated from runtime/alpha3/compat/agent-loop/src/published-input.ts; edit the TypeScript source.
-import { readNativeAuthorPublicationV1, readNativePublishedTriggerV1 } from 'dsh-nexttavern-native-session/types';
+import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values';
+import { readNativeAuthorMessageDataV1, readNativeAuthorPublicationV1, readNativePublishedTriggerV1 } from 'dsh-nexttavern-native-session/types';
 export function createNativePublishedInputHistory(sessionId, inheritedBoundary, hash) {
     const batches = new Map(), bySeq = new Map(), byId = new Map();
     const triggers = new Map();
@@ -71,10 +72,19 @@ export function createNativePublishedInputHistory(sessionId, inheritedBoundary, 
             triggers.set(marker.operationId, trigger);
         }
     }
+    const pending = () => [...pendingBatches.values()].flatMap(batch => batch.users).sort((left, right) => left.ref.userSeq - right.ref.userSeq);
+    function pendingNumericalSeed(users = pending()) {
+        for (let index = users.length - 1; index >= 0; index--) {
+            const { ref, publication } = users[index];
+            const { operationId, messageData } = publication;
+            if (messageData && Object.hasOwn(messageData.values, 'stat_data'))
+                return { ref, operationId, messageData };
+        }
+    }
     return { append, batch: (operationId) => batches.get(operationId), trigger: (operationId) => triggers.get(operationId),
         hasUser: (userSeq) => bySeq.has(userSeq),
         hasIncomplete: () => incompleteBatches.size > 0,
-        pending: () => [...pendingBatches.values()].flatMap(batch => batch.users).sort((left, right) => left.ref.userSeq - right.ref.userSeq),
+        pending, pendingNumericalSeed,
         association(ref) {
             const user = byId.get(ref.messageId), trigger = user?.trigger;
             if (!user || !trigger || ref.sessionId !== sessionId || trigger.insertSeq !== ref.insertSeq
@@ -99,9 +109,20 @@ export async function appendNativePublishedUserInput(options) {
         return { kind: 'blocked', code: 'PUBLISHED_INPUT_UNSUPPORTED' };
     if (new Set(input.messages.map(message => message.id)).size !== input.messages.length)
         return { kind: 'blocked', code: 'PUBLISHED_INPUT_DUPLICATE_MESSAGE' };
+    let messageData;
+    if (input.messageData !== undefined) {
+        if (input.messages.length !== 1)
+            return { kind: 'blocked', code: 'PUBLISHED_INPUT_MESSAGE_DATA_INVALID' };
+        try {
+            messageData = readNativeAuthorMessageDataV1(snapshotJsonValue(input.messageData));
+        }
+        catch {
+            return { kind: 'blocked', code: 'PUBLISHED_INPUT_MESSAGE_DATA_INVALID' };
+        }
+    }
     // New input is detached once. Canonical source attribution is owned here,
     // rather than accepting a user RPC id or a caller-issued publication marker.
-    const messages = structuredClone(input.messages), batchSha256 = hash(messages);
+    const messages = structuredClone(input.messages), batchSha256 = hash(messageData ? { messages, messageData } : messages);
     const existing = options.history().batch(operationId), replayed = existing !== undefined;
     if (existing && (existing.publication.batchSha256 !== batchSha256 || existing.publication.producer !== producer
         || existing.publication.origin !== origin || existing.publication.count !== messages.length
@@ -118,7 +139,7 @@ export async function appendNativePublishedUserInput(options) {
             signal.throwIfAborted();
             assertCurrent();
             const publication = { schemaVersion: 1, encoding: 'native-author-publication-v1',
-                operationId, producer, origin, index, count: messages.length, batchSha256 };
+                operationId, producer, origin, index, count: messages.length, batchSha256, ...messageData ? { messageData } : {} };
             session.append('user/message', { ...messages[index], source: { kind: 'user', authorPublication: publication } }, { surfaceOp: 'append' });
         }
         if (!await options.flush())

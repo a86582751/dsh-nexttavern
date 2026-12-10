@@ -61,6 +61,14 @@ const publicationRecord = (value) => {
 const publicationText = (value) => typeof value === 'string' && value.length > 0;
 const publicationCount = (value) => Number.isSafeInteger(value) && Number(value) >= 0;
 const publicationSha = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+export function readNativeAuthorMessageDataV1(value) {
+    const row = publicationRecord(value), source = publicationRecord(row.source);
+    if (row.schemaVersion !== 1 || row.encoding !== 'native-author-message-data-v1'
+        || !publicationText(source.sourceRecordSessionId) || !publicationText(source.importId) || !publicationSha(source.rawSha256))
+        throw Error('PUBLISHED_INPUT_MESSAGE_DATA_INVALID');
+    publicationRecord(row.values);
+    return value;
+}
 /** Read one persisted source marker. Consumers reuse this decoder. */
 export function readNativeAuthorPublicationV1(source) {
     const value = publicationRecord(source).authorPublication;
@@ -75,6 +83,11 @@ export function readNativeAuthorPublicationV1(source) {
     const owner = publicationRecord(source);
     if (owner.kind !== 'user' || Object.hasOwn(owner, 'rpcId'))
         throw Error('PUBLISHED_INPUT_SOURCE_INVALID');
+    if (row.messageData !== undefined) {
+        if (row.count !== 1)
+            throw Error('PUBLISHED_INPUT_MESSAGE_DATA_INVALID');
+        readNativeAuthorMessageDataV1(row.messageData);
+    }
     return value;
 }
 export function readNativePublishedTriggerV1(data) {

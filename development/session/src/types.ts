@@ -293,6 +293,14 @@ export interface NativeInputRef {
   readonly messageSha256: string
 }
 
+/** Initial variables belong to the newly published floor and its card import. */
+export interface NativeAuthorMessageDataV1 {
+  readonly schemaVersion:1
+  readonly encoding:'native-author-message-data-v1'
+  readonly source:{readonly sourceRecordSessionId:string;readonly importId:string;readonly rawSha256:string}
+  readonly values:{readonly [key:string]:JsonValue}
+}
+
 /** Author-produced user text is canonical immediately, before a Story turn.
  * It deliberately has no human RPC identity. Each accepted user is the only
  * persisted copy of its body; index/count retain a partial batch on I/O failure. */
@@ -305,6 +313,7 @@ export interface NativeAuthorPublicationV1 {
   readonly index:number
   readonly count:number
   readonly batchSha256:string
+  readonly messageData?:NativeAuthorMessageDataV1
 }
 export interface NativePublishedUserRefV1 {
   readonly userSeq:number
@@ -332,6 +341,14 @@ const publicationRecord=(value:unknown):Record<string,unknown>=>{
 const publicationText=(value:unknown):value is string=>typeof value==='string'&&value.length>0
 const publicationCount=(value:unknown):value is number=>Number.isSafeInteger(value)&&Number(value)>=0
 const publicationSha=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
+export function readNativeAuthorMessageDataV1(value:unknown):NativeAuthorMessageDataV1 {
+  const row=publicationRecord(value),source=publicationRecord(row.source)
+  if(row.schemaVersion!==1||row.encoding!=='native-author-message-data-v1'
+    ||!publicationText(source.sourceRecordSessionId)||!publicationText(source.importId)||!publicationSha(source.rawSha256))
+    throw Error('PUBLISHED_INPUT_MESSAGE_DATA_INVALID')
+  publicationRecord(row.values)
+  return value as NativeAuthorMessageDataV1
+}
 /** Read one persisted source marker. Consumers reuse this decoder. */
 export function readNativeAuthorPublicationV1(source:unknown):NativeAuthorPublicationV1|undefined {
   const value=publicationRecord(source).authorPublication
@@ -343,6 +360,10 @@ export function readNativeAuthorPublicationV1(source:unknown):NativeAuthorPublic
     ||!publicationSha(row.batchSha256))throw Error('PUBLISHED_INPUT_METADATA_INVALID')
   const owner=publicationRecord(source)
   if(owner.kind!=='user'||Object.hasOwn(owner,'rpcId'))throw Error('PUBLISHED_INPUT_SOURCE_INVALID')
+  if(row.messageData!==undefined){
+    if(row.count!==1)throw Error('PUBLISHED_INPUT_MESSAGE_DATA_INVALID')
+    readNativeAuthorMessageDataV1(row.messageData)
+  }
   return value as NativeAuthorPublicationV1
 }
 export function readNativePublishedTriggerV1(data:unknown):NativePublishedTriggerV1|undefined {

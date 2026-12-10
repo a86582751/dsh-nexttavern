@@ -1,8 +1,9 @@
 /** Canonical user publications and their one actual inbox trigger. Bodies live
  * only in user/message; this incremental index follows the existing log owner. */
 import type {Session,SessionEvent,UserMessage} from 'dsh-nexttavern-native-session'
-import {readNativeAuthorPublicationV1,readNativePublishedTriggerV1} from 'dsh-nexttavern-native-session/types'
-import type {NativeAuthorPublicationV1,NativePublishedTriggerV1,NativePublishedUserRefV1,
+import {snapshotJsonValue} from '@deepseek-ai/dsh-util-values'
+import {readNativeAuthorMessageDataV1,readNativeAuthorPublicationV1,readNativePublishedTriggerV1} from 'dsh-nexttavern-native-session/types'
+import type {NativeAuthorMessageDataV1,NativeAuthorPublicationV1,NativePublishedTriggerV1,NativePublishedUserRefV1,
   NativePublishedInputAssociationV1,NativeInputRef} from 'dsh-nexttavern-native-session/types'
 import type {NativeInputWakeResult} from './input-admission.js'
 
@@ -11,6 +12,7 @@ export interface NativePublishedUserInputV1 {
   readonly producer:string
   readonly origin:string
   readonly messages:readonly UserMessage[]
+  readonly messageData?:NativeAuthorMessageDataV1
   /** The existing Source owner checks current permission; no new digest gate. */
   assertCurrent():void
 }
@@ -27,7 +29,16 @@ export interface NativePublishedInputReceiptV1 {
 export type NativePublishedUserInputResultV1=
   |{readonly kind:'published';readonly receipt:NativePublishedInputReceiptV1;readonly replayed:boolean}
   |{readonly kind:'blocked'|'unknown';readonly code:string}
-export interface NativePublishedTriggerInputV1 {readonly operationId:string;assertCurrent():void}
+export interface NativePublishedNumericalSeedV1 {
+  readonly ref:NativePublishedUserRefV1
+  readonly operationId:string
+  readonly messageData:NativeAuthorMessageDataV1
+}
+export interface NativePublishedTriggerInputV1 {
+  readonly operationId:string
+  readonly numericalSeed?:NativePublishedUserRefV1
+  assertCurrent():void
+}
 export interface NativePublishedTriggerReceiptV1 {
   readonly schemaVersion:1
   readonly sessionId:string
@@ -107,10 +118,18 @@ export function createNativePublishedInputHistory(sessionId:string,inheritedBoun
       triggers.set(marker.operationId,trigger)
     }
   }
+  const pending=()=>[...pendingBatches.values()].flatMap(batch=>batch.users).sort((left,right)=>left.ref.userSeq-right.ref.userSeq)
+  function pendingNumericalSeed(users:readonly PublishedUser[]=pending()):NativePublishedNumericalSeedV1|undefined {
+    for(let index=users.length-1;index>=0;index--){
+      const {ref,publication}=users[index]!
+      const {operationId,messageData}=publication
+      if(messageData&&Object.hasOwn(messageData.values,'stat_data'))return {ref,operationId,messageData}
+    }
+  }
   return {append,batch:(operationId:string)=>batches.get(operationId),trigger:(operationId:string)=>triggers.get(operationId),
     hasUser:(userSeq:number)=>bySeq.has(userSeq),
     hasIncomplete:()=>incompleteBatches.size>0,
-    pending:()=>[...pendingBatches.values()].flatMap(batch=>batch.users).sort((left,right)=>left.ref.userSeq-right.ref.userSeq),
+    pending,pendingNumericalSeed,
     association(ref:NativeInputRef):NativePublishedInputAssociationV1|undefined {
       const user=byId.get(ref.messageId),trigger=user?.trigger
       if(!user||!trigger||ref.sessionId!==sessionId||trigger.insertSeq!==ref.insertSeq
@@ -137,9 +156,15 @@ export async function appendNativePublishedUserInput(options:{session:Session;in
     return {kind:'blocked',code:'PUBLISHED_INPUT_UNSUPPORTED'}
   if(new Set(input.messages.map(message=>message.id)).size!==input.messages.length)
     return {kind:'blocked',code:'PUBLISHED_INPUT_DUPLICATE_MESSAGE'}
+  let messageData:NativeAuthorMessageDataV1|undefined
+  if(input.messageData!==undefined){
+    if(input.messages.length!==1)return {kind:'blocked',code:'PUBLISHED_INPUT_MESSAGE_DATA_INVALID'}
+    try {messageData=readNativeAuthorMessageDataV1(snapshotJsonValue(input.messageData))}
+    catch {return {kind:'blocked',code:'PUBLISHED_INPUT_MESSAGE_DATA_INVALID'}}
+  }
   // New input is detached once. Canonical source attribution is owned here,
   // rather than accepting a user RPC id or a caller-issued publication marker.
-  const messages=structuredClone(input.messages),batchSha256=hash(messages)
+  const messages=structuredClone(input.messages),batchSha256=hash(messageData?{messages,messageData}:messages)
   const existing=options.history().batch(operationId),replayed=existing!==undefined
   if(existing&&(existing.publication.batchSha256!==batchSha256||existing.publication.producer!==producer
     ||existing.publication.origin!==origin||existing.publication.count!==messages.length
@@ -151,7 +176,7 @@ export async function appendNativePublishedUserInput(options:{session:Session;in
     for(let index=existing?.users.length??0;index<messages.length;index++){
       signal.throwIfAborted();assertCurrent()
       const publication:NativeAuthorPublicationV1={schemaVersion:1,encoding:'native-author-publication-v1',
-        operationId,producer,origin,index,count:messages.length,batchSha256}
+        operationId,producer,origin,index,count:messages.length,batchSha256,...messageData?{messageData}:{}}
       session.append('user/message',{...messages[index]!,source:{kind:'user',authorPublication:publication}} as UserMessage,
         {surfaceOp:'append'})
     }
