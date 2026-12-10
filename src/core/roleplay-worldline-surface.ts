@@ -19,7 +19,8 @@ import type {AuthorMessageEditInputV1,AuthorMessageEditResultV1,AuthorMessageEdi
   from './roleplay-author-message-edit-types.js'
 import { projectStoryEvent } from './roleplay-message-view.js'
 import {recordSha256} from './roleplay-data.js'
-import {createWorldlinePlayerSaves,readWorldlinePlayerSaveIntent,assertWorldlinePlayerSaveRequest}
+import {createWorldlinePlayerSaves,readWorldlinePlayerSaveIntent,assertWorldlinePlayerSaveRequest,
+  isUnpublishedFailedPlayerReservation}
   from './roleplay-worldline-player-save.js'
 import {validateSchemaTaskEditOptionsV1,schemaTaskEditIntentKey,SchemaTaskEditNotAppliedError} from './roleplay-mvu-schema-task-edit-types.js'
 import {validateSchemaExistingUserEditRecoveryRequest} from './roleplay-mvu-schema-task-edit-types.js'
@@ -184,9 +185,9 @@ type SurfaceDependencies = Pick<WorldlineDependencies,
   'withDecisionMutationLock' | 'normalizeDecisionRecord' | 'cloneRecord' | 'provenanceSeq' |
   'messageEdits' | 'flushEdits' | 'beginNumericalEdit' | 'checkNumericalTextEdit' | 'persistNumericalEdit' | 'reconcileNumericalEdit'
   | 'confirmUnchangedNumericalEdit' | 'prepareNumericalTextEdit' | 'appendNumericalTextEdit'
-  | 'recoverNumericalTextEdit' | 'resolveRoleplaySession' | 'persistNumericalTextEditIntent'
+  | 'recoverNumericalTextEdit' | 'withPlayerSaveTarget' | 'persistNumericalTextEditIntent'
   | 'recoverExistingNumericalUserEdit' | 'nativeHistory' | 'readMessageVersion'
-  | 'authorTaskEditOptions' | 'authorEditResolved' | 'authorEditReference' | 'prepareAuthorMessagePatch'>
+  | 'authorTaskEditOptions' | 'authorEditReference' | 'prepareAuthorMessagePatch'>
 
 export function assertBranchSession(session: ReadBranchSession): asserts session is BranchSession {
   if (!('append' in session) || typeof session.append !== 'function') throw new Error('会话暂不可写入分支历史')
@@ -261,8 +262,56 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     const legacyKey=editInvalidationKey(session.id,String(edit.data?.role),Number(edit.data?.targetSeq))
     return {key:legacyKey,value:T.branch.get(legacyKey) as (BranchRecord&Record<string,unknown>)|undefined}
   }
-  const playerProjectionKey = (sessionId: string, groupId: string, playerVariantId: string) =>
-    keyOf(sessionId, `player-projection-${sha256(`${groupId}\0${playerVariantId}`).slice(0, 32)}`)
+  interface PlayerProjectionReceipt {
+    schemaVersion:1
+    groupId:string
+    playerVariantId:string
+    sourceMemberSessionId:string
+    userMessageId:string
+    userSeq:number
+    revision:number
+    editSeq:number|null
+    textSha256:string
+    settledIntentSha256?:string
+    updatedAt:number
+  }
+  function playerProjectionScope(groupId:string,playerVariantId:string,text:string) {
+    const suffix=`player-projection-${sha256(`${groupId}\0${playerVariantId}`).slice(0,32)}`
+    let textSha256:string|undefined
+    const textHash=()=>textSha256??=sha256(text)
+    return {
+      read(sessionId:string,sourceMemberSessionId?:string):PlayerProjectionReceipt|undefined {
+        const row=T.branch.get(keyOf(sessionId,suffix)) as PlayerProjectionReceipt|undefined
+        if(row?.schemaVersion===1&&row.groupId===groupId&&row.playerVariantId===playerVariantId
+          &&(sourceMemberSessionId===undefined||row.sourceMemberSessionId===sourceMemberSessionId)&&durableSeq(row.userSeq)!==null
+          &&typeof row.userMessageId==='string'&&row.userMessageId)return row
+      },
+      applied(row:PlayerProjectionReceipt|undefined,revision:number,member:Pick<PlayerTarget,'userSeq'|'userMessageId'>):boolean {
+        return !!row&&row.revision===revision&&row.textSha256===textHash()
+          &&(member.userSeq==null||row.userSeq===member.userSeq)
+          &&(!member.userMessageId||row.userMessageId===member.userMessageId)
+      },
+      write(sessionId:string,sourceMemberSessionId:string,target:{userSeq:number;userMessageId:string},
+        revision:number,editSeq:number|null,settledIntentSha256?:string) {
+        const receipt:PlayerProjectionReceipt={schemaVersion:1,groupId,playerVariantId,sourceMemberSessionId,
+          ...target,revision,editSeq,textSha256:textHash(),...(settledIntentSha256?{settledIntentSha256}:{}),updatedAt:Date.now()}
+        return T.branch.put(keyOf(sessionId,suffix),receipt)
+      },
+    }
+  }
+  // Older group members can have only a sequence. Their acknowledged Native
+  // address lives with the selected session, including inherited projections.
+  function playerMemberAddress(sessionId:string,group:ForkGroup,member:ForkMember) {
+    if(member.userSeq!=null&&member.userMessageId)return member
+    const variant=group.playerVariants[member.playerVariantId]
+    if(!variant)return
+    const receipts=playerProjectionScope(group.groupId,member.playerVariantId,variant.text)
+    const row=receipts.read(sessionId,member.sessionId)
+    // This is the address of the original message, including while the next
+    // revision is being applied. The caller reads its current Native content.
+    if(row&&(member.userSeq==null||row.userSeq===member.userSeq)
+      &&(!member.userMessageId||row.userMessageId===member.userMessageId))return row
+  }
   const playerSaves=createWorldlinePlayerSaves(T.branch)
 
   async function nativePlayerGroupsFor(session: ReadBranchSession, assistantGroups: Record<string, BranchProjection>,
@@ -345,7 +394,7 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
   }
 
   function visibleSurfaceEvent(session: ReadBranchSession, predicate: (event: StoryEvent) => unknown) {
-    return [...surfaceEvents(session)].reverse().find(predicate) ?? null
+    return surfaceEvents(session).findLast(predicate) ?? null
   }
 
   function editEffectsCommitted(session: ReadBranchSession, edit: StoryEvent,
@@ -458,7 +507,7 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
   /** Caller holds the fork lock. Receipts distinguish a durable edit from completed derived effects. */
   async function applyTextEdit(session: BranchSession, event: StoryEvent, text: string, reason: string,
     options:{repair?:boolean;schemaTaskEdit?:SchemaTaskEditOptionsV1;preparedTaskEdit?:SchemaTaskEditIntent|null;
-      author?:WorldlineAuthorEditAdmissionV1;replayed?:boolean}={}) {
+      author?:WorldlineAuthorEditAdmissionV1;replayed?:boolean;retryNumericalEffects?:(editSeq:number)=>boolean}={}) {
     const targetSeq = Number(event.seq)
     const role = event.type === 'assistant/message' ? 'assistant' : 'user'
     const messageId = String(role === 'assistant' ? event.data?.message?.id ?? '' : event.data?.id ?? '')
@@ -471,22 +520,28 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
       options.author.complete({kind:'unchanged',operationId:options.author.input.operationId})
       return {changed:false,editSeq:null,recovered:false}
     }
-    const taskIntent=options.preparedTaskEdit===undefined
-      ?options.schemaTaskEdit&&(changed||role==='assistant'&&!patchChanged)
-        ?await deps.prepareNumericalTextEdit?.(session,event,text,options.schemaTaskEdit):undefined
-      :options.preparedTaskEdit
-    const priorEdit=options.author?messageEdits.lookupTarget!(session,editCut(session),targetSeq)
+    const taskOptions=options.preparedTaskEdit===undefined&&(changed||role==='assistant'&&!patchChanged)
+      ?options.author?await deps.authorTaskEditOptions?.(session,event,options.author.input.operationId):options.schemaTaskEdit
+      :undefined
+    const taskIntent=taskOptions?await deps.prepareNumericalTextEdit?.(session,event,text,taskOptions):options.preparedTaskEdit
+    // Only an unchanged projection can acknowledge an earlier Native edit.
+    const priorEdit=changed?undefined:options.author?messageEdits.lookupTarget!(session,editCut(session),targetSeq)
       :messageEdits.latest(eventsOf(session),targetSeq)
     // Unchanged inherited text belongs to the Native prefix. Consuming it
     // must not start a child edit transaction or recreate ancestor receipts.
     if(!taskIntent&&!changed&&priorEdit&&priorEdit.seq<(session.inheritedEventCount??0)) {
       return {changed:false,editSeq:Number(priorEdit.seq),inherited:true,recovered:false}
     }
-    const bodyEffects=changed||options.repair&&priorEdit?.data?.bodyChanged!==false
-    if(bodyEffects&&!taskIntent&&(changed||priorEdit&&!editEffectsCommitted(session,priorEdit))) {
+    // A failed flush or effect write can leave Native already displaying the
+    // requested text. Finish that edit's body effects before acknowledging it.
+    const replayedBody=!changed&&priorEdit?.data?.bodyChanged!==false&&(options.repair||!patchChanged)?priorEdit:undefined
+    const previousEffectsDone=!!replayedBody&&editEffectsCommitted(session,replayedBody)
+    const bodyEffects=changed||!!replayedBody&&(options.repair===true||!previousEffectsDone
+      ||options.retryNumericalEffects?.(replayedBody.seq)===true)
+    if(bodyEffects&&!taskIntent&&(changed||!previousEffectsDone)) {
       // Shared users are admitted before variant publication; task edits reuse
       // their prepared intent, and durable Native repair keeps its admission.
-      if(role==='assistant'&&changed&&!options.repair&&!options.schemaTaskEdit)
+      if(role==='assistant'&&changed&&!options.repair&&!taskOptions&&!options.schemaTaskEdit)
         await checkNumericalTextEdit?.(session.id,targetSeq)
       options.author?.assertSourceCurrent()
       beginNumericalEdit?.(session.id)
@@ -504,7 +559,7 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     }
     const editSeq = Number(edit.seq)
     const receiptKey = exactEditInvalidationKey(session.id,role,targetSeq,editSeq)
-    const committed=editEffectsCommitted(session,edit)
+    const committed=edit===replayedBody?previousEffectsDone:editEffectsCommitted(session,edit)
     // The native provider drains routed live events at this durability barrier.
     // A flush/invalidation failure leaves the edit available for an idempotent retry.
     if(!committed&&!taskIntent)await flushEdits(session)
@@ -522,8 +577,8 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
       })
     }
     if(numericalFailure&&!options.repair)throw numericalFailure.error
-    if(!numericalFailure&&bodyEffects)await reconcileNumericalEdit?.(session.id,editSeq)
-    if(options.author&&!numericalFailure&&(!bodyEffects||deps.authorEditResolved?.(session.id,editSeq)!==false)) {
+    const resolved=!numericalFailure&&bodyEffects?await reconcileNumericalEdit?.(session.id,editSeq):undefined
+    if(options.author&&!numericalFailure&&(!bodyEffects||resolved!==false)) {
       const receipt=editReceipt(session,edit)
       // Preserve the revision owner's actual completion before a later edit
       // replaces its live view. Cold confirmation reads this same exact row.
@@ -531,7 +586,11 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
         await T.branch.put(receiptKey,{...receipt.value,authorCompleted:true} as BranchRecord)
     }
     if(options.author)options.author.complete(authorOperationResult(session,edit,options.replayed===true))
-    return {changed, editSeq, recovered: !committed}
+    // A sealed task intent owns numerical completion. Archived null targets
+    // still acknowledge the Native projection until explicit numerical recovery.
+    const numericalEffectsPending=!!numericalFailure||!!taskIntent&&resolved===false
+    return {changed, editSeq, recovered: !committed, numericalEffectsPending,
+      settledOrdinaryOperationId:taskIntent?.schemaVersion===2&&resolved===true?taskIntent.operationId:undefined}
   }
 
   async function replaceAssistantText(
@@ -575,8 +634,7 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
         if(Number(event.seq)<Number(session.inheritedEventCount??0))throw Error('AUTHOR_MESSAGE_EDIT_INHERITED_UNSUPPORTED')
         assertAuthorEditTarget(session,event,author)
       }
-      const taskOptions=author?deps.authorTaskEditOptions?.(session,event,author.input.operationId):schemaTaskEdit,
-        result=await applyTextEdit(session,event,text,'assistant-message-edited',{schemaTaskEdit:taskOptions,author})
+      const result=await applyTextEdit(session,event,text,'assistant-message-edited',{schemaTaskEdit,author})
       if (result.editSeq !== null && liveGroup && exactLiveMember) {
         // The member points at the original message node, never the audit edit event.
         exactLiveMember.assistantSeq = Number(event.seq)
@@ -606,11 +664,13 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
       if (!current) return
       const decisionSeq = durableSeq(current.atSeq ?? current.seq)
       if (seq !== null && decisionSeq !== null && decisionSeq < seq) return
+      const supersededReason=String(reason ?? 'surface-edited').slice(0, 120)
+      if (current.superseded === true && current.supersededReason === supersededReason) return
       await T.decision.put(key, {
         ...current,
         superseded: true,
         supersededAt: Date.now(),
-        supersededReason: String(reason ?? 'surface-edited').slice(0, 120),
+        supersededReason,
       })
     })
     const sceneKey = keyOf(branchId, 'current')
@@ -656,6 +716,21 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     })
   }
 
+  function settledPlayerEdit(session:ReadBranchSession,group:ForkGroup,messageId:string,native:NativeWorldlineMessages) {
+    const member=group.members.find(row=>row.sessionId===session.id&&row.assistantMessageId===messageId)
+    if(!member||member.pending||member.deleted)return
+    const variant=group.playerVariants[member.playerVariantId],target=variant?.schemaTaskEdit?.targets[session.id]
+    if(!variant?.currentSaveRef||!target||target.terminal)return
+    const receipts=playerProjectionScope(group.groupId,member.playerVariantId,variant.text),
+      row=receipts.read(session.id,member.sessionId)
+    if(!row||row.editSeq===null||row.settledIntentSha256!==target.sha256||!receipts.applied(row,variant.revision,member))return
+    if(row.userSeq<(session.inheritedEventCount??0))return
+    const user=native.visiblePlayer(row.userSeq),edit=messageEdits.lookupTarget?.(session,editCut(session),row.userSeq)
+    if(user?.data?.id!==row.userMessageId||textOf(user.data?.content)!==variant.text||!edit||edit.seq!==row.editSeq
+      ||edit.data?.role!=='user'||edit.data.messageId!==row.userMessageId)return
+    return edit.seq
+  }
+
   async function reconcileCanonicalPlayerVariants(session: ReadBranchSession, lookup: ForkLookup | null = null) {
     let synced = 0
     const taskRecovery=await deps.recoverNumericalTextEdit?.(session)
@@ -663,8 +738,11 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     // Recovery can await Source writes while registration publishes a group.
     // Discover the actual ledger members after that barrier, then retain the
     // existing pointer precedence and per-anchor mutation lock below.
-    lookup=buildForkLookupIndex(session)
+    const currentLookup=buildForkLookupIndex(session)
+    if(lookup)lookup.groups=currentLookup.groups
+    else lookup=currentLookup
     const native=lookup.groups.length?forks.nativeMessages(session):undefined
+    const settledEdits=new Set<number>()
     const assistants=!lookup.groups.length?[]:native
       ?forkAssistantEvents(session,lookup).flatMap(event=>{
         const current=native.visibleAssistant(Number(event.seq))
@@ -678,6 +756,10 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
       const pointer = forkPointerFor(session, messageId, lookup, false)
       const initial = pointer?.groupId ? hydrateForkGroup(T.branch.get(forkGroupKey(pointer.groupId))) : null
       if (!initial) continue
+      // The shared writer already closed this exact local edit, including its
+      // numerical effects. Unconfirmed projections still take the repair path.
+      const settled=!taskRecovery&&native?settledPlayerEdit(session,initial,messageId,native):undefined
+      if(settled!==undefined){settledEdits.add(settled);continue}
       await withForkMutationLock(forkAnchorLockKey(initial.anchor), async () => {
         const group = hydrateForkGroup(T.branch.get(forkGroupKey(initial.groupId)))
         const exact = group?.members.find(member => member.sessionId === session.id && member.assistantMessageId === messageId)
@@ -686,11 +768,16 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
         if (!group || !member || member.pending || member.deleted) return
         const variant = group.playerVariants?.[member.playerVariantId]
         if (!variant || typeof variant.text !== 'string') return
-        const projectionKey = playerProjectionKey(session.id, group.groupId, member.playerVariantId)
-        const projection = cloneBranchRecord(T.branch.get(projectionKey))
-        const userIds = [projection?.userMessageId, exact?.userMessageId, member.userMessageId].filter(Boolean)
-        const userSeqs = [projection?.userSeq, exact?.userSeq, member.userSeq].map(durableSeq).filter(value => value !== null)
-        const user = visibleSurfaceEvent(session, event => event.type === 'user/message' &&
+        const receipts=playerProjectionScope(group.groupId,member.playerVariantId,variant.text)
+        const projection=receipts.read(session.id,member.sessionId)
+        const currentNative=projection?forks.nativeMessages(session):undefined
+        const projected=projection&&(currentNative?currentNative.visiblePlayer(projection.userSeq):
+          visibleSurfaceEvent(session,event=>event.type==='user/message'&&event.seq===projection.userSeq))
+        const projectedUser=projected?.data?.source?.kind==='user'&&projected.data.id===projection?.userMessageId
+          ?projected:undefined
+        const userIds = [exact?.userMessageId, member.userMessageId].filter(Boolean)
+        const userSeqs = [exact?.userSeq, member.userSeq].map(durableSeq).filter(value => value !== null)
+        const user = projectedUser??visibleSurfaceEvent(session, event => event.type === 'user/message' &&
           event.data?.source?.kind === 'user' &&
           (userIds.includes(String(event.data?.id ?? '')) || userSeqs.includes(Number(event.seq))))
           ?? currentSurfaceUserBefore(session, assistant)?.event
@@ -710,7 +797,7 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
           // the earlier save. Only a different actual projection needs intent.
           preparedTaskEdit=textOf(user.data?.content)===variant.text?undefined:
             await deps.prepareNumericalTextEdit?.(session,user,variant.text,frozen.options)
-          if(preparedTaskEdit)await deps.persistNumericalTextEditIntent?.(session,preparedTaskEdit)
+          if(preparedTaskEdit)await deps.persistNumericalTextEditIntent?.(preparedTaskEdit)
           frozen.targets[session.id]=preparedTaskEdit?{key:schemaTaskEditIntentKey(session.id,preparedTaskEdit.operationId),
             sha256:recordSha256(preparedTaskEdit)}:null
           await T.branch.put(forkGroupKey(group.groupId),group)
@@ -727,31 +814,24 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
           await T.branch.put(forkGroupKey(group.groupId),group)
           return
         }
+        if(applied.numericalEffectsPending)return
         const revision = Math.max(1, Number(variant.revision) || 1)
-        if (exact) {
-          // Original fork members have no edit seq until an actual edit. Do
-          // not rewrite consumed navigation just to normalize absent to null.
-          if (exact.playerAppliedRevision === revision && exact.userSeq === user.seq &&
-            (exact.playerEditSeq ?? null) === applied.editSeq) return
-          exact.userMessageId = String(user.data?.id ?? '')
-          exact.userSeq = Number(user.seq)
-          exact.promptText = variant.text
-          exact.playerTextRevision = revision
-          exact.playerAppliedRevision = revision
-          exact.playerEditSeq = applied.editSeq
-          exact.editedAt = Date.now()
-          group.updatedAt = Date.now()
-          await T.branch.put(forkGroupKey(group.groupId), group)
-        } else if (projection?.revision !== revision || projection.userSeq !== user.seq || projection.editSeq !== applied.editSeq) {
-          await T.branch.put(projectionKey, {
-            schemaVersion: 1,
-            groupId: group.groupId, playerVariantId: member.playerVariantId,
-            sourceMemberSessionId: member.sessionId, userMessageId: String(user.data?.id ?? ''),
-            userSeq: Number(user.seq), revision, editSeq: applied.editSeq,
-            textSha256: sha256(variant.text), updatedAt: Date.now(),
-          })
+        // Keep released member ACKs readable without migrating a settled row.
+        if(exact?.playerAppliedRevision===revision&&exact.userSeq===user.seq
+          &&(exact.playerEditSeq??null)===applied.editSeq)return
+        const target={userMessageId:String(user.data?.id??''),userSeq:Number(user.seq)}
+        const acknowledged=receipts.applied(projection,revision,target)&&projection?.editSeq===applied.editSeq
+        const settledIntentSha256=variant.currentSaveRef&&applied.settledOrdinaryOperationId===frozen?.options.operationId
+          ?frozenTarget?.sha256:undefined
+        if(acknowledged&&(!settledIntentSha256||projection?.settledIntentSha256===settledIntentSha256))return
+        if(!acknowledged) {
+          // Inherited text is already readable. Confirm the child's numerical
+          // basis before giving this revision an ACK of its own.
+          if(applied.inherited)try {await persistNumericalEdit?.(session.id,applied.editSeq)}
+          catch {return}
+          if(applied.editSeq===null&&confirmUnchangedNumericalEdit?.(session.id)===false)return
         }
-        if(applied.editSeq===null)confirmUnchangedNumericalEdit?.(session.id)
+        await receipts.write(session.id,member.sessionId,target,revision,applied.editSeq,settledIntentSha256)
         if (applied.changed) synced++
       })
     }
@@ -762,26 +842,26 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     const editHistory=deps.nativeHistory?.cut?.<StoryEvent>(session)??eventsOf(session)
     for (const edit of messageEdits.current(session, editHistory)) {
       // The Native prefix owns inherited effects; they are not local repair work.
-      if(edit.seq<(session.inheritedEventCount??0))continue
+      if(edit.seq<(session.inheritedEventCount??0)||settledEdits.has(edit.seq))continue
       const target = editHistory.at(Number(edit.data?.targetSeq))
       if (!target) throw new Error('编辑来源节点缺失，无法恢复派生状态')
       const visible = session.surface?.nodes?.includes(target.seq) === true
       const messageId = target.type === 'assistant/message' ? assistantMessageId(target)
-        : visible ? assistantMessageId(userForkContext(session, target.seq).followingAssistant) : ''
+        : visible ? assistantMessageId(userForkContext(session, target.seq, false).followingAssistant) : ''
       const pointer = messageId ? forkPointerFor(session, messageId, null,
         target.type === 'user/message' ? false : undefined) : null
       let group = pointer?.groupId ? hydrateForkGroup(T.branch.get(forkGroupKey(pointer.groupId))) : null
       if (!group && target.type === 'user/message') {
         // Archived player nodes no longer have a live surface neighbour. Their
         // stable message identity still locates the shared variant's lock.
-        for (const [key, value] of T.branch.entries()) {
-          if (!key.startsWith('fork-group-')) continue
-          const candidate = hydrateForkGroup(value)
-          if (candidate && !candidate.anchor.openingOnly &&
-            candidate.members.some(member => member.userMessageId === target.data?.id && member.userSeq === target.seq)) {
-            group = candidate
-            break
-          }
+        for (const candidate of buildForkLookupIndex(session).groups) {
+          if(candidate.anchor.openingOnly)continue
+          const matched=candidate.members.some(member=>member.userMessageId===target.data?.id&&member.userSeq===target.seq)
+            ||Object.entries(candidate.playerVariants).some(([variantId,variant])=>{
+              const row=playerProjectionScope(candidate.groupId,variantId,variant.text).read(session.id)
+              return row?.userMessageId===target.data?.id&&row?.userSeq===target.seq
+            })
+          if(matched){group=candidate;break}
         }
       }
       const lockKey = group?.anchor ? forkAnchorLockKey(group.anchor)
@@ -799,29 +879,26 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     return {synced, recoveredEdits}
   }
 
-  function userForkContext(session: ReadBranchSession, seq: unknown) {
+  function userForkContext(session: ReadBranchSession, seq: unknown, includeGroup = true) {
     const requested = Number(seq)
     const native=forks.nativeMessages(session)
-    if(native) {
-      const event=native.visiblePlayer(requested)
-      if(!event)throw new Error('当前分支中找不到这条玩家消息')
-      const followingAssistant=native.followingAssistant(requested)??null,
-        pointer=followingAssistant?forkPointerFor(session,assistantMessageId(followingAssistant),null,false):null,
-        group=pointer?.groupId?hydrateForkGroup(T.branch.get(forkGroupKey(pointer.groupId))):null
-      return {event,followingAssistant,group}
-    }
-    const event = visibleSurfaceEvent(session, (candidate) =>
+    const event = native ? native.visiblePlayer(requested) : visibleSurfaceEvent(session, (candidate) =>
       candidate?.type === 'user/message' && Number(candidate.seq) === requested && candidate.data?.source?.kind === 'user')
     if (!event) throw new Error('当前分支中找不到这条玩家消息')
-    const surface = surfaceEvents(session)
-    const userIndex = surface.findIndex((candidate) => Number(candidate?.seq) === Number(event.seq))
-    const internal = internalTaskSeqs(session)
     let followingAssistant = null
-    for (let index = userIndex + 1; index < surface.length; index += 1) {
-      if (surface[index]?.type === 'user/message' && surface[index]!.data?.source?.kind === 'user') break
-      if (surface[index]?.type === 'assistant/message' && !internal.has(Number(surface[index]!.seq))) followingAssistant = surface[index]
+    if(native) {
+      followingAssistant=native.followingAssistant(requested)??null
+    }else{
+      const surface = surfaceEvents(session)
+      const userIndex = surface.findIndex((candidate) => Number(candidate?.seq) === Number(event.seq))
+      const internal = internalTaskSeqs(session)
+      for (let index = userIndex + 1; index < surface.length; index += 1) {
+        const candidate = surface[index]
+        if (candidate?.type === 'user/message' && candidate.data?.source?.kind === 'user') break
+        if (candidate?.type === 'assistant/message' && !internal.has(Number(candidate.seq))) followingAssistant = candidate
+      }
     }
-    const pointer = followingAssistant
+    const pointer = includeGroup && followingAssistant
       ? forkPointerFor(session, assistantMessageId(followingAssistant), null, false)
       : null
     const group = pointer?.groupId ? hydrateForkGroup(T.branch.get(forkGroupKey(pointer.groupId))) : null
@@ -832,7 +909,7 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
   // message below it.  It is still a valid recovery anchor: fork before the
   // failed turn and replay the corrected prompt in a clean child session.
   function locatePlayerRecoveryTarget(session: ReadBranchSession, seq: unknown,
-    context = userForkContext(session, seq)): ForkAnchor | null {
+    context = userForkContext(session, seq, false)): ForkAnchor | null {
     const userEvent = context.event
     const userTurn = turnForEvent(session, userEvent)
     if (!Number.isSafeInteger(Number(userTurn))) {
@@ -874,7 +951,8 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
   }
 
   async function replaceUserText(session: BranchSession, seq: unknown, text: string,
-    editOptions:unknown=0,attempt=0,author?:WorldlineAuthorEditAdmissionV1): Promise<ReplacementResult | null> {
+    editOptions:unknown=0,attempt=0,author?:WorldlineAuthorEditAdmissionV1,
+    onCurrentSaved?:(result:{sessionId:string;total:number})=>void): Promise<ReplacementResult | null> {
     let schemaTaskEdit=typeof editOptions==='number'?undefined:validateSchemaTaskEditOptionsV1(editOptions)
     const lockAttempt=typeof editOptions==='number'?editOptions:attempt
     const initial = userForkContext(session, seq)
@@ -889,7 +967,7 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     let retryWithCanonicalLock = false
     const result = await withForkMutationLock(lockKey, async () => {
       const live = userForkContext(session, seq)
-      const group = live.group
+      let group = live.group
       const canonicalLockKey = group?.anchor ? forkAnchorLockKey(group.anchor) : lockKey
       if (canonicalLockKey !== lockKey) {
         retryWithCanonicalLock = true
@@ -900,7 +978,8 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
         if(group)throw Error('AUTHOR_MESSAGE_EDIT_SHARED_USER_UNSUPPORTED')
         if(Number(live.event.seq)<Number(session.inheritedEventCount??0))throw Error('AUTHOR_MESSAGE_EDIT_INHERITED_UNSUPPORTED')
         assertAuthorEditTarget(session,live.event,author)
-        schemaTaskEdit=deps.authorTaskEditOptions?.(session,live.event,author.input.operationId)
+        if(textOf(live.event.data?.content)!==text)
+          schemaTaskEdit=await deps.authorTaskEditOptions?.(session,live.event,author.input.operationId)
       }
       const currentMember = groupMemberForSession(group, session, assistantMessageId(live.followingAssistant))
       const exactMember = group?.members.find(member => member.sessionId === session.id &&
@@ -915,10 +994,13 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
           senderSessionId:session.id,target:{sessionId:session.id,seq:Number(live.event.seq),
             messageId:String(live.event.data?.id??'')},text,options:schemaTaskEdit}):undefined
       const selected=sharedSave?.current?variant?.schemaTaskEdit:undefined
+      if(sharedSave?.current&&!selected)throw Error('SCHEMA_TASK_EDIT_INTENT_UNPROVEN')
       const originalTargets=sharedSave?.targetSessionIds?new Set(sharedSave.targetSessionIds):undefined
-      const targets: (PlayerTarget & Partial<Pick<ForkMember,'pending'|'requestId'>>)[] = currentMember
+      type Target=PlayerTarget & Partial<Pick<ForkMember,'pending'|'requestId'>>
+      const targets: Target[] = currentMember
         ? group!.members.filter((member) => !member.deleted && member.playerVariantId === currentMember.playerVariantId
-          &&(!originalTargets||originalTargets.has(member.sessionId)))
+          &&(originalTargets?originalTargets.has(member.sessionId)
+            :!schemaTaskEdit||!isUnpublishedFailedPlayerReservation(member)))
         : [{ sessionId: session.id, userMessageId: String(live.event.data?.id ?? ''), userSeq: Number(live.event.seq) }]
       if (currentMember && (!originalTargets||originalTargets.has(session.id))
         && !targets.some((member) => member.sessionId === session.id)) {
@@ -932,45 +1014,58 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
           playerOrdinal: currentMember.playerOrdinal,
         })
       }
+      const receipts=group&&currentMember?playerProjectionScope(group.groupId,currentMember.playerVariantId,text):undefined
+      const sourceMemberId=(member:PlayerTarget)=>member.projectionOnly?currentMember!.sessionId:member.sessionId
       let canonicalRevision: number | null = null
-      const prepared=new Map<string,SchemaTaskEditIntent|null>()
-      const targetSessions=new Map<string,BranchSession>()
-      const targetEvents=new Map<string,StoryEvent>()
-      const completed=(member:PlayerTarget)=>!!selected&&variant&&(
-        member.projectionOnly
-          ?cloneBranchRecord(T.branch.get(playerProjectionKey(member.sessionId,group!.groupId,currentMember!.playerVariantId)))?.revision
-          :member.playerAppliedRevision)===variant.revision
+      const prepared=new Map<string,{seq:number;messageId:string;intent:SchemaTaskEditIntent|null}>()
+      const withTarget=<T>(member:Target,work:(target:BranchSession,event:StoryEvent)=>Promise<T>):Promise<T>=>{
+        const visit=(target:BranchSession|null)=>{
+          if(!target||!isRoleplaySession(target))throw Error('SCHEMA_TASK_EDIT_FANOUT_BASIS_UNAVAILABLE')
+          const exact=prepared.get(member.sessionId)
+          let event:StoryEvent|null|undefined
+          if(exact) {
+            const native=forks.nativeMessages(target)
+            event=native?native.visiblePlayer(exact.seq):visibleSurfaceEvent(target,row=>
+              row.type==='user/message'&&Number(row.seq)===exact.seq)
+            if(String(event?.data?.id??'')!==exact.messageId)event=null
+          }else {
+            event=member.pending?requestUserEvent(target,member.requestId):null
+            if(!event&&member.userSeq!=null) {
+              const native=forks.nativeMessages(target),indexed=native?.visiblePlayer(member.userSeq)
+              // Duplicate message IDs retain the released last-visible-match order.
+              if(indexed&&(!member.userMessageId||(indexed.data?.id===member.userMessageId
+                &&native!.raw('user',member.userMessageId).length===1)))event=indexed
+            }
+            event??=visibleSurfaceEvent(target,row=>row.type==='user/message'
+              &&((member.userMessageId&&String(row.data?.id??'')===member.userMessageId)
+                ||member.userSeq!=null&&Number(row.seq)===Number(member.userSeq)))
+          }
+          if(!event)throw Error(member.pending?'SCHEMA_TASK_EDIT_FANOUT_PENDING':'SCHEMA_TASK_EDIT_FANOUT_TARGET_UNPROVEN')
+          return work(target,event)
+        }
+        return member.sessionId===session.id?visit(session):deps.withPlayerSaveTarget(member.sessionId,visit)
+      }
+      const completed=(member:PlayerTarget)=>{
+        if(!selected||!variant||!receipts)return false
+        if(!member.projectionOnly&&member.playerAppliedRevision===variant.revision)return true
+        return receipts.applied(receipts.read(member.sessionId,sourceMemberId(member)),variant.revision,member)
+      }
       if(selected&&targets.some(member=>selected.targets[member.sessionId]?.terminal))throw Error('SCHEMA_TASK_EDIT_NOT_APPLIED')
-      if(selected&&targets.every(completed))return {changed:0,matched:targets.length,replayed:true}
-      if(schemaTaskEdit)for(const member of targets) {
-        if(completed(member))continue
-        const targetSession=member.sessionId===session.id?session:await deps.resolveRoleplaySession(member.sessionId)
-        if(!targetSession||!isRoleplaySession(targetSession))throw Error('SCHEMA_TASK_EDIT_FANOUT_BASIS_UNAVAILABLE')
-        const targetEvent=(member.pending?requestUserEvent(targetSession,member.requestId):null)
-          ??visibleSurfaceEvent(targetSession,candidate=>candidate.type==='user/message'&&
-            ((member.userMessageId&&String(candidate.data?.id??'')===member.userMessageId)
-              ||member.userSeq!=null&&Number(candidate.seq)===Number(member.userSeq)))
-        if(!targetEvent)throw Error(member.pending?'SCHEMA_TASK_EDIT_FANOUT_PENDING':'SCHEMA_TASK_EDIT_FANOUT_TARGET_UNPROVEN')
-        targetSessions.set(member.sessionId,targetSession)
-        targetEvents.set(member.sessionId,targetEvent)
+      if(selected&&!targets.length)return {changed:0,matched:0,replayed:true}
+      // Preflight every Native target before publishing the shared version.
+      // Keep only its exact address and sealed intent across borrowed lifetimes.
+      if(schemaTaskEdit&&!selected)for(const member of targets) {
+        const options=schemaTaskEdit
+        await withTarget(member,async(target,event)=>{
+          const intent=textOf(event.data?.content)!==text
+            ?await deps.prepareNumericalTextEdit?.(target,event,text,options)??null:null
+          prepared.set(member.sessionId,{seq:Number(event.seq),messageId:String(event.data?.id??''),intent})
+        })
       }
-      // Resolve every Native target before preparing any suffix. A registered
-      // sibling can still be waiting for its actual user input to arrive.
-      if(schemaTaskEdit)for(const member of targets) {
-        if(completed(member))continue
-        const targetSession=targetSessions.get(member.sessionId)!,targetEvent=targetEvents.get(member.sessionId)!
-        const frozen=selected?.targets[member.sessionId]
-        // A selected non-null target still belongs to its original task owner,
-        // including when Native already shows the requested text after a crash.
-        const needsIntent=selected?!!frozen:textOf(targetEvent.data?.content)!==text
-        prepared.set(member.sessionId,needsIntent
-          ?await deps.prepareNumericalTextEdit?.(targetSession,targetEvent,text,schemaTaskEdit)??null:null)
-      }
-      const sharedSaveRef=await sharedSave?.persist([...targetSessions.keys()])
+      const sharedSaveRef=selected?undefined:await sharedSave?.persist([...prepared.keys()])
       // Every real target is now captured. Sealed intents may be stored before
       // shared publication, but cannot deny a branch or append Native history.
-      for(const [targetId,intent] of prepared)if(intent)
-        await deps.persistNumericalTextEditIntent?.(targetSessions.get(targetId)!,intent)
+      for(const {intent} of prepared.values())if(intent)await deps.persistNumericalTextEditIntent?.(intent)
       // Check every affected suffix before storing shared player-edit intent.
       // An unsupported task-result revision keeps both text and state intact.
       if(!schemaTaskEdit&&textOf(live.event.data?.content)!==text)for(const member of targets) {
@@ -990,13 +1085,12 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
           ...(sharedSaveRef?{currentSaveRef:sharedSaveRef}:{}),
           ...(schemaTaskEdit?{schemaTaskEdit:{schemaVersion:1 as const,options:schemaTaskEdit,
             targets:Object.fromEntries(targets.map(member=>{
-              const intent=prepared.get(member.sessionId)
+              const intent=prepared.get(member.sessionId)?.intent
               return [member.sessionId,intent?{key:schemaTaskEditIntentKey(member.sessionId,intent.operationId),sha256:recordSha256(intent)}:null]
             }))}}:{}),
         }
-        // Persist intent before any hot sibling is edited. Cold/restarted siblings
-        // converge to this revision; a partial fanout must never restore the old text.
-        if(changed&&!schemaTaskEdit)for(const member of targets)beginNumericalEdit?.(member.sessionId)
+        // The published variant makes mismatched siblings pending, including
+        // after restart. Each actual Native body edit starts its own transaction.
         group.updatedAt = Date.now()
         await T.branch.put(forkGroupKey(group.groupId), group)
       }else if(sharedSave?.current)canonicalRevision=variant!.revision
@@ -1004,57 +1098,111 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
       let changed = 0
       let matched = 0
       let conflict:SchemaTaskEditNotAppliedError|undefined
-      for (const member of targets) {
-        if(completed(member)){matched++;continue}
-        const targetSession = schemaTaskEdit?targetSessions.get(member.sessionId)
-          :member.sessionId === session.id ? session : ctx.sessions.get(member.sessionId)
-        if (!targetSession || !isRoleplaySession(targetSession)) continue
-        const targetEvent = schemaTaskEdit?targetEvents.get(member.sessionId):visibleSurfaceEvent(targetSession, candidate =>
-          candidate.type === 'user/message' && candidate.data?.source?.kind === 'user' &&
-          ((member.userMessageId && String(candidate.data?.id ?? '') === member.userMessageId) ||
-            Number(candidate.seq) === durableSeq(member.userSeq)))
-        if (!targetEvent) continue
+      const publishTerminal=async(member:Target,error:SchemaTaskEditNotAppliedError)=>{
+        if(!group||!currentMember)throw error
+        const playerVariantId=currentMember.playerVariantId,variant=group.playerVariants[playerVariantId],
+          edit=variant?.schemaTaskEdit,target=edit?.targets[member.sessionId]
+        if(!edit||!target)throw error
+        const terminal={kind:'not-applied' as const,reason:error.reason}
+        group={...group,playerVariants:{...group.playerVariants,[playerVariantId]:{...variant,schemaTaskEdit:{
+          ...edit,targets:{...edit.targets,[member.sessionId]:{...target,terminal}},
+        }}}}
+        await T.branch.put(forkGroupKey(group.groupId),group)
+        conflict??=error
+      }
+      const applyTarget=async(member:Target,targetSession:BranchSession,targetEvent:StoryEvent,deferTerminal=false)=>{
+        const target={userMessageId:String(targetEvent.data?.id??''),userSeq:Number(targetEvent.seq)}
+        const retryNumericalEffects=(editSeq:number)=>{
+          if(!receipts)return false
+          // A selected retry reaches this path only when it lacks an ACK.
+          // A new revision of the same text may reuse the old exact ACK.
+          if(selected||variant?.text!==text)return true
+          if(!member.projectionOnly&&member.playerAppliedRevision===variant.revision&&member.playerEditSeq===editSeq
+            &&member.userSeq===target.userSeq&&member.userMessageId===target.userMessageId)return false
+          const projection=receipts.read(targetSession.id,sourceMemberId(member))
+          return projection?.editSeq!==editSeq||!receipts.applied(projection,variant.revision,target)
+        }
         let applied:Awaited<ReturnType<typeof applyTextEdit>>
         try {
+          let intent=prepared.get(member.sessionId)?.intent??null
+          if(selected&&intent&&schemaTaskEdit) {
+            // Recover the selected intent on the same Native owner that will
+            // append it. A matching body can already be a durable edit.
+            const restored=await deps.prepareNumericalTextEdit?.(targetSession,targetEvent,text,schemaTaskEdit)
+            if(!restored||restored.intentSha256!==intent.intentSha256)throw Error('SCHEMA_TASK_EDIT_INTENT_UNPROVEN')
+            intent=restored
+          }
           applied=await applyTextEdit(targetSession,targetEvent,text,'player-message-edited',{
-            schemaTaskEdit,author,...(schemaTaskEdit?{preparedTaskEdit:prepared.get(member.sessionId)??null}:{})})
+            schemaTaskEdit,author,retryNumericalEffects,...(schemaTaskEdit?{preparedTaskEdit:intent}:{})})
         }catch(error) {
-          if(!(error instanceof SchemaTaskEditNotAppliedError)||!group||!currentMember)throw error
-          const target=group.playerVariants[currentMember.playerVariantId]?.schemaTaskEdit?.targets[member.sessionId]
-          if(!target)throw error
-          target.terminal={kind:'not-applied',reason:error.reason}
-          await T.branch.put(forkGroupKey(group.groupId),group)
-          conflict??=error
-          continue
+          if(!(error instanceof SchemaTaskEditNotAppliedError))throw error
+          if(deferTerminal)return error
+          await publishTerminal(member,error)
+          return
         }
         // Completion is published only after the inherited numerical denial
         // has also settled, so a retry may trust the applied-revision marker.
         if(applied.inherited)await persistNumericalEdit?.(targetSession.id,applied.editSeq)
-        else if(applied.editSeq===null&&!author)confirmUnchangedNumericalEdit?.(targetSession.id)
-        member.userMessageId = String(targetEvent.data?.id ?? '')
-        member.userSeq = Number(targetEvent.seq)
-        member.promptText = text
-        member.playerEditSeq = applied.editSeq
-        if (canonicalRevision !== null) {
-          member.playerTextRevision = canonicalRevision
-          member.playerAppliedRevision = canonicalRevision
-        }
-        member.editedAt = Date.now()
-        if (member.projectionOnly && group && currentMember) {
-          await T.branch.put(playerProjectionKey(targetSession.id, group.groupId, currentMember.playerVariantId), {
-            schemaVersion: 1,
-            groupId: group.groupId, playerVariantId: currentMember.playerVariantId,
-            sourceMemberSessionId: currentMember.sessionId, userMessageId: member.userMessageId,
-            userSeq: member.userSeq, revision: canonicalRevision, editSeq: applied.editSeq,
-            textSha256: sha256(text), updatedAt: Date.now(),
-          })
-        } else if (group && currentMember) {
-          // Applied revision advances only after durable edit and derived effects.
-          group.updatedAt = Date.now()
-          await T.branch.put(forkGroupKey(group.groupId), group)
+        if(receipts&&canonicalRevision!==null) {
+          if(applied.numericalEffectsPending)throw Error('SCHEMA_SUFFIX_EDIT_UNRESOLVED')
+          if(applied.editSeq===null&&confirmUnchangedNumericalEdit?.(targetSession.id)===false)
+            throw Error('NUMERICAL_EDIT_PENDING')
+          const currentVariant=group?.playerVariants[currentMember!.playerVariantId]?.schemaTaskEdit
+          const settledIntentSha256=applied.settledOrdinaryOperationId===currentVariant?.options.operationId
+            ?currentVariant?.targets[member.sessionId]?.sha256:undefined
+          await receipts.write(targetSession.id,sourceMemberId(member),target,canonicalRevision,applied.editSeq,settledIntentSha256)
+          if(sharedSaveRef&&settledIntentSha256&&targetSession.id===session.id&&!member.projectionOnly&&!member.pending
+            &&target.userSeq>=(session.inheritedEventCount??0))
+            onCurrentSaved?.({sessionId:session.id,total:targets.length})
         }
         matched++
         if (applied.changed) changed++
+      }
+      if(sharedSaveRef&&targets.length>1&&prepared.size===targets.length) {
+        const currentIndex=targets.findIndex(member=>member.sessionId===session.id)
+        const ordered=currentIndex>0
+          ?[targets[currentIndex]!,...targets.slice(0,currentIndex),...targets.slice(currentIndex+1)]:targets
+        // The save sealed distinct Native owners before publishing its revision.
+        // Both writers must drain under the group lock even if one fails.
+        for(let start=0;start<ordered.length;start+=2) {
+          const pair=ordered.slice(start,start+2)
+          const outcomes=await Promise.allSettled(pair.map(async member=>
+            withTarget(member,(target,event)=>applyTarget(member,target,event,true))))
+          // Drain every started refusal as well as every Native writer. A hard
+          // failure stops later batches and remains the response for this save.
+          let failure:{error:unknown}|undefined
+          for(const [index,result] of outcomes.entries()) {
+            if(result.status==='rejected') {
+              failure??={error:result.reason}
+            }else if(result.value) {
+              try {await publishTerminal(pair[index]!,result.value)}
+              catch(error){failure??={error}}
+            }
+          }
+          if(failure)throw failure.error
+        }
+      }else for (const member of targets) {
+        if(completed(member)){matched++;continue}
+        if(schemaTaskEdit) {
+          if(selected) {
+            const ref=selected.targets[member.sessionId]
+            if(ref===undefined)throw Error('SCHEMA_TASK_EDIT_INTENT_UNPROVEN')
+            if(ref) {
+              const key=schemaTaskEditIntentKey(member.sessionId,schemaTaskEdit.operationId)
+              const intent=T.status.get(key) as SchemaTaskEditIntent|undefined
+              if(ref.key!==key||!intent||intent.sessionId!==member.sessionId||intent.operationId!==schemaTaskEdit.operationId
+                ||intent.target?.role!=='user'||recordSha256(intent)!==ref.sha256)throw Error('SCHEMA_TASK_EDIT_INTENT_UNPROVEN')
+              prepared.set(member.sessionId,{seq:intent.target.seq,messageId:intent.target.messageId,intent})
+            }
+          }
+          await withTarget(member,(target,event)=>applyTarget(member,target,event))
+        }else {
+          const target=member.sessionId===session.id?session:ctx.sessions.get(member.sessionId)
+          if(!target||!isRoleplaySession(target))continue
+          const event=visibleSurfaceEvent(target,row=>row.type==='user/message'&&row.data?.source?.kind==='user'
+            &&((member.userMessageId&&String(row.data?.id??'')===member.userMessageId)||Number(row.seq)===durableSeq(member.userSeq)))
+          if(event)await applyTarget(member,target,event)
+        }
       }
       if(conflict)throw conflict
       if (matched === 0) throw new Error('玩家消息编辑未能写入当前分支')
@@ -1062,7 +1210,7 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     })
     if (retryWithCanonicalLock) {
       if (lockAttempt >= 4) throw new Error('玩家分支在并发修改期间持续变化，请重试')
-      return replaceUserText(session,seq,text,schemaTaskEdit??lockAttempt+1,lockAttempt+1,author)
+      return replaceUserText(session,seq,text,schemaTaskEdit??lockAttempt+1,lockAttempt+1,author,onCurrentSaved)
     }
     return result
   }
@@ -1081,14 +1229,24 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
         ||variant.schemaTaskEdit?.options.operationId!==save.operationId
         ||variant.schemaTaskEdit.targets[session.id]!==null)throw Error('SCHEMA_USER_EDIT_RECOVERY_SAVE_CHANGED')
       if(!deps.recoverExistingNumericalUserEdit)throw Error('SCHEMA_USER_EDIT_RECOVERY_UNAVAILABLE')
+      const address=playerMemberAddress(session.id,group,member)
+      const userSeq=durableSeq(address?.userSeq),userMessageId=address?.userMessageId
+      if(!address||userSeq===null||!userMessageId)throw Error('SCHEMA_USER_EDIT_RECOVERY_TARGET_UNPROVEN')
+      const receipts=playerProjectionScope(group.groupId,save.playerVariantId,variant.text)
+      const projection='sourceMemberSessionId' in address?address:receipts.read(session.id,member.sessionId)
+      const applied=receipts.applied(projection,variant.revision,member)?projection:undefined
       const result=await deps.recoverExistingNumericalUserEdit(session,request,(edit,storedOrigin)=>{
         const data=edit.data!
-        if(member.userSeq!==data.targetSeq||member.userMessageId!==data.messageId||variant.text!==data.text)
+        if(userSeq!==data.targetSeq||userMessageId!==data.messageId||variant.text!==data.text)
           throw Error('SCHEMA_USER_EDIT_RECOVERY_TARGET_UNPROVEN')
-        const sender=group.members.find(candidate=>candidate.sessionId===variant.updatedBySessionId
-          &&candidate.playerVariantId===save.playerVariantId),
-          origin=request.requestOrigin??storedOrigin??(sender?.userSeq!=null&&sender.userMessageId
-            ?{sessionId:sender.sessionId,seq:sender.userSeq,messageId:sender.userMessageId}:undefined)
+        let origin=request.requestOrigin??storedOrigin
+        const senderId=variant.updatedBySessionId
+        if(!origin&&senderId) {
+          const sender=group.members.find(candidate=>candidate.sessionId===senderId&&candidate.playerVariantId===save.playerVariantId)
+          const address=sender?playerMemberAddress(senderId,group,sender):receipts.read(senderId)
+          if(address?.userSeq!=null&&address.userMessageId)
+            origin={sessionId:senderId,seq:address.userSeq,messageId:address.userMessageId}
+        }
         if(!origin)throw Error('SCHEMA_USER_EDIT_RECOVERY_REQUEST_UNPROVEN')
         assertWorldlinePlayerSaveRequest(save,session.id,origin,data.text)
         return origin
@@ -1096,15 +1254,10 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
       // The numerical owner proved Completion5 before this old shared choice
       // can acknowledge its member. Neither the choice revision nor null target
       // is rewritten, including when a previous legacy writer already ACKed it.
-      if(member.playerAppliedRevision!==variant.revision||member.playerTextRevision!==variant.revision
-        ||member.playerEditSeq!==request.editRef.seq||member.promptText!==variant.text) {
-        member.playerAppliedRevision=variant.revision
-        member.playerTextRevision=variant.revision
-        member.playerEditSeq=request.editRef.seq
-        member.promptText=variant.text
-        member.editedAt=Date.now()
-        group.updatedAt=member.editedAt
-        await T.branch.put(groupKey,group)
+      const legacyApplied=member.playerAppliedRevision===variant.revision&&member.playerTextRevision===variant.revision
+        &&member.playerEditSeq===request.editRef.seq&&member.promptText===variant.text
+      if(!legacyApplied&&applied?.editSeq!==request.editRef.seq) {
+        await receipts.write(session.id,member.sessionId,{userSeq,userMessageId},variant.revision,request.editRef.seq)
       }
       return {recoveredSessionId:session.id,recoveryOperationId:request.recoveryOperationId,replayed:result.replayed}
     })
@@ -1117,6 +1270,7 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     readOwnedEditCompletionRows,
     replaceAssistantText,
     reconcileCanonicalPlayerVariants,
+    playerMemberAddress,
     userForkContext,
     locatePlayerRecoveryTarget,
     replaceUserText,

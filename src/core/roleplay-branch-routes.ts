@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { keyOf, durableSeq, sha256, recordSha256, textOf } from './roleplay-data.js'
+import { keyOf, durableSeq, recordSha256, textOf } from './roleplay-data.js'
 import { eventsOf, surfaceEvents, isCompletedTurnEnd } from './roleplay-context.js'
 import { jsonResponse } from './roleplay-state.js'
 import { activeOpeningSource } from './roleplay-import.js'
@@ -15,9 +15,79 @@ const cleanBranchBusinessFailures=new Set([
   'CLEAN_BRANCH_INPUT_CHANGED',
 ])
 
+function branchFailure(error:unknown):Response {
+  const failure = error as BranchRouteError | null
+  const message = String(failure?.message ?? error)
+  if (failure?.httpStatus) return jsonResponse(failure.httpStatus, {
+    ok: false, error: message, ...(failure.code ? {code: failure.code} : {}),
+  })
+  const cleanBusinessCode=cleanBranchBusinessFailures.has(message)?message:undefined
+  let status = cleanBusinessCode?409:(error as BranchRouteError | null)?.code === 'ROLEPLAY_NOT_STORY' ? 400 : 500
+  // These decisions cannot succeed by resending the same saved intent.
+  // Keep transport/unknown outcomes retryable through the existing client.
+  switch (message) {
+    case 'SCHEMA_TASK_EDIT_INVALID':
+    case 'SCHEMA_TASK_EDIT_TARGET_REQUIRED':
+    case 'SCHEMA_USER_EDIT_RECOVERY_INVALID':
+      status = 400
+      break
+    case 'SCHEMA_TASK_EDIT_ARTIFACT_CHANGED':
+    case 'SCHEMA_TASK_EDIT_OPERATION_CONFLICT':
+    case 'SCHEMA_TASK_EDIT_BASIS_CHANGED':
+    case 'SCHEMA_TASK_EDIT_NOT_APPLIED':
+    case 'SCHEMA_TASK_EDIT_PENDING':
+    case 'SCHEMA_MAINTENANCE_REVISION_REQUIRED':
+    case 'SCHEMA_SUFFIX_EDIT_REFUSED':
+    case 'SCHEMA_TASK_EDIT_FANOUT_BASIS_UNAVAILABLE':
+    case 'SCHEMA_TASK_EDIT_FANOUT_TARGET_UNPROVEN':
+    case 'SCHEMA_TASK_EDIT_FANOUT_PENDING':
+    case 'AUTHOR_HOST_HISTORY_UNAVAILABLE':
+    case 'SCHEMA_USER_EDIT_RECOVERY_SAVE_UNPROVEN':
+    case 'SCHEMA_USER_EDIT_RECOVERY_REQUEST_UNPROVEN':
+    case 'SCHEMA_USER_EDIT_RECOVERY_TARGET_UNPROVEN':
+    case 'SCHEMA_USER_EDIT_RECOVERY_OPERATION_CONFLICT':
+    case 'SCHEMA_USER_EDIT_RECOVERY_SAVE_CHANGED':
+    case 'SCHEMA_USER_EDIT_RECOVERY_UNAVAILABLE':
+    case 'SCHEMA_USER_EDIT_RECOVERY_FENCE_CHANGED':
+      status = 409
+      break
+  }
+  return jsonResponse(status, { ok: false, error: message,...cleanBusinessCode?{code:cleanBusinessCode}:{} })
+}
+
+// The request stays open until every target finishes. A client that opts in
+// can release the editor once its own Native edit and numerical state settle.
+function sharedPlayerSaveResponse(
+  save:(onCurrentSaved:(member:{sessionId:string;total:number})=>void)=>ReturnType<BranchRoutesDependencies['replaceUserText']>,
+):Promise<Response> {
+  return new Promise(resolve=>{
+    let sink:ReadableStreamDefaultController<Uint8Array>|undefined
+    const encoder=new TextEncoder()
+    function currentSaved({total}:{total:number}) {
+      if(total<2)return
+      const body=new ReadableStream<Uint8Array>({
+        start(controller){sink=controller;controller.enqueue(encoder.encode(' '))},
+        cancel(){sink=undefined},
+      })
+      resolve(new Response(body,{status:202,headers:{'content-type':'application/json',
+        'cache-control':'no-store, no-transform','x-nexttavern-save-targets':String(total)}}))
+    }
+    function finish(status:number,body:Record<string,unknown>) {
+      if(!sink){resolve(jsonResponse(status,body));return}
+      sink.enqueue(encoder.encode(JSON.stringify(body)))
+      sink.close()
+    }
+    void save(currentSaved).then(result=>finish(200,{ok:true,...result}),async error=>{
+      const failure=branchFailure(error)
+      if(!sink){resolve(failure);return}
+      finish(failure.status,{...await failure.json(),httpStatus:failure.status})
+    })
+  })
+}
+
 export function registerBranchRoutes(deps: BranchRoutesDependencies) {
   const {ctx, T, resolveRoleplaySession, cloneBranchRecord, assertStoryBranchActive, withForkMutationLock,
-    forkOperationKey, reconcileCanonicalPlayerVariants, buildForkLookupIndex, userForkContext, locatePlayerRecoveryTarget,
+    forkOperationKey, reconcileCanonicalPlayerVariants, userForkContext, locatePlayerRecoveryTarget,
     assistantMessageId, forkPointerFor, hydrateForkGroup, forkGroupKey, groupMemberForSession, locateForkTarget,
     locateProgrammaticOpeningTarget, bootstrapChildBranch, registerRecoveryFork, registerNativeFork, forkAnchorLockKey,
     requestUserEvent, forkPendingKey, reconcileNativeFork, failPendingNativeFork, replaceAssistantText, replaceUserText,
@@ -73,18 +143,18 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
       reservedId=childSessionId
       const reservedOperation={...operation,anchor:{...operation.anchor,expectedSeedLength:seedLength}},
         reservation={sourceSessionId,childSessionId,seedLength}
-      const sourcePrepared=await prepareWorldlineInheritance?.(reservedOperation,reservation)
+      const conversationId=catalog.rootOf(sourceSessionId)
+      const sourcePrepared=await prepareWorldlineInheritance?.(reservedOperation,reservation,conversationId)
       if(operation.kind==='prepare-clean-branch'&&sourcePrepared?.kind!=='prepared-data')
         throw Error('CLEAN_BRANCH_FROZEN_SOURCE_UNAVAILABLE')
-      if(sourcePrepared?.kind==='prepared-data'&&sourcePrepared.disposition==='created')
-        deps.sourceInheritance!.assertPreparedParentCurrent(childSessionId)
       beforeReserve?.()
       await catalog.reserve({sourceSessionId,childSessionId,operationId:operation.operationId,
-        kind:operation.kind==='opening-regenerate'?'regenerate':operation.kind,
-        sourceHash:recordSha256(reservedOperation.anchor)},callerCurrent)
+        kind:operation.kind==='opening-regenerate'?'regenerate':operation.kind},callerCurrent)
       callerCurrent?.()
       await T.branch.put(operationKey,{...reservedOperation,reservedChildSessionId:childSessionId,
-        presentation:{schemaVersion:1,kind:'worldline',conversationId:catalog.rootOf(source.id),sourceSessionId,seedLength},reservedAt:Date.now()})
+        presentation:{schemaVersion:1,kind:'worldline',conversationId,sourceSessionId,seedLength},reservedAt:Date.now()})
+      if(sourcePrepared?.kind==='prepared-data'&&sourcePrepared.disposition==='created')
+        sourcePrepared.assertCanPublish()
       reservationCommitted=true
       callerCurrent?.()
     }
@@ -92,9 +162,15 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     try {
       if(operation.anchor.previousTurnEndSeq==null) {
         const childSessionId=`session-${randomUUID()}`
-        await reserve({sourceSessionId:source.id,childSessionId,seedLength:0})
-        created=await ctx.sessionController.create({sessionId:childSessionId,
-          ...(source.header?.cwd?{cwd:source.header.cwd}:{}),agentPreset:'roleplay'})
+        const createFresh=async()=>{
+          await reserve({sourceSessionId:source.id,childSessionId,seedLength:0})
+          return ctx.sessionController.create({sessionId:childSessionId,
+            ...(source.header?.cwd?{cwd:source.header.cwd}:{}),agentPreset:'roleplay'})
+        }
+        // Ordinary and prepared Native forks already hold this lease. A fresh
+        // first-turn worldline reserves family data before Native create.
+        const purge=ctx.get('tavernArchivePurge')
+        created=await (purge?.withForkSource?purge.withForkSource(source.id,createFresh):createFresh())
       }else {
         if(typeof ctx.sessionController.forkPrepared!=='function')throw Error('原生世界线创建支持尚未安装，请刷新或联系维护者')
         created=await ctx.sessionController.forkPrepared({sessionId:source.id,atSeq:operation.anchor.previousTurnEndSeq},reserve)
@@ -108,7 +184,8 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     }
     return {childSessionId:created.sessionId,...includeConversations?{conversations:catalog.snapshot()}:{}}
   }
-  async function captureCleanInspection(sessionId:string) {
+  type RecoveryDiagnostic=CleanBranchInspection['diagnostic']|null
+  async function captureCleanInspection(sessionId:string,observeDiagnostic?:(diagnostic:RecoveryDiagnostic)=>void) {
     const source=await resolveRoleplaySession(sessionId),catalog=ctx.get('tavernConversations')
     if(!source||!catalog)throw Error('CLEAN_BRANCH_SOURCE_UNAVAILABLE')
     await catalog.ready
@@ -118,7 +195,9 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     if(!deps.readInputRecoveryDiagnostic||!deps.readMainModelSelection||!deps.captureCleanBranchSource)
       throw Error('CLEAN_BRANCH_OWNERS_UNAVAILABLE')
     const diagnostic=deps.readInputRecoveryDiagnostic(source.id)
-    if(!diagnostic||diagnostic.sourceKind!=='story'||!['unknown','stopped'].includes(diagnostic.status))
+    observeDiagnostic?.(diagnostic)
+    if(!diagnostic||diagnostic.sourceKind!=='story'||!['unknown','stopped'].includes(diagnostic.status)
+      ||diagnostic.stop?.code==='INPUT_PROVIDER_FAILED')
       throw Error('CLEAN_BRANCH_FAILED_INPUT_REQUIRED')
     const events=eventsOf(source),completed=events.findLast(isCompletedTurnEnd)
     if(!completed)throw Error('CLEAN_BRANCH_COMPLETED_BOUNDARY_MISSING')
@@ -140,8 +219,8 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     return {source,sourceRead,model,diagnostic,completedBoundary,completedTurnEndSha256,nativeThroughSeq,
       selectionRevision:selection.revision,revision,assertBeforeReserve}
   }
-  async function inspectCleanBranch(sessionId:string):Promise<CleanBranchInspection> {
-    const observed=await captureCleanInspection(sessionId)
+  async function inspectCleanBranch(sessionId:string,observeDiagnostic?:(diagnostic:RecoveryDiagnostic)=>void):Promise<CleanBranchInspection> {
+    const observed=await captureCleanInspection(sessionId,observeDiagnostic)
     const existing=existingCleanOperation(sessionId,observed.diagnostic)
     if(existing?.clean)return {ok:true,branchId:sessionId,operationId:existing.operationId,
       revision:existing.clean.expectedRevision,selectionRevision:existing.clean.selectionRevision,
@@ -152,9 +231,25 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
       selectionRevision:observed.selectionRevision,diagnostic:observed.diagnostic,
       completedBoundary:observed.completedBoundary,model:observed.model}
   }
+  async function inspectMainRecovery(source:BranchRouteSession) {
+    let diagnostic:RecoveryDiagnostic|undefined
+    try {return {...await inspectCleanBranch(source.id,value=>{diagnostic=value}),canPrepare:true,reason:null}}
+    catch(error) {
+      const reason=error instanceof Error?error.message:''
+      if(!['CLEAN_BRANCH_SOURCE_UNAVAILABLE','CLEAN_BRANCH_MAIN_NOT_IDLE','CLEAN_BRANCH_OWNERS_UNAVAILABLE',
+        'CLEAN_BRANCH_FAILED_INPUT_REQUIRED','CLEAN_BRANCH_COMPLETED_BOUNDARY_MISSING'].includes(reason))throw error
+      assertStoryBranchActive(source)
+      const completed=eventsOf(source).findLast(isCompletedTurnEnd)
+      return {ok:true,branchId:source.id,canPrepare:false,reason,operationId:null,revision:null,
+        diagnostic:diagnostic===undefined?deps.readInputRecoveryDiagnostic?.(source.id)??null:diagnostic,
+        completedBoundary:completed?{turn:completed.data?.turn??null,turnEndSeq:completed.seq}:null,
+        model:deps.readMainModelSelection?.(source)??null}
+    }
+  }
   const sameFailedInput=(saved:CleanBranchInspection['diagnostic']|undefined,
     current:CleanBranchInspection['diagnostic']|null|undefined)=>
     !!current&&current.sourceKind==='story'&&['unknown','stopped'].includes(current.status)
+    &&current.stop?.code!=='INPUT_PROVIDER_FAILED'
     &&saved?.preparationId===current.preparationId&&saved.attemptGeneration===current.attemptGeneration
 
   function existingCleanOperation(sessionId:string,diagnostic:CleanBranchInspection['diagnostic']) {
@@ -285,8 +380,7 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     if(!catalog)return null // Compatibility for non-web fixtures/older hosts.
     await catalog.ready
     await catalog.reserve({sourceSessionId:operation.anchor.sourceSessionId,childSessionId:child.id,
-      operationId:operation.operationId,kind:operation.kind === 'opening-regenerate' ? 'regenerate' : operation.kind,
-      sourceHash:recordSha256(operation.anchor)})
+      operationId:operation.operationId,kind:operation.kind === 'opening-regenerate' ? 'regenerate' : operation.kind})
     return catalog.markReady(child.id)
   }
   async function failWorldlineCatalog(operation: StoredBranchOperation) {
@@ -419,7 +513,7 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                 return jsonResponse(200, {ok: true, operationId, kind: 'opening-regenerate',
                   previousTurnEndSeq: null, sourceTurn: 1, requiresPrompt: false})
               }
-              await reconcileCanonicalPlayerVariants(source, buildForkLookupIndex(source))
+              await reconcileCanonicalPlayerVariants(source)
               const kind = body?.kind === 'player-edit' || body?.kind === 'edit'
                 ? 'player-edit'
                 : body?.kind === 'delete-user'
@@ -446,7 +540,7 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                 if (requestedUserSeq === null) {
                   return jsonResponse(400, { ok: false, error: '缺少玩家消息 seq，无法恢复失败轮次' })
                 }
-                const playerContext = userForkContext(source, requestedUserSeq)
+                const playerContext = userForkContext(source, requestedUserSeq, false)
                 const recovery = (kind !== 'delete-user' || !playerContext.followingAssistant)
                   ? locatePlayerRecoveryTarget(source, requestedUserSeq, playerContext)
                   : null
@@ -629,7 +723,6 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
               if (initial.kind === 'regenerate' && promptText !== initial.anchor.promptText) {
                 return jsonResponse(409, { ok: false, error: '重新生成必须复用原玩家消息；需要修改请使用编辑按钮' })
               }
-              const promptSha256 = sha256(promptText)
               let operation
               try {
                 operation = await updateOperation(operationKey, (current) => {
@@ -641,7 +734,7 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                   const sameIdentity =
                     String(record.childSessionId ?? '') === child.id &&
                     String(record.requestId ?? '') === requestId &&
-                    String(record.promptSha256 ?? sha256(String(record.promptText ?? ''))) === promptSha256
+                    (record.promptText ?? '') === promptText
                   if (state === 'registering' || state === 'registered') {
                     if (!sameIdentity) throw new Error('同一分支操作已由不同的会话或请求占用')
                     return record
@@ -656,7 +749,6 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                     childSessionId: child.id,
                     requestId,
                     promptText,
-                    promptSha256,
                     registeringAt: Date.now(),
                   }
                 })
@@ -938,6 +1030,10 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
               if (body?.role === 'user') {
                 const seq = Number(body?.seq)
                 if (!Number.isSafeInteger(seq) || seq < 0) return jsonResponse(400, { ok: false, error: '玩家消息 seq 无效' })
+                if(body.schemaTaskEdit&&request.headers.get('x-nexttavern-save-progress')==='current') {
+                  return sharedPlayerSaveResponse(onCurrentSaved=>
+                    replaceUserText(session,seq,text,body.schemaTaskEdit,0,undefined,onCurrentSaved))
+                }
                 const result = await replaceUserText(session, seq, text,body.schemaTaskEdit)
                 return jsonResponse(200, { ok: true, ...result })
               }
@@ -946,42 +1042,11 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
 
             return jsonResponse(400, { ok: false, error: `未知 branch action: ${action}` })
           } catch (error) {
-            const message = String((error as BranchRouteError | null)?.message ?? error)
-            const cleanBusinessCode=cleanBranchBusinessFailures.has(message)?message:undefined
-            let status = cleanBusinessCode?409:(error as BranchRouteError | null)?.code === 'ROLEPLAY_NOT_STORY' ? 400 : 500
-            // These decisions cannot succeed by resending the same saved intent.
-            // Keep transport/unknown outcomes retryable through the existing client.
-            switch (message) {
-              case 'SCHEMA_TASK_EDIT_INVALID':
-              case 'SCHEMA_TASK_EDIT_TARGET_REQUIRED':
-              case 'SCHEMA_USER_EDIT_RECOVERY_INVALID':
-                status = 400
-                break
-              case 'SCHEMA_TASK_EDIT_ARTIFACT_CHANGED':
-              case 'SCHEMA_TASK_EDIT_OPERATION_CONFLICT':
-              case 'SCHEMA_TASK_EDIT_BASIS_CHANGED':
-              case 'SCHEMA_TASK_EDIT_NOT_APPLIED':
-              case 'SCHEMA_TASK_EDIT_PENDING':
-              case 'SCHEMA_MAINTENANCE_REVISION_REQUIRED':
-              case 'SCHEMA_SUFFIX_EDIT_REFUSED':
-              case 'SCHEMA_TASK_EDIT_FANOUT_BASIS_UNAVAILABLE':
-              case 'SCHEMA_TASK_EDIT_FANOUT_TARGET_UNPROVEN':
-              case 'SCHEMA_TASK_EDIT_FANOUT_PENDING':
-              case 'SCHEMA_USER_EDIT_RECOVERY_SAVE_UNPROVEN':
-              case 'SCHEMA_USER_EDIT_RECOVERY_REQUEST_UNPROVEN':
-              case 'SCHEMA_USER_EDIT_RECOVERY_TARGET_UNPROVEN':
-              case 'SCHEMA_USER_EDIT_RECOVERY_OPERATION_CONFLICT':
-              case 'SCHEMA_USER_EDIT_RECOVERY_SAVE_CHANGED':
-              case 'SCHEMA_USER_EDIT_RECOVERY_UNAVAILABLE':
-              case 'SCHEMA_USER_EDIT_RECOVERY_FENCE_CHANGED':
-                status = 409
-                break
-            }
-            return jsonResponse(status, { ok: false, error: message,...cleanBusinessCode?{code:cleanBusinessCode}:{} })
+            return branchFailure(error)
           }
         },
       }),
     'roleplay: route native branch'
   )
-  return {inspectCleanBranch,prepareCleanBranch,cleanBranchStatus}
+  return {inspectCleanBranch,inspectMainRecovery,prepareCleanBranch,cleanBranchStatus}
 }

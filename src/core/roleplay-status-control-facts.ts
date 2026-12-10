@@ -21,7 +21,7 @@ export interface StatusControlFactsReadV1 {
   assertCurrent():void
 }
 export interface StatusControlFactsDependenciesV1 {
-  readonly table:Pick<StatusTable,'get'|'entries'>
+  readonly table:Pick<StatusTable,'get'|'entries'|'entriesPrefix'>
   readonly sessionForRowFacts:((id:string)=>StatusSession|null|undefined)|undefined
   /** Owner disposal/dependency identity only; never a Source/live scope check. */
   readonly assertOwnerAvailable:()=>void
@@ -188,14 +188,15 @@ function obligation(raw:unknown,sid:string):Data {
   return raw
 }
 export function createRoleplayStatusControlFactsV1(deps:StatusControlFactsDependenciesV1) {
-  const table=deps.table,get=table.get,entries=table.entries,lookup=deps.sessionForRowFacts,
+  const table=deps.table,get=table.get,entries=table.entries,entriesPrefix=table.entriesPrefix,lookup=deps.sessionForRowFacts,
     assertOwnerAvailable=deps.assertOwnerAvailable
   function readOwnedStatusControlFacts(session:StatusSession):StatusControlFactsReadV1 {
     if(!lookup)fail('STATUS_CONTROL_ACTUAL_READERS_REQUIRED')
     const sid=session.id
     const assertIdentity=()=>{
       assertOwnerAvailable()
-      if(deps.table!==table||table.get!==get||table.entries!==entries||deps.sessionForRowFacts!==lookup
+      if(deps.table!==table||table.get!==get||table.entries!==entries||table.entriesPrefix!==entriesPrefix
+        ||deps.sessionForRowFacts!==lookup
         ||deps.assertOwnerAvailable!==assertOwnerAvailable||lookup(sid)!==session||session.id!==sid||!id(sid)) {
         fail('STATUS_CONTROL_OWNER_CHANGED')
       }
@@ -203,7 +204,7 @@ export function createRoleplayStatusControlFactsV1(deps:StatusControlFactsDepend
     assertIdentity()
     function namespace():Map<string,{value:unknown;sha256:string}> {
       const rows=new Map<string,{value:unknown;sha256:string}>(),budget={bytes:0,nodes:0}
-      for(const [key,raw] of entries.call(table)) {
+      for(const [key,raw] of entriesPrefix?.call(table,sid+'__')??entries.call(table)) {
         if(typeof key!=='string'||!key.startsWith(sid+'__'))continue
         if(rows.size>=16_384||rows.has(key))fail('STATUS_CONTROL_NAMESPACE_LIMIT_OR_DUPLICATE')
         const value=strictData(raw,budget),actual=get.call(table,key)

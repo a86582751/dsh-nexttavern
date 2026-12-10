@@ -1,5 +1,5 @@
 import type * as ReactAPI from 'react';
-import type { createRoleplayActions, SchemaTaskEditMode } from './session-actions.js';
+import type { createRoleplayActions, MessageActionView, SchemaTaskEditMode } from './session-actions.js';
 import type { StateReply } from './state-store.js';
 interface BranchGroup {
     currentOrdinal?: number;
@@ -25,6 +25,7 @@ function messageActionError(error: unknown): string {
         SCHEMA_TASK_EDIT_FANOUT_BASIS_UNAVAILABLE: '关联世界线暂不可用，请刷新分支后重新保存。',
         SCHEMA_TASK_EDIT_FANOUT_TARGET_UNPROVEN: '关联世界线的玩家消息暂不可用，请刷新分支后重新保存。',
         SCHEMA_TASK_EDIT_FANOUT_PENDING: '关联世界线仍在生成，请等待完成后再保存。',
+        AUTHOR_HOST_HISTORY_UNAVAILABLE: '当前安装缺少重算这段剧情所需的作者执行器。保存尚未完成，草稿已保留。',
     };
     return editErrors[message] ?? message;
 }
@@ -94,11 +95,13 @@ type EditorProps = {
 });
 interface UserActionProps {
     sessionId: string;
+    sourceView?: MessageActionView;
     seq?: number | string;
     text?: string;
 }
 interface AssistantActionProps {
     sessionId: string;
+    sourceView?: MessageActionView;
     turn?: number;
     messageId?: string;
     text?: string;
@@ -408,6 +411,7 @@ export function createMessageActionComponents({
         const [state, reload] = useRoleplayState(sessionId);
         const [busy, setBusy] = React.useState(false);
         const [editDraft, setEditDraft] = React.useState<{text: string; conflict: boolean} | null>(null);
+        const [syncingTargets,setSyncingTargets] = React.useState(0);
         if (state === null || state?.preset !== 'roleplay')
             return React.createElement('span');
         const info = state?.userActionsBySeq?.[String(seq)] ?? null;
@@ -447,17 +451,31 @@ export function createMessageActionComponents({
                     setEditDraft(null);
             },
             onSave: (text) => perform(async () => {
-                await replaceMessage({
-                    sessionId, role: 'user', seq, text,
-                    schemaTaskEdit: {schemaVersion: 1, suffix: 'retain'},
-                });
+                let savedHere = false;
+                try {
+                    await replaceMessage({
+                        sessionId, role: 'user', seq, text,
+                        schemaTaskEdit: {schemaVersion: 1, suffix: 'retain'},
+                        onCurrentSaved: total => {
+                            savedHere = true;
+                            setEditDraft(null);
+                            setSyncingTargets(total);
+                        },
+                    });
+                } catch (error) {
+                    if (savedHere) throw Error('当前世界线已保存。' + messageActionError(error));
+                    throw error;
+                } finally {
+                    setSyncingTargets(0);
+                }
                 setEditDraft(null);
                 await reload();
-                toast('已保存到当前玩家分支；Agent 回复保持不变');
+                toast('玩家消息已保存到全部关联世界线');
             }),
             onSend: (text) => perform(async () => {
                 await forkAndPrompt({
                     sourceSessionId: sessionId,
+                    sourceView: props.sourceView ?? 'chat',
                     userSeq: seq,
                     kind: 'player-edit',
                     editedText: text,
@@ -491,7 +509,8 @@ export function createMessageActionComponents({
             });
         }), {
             disabled: busy || (!info?.assistantMessageId && !info?.canTruncate)
-        })), editor);
+        })), syncingTargets > 0 ? React.createElement('span', {role:'status', className:'dsh-rp-save-status'},
+            `当前世界线已保存，正在同步关联世界线（共 ${syncingTargets} 条）`) : null, editor);
     }
     function AssistantActions(props: AssistantActionProps) {
         const sessionId = props.sessionId;
@@ -594,6 +613,7 @@ export function createMessageActionComponents({
                 seq: state!.programmaticOpeningActionAnchor!.seq
             }) : forkAndPrompt({
                 sourceSessionId: sessionId,
+                sourceView: props.sourceView ?? 'chat',
                 messageId: recoveryAvailable ? undefined : messageId || undefined,
                 userSeq: recoveryAvailable ? recoverySeq : undefined,
                 kind: 'regenerate'

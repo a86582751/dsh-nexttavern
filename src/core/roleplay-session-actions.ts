@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto'
 import { keyOf, rollLogEntries, rollLogRecord } from './roleplay-data.js'
+import { recordsAtPrefix } from './roleplay-storage.js'
 import { lastSeq } from './roleplay-context.js'
 import { renderWorldbookEntry } from './roleplay-author-context.js'
 import type { SessionActionDependencies, SessionCommandDependencies } from './roleplay-session-actions-types.js'
@@ -141,8 +142,8 @@ export function registerSessionCommands({ctx, T, isRoleplaySession, startExportJ
         const prefix = `${session.id}__`
         const q = (invocation.rawInput ?? '').trim().toLowerCase()
         const out = []
-        for (const [k, v] of T.worldbook.entries()) {
-          if (!k.startsWith(prefix) || !v) continue
+        for (const [, v] of recordsAtPrefix(T.worldbook,prefix)) {
+          if (!v) continue
           if (q && !`${v.id} ${v.name} ${(v.keywords ?? []).join(' ')}`.toLowerCase().includes(q)) continue
           out.push(renderWorldbookEntry(v))
         }

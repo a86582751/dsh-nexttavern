@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import {registerHooks} from 'node:module'
+import path from 'node:path'
+import {pathToFileURL} from 'node:url'
 import { createRoleplayActions } from '../lib/ui/session-actions.js'
 import { installSchemaTestDependencies } from './mvu-schema-test-dependencies-fixture.mts'
 import { resolveConversationExecution } from '../lib/ui/conversation-projection.js'
@@ -88,7 +91,11 @@ function actionHarness(handler, options={}) {
   return {controller,calls,events,waits}
 }
 const registration={operationId:'operation',childSessionId:'child',requestId:'request',promptText:'story'}
-{
+for(const failure of [
+  {protocolFailure:{code:'REQUEST_MATERIAL_ROLE_POSITION_REJECTED',requestDispatched:true,recovery:'clean-worldline',
+    reason:'System messages must be first'}},
+  {incompleteTurnRecovery:{code:'INPUT_COMPLETION_TURN_NOT_COMPLETED',attemptId:'partial-input'}},
+]){
   const closeDependencies=installSchemaTestDependencies()
   let createActivityComponents
   try {({createActivityComponents}=await import('../lib/ui/activity-view.js'))}
@@ -117,12 +124,11 @@ const registration={operationId:'operation',childSessionId:'child',requestId:'re
     openPreparedWorldline:h.controller.openSessionPreservingView})
   const render=()=>{
     hook=0
-    const banner=ActivityBanner({activity:{sessionId:'source',running:false,protocolFailure:{
-      code:'REQUEST_MATERIAL_ROLE_POSITION_REJECTED',requestDispatched:true,recovery:'clean-worldline',
-      reason:'System messages must be first'}}})
+    const banner=ActivityBanner({activity:{sessionId:'source',running:false,...failure}})
     return banner.children.find(node=>node?.props?.className==='rp-protocol-failure-actions').children
   }
   const button=(label)=>render().find(node=>node?.type==='button'&&node.children.includes(label))
+  assert.equal(Boolean(button('切换主模型渠道')),Boolean(failure.protocolFailure))
   assert.equal(button('切换到新世界线'),undefined)
   await button('准备干净世界线').props.onClick()
   assert.ok(!h.events.some(event=>event[0]==='open'))
@@ -247,7 +253,7 @@ const registration={operationId:'operation',childSessionId:'child',requestId:'re
   assert.equal(h.calls.length,2)
   assert.deepEqual(h.calls[0],h.calls[1],'route retry repeats the exact idempotent request')
   assert.deepEqual(h.waits,[220])
-  assert.deepEqual(h.events,[['wake','child'],['wake','child']])
+  assert.deepEqual(h.events,[['wake','child']])
 }
 for(const status of [404,409]) {
   const h=actionHarness(()=>({http:status,ok:false,error:'durable failure'}))
@@ -274,6 +280,7 @@ for(const recovered of [true,false]) {
 function branchReply(body) {
   if(body.action==='prepare')return {ok:true,operationId:'operation',promptText:'original'}
   if(body.action==='create-worldline')return {ok:true,childSessionId:'child'}
+  if(body.action==='generation-requirement')return {ok:true,kind:'generation-requirement',requiresReader:false}
   if(body.action==='operation-status')return {ok:true,status:'completed'}
   return {ok:true}
 }
@@ -316,7 +323,7 @@ for(const response of ['lost','rejected']) {
   const h=actionHarness(body=>body.action==='register'?Error('offline'):body.action==='operation-status'?{ok:true,status:'pending',registered:false}:branchReply(body))
   await assert.rejects(h.controller.forkAndPrompt({sourceSessionId:'source',kind:'regenerate'}),error=>error.operationStateUnknown===true)
   assert.equal(h.calls.some(b=>b.action==='abort'),false,'unknown registration must preserve the worldline')
-  assert.deepEqual(h.events.filter(e=>e[0]==='open'),[['open','source']])
+  assert.deepEqual(h.events.filter(e=>e[0]==='open'),[])
 }
 {
   const h=actionHarness(branchReply)
@@ -336,13 +343,77 @@ for(const changed of [true,false]) {
 }
 console.log('conversation-actions=ok (idempotent registration, admission recovery, abort race, draft transfer, maintenance)')
 
+// Exercise the shipped Workspace action and Client Session owner with the
+// actual Cordis event. Only the remote fork and rename outcomes are controlled.
+{
+  const {ownedPackages}=await import('./plugin-owned-packages-fixture.mts')
+  const packages=await ownedPackages(['session-controller','ui-workspace'])
+  const {Context}=await packages.load('@deepseek-ai/cordis')
+  const ctx=new Context()
+  // Workspace tree's emitted empty import references a browser-only entry.
+  // That type-only edge needs no runtime module in this Node fixture.
+  const hook=registerHooks({resolve:(name,context,next)=>next(
+    name==='@deepseek-ai/dsh-api-session-controller/client'&&context.parentURL?.endsWith('/client/tree.js')
+      ?'data:text/javascript,export%20{}':name,context)})
+  try {
+    const loadComponent=(name,entry)=>import(pathToFileURL(path.join(
+      path.dirname(packages.require.resolve(name+'/package.json')),entry)).href)
+    const {ClientSessions}=await loadComponent('dsh-nexttavern-session-controller','lib/client/sessions/service.js')
+    const {UiWorkspaceService}=await loadComponent('dsh-nexttavern-ui-workspace','lib/client/navigation.js')
+    const {visibleSessionIds}=await loadComponent('dsh-nexttavern-ui-workspace','lib/client/tree.js')
+    const renameStarted=Promise.withResolvers(),renameReply=Promise.withResolvers()
+    const sessions=new ClientSessions(ctx,{session:{
+      fork:async ({sessionId,atSeq})=>{
+        if(sessionId==='source')return {ok:true,value:{sessionId:'child'}}
+        if(sessionId==='ordinary')return {ok:true,value:{sessionId:atSeq===undefined?'plain-child':'early-child'}}
+        return {ok:false,error:{code:'session/no-completed-turn',message:'No completed turn'}}
+      },
+      rename:async (request)=>{renameStarted.resolve(request);return renameReply.promise},
+    }})
+    sessions.handleSessionAdded({sessionId:'source',cwd:'D:/fixture',running:false,blank:false,
+      agentAvailable:true,updatedAt:1,projections:{kind:'cached',values:{title:'Original'}}})
+    await Promise.resolve()
+    const workspace=new UiWorkspaceService(ctx,{}, {list:{
+      subscribe:()=>()=>{},getSnapshot:()=>({phase:'pending',items:[],archivedSessionIds:[]}),
+    }},sessions,{},()=>{})
+    const visible=()=>visibleSessionIds(sessions.list.getSnapshot(),[],'show')
+    const children=[]
+    const stop=ctx.on('session-controller/client-forked',childId=>{
+      assert.ok(sessions.list.getSnapshot().ids.includes(childId))
+      children.push(childId)
+    })
+    const attempt=workspace.forkSession('source')
+    const rename=await Promise.race([renameStarted.promise,attempt.then(()=>undefined)])
+    assert.deepEqual(rename,{sessionId:'child',title:'Original (1)'})
+    assert.deepEqual(children,['child'])
+    assert.ok(visible().includes('child'),'an acknowledged completed turn already has a visible Workspace row')
+    renameReply.resolve({ok:false,error:{code:'session/title-rejected',message:'Fixture rename refused'}})
+    await assert.rejects(attempt,/fork child rename failed/)
+    assert.ok(visible().includes('child'),'the Workspace row remains visible after rename refusal')
+    await assert.rejects(workspace.forkSession('missing'),/session\/no-completed-turn/)
+    assert.deepEqual(children,['child'])
+    stop()
+    sessions.handleSessionAdded({sessionId:'ordinary',cwd:'D:/fixture',running:false,
+      blank:false,agentAvailable:true,updatedAt:1})
+    await workspace.forkSession('ordinary')
+    assert.ok(visible().includes('plain-child'),'Workspace works without a sidebar listener')
+    await sessions.fork({sessionId:'ordinary',atSeq:0})
+    assert.ok(sessions.list.getSnapshot().ids.includes('early-child'),'the exact cut is addressable after ACK')
+    assert.ok(!visible().includes('early-child'),'an explicit cut before the first turn remains a hidden blank row')
+  }finally {
+    hook.deregister()
+    try {await ctx.fiber.dispose()} finally {packages.close()}
+  }
+}
+console.log('ordinary-fork=ok (workspace dispatch, durable child before failed rename, fork refusal)')
+
 // Exercise the extracted catalog through the same factory used by apply.
 // Timers are deterministic; no real browser, network or polling delay is needed.
 {
   const originals = Object.fromEntries(['fetch','window','document','setTimeout','clearTimeout','setInterval','clearInterval'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]))
   const originalNow = Date.now
   const timers = new Map(), refs = [], effects = []
-  let timerId = 0, now = 20000, fetches = 0, refIndex = 0, effectIndex = 0, snapshot, unsubscribe
+  let timerId = 0, now = 20000, fetches = 0, notifications = 0, refIndex = 0, effectIndex = 0, snapshot, unsubscribe
   const surface = () => {
     const listeners = new Map()
     return {
@@ -353,10 +424,12 @@ console.log('conversation-actions=ok (idempotent registration, admission recover
   }
   const windowStub = surface(), documentStub = surface()
   const catalog = revision => ({ schemaVersion:1, ok:true, revision, worldlines:{}, conversations:{} })
+  let httpCatalog = catalog(1)
   let native = { ids:['root'], current:null }
   const React = {
     useCallback: callback => callback,
-    useSyncExternalStore(subscribe, getSnapshot) { snapshot = getSnapshot; unsubscribe ??= subscribe(() => {}); return getSnapshot() },
+    useMemo: calculate => calculate(),
+    useSyncExternalStore(subscribe, getSnapshot) { snapshot = getSnapshot; unsubscribe ??= subscribe(() => {notifications++}); return getSnapshot() },
     useRef(value) { const index=refIndex++; return refs[index] ??= { current:value } },
     useEffect(setup, dependencies) {
       const index=effectIndex++, prior=effects[index]
@@ -369,7 +442,7 @@ console.log('conversation-actions=ok (idempotent registration, admission recover
   }
   try {
     globalThis.window=windowStub; globalThis.document=documentStub
-    globalThis.fetch=async () => { fetches++; return { ok:true, json:async()=>catalog(1) } }
+    globalThis.fetch=async () => { fetches++; return { ok:true, json:async()=>httpCatalog } }
     Date.now=()=>now
     globalThis.setTimeout=(run, delay)=>{ const id=++timerId; timers.set(id,{run,delay,interval:false}); return id }
     globalThis.setInterval=(run, delay)=>{ const id=++timerId; timers.set(id,{run,delay,interval:true}); return id }
@@ -377,14 +450,22 @@ console.log('conversation-actions=ok (idempotent registration, admission recover
     const presentation=createConversationPresentation({React,sessionsService:{list:{getSnapshot:()=>native}},toast:()=>{},errorMessage:String})
     await Promise.all([presentation.loadConversations(),presentation.loadConversations()])
     assert.equal(fetches,1,'concurrent catalog reads share the in-flight request')
-    presentation.acceptConversations(catalog(4))
+    const currentCatalog = {...catalog(4),conversations:{root:{activeSessionId:'selected'}}}
+    presentation.acceptConversations(currentCatalog, ['root','selected'])
+    const stale = {...catalog(1),sideChatSessionIds:['new-side']}
+    httpCatalog = stale
     const render=()=>{
       refIndex=0; effectIndex=0
       return presentation.TavernWorkspacePresentation({browserProps:{useSessions:select=>select(native),useWorkspaces:select=>select({}),open:()=>{},forkSession:()=>{},searchSessions:async()=>({})},renderDefault:props=>props})
     }
     const flush=()=>new Promise(resolve=>setImmediate(resolve))
     render(); await flush()
-    assert.equal(snapshot().value.revision,4,'a late older response cannot replace a newer accepted catalog')
+    assert.equal(snapshot().value,currentCatalog,'a late older response preserves the selected worldline catalog')
+    assert.deepEqual(snapshot().knownIds,['root','selected'],'a late older response preserves the newer native ID snapshot')
+    assert.deepEqual(render().presentationGroups[0].sessionIds,['new-side'],'a committed side Session groups even when returned with an older worldline revision')
+    assert.equal(notifications,1,'new side membership invalidates the sidebar')
+    presentation.acceptConversations(stale)
+    assert.equal(notifications,1,'a duplicate side membership does not invalidate the sidebar')
     const afterInitial=fetches
     for (let i=0;i<3;i++) { now+=100; native={...native,ids:[...native.ids,String(i)]}; render() }
     assert.equal(fetches,afterInitial)
@@ -398,6 +479,45 @@ console.log('conversation-actions=ok (idempotent registration, admission recover
     assert.equal(fetches,afterInitial+2,'hidden documents do not poll')
     documentStub.hidden=false; documentStub.listeners.get('visibilitychange')(); await flush()
     assert.equal(fetches,afterInitial+3,'becoming visible reads immediately')
+
+    // A real Native sidebar row may exist before the catalog's next read. Only
+    // the Workspace action's confirmed child can bypass that wait.
+    httpCatalog=currentCatalog
+    await presentation.loadConversations()
+    const inFlightResponse=Promise.withResolvers(), beforeForkReads=fetches
+    globalThis.fetch=async()=>{ fetches++; return {ok:true,json:()=>inFlightResponse.promise} }
+    const inFlight=presentation.loadConversations()
+    native={...native,ids:[...native.ids,'ordinary-child','second-child','pending-worldline'],byId:{
+      root:{updatedAt:1},'ordinary-child':{updatedAt:2,parentSessionId:'root'},
+      'second-child':{updatedAt:3,parentSessionId:'root'},'pending-worldline':{updatedAt:4,parentSessionId:'root'},
+    }}
+    const visibleIds=()=>render().useSessions(state=>state.ids)
+    assert.deepEqual(visibleIds(),['root'])
+    const beforeForkNotifications=notifications
+    presentation.recordOrdinaryFork('ordinary-child')
+    presentation.recordOrdinaryFork('ordinary-child')
+    presentation.recordOrdinaryFork('second-child')
+    await Promise.resolve()
+    assert.deepEqual(visibleIds(),['root','ordinary-child','second-child'])
+    assert.equal(notifications,beforeForkNotifications+1,'one batch of fork acknowledgements updates the sidebar once')
+    assert.equal(fetches,beforeForkReads+1,'the acknowledged row appears before the pending catalog response')
+    inFlightResponse.resolve(currentCatalog)
+    await inFlight
+    assert.deepEqual(visibleIds(),['root','ordinary-child','second-child'],
+      'a catalog request started earlier cannot hide the confirmed rows')
+    assert.equal(notifications,beforeForkNotifications+1,'accepting the same catalog does not repeat the batch notification')
+
+    const cold=createConversationPresentation({React,sessionsService:{list:{getSnapshot:()=>native}},toast:()=>{},errorMessage:String})
+    const reloadCatalog={...currentCatalog,worldlines:{'pending-worldline':{conversationId:'root',status:'ready'}}}
+    globalThis.fetch=async()=>({ok:true,json:async()=>reloadCatalog})
+    await cold.loadConversations()
+    const reloaded=cold.TavernWorkspacePresentation({browserProps:{useSessions:select=>select(native),useWorkspaces:select=>select({}),
+      open:()=>{},forkSession:()=>{},searchSessions:async()=>({})},renderDefault:props=>props})
+    assert.deepEqual(reloaded.useSessions(state=>state.ids),['root','ordinary-child','second-child'],
+      'cold projection needs only the ordinary Native rows')
+    native={...native,ids:native.ids.filter(id=>id!=='ordinary-child'&&id!=='second-child')}
+    assert.deepEqual(visibleIds(),['root'],'the Native list still owns which rows exist')
+
     now+=100; native={...native,ids:[...native.ids,'cleanup']}; render()
     for (const effect of effects) effect.cleanup?.()
     unsubscribe()

@@ -1,8 +1,10 @@
 // Generated from runtime/alpha3/src/core/roleplay-worldlines.ts; edit the TypeScript source.
 import { randomUUID } from 'node:crypto';
 import { recordSha256 } from './roleplay-data.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 import { completedAssistantReceiptForTurn } from './roleplay-context.js';
 import { createWorldlineSurface, createWorldlineNativeHistory } from './roleplay-worldline-surface.js';
+import { isUnpublishedFailedPlayerReservation } from './roleplay-worldline-player-save.js';
 import { activeOpeningSource } from './roleplay-import.js';
 import { tavernSourceOwnedRecordKeysV1 } from './roleplay-tavern-source-inheritance-data.js';
 import { provenImportPreludeAssistants } from './tavern-task-retirement.js';
@@ -17,6 +19,8 @@ export function createRoleplayWorldlines(deps) {
     };
     const forkAnchorKey = (sessionId, messageId) => keyOf(sessionId, `fork-anchor-${sha256(messageId).slice(0, 24)}`);
     const forkPendingKey = (sessionId, groupId) => keyOf(sessionId, `fork-pending-${safeId(groupId)}`);
+    const assistantGroupId = (sessionId, messageId, contract) => `g-${sha256(`${sessionId}\0${messageId}${contract ? '\0' + contract : ''}`).slice(0, 32)}`;
+    const recoveryGroupId = (sessionId, userSeq) => `g-recovery-${sha256(`${sessionId}\0${userSeq}`).slice(0, 32)}`;
     const forkAnchorLockKey = (anchor) => {
         const sourceId = String(anchor?.sourceSessionId ?? '');
         const messageId = String(anchor?.sourceAssistantMessageId ?? '');
@@ -75,12 +79,11 @@ export function createRoleplayWorldlines(deps) {
     function requestUserEvent(session, requestId) {
         if (typeof requestId !== 'string' || !requestId)
             return null;
-        return [...surfaceEvents(session)].reverse().find((event) => event?.type === 'user/message' &&
+        return surfaceEvents(session).findLast((event) => event?.type === 'user/message' &&
             event.data?.source?.kind === 'user' &&
             String(event.data?.source?.rpcId ?? '') === requestId) ?? null;
     }
-    function currentSurfaceUserBefore(session, assistantEvent) {
-        const surface = surfaceEvents(session);
+    function currentSurfaceUserBefore(session, assistantEvent, surface = surfaceEvents(session)) {
         const assistantIndex = surface.findIndex((event) => Number(event?.seq) === Number(assistantEvent?.seq));
         if (assistantIndex < 0)
             return null;
@@ -161,12 +164,58 @@ export function createRoleplayWorldlines(deps) {
         }
         return ids;
     }
-    function buildForkLookupIndex(session) {
-        const lineage = new Set(sessionLineageIds(session));
-        const groups = [];
-        for (const [key, raw] of T.branch.entriesPrefix?.('fork-group-') ?? T.branch.entries()) {
-            if (!String(key).startsWith('fork-group-'))
+    function scopedForkGroupRows(subjects) {
+        const operations = deps.forkGroupOperations?.(subjects);
+        if (!operations || !T.branch.keysPrefix)
+            return undefined;
+        const candidates = new Set();
+        const add = (groupId) => {
+            if (typeof groupId === 'string' && groupId)
+                candidates.add(forkGroupKey(groupId));
+        };
+        const touched = new Set();
+        function scopedPointers(subject) {
+            if (touched.has(subject))
+                return;
+            touched.add(subject);
+            for (const key of T.branch.keysPrefix(keyOf(subject, 'fork-anchor-')))
+                add(T.branch.get(key)?.groupId);
+            const pending = keyOf(subject, 'fork-pending-');
+            for (const key of T.branch.keysPrefix(pending))
+                add(key.slice(pending.length));
+        }
+        for (const sid of subjects)
+            scopedPointers(sid);
+        for (const operationId of operations) {
+            const operation = T.branch.get(forkOperationKey(operationId)), anchor = operation?.anchor;
+            if (!operation || !anchor)
                 continue;
+            if (operation.groupId) {
+                add(operation.groupId);
+                continue;
+            }
+            // A group and its member can be durable before the pointer or operation
+            // ACK. The registered source address also covers a reused parent group.
+            const { sourceSessionId, sourceUserSeq, sourceAssistantMessageId } = anchor;
+            if (!sourceSessionId)
+                continue;
+            scopedPointers(sourceSessionId);
+            if (anchor.recoveryOnly && typeof sourceUserSeq === 'number')
+                add(recoveryGroupId(sourceSessionId, sourceUserSeq));
+            if (sourceAssistantMessageId) {
+                add(assistantGroupId(sourceSessionId, sourceAssistantMessageId));
+                add(assistantGroupId(sourceSessionId, sourceAssistantMessageId, anchor.openingOnly ? 'opening' : 'ordinary'));
+            }
+        }
+        return [...candidates].map(key => [key, T.branch.get(key)]);
+    }
+    function buildForkLookupIndex(session) {
+        const lineageIds = sessionLineageIds(session), lineage = new Set(lineageIds);
+        const groups = [];
+        const load = () => recordsAtPrefix(T.branch, 'fork-group-');
+        const keys = deps.forkGroupKeys?.(lineageIds, load, scopedForkGroupRows, T.branch.keys ? () => T.branch.keys() : undefined);
+        const rows = keys ? keys.map(key => [key, T.branch.get(key)]) : scopedForkGroupRows(lineageIds) ?? load();
+        for (const [, raw] of rows) {
             // Hydration clones all player variants. Unrelated conversations cannot
             // participate in this session's pointer recovery or failure navigation.
             if (!lineage.has(raw?.rootSessionId) && !lineage.has(raw?.anchor?.sourceSessionId) &&
@@ -194,8 +243,7 @@ export function createRoleplayWorldlines(deps) {
         // Recover an interrupted group-to-pointer write from the same ledger,
         // with or without a supplied lookup. One assistant can anchor both
         // contracts; default assistant navigation retains the opening siblings.
-        const groups = lookup?.groups ?? [...(T.branch.entriesPrefix?.('fork-group-') ?? T.branch.entries())]
-            .filter(([key]) => String(key).startsWith('fork-group-')).map(([, group]) => group);
+        const groups = (lookup ?? buildForkLookupIndex(session)).groups;
         for (const sessionId of lineage) {
             const hasMember = (candidate) => candidate.members?.some(member => (openingOnly !== undefined || !member.deleted)
                 && member.sessionId === sessionId && member.assistantMessageId === messageId);
@@ -221,7 +269,8 @@ export function createRoleplayWorldlines(deps) {
     function locateForkTarget(session, requestedMessageId) {
         const events = eventsOf(session);
         const wanted = String(requestedMessageId ?? '');
-        const currentAssistant = [...surfaceEvents(session)].reverse().find((event) => event?.type === 'assistant/message' && assistantMessageId(event) === wanted);
+        const surface = surfaceEvents(session);
+        const currentAssistant = surface.findLast((event) => event?.type === 'assistant/message' && assistantMessageId(event) === wanted);
         let assistantIndex = currentAssistant ? Number(currentAssistant.seq) : -1;
         if (assistantIndex < 0) {
             for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -240,30 +289,30 @@ export function createRoleplayWorldlines(deps) {
         // 正常回复的玩家输入与 assistant 在同一 turn；兼容旧版 /regenerate
         // 产生的“仅插件 steering、没有玩家消息”的伪分支：向前回溯最近一次真实
         // 玩家输入，并从那一轮之前重新建立原生分支。
-        let currentTurn = null;
-        const userCandidates = [];
-        for (let index = 0; index <= assistantIndex; index += 1) {
-            const event = events[index];
-            if (event?.type === 'turn/start')
-                currentTurn = Number(event.data?.turn);
-            if (event?.type !== 'user/message' || event.data?.source?.kind !== 'user')
-                continue;
-            const text = textOf(event.data?.content);
-            if (!text.trim())
-                continue;
-            userCandidates.push({ event, text, turn: currentTurn, index });
-        }
         const assistantTurn = Number(assistant.data?.turn);
-        const surfaceUser = currentSurfaceUserBefore(session, assistant);
-        const user = surfaceUser
-            ? {
-                event: surfaceUser.event,
-                text: surfaceUser.text,
-                turn: assistantTurn,
-                index: Number(surfaceUser.event.seq),
+        const surfaceUser = currentSurfaceUserBefore(session, assistant, surface);
+        let user;
+        if (surfaceUser) {
+            user = { ...surfaceUser, turn: assistantTurn, index: Number(surfaceUser.event.seq) };
+        }
+        else {
+            let currentTurn = null;
+            let sameTurn;
+            for (let index = 0; index <= assistantIndex; index += 1) {
+                const event = events[index];
+                if (event?.type === 'turn/start')
+                    currentTurn = Number(event.data?.turn);
+                if (event?.type !== 'user/message' || event.data?.source?.kind !== 'user')
+                    continue;
+                const text = textOf(event.data?.content);
+                if (!text.trim())
+                    continue;
+                user = { event, text, turn: currentTurn, index };
+                if (Number(currentTurn) === assistantTurn)
+                    sameTurn = user;
             }
-            : [...userCandidates].reverse().find((entry) => Number(entry.turn) === assistantTurn)
-                ?? userCandidates.at(-1);
+            user = sameTurn ?? user;
+        }
         if (!user)
             throw new Error('目标回复之前找不到真实玩家消息，无法安全重建分支');
         let turnStartIndex = -1;
@@ -360,7 +409,8 @@ export function createRoleplayWorldlines(deps) {
                         throw Object.assign(new Error('开场来源或原始消息已变化；暂不能重新生成'), { code: 'ROLEPLAY_SOURCE_CHANGED' });
                     return { schemaVersion: 1, importId: active.importId,
                         normalizedSha256: active.normalizedSha256, transactionId: active.transactionId,
-                        renderedText: program.renderedText, renderedSha256: program.renderedSha256 };
+                        renderedText: program.renderedText, renderedSha256: program.renderedSha256,
+                        ...program.candidate ? { candidate: program.candidate } : {} };
                 }
                 const stored = T.branch.get(keyOf(session.id, `opening-choice-${active.importId}`));
                 if (stored?.schemaVersion === 7)
@@ -383,7 +433,8 @@ export function createRoleplayWorldlines(deps) {
                     && sha256(intent.renderedText) === intent.renderedSha256;
                 return { schemaVersion: 1, importId: active.importId,
                     normalizedSha256: active.normalizedSha256, transactionId: active.transactionId,
-                    ...(selected ? { renderedText: intent.renderedText, renderedSha256: intent.renderedSha256 } : {}) };
+                    ...(selected ? { renderedText: intent.renderedText, renderedSha256: intent.renderedSha256,
+                        candidate: { index: intent.index, sourcePointer: intent.sourcePointer, sourceSha256: intent.sourceSha256 } } : {}) };
             })(),
         };
     }
@@ -391,8 +442,8 @@ export function createRoleplayWorldlines(deps) {
         const sourcePrefix = `${sourceId}__`;
         const childPrefix = `${childId}__`;
         for (const table of [T.cards, T.worldbook, T.rules, T.opening]) {
-            for (const [key, value] of table.entries()) {
-                if (key.startsWith(sourcePrefix) && value) {
+            for (const [key, value] of recordsAtPrefix(table, sourcePrefix)) {
+                if (value) {
                     await table.put(childPrefix + key.slice(sourcePrefix.length), cloneBranchRecord(value));
                 }
             }
@@ -439,7 +490,10 @@ export function createRoleplayWorldlines(deps) {
             if (eventsOf(child).some((event) => !setupOnly.has(event?.type)) || (child.surface?.nodes?.length ?? 0) > 0) {
                 throw new Error('首轮分支必须从空白会话创建');
             }
-            const existingMembership = [...T.branch.entries()].some(([key, value]) => {
+            const owned = deps.ownsReservation?.(child.id, source.id, operation.operationId);
+            // The catalog reserves this exact fresh child before Native creates it.
+            // Uncatalogued legacy registrations still resolve membership from storage.
+            const existingMembership = owned !== undefined ? !owned : [...T.branch.entries()].some(([key, value]) => {
                 if (key === forkOperationKey(operation.operationId))
                     return false;
                 if (tavernSourceOwnedRecordKeysV1(child.id).has(key))
@@ -481,14 +535,13 @@ export function createRoleplayWorldlines(deps) {
         const openingOnly = operation.anchor.openingOnly === true;
         const selectRegistrationGroup = (source) => {
             const pointer = forkPointerFor(source, messageId, null, openingOnly);
-            let groupId = pointer?.groupId ?? `g-${sha256(`${source.id}\0${messageId}`).slice(0, 32)}`;
+            let groupId = pointer?.groupId ?? assistantGroupId(source.id, messageId);
             let group = hydrateForkGroup(T.branch.get(forkGroupKey(groupId)));
             if (group && (group.anchor.openingOnly === true) !== openingOnly) {
                 // Preserve the occupied contract and its failed history. Both groups
                 // derive from the same canonical anchor and share its mutation lock.
                 const contract = openingOnly ? 'opening' : 'ordinary';
-                const anchorPair = `${group.anchor.sourceSessionId}\0${group.anchor.sourceAssistantMessageId}`;
-                groupId = `g-${sha256(`${anchorPair}\0${contract}`).slice(0, 32)}`;
+                groupId = assistantGroupId(group.anchor.sourceSessionId, group.anchor.sourceAssistantMessageId, contract);
                 group = hydrateForkGroup(T.branch.get(forkGroupKey(groupId)));
             }
             return { groupId, group };
@@ -711,12 +764,10 @@ export function createRoleplayWorldlines(deps) {
             || String(recovery.sourceUserMessageId ?? '') !== String(anchor.sourceUserMessageId ?? '')
             || String(recovery.promptText ?? '') !== String(anchor.promptText ?? ''))
             return false;
-        const candidates = [...T.branch.entries()]
-            .filter(([key, value]) => String(key).startsWith('fork-group-')
-            && value?.anchor?.recoveryOnly === true
+        const candidates = buildForkLookupIndex(source).groups
+            .filter(value => value?.anchor?.recoveryOnly === true
             && value.anchor.sourceSessionId === anchor.sourceSessionId
-            && Number(value.anchor.sourceUserSeq) === Number(anchor.sourceUserSeq))
-            .map(([, value]) => hydrateForkGroup(value)).filter(value => value !== null);
+            && Number(value.anchor.sourceUserSeq) === Number(anchor.sourceUserSeq));
         if (candidates.length !== 1)
             return false;
         const groupId = candidates[0].groupId;
@@ -788,7 +839,7 @@ export function createRoleplayWorldlines(deps) {
             : `recovery:${anchor.sourceSessionId}:${Number(anchor.sourceUserSeq)}`;
         return withForkMutationLock(lockKey, async () => {
             await bootstrapChildBranch(operation, child);
-            const groupId = membership?.group.groupId ?? `g-recovery-${sha256(`${anchor.sourceSessionId}\0${anchor.sourceUserSeq}`).slice(0, 32)}`;
+            const groupId = membership?.group.groupId ?? recoveryGroupId(anchor.sourceSessionId, anchor.sourceUserSeq);
             let group = hydrateForkGroup(T.branch.get(forkGroupKey(groupId)));
             const originalMember = (ordinal, playerVariantId, playerOrdinal) => ({
                 sessionId: anchor.sourceSessionId,
@@ -857,16 +908,28 @@ export function createRoleplayWorldlines(deps) {
                 : null;
             if (previousMember?.failed && !previousMember.assistantMessageId)
                 previousMember.deleted = false;
-            const createsPlayerVariant = operation.kind === 'player-edit' || operation.kind === 'player-edit-send' || operation.kind === 'edit';
+            const editsPlayer = operation.kind === 'player-edit' || operation.kind === 'player-edit-send' || operation.kind === 'edit';
             const original = group.members.find(member => isRecoverySourceMember(member, anchor, sourceEvent));
             const basePlayerVariantId = previousMember?.playerVariantId ?? original?.playerVariantId
                 ?? Object.keys(group.playerVariants)[0] ?? `${groupId}:player:1`;
+            const baseVariant = group.playerVariants[basePlayerVariantId];
+            // A shared save can advance all published siblings while the failed
+            // Native input remains available on its original line for recovery.
+            const retainedFailure = !editsPlayer && previousMember && isUnpublishedFailedPlayerReservation(previousMember)
+                && baseVariant?.currentSaveRef && baseVariant.schemaTaskEdit && baseVariant.text !== operation.promptText
+                && !Object.hasOwn(baseVariant.schemaTaskEdit.targets, source.id) ? previousMember : undefined;
+            const createsPlayerVariant = editsPlayer || !!retainedFailure;
             const playerVariantId = createsPlayerVariant ? `${groupId}:player:${randomUUID()}` : basePlayerVariantId;
             const playerOrdinal = createsPlayerVariant
                 ? Math.max(0, ...group.members.map(member => Number(member.playerOrdinal) || 0)) + 1
                 : Number(previousMember?.playerOrdinal ?? original?.playerOrdinal) || 1;
             if (createsPlayerVariant) {
                 group.playerVariants[playerVariantId] = { text: operation.promptText, revision: 1, updatedAt: Date.now() };
+                if (retainedFailure) {
+                    retainedFailure.playerVariantId = playerVariantId;
+                    retainedFailure.playerOrdinal = playerOrdinal;
+                    retainedFailure.playerTextRevision = 1;
+                }
             }
             else if (String(group.playerVariants[playerVariantId]?.text ?? '') !== String(operation.promptText ?? '')) {
                 // Schema-v1 members can have neither promptText nor a stored player
@@ -1240,7 +1303,7 @@ export function createRoleplayWorldlines(deps) {
         }
         return inherited;
     }
-    const { replaceAuthorMessageText, confirmAuthorMessageEdit, nativePlayerGroupsFor, readOwnedEditCompletionRows, replaceAssistantText, reconcileCanonicalPlayerVariants, userForkContext, locatePlayerRecoveryTarget, replaceUserText, recoverPlayerSave, } = createWorldlineSurface(deps, {
+    const { replaceAuthorMessageText, confirmAuthorMessageEdit, nativePlayerGroupsFor, readOwnedEditCompletionRows, replaceAssistantText, reconcileCanonicalPlayerVariants, playerMemberAddress, userForkContext, locatePlayerRecoveryTarget, replaceUserText, recoverPlayerSave, } = createWorldlineSurface(deps, {
         forkGroupKey, forkAnchorKey, forkAnchorLockKey, withForkMutationLock,
         nativeMessages, forkAssistantEvents,
         hydrateForkGroup, buildForkLookupIndex, forkPointerFor, groupMemberForSession,
@@ -1252,6 +1315,7 @@ export function createRoleplayWorldlines(deps) {
         storyBranchIsActive,
         assertStoryBranchActive,
         reconcileCanonicalPlayerVariants,
+        playerMemberAddress,
         buildForkLookupIndex,
         forkAssistantEvents,
         forkPlayerEvents,

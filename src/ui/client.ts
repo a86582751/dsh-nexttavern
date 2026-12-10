@@ -6,6 +6,7 @@ import type { SessionList, SessionSummary } from './conversation-projection.js'
 import type { PanelDraft } from './panel-state.js'
 import {createSideChat, type SideChatSessions, type SideChatRenderScope, type SideChatMenu} from './side-chat.js'
 import {createExtensionFailureDialog} from './extension-failure-dialog.js'
+import {preserveCardPngComposerUploads,type CardComposerUpload} from './card-import-request.js'
 
 type Root = { render(node: ReactAPI.ReactNode): void; unmount(): void }
 type CreateRoot = (element: HTMLElement) => Root
@@ -78,12 +79,10 @@ interface Services {
   'uiWorkspace': {openSession(id: string): void}
 }
 interface ClientContext {
-  fileUpload: {
-    upload(sessionId: string, file: Blob, name: string): Promise<
-      {ok: true; value: {receiptId: string}} | {ok: false; error: unknown}>
-  };
+  fileUpload: CardComposerUpload;
   get<K extends keyof Services>(name: K): Services[K];
   effect(setup: () => void | (() => void), label: string): unknown
+  on(name: 'session-controller/client-forked', listener: (sessionId: string) => void): () => void
 }
 interface SidebarProps { useSessions?: SessionSelector; wide?: boolean }
 const errorMessage = (error: unknown) => String(error && typeof error === 'object' && 'message' in error ? error.message : error)
@@ -97,6 +96,7 @@ export { tavernActivityPresentation, backgroundNotesPresentation } from './activ
 import { createAuthorPanels } from './author-panels.js'
 import { createMemoryRetrievalPanel, MEMORY_RETRIEVAL_CSS } from './memory-retrieval-panel.js'
 import { createRubyAnalysisPanel } from './ruby-analysis-panel.js'
+import { createMvuAnalysisPanel } from './mvu-analysis-panel.js'
 import {createCharacterClusterPanel, createCharacterPanelAPI, createCharacterOffscreenRunsPanel} from './character-cluster-panel.js'
 import {createCharacterClusterSettingsPanels} from './character-cluster-settings-panel.js'
 import {characterClusterStyles} from './character-cluster-styles.js'
@@ -111,6 +111,7 @@ export { createToastController, confirmWithDialog } from './message-actions.js'
 import { createMessageActionComponents } from './message-actions.js'
 import { createRoleplayActions } from './session-actions.js'
 import {createPendingOpeningSourceHost,type StartPendingOpeningSource} from './pending-opening-source-host.js'
+import {createReaderAuthorBrowserTransport} from './author-browser-session.js'
 import { createReaderSubmissionHandoff } from './reader-submission-handoff.js'
 import { createRoleplayStateStore } from './state-store.js'
 import { updatePanelDraft } from './panel-state.js'
@@ -148,6 +149,7 @@ export function apply(ctx: ClientContext) {
   const slots = ctx.get('slots')
   const mainSelection = ctx.get('uiSession').adapter.current
   const readerHandoff = createReaderSubmissionHandoff(mainSelection)
+  const authorTransport = createReaderAuthorBrowserTransport()
   ctx.effect(() => () => readerHandoff.dispose(), 'roleplay-ui: Reader submission handoff')
   const sessionBgm = createSessionBgm()
   ctx.effect(() => () => sessionBgm.dispose(), 'roleplay-ui: session background music')
@@ -163,7 +165,7 @@ export function apply(ctx: ClientContext) {
   try {
     remoteSession = ctx.get('remote.session')
   } catch { }
-  const { acceptConversations, loadConversations, TavernWorkspacePresentation } = createConversationPresentation(
+  const { acceptConversations, loadConversations, recordOrdinaryFork, recordSideChatSession, TavernWorkspacePresentation } = createConversationPresentation(
     {
       React,
       sessionsService,
@@ -172,9 +174,11 @@ export function apply(ctx: ClientContext) {
       // Resolve notification lazily when an open action actually fails.
       toast: message => toast(message),
     })
-  if (slots !== undefined) slots.inject(
-    'sidebar.workspaces.presentation',
-    () => slots.register({ name: 'sidebar.workspaces.presentation', id: 'tavern-conversation-presentation' }, TavernWorkspacePresentation))
+  if (slots !== undefined) {
+    ctx.effect(() => ctx.on('session-controller/client-forked', recordOrdinaryFork), 'roleplay-ui: ordinary fork sidebar row')
+    slots.inject('sidebar.workspaces.presentation',
+      () => slots.register({ name: 'sidebar.workspaces.presentation', id: 'tavern-conversation-presentation' }, TavernWorkspacePresentation))
+  }
 
   // The main-view owner publishes explicit absence when archived or released.
   // Secondary SessionProvider views keep their own scoped props.
@@ -201,6 +205,7 @@ export function apply(ctx: ClientContext) {
   }
   const sessionPresetOf = (sessionId: string | null | undefined) => presetFromRow(sessionListRow(sessionId))
   const isRoleplaySession = (sessionId: string | null | undefined) => sessionPresetOf(sessionId) === 'roleplay'
+  ctx.effect(() => preserveCardPngComposerUploads(ctx.fileUpload,isRoleplaySession),'roleplay-ui: raw card PNG upload')
 
   const style = document.createElement('style')
   style.setAttribute('data-plugin', 'dsh-nexttavern')
@@ -248,7 +253,8 @@ export function apply(ctx: ClientContext) {
     stateVersion } = createRoleplayStateStore(
       {
         sessionsService,
-        isRoleplaySession
+        isRoleplaySession,
+        beforeProjection: sessionId => readerHandoff.pendingChildSubmission(sessionId)?.displayReady,
       })
   let openRepairSideChat: (sessionId: string, draft: string) => void = () => {}
   const extensionFailureDialog = createExtensionFailureDialog({
@@ -300,7 +306,7 @@ export function apply(ctx: ClientContext) {
     const key=JSON.stringify([input.operationId,input.childSessionId])
     let owned=pendingOpeningHosts.get(key)
     if(!owned) {
-      const host=createPendingOpeningSourceHost(input,{document,
+      const host=createPendingOpeningSourceHost(input,{document,authorTransport,
         reportExtensionFailure,
         current:()=>resolveActiveSessionId()===input.sourceSessionId,
         subscribeCurrent:listener=>mainSelection.subscribe(listener),
@@ -438,6 +444,7 @@ export function apply(ctx: ClientContext) {
       if(readerHandoff.hasReader(sessionId))return readerHandoff.prepareSource(sessionId,index)
       const operationId=crypto.randomUUID(),key=JSON.stringify([operationId,sessionId])
       const host=createPendingOpeningSourceHost({sourceSessionId:sessionId,childSessionId:sessionId,operationId},{
+        authorTransport,
         reportExtensionFailure,
         document,current:()=>resolveActiveSessionId()===sessionId,
         subscribeCurrent:listener=>mainSelection.subscribe(listener),
@@ -455,6 +462,7 @@ export function apply(ctx: ClientContext) {
     const sessionImages = createSessionImages(jsonFetch)
     const sideChat = createSideChat({
       React, Menu: require('@deepseek-ai/dsh-client-ui-primitives').Menu, sessions: sessionsService, jsonFetch,
+      recordSideChatSession,
       confirm: message => confirmWithDialog(document, message, {title: '重置侧聊', confirmLabel: '重置', cancelLabel: '保留侧聊'}),
     })
     openRepairSideChat = (sessionId, draft) => {
@@ -538,6 +546,7 @@ export function apply(ctx: ClientContext) {
           toast,
           confirmWithDialog,
           uploadFile,
+          modelPolicyChanged:invalidateState,
           selectMainModel:async(sessionId,route)=>{
             await jsonFetch('/api/roleplay/model-selection',{
               method:'POST',headers:{'content-type':'application/json'},
@@ -560,6 +569,8 @@ export function apply(ctx: ClientContext) {
         window.dispatchEvent(new CustomEvent('dsh-roleplay-needs-config',{
           detail:{sessionId,action:'configure-story-model'}}))
       }})
+    const MvuAnalysisPanel = createMvuAnalysisPanel({React,jsonFetch,invalidateState,
+      renderModelSettings:sessionId=>React.createElement(ModelPanel,{sessionId,purpose:'mvu-analysis'})})
     const PresetPanel = createPresetPanel(
       {
         React,
@@ -630,6 +641,17 @@ export function apply(ctx: ClientContext) {
         dialogProps,
         React.createElement('div', { className: 'dsh-rp-muted' }, '当前会话不是角色扮演会话'),
         React.createElement('button', { className: 'dsh-rp-btn', onClick: onClose }, '关闭'))
+      const openImportedCard = () => {
+        invalidateState(sessionId)
+        if(managerState.open && managerState.sessionId === sessionId)onClose()
+      }
+      const prepareImportedOpening = async () => {
+        invalidateState(sessionId)
+        await fetchState(sessionId)
+      }
+      const closeAfterResourceImport = () => {
+        if(managerState.open && managerState.sessionId === sessionId)onClose()
+      }
       const selected = panelTabs.find(([id]) => id === tab)
       const Body = selected?.[2] ?? CardsPanel
       const primaryTabs: [string, string][] = [
@@ -651,6 +673,7 @@ export function apply(ctx: ClientContext) {
         ['embedding', 'Embedding 模型设置'],
         ['worldbook-retrieval', '世界书语义检索'],
         ['ruby-analysis', 'Ruby额外分析'],
+        ['mvu-analysis', 'MVU 解析'],
         ['usage', '使用统计'],
         ['export', '导出'],
         ['userinfo', '用户信息'],
@@ -704,10 +727,13 @@ export function apply(ctx: ClientContext) {
             return React.createElement(WorldbookRetrievalPanel, { key: `${sessionId}:worldbook-retrieval`, sessionId })
           case 'ruby-analysis':
             return React.createElement(RubyAnalysisPanel, { key: `${sessionId}:ruby-analysis`, sessionId })
+          case 'mvu-analysis':
+            return React.createElement(MvuAnalysisPanel, { key: `${sessionId}:mvu-analysis`, sessionId })
           case 'resources':
-            return React.createElement(ResourcesPanel, { key: `${sessionId}:resources`, sessionId })
+            return React.createElement(ResourcesPanel, { key: `${sessionId}:resources`, sessionId,
+              prepareImportedOpening,onImported:closeAfterResourceImport })
           case 'card-import':
-            return React.createElement(CardImportPanel, {key:`${sessionId}:card-import`,sessionId})
+            return React.createElement(CardImportPanel, {key:`${sessionId}:card-import`,sessionId,onImported:openImportedCard})
           case 'export':
             return React.createElement(ExportPanel, { key: `${sessionId}:export`, sessionId })
           case 'memory':
@@ -970,17 +996,6 @@ export function apply(ctx: ClientContext) {
         () => slots.register({ name: 'sidebar.workspaces.before', id: 'roleplay-tools', order: 22, inject: () => ({}) }, RoleplayTools))
     }
 
-    // 沉浸开关：随当前会话 preset 自动应用（roleplay 默认开）
-    const syncImmersive = (sessionId: string) => {
-      if (!isRoleplaySession(sessionId)) {
-        applyImmersive(false)
-        return
-      }
-      fetchState(sessionId).then((data) => {
-        applyImmersive(data?.preset === 'roleplay' && readImmersive())
-      }).catch(() => { })
-    }
-
     // ── 状态栏悬浮窗（仅 roleplay 会话；可最小化）────────────────────────────
     const SessionBgmControls = createSessionBgmControls({React, player: sessionBgm, jsonFetch, uploadFile})
     const {Controls: SessionImageControls, Scene: SessionImageScene} = createSessionImageComponents({React, images: sessionImages})
@@ -1016,6 +1031,7 @@ export function apply(ctx: ClientContext) {
     const ReaderView = createReaderView(
       {
         React,
+        authorTransport,
         reportExtensionFailure,
         frontendSettings,
         nativeLibraries:READER_NATIVE_DOCUMENT_LIBRARIES,
@@ -1127,10 +1143,9 @@ export function apply(ctx: ClientContext) {
         sessionImages.setSession(sid)
         frontendSettings.setSession(sid)
         lastSessionId = sid
-        if (sid) syncImmersive(sid)
-        else document.body.classList.remove('rp-immersive')
         overlaySessionId = sid
       }
+      document.body.classList.toggle('rp-immersive', preset === 'roleplay' && readImmersive())
       // Native selection can arrive before its catalog preset. Refresh that
       // mount decision without resetting the current session's image/music owner.
       lastSessionPreset = preset

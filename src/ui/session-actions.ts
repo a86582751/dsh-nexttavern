@@ -1,8 +1,10 @@
 import type {ConversationCatalog} from './conversation-projection.js'
 import type {ReaderSubmissionHandoff} from './reader-submission-handoff.js'
 import type {PendingOpeningSourceInput} from './pending-opening-source-host.js'
+import type {AuthorBrowserReply} from '../core/roleplay-author-browser-types.js'
 
 export type SchemaTaskEditMode = 'retain' | 'replace' | 'clear'
+export type MessageActionView = 'chat' | 'roleplay-reader'
 export interface SchemaTaskEditIntent {
   schemaVersion: 1
   target?: {expectedArtifactSha256: string; mode: SchemaTaskEditMode}
@@ -15,6 +17,7 @@ interface SaveReply extends Record<string, unknown> {ok?: boolean; error?: strin
 interface SetReply extends SaveReply {recordVersions:Record<string,unknown> & {cards?:Record<string,unknown>;worldbook?:Record<string,unknown>}}
 interface BranchRequest<A extends string> extends Record<string, unknown> {action: A; childSessionId?: string; sessionId?: string}
 interface BranchResult extends SaveReply {
+  httpStatus?: number
   conversations?: ConversationCatalog
   operationId?: string
   expectedRevision?: string
@@ -111,18 +114,17 @@ export function createRoleplayActions({sessionsService,
     return data
   }
 
-  const branchRequest = async <A extends string>(body: BranchRequest<A>): Promise<BranchReply<A>> => {
-    // The branch route belongs to the per-Agent roleplay preset. A freshly
-    // created/forked Session may exist in the client list before that preset is
-    // mounted, which previously turned register into a plain proxy 404.
+  const branchRequest = async <A extends string>(body: BranchRequest<A>, beforeCatalog?: () => void,
+    onCurrentSaved?:(total:number)=>void): Promise<BranchReply<A>> => {
     const wakeTarget = String(body?.childSessionId ?? body?.sessionId ?? resolveActiveSessionId() ?? '')
-    if (wakeTarget) await wakeSessionForState(wakeTarget)
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const res = await fetch('/api/roleplay/branch', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...(onCurrentSaved ? {'x-nexttavern-save-progress':'current'} : {}) },
         body: JSON.stringify(body),
       })
+      const progress = res.status===202 && onCurrentSaved ? Number(res.headers.get('x-nexttavern-save-targets')) : 0
+      if (progress>1) onCurrentSaved?.(progress)
       const raw = await res.text()
       let data: BranchReply<A> | null = null
       try { data = raw ? JSON.parse(raw) : null } catch {}
@@ -134,12 +136,14 @@ export function createRoleplayActions({sessionsService,
         continue
       }
       if (!res.ok || !data?.ok) {
+        if (progress && !data) throw new Error('当前世界线已保存，未收到其余世界线的保存结果')
         const detail = data?.error ?? raw.trim().replace(/\s+/g, ' ').slice(0, 160)
         const error: ActionError = new Error(detail || `分支请求失败（HTTP ${res.status}）`)
-        error.status = res.status
+        error.status = progress && data?.httpStatus ? data.httpStatus : res.status
         error.payload = data
         throw error
       }
+      beforeCatalog?.()
       if(data.conversations)acceptConversations(data.conversations)
       return data
     }
@@ -171,11 +175,11 @@ export function createRoleplayActions({sessionsService,
     return job
   }
 
-  const registerBranchOperation = async (payload: Registration) => {
+  const registerBranchOperation = async (payload: Registration, onRegistered?: () => void) => {
     let lastError: unknown = null
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
-        return await branchRequest({ action: 'register', ...payload })
+        return await branchRequest({ action: 'register', ...payload }, onRegistered)
       } catch (error) {
         lastError = error
         // Identity/validation conflicts are durable business failures. Network
@@ -185,24 +189,26 @@ export function createRoleplayActions({sessionsService,
         await delay(250 * (attempt + 1))
       }
     }
+    let status: BranchReply<'operation-status'> | undefined
     try {
-      const status = await branchRequest({ action: 'operation-status', operationId: payload.operationId })
-      if (status.status === 'completed' || (status.status === 'pending' && status.registered === true)) {
-        return { ok: true, recovered: true, ...status }
-      }
-      if (status.status === 'failed') throw new Error(status.error || '分支登记失败')
+      status = await branchRequest({ action: 'operation-status', operationId: payload.operationId })
     } catch (statusError) {
       if (Number.isFinite(errorDetails(statusError).status) && Number(errorDetails(statusError).status) < 500) throw statusError
     }
+    if (status?.status === 'completed' || (status?.status === 'pending' && status.registered === true)) {
+      onRegistered?.()
+      return { ok: true, recovered: true, ...status }
+    }
+    if (status?.status === 'failed') throw new Error(status.error || '分支登记失败')
     const error = (lastError ?? new Error('无法确认分支登记状态')) as ActionError
     error.operationStateUnknown = true
     throw error
   }
 
-  const retryBranchMutation = async (body: BranchRequest<string>, attempts = 4) => {
+  const retryBranchMutation = async (body: BranchRequest<string>, attempts = 4, onCurrentSaved?:(total:number)=>void) => {
     let lastError: unknown = null
     for (let attempt = 0; attempt < attempts; attempt += 1) {
-      try { return await branchRequest(body) } catch (error) {
+      try { return await branchRequest(body,undefined,onCurrentSaved) } catch (error) {
         lastError = error
         if (Number.isFinite(errorDetails(error).status) && Number(errorDetails(error).status) < 500) throw error
         if (attempt + 1 < attempts) await delay(250 * (attempt + 1))
@@ -243,7 +249,7 @@ export function createRoleplayActions({sessionsService,
       }
       catch(error){
         if(error instanceof Error&&error.message==='CLEAN_BRANCH_COMPLETED_BOUNDARY_MISSING')
-          throw new Error('当前世界线尚无已完成回合。请保留输入，切换兼容渠道后新建对话并重新载入角色卡。')
+          throw new Error('当前世界线尚无已完成回合。请保留输入，新建对话并重新载入角色卡。')
         throw error
       }
       cleanPreparations.set(recoveryKey,inspection)
@@ -466,33 +472,59 @@ export function createRoleplayActions({sessionsService,
        seq,
        messageId,
        text,
-       schemaTaskEdit }: {sessionId: string;
+       schemaTaskEdit, onCurrentSaved }: {sessionId: string;
        text: string;
+       onCurrentSaved?:(total:number)=>void;
        schemaTaskEdit?: SchemaTaskEditIntent} & ({role: 'user';
        seq: number;
        messageId?: string} | {role: 'assistant';
        seq?: never;
        messageId: string})) => {
-    const result = await retryBranchMutation({
-      action: 'replace-message', sessionId, role, seq, messageId, text,
-      ...(schemaTaskEdit ? {schemaTaskEdit: {...schemaTaskEdit, operationId: globalThis.crypto.randomUUID()}} : {}),
+    let currentSaved=false
+    const notify=onCurrentSaved && ((total:number)=>{
+      if(currentSaved)return
+      currentSaved=true
+      invalidateState(sessionId)
+      onCurrentSaved(total)
     })
-    invalidateState(sessionId)
-    return result
+    try {
+      const result = await retryBranchMutation({
+        action: 'replace-message', sessionId, role, seq, messageId, text,
+        ...(schemaTaskEdit ? {schemaTaskEdit: {...schemaTaskEdit, operationId: globalThis.crypto.randomUUID()}} : {}),
+      },4,notify)
+      if(!currentSaved)invalidateState(sessionId)
+      return result
+    } catch (error) {
+      if(currentSaved && !errorDetails(error).payload) throw Error('未能确认其他世界线的同步结果。')
+      throw error
+    }
+  }
+
+  const branchRequiresReader = async (sessionId:string) => {
+    const response=await fetch('/api/roleplay/author-browser',{
+      method:'POST', headers:{'content-type':'application/json'},
+      body:JSON.stringify({action:'generation-requirement',sessionId}),
+    })
+    const data=JSON.parse(await response.text()) as AuthorBrowserReply
+    if(!response.ok||!data.ok||data.kind!=='generation-requirement')
+      throw Error(data.ok?'酒馆作者交互要求尚未确认。':data.code)
+    return data.requiresReader !== false
   }
 
   const forkAndPrompt = async ({ sourceSessionId,
+       sourceView='chat',
        messageId,
        userSeq,
        kind,
        editedText }: {sourceSessionId: string;
+       sourceView?: MessageActionView;
        messageId?: string;
        userSeq?: number;
        kind: string;
        editedText?: string | null}) => {
-    const sourceView = savedViewPreference(sourceSessionId)
-    const readerTicket = sourceView === 'roleplay-reader' ? readerHandoff?.capture(sourceSessionId) : undefined
-    if (sourceView === 'roleplay-reader' && !readerTicket) throw Error('酒馆阅读视图尚未就绪，请打开后再操作。')
+    const fromReader=sourceView==='roleplay-reader'
+    const ticket=readerHandoff?.capture(sourceSessionId,{sourceReader:fromReader,requireWaiting:true})
+    if(fromReader&&!ticket)throw Error('酒馆阅读视图尚未就绪，请打开后再操作。')
     let operationId: string | undefined, promptDispatched = false
     try {
       const prepared = await branchRequest({
@@ -511,48 +543,41 @@ export function createRoleplayActions({sessionsService,
         if (sourceBinding?.session?.getSnapshot?.()?.running) throw new Error('请等待当前一轮完成后再创建分支')
         const created=await branchRequest({action:'create-worldline',operationId:prepared.operationId,sessionId:sourceSessionId})
         const childId=created.childSessionId
-        if(readerTicket) {
-          readerTicket.arm(childId)
-          // Register publishes the active child to the catalog. Its first mount
-          // must already have the Reader preference and its own untouched draft.
-          copyViewPreference(childId,sourceSessionId,sourceView)
-        }
-        await sessionsService.refresh()
-        await loadConversations()
+        ticket?.arm(childId)
+        // The Native list normally learns about the new child from session/added.
+        // Pull the list only when the exact child still needs to be discovered.
+        copyViewPreference(childId,sourceSessionId,sourceView)
+        if(!isRoleplaySession(childId))await sessionsService.refresh()
         return withSession(childId, async childBinding => {
           await copyModelSelection(sourceBinding,childId)
-          readerTicket?.assertActive()
+          ticket?.assertActive()
 
           const submission = childBinding.session.beginSubmission({ mode: 'queue', text: promptText, attachments: [] })
           try {
-            await wakeSessionForState(childId)
             await registerBranchOperation({
               operationId: prepared.operationId,
               childSessionId: childId,
               requestId: submission.requestId,
               promptText,
-            })
+            }, ticket?.markChildRegistered)
           } catch (error) {
             submission.abandon()
-            if(readerTicket)throw error
-            // Abort only when registration is known not to be in an indeterminate
-            // committed state. A lost response must never delete a valid member.
-            if (!errorDetails(error).operationStateUnknown) {
-              try { await branchRequest({ action: 'abort', operationId: prepared.operationId }) } catch {}
-            }
-            await openSessionPreservingView(sourceSessionId, childId)
             throw error
           }
+          let requiresReader: boolean
           try {
-            invalidateState(sourceSessionId)
-            invalidateState(childId)
-            if(readerTicket) {
-              readerTicket.assertActive()
-              await selectAndOpenSession(childId,readerTicket.assertActive)
-              await readerTicket.wait()
-            } else await openSessionPreservingView(childId, sourceSessionId)
+            ticket?.assertActive()
+            requiresReader=await branchRequiresReader(childId)
+            ticket?.assertActive()
+            if(requiresReader) {
+              if(!ticket)throw Error('酒馆阅读视图尚未就绪，请打开后再操作。')
+              if(!fromReader)copyViewPreference(childId,sourceSessionId,'roleplay-reader')
+            }
+            ticket?.resolveAuthorRequirement(requiresReader)
+            await selectAndOpenSession(childId,ticket?.assertActive)
+            if(requiresReader)await ticket!.wait()
           } catch(error) {
-            if(readerTicket)submission.abandon()
+            submission.abandon()
             throw error
           }
 
@@ -563,9 +588,9 @@ export function createRoleplayActions({sessionsService,
               return childBinding.session.prompt(
                 [{type:'text',text:promptText}], 'queue', undefined, submission.requestId)
             }
-            result = await (readerTicket ? readerTicket.consume(dispatch) : dispatch())
+            result = await (ticket ? ticket.consume(dispatch, requiresReader) : dispatch())
           } catch (error) {
-            if(readerTicket&&!promptDispatched) {
+            if(!promptDispatched) {
               submission.abandon()
               throw error
             }
@@ -617,17 +642,23 @@ export function createRoleplayActions({sessionsService,
         })
       })
     } catch(error) {
-      if(readerTicket&&!promptDispatched&&operationId&&!errorDetails(error).operationStateUnknown) {
+      // The operation ID owns rollback. Lost registration may already have
+      // committed, so keep its recovery record and never submit a new request.
+      if(!promptDispatched&&operationId&&!errorDetails(error).operationStateUnknown) {
         let aborted: BranchResult
         try {
           aborted=await branchRequest({action:'abort',operationId,sessionId:sourceSessionId})
         } catch {
           throw Error(String(errorDetails(error).message??error)+'；分支清理结果未确认，原操作已保留。')
+        } finally {
+          // A failed selection can leave the source mounted. Refresh its
+          // branch pager after recovery without waking it on successful handoff.
+          invalidateState(sourceSessionId)
         }
         if(aborted.alreadyAccepted)throw Error('原请求已被接纳，已保留其分支和执行结果。')
       }
       throw error
-    } finally { readerTicket?.close() }
+    } finally { ticket?.close() }
   }
 
   const regenerateProgrammaticOpening = async ({sourceSessionId,messageId,seq}: {
@@ -738,9 +769,8 @@ export function createRoleplayActions({sessionsService,
     }
     index.childSessionId = childId
     try { localStorage.setItem(key,JSON.stringify(index)) } catch {}
-    if (created.conversations) acceptConversations(created.conversations)
-    await sessionsService.refresh()
-    await loadConversations()
+    if (!isRoleplaySession(childId)) await sessionsService.refresh()
+    if (!created.conversations) await loadConversations()
     await copyModelSelection(sourceBinding,childId)
 
     // Once the server may have admitted generation, a lost response is not
@@ -783,9 +813,7 @@ export function createRoleplayActions({sessionsService,
     })
     const created=await branchRequest({action:'create-worldline',operationId:prepared.operationId,sessionId:sourceSessionId})
     const childId=created.childSessionId
-    if(created.conversations)acceptConversations(created.conversations)
-    await sessionsService.refresh()
-    await loadConversations()
+    if (!isRoleplaySession(childId)) await sessionsService.refresh()
     await registerBranchOperation({
       operationId: prepared.operationId,
       childSessionId: childId,

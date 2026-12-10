@@ -156,16 +156,20 @@ function timing(value, sid, turn) {
  * Only those dependencies receive strict DATA/current checks; the separate
  * final absence Inventory checks all other actual branch/status bodies. */
 export function createRoleplayProgramAbsenceBranchControlsV1(deps) {
-    const tables = deps.tables, lookup = deps.session, readEvents = deps.events, readProjections = deps.projections, tableObjects = { branch: tables.branch, status: tables.status }, methods = { branch: { get: tables.branch.get, entries: tables.branch.entries }, status: { get: tables.status.get, entries: tables.status.entries } };
+    const tables = deps.tables, lookup = deps.session, readEvents = deps.events, readProjections = deps.projections, tableObjects = { branch: tables.branch, status: tables.status }, methods = { branch: { get: tables.branch.get, entries: tables.branch.entries, entriesPrefix: tables.branch.entriesPrefix },
+        status: { get: tables.status.get, entries: tables.status.entries, entriesPrefix: tables.status.entriesPrefix } };
     function capture(session) {
         const sid = session.id;
+        const entriesFor = (table) => methods[table].entriesPrefix?.call(tableObjects[table], sid + '__')
+            ?? methods[table].entries.call(tableObjects[table]);
         const assertIdentity = () => {
             if (deps.tables !== tables || deps.session !== lookup || deps.events !== readEvents || deps.projections !== readProjections
                 || !id(sid) || session.id !== sid || lookup(sid) !== session)
                 fail('PROGRAM_ABSENCE_BRANCH_CONTROL_SESSION_CHANGED');
             for (const table of ['branch', 'status'])
                 if (tables[table] !== tableObjects[table]
-                    || tableObjects[table].get !== methods[table].get || tableObjects[table].entries !== methods[table].entries)
+                    || tableObjects[table].get !== methods[table].get || tableObjects[table].entries !== methods[table].entries
+                    || tableObjects[table].entriesPrefix !== methods[table].entriesPrefix)
                     fail('PROGRAM_ABSENCE_BRANCH_CONTROL_TABLE_CHANGED');
         };
         assertIdentity();
@@ -180,7 +184,7 @@ export function createRoleplayProgramAbsenceBranchControlsV1(deps) {
         const namespace = () => {
             const rows = new Map(), budget = { bytes: 0, nodes: 0 };
             for (const table of ['branch', 'status'])
-                for (const entry of methods[table].entries.call(tableObjects[table])) {
+                for (const entry of entriesFor(table)) {
                     const { key, raw } = namespaceEntry(entry);
                     if (!controlCandidate(table, key, sid))
                         continue;
@@ -207,9 +211,9 @@ export function createRoleplayProgramAbsenceBranchControlsV1(deps) {
         function assertNamespaceCurrent() {
             const seen = new Set();
             for (const table of ['branch', 'status'])
-                for (const entry of methods[table].entries.call(tableObjects[table])) {
-                    // Validate every supplied tuple before foreign/candidate filtering.
-                    // Unrelated body bytes belong to the final absence Inventory.
+                for (const entry of entriesFor(table)) {
+                    // The legacy reader may also supply foreign tuples. The final
+                    // absence Inventory owns classification of other local row families.
                     const { key, raw } = namespaceEntry(entry);
                     if (!controlCandidate(table, key, sid))
                         continue;

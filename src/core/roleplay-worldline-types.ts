@@ -19,6 +19,7 @@ export interface ReadBranchSession extends ContextSession {
 export interface BranchSession extends ReadBranchSession {
   append(type: string, data: MessageData, options: { surfaceOp: StorySurfaceReplacement; sourceEventSeqs: number[] }): StoryEvent
 }
+type OpeningCandidateAddress = Pick<OpeningIntent,'index'|'sourcePointer'|'sourceSha256'>
 export interface ForkAnchor {
   sourceSessionId: string
   sourceAssistantMessageId?: string
@@ -35,7 +36,7 @@ export interface ForkAnchor {
   recoveryOnly?: boolean
   openingOnly?: boolean
   openingSource?: {schemaVersion: 1; importId: string; normalizedSha256: string; transactionId: string;
-    renderedText?: string; renderedSha256?: string}
+    renderedText?: string; renderedSha256?: string; candidate?: OpeningCandidateAddress}
 }
 export interface PlayerTarget {
   sessionId: string
@@ -131,6 +132,8 @@ export interface BranchRecord extends Partial<ForkGroup> {
 }
 export interface RecordTable<T> {
   get(key: string): T | undefined
+  keys?():IterableIterator<string>
+  keysPrefix?(prefix:string):IterableIterator<string>
   entries(): Iterable<[string, T]>
   entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,T]>
   put(key: string, value: object): Promise<unknown>
@@ -190,10 +193,14 @@ export interface WorldlineDependencies {
   /** Reuse the message owner’s version, including opaque Native fields. */
   readMessageVersion?(session:ReadBranchSession,event:StoryEvent):string
   authorTaskEditOptions?(session:BranchSession,event:StoryEvent,operationId:string)
-    :import('./roleplay-mvu-schema-task-edit-types.js').SchemaTaskEditOptionsV1|undefined
-  authorEditResolved?(sessionId:string,editSeq:number):boolean
+    :Promise<import('./roleplay-mvu-schema-task-edit-types.js').SchemaTaskEditOptionsV1|undefined>
   authorEditReference?(sessionId:string,operationId:string,editSeq:number):AuthorMessageEditRefV1|undefined
   sourceInheritance?:TavernSourceInheritanceOwnerV1
+  ownsReservation?(childSessionId:string,sourceSessionId:string,operationId:string):boolean|undefined
+  forkGroupOperations?(lineage:readonly string[]):readonly string[]|undefined
+  forkGroupKeys?(lineage:readonly string[],load:()=>Iterable<[string,unknown]>,
+    scoped?:(subjects:readonly string[])=>Iterable<[string,unknown]>|undefined,
+    addressOrder?:()=>Iterable<string>):readonly string[]
   messageEdits: WorldlineMessageEdits
   flushEdits(session: BranchSession): Promise<void>
   /** Synchronous denial precedes append/fanout; durable denial follows flush. */
@@ -201,8 +208,7 @@ export interface WorldlineDependencies {
   prepareNumericalTextEdit?(session:BranchSession,event:StoryEvent,text:string,
     options:import('./roleplay-mvu-schema-task-edit-types.js').SchemaTaskEditOptionsV1)
     :Promise<import('./roleplay-mvu-schema-task-edit-types.js').SchemaTaskEditIntent|undefined>
-  persistNumericalTextEditIntent?(session:BranchSession,
-    intent:import('./roleplay-mvu-schema-task-edit-types.js').SchemaTaskEditIntent):Promise<void>
+  persistNumericalTextEditIntent?(intent:import('./roleplay-mvu-schema-task-edit-types.js').SchemaTaskEditIntent):Promise<void>
   appendNumericalTextEdit?(session:BranchSession,intent:import('./roleplay-mvu-schema-task-edit-types.js').SchemaTaskEditIntent,
     append:()=>StoryEvent,admit?:()=>void):Promise<StoryEvent>
   recoverNumericalTextEdit?(session:ReadBranchSession,admit?:()=>void)
@@ -213,7 +219,7 @@ export interface WorldlineDependencies {
       =>import('./roleplay-mvu-schema-task-edit-types.js').SchemaExistingUserEditRequestOrigin):Promise<{replayed:boolean}>
   beginNumericalEdit?(sessionId:string):void
   persistNumericalEdit?(sessionId:string,editSeq:number):Promise<void>
-  reconcileNumericalEdit?(sessionId:string,editSeq:number):Promise<void>
+  reconcileNumericalEdit?(sessionId:string,editSeq:number):Promise<boolean>
   confirmUnchangedNumericalEdit?(sessionId:string):boolean
   safeId(value: unknown): string
   keyOf(sessionId: string, suffix: string): string
@@ -238,7 +244,7 @@ export interface WorldlineDependencies {
   readProgramOpeningTarget?(session:ReadBranchSession,event:StoryEvent):{
     source:Pick<OpeningSource,'importId'|'normalizedSha256'|'transactionId'|'sourceRecordSessionId'>;
     operationId:string;messageId:string;seq:number;turn:number;
-    renderedText:string;renderedSha256:string
+    renderedText:string;renderedSha256:string;candidate?:OpeningCandidateAddress
   } | undefined
   /** Core joins current Source, Native/domain closure and the exact closing
    * ACK before fork navigation can settle its requested output. Undefined is
@@ -250,6 +256,7 @@ export interface WorldlineDependencies {
     messageId:string;seq:number;turn:number
   } | null>
   resolveRoleplaySession(id: string): Promise<BranchSession | null | undefined>
+  withPlayerSaveTarget<T>(id:string,work:(session:BranchSession|null)=>Promise<T>):Promise<T>
   isRoleplaySession(session: BranchSession): boolean
   ensureState(id: string): { branchReady: boolean }
   ensureBranch(session: BranchSession, options?: { cadenceAnchorSeq: number; cadenceTurn: number }): Promise<unknown>

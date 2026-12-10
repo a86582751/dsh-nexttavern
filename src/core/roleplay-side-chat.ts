@@ -1,14 +1,14 @@
 import {randomUUID} from 'node:crypto'
 import {jsonResponse} from './roleplay-state.js'
 import {withTavernLock} from './tavern-tasks.js'
+import {recordsAtPrefix} from './roleplay-storage.js'
+import {SIDE_CHAT_BINDING_PREFIX, readSideChatBinding as binding, sideChatBindingKey as rowKey,
+  type SideChatBinding as Binding, type SideChatModel as Model,
+  type SideChatPermissionPreset as PermissionPreset} from './roleplay-side-chat-bridge.js'
 
-type PermissionPreset = 'read-only' | 'workspace-write' | 'full-access'
-type Model = {provider:string;model:string;reasoningEffort?:string}
-type Binding = {schemaVersion:1;conversationId:string;sideSessionId:string|null;revision:number;
-  model:Model|null;permissionPreset:PermissionPreset;cwd:string}
 type SideSession = {id:string;append(type:string,data:object):unknown;header?:{cwd?:string}}
 type BranchTable = {get(key:string):unknown;put(key:string,value:object):PromiseLike<unknown>;
-  entries():Iterable<[string,unknown]>}
+  entries():Iterable<[string,unknown]>;entriesPrefix?(prefix:string):Iterable<[string,unknown]>}
 type Agent = {session:SideSession;status?:string}
 type Dependencies = {
   ctx:{
@@ -27,12 +27,6 @@ type Dependencies = {
   resolveRoleplaySession(id:string):Promise<SideSession|null|undefined>
 }
 
-const rowKey=(conversationId:string)=>`side-chat-v1__${conversationId}`
-const binding=(value:unknown):Binding|undefined=>{
-  const row=value as Partial<Binding>|null
-  return row?.schemaVersion===1&&typeof row.conversationId==='string'&&typeof row.revision==='number'
-    &&typeof row.cwd==='string'&&typeof row.permissionPreset==='string' ? row as Binding : undefined
-}
 const errorText=(error:unknown)=>error instanceof Error?error.message:String(error)
 const defaultSideTools=['tavern_side_read','rp_setting','tavern_side_main_repair'] as const
 const sideAreaTools={worldbook:'tavern_side_worldbook',presets:'rp_preset',community:'tavern_side_community',
@@ -122,8 +116,7 @@ export function registerSideChat({ctx,branch,resolveRoleplaySession}:Dependencie
     if(!taskTools.delete(sideSessionId))return
     for(const listener of toolsListeners)listener(sideSessionId)
   }
-  for(const [key,value] of branch.entries()) {
-    if(!key.startsWith('side-chat-v1__'))continue
+  for(const [,value] of recordsAtPrefix(branch,SIDE_CHAT_BINDING_PREFIX)) {
     const row=binding(value)
     if(row?.sideSessionId)bySide.set(row.sideSessionId,row)
   }
@@ -147,7 +140,7 @@ export function registerSideChat({ctx,branch,resolveRoleplaySession}:Dependencie
       ||name==='rp_preset'&&!['list','read'].includes(String(args.action))
       ||name==='tavern_side_community'&&!['policy','regex'].includes(String(args.mode))
       ||name==='tavern_side_numerical'&&args.action!=='observe'
-      ||name==='tavern_side_worldbook'&&!['list','read'].includes(String(args.action))
+      ||name==='tavern_side_worldbook'&&!['list','read','budget'].includes(String(args.action))
     if(writes)throw Error('侧聊当前为只读权限，未写入；请先由玩家切换权限')
   }
   const setPermission=async(sessionId:string,preset:PermissionPreset)=>{
@@ -170,7 +163,8 @@ export function registerSideChat({ctx,branch,resolveRoleplaySession}:Dependencie
     await ctx.sessionController.create({sessionId:sideSessionId,cwd:row.cwd,agentPreset:'standard'})
     await setPermission(sideSessionId,row.permissionPreset)
     await setModel(sideSessionId,row.model)
-    const next={...row,sideSessionId,revision:row.revision+1}
+    const next:Binding={...row,sideSessionId,revision:row.revision+1}
+    if(row.sideSessionId)next.retiredSideSessionIds=[...(row.retiredSideSessionIds??[]),row.sideSessionId]
     await branch.put(rowKey(row.conversationId),next)
     if(row.sideSessionId){bySide.delete(row.sideSessionId);taskTools.delete(row.sideSessionId)}
     bySide.set(sideSessionId,next)
@@ -231,7 +225,8 @@ export function registerSideChat({ctx,branch,resolveRoleplaySession}:Dependencie
             }
             row=await create(row)
           } else if(action==='ensure'&&!row.sideSessionId)row=await create(row)
-          return jsonResponse(200,{ok:true,...row,activeBranchId:sessionId})
+          const {retiredSideSessionIds:_retired,...current}=row
+          return jsonResponse(200,{ok:true,...current,activeBranchId:sessionId})
         })
       } catch(error) {return jsonResponse(400,{ok:false,error:errorText(error)})}
     }}),'roleplay: independent side chat')
