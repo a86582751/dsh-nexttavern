@@ -117,7 +117,6 @@ export interface ReaderRegexDocumentSnapshotV1 extends AuthorNativeSnapshotDataV
 }
 export interface ReaderRegexDocumentReadFactsV1 {
   readonly presetLibrary?:import('./community-preset-types.js').CommunityAuthorPresetCatalogV1
-  readonly characterLibrary?:import('./roleplay-author-character-library.js').AuthorCharacterLibraryPacketV1
   /** Only the EJS executor consumes this Source catalog, not the browser DTO. */
   readonly presetCatalog?:TavernEjsPresetCatalogV1
   readonly kind:'reader-regex-document-facts'
@@ -168,6 +167,7 @@ export interface ReaderOrdinaryNamespaceRequestV1 {
 }
 export interface ReaderOrdinaryNamespaceReplyV1 {
   readonly reply:import('./roleplay-author-browser-types.js').AuthorNativeNamespaceReplyV1
+    |{readonly kind:'refused';readonly code:'READER_READ_BASIS_CHANGED'}
   readonly snapshot?:ReaderRegexDocumentSnapshotV1
 }
 export type ReaderRegexDocumentRequestV1=
@@ -246,7 +246,8 @@ export type ReaderAuthorGenerationRequestV1=
     readonly libraryReads?:readonly import('./author-native-helper-types.js').AuthorNativeRealmLibraryReadV1[]}
 export type ReaderAuthorGenerationReplyV1=
   |{readonly kind:'generation-started';readonly operationId:string;readonly generationId:string}
-  |{readonly kind:'generation-update';readonly update:import('./roleplay-author-browser-types.js').AuthorNativeGenerationUpdateV1}
+  |{readonly kind:'generation-update';readonly update:import('./roleplay-author-browser-types.js').AuthorNativeGenerationUpdateV1;
+    readonly snapshot?:ReaderRegexDocumentSnapshotV1}
   |{readonly kind:'generation-stopped';readonly stopped:boolean}
   |{readonly kind:'generation-filter-acknowledged'}
 export type ReaderRegexDocumentRenderFragmentV1={readonly kind:'text';readonly html:string}

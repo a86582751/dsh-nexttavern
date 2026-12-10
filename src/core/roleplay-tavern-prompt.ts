@@ -7,10 +7,12 @@ import type {NativeMaterialSelectedBaseV1,NativeRequestMaterialPrepareInputV1,Na
   from 'dsh-nexttavern-native-agent-loop'
 import type {SessionMessageProjection} from 'dsh-nexttavern-native-session'
 import {recordSha256,sha256,textOf} from './roleplay-data.js'
+import {recordsAtPrefix} from './roleplay-storage.js'
 import type {RoleplayInputSourceDataWindowV1} from './roleplay-input-preparation.js'
 import {createStableRoleplayFence} from './roleplay-context.js'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
-import {captureRoleplayTavernPromptSourceDataV1,captureTavernEjsCurrentCharacterV1} from './roleplay-tavern-prompt-source.js'
+import {captureRoleplayTavernPromptSourceDataV1,captureTavernAuthorMetadataV1,captureTavernEjsCurrentCharacterV1}
+  from './roleplay-tavern-prompt-source.js'
 import {createTavernSourceRenderCatalogV1,tavernSourceTemplateActivationV1} from './tavern-source-render-catalog.mjs'
 import {captureRoleplayTavernPromptScopesV1} from './roleplay-tavern-prompt-scopes.js'
 import type {TavernActualSchemaPromptScopesV1,TavernActualSchemaPromptScopesV2,TavernActualSchemaPromptScopesV3,TavernActualNonnumericalPromptScopesV1,
@@ -18,6 +20,7 @@ import type {TavernActualSchemaPromptScopesV1,TavernActualSchemaPromptScopesV2,T
 import type {TavernActualPendingOpeningPromptScopesV1,TavernOpeningPreparationSourceDataV1}
   from './roleplay-program-opening-prompt-scopes-types.js'
 import {captureRoleplayTavernTimedHistoryV2} from './roleplay-tavern-lore-timed-lineage.js'
+import {summarizeTavernPublishedSourceV1} from './roleplay-tavern-lore-timed-history.js'
 import {captureTavernCanonicalChatClockV2} from './roleplay-tavern-chat-clock.js'
 import type {TavernCanonicalChatClockCaptureV1,TavernCanonicalChatClockCaptureV2} from './roleplay-tavern-chat-clock.js'
 import type {AuthorMessageViewV1} from './roleplay-author-message-capture.js'
@@ -41,14 +44,18 @@ import type {TavernEjsRuntime} from './tavern-template-ejs-runtime-types.mjs'
 import type {TavernEjsHostCapture} from './tavern-template-ejs-host-types.mjs'
 import {promptProgramSourceOrdinaryNamespaceV3} from './roleplay-prompt-program-source.js'
 import {captureRoleplayTavernInjectionDefinitionsV1} from './roleplay-tavern-injection-definitions.js'
-import type {TavernPromptVariableAttemptV1,TavernPromptVariableRefV1} from './roleplay-tavern-prompt-variables-types.js'
+import type {TavernPromptVariableAttemptV1,TavernPromptVariableInputV1,TavernPromptVariableInputV2,TavernPromptVariableRefV1}
+  from './roleplay-tavern-prompt-variables-types.js'
 import {produceRoleplayTavernMacroSnapshotV1,captureRoleplayTavernScopedRegexV1} from './roleplay-tavern-prompt-macros.js'
 import type {TavernLoreVisibleMessageV1} from './tavern-lore-evaluator-types.mjs'
-import {prepareRoleplayTavernContentV1,produceTavernPromptVariableRefV1 as factRef,
-  TAVERN_NATIVE_PROMPT_SETTINGS_V1,resolveCapturedTavernPromptSettingsV1} from './roleplay-tavern-content.js'
+import {mvuAnalysisLorePartition} from './roleplay-mvu-analysis.js'
+import {prepareRoleplayTavernContentV1,prepareTavernPublishedLoreV1,produceTavernPromptVariableRefV1 as factRef,
+  publishTavernLoreDeliveryV1,
+  TAVERN_NATIVE_PROMPT_SETTINGS_V1,readTavernWorldbookBudget,resolveTavernPromptSettingsV1} from './roleplay-tavern-content.js'
 import {createRoleplayTavernDerivedContentExecutionV1} from './roleplay-tavern-derived-content-execution.js'
 import {ST_LORE_ENTRY_DEFAULTS_V1} from './tavern-lore-fixed-profile.mjs'
 import {produceRoleplayTavernLayoutV1,TAVERN_NATIVE_OWNED_SECTION_NAMES_V1} from './roleplay-tavern-layout.js'
+import type {TavernLoreDeliveryV1} from './roleplay-tavern-layout.js'
 import type {PreparationSnapshot} from './roleplay-preparation-types.js'
 import type {RoleplayInputMaterialDependenciesV1,RoleplayInputMaterialScopeV1,RoleplayInputMaterialBuildResultV1} from './roleplay-input-material.js'
 import type {RoleplayOpeningMaterialScopeV1} from './roleplay-opening-material.js'
@@ -70,6 +77,7 @@ import type {TavernLoreDerivedSnapshotV1} from './tavern-lore-derived.mjs'
 import type {CaptureRoleplayStoryText} from './roleplay-story-text.js'
 import type {AuthorSharedScopeSnapshotsV1} from './roleplay-author-scope-owner.js'
 import type {RoleplayExtensionFailureV1} from './roleplay-extension-types.js'
+import {shareTavernRenderCapturesV1} from './roleplay-tavern-prompt-render.js'
 import type {TavernPromptEjsExecutionV1} from './roleplay-tavern-prompt-render.js'
 import type {TavernEjsReplayRecord} from './tavern-template-ejs-replay.mjs'
 import {authorPersistentScopeHeadKeyV1} from './roleplay-author-persistent-scopes.js'
@@ -89,8 +97,8 @@ function captureSharedVariableScopes(captured:AuthorSharedScopeSnapshotsV1|undef
   // provide read DATA to this preparation and never grant a scope writer.
   return Object.freeze({character:binding('card',captured.character),preset:binding('preset',captured.preset)})
 }
-export const TAVERN_NATIVE_PROMPT_POLICY_V4=Object.freeze({schemaVersion:4,
-  encoding:'native-tavern-actual-core-preparation-policy-v4',
+export const TAVERN_NATIVE_PROMPT_POLICY_V5=Object.freeze({schemaVersion:5,
+  encoding:'native-tavern-actual-core-preparation-policy-v5',
   settings:TAVERN_NATIVE_PROMPT_SETTINGS_V1,bookSettings:'fixed-importer-metadata-not-applied',
   trace:'actual-Core-input-attempt-generation; readonly-template-counter-adaptation',
   initialRegex:'fixed-feature-worldinfo-call-without-generate-selector; no-registry-read',
@@ -111,6 +119,9 @@ export const TAVERN_NATIVE_PROMPT_POLICY_V4=Object.freeze({schemaVersion:4,
   ordinaryPublication:'one-fixed-input-contribution-after-Native-accepted-assistant-and-completed-turn'})
 
 type SourceDependencies=Parameters<typeof captureRoleplayTavernPromptSourceDataV1>[0]
+type PreparedTavernContent=Awaited<ReturnType<typeof prepareRoleplayTavernContentV1>>
+type PublishedVariableInput=(Omit<TavernPromptVariableInputV1,'source'>|Omit<TavernPromptVariableInputV2,'source'>)
+  &{readonly sourceRef:{readonly sourceSha256:string}}
 type ActualMaterialScope=Pick<RoleplayInputMaterialScopeV1,'session'|'turn'|'step'|'signal'>
 type ActualNativePreparation=NativeRequestMaterialPrepareInputV1|NativeOpeningMaterialPrepareInputV1
 export interface TavernOpeningPreparationReadV1 {
@@ -123,6 +134,10 @@ export interface TavernOpeningPreparationReadV1 {
   assertCurrent():void
 }
 interface Dependencies extends SourceDependencies {
+  readonly edits:SourceDependencies['edits']&Parameters<typeof captureTavernAuthorMetadataV1>[0]['edits']
+  extraMvuAnalysis?(sessionId:string,preparationId:string):boolean
+  continuationAuthorMaterial?(scope:RoleplayInputMaterialScopeV1)
+    :import('./roleplay-tavern-source-inheritance-types.js').TavernSourceMaterialPublicationV1|undefined
   readonly worldbookVector?:import('./roleplay-worldbook-vector.js').RoleplayWorldbookVectorAccessV1
   forkBookId?:import('./roleplay-author-source-context.js').RoleplayAuthorContextV1['forkBookId']
   captureSharedScopes?(sessionId:string):import('./author-native-helper-types.js').AuthorNativeHelperSnapshotV1['sharedScopes']
@@ -161,6 +176,7 @@ interface Dependencies extends SourceDependencies {
     :TavernActualSchemaPromptScopesV1|TavernActualSchemaPromptScopesV2|TavernActualSchemaPromptScopesV3|undefined
   executeAuthorBrowser?(sessionId:string,program:AuthorNativeProgramV1,capture:PromptCaptureV1,
     facts:AuthorBrowserPreparationFacts,signal:AbortSignal,sourceData?:RoleplayInputSourceDataWindowV1):Promise<BrowserGenerationOutput>
+  awaitAuthorBrowser?(sessionId:string,programSha256:string,signal:AbortSignal):Promise<void>
   executeAuthorFilter?(input:{readonly reference:TavernNativeFilterReferenceV1;readonly registrationId:string;
     readonly operationId:string;readonly consumer:'scan'|'chat'},signal:AbortSignal,
     sourceData?:RoleplayInputSourceDataWindowV1):Promise<TavernNativeFilterResultV1>
@@ -205,6 +221,29 @@ function freeze<T>(value:T):T {
   if(value&&typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value)}
   return value
 }
+
+function summarizeMainPromptPreparation(renderAudit:ReturnType<PreparedTavernContent['render']['audit']>,
+  variablesInput:PublishedVariableInput,initialCatalog:PreparedTavernContent['initialCatalog']) {
+  const {encoding:_renderEncoding,transforms:_transforms,snapshot,...renderFacts}=renderAudit,
+    {encoding:_snapshotEncoding,lore,snapshotSha256,...snapshotFacts}=snapshot,
+    {encoding:_variableEncoding,catalog:_variableCatalog,...variableFacts}=variablesInput,
+    {schemaVersion:_catalogVersion,encoding:_catalogEncoding,entries,catalogSha256,...catalogFacts}=initialCatalog.catalog,
+    {schemaVersion:_receiptVersion,encoding:_receiptEncoding,entries:_entries,receiptSha256,...receiptFacts}=initialCatalog.receipt
+  return {
+    // Ordinary preparation refers to execution positions in this list.
+    // Preserve the original order and the captured values behind those reads.
+    render:{...renderFacts,encoding:'native-tavern-render-chain-summary-v1' as const,
+      ...shareTavernRenderCapturesV1(renderFacts.executions),
+      snapshot:{...snapshotFacts,encoding:'native-tavern-render-snapshot-summary-v1' as const,
+        loreEntryCount:lore.length,frozenSnapshotSha256:snapshotSha256}},
+    variablesInput:{...variableFacts,encoding:variablesInput.schemaVersion===2
+      ?'native-tavern-variable-input-summary-v2' as const:'native-tavern-variable-input-summary-v1' as const,
+      catalog:{...catalogFacts,schemaVersion:1 as const,encoding:'native-tavern-variable-catalog-summary-v1' as const,
+        entryCount:entries.length,fullCatalogSha256:catalogSha256}},
+    initialCatalogReceipt:{...receiptFacts,schemaVersion:1 as const,encoding:'native-tavern-initial-catalog-summary-v1' as const,
+      fullReceiptSha256:receiptSha256},
+  }
+}
 function phaseASnapshot(deps:Dependencies,scope:RoleplayInputMaterialScopeV1):Omit<PreparationSnapshot,'agent'> {
   if(scope.phaseA)return scope.phaseA.current().snapshot
   const ref=scope.currency.snapshot
@@ -222,6 +261,7 @@ type MaterialInvocation={readonly kind:'player';readonly scope:RoleplayInputMate
 interface TavernGenerationMemo {
   extensionFailures?:readonly RoleplayExtensionFailureV1[]
   worldbookVector?:import('./roleplay-worldbook-vector.js').RoleplayWorldbookVectorMemoV1
+  worldInfoSettings?:ReturnType<typeof resolveTavernPromptSettingsV1>
   readonly attemptId:string
   readonly seed:string
   readonly clockEpochMs:number
@@ -256,57 +296,64 @@ function publishedAuthorProse(cardsText:string,markers:Partial<Record<CommunityC
   }
   return {schemaVersion:1,encoding:'native-published-author-prose-v1',units}
 }
+function captureAuthorCardRegexes(extensions:unknown) {
+  return normalizeCommunityRegexes((extensions as Readonly<Record<string,unknown>>|undefined)?.regex_scripts)
+    .map(communityTavernRegexDto)
+}
 function captureAuthorFields(captured:Exclude<ReturnType<typeof captureRoleplayTavernPromptSourceDataV1>,
   {kind:'outside-declared-domain'}>,
   policy:ReturnType<CommunityMaterialDependencies['presets']['policy']>|undefined,
   accountPersona:Parameters<typeof produceCommunityPresetCardMaterialV1>[0]['persona']) {
-  const {residual}=captured,
-    cardMaterial=policy?.preset?produceCommunityPresetCardMaterialV1({captured,persona:accountPersona,
+  let cardMaterial:ReturnType<typeof produceCommunityPresetCardMaterialV1>|undefined
+  const readCardMaterial=()=>policy?.preset?(cardMaterial??=produceCommunityPresetCardMaterialV1({captured,persona:accountPersona,
       mappingScope:{sessionId:captured.source.sessionId,conversationId:policy.conversationId},
-      override:policy.effective.features.nativeCardMapping as unknown as CommunityCardFieldMappingV1|undefined}):undefined,
-    mapped=cardMaterial?.kind==='mapped'?cardMaterial:undefined,
-    currentCardFields=mapped?{description:mapped.markers.charDescription.map(part=>part.text).join('\n\n'),
-      personality:mapped.markers.charPersonality.map(part=>part.text).join('\n\n'),
-      scenario:mapped.markers.scenario.map(part=>part.text).join('\n\n'),
-      persona:mapped.markers.personaDescription.map(part=>part.text).join('\n\n')}:undefined,
-    markerInputs:{pointer:string;text:string;marker:CommunityCardMarkerV1}[]=[]
-  if(mapped&&policy?.preset) {
-    const preset=policy.preset,byId=new Map(preset.prompts.map(prompt=>[prompt.identifier,prompt])),
-      ordered=preset.promptOrder.length?preset.promptOrder.map(row=>byId.get(row.identifier)!):preset.prompts,
-      seen=new Set<string>()
-    for(const prompt of ordered)if(prompt?.enabled&&!prompt.unused&&!prompt.configurationOnly&&prompt.marker
-      &&Object.hasOwn(mapped.markers,prompt.marker)&&!seen.has(prompt.marker)) {
-      seen.add(prompt.marker)
-      for(const part of mapped.markers[prompt.marker as CommunityCardMarkerV1])markerInputs.push({
-        pointer:part.pointer,text:part.text,marker:prompt.marker as CommunityCardMarkerV1})
+      override:policy.effective.features.nativeCardMapping as unknown as CommunityCardFieldMappingV1|undefined})):undefined
+  function projectPromptFields() {
+    const {residual}=captured,material=readCardMaterial(),mapped=material?.kind==='mapped'?material:undefined,
+      markerInputs:{pointer:string;text:string;marker:CommunityCardMarkerV1}[]=[]
+    if(mapped&&policy?.preset) {
+      const preset=policy.preset,byId=new Map(preset.prompts.map(prompt=>[prompt.identifier,prompt])),
+        ordered=preset.promptOrder.length?preset.promptOrder.map(row=>byId.get(row.identifier)!):preset.prompts,
+        seen=new Set<string>()
+      for(const prompt of ordered)if(prompt?.enabled&&!prompt.unused&&!prompt.configurationOnly&&prompt.marker
+        &&Object.hasOwn(mapped.markers,prompt.marker)&&!seen.has(prompt.marker)) {
+        seen.add(prompt.marker)
+        for(const part of mapped.markers[prompt.marker as CommunityCardMarkerV1])markerInputs.push({
+          pointer:part.pointer,text:part.text,marker:prompt.marker as CommunityCardMarkerV1})
+      }
     }
+    const remainingParts=mapped?[...mapped.residualCards,...mapped.residualRules,
+      ...residual.parts.filter(part=>part.kind==='examples')]:residual.parts,
+      remaining=mapped?authorContributionTextsV1(remainingParts,true):residual,
+      exampleEnabled=!policy?.preset||policy.preset.prompts.some(prompt=>prompt.marker==='dialogueExamples'
+        &&prompt.enabled&&!prompt.unused&&!prompt.configurationOnly),
+      authorInputs=[...markerInputs,{pointer:'/native/current-author/cards',text:remaining.cardsText},
+        {pointer:'/native/current-author/rules',text:remaining.rulesText},
+        {pointer:'/native/current-author/examples',text:exampleEnabled?remaining.examplesText:''}]
+    return {mapped,markerInputs,remainingParts,authorInputs}
   }
-  const remainingParts=mapped?[...mapped.residualCards,...mapped.residualRules,
-    ...residual.parts.filter(part=>part.kind==='examples')]:residual.parts,
-    remaining=mapped?authorContributionTextsV1(remainingParts,true):residual,
-    exampleEnabled=!policy?.preset||policy.preset.prompts.some(prompt=>prompt.marker==='dialogueExamples'
-      &&prompt.enabled&&!prompt.unused&&!prompt.configurationOnly),
-    authorInputs=[...markerInputs,{pointer:'/native/current-author/cards',text:remaining.cardsText},
-      {pointer:'/native/current-author/rules',text:remaining.rulesText},
-      {pointer:'/native/current-author/examples',text:exampleEnabled?remaining.examplesText:''}]
-  const extensions=captured.cardData.extensions as Readonly<Record<string,unknown>>|undefined,
-    cardRegexes=normalizeCommunityRegexes(extensions?.regex_scripts).map(communityTavernRegexDto)
-  return {cardMaterial,mapped,currentCardFields,markerInputs,remainingParts,authorInputs,cardRegexes,
-    policyFingerprint:policy?.fingerprint??null}
+  let prompt:ReturnType<typeof projectPromptFields>|undefined
+  return {get cardMaterial(){return readCardMaterial()},cardRegexes:captureAuthorCardRegexes(captured.cardData.extensions),
+    get currentCardFields(){
+      const material=readCardMaterial()
+      if(material?.kind==='mapped')return {description:material.markers.charDescription.map(part=>part.text).join('\n\n'),
+        personality:material.markers.charPersonality.map(part=>part.text).join('\n\n'),
+        scenario:material.markers.scenario.map(part=>part.text).join('\n\n'),
+        persona:material.markers.personaDescription.map(part=>part.text).join('\n\n')}
+    },
+    get prompt(){return prompt??=projectPromptFields()},policyFingerprint:policy?.fingerprint??null}
 }
 /** Main and Reader borrow the same Source/edit/compile read. The surrounding
  * consumer retains its own async lifetime, variable capture and permissions. */
 function captureAuthorSource(deps:Dependencies,sessionId:string) {
-  const community=captureCommunitySource(deps,sessionId)
   return deps.inputState.captureSource(sessionId,'tavern-author',()=>{
-    community?.assertCurrent()
-    const includeCardStyle=deps.includeCardStyle(sessionId),personas=deps.personas?.(),
+    const policy=deps.community?.presets.policy(sessionId),includeCardStyle=deps.includeCardStyle(sessionId),personas=deps.personas?.(),
       selectedPersona=personas?.data.profiles.find(row=>row.avatar_id===personas.data.selectedId),
       authorPolicy=cloneRoleplayTavernLoreDataV1(deps.authorPolicy(sessionId),262_144),
       authorPolicySha256=recordSha256(authorPolicy),
       captured=captureRoleplayTavernPromptSourceDataV1(deps,sessionId,includeCardStyle)
     const accountPersona:{key:string;pointer:string;text:string}[]=[]
-    if(community?.data.policy.preset) {
+    if(policy?.preset) {
       if(personas) {
         if(selectedPersona?.description)accountPersona.push({key:`account-persona:${selectedPersona.avatar_id}`,
           pointer:`/native/account/personas/${encodeURIComponent(selectedPersona.avatar_id)}/description`,
@@ -315,16 +362,30 @@ function captureAuthorSource(deps:Dependencies,sessionId:string) {
     }
     if(captured.kind==='outside-declared-domain')return {...captured,accountPersona,personas,
       plainAuthor:produceAuthorContributionDataV1(deps.tables,sessionId,includeCardStyle),
-      cardRows:[...deps.tables.cards.entries()].filter(([key])=>key.startsWith(sessionId+'__'))
+      cardRows:[...recordsAtPrefix(deps.tables.cards,sessionId+'__')]
         .map(([key,value])=>({identity:`cards:${key}`,value}))}
     const sourceCatalog=createTavernSourceRenderCatalogV1({source:captured.source,plan:captured.compilation.plan})
-    const authorFields=captureAuthorFields(captured,community?.data.policy,accountPersona)
+    const authorFields=captureAuthorFields(captured,policy,accountPersona)
     return {kind:'author-data' as const,includeCardStyle,authorPolicy,authorPolicySha256,captured,
       accountPersona,personas,sourceCatalog,authorFields}
   })
 }
+function captureAuthorMetadata(deps:Dependencies,sessionId:string) {
+  return deps.inputState.captureSource(sessionId,'tavern-author-metadata',()=>
+    captureTavernAuthorMetadataV1(deps,sessionId))
+}
+function captureAuthorPresentation(deps:Dependencies,sessionId:string) {
+  return deps.inputState.captureSource(sessionId,'tavern-author-presentation',()=>{
+    const {data}=captureAuthorMetadata(deps,sessionId),personas=deps.personas?.()
+    if(data.kind!=='author-data')return {...data,personas}
+    return {...data,personas,includeCardStyle:deps.includeCardStyle(sessionId),authorFields:{currentCardFields:undefined,
+      cardRegexes:captureAuthorCardRegexes(data.captured.cardData.extensions)}}
+  })
+}
 export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):RoleplayInputMaterialDependenciesV1&{
   captureAuthorSource(sessionId:string):ReturnType<typeof captureAuthorSource>
+  captureAuthorMetadata(sessionId:string):ReturnType<typeof captureAuthorMetadata>
+  captureAuthorPresentation(sessionId:string):ReturnType<typeof captureAuthorPresentation>
   extensionFailures(sessionId:string):readonly RoleplayExtensionFailureV1[]|undefined
   releaseSession(sessionId:string):void
   prepareOpening(native:NativeOpeningMaterialPrepareInputV1,scope:RoleplayOpeningMaterialScopeV1)
@@ -344,23 +405,6 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
       // remains readable after a new import replaces the live schema Source.
       const storyText=deps.captureStoryText?.(scope.session.id,{
         nativeCut:native.selected.boundarySeq+1,historical:true})
-      if(!storyText?.hasValues)return {storyText}
-      const history=captureRoleplayTavernMaterialHistoryV1({sessionId:scope.session.id,table:deps.branch,inputState:deps.inputState,
-        session:scope.session,events:()=>scope.session.snapshotEvents(),projections:deps.projections,
-        assertOwnerCurrent:scope.assertOwnerFactsCurrent}),sequence=history.publicationSequence,
-        previous=sequence?.at(sequence.length-1)??history.publications.at(-1)
-      // The exact prior material in this input owns the author contribution.
-      // A further history-only step forwards that same real reference in O(1).
-      const currency=previous?.snapshot.encoding==='core-input-material-record-v1'?previous.snapshot.currency:undefined,
-        sameInput=previous?.snapshot.sessionId===scope.session.id&&previous.snapshot.turn===scope.turn
-          &&currency?.preparationId===scope.currency.preparationId
-          &&currency?.credentialSha256===scope.currency.credentialSha256
-          &&currency?.receiptGeneration===scope.currency.receiptGeneration,
-        authorMaterial=sameInput?(isTavernHistoryTextOnlyMaterialV1(previous!)
-          ?previous!.snapshot.payload.authorMaterial:tavernMaterialPublicationRefV1(previous!)):undefined
-      return {storyText,history,authorMaterial}
-    }),{storyText}=read.data
-    try {
       const messageTextProjections:NativeMaterialMessageTextProjectionV2[]=storyText?.hasValues
         ?native.selected.messages.flatMap(row=>{
           if(row.role!=='assistant'||row.eventSeq===null)return []
@@ -374,6 +418,27 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
           return textEdits.length?[{target:{id:row.id,role:'assistant' as const,messageSha256:row.messageSha256},
             textEdits,projectionSha256:nativeInputSha256(projectNativeMessageTextV2(row.message,textEdits))}]:[]
         }):[]
+      // When all selected text already matches its settled body, Native
+      // publishes no projection record and needs no author-material reference.
+      if(!messageTextProjections.length)return {storyText,messageTextProjections}
+      const continuationMaterial=deps.continuationAuthorMaterial?.(scope)
+      if(continuationMaterial)return {storyText,messageTextProjections,authorMaterial:continuationMaterial}
+      const history=captureRoleplayTavernMaterialHistoryV1({sessionId:scope.session.id,table:deps.branch,inputState:deps.inputState,
+        session:scope.session,events:()=>scope.session.snapshotEvents(),projections:deps.projections,
+        assertOwnerCurrent:scope.assertOwnerFactsCurrent}),sequence=history.publicationSequence,
+        previous=sequence?.at(sequence.length-1)??history.publications.at(-1)
+      // The exact prior material in this input owns the author contribution.
+      // A further history-only step forwards that same real reference in O(1).
+      const currency=previous?.snapshot.encoding==='core-input-material-record-v1'?previous.snapshot.currency:undefined,
+        sameInput=previous?.snapshot.sessionId===scope.session.id&&previous.snapshot.turn===scope.turn
+          &&currency?.preparationId===scope.currency.preparationId
+          &&currency?.credentialSha256===scope.currency.credentialSha256
+          &&currency?.receiptGeneration===scope.currency.receiptGeneration,
+        authorMaterial=sameInput?(isTavernHistoryTextOnlyMaterialV1(previous!)
+          ?previous!.snapshot.payload.authorMaterial:tavernMaterialPublicationRefV1(previous!)):undefined
+      return {storyText,messageTextProjections,history,authorMaterial}
+    }),{storyText,messageTextProjections}=read.data
+    try {
       if(!messageTextProjections.length) {
         read.release()
         return {kind:'outside-declared-domain',reason:'NO_SETTLED_STORY_TEXT_PROJECTION'}
@@ -621,7 +686,11 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
       const generationKey=invocation.kind==='player'?(invocation.scope.generationOwner??invocation.scope.stepToken):undefined,
         openingKey=invocation.kind==='program-opening'?invocation.scope.owner:undefined
       let previous=generationKey?generations.get(generationKey):openingKey?openingGenerations.get(openingKey)?.get(scope.step):undefined
-      const initial=inputCapture.data
+      // A same-step replan can reuse the EJS collector. Keep its world-info
+      // settings and the evaluator on one budget until the Native step finishes.
+      const settings=previous?.worldInfoSettings??resolveTavernPromptSettingsV1(readTavernWorldbookBudget(deps.branch))
+      if(previous)previous.worldInfoSettings??=settings
+      let initial=inputCapture.data
       if(previous?.authorBrowser&&!initial.authorBrowserFacts) {
         initial.derived?.release();inputCapture.release()
         fail('INPUT_MATERIAL_AUTHOR_BROWSER_SOURCE_CHANGED')
@@ -630,9 +699,31 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
         let released=false
         const releaseInitial=()=>{
           if(released)return
-          released=true;initial.derived?.release();inputCapture.release()
+          released=true
+          const data=inputCapture.data
+          if(data.kind==='input-data')data.derived?.release()
+          inputCapture.release()
         }
         try {
+          const programSha256=initial.authorBrowserFacts.program.programSha256
+          if(deps.awaitAuthorBrowser) {
+            assertOwnerFactsCurrent()
+            await deps.awaitAuthorBrowser(scope.session.id,programSha256,scope.signal)
+            assertOwnerFactsCurrent()
+            // The Reader waits for its admitted startup writes before polling.
+            // Refresh an affected read before any generation callback can run.
+            if(!inputCapture.current()) {
+              releaseInitial()
+              inputCapture=await captureInput()
+              released=false
+              const refreshed=inputCapture.data
+              if(refreshed.kind!=='input-data'||refreshed.authorBrowserFacts?.program.programSha256!==programSha256)
+                fail('INPUT_MATERIAL_AUTHOR_BROWSER_SOURCE_CHANGED')
+              initial=refreshed
+            }
+          }
+          const browser=initial.authorBrowserFacts
+          if(!browser)fail('INPUT_MATERIAL_AUTHOR_BROWSER_SOURCE_CHANGED')
           inputCapture.assertCurrent();initial.derived?.assertCurrent()
           if(!initial.ordinaryPrior.current())fail('ORDINARY_PRIOR_SOURCE_CHANGED')
           const attemptId=previous?.attemptId??initial.opening?.attempt.attemptId
@@ -651,14 +742,14 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
               initial.ordinaryPrior.sharedScopes?.find(plan=>plan.contributionId===initial.sharedScope!.contributionId)?.writes):undefined,
             hookCapture=previous?.hookCapture??produceAuthorPromptCaptureV1({
               history:'fullHistory' in initial.chatClock?initial.chatClock.fullHistory():initial.chatClock,
-              scopes:initial.authorBrowserFacts.scopes,opening:initial.authorBrowserFacts.opening,
+               scopes:browser.scopes,opening:browser.opening,
               attemptId,clockEpochMs,randomSeed:seed,
-              ordinaryMessages:initial.authorBrowserFacts.ordinaryMessages,
+               ordinaryMessages:browser.ordinaryMessages,
               ordinaryChat:{schemaVersion:initial.ordinary.schemaVersion,authority:initial.ordinary.authority,
                 scopeRef:initial.ordinary.scopeRef,
                 root:initial.ordinary.root,exists:initial.ordinary.exists,values:hookStage.values,
                 ...hookStage.deletedKeys?{deletedKeys:hookStage.deletedKeys}:{}}}),
-            generation:TavernGenerationMemo=previous??{attemptId,seed,clockEpochMs,hookCapture}
+            generation:TavernGenerationMemo=previous??{attemptId,seed,clockEpochMs,hookCapture,worldInfoSettings:settings}
           if(generationKey&&!previous)generations.set(generationKey,generation)
           if(openingKey&&!previous) {
             let steps=openingGenerations.get(openingKey)
@@ -667,8 +758,8 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
           }
           previous=generation
           if(!deps.executeAuthorBrowser)fail('INPUT_MATERIAL_AUTHOR_BROWSER_UNAVAILABLE')
-          const output=await deps.executeAuthorBrowser(scope.session.id,initial.authorBrowserFacts.program,
-            hookCapture,{...initial.authorBrowserFacts,
+           const output=await deps.executeAuthorBrowser(scope.session.id,browser.program,
+             hookCapture,{...browser,
               ...hookSharedStage?{preparedSharedScopes:{global:hookSharedStage.binding()}}:{}},
             scope.signal,invocation.kind==='player'?invocation.scope.sourceData:undefined)
           // The callback may have durably changed the ordinary namespace and
@@ -704,7 +795,6 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
         ordinaryBasis,ordinaryPrior,inputId,contributionId,ordinaryPublicationSeq,sharedScope,variableAttempt,
         currentSharedScopes,sharedVariableScopes}=inputData,
         {source,compilation,original,residual}=captured,
-        settings=resolveCapturedTavernPromptSettingsV1(source),
         assertInputCurrent=()=>{
           // The lore evaluator returns DATA refusals for callback errors. Keep
           // this owner's actual replan signal across that result boundary,
@@ -730,7 +820,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
           priorWrites:ordinaryPrior.writes}),
         sharedStage=sharedScope?createRoleplayTavernSharedScopeStageV1(sharedScope,
           ordinaryPrior.sharedScopes?.find(plan=>plan.contributionId===sharedScope.contributionId)?.writes):undefined,
-        policy=TAVERN_NATIVE_PROMPT_POLICY_V4
+        policy=TAVERN_NATIVE_PROMPT_POLICY_V5
       let messagesInitialized=false,messageRows:NonNullable<TavernEjsHostCapture['ordinaryMessageView']>['messages']|undefined
       let currentMessage:NonNullable<TavernEjsHostCapture['ordinaryMessageView']>['current']
       const initializeMessages=()=>{
@@ -762,7 +852,8 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
         return semantic.position==='named-outlet'&&semantic.outletName?[semantic.outletName]:[]
       })
       const model=deps.community?.modelName(scope.session.id),preparedRoute=model?{model,configSha256:recordSha256({model})}:undefined
-      const {cardMaterial,mapped,currentCardFields,markerInputs,remainingParts,authorInputs}=authorFields
+      const cardMaterial=authorFields.cardMaterial,currentCardFields=authorFields.currentCardFields,
+        {mapped,markerInputs,remainingParts,authorInputs}=authorFields.prompt
       const currentCharacter=captureTavernEjsCurrentCharacterV1(captured,cardMaterial,authorFields.policyFingerprint)
       let helperMessages:TavernEjsHostCapture['helperMessages']
       if(cardMaterial?.kind==='mapping-required')fail('COMMUNITY_CARD_MAPPING_REQUIRED')
@@ -813,7 +904,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
           messageVariables:scopeData.messageVariables,...preparedRoute?{preparedRoute}:{},currentCardFields}).snapshot,
           deferredMacroFamilies:['ejs-named-queue-outlet'] as const})
       const macros=macrosFor(initialBindings),rules=community?.rules??captureRoleplayTavernScopedRegexV1(captured.cardData,source.sourceSha256,true)
-      const generation:TavernGenerationMemo=previous??{attemptId,seed,clockEpochMs,hookCapture:undefined}
+      const generation:TavernGenerationMemo=previous??{attemptId,seed,clockEpochMs,hookCapture:undefined,worldInfoSettings:settings}
       if(generationKey&&!previous)generations.set(generationKey,generation)
       if(openingKey&&!previous) {
         let steps=openingGenerations.get(openingKey)
@@ -870,6 +961,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
       let injections:ReturnType<typeof createRoleplayTavernInjectionRegistryV1>
       const captureNativeCut=deps.inputState.nativeHistory?.cut
       const ejs=generation.ejs.collector.beginPlan(ordinaryStage,{
+        ...opening?{}:{shareRenderCaptures:true as const},
         shared:sharedStage,
         readCaptured:deps.ejs.namedWorldInfo?.({sessionId:scope.session.id,source,rules,
           scriptOrder:communityPolicy?.regexOrder,currentCharacter,assertCurrent}),
@@ -964,10 +1056,13 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
         })
       }
       const authorsNoteDepth=noteIndex<0?0:native.selected.messages.length-noteIndex-1
+      const mvuLore=player&&deps.extraMvuAnalysis?.(scope.session.id,player.currency.preparationId)
+        ?mvuAnalysisLorePartition(captured,sourceCatalog):undefined
       let generateLoader:ReturnType<typeof createRoleplayTavernGenerateLoaderV1>|undefined
-      const {render,initialCatalog,variables,bindings,evaluated,finalLore:unexpandedLore,authorMacros}=
-        await prepareRoleplayTavernContentV1({captured,scopeData:{...scopeData,bindings:initialBindings},
+      const {render,initialCatalog,variables,bindings,evaluated,composition,finalLore:unexpandedLore,authorMacros}=
+        await prepareRoleplayTavernContentV1({captured,ownsSource:deps.source.ownsCapture,scopeData:{...scopeData,bindings:initialBindings},
           attempt:initialAttempt,timed:timed.timed,
+          ...mvuLore?{mvuAnalysis:{schemaVersion:1,channel:'narrative',excludedEntryIds:mvuLore.narrativeExcluded}}:{},
           ...derived?{execution:createRoleplayTavernDerivedContentExecutionV1(compilation.plan,derived)}:{},
           settings,get visibleMessages(){return captureVisibleMessages()},
           scanMessageCount:'visibleMessageCount' in chatClock?chatClock.visibleMessageCount:
@@ -990,10 +1085,10 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
               }
               return messages
             }}}:{},
-          beforeLore:async({render,bindings})=>{
+          beforeLore:async({render,bindings,excludedEntries})=>{
             invocationMacros=macrosFor(bindings)
             generateLoader=createRoleplayTavernGenerateLoaderV1({catalog:sourceCatalog,lookup:render.snapshot.lore,
-              authorsNoteDepth,settings,phaseId:`${attemptId}:${scope.step}`,seed,
+              authorsNoteDepth,settings,phaseId:`${attemptId}:${scope.step}`,seed,excludedEntries,
               projectKey:(row,field,index,text)=>render.projectGenerateKey(row,field,index,text,invocationMacros),
               renderEntry:(row,call)=>render.renderGenerateLoaderEntry(row,call,invocationMacros),
               assertCurrent,signal:scope.signal})
@@ -1149,31 +1244,38 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
           outputSha256:authorBrowser.output.outputSha256,callbacksExecuted:authorBrowser.output.callbacksExecuted,
           ...authorBrowser.output.libraryReads?.length?{libraryReads:authorBrowser.output.libraryReads}:{},
         }:undefined
-      const finishMaterial=()=>{
+      const finishMaterial=(loreDelivery:TavernLoreDeliveryV1|undefined)=>{
         injections.advanceRegex({boundary:'prompt-complete',phaseId:`${attemptId}:${scope.step}`})
         injections.advanceNamed()
-        const injectionTransaction=injections.transaction(),ejsPreparation=ejs.finish(),ordinaryChat=ordinaryStage.plan()
+        const injectionTransaction=injections.transaction(),ejsPreparation=ejs.finish(),ordinaryChat=ordinaryStage.plan(),
+          renderAudit=render.audit(),variablesInput={...variableInput,sourceRef:{sourceSha256:source.sourceSha256}},
+          promptPreparation=opening?{render:renderAudit,variablesInput,initialCatalogReceipt:initialCatalog.receipt}
+            :summarizeMainPromptPreparation(renderAudit,variablesInput,initialCatalog)
         return {snapshot:freeze({schemaVersion:native.selectedCaptureV2?2:1,
           encoding:native.selectedCaptureV2?'native-tavern-prompt-capture-v2':'native-tavern-prompt-capture-v1',authority:'consumer-data-only',
-          policy,source,ejsPreparation,extensionFailures:generation.extensionFailures,
+          policy,source:opening?source:summarizeTavernPublishedSourceV1(source,captured.currentIdentitySha256),
+          ejsPreparation,extensionFailures:generation.extensionFailures,
+          ...mvuLore?{mvuAnalysisBasis:{communityFingerprint:communityPolicy?.fingerprint??null}}:{},
           ...authorBrowserIdentity?{authorBrowser:authorBrowserIdentity}:{},
           authorPolicy,authorPolicySha256,
           edits:{...editData,sourceRef:{sourceSha256:source.sourceSha256}},
-          initialCatalogReceipt:initialCatalog.receipt,
-          variablesInput:{...variableInput,sourceRef:{sourceSha256:source.sourceSha256}},variables:variables.packet,
+          ...promptPreparation,variables:variables.packet,
           scopes:scopeData.evidence,...currentSharedScopes?{sharedScopeReads:{
             ...currentSharedScopes.character?{character:currentSharedScopes.character}:{},
             ...currentSharedScopes.preset?{preset:currentSharedScopes.preset}:{}}}:{},
           timed:timed.evidence,canonicalChatClock:chatClock.data,
           originalAuthor:original,residualAuthor:residual,...mapped?{communityCardMaterial:mapped}:{},
           injections:injectionTransaction,injectionAudit:injections.audit(),
-          tavernEvaluationInput:evaluated.input,render:render.audit(),initialNativeSelected:native.selectedCaptureV2??native.selected,
+          tavernEvaluationInput:opening?evaluated.input:prepareTavernPublishedLoreV1(evaluated.plan,evaluated.input,
+            {composition,sourceCatalog:render.sourceCatalog}),
+          initialNativeSelected:native.selectedCaptureV2??native.selected,
           ...opening?{openingPreparation:{snapshotRef:opening.snapshotRef,ownedBranchRefs:opening.ownedBranchRefs,scopeFacts:opening.scopes.data,
             attempt:opening.attempt}}:{phaseASnapshotRef:player!.phaseA?.current().reference??player!.currency.snapshot}}),
         plan:freeze({schemaVersion:1,encoding:'native-tavern-prompt-plan-v1',authority:'consumer-data-only',
           policySha256:recordSha256(policy),tavernEvaluationPlan:evaluated.plan,
           cardProse:publishedAuthorProse(author[0]!.renderedText,renderedMarkers,communityMaterial?.record?.consumedMarkers),
-          finalLore,layout:layout.layout,variablePacketSha256:variables.packet.packetSha256,ordinaryChat,
+           finalLore,layout:layout.layout,variablePacketSha256:variables.packet.packetSha256,ordinaryChat,
+           ...loreDelivery?{loreDelivery}:{},
           ...sharedStage?{sharedScopes:[sharedStage.plan()]}:{},
           ...messageTextProjections.length?{historyTextProjection:{
             policy:'selected-real-user-and-canonical-assistant-per-text-block-prompt-regex-and-assistant-user-identity-v1',
@@ -1204,7 +1306,8 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
             // Static/built-in regex has already processed its real channels.
             // Upstream clears temporary basic rules at this final prompt edge.
             injections.advanceRegex({boundary:'prompt-start',phaseId:`${attemptId}:${scope.step}`})
-            const textOutputs=await generateLoader!.finish(surface,async(slot,loaderContext)=>{
+            const rewritten=new Set<NativeMaterialTextSurfaceV1['slots'][number]>(),
+              textOutputs=await generateLoader!.finish(surface,async(slot,loaderContext)=>{
               const id=`generate:${slot.messageOrdinal}:${slot.blockOrdinal??'string'}`,
                 env={...loaderContext,role:slot.role,is_user:slot.role==='user',is_system:slot.role==='system',
                   message_ordinal:slot.messageOrdinal,block_ordinal:slot.blockOrdinal},
@@ -1230,16 +1333,23 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
                 injections.acceptEjsCreation(ejs.creationId(record),record,definitions.finalMessageDefinition,'generate-final')
                 text=record.creation.output.renderedText
               }
-              return text
+               if(text!==slot.text)rewritten.add(slot)
+               return text
             })
             // Final-slot EJS can upsert a named outlet after an earlier slot
             // emitted it. Resolve only that inert text family once, as above.
             for(const [index,output] of textOutputs.entries())if(output.text.includes('{{outletPromptsInjected:')) {
               const text=finalizeText(output.text)
-              if(text!==output.text)textOutputs[index]={...output,text}
+               if(text!==output.text){
+                 rewritten.add(surface.slots[index]!)
+                 textOutputs[index]={...output,text}
+               }
             }
             assertCurrent()
-            return {...finishMaterial(),textOutputs}
+            const loreDelivery=opening?undefined:publishTavernLoreDeliveryV1({finalLore,surface,rewritten,
+              systemLore:communityMaterial?.systemLore??layout.loreSections.flatMap(row=>row.entryIds),
+              communityMessages:communityMaterial?.loreMessages})
+            return {...finishMaterial(loreDelivery),textOutputs}
           }catch(error) {
             generation.ejs?.collector.retire()
             throw error
@@ -1264,6 +1374,8 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
     extensionFailures:sessionId=>failureViews.get(sessionId),
     releaseSession:sessionId=>{failureViews.delete(sessionId)},
     captureAuthorSource:sessionId=>captureAuthorSource(deps,sessionId),
+    captureAuthorMetadata:sessionId=>captureAuthorMetadata(deps,sessionId),
+    captureAuthorPresentation:sessionId=>captureAuthorPresentation(deps,sessionId),
     prepare:(native,scope)=>scope.stepToken.kind==='story'?prepare(native,{kind:'player',scope}):prepareHistoryText(native,scope),
     prepareOpening:(native,scope)=>prepare(native,{kind:'program-opening',scope,native})}
 }

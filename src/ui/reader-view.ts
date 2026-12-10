@@ -9,18 +9,20 @@ import { AUTHOR_FRAME_MAX_ROWS } from './author-runtime.js';
 export { createAuthorRuntime } from './author-runtime.js';
 import type * as ReactAPI from 'react';
 import type { createMessageActionComponents } from './message-actions.js';
-import type { StateReply } from './state-store.js';
-import type { ActivityState, ActivityComponents } from './activity-view.js';
+import type { StateChangeListener, StateInvalidationScope, StateReply } from './state-store.js';
+import {roleplayActivityInvalidation,type ActivityState,type ActivityComponents} from './activity-view.js';
 import { normalizeConversationNodes, readerNodeSeq, readerMessageId, readerText, readerTime, usageTokens, formatReaderTime } from './reader-model.js';
 import { scopeReaderCss, READER_BASE_CSS,renderReaderNarrative } from './reader-rendering.js';
-import {createAuthorBrowserSession,type AuthorBrowserStatus} from './author-browser-session.js';
+import {createAuthorBrowserSession,createReaderAuthorBrowserTransport,type AuthorBrowserStatus,type AuthorBrowserTransport,type AuthorBrowserWorldbookStatus}
+    from './author-browser-session.js';
 import {createAuthorNativeSessionEventRouter,createAuthorNativeNavigationOwner} from './author-native-session-events.js';
-import {createReaderRegexDocumentSession,type ReaderRegexDocumentStatusV1} from './reader-regex-document-session.js';
+import {createReaderRegexDocumentSession,readerRegexDocumentTransportV1,type ReaderRegexDocumentStatusV1}
+    from './reader-regex-document-session.js';
 import {createAuthorReaderSurface} from '../core/tavern-author-reader-surface.js';
 import type {AuthorReaderSurface,AuthorReaderSurfaceLayout} from '../core/tavern-author-reader-surface.js';
 import type {AuthorNativeComposerAccessV1} from '../core/author-native-helper-types.js';
-import {mountStaticAuthorDocument} from './author-runtime.js';
-import type {AuthorBrowserWorldbookPendingV3,AuthorBrowserPersonaPendingV1,
+import {mountStaticAuthorDocument, type AuthorFrameFragment} from './author-runtime.js';
+import type {AuthorBrowserPersonaPendingV1,
     MessageBodyPendingV1,AuthorBrowserCharacterLibraryPendingV1} from './author-browser-pending.js';
 import type {AuthorBrowserOrdinaryPending} from './author-browser-ordinary-pending.js';
 import type {createSessionImages} from './session-images.js';
@@ -43,15 +45,18 @@ interface ReaderPart {
     kind: 'user' | 'narrator';text: string;time: number;
     seq?: number;messageId?: string;turn?: number;failedTurn?: number;
     usage?: unknown;turnMeta?: TurnMeta | null;transient?: boolean;streamKey?: string;
+    transcript?: boolean;
 }
 interface ReaderActionProps extends Pick<ReaderPart,
-    'kind' | 'text' | 'time' | 'seq' | 'messageId' | 'turn' | 'failedTurn' | 'transient'> {
+    'kind' | 'text' | 'time' | 'seq' | 'messageId' | 'turn' | 'failedTurn' | 'transient' | 'transcript'> {
     sessionId: string;
     tokens: number | null;
     runMs: number | null | undefined;
     tokensPerSecond: number | undefined;
 }
-interface ReaderMessageProps extends ReaderActionProps {html: string;readerKey: string;}
+interface ReaderMessageProps extends ReaderActionProps {
+    html: string;readerKey: string;fragments?: readonly AuthorFrameFragment[];fill?: (text: string) => void;
+}
 interface HistoryAnchor {
     sessionId: string | null;key: string | null;top: number;headKey: string | null | undefined;count: number;
     resetIfMissing?: boolean;
@@ -64,6 +69,7 @@ interface ReaderState extends StateReply {
     activity?: ActivityState;
     rules?: {beauty?: {regexRules?: ReaderRule[];css?: string;js?: string;};};
     surfaceNodes?: {seq?: number;turn?: number;}[];
+    readerTranscript?: readonly {seq:number;messageId:string}[];
     readerDisplay?: {enabled: boolean;schemaStory?: boolean;};
     readerBeauty?:ReaderNativeBeautyExecutionV1;
     failedTurnRecoveryByTurn?: Record<string, unknown>;
@@ -93,6 +99,7 @@ interface ReaderViewProps {
 type MessageComponents = ReturnType<typeof createMessageActionComponents>;
 interface ReaderDependencies extends Pick<MessageComponents, 'UserActions' | 'AssistantActions' | 'actionIconButton' | 'ICONS'> {
     reportExtensionFailure?(failure:RoleplayExtensionFailureV1):void;
+    authorTransport?:AuthorBrowserTransport;
     React: typeof ReactAPI;
     resolveActiveSessionId(): string | null;
     isRoleplaySession(id: string): boolean;
@@ -103,14 +110,14 @@ interface ReaderDependencies extends Pick<MessageComponents, 'UserActions' | 'As
     releaseReaderPhase?:ReleaseReaderPhase;
     nativeLibraries?:readonly ReaderNativeLibraryV1[];
     jsonFetch?<T>(url:string,init?:RequestInit):Promise<T>;
-    subscribeState(id: string, listener: () => void): () => void;
+    subscribeState(id: string, listener: StateChangeListener): () => void;
     sessionsService: {using<T>(id: string, options: {source: 'nexttavernReader'}, operation: (reference: {binding: {session: {loadOlder(): Promise<void>}}}) => T | Promise<T>): Promise<T>};
     toast(text: string): void;
     pendingPlayerBubble: ActivityComponents['pendingPlayerBubble'];
     ActivityBanner: ActivityComponents['ActivityBanner'];
     ACTIVITY_CSS: string;
     images?: Pick<ReturnType<typeof createSessionImages>, 'acceptBrowserImages' | 'releaseBrowserImages'>;
-    readerHandoff?: Pick<ReaderSubmissionHandoff,'mount'>;
+    readerHandoff?: Pick<ReaderSubmissionHandoff,'mount'|'pendingChildSubmission'>;
     startPendingOpeningSource?:import('./pending-opening-source-host.js').StartPendingOpeningSource;
     frontendSettings?: ReaderFrontendSettings;
     navigate?(sessionId:string):Promise<unknown>|void;
@@ -156,9 +163,9 @@ React,
      jsonFetch,
      reportExtensionFailure,
      nativeLibraries,
-     fetchReaderDisplay = async (sessionId, messages, signal) => {
+     fetchReaderDisplay = async (sessionId, messages) => {
          const response = await globalThis.fetch('/api/roleplay/state', {
-             method: 'POST', headers: {'content-type': 'application/json'}, signal,
+             method: 'POST', headers: {'content-type': 'application/json'},
              body: JSON.stringify({action: 'reader-display', sessionId, messages}),
          });
          const result = await response.json() as ReaderDisplayResponse & {code?: string;error?: string;};
@@ -166,9 +173,9 @@ React,
              ?? `Reader display HTTP ${response.status}`);
          return result;
      },
-     fetchReaderRenderHtml=async(request,signal)=>{
+     fetchReaderRenderHtml=async(request)=>{
          const response=await globalThis.fetch('/api/roleplay/state',{method:'POST',
-             headers:{'content-type':'application/json'},signal,
+             headers:{'content-type':'application/json'},
              body:JSON.stringify({action:'reader-render-html',sessionId:request.binding.sessionId,...request})});
          const result=await response.json() as ReaderRenderHtmlReplyV1&{code?:string;error?:string};
          if(!response.ok||result.ok!==true)throw Error(result.code??result.error??`Reader HTML HTTP ${response.status}`);
@@ -191,6 +198,7 @@ React,
      images,
      readerHandoff,
      startPendingOpeningSource,
+     authorTransport = createReaderAuthorBrowserTransport(),
      frontendSettings = createReaderFrontendSettings(),
      navigate
 }: ReaderDependencies) {
@@ -199,7 +207,7 @@ React,
     const actionProps = (part: ReaderPart, sessionId: string): ReaderActionProps => ({
         sessionId, kind: part.kind, text: part.text, time: part.time,
         seq: part.seq, messageId: part.messageId, turn: part.turn,
-        failedTurn: part.failedTurn, transient: part.transient,
+        failedTurn: part.failedTurn, transient: part.transient, transcript:part.transcript,
         tokens: usageTokens(part.turnMeta?.usage ?? part.usage),
         runMs: part.turnMeta?.runMs, tokensPerSecond: part.turnMeta?.tokensPerSecond,
     });
@@ -212,15 +220,16 @@ React,
     const renderReaderActions = (part: ReaderActionProps) => {
         if (part.transient) return null;
         const {sessionId} = part;
+        const sourceView = 'roleplay-reader' as const;
         // Reader is a first-class long-lived view. Instantiate controls directly:
         // an empty-but-non-null host slot must not suppress edit/branch actions.
-        const extensionActions = part.kind === 'user'
+        const extensionActions = part.transcript ? null : part.kind === 'user'
             ? Number.isSafeInteger(part.failedTurn)
                 ? React.createElement(AssistantActions,
-                    {sessionId, messageId: undefined, turn: part.failedTurn, text: part.text})
-                : React.createElement(UserActions, {sessionId, seq: part.seq, text: part.text})
+                    {sessionId, sourceView, messageId: undefined, turn: part.failedTurn, text: part.text})
+                : React.createElement(UserActions, {sessionId, sourceView, seq: part.seq, text: part.text})
             : React.createElement(AssistantActions, {
-                sessionId, messageId: part.messageId, turn: part.turn, text: part.text,
+                sessionId, sourceView, messageId: part.messageId, turn: part.turn, text: part.text,
             });
         const meta = [
             part.tokens !== null ? `用量 ${part.tokens.toLocaleString()} tok` : '',
@@ -233,17 +242,32 @@ React,
             extensionActions,
             meta ? React.createElement('span', {className: 'rp-reader-meta'}, meta) : null);
     };
-    // The parent reads live mutable nodes on every update. Only the exact scalar
-    // presentation/action inputs are compared here, never a guessed history revision.
+    function ReaderStaticDocument({html,fill}: {html: string;fill?: (text: string) => void}) {
+        const host=React.useRef<HTMLDivElement>(null),latestFill=React.useRef(fill);
+        latestFill.current=fill;
+        React.useEffect(()=>{
+            const mounted=mountStaticAuthorDocument(host.current!,html,{
+                current:()=>true,fill:text=>latestFill.current?.(text),layout(){},
+            });
+            return ()=>mounted.dispose();
+        },[html]);
+        return React.createElement('div',{ref:host});
+    }
+    // The parent reads live mutable nodes on every update and passes their actual presentation.
     const ReaderMessage = React.memo(function ReaderMessage(part: ReaderMessageProps) {
+        const className=part.kind==='user'?'rp-user-line':'rp-reader-narrative';
+        const prefix=part.kind==='user'?'◈ 你：':'';
+        const body=part.fragments
+            ?React.createElement('div',{className},prefix,...part.fragments.map((fragment,index)=>
+                fragment.kind==='author-document'
+                    ?React.createElement(ReaderStaticDocument,{key:index,html:fragment.html,fill:part.fill})
+                    :React.createElement('div',{key:index,dangerouslySetInnerHTML:{__html:fragment.html}})))
+            :React.createElement('div',{className,dangerouslySetInnerHTML:{__html:prefix+part.html}});
         return React.createElement('section', {
             className: 'rp-reader-message',
             'data-kind': part.kind === 'user' ? 'user' : 'assistant',
             'data-reader-key': part.readerKey,
-        }, React.createElement('div', {
-            className: part.kind === 'user' ? 'rp-user-line' : 'rp-reader-narrative',
-            dangerouslySetInnerHTML: {__html: part.kind === 'user' ? '◈ 你：' + part.html : part.html},
-        }), renderReaderActions(part));
+        }, body, renderReaderActions(part));
     });
     function ReaderView(props: ReaderViewProps) {
         // Scoped provider identity is authoritative, including a secondary view.
@@ -256,7 +280,12 @@ React,
         },
             [sessionId]
         );
-        const [state, setState] = React.useState<ReaderState | null>(null);
+        const [loadedState, setState] = React.useState<ReaderState | null>(null);
+        const state = loadedState?.sessionId === sessionId ? loadedState : null;
+        const [preparingChild, setPreparingChild] = React.useState<string | null>(null);
+        const hasReaderState = state?.preset === 'roleplay';
+        const preparingAuthor = !!sessionId && preparingChild === sessionId;
+        const mountAuthor = hasReaderState || preparingAuthor;
         const [loadError, setLoadError] = React.useState<string | null>(null);
         const [readerStart, setReaderStart] = React.useState<number | null>(null);
         const [loadingOlder, setLoadingOlder] = React.useState(false);
@@ -272,6 +301,7 @@ React,
         const submissionId = historySnapshot?.pendingSubmissions?.findLast(item => item.placement !== 'queued')?.requestId;
         const nativeBusy = Boolean(submissionId || historySnapshot?.running);
         const activity = useTavernActivity(sessionId, state?.activity, nativeBusy);
+        const observedActivity = React.useRef<ActivityState | null>(null);
         const [, refreshBeauty] = React.useState(0);
         const [communityReload,reloadCommunity]=React.useState(0);
         const [readerCompilationReload,reloadReaderCompilation]=React.useState(0);
@@ -282,15 +312,15 @@ React,
         if(jsonFetch)communityCacheRef.current??=createReaderCommunityCache(jsonFetch,reportExtensionFailure);
         const communityOptionsRef=React.useRef<ReturnType<typeof createCommunityOptionsRenderer>|null>(null);
         communityOptionsRef.current??=createCommunityOptionsRenderer();
-        const communityUserHtmlRef=React.useRef(new Map<string,string>());
+        const plainMarkdownCacheRef=React.useRef(new Map<string,string>());
         const historyRequestRef = React.useRef<object | null>(null);
         const historyAnchorRef = React.useRef<HistoryAnchor | null>(null);
         const readerSessionRef = React.useRef(sessionId);
         const navigationTargetRef=React.useRef<ReturnType<typeof navigationOwner.select>|null>(null);
         const nativeEventRouteRef=React.useRef<ReturnType<typeof createAuthorNativeSessionEventRouter>|null>(null);
-        const stateRequestRef = React.useRef(0);
         const browserContainerRef = React.useRef<HTMLDivElement>(null);
         const browserControllerRef = React.useRef<ReturnType<typeof createAuthorBrowserSession> | null>(null);
+        const loadActivityRef = React.useRef<((scope: StateInvalidationScope) => void) | null>(null);
         const readerSubmissionRef = React.useRef<ReaderSubmissionClaim | null>(null);
         const readerDocumentContainerRef = React.useRef<HTMLDivElement>(null);
         const readerDocumentControllerRef = React.useRef<ReturnType<typeof createReaderRegexDocumentSession> | null>(null);
@@ -310,6 +340,20 @@ React,
         const streamLeaseRef = React.useRef<{sessionId: string;turn: number;step: number;} | null>(null);
         readerSessionRef.current = sessionId;
         if (streamLeaseRef.current?.sessionId !== sessionId) streamLeaseRef.current = null;
+        const showStateError = (error: unknown) => {
+            const message = error && typeof error === 'object' && 'message' in error ? error.message : error;
+            setLoadError(String(message));
+        };
+        const acceptState = (data: ReaderState, requestedSessionId: string) => {
+            if (data.ok === false || data.sessionId !== requestedSessionId || data.preset !== 'roleplay') {
+                const code = String(data.error ?? '角色扮演状态不可用');
+                setLoadError(code);
+                if (data.ok !== false && data.sessionId === requestedSessionId) setState(data);
+                return;
+            }
+            setLoadError(null);
+            setState(data);
+        };
         React.useEffect(
         () => {
             setState(null);
@@ -317,6 +361,7 @@ React,
             setReaderStart(null);
             setLoadingOlder(false);
             setHistoryError(null);
+            setBrowserStatus({kind:'loading'});
             historyRequestRef.current = null;
             historyAnchorRef.current = null;
             if (!sessionId) return;
@@ -329,54 +374,81 @@ React,
             });
             readerSubmissionRef.current=readerSubmission??null;
             let alive = true;
+            let projectionAllowed = false;
+            let pendingProjection: {needsAuthorRefresh: boolean; needsSuccessor: boolean} | undefined;
             const requestedSessionId = sessionId;
-            const load = (evenWhenHidden = false) => {
-                if (!evenWhenHidden && typeof document !== 'undefined' && document.hidden) return;
-                const request = ++stateRequestRef.current;
+            const load = (observedAuthor?: ReturnType<typeof createAuthorBrowserSession>, needsAuthorRefresh = false) => {
+                if (!alive || !projectionAllowed) return;
+                const projection = {needsAuthorRefresh, needsSuccessor: false};
+                pendingProjection = projection;
                 fetchState(requestedSessionId, true).then((d) => {
-                    if (!alive || request !== stateRequestRef.current) return;
-                    if (d?.sessionId && d.sessionId !== requestedSessionId) return;
-                    if(d?.ok===false)readerSubmission?.publish({kind:'failed',code:String(d.error??'角色扮演状态不可用')});
-                    setLoadError(d?.ok === false ? String(d.error ?? '角色扮演状态不可用') : null);
-                    setState(d);
+                    if (!alive || pendingProjection !== projection || projection.needsSuccessor) return;
+                    if (!needsAuthorRefresh && observedAuthor && browserControllerRef.current === observedAuthor)
+                        browserObservedStateRef.current = d;
+                    acceptState(d, requestedSessionId);
                 }).catch(error => {
-                    if (!alive || request !== stateRequestRef.current) return;
-                    const message = error && typeof error === 'object' && 'message' in error ? error.message : error;
-                    setLoadError(String(message));
+                    if (!alive || pendingProjection !== projection || projection.needsSuccessor) return;
+                    showStateError(error);
+                }).finally(() => {
+                    if (!alive || pendingProjection !== projection) return;
+                    pendingProjection = undefined;
+                    if (projection.needsSuccessor) load(undefined, true);
                 });
             };
-            load();
-            const timer = setInterval(load, 30000);
-            const communityChanged=()=>load(true);
-            window.addEventListener('dsh-community-preset-changed',communityChanged);
-            const unsubscribe = subscribeState(requestedSessionId, () => {
-                // Invalidation may select a new worldline without changing the view's
-                // sessionId. Revoke old author capabilities before fetching new state.
-                void browserControllerRef.current?.refresh();
-                load(true);
+            const refreshProjection = () => {
+                // A refresh without a store invalidation would otherwise join
+                // the old cut's in-flight request. Read again after it settles.
+                if (pendingProjection) pendingProjection.needsSuccessor = true;
+                else load(undefined, true);
+            };
+            const pollProjection = () => {
+                if (!pendingProjection && !document.hidden) load();
+            };
+            const pendingSubmission = readerHandoff?.pendingChildSubmission(requestedSessionId);
+            if (pendingSubmission) {
+                void pendingSubmission.authorRequired.then(required => {
+                    if (required && alive && resolveActiveSessionId() === requestedSessionId)
+                        setPreparingChild(requestedSessionId);
+                });
+                void pendingSubmission.displayReady.then(() => {
+                    projectionAllowed = true;
+                    if (resolveActiveSessionId() === requestedSessionId) load();
+                });
+            }
+            projectionAllowed = !pendingSubmission;
+            setPreparingChild(null);
+            loadActivityRef.current = scope => {
+                if (scope === 'full') refreshProjection();
+                else if (!pendingProjection) load(browserControllerRef.current ?? undefined);
+            };
+            if (projectionAllowed) pollProjection();
+            const timer = setInterval(pollProjection, 30000);
+            window.addEventListener('dsh-community-preset-changed', refreshProjection);
+            const unsubscribe = subscribeState(requestedSessionId, scope => {
+                const author = browserControllerRef.current;
+                // The store's new epoch serves any queued refresh. A display
+                // invalidation alone has not reconciled the Helper for it.
+                const needsAuthorRefresh = scope === 'display' &&
+                    (pendingProjection?.needsAuthorRefresh || pendingProjection?.needsSuccessor);
+                if (scope !== 'display') void author?.refresh();
+                load(author ?? undefined, needsAuthorRefresh);
             });
-            return () => { alive = false; stateRequestRef.current++; clearInterval(timer); unsubscribe();
+            return () => { alive = false; clearInterval(timer); unsubscribe();
+                loadActivityRef.current = null;
                 beautyCacheRef.current?.dispose();communityCacheRef.current?.dispose();
                 readerSubmission?.dispose();
                 if(readerSubmissionRef.current===readerSubmission)readerSubmissionRef.current=null;
-                window.removeEventListener('dsh-community-preset-changed',communityChanged); };
+                window.removeEventListener('dsh-community-preset-changed', refreshProjection); };
         },
             [sessionId]
         );
-        React.useEffect(
-        () => {
-            if (!sessionId || !activity) return;
-            let alive = true;
-            const request = ++stateRequestRef.current;
-            fetchState(sessionId, true).then(data => {
-                if (!alive || request !== stateRequestRef.current || data?.sessionId !== sessionId) return;
-                setState(data);
-                setLoadError(null);
-            }).catch(() => { });
-            return () => { alive = false; };
-        },
-            [sessionId, activity?.storySeq, activity?.stage]
-        );
+        React.useEffect(() => {
+            if (observedActivity.current?.sessionId !== sessionId) observedActivity.current = null;
+            if (!sessionId || activity?.sessionId !== sessionId) return;
+            const scope = roleplayActivityInvalidation(observedActivity.current, activity);
+            observedActivity.current = activity;
+            if (scope) loadActivityRef.current?.(scope);
+        }, [sessionId, activity]);
         // useChat activates and subscribes the authoritative chat target. A
         // conversation view can otherwise open with no chat snapshot after refresh.
         const useChat = typeof props.useChat === 'function' ? props.useChat : noopSnapshotHook;
@@ -388,23 +460,43 @@ React,
         const contentRef = React.useRef<HTMLDivElement>(null);
         const feedbackRef = React.useRef<HTMLDivElement>(null);
         const followingTail = React.useRef(false);
+        const tailOffset = React.useRef<number | null>(null);
         const [readerViewportHeight, setReaderViewportHeight] = React.useState<number | null>(null);
         React.useLayoutEffect(() => {
             const scroller = scrollRef.current;
             const content = contentRef.current;
             const feedback = feedbackRef.current;
             if (!scroller || !content || !feedback) return;
+            const view = scroller.ownerDocument.defaultView!;
+            const reducedMotion = view.matchMedia('(prefers-reduced-motion: reduce)');
+            let frame: number | undefined;
+            const follow = () => {
+                frame = undefined;
+                if (!followingTail.current) return;
+                const distance = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+                if (distance <= 0) return;
+                // Each frame approaches the current tail. Stream chunks can
+                // update it without restarting a browser smooth-scroll animation.
+                scroller.scrollTop += reducedMotion.matches || distance <= 1 ? distance : Math.max(1, distance * .4);
+                tailOffset.current = scroller.scrollTop;
+                if (!reducedMotion.matches && distance > 1) frame = view.requestAnimationFrame(follow);
+            };
             // Only the host's available content box drives document viewports.
             // Measuring author scrollHeight here would feed 100vh back into itself.
-            const observer = new scroller.ownerDocument.defaultView!.ResizeObserver(entries => {
+            const observer = new view.ResizeObserver(entries => {
                 const viewport = entries.find(entry => entry.target === scroller);
                 if (viewport && viewport.contentRect.height > 0) setReaderViewportHeight(viewport.contentRect.height);
-                if (followingTail.current) scroller.scrollTop = scroller.scrollHeight;
+                if (followingTail.current && frame === undefined) frame = view.requestAnimationFrame(follow);
             });
             observer.observe(scroller);
             observer.observe(content);
             observer.observe(feedback);
-            return () => { observer.disconnect(); followingTail.current = false; };
+            return () => {
+                observer.disconnect();
+                if (frame !== undefined) view.cancelAnimationFrame(frame);
+                followingTail.current = false;
+                tailOffset.current = null;
+            };
         }, [sessionId, state?.sessionId, state?.preset]);
         React.useLayoutEffect(() => {
             const scroller = scrollRef.current;
@@ -413,6 +505,7 @@ React,
             setReaderStart(null);
             followingTail.current = true;
             scroller.scrollTop = scroller.scrollHeight;
+            tailOffset.current = scroller.scrollTop;
         }, [sessionId, state?.sessionId, submissionId]);
         // Paging can outlive a view switch, so retain its exact Session through
         // the native pager's completion. Rendering belongs to the slot owner.
@@ -488,6 +581,8 @@ React,
         const nodes: ReaderNode[] = [];
         const selectedNodes: ReaderNode[] = [];
         const selectedNodeSeqs = new Set<number>();
+        const transcriptBySeq=state?.readerTranscript?.length&&state.sessionId===sessionId
+            ?new Map(state.readerTranscript.map(reply=>[reply.seq,reply.messageId] as const)):undefined;
         const turnMetaByMessageId = new Map<string, TurnMeta>();
         const collectNode = (node: ReaderNode | undefined) => {
             if (!node || node.visibility === 'hidden') return;
@@ -514,7 +609,9 @@ React,
             // server-authoritative surface sequence.
             if (kind === 'assistant-step' && node?.data?.status && node.data.status !== 'settled') return;
             const seq = readerNodeSeq(node);
-            if (seq === null || !surfaceNodesBySeq.has(seq) || selectedNodeSeqs.has(seq)) return;
+            if (seq === null || selectedNodeSeqs.has(seq)) return;
+            const transcriptId=kind==='user'?undefined:transcriptBySeq?.get(seq);
+            if (!surfaceNodesBySeq.has(seq)&&(!transcriptId||transcriptId!==readerMessageId(node))) return;
             selectedNodeSeqs.add(seq);
             selectedNodes.push(node);
         };
@@ -560,8 +657,9 @@ React,
                     text,
                     seq,
                     messageId,
-                    turn: surfaceNodesBySeq.get(seq)!.turn,
+                    turn: surfaceNodesBySeq.get(seq)?.turn,
                     time: readerTime(node),
+                    transcript:transcriptBySeq?.has(seq),
 
                     usage: node.data?.usage,
                     turnMeta: turnMetaByMessageId.get(messageId) ?? null,
@@ -638,6 +736,7 @@ React,
             displayByMessage.set(key, displayByMessage.has(key) ? null : update);
         }
         const taskFor = (part: ReaderPart): ReaderBeautyTask => {
+            if (part.transcript) return part.text;
             const schemaOwned=part.kind==='narrator'&&state?.sessionId===sessionId
                 &&(state.readerDisplay?.schemaStory===true
                     ||numerical?.sessionId===sessionId&&numerical.kind==='schema-ready');
@@ -656,14 +755,14 @@ React,
         communityCache?.selectScope(communityScope);
         // Source-backed messages consume the effective community/card registry
         // once on the server, retaining document and mapped-output provenance.
-        const communityTasks=visibleParts.filter(part=>!part.transient&&part.seq!==undefined&&!!part.messageId
+        const communityTasks=visibleParts.filter(part=>!part.transient&&!part.transcript&&part.seq!==undefined&&!!part.messageId
             &&!displayEnabled)
             .map(part=>({seq:part.seq!,messageId:part.messageId!,text:part.text,depth:communityDepth(part.seq!)}));
         const communityInput=communityCache?.versionFor(communityTasks)??0;
         React.useEffect(()=>sessionId?communityCache?.run(communityScope,sessionId,communityTasks,()=>refreshBeauty(n=>n+1)):undefined,
             [communityScope,communityInput,communityReload]);
         const projectedParts=visibleParts.map(part=>{
-            if(part.transient||part.seq===undefined||!part.messageId||!communityCache
+            if(part.transient||part.transcript||part.seq===undefined||!part.messageId||!communityCache
                 ||displayEnabled)return part;
             return {...part,text:communityCache.textFor({seq:part.seq,messageId:part.messageId,text:part.text,
                 depth:communityDepth(part.seq)})};
@@ -674,14 +773,15 @@ React,
         });
         // Keep transient stream text out of regex work; it still gets immediate fallback rendering.
         const beautyTasks = visibleTasks.filter((_, index) => (displayEnabled||visibleParts[index]!.kind === 'narrator')
-            && !visibleParts[index]!.transient);
+            && !visibleParts[index]!.transient && !visibleParts[index]!.transcript);
         const readerExecution = beautyCache.execution(beautyTasks);
         const readerAuthorCss = authorCss+'\n'+beautyCache.cssFor(beautyTasks);
         const beautyInput = JSON.stringify(beautyTasks);
         React.useEffect(
         () => beautyCache.run(beautyScope, beautyTasks, rules, () => refreshBeauty(n => n + 1),
             displayEnabled && sessionId ? {sessionId, read: fetchReaderDisplay,
-                renderHtml:fetchReaderRenderHtml,releasePhase:releaseReaderPhase} : undefined),
+                renderHtml:fetchReaderRenderHtml,releasePhase:releaseReaderPhase,
+                releaseBinding:async binding=>{await readerRegexDocumentTransportV1({action:'release-reader-binding',binding});}} : undefined),
 
             [beautyScope, beautyInput,readerCompilationReload]
         );
@@ -689,8 +789,8 @@ React,
         const beautyError = beautyCache.errors(beautyTasks);
         const beautyFailed = !!beautyError;
         const readerCompilerError=beautyCache.compilerError(beautyTasks);
-        const userHtml=(text:string)=>{
-            const cache=communityUserHtmlRef.current;
+        const plainHtml=(text:string)=>{
+            const cache=plainMarkdownCacheRef.current;
             let html=cache.get(text);
             if(html===undefined)html=renderReaderNarrative(text,[]);
             else cache.delete(text);
@@ -700,14 +800,15 @@ React,
         };
         const renderedParts=projectedParts.map((part,index)=>{
             const serverDisplay=displayEnabled&&!part.transient;
-            const display=communityOptionsRef.current!(part.kind==='narrator'||serverDisplay
-                ?applyBeauty(visibleTasks[index]!,displayEnabled):userHtml(part.text));
-            return {...visibleParts[index]!,displayText:part.kind==='narrator'||serverDisplay
+            const decorate=!part.transcript&&(part.kind==='narrator'||serverDisplay);
+            const html=decorate?applyBeauty(visibleTasks[index]!,displayEnabled):plainHtml(part.text);
+            const display=part.transcript?{html,frameHtml:html,options:[]}:communityOptionsRef.current!(html);
+            return {...visibleParts[index]!,displayText:decorate
                 ?beautyCache.textFor(visibleTasks[index]!,displayEnabled):part.text,
                 html:display.html,frameHtml:display.frameHtml,communityOptions:display.options,
-                fragments:part.kind==='narrator'||serverDisplay?beautyCache.fragmentsFor(visibleTasks[index]!)?.map(fragment=>
+                fragments:decorate?beautyCache.fragmentsFor(visibleTasks[index]!)?.map(fragment=>
                     fragment.kind==='text'?{...fragment,html:communityOptionsRef.current!(fragment.html).html}:fragment):undefined,
-                readerFragments:part.kind==='narrator'||serverDisplay?beautyCache.readerFragmentsFor(visibleTasks[index]!):undefined,
+                readerFragments:decorate?beautyCache.readerFragmentsFor(visibleTasks[index]!):undefined,
                 nativeUserProjection:part.kind==='user'&&(part.text!==visibleParts[index]!.text||display.options.length>0)};
         });
         if (state !== null && selectedNodes.length === 0) {
@@ -768,8 +869,7 @@ React,
                     fragments:part.readerFragments?.map(fragment=>fragment.kind==='text'
                         ?{...fragment,html:communityOptionsRef.current!(fragment.html).frameHtml}:fragment)}));
         React.useEffect(() => {
-            if (!sessionId || state?.sessionId !== sessionId || state?.preset !== 'roleplay'
-                || !readerDocumentContainerRef.current) return;
+            if (!sessionId || !mountAuthor || !readerDocumentContainerRef.current) return;
             const container = readerDocumentContainerRef.current;
             let active = true, surface: AuthorReaderSurface | undefined;
             let releaseAuthorControls: (() => void) | undefined;
@@ -808,7 +908,7 @@ React,
                 if (readerSurfaceRef.current === surface) readerSurfaceRef.current = null;
                 if (readerSurfaceFactoryRef.current === acquire) readerSurfaceFactoryRef.current = null;
             };
-        }, [sessionId,state?.sessionId,state?.preset]);
+        }, [sessionId,mountAuthor]);
         React.useLayoutEffect(() => {
             const surface = readerSurfaceRef.current;
             if (!surface) return;
@@ -879,11 +979,14 @@ React,
             controller.update(readerExecution,{css: sharedReaderCss,parts: JSON.parse(readerDocumentPayload)});
         }, [readerExecution,readerDocumentPayload,sharedReaderCss]);
         React.useEffect(() => {
-            if (!sessionId || state?.sessionId !== sessionId || state?.preset !== 'roleplay' || !browserContainerRef.current) return;
+            if (!sessionId || !mountAuthor || !browserContainerRef.current) return;
             const readerSubmission=readerSubmissionRef.current;
             const controller = createAuthorBrowserSession({
                 sessionId, container: browserContainerRef.current,nativeLibraries,
+                transport: authorTransport,
                 reportExtensionFailure,startPendingOpeningSource,
+                readerOpeningTransition:()=>readerDocumentControllerRef.current?.openingTransition()?.then(()=>
+                    readerSessionRef.current===sessionId&&resolveActiveSessionId()===sessionId),
                 navigate:(target,intent)=>navigationOwner.navigate(sessionId,target,intent,()=>navigate?.(target)),
                 adopted:snapshot=>{
                     if(readerSessionRef.current===sessionId&&resolveActiveSessionId()===sessionId)
@@ -901,21 +1004,23 @@ React,
             });
             browserControllerRef.current = controller;
             browserObservedStateRef.current = state;
-            setBrowserStatus({kind: 'loading'});
             void controller.start();
             return () => {
                 controller.dispose();
                 if (browserControllerRef.current === controller) browserControllerRef.current = null;
             };
-        }, [sessionId, state?.sessionId, state?.preset]);
+        }, [sessionId, mountAuthor]);
         React.useEffect(() => {
             // Core decides whether a changed cut is merely a read revision or a
             // new author generation. React never derives that from body text.
             if (state?.sessionId === sessionId && browserObservedStateRef.current !== state) {
+                const previous = browserObservedStateRef.current;
                 browserObservedStateRef.current = state;
-                void browserControllerRef.current?.refresh();
+                // A deferred display projection arrives after an independently
+                // admitted author attachment. Its first read is only for display.
+                if (previous || !preparingAuthor) void browserControllerRef.current?.refresh();
             }
-        }, [state, sessionId]);
+        }, [state, sessionId, preparingAuthor]);
         React.useEffect(()=>{
             readerDocumentControllerRef.current?.setSourceEventsEnabled(
                 browserStatus.kind==='inactive'||browserStatus.kind==='failed');
@@ -1023,7 +1128,7 @@ React,
         // Keep every hook above all exits; otherwise switching between loading,
         // non-roleplay and roleplay states changes the hook count and crashes React.
         if (!sessionId) return null;
-        if (state === null) {
+        if (state === null && !preparingAuthor) {
             return React.createElement(
             'div',
                 { className: 'rp-reader-view' },
@@ -1031,7 +1136,7 @@ React,
                 React.createElement('div', { className: 'rp-reader-empty' }, '正在加载阅读视图…')
             );
         }
-        if (state.sessionId !== sessionId || state.preset !== 'roleplay') {
+        if (state && !hasReaderState && !preparingAuthor) {
             return React.createElement(
             'div',
                 { className: 'rp-reader-view' },
@@ -1058,9 +1163,11 @@ React,
             renderReaderActions(actionProps(part, sessionId)));
         };
 
-        const renderWorldbookOperation = (operation: AuthorBrowserWorldbookPendingV3) => {
+        const renderWorldbookOperation = (operation: AuthorBrowserWorldbookStatus) => {
             let outcome: string;
-            if (operation.result?.kind === 'committed') {
+            if (operation.inFlight) {
+                outcome = operation.inFlight === 'saving' ? '正在保存…' : '正在恢复同一次修改…';
+            } else if (operation.result?.kind === 'committed') {
                 outcome = `已保存，修订 ${operation.result.receipt.revision}。`;
             } else if (operation.state === 'terminal' && operation.code === 'AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED') {
                 outcome = '这次修改尚未提交，无法恢复；请重新打开交互视图后再修改。';
@@ -1078,7 +1185,7 @@ React,
             return React.createElement('div', {
                 className: 'rp-reader-empty', role: 'status', key: operation.operationId,
             }, `世界书「${operation.name}」 · ${operation.operationId}：${outcome}`,
-            operation.state !== 'terminal' ? React.createElement('button', {
+            operation.state !== 'terminal' && !operation.inFlight ? React.createElement('button', {
                 type: 'button', onClick: () => void browserControllerRef.current?.retryWorldbook(operation.operationId),
             }, '恢复同一次世界书修改') : null);
         };
@@ -1164,8 +1271,14 @@ React,
 
                 onScroll: (event) => {
                     const viewport = event.currentTarget;
+                    const bottom = viewport.scrollHeight - viewport.clientHeight;
+                    // Our previous write can emit its event after the next
+                    // chunk has changed the tail distance or clamped the offset.
+                    if (followingTail.current && tailOffset.current !== null
+                        && viewport.scrollTop === Math.min(tailOffset.current, bottom)) return;
+                    tailOffset.current = null;
                     followingTail.current = readerStart === null && !historyAnchorRef.current
-                        && viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 32;
+                        && bottom - viewport.scrollTop < 32;
                 },
 
                 onWheel: (event) => {
@@ -1177,7 +1290,8 @@ React,
             },
 
             React.createElement('style', null, scopedCss + ACTIVITY_CSS),
-            browserStatus.kind === 'pending' && browserStatus.pending && !readerDocumentStatus.numerical
+            !hasReaderState && !loadError ? React.createElement('div', {className:'rp-reader-empty'}, '正在加载阅读视图…') : null,
+            browserStatus.kind === 'pending' && browserStatus.pending?.state === 'unknown' && !readerDocumentStatus.numerical
                 ? React.createElement('div', {className: 'rp-reader-empty', role: 'status'},
                 '作者数值保存尚未确认，已保留原请求。',
                 React.createElement('button', {type: 'button', onClick: () => void browserControllerRef.current?.confirm()}, '确认保存结果'),
@@ -1255,7 +1369,7 @@ React,
             communityCache?.failed()?React.createElement('div',{className:'rp-reader-empty',role:'status'},'社区显示规则未能完成，已保留原文。',
                 React.createElement('button',{type:'button',onClick:()=>reloadCommunity(n=>n+1)},'重试显示规则')):null,
 
-            canLoadOlder || historyBusy || historyError || canLoadNewer || canLoadLatest
+            hasReaderState && (canLoadOlder || historyBusy || historyError || canLoadNewer || canLoadLatest)
                 ? React.createElement(
                 'div',
                     { className: 'rp-reader-history', role: 'status', 'aria-live': 'polite' },
@@ -1281,7 +1395,7 @@ React,
 
             loadError ? React.createElement('div', { className: 'rp-reader-empty' }, '阅读器加载失败：' + loadError) : null,
 
-            !loadError && state !== null && selectedNodes.length === 0
+            !loadError && hasReaderState && selectedNodes.length === 0
                 ? React.createElement('div', { className: 'rp-reader-empty' }, '暂无可阅读的正文')
                 : null,
 
@@ -1309,7 +1423,8 @@ React,
                     },
                 }, renderedParts.map((part, index) => React.createElement(ReaderMessage, {
                     ...actionProps(part, sessionId),
-                    html: part.html, readerKey: readerPartKey(part),
+                    html: part.html, readerKey: readerPartKey(part), fragments:part.fragments,
+                    fill:part.fragments?text=>fillComposer(text,false):undefined,
                     key: `${part.kind}:${part.seq ?? index}:${part.messageId ?? ''}`,
                 })))),
 

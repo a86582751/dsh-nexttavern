@@ -225,6 +225,8 @@ export function createRoleplayPromptInheritedSourceV2(deps, nativeCurrent) {
                 fail('/opening');
             let fields = [];
             let runtime = null;
+            // Current plain Source uses ordinary prompt preparation. The v6 proof
+            // also owns current template origins and their permitted fields.
             if (frozen.schemaVersion === 6) {
                 if (Object.hasOwn(decoded.data, 'character_book') || source.original.primary.binding !== 'proven-absence')
                     fail('/book');
@@ -238,8 +240,6 @@ export function createRoleplayPromptInheritedSourceV2(deps, nativeCurrent) {
                 fields = mapped.fields;
                 runtime = frozen.promptTemplateSourceProof.requiredPromptRuntime;
             }
-            else
-                inspectPromptTemplateCurrentRowsV1(source, new Map(), context);
             const inventory = readPromptNonNumericalInventoryV2(deps, sessionId);
             if (!actualOwner.current() || !nativeCurrent(input))
                 fail('/current');

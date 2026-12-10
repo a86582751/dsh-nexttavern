@@ -3,8 +3,9 @@
  * Macro/regex receipts retain raw text; guest output is rendered exactly once. */
 import { recordSha256, sha256 } from './roleplay-data.js';
 import { createTavernSourceRenderCatalogV1, projectTavernSourceRenderLoreV1, projectTavernSourceRenderEntriesV1, tavernSourceTemplateActivationV1, tavernSourceEntryProgramV1 } from './tavern-source-render-catalog.mjs';
-import { applyTavernPromptTransformsV1, assertTavernPromptProjectionReadyV1 } from './tavern-prompt-transform.mjs';
+import { prepareTavernPromptTransformV1, assertTavernPromptProjectionUsableV1 } from './tavern-prompt-transform.mjs';
 import { validateTemplateSnapshotV1 } from './tavern-template-data.mjs';
+import { isOwnedTavernEjsCreationCapture } from './roleplay-tavern-ejs-programs.js';
 import { hasTavernPromptMacroSyntaxV1 } from './tavern-prompt-transform-execution.mjs';
 import { ST_LORE_POSITION_V1, ST_LORE_ROLE_V1 } from './tavern-lore-fixed-profile.mjs';
 import { tavernLoreConsumerSourceV1 } from './tavern-lore-compiler.mjs';
@@ -24,18 +25,59 @@ export const TAVERN_NATIVE_RENDER_POLICY_V1 = Object.freeze({ schemaVersion: 1,
 export const TAVERN_NATIVE_RENDER_POLICY_SHA256 = recordSha256(TAVERN_NATIVE_RENDER_POLICY_V1);
 function fail(code) { throw Error(code); }
 function freeze(value) {
-    if (value && typeof value === 'object') {
+    if (value && typeof value === 'object' && !isOwnedTavernEjsCreationCapture(value)) {
         for (const child of Object.values(value))
             freeze(child);
         Object.freeze(value);
     }
     return value;
 }
+/** Only exact identities captured by the preparation owner may share storage.
+ * Ordinals belong to this immutable Main render SUMMARY, not the active Source. */
+export function shareTavernRenderCapturesV1(records) {
+    const first = new Set(), indices = new Map(), ejsCaptures = [];
+    for (const execution of records) {
+        if (execution.kind !== 'protected-ejs-runtime')
+            continue;
+        const { capture } = execution.record;
+        if (!isOwnedTavernEjsCreationCapture(capture))
+            continue;
+        if (first.has(capture) && !indices.has(capture)) {
+            indices.set(capture, ejsCaptures.length);
+            ejsCaptures.push(capture);
+        }
+        first.add(capture);
+    }
+    if (!ejsCaptures.length)
+        return undefined;
+    const executions = records.map(execution => {
+        if (execution.kind !== 'protected-ejs-runtime')
+            return execution;
+        const { capture, ...replay } = execution.record, captureIndex = indices.get(capture);
+        return captureIndex === undefined ? execution : { ...execution,
+            record: { ...replay, encoding: 'ejs-host-replay-reference-v1', captureIndex } };
+    });
+    return { schemaVersion: 2, encoding: 'native-tavern-render-chain-summary-v2', executions, ejsCaptures };
+}
+/** Read an audit execution as the unchanged engine replay format on demand. */
+export function readTavernRenderEjsReplayV1(render, executionIndex) {
+    const execution = render.executions[executionIndex];
+    if (execution?.kind !== 'protected-ejs-runtime')
+        return undefined;
+    const record = execution.record;
+    if (record.encoding === 'ejs-host-full-replay-v1')
+        return record;
+    const { captureIndex, ...replay } = record;
+    const capture = render.ejsCaptures?.[captureIndex];
+    if (render.encoding !== 'native-tavern-render-chain-summary-v2' || !Number.isSafeInteger(captureIndex) || !capture)
+        fail('INPUT_MATERIAL_EJS_CAPTURE_REFERENCE_INVALID');
+    return { ...replay, encoding: 'ejs-host-full-replay-v1', capture };
+}
 export async function prepareRoleplayTavernRenderCatalogV1(deps) {
     const { source, plan, basis, signal } = deps, transforms = [], executions = [], scopeSets = [];
     const scopeSetIds = new Set();
-    // Pure catalog work uses captured DATA. The owner closes real awaits and
-    // callbacks; the independent runtime admits its worker at execution gates.
+    // Macro and static regex projections consume captured data. Recheck the live
+    // owner at author execution and publication, not once per matching keyword.
     const checkpoint = () => signal.throwIfAborted();
     const ownerCheckpoint = () => { checkpoint(); deps.assertCurrent(); };
     ownerCheckpoint();
@@ -46,14 +88,26 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
         fail('INPUT_MATERIAL_RENDER_SOURCE_CHANGED');
     const sourceCatalog = deps.sourceCatalog ?? createTavernSourceRenderCatalogV1({ source, plan });
     const currentMacros = (base = deps.macros) => deps.ejs.macros(base);
+    const noRules = [];
+    const transformsByMacros = new WeakMap();
     const transform = async (rows, macros = currentMacros(), rules = deps.rules) => {
-        ownerCheckpoint();
-        const result = await applyTavernPromptTransformsV1({ schemaVersion: 1, encoding: 'owned-tavern-prompt-transform-v1',
-            authority: 'consumer-data-only', sourceSnapshotSha256: source.sourceSha256, regexDisabled: false,
-            macros, rules: deps.literalText ? [] : rules,
-            entries: deps.literalText ? rows.map(entry => ({ ...entry, pipeline: 'regex-only' })) : rows,
-            ...deps.scriptOrder ? { scriptOrder: deps.scriptOrder } : {} }, { assertCurrent: checkpoint, signal });
-        ownerCheckpoint();
+        checkpoint();
+        const activeRules = deps.literalText || !rules.length ? noRules : rules;
+        let batches = transformsByMacros.get(macros);
+        if (!batches) {
+            batches = new Map();
+            transformsByMacros.set(macros, batches);
+        }
+        let apply = batches.get(activeRules);
+        if (!apply) {
+            apply = prepareTavernPromptTransformV1({ schemaVersion: 1, encoding: 'owned-tavern-prompt-transform-v1',
+                authority: 'consumer-data-only', sourceSnapshotSha256: source.sourceSha256, regexDisabled: false,
+                macros, rules: activeRules, ...deps.scriptOrder ? { scriptOrder: deps.scriptOrder } : {} });
+            batches.set(activeRules, apply);
+        }
+        const entries = deps.literalText ? rows.map(entry => ({ ...entry, pipeline: 'regex-only' })) : rows;
+        const result = await apply(entries, { assertCurrent: checkpoint, signal });
+        checkpoint();
         if (result.kind !== 'transformed')
             fail(result.diagnostics[0]?.code ?? 'INPUT_MATERIAL_PROMPT_TRANSFORM_REFUSED');
         const { entries: fullEntries, ...metadata } = result.output;
@@ -110,7 +164,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
     };
     const render = async (pointer, text, options = {}) => {
         const macros = currentMacros(options.macros), projection = (await transform([row(`render-${executions.length}`, pointer, text, 'macro-only', 'source', true, options.entryId ?? null, options.placement ?? 5)], macros, [])).entries[0];
-        assertTavernPromptProjectionReadyV1(projection);
+        assertTavernPromptProjectionUsableV1(projection);
         let actualSnapshot = snapshot;
         if (options.scopes) {
             const { snapshotSha256: _sha, ...body } = snapshot, changed = { ...body, scopes: options.scopes, scopesSha256: recordSha256(options.scopes) };
@@ -140,7 +194,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
     const keyProjections = new Map();
     let keyMacros, macroSnapshotSha256;
     const renderKey = async (request, baseMacros) => {
-        ownerCheckpoint();
+        checkpoint();
         const macros = currentMacros(baseMacros);
         if (keyMacros !== macros) {
             keyMacros = macros;
@@ -150,7 +204,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
         let projection = keyProjections.get(request.text);
         if (!projection) {
             const rendered = (await transform([row(`key-${request.pointer}`, request.pointer, request.text, 'macro-only', 'source', true, request.entryId)], macros, [])).entries[0];
-            assertTavernPromptProjectionReadyV1(rendered);
+            assertTavernPromptProjectionUsableV1(rendered);
             projection = { outputText: rendered.outputText, outputSha256: rendered.outputSha256 };
             keyProjections.set(request.text, projection);
         }
@@ -212,9 +266,9 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
                 return { text: result.renderedText, textSha256: result.renderedTextSha256, executionIndex };
             };
             for (let index = sourceCatalog.ordinaryFormalEntries.length - 1; index >= 0; index--) {
-                ownerCheckpoint();
+                checkpoint();
                 const row = sourceCatalog.ordinaryFormalEntries[index], { entry, formal, semantic } = row, enabled = formal.enabled, has = (name) => formal.names.includes(name);
-                if (evaluationComposition.suppressedOriginalEntryIds?.has(entry.entryId))
+                if (evaluationComposition.suppressedOriginalEntryIds?.has(entry.entryId) || input.excludedEntries?.has(entry.entryId))
                     continue;
                 const forced = has('@@activate') && !has('@@dont_activate');
                 if (!enabled && !forced)
@@ -251,7 +305,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
                     if (preprocess) {
                         const macros = currentMacros(input.baseMacros), projection = macros === sourceMacros ? early :
                             (await projectTavernSourceRenderEntriesV1({ catalog: sourceCatalog, entries: [row], macros, transform })).get(entry.entryId);
-                        assertTavernPromptProjectionReadyV1(projection);
+                        assertTavernPromptProjectionUsableV1(projection);
                         const body = await field(row, 'body', row.resolved.pointer, projection.outputText), primaryKeys = [], secondaryKeys = [];
                         for (const [key, text] of semantic.primaryKeys.entries())
                             primaryKeys.push(await field(row, `primary-key:${key}`, `${entry.sourcePointer}/@primaryKeys/${key}`, text));
@@ -350,7 +404,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
                     return { renderedText: '', context: call.previousContext };
             }
             const projection = (await transform([row(`generate-loader-${executions.length}`, pointer, entry.formal.body, 'macro-only', 'source', true, entryId)], currentMacros(baseMacros), [])).entries[0];
-            assertTavernPromptProjectionReadyV1(projection);
+            assertTavernPromptProjectionUsableV1(projection);
             let text = projection.outputText;
             if (deps.dynamicRegex) {
                 const result = await deps.dynamicRegex.apply('generate', snapshot, [{
@@ -374,7 +428,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
         async transformInjectionContent(rows, macros = deps.macros) {
             const output = await transform(rows.map(item => row(item.key, `/native/injection/${item.key}`, item.content, 'macro-only', 'source', true, null, item.role === 'user' ? 1 : 2, item.depth)), currentMacros(macros), []);
             return output.entries.map(item => {
-                assertTavernPromptProjectionReadyV1(item);
+                assertTavernPromptProjectionUsableV1(item);
                 return { key: item.key,
                     text: item.outputText, textSha256: item.outputSha256, projectionSha256: item.projectionSha256 };
             });
@@ -388,7 +442,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
                 return [];
             const output = await transform(rows.map(item => row(item.key, `/native/history/${item.key}`, item.text, 'regex-only', 'prompt', true, null, item.role === 'user' ? 1 : 2, item.depth)), currentMacros(macros));
             const result = output.entries.map(item => {
-                assertTavernPromptProjectionReadyV1(item);
+                assertTavernPromptProjectionUsableV1(item);
                 return { key: item.key, text: item.outputText };
             });
             if (!deps.dynamicRegex?.hasBasic())
@@ -443,7 +497,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
             }
             const output = await transform(placements.map(item => row(`final-${item.entryId}`, item.sourcePointer, item.text, 'regex-only', 'prompt', true, item.entryId, 5, item.position === 'at-chat-depth' ? item.depth ?? null : null)), currentMacros(macros));
             const projected = output.entries.map((projection, index) => {
-                assertTavernPromptProjectionReadyV1(projection);
+                assertTavernPromptProjectionUsableV1(projection);
                 return { entryId: placements[index].entryId, inputSha256: placements[index].effectiveContentSha256,
                     text: projection.outputText, outputSha256: projection.outputSha256 };
             });

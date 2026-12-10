@@ -55,6 +55,7 @@ interface Dependencies {
 }
 type Packet={readonly sha256:string;readonly result:Promise<unknown>}
 type Output=TavernEjsHostOutput|Omit<TavernEjsHostOutput,'renderedText'>
+type CreationCapture={readonly keys:readonly unknown[];readonly data:TavernEjsHostCapture;readonly sha256:string}
 
 export function createRoleplayTavernEjsPreparation(deps:Dependencies) {
   const packets:Packet[]=[],creationIds=new WeakMap<TavernEjsReplayRecord,string>(),programIds=new Set<string>()
@@ -74,22 +75,31 @@ export function createRoleplayTavernEjsPreparation(deps:Dependencies) {
     currentCharacterReference?:TavernEjsHostCapture['currentCharacterReference']
     generationModel?:()=>TavernEjsHostCapture['generationModel']
     readCaptured?:TavernEjsReadSupplierV1
+    /** Ordinary Main supplies owner-versioned views for the current request. */
+    shareRenderCaptures?:true
   }){
     const token=++activePlan
     let cursor=0,finalized=false
-    let initialBinding:TavernTemplateScopeBindingV1|undefined
+    let initialBinding:TavernTemplateScopeBindingV1|undefined,previousCapture:CreationCapture|undefined
+    let usedSharedCapture=false
+    const capturedResources=new WeakMap<TavernTemplateFrozenSnapshotV1,readonly TavernEjsResource[]>()
     const current=()=>{
       checkpoint()
       if(token!==activePlan)throw Error('TEMPLATE_EJS_PREPARATION_PLAN_REPLACED')
     }
-    const capture=async(snapshot:TavernTemplateFrozenSnapshotV1,macros:TavernPromptMacroSnapshotV1)=>{
+    const capture=async(snapshot:TavernTemplateFrozenSnapshotV1,macros:TavernPromptMacroSnapshotV1):Promise<TavernEjsHostCapture>=>{
       const ordinaryMessageView=await options?.ordinaryMessageView?.(),presetCatalog=options?.presetCatalog?.(),
         helperMessages=options?.helperMessages?.(),
         generationModel=options?.generationModel?.()
       if(!initialBinding)initialBinding=snapshot.scopes.find(row=>row.scope==='initial')
+      let resources=capturedResources.get(snapshot)
+      if(!resources){
+        resources=deps.resources?.(snapshot)??[]
+        if(options?.shareRenderCaptures)capturedResources.set(snapshot,resources)
+      }
       return {snapshot,macros:options?.shared?.macros(macros)??macros,
       ...initialBinding?{initialBinding}:{},
-      resources:deps.resources?.(snapshot)??[],context:deps.context,
+      resources,context:deps.context,
       ...deps.worldInfoSettings?{worldInfoSettings:deps.worldInfoSettings}:{},
       ...options?.namedQueues?{namedPromptQueues:options.namedQueues()}:{},
       ...ordinaryMessageView?{ordinaryMessageView}:{},
@@ -98,6 +108,17 @@ export function createRoleplayTavernEjsPreparation(deps:Dependencies) {
       ...options?.currentCharacterReference?{currentCharacterReference:options.currentCharacterReference}:{},
       ...generationModel?{generationModel}:{},
       ordinaryNamespace:{root:ordinary.initialRoot,values:ordinary.values}}
+    }
+    function ownCreationCapture(data:TavernEjsHostCapture):CreationCapture {
+      const view=data.ordinaryMessageView,model=data.generationModel
+      const keys=[data.snapshot,data.macros,data.initialBinding,data.resources,data.context,data.worldInfoSettings,
+        data.namedPromptQueues,view?.messages,view?.captures,view?.current,model?.model,model?.source,data.presetCatalog,
+        data.helperMessages,data.currentCharacterReference,data.ordinaryNamespace?.root,data.ordinaryNamespace?.values]
+      if(previousCapture&&keys.every((key,index)=>key===previousCapture!.keys[index]))return previousCapture
+      const owned=deps.programs.ownCreationCapture(data)
+      // Pricing retries still need a content commitment across different live
+      // plan owners. Within an admitted frame this is computed only once.
+      return previousCapture={keys,data:owned,sha256:recordSha256(owned)}
     }
     async function memo<T>(input:unknown,run:()=>Promise<T>):Promise<T> {
       current()
@@ -153,18 +174,20 @@ export function createRoleplayTavernEjsPreparation(deps:Dependencies) {
       macros:(base:TavernPromptMacroSnapshotV1)=>options?.shared?.macros(ordinary.macros(base))??ordinary.macros(base),
       async execute(input:TavernPromptEjsExecutionV1):Promise<TavernEjsReplayRecord> {
         const ordinal=cursor,programInstanceId='ejs-program-'+recordSha256({identity:deps.identity,
-          ordinal,definition:input.definition}),runtimeInput:TavernEjsRuntimeInput={
-          capture:{...await capture(input.snapshot,input.macros),
-            ...input.context?{context:{...deps.context,...input.context}}:{}},resource:input.resource}
+          ordinal,definition:input.definition}),data=await capture(input.snapshot,input.macros)
+        // Loader callbacks own their contextual values. A matching base frame
+        // does not imply that these per-execution values are interchangeable.
+        const shared=options?.shareRenderCaptures&&!input.context?ownCreationCapture(data):undefined
+        usedSharedCapture ||= !!shared
+        const runtimeInput:TavernEjsRuntimeInput={capture:shared?.data??(input.context
+          ?{...data,context:{...deps.context,...input.context}}:data),resource:input.resource}
         programIds.add(programInstanceId)
-        const record=await memo({kind:'creation',input,runtimeInput},async()=>{
+        const packet={kind:'creation',programInstanceId,phase:input.phase,...shared
+          ?{captureSha256:shared.sha256,resource:input.resource}:{runtimeInput}}
+        const record=await memo(packet,async()=>{
           const result=await deps.programs.prepare(programInstanceId,runtimeInput,
             deps.identity.attemptGeneration,deps.signal,options?.readCaptured?.(runtimeInput.capture))
-          const record=result.creation
-          if(record.creation.kind!=='rendered'||!record.creation.output.injections.length
-            &&!record.creation.output.regexEffects?.length)
-            deps.programs.retire(programInstanceId)
-          return record
+          return result.creation
         })
         creationIds.set(record,programInstanceId)
         if(record.creation.kind==='rendered')stage(record.creation.output)
@@ -196,7 +219,8 @@ export function createRoleplayTavernEjsPreparation(deps:Dependencies) {
         current()
         if(cursor!==packets.length)throw Error('TEMPLATE_EJS_PREPARATION_PACKET_CHANGED')
         finalized=true
-        return {identity:deps.identity,packets:packets.map(packet=>packet.sha256)}
+        return {identity:deps.identity,packets:packets.map(packet=>packet.sha256),
+          ...usedSharedCapture?{schemaVersion:2 as const,encoding:'native-tavern-ejs-preparation-v2' as const}:{}}
       },
     }
   }}

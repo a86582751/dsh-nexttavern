@@ -202,6 +202,8 @@ export function createRoleplayPromptInheritedSourceV2(deps:PromptTemplateOnlySou
           deps.readOpeningContext(sessionId).context))fail('/opening')
       let fields:PromptInheritedSourceProofV2['templateFields']=[]
       let runtime:PromptInheritedSourceProofV2['requiredPromptRuntime']=null
+      // Current plain Source uses ordinary prompt preparation. The v6 proof
+      // also owns current template origins and their permitted fields.
       if(frozen.schemaVersion===6) {
         if(Object.hasOwn(decoded.data,'character_book')||source.original.primary.binding!=='proven-absence')fail('/book')
         const mapped=mapPromptTemplateOnlyOriginsV1({decoded,record,source})
@@ -211,7 +213,7 @@ export function createRoleplayPromptInheritedSourceV2(deps:PromptTemplateOnlySou
         if(!same(mapped.fields.map(({projection,...field})=>field),old.map(({projection,...field})=>field)))fail('/fields')
         inspectPromptTemplateCurrentRowsV1(source,mapped.owned,context)
         fields=mapped.fields;runtime=frozen.promptTemplateSourceProof.requiredPromptRuntime
-      }else inspectPromptTemplateCurrentRowsV1(source,new Map(),context)
+      }
       const inventory=readPromptNonNumericalInventoryV2(deps,sessionId)
       if(!actualOwner.current()||!nativeCurrent(input))fail('/current')
       const body={schemaVersion:2 as const,encoding:'native-prompt-inherited-source-proof-v2' as const,

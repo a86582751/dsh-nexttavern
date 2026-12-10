@@ -79,7 +79,7 @@ export function readPromptTemplateOnlyScopeInventoryV1(deps:PromptTemplateOnlySo
   const root:PromptTemplateOnlyRootDomainV1={...rootBody,rootDomainSha256:recordSha256(rootBody)}
   const prefix=`${sessionId}__`,seen=new Set<string>()
   let count=0
-  for(const table of ['branch','status'] as const)for(const [key,value] of deps.entries(table)) {
+  for(const table of ['branch','status'] as const)for(const [key,value] of deps.entries(table,prefix)) {
     if(typeof key!=='string'||!key.startsWith(prefix))continue
     if(++count>16_384||seen.has(`${table}:${key}`))fail('PROMPT_TEMPLATE_BUDGET','/scopeInventory')
     seen.add(`${table}:${key}`)

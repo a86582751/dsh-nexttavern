@@ -103,7 +103,7 @@ export function validateTemplateSnapshotV1(input:unknown):TavernTemplateFrozenSn
     if(hasWorldInfo) {
       const entry=row.worldInfo
       if(!templateObject(entry)||!integer(entry.uid)||typeof entry.world!=='string'||typeof entry.comment!=='string'
-        ||typeof entry.content!=='string'||!Array.isArray(entry.decorators)||!Array.isArray(entry.key)
+        ||entry.content!==null&&typeof entry.content!=='string'||!Array.isArray(entry.decorators)||!Array.isArray(entry.key)
         ||!Array.isArray(entry.keysecondary)||typeof entry.order!=='number'||typeof entry.position!=='number'
         ||typeof entry.depth!=='number'||typeof entry.disable!=='boolean'||typeof entry.constant!=='boolean'
         ||typeof entry.vectorized!=='boolean')templateFail('TEMPLATE_WORLD_INFO_INVALID')

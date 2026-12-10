@@ -4,6 +4,10 @@ import type {DefaultTreeAdapterTypes} from 'parse5'
 import parseCss from 'css-tree/parser'
 import walkCss from 'css-tree/walker'
 
+export function readSourceCssComments(css:string,onComment:(text:string)=>void):void {
+  parseCss(css,{context:'stylesheet',positions:false,parseCustomProperty:false,onParseError:()=>{},onComment})
+}
+
 /** ST-derived helpers can replace authored classes with custom-* at runtime.
  * Match both spellings with the original class specificity and keep all other
  * stylesheet bytes, including declaration escapes, under their author owner. */

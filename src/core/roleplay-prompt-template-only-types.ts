@@ -146,7 +146,7 @@ export interface PromptTemplateOnlySourceDepsV1 extends Pick<MvuSourceDeps,
   'readActivePointer'|'readImportRecord'|'readRow'|'recordVersionsFor'|'readOpeningContext'> {
   session(sessionId:string):ReadBranchSession|undefined
   branchReady(sessionId:string):boolean
-  entries(table:'branch'|'status'):Iterable<[string,unknown]>
+  entries(table:'branch'|'status',prefix:string):Iterable<[string,unknown]>
   readSourceInheritance?:TavernLoreSourceDepsV1['readSourceInheritance']
   /** The separate inherited v2 producer consumes this actual owner reader;
    * own-root v1 still refuses children and never relabels a parent proof. */

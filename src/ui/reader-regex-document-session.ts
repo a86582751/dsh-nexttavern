@@ -30,7 +30,8 @@ export type ReaderRegexDocumentTransportV1=(request:ReaderRegexDocumentRequestV1
     signal?:AbortSignal)=>Promise<ReaderRegexDocumentReplyV1>;
 export const readerRegexDocumentTransportV1:ReaderRegexDocumentTransportV1=async(request,signal)=>{
     const response=await fetch('/api/roleplay/state',{
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(request),signal});
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(request),signal,
+        keepalive:request.action==='release-reader-binding'});
     const reply=await response.json() as ReaderRegexDocumentReplyV1;
     if(!response.ok||!reply.ok)throw Error(reply.ok?'READER_TRANSPORT_FAILED':reply.code);
     return reply;
@@ -78,11 +79,13 @@ export function createReaderRegexDocumentSession(options:{
     eventRouter?:import('../core/author-native-helper-types.js').AuthorNativeSessionEventRoute;
 }) {
     const transport=options.transport??readerRegexDocumentTransportV1;
-    const store=options.pendingStore??createAuthorBrowserPendingStore(options.container.ownerDocument.defaultView!.localStorage);
-    const ordinaryStore=options.ordinaryStore??createAuthorBrowserOrdinaryPendingStore(options.container.ownerDocument.defaultView!.localStorage);
-    let active=true,revision=0,identity='',updating=false,recovering=false,writing=false;
+    const view=options.container.ownerDocument.defaultView;
+    const store=options.pendingStore??createAuthorBrowserPendingStore(view!.localStorage);
+    const ordinaryStore=options.ordinaryStore??createAuthorBrowserOrdinaryPendingStore(view!.localStorage);
+    let active=true,suspended=false,revision=0,identity='',updating=false,recovering=false,writing=false;
     let sourceEventsEnabled=false,sourceEventsAbort:AbortController|undefined;
     let navigation:object|undefined;
+    let openingTransition:Promise<void>|undefined;
     let frame:ReaderNativeDocumentFrameControllerV1|undefined,realm:object|undefined,retiredRealm:object|undefined;
     let binding:ReaderRegexDocumentBindingV1|undefined,pending:ReaderOpeningVariantPendingV1|undefined;
     let numerical:NumericalPendingV2|undefined;
@@ -90,7 +93,7 @@ export function createReaderRegexDocumentSession(options:{
     let ordinary:ReaderOrdinaryNamespacePendingV2[]=[];
     let queued:{execution:ReaderDisplayExecution;render:ReaderRender}|null|undefined;
     let recapture:((execution:ReaderDisplayExecution|undefined)=>void)|undefined;
-    const current=()=>active&&options.current();
+    const current=()=>active&&!suspended&&options.current();
     const diagnostics=new Map<string,()=>void>();
     const clearDiagnostics=()=>{for(const release of diagnostics.values())release();diagnostics.clear();};
     const reportExtensionFailure=(failure:RoleplayExtensionFailureV1)=>{
@@ -161,8 +164,20 @@ export function createReaderRegexDocumentSession(options:{
             return 'READER_PENDING_STORE_FAILED';
         }
     }
+    function beginOpeningTransition() {
+        const {promise,resolve}=Promise.withResolvers<void>();
+        openingTransition=promise;
+        const finish=()=>{
+            if(openingTransition===promise)openingTransition=undefined;
+            resolve();
+        };
+        return (handoff?:Promise<void>)=>{
+            if(handoff)void handoff.then(finish,finish);
+            else finish();
+        };
+    }
     function navigateCommitted(owner:object|undefined,envelope:ReaderOpeningVariantPendingV1,
-        result:ReaderOpeningVariantResultV1,messages=activeExecution?.snapshot.messages??[]):void {
+        result:ReaderOpeningVariantResultV1,messages=activeExecution?.snapshot.messages??[]):Promise<void>|undefined {
         if(result.kind!=='committed'||!options.navigate)return;
         const intent=openingNavigationIntent(result.operationId,result.changed,messages,envelope.request.rows,result.navigation?.swipe);
         if(!result.navigation&&!intent.swipe)return;
@@ -170,7 +185,7 @@ export function createReaderRegexDocumentSession(options:{
         navigation=token;
         // The Host reply must settle before Source can finish its callback.
         // Register this wait without awaiting it from the Host request itself.
-        void (async()=>{
+        return (async()=>{
             try {
                 const native=sourceFrame;
                 if(native) {
@@ -230,8 +245,16 @@ export function createReaderRegexDocumentSession(options:{
             if(!current()||abort.signal.aborted)return;
             const code=error instanceof Error?error.message:String(error);
             if(code==='READER_BINDING_REVOKED') {
-                revoke();
-                options.status({kind:'inactive',code});
+                // A publication can invalidate the read subscription before its
+                // caller receives the result. Let the existing receipt drain
+                // retire that frame, without cancelling the admitted write.
+                if(frame&&(writing||navigation)){
+                    queued??=null;
+                    void drainUpdates();
+                }else{
+                    revoke();
+                    options.status({kind:'inactive',code});
+                }
                 options.requestRecapture?.();
             }else options.status({kind:'ready',code});
         }).finally(()=>{if(sourceEventsAbort===abort)sourceEventsAbort=undefined;});
@@ -274,7 +297,8 @@ export function createReaderRegexDocumentSession(options:{
                     if(!reply.ok||reply.kind!=='reader-namespace-mutated')throw Error('AUTHOR_CHAT_WRITE_ACK_UNKNOWN');
                     const code=recordOrdinary(envelope,true);writing=false;
                     if(current()&&realm===owner)adoptSnapshot(reply.snapshot);
-                    if(!reply.snapshot&&reply.reply.kind!=='no-update')retireFrameAfterReceipt(owner,true);
+                    if(!reply.snapshot&&(reply.reply.kind==='committed'||reply.reply.kind==='replayed'))
+                        retireFrameAfterReceipt(owner,true);
                     if(current()){if(code||held())notifyPending(code);else notifyReady();}
                     return {reply:reply.reply,...reply.snapshot?{snapshot:reply.snapshot}:{}};
                 }catch(error) {
@@ -316,6 +340,7 @@ export function createReaderRegexDocumentSession(options:{
                 if(!current()||realm!==owner||!sameBinding(binding,value))throw Error('READER_BINDING_REVOKED');
                 const reply=await transport({action:'reader-generation',binding:target,documentPlanSha256,request},signal);
                 if(!reply.ok||reply.kind!=='reader-generation')throw Error('AUTHOR_GENERATION_UNAVAILABLE');
+                if(reply.result.kind==='generation-update'&&current()&&realm===owner)adoptSnapshot(reply.result.snapshot);
                 return reply.result;
             },
             async readWorldbook(value,documentPlanSha256,request,signal) {
@@ -362,44 +387,51 @@ export function createReaderRegexDocumentSession(options:{
                 const navigationMessages=activeExecution?.snapshot.messages??[];
                 if(!current()||realm!==owner||!sameBinding(binding,value))throw Error('READER_BINDING_REVOKED');
                 const envelope=store.beginReader(target,documentPlanSha256,request);
-                pending=envelope;writing=true;notifyPending();
-                let reply:Extract<ReaderRegexDocumentReplyV1,{kind:'opening-variants-mutated'}>;
+                const finish=beginOpeningTransition();
+                let handoff:Promise<void>|undefined;
                 try {
-                    const result=await transport({action:'mutate-opening-variants',binding:target,
-                        documentPlanSha256,request:envelope.request},signal);
-                    if(!result.ok||result.kind!=='opening-variants-mutated')throw Error('READER_WRITE_ACK_UNKNOWN');
-                    reply=result;
-                    if(result.result.kind==='prepared'){
-                        const warning=recordResult(envelope,result.result);
-                        if(warning)throw Error(warning);
-                        reply={...result,result:await continuePreparedOpening(options.sessionId,result.result,
-                            options.startPendingOpeningSource,transport,signal)};
-                    }
-                }catch(error) {
-                    writing=false;
-                    const code=error instanceof Error?error.message:'READER_WRITE_ACK_UNKNOWN';
+                    pending=envelope;writing=true;notifyPending();
+                    let reply:Extract<ReaderRegexDocumentReplyV1,{kind:'opening-variants-mutated'}>;
                     try {
-                        const recorded=store.recordReader(envelope,undefined,code);
-                        if(pending?.request.operationId===envelope.request.operationId)pending=recorded;
-                    }catch {
-                        if(pending?.request.operationId===envelope.request.operationId)pending={...envelope,state:'unknown',code};
+                        const result=await transport({action:'mutate-opening-variants',binding:target,
+                            documentPlanSha256,request:envelope.request},signal);
+                        if(!result.ok||result.kind!=='opening-variants-mutated')throw Error('READER_WRITE_ACK_UNKNOWN');
+                        reply=result;
+                        if(result.result.kind==='prepared'){
+                            const warning=recordResult(envelope,result.result);
+                            if(warning)throw Error(warning);
+                            reply={...result,result:await continuePreparedOpening(options.sessionId,result.result,
+                                options.startPendingOpeningSource,transport)};
+                        }
+                    }catch(error) {
+                        writing=false;
+                        const code=error instanceof Error?error.message:'READER_WRITE_ACK_UNKNOWN';
+                        try {
+                            const recorded=store.recordReader(envelope,undefined,code);
+                            if(pending?.request.operationId===envelope.request.operationId)pending=recorded;
+                        }catch {
+                            if(pending?.request.operationId===envelope.request.operationId)pending={...envelope,state:'unknown',code};
+                        }
+                        if(current()&&realm===owner&&sameBinding(binding,target))revoke();
+                        if(current())notifyPending(code);
+                        throw error;
                     }
-                    if(current()&&realm===owner&&sameBinding(binding,target))revoke();
-                    if(current())notifyPending(code);
-                    throw error;
-                }
-                writing=false;
-                if(current()&&realm===owner)adoptSnapshot(reply.snapshot);
-                const storageCode=recordResult(envelope,reply.result);
-                if(reply.result.kind==='unknown') {
-                    if(current()&&realm===owner&&sameBinding(binding,target))revoke();
-                    if(current())notifyPending(reply.result.code);
-                }else if(current()&&realm===owner&&sameBinding(binding,target)) {
-                    if(storageCode)notifyPending(storageCode);
-                    else notifyReady();
-                }
-                navigateCommitted(owner,envelope,reply.result,navigationMessages);
-                return {result:reply.result,...reply.snapshot?{snapshot:reply.snapshot}:{}};
+                    writing=false;
+                    if(current()&&realm===owner)adoptSnapshot(reply.snapshot);
+                    const storageCode=recordResult(envelope,reply.result);
+                    if(reply.result.kind==='unknown') {
+                        if(current()&&realm===owner&&sameBinding(binding,target))revoke();
+                        if(current())notifyPending(reply.result.code);
+                    }else if(current()&&realm===owner&&sameBinding(binding,target)) {
+                        if(storageCode)notifyPending(storageCode);
+                        else notifyReady();
+                    }
+                    if(reply.result.kind==='refused'&&(reply.result.code==='READER_READ_BASIS_CHANGED'
+                        ||reply.result.code==='OPENING_VARIANT_READ_BASIS_CHANGED'))
+                        retireFrameAfterReceipt(owner,true);
+                    handoff=navigateCommitted(owner,envelope,reply.result,navigationMessages);
+                    return {result:reply.result,...reply.snapshot?{snapshot:reply.snapshot}:{}};
+                }finally{finish(handoff);}
             },
         };
     }
@@ -489,6 +521,8 @@ export function createReaderRegexDocumentSession(options:{
         if(numerical&&numerical.state!=='terminal')return recoverNumerical(action==='retry-opening-variants');
         if(!pending||writing||recovering)return false;
         const envelope=pending,owner=realm;
+        const finish=beginOpeningTransition();
+        let handoff:Promise<void>|undefined;
         let code:string|undefined;
         recovering=true;notifyPending();
         try {
@@ -501,12 +535,13 @@ export function createReaderRegexDocumentSession(options:{
                 result=await continuePreparedOpening(options.sessionId,result,options.startPendingOpeningSource,transport);
             }
             code=recordResult(envelope,result)??(result.kind==='unknown'?result.code:undefined);
-            navigateCommitted(owner,envelope,result);
+            handoff=navigateCommitted(owner,envelope,result);
             return pending?.request.operationId===envelope.request.operationId&&openingVariantSettled(result);
         }catch(error) {
             code=error instanceof Error?error.message:'READER_WRITE_ACK_UNKNOWN';
             return false;
         }finally {
+            finish(handoff);
             recovering=false;
             if(current()) {
                 if(code||held())notifyPending(code);
@@ -616,8 +651,33 @@ export function createReaderRegexDocumentSession(options:{
         for(const row of messageBodies)if(current()&&row.state!=='terminal')await recoverBody(row.request.operationId,false);
         for(const row of ordinary)if(current()&&!row.manualReleased)await recoverOrdinary(row.operation.operationId,false);
     });
+    function retirePage():void {
+        clearDiagnostics();recapture?.(undefined);recapture=undefined;releaseQueued();revoke();
+    }
+    function dispose():void {
+        if(!active)return;
+        active=false;
+        view?.removeEventListener('pagehide',onPageHide);
+        view?.removeEventListener('pageshow',onPageShow);
+        retirePage();
+    }
+    function onPageHide(event:PageTransitionEvent):void {
+        if(!event.persisted){dispose();return;}
+        // The guest closes its bridge on pagehide. A cached page keeps its
+        // Reader controller and pending receipts, and recaptures on return.
+        suspended=true;
+        retirePage();
+    }
+    function onPageShow(event:PageTransitionEvent):void {
+        if(!event.persisted||!suspended)return;
+        suspended=false;
+        if(current())options.requestRecapture?.();
+    }
+    view?.addEventListener('pagehide',onPageHide);
+    view?.addEventListener('pageshow',onPageShow);
     return {
         hasFrame:()=>!!frame,
+        openingTransition:()=>current()?openingTransition:undefined,
         setSourceEventsEnabled(enabled:boolean):void {
             sourceEventsEnabled=enabled;
             if(enabled)startSourceEvents();else{sourceEventsAbort?.abort();sourceEventsAbort=undefined;}
@@ -656,6 +716,6 @@ export function createReaderRegexDocumentSession(options:{
             store.releaseReader(pending);pending={...pending,manualReleased:true};releaseQueued();revoke();
             if(current())notifyInactive();
         },
-        dispose():void {if(!active)return;active=false;clearDiagnostics();recapture?.(undefined);recapture=undefined;releaseQueued();revoke();},
+        dispose,
     };
 }

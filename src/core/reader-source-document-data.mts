@@ -1,6 +1,7 @@
 /** Source/DATA slots only. No CSS analysis, JS capability gate or page compiler. */
 import {Parser,defaultTreeAdapter as base,parseFragment,serialize} from 'parse5'
 import type {DefaultTreeAdapterMap,DefaultTreeAdapterTypes,TreeAdapter} from 'parse5'
+import {readSourceCssComments} from './roleplay-reader-style-parser.mjs'
 import ts from 'dsh-nexttavern-typescript-runtime'
 import {sha256} from './roleplay-data.js'
 import type {ReaderRegexDocumentInputV1,ReaderWorldbookDocumentInputV1,ReaderWorldbookProducerFactsV1} from './reader-regex-document-types.mjs'
@@ -15,14 +16,15 @@ const htmlNamespace='http://www.w3.org/1999/xhtml',svgNamespace='http://www.w3.o
   xlinkNamespace='http://www.w3.org/1999/xlink'
 interface SourceScriptData {
   readonly inlineOrdinal:number
-  readonly mode:'classic'|'module'|'data'
+  readonly mode:'classic'|'module'|'json'|'data'
   readonly javascript:string
   readonly bodySpan:{start:number;end:number}
 }
+type SourceScriptSlot={start:number;end:number;text:string}
 export interface ReaderSourceDocument {
   readonly html:string
   readonly displaySpan:{readonly start:number;readonly end:number}
-  readonly strings:ReadonlyMap<number,readonly {start:number;end:number;value:string}[]>
+  readonly scriptData:ReadonlyMap<number,readonly SourceScriptSlot[]>
   /** Offsets refer to the final HTML document carrier, after ordinary text DATA. */
   readonly scripts:readonly SourceScriptData[]
   readonly attributeData?:readonly ReaderNativeAttributeDataV1[]
@@ -39,6 +41,7 @@ const classicMimes=new Set(['text/javascript','application/javascript','text/ecm
 function scriptMode(node:Element):SourceScriptData['mode'] {
   const type=node.attrs.find(value=>value.name==='type')?.value.trim().toLowerCase()
   if(type==='module')return 'module'
+  if(type==='application/json'&&node.namespaceURI===htmlNamespace)return 'json'
   if(type)return classicMimes.has(type)?'classic':'data'
   const language=node.attrs.find(value=>value.name==='language')?.value.trim().toLowerCase()
   return !language||classicMimes.has('text/'+language)?'classic':'data'
@@ -144,6 +147,17 @@ function macroStringExpression(node:import('typescript').StringLiteral|import('t
   }
   return true
 }
+function sourceCommentRanges(file:import('typescript').SourceFile) {
+  const ranges=new Map<number,import('typescript').CommentRange>()
+  const visit=(node:import('typescript').Node):void=>{
+    for(const range of ts.getLeadingCommentRanges(file.text,node.pos)??[])ranges.set(range.pos,range)
+    for(const range of ts.getTrailingCommentRanges(file.text,node.end)??[])ranges.set(range.pos,range)
+    ts.forEachChild(node,visit)
+  }
+  visit(file)
+  return ranges.values()
+}
+const escapeScriptData=(text:string)=>text.replaceAll('<','\\u003c')
 const escape=(text:string)=>text.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 const proseContainers=new Set(['article','aside','blockquote','body','div','main','section'])
 const proseElements=new Set(['p','br','b','em','i','s','small','strong','sub','sup','u'])
@@ -226,12 +240,12 @@ function programUrlDependsOnBase(value:string):boolean {
 }
 export function captureReaderSourceDocumentV1(parts:readonly TavernPromptDisplayPartV1[],
   original?:ReaderSourceTemplateV1):ReaderSourceDocument {
-  const strings=new Map<number,{start:number;end:number;value:string}[]>()
+  const scriptData=new Map<number,SourceScriptSlot[]>()
   if(parts.every(part=>part.kind==='literal')) {
     const html=parts.map(part=>part.text).join('')
     if(original?.template===html)return original.document
     if(/^[ ]{0,3}(?:`{3,}|~{3,})(?:html)?[ \t]*\r?$/im.test(html))return captureReaderSourceTemplateV1(html).document
-    return {html,displaySpan:readerSourceHtmlSpan(html),strings,scripts:[]}
+    return {html,displaySpan:readerSourceHtmlSpan(html),scriptData,scripts:[]}
   }
   const source=parts.map(part=>part.kind==='literal'?part.text:part.kind==='macro'?part.sourceText:'').join('')
   const prefix='\ue000reader-'+sha256(source)+'-',pattern=new RegExp(prefix+'(\\d+)\ue001','g')
@@ -258,7 +272,7 @@ export function captureReaderSourceDocumentV1(parts:readonly TavernPromptDisplay
   const attributeData:ReaderNativeAttributeDataV1[]=[],attributeChecks=new Set<string>()
   let baseData:{element:Element;partIndex:number}[]|undefined,
     baseProgramData:{partIndex:number;bodyStarts:Set<number>}|undefined
-  const occurrences=parts.map(()=>0),textParts=new Set<number>(),attributeParts=new Set<number>(),
+  const occurrences=parts.map(()=>0),textParts=new Set<number>(),attributeParts=new Set<number>(),styleTrivia=new Set<number>(),
     emptyUnquotedParts=new Set<number>(),proseParts=new Set<number>()
   for(const node of parsed.texts)for(const match of node.value.matchAll(pattern)) {
     const index=Number(match[1]);occurrences[index]=occurrences[index]!+1;textParts.add(index)
@@ -310,7 +324,7 @@ export function captureReaderSourceDocumentV1(parts:readonly TavernPromptDisplay
       // Parser-prepared scripts preceding this base retain their earlier URL.
       if(element.tagName!=='script'||element.sourceCodeLocation!.startOffset<effectiveBase!.sourceCodeLocation!.startOffset)continue
       const mode=scriptMode(element)
-      if(mode==='data'||mode==='classic'&&element.namespaceURI===htmlNamespace
+      if(mode==='data'||mode==='json'||mode==='classic'&&element.namespaceURI===htmlNamespace
         &&element.attrs.some(attribute=>!attribute.namespace&&attribute.name==='nomodule'))continue
       const dependency=element.attrs.find(attribute=>scriptDependencyAttribute(element,attribute))
       if(dependency){
@@ -324,16 +338,22 @@ export function captureReaderSourceDocumentV1(parts:readonly TavernPromptDisplay
     }
   }
   for(const script of parsed.scripts){
+    if(script.mode==='json'){
+      // A complete JSON payload belongs to the author element's text, never
+      // the HTML tokenizer. Escape raw-text delimiters without reserializing it.
+      const match=script.javascript.matchAll(pattern).next().value
+      if(match?.[0]===script.javascript.trim()){
+        const index=Number(match[1]);occurrences[index]=occurrences[index]!+1
+        scriptData.set(script.inlineOrdinal,[{start:match.index,end:match.index+match[0].length,
+          text:escapeScriptData(parts[index]!.text)}])
+      }
+      continue
+    }
     const hasData=script.mode!=='data'&&script.javascript.includes(prefix),
       basePartIndex=baseProgramData?.bodyStarts.has(script.bodySpan.start)?baseProgramData.partIndex:undefined
     if(!hasData&&basePartIndex===undefined)continue
-    if(hasData)for(const match of script.javascript.matchAll(pattern)){
-      // The upstream numbered replacement token can carry a match offset.
-      const part=parts[Number(match[1])]!
-      if(part.kind==='capture'&&/\D/.test(part.text))throw Error('READER_REGEX_DOCUMENT_CAPTURE_CONTEXT_UNSUPPORTED')
-    }
     const file=ts.createSourceFile('reader-macro-slots.js',script.javascript,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS)
-    const slots:{start:number;end:number;value:string}[]=[]
+    const slots:SourceScriptSlot[]=[]
     const visit=(node:import('typescript').Node):void=>{
       if(basePartIndex!==undefined){
         let specifier:import('typescript').Expression|undefined
@@ -354,17 +374,39 @@ export function captureReaderSourceDocumentV1(parts:readonly TavernPromptDisplay
             :'READER_REGEX_DOCUMENT_CAPTURE_CONTEXT_UNSUPPORTED')
           occurrences[index]=occurrences[index]!+1;return part.text
         })
-        slots.push({start:node.getStart(file),end:node.end,value})
+        slots.push({start:node.getStart(file),end:node.end,text:escapeScriptData(JSON.stringify(value))})
       }else ts.forEachChild(node,visit)
     }
     visit(file)
-    if(slots.length)strings.set(script.inlineOrdinal,slots)
+    if(hasData&&[...script.javascript.matchAll(pattern)].some(match=>!occurrences[Number(match[1])])){
+      // Replacements inside lexical trivia are unused. Omitting their text
+      // keeps multiline captures and delimiters from leaving the comment.
+      for(const {pos,end} of sourceCommentRanges(file))for(const match of script.javascript.slice(pos,end).matchAll(pattern)){
+        const index=Number(match[1]),start=pos+match.index
+        occurrences[index]=occurrences[index]!+1
+        slots.push({start,end:start+match[0].length,text:''})
+      }
+    }
+    if(slots.length)scriptData.set(script.inlineOrdinal,slots)
+  }
+  for(const element of parsed.elements) {
+    if(element.tagName!=='style')continue
+    const css=element.childNodes.filter(base.isTextNode).map(node=>node.value).join('')
+    if(!css.includes(prefix))continue
+    // A description in a CSS comment has no runtime consumer. CSS tokenization
+    // distinguishes it from comment-like text in strings and unquoted URLs.
+    readSourceCssComments(css,comment=>{
+      for(const match of comment.matchAll(pattern)){
+        const index=Number(match[1]);occurrences[index]=occurrences[index]!+1;styleTrivia.add(index)
+      }
+    })
   }
   for(const [index,part] of parts.entries())if(part.kind!=='literal'&&occurrences[index]!==1)
     throw Error(part.kind==='macro'?'READER_REGEX_DOCUMENT_MACRO_CONTEXT_UNSUPPORTED'
       :'READER_REGEX_DOCUMENT_CAPTURE_CONTEXT_UNSUPPORTED')
   const finalParts=parts.map((part,index)=>{
     if(part.kind==='literal')return part.text
+    if(styleTrivia.has(index))return ''
     if(textParts.has(index))return (proseParts.has(index)?capturedProse(part.text):undefined)??escape(part.text)
     if(emptyUnquotedParts.has(index))return '""'
     if(attributeParts.has(index))return escapeAttributeData(part.text)
@@ -390,7 +432,7 @@ export function captureReaderSourceDocumentV1(parts:readonly TavernPromptDisplay
   }
   const scripts=parsed.scripts.map(script=>({...script,bodySpan:{
     start:displayed(span.start+script.bodySpan.start),end:displayed(span.start+script.bodySpan.end)}}))
-  return {html,displaySpan,strings,scripts,...attributeData.length?{attributeData}:{}}
+  return {html,displaySpan,scriptData,scripts,...attributeData.length?{attributeData}:{}}
 }
 
 /** Bind actual pure producer outputs once. All pages from one phase share its
@@ -432,7 +474,7 @@ export function captureReaderSourceTemplateV1(template:string):ReaderSourceTempl
     removed=htmlFenceLines(body,parsed).map(line=>({start:span.start+line.start,end:span.start+line.end})),
     html=transported??removeFenceLines(template,removed)
   return {template,htmlSpan:parsed.hasSourceMarkup?span:undefined,
-    document:{html,displaySpan:readerSourceHtmlSpan(html),strings:new Map(),scripts:[]}}
+    document:{html,displaySpan:readerSourceHtmlSpan(html),scriptData:new Map(),scripts:[]}}
 }
 function readerSourceHtmlSpan(template:string):{start:number;end:number} {
   let start=template.length-template.trimStart().length,end=template.trimEnd().length

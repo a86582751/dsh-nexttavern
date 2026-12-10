@@ -1,6 +1,7 @@
 // Generated from runtime/alpha3/src/core/reader-source-document-data.mts; edit the TypeScript source.
 /** Source/DATA slots only. No CSS analysis, JS capability gate or page compiler. */
 import { Parser, defaultTreeAdapter as base, parseFragment, serialize } from 'parse5';
+import { readSourceCssComments } from './roleplay-reader-style-parser.mjs';
 import ts from 'dsh-nexttavern-typescript-runtime';
 import { sha256 } from './roleplay-data.js';
 const htmlNamespace = 'http://www.w3.org/1999/xhtml', svgNamespace = 'http://www.w3.org/2000/svg', xlinkNamespace = 'http://www.w3.org/1999/xlink';
@@ -12,6 +13,8 @@ function scriptMode(node) {
     const type = node.attrs.find(value => value.name === 'type')?.value.trim().toLowerCase();
     if (type === 'module')
         return 'module';
+    if (type === 'application/json' && node.namespaceURI === htmlNamespace)
+        return 'json';
     if (type)
         return classicMimes.has(type) ? 'classic' : 'data';
     const language = node.attrs.find(value => value.name === 'language')?.value.trim().toLowerCase();
@@ -140,6 +143,19 @@ function macroStringExpression(node) {
     }
     return true;
 }
+function sourceCommentRanges(file) {
+    const ranges = new Map();
+    const visit = (node) => {
+        for (const range of ts.getLeadingCommentRanges(file.text, node.pos) ?? [])
+            ranges.set(range.pos, range);
+        for (const range of ts.getTrailingCommentRanges(file.text, node.end) ?? [])
+            ranges.set(range.pos, range);
+        ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return ranges.values();
+}
+const escapeScriptData = (text) => text.replaceAll('<', '\\u003c');
 const escape = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const proseContainers = new Set(['article', 'aside', 'blockquote', 'body', 'div', 'main', 'section']);
 const proseElements = new Set(['p', 'br', 'b', 'em', 'i', 's', 'small', 'strong', 'sub', 'sup', 'u']);
@@ -243,14 +259,14 @@ function programUrlDependsOnBase(value) {
     }
 }
 export function captureReaderSourceDocumentV1(parts, original) {
-    const strings = new Map();
+    const scriptData = new Map();
     if (parts.every(part => part.kind === 'literal')) {
         const html = parts.map(part => part.text).join('');
         if (original?.template === html)
             return original.document;
         if (/^[ ]{0,3}(?:`{3,}|~{3,})(?:html)?[ \t]*\r?$/im.test(html))
             return captureReaderSourceTemplateV1(html).document;
-        return { html, displaySpan: readerSourceHtmlSpan(html), strings, scripts: [] };
+        return { html, displaySpan: readerSourceHtmlSpan(html), scriptData, scripts: [] };
     }
     const source = parts.map(part => part.kind === 'literal' ? part.text : part.kind === 'macro' ? part.sourceText : '').join('');
     const prefix = '\ue000reader-' + sha256(source) + '-', pattern = new RegExp(prefix + '(\\d+)\ue001', 'g');
@@ -279,7 +295,7 @@ export function captureReaderSourceDocumentV1(parts, original) {
         throw Error('READER_REGEX_DOCUMENT_SOURCE_SPAN_UNAVAILABLE');
     const attributeData = [], attributeChecks = new Set();
     let baseData, baseProgramData;
-    const occurrences = parts.map(() => 0), textParts = new Set(), attributeParts = new Set(), emptyUnquotedParts = new Set(), proseParts = new Set();
+    const occurrences = parts.map(() => 0), textParts = new Set(), attributeParts = new Set(), styleTrivia = new Set(), emptyUnquotedParts = new Set(), proseParts = new Set();
     for (const node of parsed.texts)
         for (const match of node.value.matchAll(pattern)) {
             const index = Number(match[1]);
@@ -334,7 +350,7 @@ export function captureReaderSourceDocumentV1(parts, original) {
                 if (element.tagName !== 'script' || element.sourceCodeLocation.startOffset < effectiveBase.sourceCodeLocation.startOffset)
                     continue;
                 const mode = scriptMode(element);
-                if (mode === 'data' || mode === 'classic' && element.namespaceURI === htmlNamespace
+                if (mode === 'data' || mode === 'json' || mode === 'classic' && element.namespaceURI === htmlNamespace
                     && element.attrs.some(attribute => !attribute.namespace && attribute.name === 'nomodule'))
                     continue;
                 const dependency = element.attrs.find(attribute => scriptDependencyAttribute(element, attribute));
@@ -351,16 +367,21 @@ export function captureReaderSourceDocumentV1(parts, original) {
             }
     }
     for (const script of parsed.scripts) {
+        if (script.mode === 'json') {
+            // A complete JSON payload belongs to the author element's text, never
+            // the HTML tokenizer. Escape raw-text delimiters without reserializing it.
+            const match = script.javascript.matchAll(pattern).next().value;
+            if (match?.[0] === script.javascript.trim()) {
+                const index = Number(match[1]);
+                occurrences[index] = occurrences[index] + 1;
+                scriptData.set(script.inlineOrdinal, [{ start: match.index, end: match.index + match[0].length,
+                        text: escapeScriptData(parts[index].text) }]);
+            }
+            continue;
+        }
         const hasData = script.mode !== 'data' && script.javascript.includes(prefix), basePartIndex = baseProgramData?.bodyStarts.has(script.bodySpan.start) ? baseProgramData.partIndex : undefined;
         if (!hasData && basePartIndex === undefined)
             continue;
-        if (hasData)
-            for (const match of script.javascript.matchAll(pattern)) {
-                // The upstream numbered replacement token can carry a match offset.
-                const part = parts[Number(match[1])];
-                if (part.kind === 'capture' && /\D/.test(part.text))
-                    throw Error('READER_REGEX_DOCUMENT_CAPTURE_CONTEXT_UNSUPPORTED');
-            }
         const file = ts.createSourceFile('reader-macro-slots.js', script.javascript, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
         const slots = [];
         const visit = (node) => {
@@ -388,14 +409,40 @@ export function captureReaderSourceDocumentV1(parts, original) {
                     occurrences[index] = occurrences[index] + 1;
                     return part.text;
                 });
-                slots.push({ start: node.getStart(file), end: node.end, value });
+                slots.push({ start: node.getStart(file), end: node.end, text: escapeScriptData(JSON.stringify(value)) });
             }
             else
                 ts.forEachChild(node, visit);
         };
         visit(file);
+        if (hasData && [...script.javascript.matchAll(pattern)].some(match => !occurrences[Number(match[1])])) {
+            // Replacements inside lexical trivia are unused. Omitting their text
+            // keeps multiline captures and delimiters from leaving the comment.
+            for (const { pos, end } of sourceCommentRanges(file))
+                for (const match of script.javascript.slice(pos, end).matchAll(pattern)) {
+                    const index = Number(match[1]), start = pos + match.index;
+                    occurrences[index] = occurrences[index] + 1;
+                    slots.push({ start, end: start + match[0].length, text: '' });
+                }
+        }
         if (slots.length)
-            strings.set(script.inlineOrdinal, slots);
+            scriptData.set(script.inlineOrdinal, slots);
+    }
+    for (const element of parsed.elements) {
+        if (element.tagName !== 'style')
+            continue;
+        const css = element.childNodes.filter(base.isTextNode).map(node => node.value).join('');
+        if (!css.includes(prefix))
+            continue;
+        // A description in a CSS comment has no runtime consumer. CSS tokenization
+        // distinguishes it from comment-like text in strings and unquoted URLs.
+        readSourceCssComments(css, comment => {
+            for (const match of comment.matchAll(pattern)) {
+                const index = Number(match[1]);
+                occurrences[index] = occurrences[index] + 1;
+                styleTrivia.add(index);
+            }
+        });
     }
     for (const [index, part] of parts.entries())
         if (part.kind !== 'literal' && occurrences[index] !== 1)
@@ -404,6 +451,8 @@ export function captureReaderSourceDocumentV1(parts, original) {
     const finalParts = parts.map((part, index) => {
         if (part.kind === 'literal')
             return part.text;
+        if (styleTrivia.has(index))
+            return '';
         if (textParts.has(index))
             return (proseParts.has(index) ? capturedProse(part.text) : undefined) ?? escape(part.text);
         if (emptyUnquotedParts.has(index))
@@ -436,7 +485,7 @@ export function captureReaderSourceDocumentV1(parts, original) {
     const scripts = parsed.scripts.map(script => ({ ...script, bodySpan: {
             start: displayed(span.start + script.bodySpan.start), end: displayed(span.start + script.bodySpan.end)
         } }));
-    return { html, displaySpan, strings, scripts, ...attributeData.length ? { attributeData } : {} };
+    return { html, displaySpan, scriptData, scripts, ...attributeData.length ? { attributeData } : {} };
 }
 /** Bind actual pure producer outputs once. All pages from one phase share its
  * captured read facts through the enclosing program, avoiding repeated lore
@@ -471,7 +520,7 @@ export function readerRegexDocumentHtmlSpan(template) {
 export function captureReaderSourceTemplateV1(template) {
     const span = readerSourceHtmlSpan(template), body = template.slice(span.start, span.end), parsed = parseSourceData(body, /^[ ]{0,3}(?:`{3,}|~{3,})(?:html)?[ \t]*\r?$/im.test(body)), transported = sourceCodeDocument(parsed), removed = htmlFenceLines(body, parsed).map(line => ({ start: span.start + line.start, end: span.start + line.end })), html = transported ?? removeFenceLines(template, removed);
     return { template, htmlSpan: parsed.hasSourceMarkup ? span : undefined,
-        document: { html, displaySpan: readerSourceHtmlSpan(html), strings: new Map(), scripts: [] } };
+        document: { html, displaySpan: readerSourceHtmlSpan(html), scriptData: new Map(), scripts: [] } };
 }
 function readerSourceHtmlSpan(template) {
     let start = template.length - template.trimStart().length, end = template.trimEnd().length;

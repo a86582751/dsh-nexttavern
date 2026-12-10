@@ -79,7 +79,7 @@ export function readPromptTemplateOnlyScopeInventoryV1(deps, sessionId) {
     const prefix = `${sessionId}__`, seen = new Set();
     let count = 0;
     for (const table of ['branch', 'status'])
-        for (const [key, value] of deps.entries(table)) {
+        for (const [key, value] of deps.entries(table, prefix)) {
             if (typeof key !== 'string' || !key.startsWith(prefix))
                 continue;
             if (++count > 16_384 || seen.has(`${table}:${key}`))

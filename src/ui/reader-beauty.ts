@@ -18,15 +18,15 @@ interface BeautyRendering {
     renderSync?: typeof renderReaderNarrative;
 }
 
-export type FetchReaderDisplay = (sessionId: string, messages: readonly ReaderDisplayMessageRef[],
-    signal: AbortSignal) => Promise<ReaderDisplayResponse>;
-export type FetchReaderRenderHtml=(request:ReaderRenderHtmlRequestV1,signal:AbortSignal)=>Promise<ReaderRenderHtmlReplyV1>;
+export type FetchReaderDisplay = (sessionId: string, messages: readonly ReaderDisplayMessageRef[]) => Promise<ReaderDisplayResponse>;
+export type FetchReaderRenderHtml=(request:ReaderRenderHtmlRequestV1)=>Promise<ReaderRenderHtmlReplyV1>;
 export type ReleaseReaderPhase=(binding:ReaderRenderPhaseBindingV1)=>Promise<void>;
 interface ReaderDisplayRead {
     readonly sessionId: string;
     readonly read: FetchReaderDisplay;
     readonly renderHtml?:FetchReaderRenderHtml;
     readonly releasePhase?:ReleaseReaderPhase;
+    readonly releaseBinding?:(binding:NonNullable<ReaderDisplayExecution['binding']>)=>Promise<void>;
 }
 
 export type ReaderBeautyTask = string | {
@@ -149,25 +149,20 @@ reportExtensionFailure,
             if (stale()) return;
             let response: ReaderDisplayResponse | undefined, displayError: unknown;
             let phase:ReaderRenderPhaseBindingV1|undefined;
+            let unclaimedBinding:ReaderDisplayExecution['binding'];
             const completedHtml=new Map<string,{whole?:string;slots:string[]}>();
-            try {
-            if (display && messages.length) {
-                try { response = await display.read(display.sessionId, messages, controller.signal); }
-                catch (error) {
-                    // The Worldbook snapshot can advance while this read opens its documents.
-                    // Re-capture it once under the same Reader window and cancellation fence.
-                    if (!stale() && error instanceof Error && error.message==='READER_WORLDBOOK_SCOPE_CHANGED') {
-                        try { response = await display.read(display.sessionId, messages, controller.signal); }
-                        catch (retryError) { displayError = retryError; }
-                    } else displayError = error;
-                }
-            }
-            phase=response?.phase;
-            if (stale()) return;
-            if(phase&&response)try {
-                if(!display?.renderHtml)throw Error('READER_HTML_PHASE_TRANSPORT_UNAVAILABLE');
+            async function readAndRender(owner:ReaderDisplayRead):Promise<ReaderDisplayResponse|undefined> {
+                // Once dispatched, drain the reply: a Host binding can already
+                // exist before the browser receives its handle. The local fence
+                // still prevents a discarded reply from reaching the Reader.
+                const captured=await owner.read(owner.sessionId,messages);
+                phase=captured.phase;
+                unclaimedBinding=captured.execution?.binding;
+                if(stale())return;
+                if(!phase)return captured;
+                if(!owner.renderHtml)throw Error('READER_HTML_PHASE_TRANSPORT_UNAVAILABLE');
                 const rows:ReaderRenderHtmlRequestV1['rows'][number][]=[];
-                for(const row of response.rows){
+                for(const row of captured.rows){
                     const task=tasks.find(task=>typeof task!=='string'&&task.seq===row.seq&&task.messageId===row.messageId);
                     if(!task||row.rawText!==(typeof task==='string'?task:task.canonicalText??task.text)) {
                         throw Error('READER_REGEX_TARGET_CHANGED');
@@ -181,9 +176,10 @@ reportExtensionFailure,
                     if(stale())return;
                     rows.push({seq:row.seq,messageId:row.messageId,messageVersionSha256:row.messageVersionSha256,narrative});
                 }
-                const result=await display.renderHtml({binding:phase,rows},controller.signal);
+                const result=await owner.renderHtml({binding:phase,rows});
+                unclaimedBinding=result.display.execution?.binding;
                 if(stale())return;
-                for(const [index,row] of response.rows.entries()){
+                for(const [index,row] of captured.rows.entries()){
                     const slots=result.narrative.filter(slot=>slot.row===index),narrativeHtml:string[]=[];
                     let whole:string|undefined;
                     for(const slot of slots){
@@ -195,8 +191,22 @@ reportExtensionFailure,
                     }
                     completedHtml.set(row.seq+':'+row.messageId,{whole,slots:narrativeHtml});
                 }
-                response=result.display;
-            }catch(error){displayError=error;response=undefined;}
+                return result.display;
+            }
+            try {
+            if(display&&messages.length)for(let attempt=0;attempt<2&&!stale();attempt++) {
+                try {response=await readAndRender(display);break;}
+                catch(error) {
+                    const code=error instanceof Error?error.message:undefined;
+                    const changed=code==='READER_REGEX_PHASE_CHANGED'||code==='READER_WORLDBOOK_SCOPE_CHANGED'
+                        ||!phase&&code==='INPUT_STATE_CAPTURE_CHANGED';
+                    if(attempt!==0||stale()||!changed){displayError=error;break;}
+                    // A read phase can expire when the turn commits. Its binding cannot be reused.
+                    if(phase)await display.releasePhase?.(phase).catch(()=>{});
+                    phase=undefined;
+                }
+            }
+            if(stale())return;
             // Intern only this visible read batch, preferring an unchanged row's
             // existing sheet. Row/scope ownership still lives in the cache.
             const cssPool = new Map<string, string>();
@@ -255,9 +265,11 @@ reportExtensionFailure,
                 const completed=ref?completedHtml.get(ref.seq+':'+ref.messageId):undefined;
                 let value;
                 try {
-                    // Executable documents already have their own admitted plans.
-                    // Their residual text alone belongs to narrative rendering.
-                    value = { text, html: projection?.fragments && acceptedExecution ? ''
+                    // Static and executable documents have their own containers.
+                    const useFragments=projection?.fragments&&(acceptedExecution||!compilerError
+                        &&projection.fragments.some(fragment=>fragment.kind==='author-document'
+                            &&!fragment.documentPending&&!fragment.documentDiagnostics?.length));
+                    value = { text, html: useFragments ? ''
                         : completed?.whole??previousDisplay?.html ?? await renderAsync(text, rules, runBeautyRegex),
                         css };
                     if (projection?.fragments) {
@@ -305,7 +317,7 @@ reportExtensionFailure,
                         }
                         if (documents) value = {...value, fragments};
                         if (readerDocuments || documents) value = {...value, readerFragments};
-                        if(acceptedExecution)value.html=narrativeHtml.join('\n');
+                        if(useFragments)value.html=narrativeHtml.join('\n');
                     }
                 } catch (error) {
                     value = {
@@ -333,10 +345,12 @@ reportExtensionFailure,
             // Earlier text rendering may complete while this batch is awaiting.
             if (!stale() && response) {
                 execution = acceptedExecution;
+                if(execution?.binding===unclaimedBinding)unclaimedBinding=undefined;
                 executionWindowKey=compilerError&&!acceptedExecution?undefined:windowKey;changed();
             }
             }finally{
                 // Cleanup is independent of the cancelled render's signal.
+                if(unclaimedBinding)await display?.releaseBinding?.(unclaimedBinding).catch(()=>{});
                 if(phase)await display?.releasePhase?.(phase).catch(()=>{});
             }
         })().finally(() => { if (cancelActive === cancel) cancelActive = undefined; });

@@ -1,5 +1,6 @@
+import {createHash} from 'node:crypto'
 import {cloneSchemaData,schemaTextSha256} from './tavern-mvu-schema-data.js'
-import {recordSha256} from './roleplay-data.js'
+import {recordSha256,stableJson} from './roleplay-data.js'
 import {boundedSTPromptTransformBatchV1} from './bounded-regex.js'
 import {executeTavernPromptTransformsV1,hasTavernPromptMacroSyntaxV1} from './tavern-prompt-transform-execution.mjs'
 import {countInputChars} from './tavern-prompt-transform-execution.mjs'
@@ -12,10 +13,13 @@ import {TAVERN_PROMPT_TRANSFORM_LIMITS_V1 as LIMITS,TAVERN_PROMPT_CARD_ORDER_V1,
 export {TAVERN_PROMPT_CARD_ORDER_V1,TAVERN_PROMPT_POST_ORDER_V1,
   TAVERN_PROMPT_INSTRUCT_ORDER_V1,TAVERN_PROMPT_HELPER_VARIABLE_SCOPES_V1} from './tavern-prompt-transform-types.mjs'
 import type {TavernPromptBindingV1,TavernPromptHelperVariableScopeV1,TavernPromptMacroSnapshotV1,TavernPromptNamesV1,
-  TavernPromptProjectionV1,TavernPromptTransformInputV1,TavernPromptTransformResultV1,
+  TavernPromptProjectionV1,TavernPromptTransformEntryV1,TavernPromptTransformInputV1,TavernPromptTransformResultV1,
+  TavernPromptTransformWorkerInputV1,
   TavernPromptTransformDependenciesV1,TavernPromptTransformDiagnosticV1} from './tavern-prompt-transform-types.mjs'
 
 const names=['user','char','group','charIfNotGroup','groupNotMuted','notChar','model'] as const
+const dataBytes=16_777_216,dataNodes=131_072,dataDepth=32
+const policySha256=recordSha256(TAVERN_PROMPT_TRANSFORM_POLICY_V1)
 const readScopes=['card','chat','message','script','global','initial','cache','preset'] as const
 const helperScopeKinds:Readonly<Record<TavernPromptHelperVariableScopeV1,readonly string[]>>={
   message:['message'],chat:['chat'],character:['card'],preset:['preset'],global:['global'],
@@ -126,15 +130,14 @@ function macroSnapshot(x:unknown):asserts x is TavernPromptMacroSnapshotV1 {
     overrides.add(row.name)
   }
 }
-/** Descriptor clone excludes accessors/Proxies before hashing. The selected
- * Source owner remains responsible for original refs, defaults and policy. */
-export function freezeTavernPromptTransformInputV1(value:unknown):TavernPromptTransformInputV1 {
-  let input:unknown
-  try {input=cloneSchemaData(value,16_777_216,{nodes:131_072,depth:32})}
+function readTransformData<T>(read:()=>T):T {
+  try {return read()}
   catch(error) {
     if(error instanceof Error&&error.message==='SCHEMA_ARRAY_LIMIT')fail('PROMPT_TRANSFORM_ARRAY_LIMIT')
     fail('PROMPT_TRANSFORM_DATA_INVALID')
   }
+}
+function validateTransformEnvelope(input:unknown):asserts input is TavernPromptTransformInputV1 {
   exact(input,['schemaVersion','encoding','authority','sourceSnapshotSha256','regexDisabled','macros','rules','entries',
     ...object(input)&&Object.hasOwn(input,'scriptOrder')?['scriptOrder']:[]])
   if(input.schemaVersion!==1||input.encoding!=='owned-tavern-prompt-transform-v1'
@@ -166,8 +169,10 @@ export function freezeTavernPromptTransformInputV1(value:unknown):TavernPromptTr
     if(row.placement.some(p=>typeof p!=='number'||!Number.isInteger(p)||p<0||p>6))fail('PROMPT_TRANSFORM_PLACEMENT')
     list(row.trimStrings,256);for(const trim of row.trimStrings)text(trim,LIMITS.replacementChars)
   }
+}
+function validateTransformEntries(entries:readonly unknown[],macros:TavernPromptMacroSnapshotV1):void {
   const keys=new Set<string>()
-  for(const row of input.entries) {
+  for(const row of entries) {
     exact(row,['key','bookId','entryId','sourcePointer','sourceSnapshotSha256','rawText','storyText','inputText',
       'pipeline','channel','placement','depth','isEdit','characterOverride','required'])
     text(row.key);text(row.sourcePointer)
@@ -179,46 +184,52 @@ export function freezeTavernPromptTransformInputV1(value:unknown):TavernPromptTr
       ||typeof row.placement!=='number'||!Number.isInteger(row.placement)||row.placement<0||row.placement>6
       ||typeof row.isEdit!=='boolean'||typeof row.required!=='boolean'
       ||row.depth!==null&&(typeof row.depth!=='number'||!Number.isFinite(row.depth)))fail('PROMPT_TRANSFORM_ENTRY')
-    if(row.characterOverride!==null&&!input.macros.characterOverrides.some(o=>o.name===row.characterOverride))
+    if(row.characterOverride!==null&&!macros.characterOverrides.some(o=>o.name===row.characterOverride))
       fail('PROMPT_TRANSFORM_CHARACTER_OVERRIDE_MISSING')
     keys.add(row.key)
   }
-  let chars=0
-  const count=(x:unknown):void=>{
-    if(typeof x==='string')chars+=x.length
-    else if(x&&typeof x==='object')for(const [key,child] of Object.entries(x)){chars+=key.length;count(child)}
-  }
-  count(input)
+}
+function enforceTransformChars(chars:number):void {
   if(chars>LIMITS.inputChars)throw new TavernPromptTransformErrorV1('PROMPT_TRANSFORM_LIMIT',{
     field:'inputChars',observed:chars,maximum:LIMITS.inputChars,
   })
-  return frozen(input as unknown as TavernPromptTransformInputV1)
+}
+/** Descriptor clone excludes accessors/Proxies before hashing. The selected
+ * Source owner remains responsible for original refs, defaults and policy. */
+function admitTransformInput(value:unknown) {
+  const input=readTransformData(()=>cloneSchemaData(value,dataBytes,{nodes:dataNodes,depth:dataDepth}))
+  validateTransformEnvelope(input)
+  validateTransformEntries(input.entries,input.macros)
+  const inputChars=countInputChars(input)
+  enforceTransformChars(inputChars)
+  return {input:frozen(input),inputChars}
+}
+export function freezeTavernPromptTransformInputV1(value:unknown):TavernPromptTransformInputV1 {
+  return admitTransformInput(value).input
 }
 function current(assertCurrent:()=>void):void {
   const result:unknown=assertCurrent()
   if(result!==undefined)fail('PROMPT_TRANSFORM_ASYNC_CURRENT_ASSERTION')
 }
-export async function applyTavernPromptTransformsV1(value:unknown,
+async function runTransform(read:()=>TavernPromptTransformWorkerInputV1,
   dependencies:TavernPromptTransformDependenciesV1):Promise<TavernPromptTransformResultV1> {
   const assertCurrent=dependencies.assertCurrent,signal=dependencies.signal
   if(typeof assertCurrent!=='function')fail('PROMPT_TRANSFORM_CURRENT_ASSERTION_REQUIRED')
   current(assertCurrent)
-  let input:TavernPromptTransformInputV1
-  try {input=freezeTavernPromptTransformInputV1(value)} catch(error) {
+  let admitted:TavernPromptTransformWorkerInputV1
+  try {admitted=read()} catch(error) {
     current(assertCurrent)
     if(error instanceof TavernPromptTransformErrorV1)return frozen({kind:'refused',diagnostics:[error.diagnostic]})
     throw error
   }
+  const {input}=admitted
   let result:TavernPromptTransformResultV1
   if(input.entries.length===0) {
     // Full admission still covers every data cap; no entry can execute.
-    result=executeTavernPromptTransformsV1({input,inputSha256:recordSha256(input),
-      policySha256:recordSha256(TAVERN_PROMPT_TRANSFORM_POLICY_V1),inputChars:countInputChars(input)})
+    result=executeTavernPromptTransformsV1(admitted)
   } else {
     current(assertCurrent)
-    const data={input,inputSha256:recordSha256(input),
-      policySha256:recordSha256(TAVERN_PROMPT_TRANSFORM_POLICY_V1),inputChars:countInputChars(input),
-      ...(dependencies.displayProvenance?{displayProvenance:true as const}:{})}
+    const data=dependencies.displayProvenance?{...admitted,displayProvenance:true as const}:admitted
     // Only an empty rule registry and syntax-free consumed text avoid
     // executable work. Other pipelines retain the bounded Worker.
     const literal=input.rules.length===0&&input.entries.every(entry=>entry.pipeline==='regex-only'
@@ -232,6 +243,55 @@ export async function applyTavernPromptTransformsV1(value:unknown,
     schemaVersion:1,code:'PROMPT_TRANSFORM_CANCELLED',entryKey:null,ruleId:null,macro:null,limit:null,
   }]})
   return frozen(result)
+}
+export function applyTavernPromptTransformsV1(value:unknown,
+  dependencies:TavernPromptTransformDependenciesV1):Promise<TavernPromptTransformResultV1> {
+  return runTransform(()=>{
+    const admitted=admitTransformInput(value)
+    return {...admitted,policySha256,inputSha256:recordSha256(admitted.input)}
+  },dependencies)
+}
+
+/** Bind one immutable phase's Source, macro state and rule order. Each new
+ * entry batch receives the same full-envelope budgets and canonical receipt. */
+export function prepareTavernPromptTransformV1(context:Omit<TavernPromptTransformInputV1,'entries'>) {
+  function countNodes(value:unknown):number {
+    if(!value||typeof value!=='object')return 1
+    let nodes=1
+    for(const child of Object.values(value))nodes+=countNodes(child)
+    return nodes
+  }
+  function capture() {
+    const input=readTransformData(()=>cloneSchemaData({...context,entries:[]},
+      dataBytes,{nodes:dataNodes,depth:dataDepth}))
+    validateTransformEnvelope(input)
+    const json=stableJson(input)!,inputChars=countInputChars(input)
+    // The top-level entries key precedes any author text in canonical order.
+    const entriesStart=json.indexOf('"entries":[]')+'"entries":'.length
+    const prefix=Buffer.from(json.slice(0,entriesStart),'utf8'),suffix=Buffer.from(json.slice(entriesStart+2),'utf8')
+    // Reclaim the empty array's bytes and node for each replacement batch.
+    const bytes=dataBytes-prefix.byteLength-suffix.byteLength,nodes=dataNodes-countNodes(input)+1
+    return {input:frozen(input),inputChars,bytes,nodes,prefix,suffix}
+  }
+  let base:ReturnType<typeof capture>|undefined
+  return (entries:readonly TavernPromptTransformEntryV1[],dependencies:TavernPromptTransformDependenciesV1) =>
+    runTransform(()=>{
+      const context=base??=capture()
+      const rows=readTransformData(()=>cloneSchemaData(entries,context.bytes,
+        {nodes:context.nodes,depth:dataDepth-1}))
+      list(rows,LIMITS.entries)
+      validateTransformEntries(rows,context.input.macros)
+      const inputChars=context.inputChars+countInputChars(rows)
+      enforceTransformChars(inputChars)
+      const inputSha256=createHash('sha256').update(context.prefix).update(stableJson(rows)!).update(context.suffix).digest('hex')
+      return {input:Object.freeze({...context.input,entries:frozen(rows)}),inputChars,inputSha256,policySha256}
+    },dependencies)
+}
+
+/** Direct transform consumers already have the sealed projection. Selection
+ * still refuses a catalog row whose transform reported deferred diagnostics. */
+export function assertTavernPromptProjectionUsableV1(projection:TavernPromptProjectionV1):void {
+  if(projection.deferredDiagnostics.length)fail('PROMPT_TRANSFORM_DEFERRED_ENTRY')
 }
 /** Data-integrity admission only. Caller's actual Source/current owner must
  * still authorize consuming the matching entry; this function cannot do so. */
@@ -249,8 +309,5 @@ export function assertTavernPromptProjectionReadyV1(projection:TavernPromptProje
   if(recordSha256(data)!==projectionSha256||schemaTextSha256(row.outputText)!==row.outputSha256
     ||schemaTextSha256(row.rawText)!==row.rawSha256||schemaTextSha256(row.storyText)!==row.storySha256
     ||schemaTextSha256(row.inputText)!==row.inputSha256)fail('PROMPT_TRANSFORM_PROJECTION_HASH')
-  if(row.deferredDiagnostics.length) {
-    const error=new TavernPromptTransformErrorV1('PROMPT_TRANSFORM_DEFERRED_ENTRY')
-    throw error
-  }
+  assertTavernPromptProjectionUsableV1(row)
 }

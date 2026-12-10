@@ -101,6 +101,7 @@ export interface TavernActualPlainPromptScopesV1 {
     readonly authority:'consumer-data-only';readonly sessionId:string;readonly sourceSha256:string;
     readonly absenceScopeRef:unknown;readonly absenceScopeProof:unknown;readonly nativeOpening:unknown}
   current():boolean
+  readonly opening?:{readonly intent:import('./roleplay-opening-selection.js').OpeningIntentV4}
 }
 export interface TavernActualPromptDomainScopesV1 {
   readonly data:PromptTemplateOnlyScopeFactsV1|PromptInheritedScopeFactsV2
@@ -493,7 +494,7 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
       chat={scope:'chat' as const,fact:{kind:'values' as const,values,valuesSha256,provenance}}
     if(chatIndex<0)scopes.push(chat);else scopes[chatIndex]=chat
     evidence.push(ordinary)
-    if(ordinary.root.head||ordinary.root.base) {
+    if((ordinary.root.head||ordinary.root.base)&&!currentManualChat&&!manualAfterStory) {
       const cacheIndex=scopes.findIndex(row=>row.scope==='cache'),cache={scope:'cache' as const,fact:chat.fact}
       if(cacheIndex<0)scopes.push(cache);else scopes[cacheIndex]=cache
     }

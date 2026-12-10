@@ -31,7 +31,8 @@ export interface TavernTemplateWorldInfoEntryV1 extends MvuJsonObject {
   uid:number
   world:string
   comment:string
-  content:string
+  /** Null reuses the identical text in the owning lore binding. */
+  content:string|null
   decorators:string[]
   key:string[]
   keysecondary:string[]

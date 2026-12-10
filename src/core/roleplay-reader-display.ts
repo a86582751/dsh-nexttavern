@@ -14,6 +14,7 @@ import {createReaderVariablePrefix} from './roleplay-reader-variable-prefix.js'
 import type {AuthorMessageMetadataV1,AuthorMessageViewV1} from './roleplay-author-message-capture.js'
 import type {AuthorPromptOpeningFactsV1} from './roleplay-author-prompt-capture.js'
 import {recordSha256,sha256,textOf} from './roleplay-data.js'
+import {resolveTavernPromptSettingsV1,type TavernWorldbookBudgetRecord} from './roleplay-tavern-content.js'
 import {sourceLiteralReaderCss} from './roleplay-reader-style-parser.mjs'
 import {eventsOf,surfaceEntries} from './roleplay-context.js'
 import type {ContextMessage,ContextSession} from './roleplay-context.js'
@@ -28,8 +29,9 @@ import {indexMvuDisplayUpdates,matchMvuDisplayUpdate,type MvuAcceptedDisplayUpda
 import {produceRoleplayTavernMacroSnapshotV1,captureRoleplayTavernScopedRegexV1,captureTavernPromptModelBindingV1}
   from './roleplay-tavern-prompt-macros.js'
 import {applyTavernPromptTransformsV1} from './tavern-prompt-transform.mjs'
+import {projectLegacyTavernIdentityV1} from './tavern-prompt-transform-execution.mjs'
 import {projectReaderNarrativeDisplay,createReaderMvuDisplayScope,projectUnsettledReaderUpdates,
-  projectPendingReaderUpdates,MVU196_STATUS_PLACEHOLDER} from './roleplay-reader-narrative-display.js'
+  projectPendingReaderUpdates,projectReaderOpeningPlayerName,MVU196_STATUS_PLACEHOLDER} from './roleplay-reader-narrative-display.js'
 import type {TavernPromptTransformInputV1,TavernPromptDisplayPartV1,
   TavernPromptDisplayReplacementV1} from './tavern-prompt-transform-types.mjs'
 import type {ReaderRegexDocumentInputV1,ReaderRegexDocumentReadFactsV1} from './reader-regex-document-types.mjs'
@@ -163,6 +165,7 @@ export interface ReaderDisplayScopes {
   readonly displayUpdates:readonly MvuAcceptedDisplayUpdate[]
 }
 interface Dependencies {
+  worldbookBudget?():TavernWorldbookBudgetRecord|undefined
   configuredMainRoute?(sid:string):{model:string;configSha256:string}
   mvuTrial?:ReturnType<typeof import('./roleplay-author-mvu-trial.js').createRoleplayAuthorMvuTrialsV1>['handle']
   releaseMvuTrials?(owner:object):void
@@ -170,8 +173,8 @@ interface Dependencies {
     document:ReaderNativeDocumentProgramV1['documents'][number],request:ReaderAuthorGenerationRequestV1,
     current:()=>boolean,signal:AbortSignal):Promise<ReaderAuthorGenerationReplyV1>
   releaseGeneration?(current:()=>boolean):void
-  beforeCapture?(sessionId:string,signal:AbortSignal):Promise<void>
-  readWorldbook?(sid:string,name:string,basis:AuthorNamedWorldbookData,current:()=>boolean,signal:AbortSignal):
+  beforeCapture?(sessionId:string,signal:AbortSignal):Promise<boolean | void>
+  readWorldbook?(sid:string,name:string,basis:AuthorNamedWorldbookData,current:()=>boolean,signal:AbortSignal,scope:object):
     Promise<AuthorWorldbookHelperCaptureV1>
   lifecycle?:AuthorNativeLifecyclePublisher
   captureStoryText?:CaptureRoleplayStoryText
@@ -188,7 +191,10 @@ interface Dependencies {
   templateRuntime?(signal:AbortSignal,engine?:TavernEjsReplayEngine):Promise<TavernEjsRuntime>
   readonly namedWorldInfo?:TavernEjsReadSupplierFactoryV1
   captureRegexInputs?(sid:string,source:TavernLoreSourceDataV1,signal:AbortSignal):ReaderRegexInputsV1|Promise<ReaderRegexInputsV1>
-  documentFacts?(id:string,read:ReaderDocumentSourceRead):Promise<ReaderRegexDocumentReadFactsV1|undefined>
+  documentFacts?(id:string,read:ReaderDocumentSourceRead,presentationSignal?:AbortSignal):Promise<ReaderRegexDocumentReadFactsV1|undefined>
+  captureCharacterLibrary?():Promise<{
+    packet:NonNullable<ReaderNativeDocumentExecutionV1['characterLibrary']>;current():boolean
+  }>
   nativeParentOrigins?(groups:readonly ('source-regex'|'none')[]):Promise<ReaderNativeDocumentExecutionV1['parentOrigins']>
   captureAuthorScene?(sessionId:string):Promise<import('./author-native-helper-types.js').AuthorNativeSceneV1|undefined>
   mutateOpeningVariants?(capture:ReaderOpeningVariantCaptureV1,request:OpeningVariantMutationRequestV1,
@@ -224,6 +230,7 @@ interface ReaderBinding {
   readonly program:ReaderNativeDocumentProgramV1
   readonly sourceRead:ReaderDocumentSourceRead
   readonly sourceCurrent:()=>boolean
+  readonly producerCurrent:()=>boolean
   generationCurrent?:()=>boolean
   readonly libraryReads:ReturnType<typeof createAuthorNativeLibraryReadsV1>
   facts:ReaderRegexDocumentReadFactsV1
@@ -390,7 +397,7 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     retry=false):Promise<ReaderOrdinaryNamespaceReplyV1> {
     signal.throwIfAborted()
     const value=bindings.get(binding.browserSessionId)
-    if(!value||!sameBinding(value.binding,binding)||!bindingCurrent(value)) {
+    if(!value||!sameBinding(value.binding,binding)||!value.sourceCurrent()) {
       releaseBinding(binding);fail('READER_BINDING_REVOKED')
     }
     const document=value.program.documents.find(plan=>plan.documentPlanSha256===documentPlanSha256
@@ -401,13 +408,15 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     let reply:ReaderOrdinaryNamespaceReplyV1['reply']
     if(retry) {
       if(!deps.retryNamespace)fail('READER_NAMESPACE_WRITE_UNAVAILABLE')
+      if(!bindingCurrent(value))fail('READER_READ_BASIS_CHANGED')
       const operation=request as AuthorOrdinaryNamespaceOperationV1
       if(!isAuthorSharedScopeOperationV1(operation)&&operation.namespace.target?.kind==='script')fail('READER_VARIABLE_SCOPE_UNAVAILABLE')
       reply=await deps.retryNamespace(binding.sessionId,operation,cause,sourceCurrent,signal)
     }else {
       if(!deps.mutateNamespace)fail('READER_NAMESPACE_WRITE_UNAVAILABLE')
       const mutation=request as ReaderOrdinaryNamespaceRequestV1
-      if(mutation.readRevision!==value.snapshot.readRevision)fail('READER_READ_BASIS_CHANGED')
+      if(mutation.readRevision!==value.snapshot.readRevision||!bindingCurrent(value))
+        return {reply:{kind:'refused',code:'READER_READ_BASIS_CHANGED'}}
       const selector=mutation.selector,scope=value.snapshot.scopeFrame.scopes.chat
       const shared=selector&&selector.type!=='message'?authorSharedScopeCaptureV1(value.snapshot.sharedScopes,selector):undefined
       const selected=selector?.type==='message'?createAuthorNativeMessageVariables(value.snapshot).resolve(selector,true):undefined,
@@ -475,18 +484,21 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     request:OpeningVariantMutationRequestV1,signal:AbortSignal):Promise<ReaderOpeningVariantReplyV1> {
     signal.throwIfAborted()
     const value=bindings.get(binding.browserSessionId)
-    if(!value||!sameBinding(value.binding,binding)||!bindingCurrent(value)) {
+    if(!value||!sameBinding(value.binding,binding)||!value.sourceCurrent()) {
       releaseBinding(binding);fail('READER_BINDING_REVOKED')
     }
     const document=value.program.documents.find(plan=>plan.documentPlanSha256===documentPlanSha256
       &&plan.writes==='source-regex')
     if(!document||!deps.mutateOpeningVariants)
       fail('READER_OPENING_VARIANTS_UNAVAILABLE')
-    if(request.readRevision!==value.snapshot.readRevision)fail('READER_READ_BASIS_CHANGED')
+    // The opening owner checks the message and numerical cut under its Source lock.
+    if(request.readRevision!==value.snapshot.readRevision)
+      return {result:{kind:'refused',operationId:request.operationId,code:'READER_READ_BASIS_CHANGED'}}
     const capture:ReaderOpeningVariantCaptureV1={binding:value.binding,program:value.program,document,snapshot:value.snapshot,
       openingMessage:document.origin.message,
       current:()=>bindingCurrent(value),sourceCurrent:()=>!disposed
-        &&bindings.get(value.binding.browserSessionId)===value&&value.sourceCurrent()}
+        &&bindings.get(value.binding.browserSessionId)===value&&value.sourceCurrent(),
+      bindingRetained:()=>!disposed&&bindings.get(value.binding.browserSessionId)===value&&value.producerCurrent()}
     const result=await deps.mutateOpeningVariants(capture,request,signal)
     if(result.kind!=='committed') {
       if(result.kind==='unknown')releaseBinding(binding)
@@ -540,20 +552,26 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     readRevision:number,operation:MvuPlayerEditRequest,signal:AbortSignal):Promise<ReaderNumericalReplyV1> {
     signal.throwIfAborted()
     const value=bindings.get(binding.browserSessionId)
-    if(!value||!sameBinding(value.binding,binding)||!bindingCurrent(value)) {
+    if(!value||!sameBinding(value.binding,binding)||!value.sourceCurrent()) {
       releaseBinding(binding);fail('READER_BINDING_REVOKED')
     }
     const document=value.program.documents.find(plan=>plan.documentPlanSha256===documentPlanSha256
       &&plan.writes==='source-regex'&&plan.origin.encoding==='reader-regex-document-origin-v1')
     if(!document||!deps.replaceNumerical)fail('READER_NUMERICAL_WRITE_UNAVAILABLE')
-    if(readRevision!==value.snapshot.readRevision)fail('READER_READ_BASIS_CHANGED')
     if(operation.sessionId!==binding.sessionId)fail('READER_NUMERICAL_REQUEST_INVALID')
     // Admission consumes current DATA. Publication holds the original Source
     // lifetime, because this write itself invalidates its old numerical facts.
     const sourceCurrent=()=>!signal.aborted&&!disposed&&bindings.get(binding.browserSessionId)===value&&value.sourceCurrent()
-    const result=await deps.replaceNumerical(operation,sourceCurrent)
+    // Let the numerical owner confirm a previously accepted operation before
+    // refusing a new write from an outdated read of this same binding.
+    const currentRead=readRevision===value.snapshot.readRevision&&bindingCurrent(value)
+    const result=await deps.replaceNumerical(operation,()=>currentRead&&sourceCurrent())
     if(result.operation?.outcome==='unknown'){releaseBinding(binding);return {result}}
     if(!result.operation)return {result}
+    if(!currentRead&&result.operation.outcome==='refused'&&!result.operation.replayed&&sourceCurrent()) {
+      const code='READER_READ_BASIS_CHANGED'
+      return {result:{...result,code,error:code},...bindingCurrent(value)?{snapshot:value.snapshot}:{}}
+    }
     const snapshot=await adoptCommittedData(value)
     return {result,...snapshot?{snapshot}:{},
       ...result.operation.outcome==='updated'&&!result.operation.replayed
@@ -570,27 +588,34 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     if(!basis||value.snapshot.readRevision!==request.readRevision||basis.dataSha256!==request.expectedDataSha256)
       fail('READER_READ_BASIS_CHANGED')
     const current=()=>!signal.aborted&&!disposed&&bindings.get(binding.browserSessionId)===value&&value.sourceCurrent()
-    return deps.readWorldbook(binding.sessionId,request.name,basis,current,signal)
+    return deps.readWorldbook(binding.sessionId,request.name,basis,current,signal,value.snapshot)
   }
   async function executeCommands(binding:ReaderRegexDocumentBindingV1,documentPlanSha256:string,
     request:AuthorNativeCommandRequestV1,signal:AbortSignal):Promise<ReaderCommandReplyV1> {
     signal.throwIfAborted()
     const value=bindings.get(binding.browserSessionId)
-    if(!value||!sameBinding(value.binding,binding)||!bindingCurrent(value))fail('READER_BINDING_REVOKED')
+    const create=request.step?.kind==='create-user-message'?request.step:undefined
+    if(!value||!sameBinding(value.binding,binding)||!value.sourceCurrent()||!create&&!bindingCurrent(value))
+      fail('READER_BINDING_REVOKED')
     const document=value.program.documents.find(plan=>plan.documentPlanSha256===documentPlanSha256
       &&plan.writes==='source-regex'&&plan.origin.encoding==='reader-regex-document-origin-v1')
     if(!document||!deps.commands)fail('READER_NATIVE_COMMANDS_UNAVAILABLE')
     const sourceCurrent=()=>!signal.aborted&&!disposed&&bindings.get(binding.browserSessionId)===value&&value.sourceCurrent()
+    const {sourceRecordSessionId,importId,rawSha256}=value.snapshot.scopeFrame.source
     let publishedSnapshot:ReaderRegexDocumentSnapshotV1|undefined
     const result=await deps.commands(binding.sessionId,
       `reader:${value.program.programSha256}:${documentPlanSha256}`,request,sourceCurrent,signal,{
         writeCurrent:sourceCurrent,
+        ...(create?{createUserMessage:{source:{sourceRecordSessionId,importId,rawSha256},current:()=>
+          bindingCurrent(value)&&value.snapshot.readRevision===create.readRevision
+          &&(!Object.hasOwn(create.data,'stat_data')||value.snapshot.numerical.kind==='schema-ready')}}:{}),
         async published() {
           publishedSnapshot=await adoptCommittedData(value)
           if(!publishedSnapshot)fail('READER_BINDING_REVOKED')
         },
       })
-    const snapshot=result.refreshRequired?await adoptCommittedData(value):publishedSnapshot
+    const snapshot=result.refreshRequired||create&&result.kind==='refused'&&result.code==='READER_READ_BASIS_CHANGED'
+      ?await adoptCommittedData(value):publishedSnapshot
     return {result,...snapshot?{snapshot}:{}}
   }
   async function mvuTrial(binding:ReaderRegexDocumentBindingV1,documentPlanSha256:string,
@@ -614,18 +639,23 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     const document=value.program.documents.find(plan=>plan.documentPlanSha256===documentPlanSha256)
     if(!document||!deps.generation)fail('AUTHOR_GENERATION_UNAVAILABLE')
     value.generationCurrent??=()=>!disposed&&bindings.get(binding.browserSessionId)===value&&value.sourceCurrent()
-    return deps.generation(binding.sessionId,value.program,document,request,value.generationCurrent,signal)
+    const result=await deps.generation(binding.sessionId,value.program,document,request,value.generationCurrent,signal)
+    if(result.kind!=='generation-update'||!result.update.settled||bindingCurrent(value))return result
+    // The author dialogue may advance Native DATA while its Source remains
+    // live. Resume its caller with the successor read for the same document.
+    const snapshot=await adoptCommittedData(value)
+    return snapshot?{...result,snapshot}:result
   }
   async function confirmOperation(sessionId:string,operationId:string,signal:AbortSignal):Promise<ReaderOpeningVariantResultV1> {
     if(!deps.confirmOpeningVariants)fail('READER_OPENING_VARIANTS_RECOVERY_UNAVAILABLE')
     return deps.confirmOpeningVariants(sessionId,operationId,signal)
   }
   async function capture(sid:string,messages:readonly ReaderDisplayMessageRef[],signal:AbortSignal,
-    schemaReadAvailable=true)
+    allowSchemaRead=true)
     :Promise<ReaderDisplayResponse> {
     signal.throwIfAborted()
     if(disposed)fail('READER_DISPLAY_DISPOSED')
-    await deps.beforeCapture?.(sid,signal)
+    const schemaReadAvailable=(await deps.beforeCapture?.(sid,signal))!==false&&allowSchemaRead
     signal.throwIfAborted()
     const session=deps.session(sid)
     if(!session)fail('READER_DISPLAY_SESSION_INACTIVE')
@@ -720,6 +750,8 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
           rawText=raw?.text??textOf(message.content),messageVersionSha256=raw?.messageVersionSha256??recordSha256(message),
           storyMessage=message as Parameters<NonNullable<typeof storyText>['text']>[1]
         return {seq:ref.seq,messageId:ref.messageId,rawText,role,
+          cardOpening:message.source?.kind==='programmatic'&&message.source.producer==='dsh-nexttavern'
+            &&typeof message.source.origin==='string'&&message.source.origin.startsWith('card-opening:'),
           terminalCode:role==='assistant'?storyText?.diagnostic?.(ref.seq,storyMessage,
             messageVersionSha256):undefined,
           effectiveText:role==='assistant'?storyText?.text(ref.seq,storyMessage,rawText,
@@ -732,9 +764,11 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     const selected=select(),{source,scopes,rules,policy,variables}=read.data,
       macros=modelRoute?{...read.data.macros,names:{...read.data.macros.names,
         model:captureTavernPromptModelBindingV1(source,modelRoute)}}:read.data.macros
+    const firstAssistantSeq=selected.entries.find(entry=>entry.kind==='assistant')?.seq
     const regexInputs=await deps.captureRegexInputs?.(sid,source,signal)
     current()
-    const contextRevision=recordSha256({source:read.data.sourceIdentitySha256,
+    const worldInfoSettings=resolveTavernPromptSettingsV1(deps.worldbookBudget?.())
+    const contextRevision=recordSha256({source:read.data.sourceIdentitySha256,worldbookBudget:worldInfoSettings.budgetTokens,
       model:macros.names.model.read.versionSha256,
       avatars:read.data.macros.dynamic.filter(row=>row.key==='userAvatarPath'||row.key==='charAvatarPath')
         .map(row=>row.valueSha256),regex:regexInputs?.basisSha256??null,
@@ -758,7 +792,7 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
         nativePrefixSha256:nativeCut.prefixSha256(selected.events.length)}:{}}
     let documentRead:Promise<ReaderRegexDocumentReadFactsV1|undefined>|undefined
     const documentFacts=()=>documentRead??=(async()=>{
-      const facts=await deps.documentFacts?.(sid,sourceRead)
+      const facts=await deps.documentFacts?.(sid,sourceRead,signal)
       current()
       if(!facts)return
       if(!facts.current())fail('READER_REGEX_DOCUMENT_SCOPE_CHANGED')
@@ -777,14 +811,16 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
       current()
       const code=error instanceof Error&&/^[A-Z][A-Z0-9_]+$/.test(error.message)
         ?error.message:'READER_WORLDBOOK_RENDER_UNAVAILABLE'
-      if(code.endsWith('_SCOPE_CHANGED'))fail(code)
+      // A revoked render basis must be recaptured by Reader before a row can
+      // report its actual rendering diagnostics.
+      if(code==='READER_REGEX_PHASE_CHANGED'||code.endsWith('_SCOPE_CHANGED'))fail(code)
       for(const [index] of selected.rows.entries())renderDiagnostics.set(index,[{code}])
     }
-    if(read.data.sourceCatalog&&deps.templateRuntime)try {
+    if(schemaReadAvailable&&read.data.sourceCatalog&&deps.templateRuntime)try {
       const author=read.data.authorRead?.data,
         currentCharacter=author?.kind==='author-data'?captureTavernEjsCurrentCharacterV1(
-          author.captured,author.authorFields.cardMaterial,author.authorFields.policyFingerprint):undefined
-      worldbook=await prepareReaderWorldbookV1({catalog:read.data.sourceCatalog,rows:selected.rows,macros,rules,
+          author.captured,()=>author.authorFields.cardMaterial,author.authorFields.policyFingerprint):undefined
+      worldbook=await prepareReaderWorldbookV1({catalog:read.data.sourceCatalog,rows:selected.rows,macros,rules,worldInfoSettings,
         ...modelRoute?{generationModel:{model:modelRoute.model,source:'configured-reader' as const}}:{},
         readCaptured:deps.namedWorldInfo?.({sessionId:sid,source,rules:read.data.helperRules,
           scriptOrder:policy?.regexOrder,currentCharacter,assertCurrent:current}),
@@ -806,6 +842,10 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
             &&row.effectiveText===row.rawText
         let narrative=unsettled?.narrative??(pendingSchemaBody
           ?projectPendingReaderUpdates(row.rawText):projectReaderNarrativeDisplay(row.effectiveText,scope))
+        // SillyTavern expands identity aliases on the first assistant message
+        // before display regexes and Markdown consume them as HTML tags.
+        if(row.seq===firstAssistantSeq||row.cardOpening)narrative=projectLegacyTavernIdentityV1(narrative,macros.names)
+        if(row.cardOpening)narrative=projectReaderOpeningPlayerName(narrative,macros.names.user.value)
         // MVU d03 supplies this slot after processing a message with variables.
         // Reuse the exact accepted floor and its finalized text in the display channel.
         if(update?.protocol==='mvu-196-d03'&&rules.length&&row.rawText.length>=5
@@ -816,7 +856,7 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
         return {key:`reader:${row.seq}:${row.messageId}:${row.messageVersionSha256}`,bookId:null,entryId:null,
           sourcePointer:`/native/messages/${row.seq}`,sourceSnapshotSha256:source.sourceSha256,
           rawText:row.rawText,storyText:narrative,inputText:narrative,pipeline:'regex-only',channel:'display',placement:row.role==='user'?1:2,
-          depth:row.depth,isEdit:row.isEdit,characterOverride:null,required:true}
+          depth:row.depth,isEdit:row.isEdit,characterOverride:null,required:schemaReadAvailable}
       })}
     if(worldbook?.dynamic) {
       const before=await worldbook.dynamic.before(input.entries.map(entry=>entry.inputText))
@@ -879,12 +919,13 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     const documentSource={sessionId:sid,sourceRecordSessionId:source.sourceRecordSessionId,
       importId:source.original.activePointer.importId,rawSha256:source.original.rawSha256,
       sourceSnapshotSha256:source.sourceSha256,materialSha256:source.current.materialSha256}
-    if(documents.length||worldbookProjections.length) {
-      const {compileReaderNativeDocumentsV1,createReaderNativeDocumentProgramV1}=
-        await import('./reader-native-document-compiler.mjs')
+    // A pending numerical cut can show static Source markup without a runtime.
+    if(schemaReadAvailable&&(documents.length||worldbookProjections.length)) {
       const facts=await documentFacts()
       if(!facts)compilerDiagnostics=[{code:'READER_REGEX_DOCUMENT_SCOPE_UNAVAILABLE'}]
       else {
+        const {compileReaderNativeDocumentsV1,createReaderNativeDocumentProgramV1}=
+          await import('./reader-native-document-compiler.mjs')
         current()
         // The current Source owns variables from its opening onward. Earlier
         // Native rows remain readable canonical text, without borrowing that
@@ -940,13 +981,18 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
           const groups=[...new Set(program.documents.map(document=>document.writes))]
           const parentOrigins=await deps.nativeParentOrigins?.(groups)??{}
           const authorScene=groups.includes('source-regex')?await deps.captureAuthorScene?.(sid):undefined
+          // Native pages expose synchronous named-character helpers. EJS and
+          // current-card DATA reads use their own scoped suppliers.
+          const characterLibrary=program.documents.length?await deps.captureCharacterLibrary?.():undefined
           current()
+          if(characterLibrary&&(!characterLibrary.current()||!facts.current()))fail('READER_REGEX_DOCUMENT_SCOPE_CHANGED')
           execution={backend:'browser-native-v1',program,parentOrigins,
             ...authorScene?{authorScene}:{},
             ...facts.presetLibrary?{presetLibrary:facts.presetLibrary}:{},
-            ...facts.characterLibrary?{characterLibrary:facts.characterLibrary}:{},snapshot:{...facts.data,
+            ...characterLibrary?{characterLibrary:characterLibrary.packet}:{},snapshot:{...facts.data,
             readerVariables:documentVariables(facts,program),generation:program.programSha256,readRevision:++readRevision}}
-          writerFacts=facts;writerSourceRead=sourceRead
+          writerFacts=characterLibrary?{...facts,current:()=>facts.current()&&characterLibrary.current()}:facts
+          writerSourceRead=sourceRead
         }
       }
     }
@@ -988,7 +1034,7 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
       if(execution.presetLibrary)libraryReads.deliverPreset(execution.presetLibrary)
       if(execution.characterLibrary)libraryReads.deliverCharacter(execution.characterLibrary)
       bindings.set(binding.browserSessionId,{binding,program:execution.program,sourceRead:writerSourceRead,
-        sourceCurrent:()=>!disposed&&sourceCurrent()&&producerCurrent(),facts:writerFacts,snapshot,libraryReads})
+        sourceCurrent:()=>!disposed&&sourceCurrent()&&producerCurrent(),producerCurrent,facts:writerFacts,snapshot,libraryReads})
       execution={...execution,binding,snapshot}
     }
     return {ok:true,sessionId:sid,contextRevision,
@@ -1029,8 +1075,9 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
         }
         const narrative=await worldbook!.dynamic!.html(slots)
         phaseCurrent()
-        const after=await worldbook!.after(rows.map((_row,index)=>({
-          displayText:narrative.filter(slot=>slot.row===index).map(slot=>slot.html).join('')})))
+        const displayByRow=rows.map(()=>({displayText:''}))
+        for(const slot of narrative)displayByRow[slot.row]!.displayText+=slot.html
+        const after=await worldbook!.after(displayByRow)
         phaseCurrent()
         const display=await finish([...worldbookProjections,...after])
         phaseCurrent()
