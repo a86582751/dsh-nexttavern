@@ -4,6 +4,22 @@
 
 本页合并重复流水，保留用户可见变化、迁移要求和验证限制。完整清理前记录见 [2026-10-24 历史快照](https://github.com/a86582751/dsh-nexttavern/blob/d84a35c41189846faaca5643a88a1949fcff776d/CHANGELOG.md)，可追溯原始测试数字、失败记录和候选演变。
 
+## 2026-12-10
+
+### 桌面稳定性开发（未发布）
+
+- 保存共享玩家消息时，先结算正在阅读的世界线。编辑器随后可关闭，并显示其他世界线的同步进度。若最终响应中断，提示会区分当前世界线已保存和其他世界线的结果待确认。
+- 改进作者开场、重新生成和长历史冷打开。Reader 读取当前世界线所需的正文、作者界面和数值状态，并按原卡声明的深度显示状态栏。
+- 按供应商支持的角色和位置组装请求材料，保持工具调用与结果相邻。整段对话永久删除按所属世界线清理历史，同时保留仍可复用的卡片和社区预设。
+
+### Desktop stability development (unreleased)
+
+- Shared player-message saves settle the current worldline first. The editor can close while other worldlines continue syncing. If the final response is lost, the UI distinguishes the confirmed local save from the unconfirmed group result.
+- Improved authored openings, regeneration, and cold reopen for long histories. Reader loads the selected worldline's story, author UI, and numerical state, and applies each card's declared display depth.
+- Preserve tool-call and result ordering when placing request material in each supported provider format. Permanently deleting an archived conversation clears its worldlines and retains reusable cards and community presets.
+
+[Candidate verification and scope](DEVELOPMENT-0.3.md#桌面稳定性开发2026-12-10)
+
 ## 2026-11-25
 
 ### v0.3.0-rc.2

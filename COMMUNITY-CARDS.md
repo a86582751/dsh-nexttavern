@@ -228,7 +228,9 @@ Markdown／DOCX 经语义审阅后，归到开场的原文可在开场列表中�
 
 **旧别名可保留，不会自动替代上述控制。** 当前编译器把根级 `key`、`keysecondary`、`disable`、`order`、`priority`、`case_sensitive`、`use_regex`、`selectiveLogic`、`match_whole_words`、`token_budget`、`role`、`depth` 保留为旧声明，不用于覆盖 canonical 字段。例如迁移时应把 `key` 明确整理成 `keys`，把 `order` 整理成 `insertion_order`，把大小写控制放到 `extensions.case_sensitive`。不要同时填写两套互相矛盾的值。
 
-书级 `scan_depth`、`token_budget`、`recursive_scanning` 也只保留声明，**不会设置本轮全局扫描或预算**。当前默认运行策略是：扫描最近 2 条消息、忽略大小写、不要求全词、允许递归、最多 32 个扫描步骤、世界书预算 2,048。会话的“世界书预算”设置可覆盖预算；`0`／空值表示使用默认值。条目的 `extensions.scan_depth` 等可按下表覆盖本条目的相应行为。
+书级 `scan_depth`、`token_budget`、`recursive_scanning` 作为角色卡资料保留。默认扫描最近 2 条消息，忽略大小写，允许部分词匹配和递归，最多 32 个扫描步骤。世界书自动注入预算默认 **50,000 token**。可在「酒馆管理 → 世界书 → 世界书预算」修改或恢复默认，保存后对所有对话的后续生成生效。
+
+预算页显示当前对话绑定的世界书总量（含额外世界书）、上一轮按规则拟发送和实际发送的条数与估算 token，以及实际发送量占当轮预算的比例。实际发送量统计可归因的自动注入。侧聊可读取同一组统计。玩家明确要求修改且侧聊具有写入权限时，侧聊也可调整全局预算。条目的 `extensions.scan_depth` 等可按下表覆盖本条目的相应行为。
 
 ### 关键词、次条件、正则与扫描范围
 
@@ -289,7 +291,7 @@ Markdown／DOCX 经语义审阅后，归到开场的原文可在开场列表中�
 
 `extensions.position` 提供有效值时优先于根级 `position`。`extensions.depth` 缺省 `4`，接受非负整数；`extensions.role` 是数字枚举，`0`＝system、`1`＝user、`2`＝assistant，缺省 `0`。两者实际控制聊天深度位置；其他系统槽位不因设置 `role: 2` 就变成 assistant 消息，作者注释位置则跟随实际导演笔记的 user 角色。根级 `role`／`depth` 只是保留旧声明。
 
-深度 `0` 请求位于聊天尾部；更大值从尾部向前。最终可用的锚点和角色由实际 Native 请求与模型路由确认，路由不支持某种角色或深度时会阻断，不会悄悄改角色或移到其他位置。先使用默认人物前／后位置，确实依赖历史位置时再逐项核对目标模型路由。
+深度 `0` 请求位于聊天尾部，更大值从尾部向前。最终角色和位置由实际 Native 请求与模型路由决定。当前开发候选对 Google Native／Gemini 将 system 文本合入顶层指令，历史深度随之丢失。OpenAI Responses 可保留 system 的历史位置，Claude 则要求模型与位置均受支持。无法按协议发送的组合会报告限制。角色卡依赖特定历史位置时，请核对目标模型路由。发布及实测范围见[开发日志](DEVELOPMENT-0.3.md#桌面稳定性开发2026-12-10)。
 
 outlet 需要同时写 `extensions.position: 7` 与非空 `extensions.outlet_name`，再在本轮后续作者模板／规则中放 `{{outlet::雾港补充}}` 这样的宏引用。它读取的是同名 outlet 本轮实际准入结果；未命中时为空，不会自动把全书拼进去。outlet 插入后不再递归展开其中的宏，也不要让条目依赖自身尚未形成的 outlet 结果。
 

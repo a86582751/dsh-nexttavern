@@ -1,12 +1,29 @@
 # 0.3 开发日志
 
-[返回首页](README.md) · [正式版本更新日志](CHANGELOG.md) · [反馈问题](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
+[返回首页](README.md) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
 **0.3.0-rc.2。** 本页保留各阶段的实现、验收与兼容性记录。RC2 的当前安装与迁移说明见[项目首页](README.md)，发行页：[v0.3.0-rc.2](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)。
 
+12 月的未发布桌面稳定性候选随附基于 pi-ai 1.3.0 的 SDK，已核对归档来源与协议适配器。上游来源和精确输入见[第三方声明](NOTICE.md)。
+
 测试者拿到 0.3 候选归档后，可在 Web 环境运行 `dsh plugin --profile web add "file:<候选归档路径>"`。官方 Windows 桌面版用应用随附的 `resources/runtime/cli/bin/dsh.cmd plugin --profile desktop add "file:<候选归档路径>"`。命令使用已核对的本地候选文件，关闭宿主后安装，再启动并检查插件和会话。
 
-0.3 随附的 AnyDoc 解析引擎及原生绑定保留 Firecrawl AnyDoc 0.2.4 的原始 MIT 许可证。随附 Pi AI SDK 基于 0.85.1，适配器与 SDK 的具体来源和修改记录见[第三方声明](NOTICE.md)。
+已发布 RC2 随附的 AnyDoc 解析引擎及原生绑定保留 Firecrawl AnyDoc 0.2.4 的原始 MIT 许可证；其 Pi AI SDK 基于 0.85.1。后续候选的来源与修改记录见[第三方声明](NOTICE.md)。
+
+## 桌面稳定性开发（2026-12-10）
+
+本节记录未发布的开发候选。当前公开安装说明仍对应 v0.3.0-rc.2。
+
+| 场景 | 实测范围 |
+| --- | --- |
+| 作者开场与再次阅读 | 历次候选积累九张原卡各三轮真实剧情。对选定原卡核对了作者开场导航、完整正文和适用的状态栏。后续候选复用存档核对九张卡的冷打开、切换和侧边聊天绑定。 |
+| 共享玩家消息保存 | 固定测试环境中，15 和 47 个关联成员的两次保存分别在约 14.8 秒和 6.5 秒释放编辑器。全组同步分别约 61.0 秒和 43.6 秒。正常重启后同一次保存可重试，原回执与数值版本保留，未重复写入编辑或调用模型。另验证了最终响应中断时的提示。 |
+| 导入与长期存档 | 同一隔离环境的导入对照覆盖管理面板上传和资源库载入。候选两路均到首轮正文，RC2 样本分别停在上传后的导入拒绝和资源库导入后缺少自动开场交接。大历史测试记录了按需读取和有限时段内存表现。 |
+| 协议与归档 | 在线对照覆盖保存配置中的 Gemini、OpenAI Responses 和 Claude 路线，核对角色、可表达位置和工具次序。另验证本地注入失败后，能带着原工具结果向真实渠道重试。归档后永久删除用一组真实会话验证，另一个会话仍能读取共用的库卡和预设。 |
+
+共享保存的编辑器释放和全组同步是两个可观察的时刻。以上是指定路线和数据的候选结果，其他卡片、渠道组合与更长运行时段仍按实际覆盖判断。
+
+**English summary.** Unreleased work improves the path from authored openings to Story, separates the current worldline's saved state from all-member completion, scopes cold reads to the active material, and preserves reusable cards and presets when deleting an archived conversation. Fixed-profile checks covered nine existing card histories, two shared-save groups, and selected online provider routes. Public installation remains on v0.3.0-rc.2.
 
 ## 让人物、页面和玩法一起进入故事
 

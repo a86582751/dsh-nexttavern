@@ -231,4 +231,4 @@ flowchart LR
 
 上文保留的记忆、嵌入、长文本及轮询测量属于对应历史样本，不是性能、质量或固定包体积承诺。Windows 安装器未签名，纯净 Win11 VM、Linux 与 ARM64 真机范围不能由跨平台构建或合成夹具推定通过。
 
-当前安装覆盖 Harness 0.2.2-rc.5 的 Web 和官方 Windows Desktop，随包 pi-ai 为 0.85.1。对应版本、平台与迁移方式见[安装指南](README.md#一键安装)。
+已发布的 v0.3.0-rc.2 支持 Harness 0.2.2-rc.5 的 Web 和官方 Windows Desktop，随包 pi-ai 为 0.85.1。平台与迁移方式见[安装指南](README.md#一键安装)。12 月未发布候选随附基于 pi-ai 1.3.0 的 SDK，相关结果按[开发日志](DEVELOPMENT-0.3.md#桌面稳定性开发2026-12-10)记录。依赖来源见[第三方声明](NOTICE.md)。

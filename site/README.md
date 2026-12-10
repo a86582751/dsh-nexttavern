@@ -1,6 +1,6 @@
 # NextTavern 文档站
 
-本目录是公开仓库 [`a86582751/dsh-nexttavern`](https://github.com/a86582751/dsh-nexttavern) 的静态文档站。正文取自仓库已经公开的 Markdown，不引入第三方依赖、在线字体或外部服务。
+本目录是公开仓库 [`a86582751/dsh-nexttavern`](https://github.com/a86582751/dsh-nexttavern) 的静态文档站。正文来自公开 Markdown，生成器使用 Node.js 内置模块和本地字体。页面保留 Markdown 中的外部来源链接，包括固定版本的 Android 安装与展示资料。
 
 ## 维护入口
 
@@ -41,6 +41,8 @@ node site/build.mjs --check
 首页标语从皮肤 `HEADLINE_GROUPS` 取用。启用减少动态效果时显示完整静态文案并停用自动动画，页面隐藏时暂停自动轮播。首页展示一张 0.3 作者界面实机图，其余实机图在 `screenshots.html`。版本与安装说明沿用公开发行资料。
 
 正文来自 `README.md`、安装／公网／架构／截图／变更／开发说明，以及 `COMMUNITY-CARDS.md`、`NATIVE-CARD-FORMAT.md`、`NATIVE-STATE.md`、`COMMUNITY-PRESETS.md` 四篇 0.3 开发专题。专题在导航中独立分组，面向玩家和第三方作者，不发布维护库日志。配置中的章节选择器是精确 H2 标题，章节消失会使生成失败。文档内页继续保留侧边导航、面包屑、页内目录与前后页。新增独立正文时同步 `FILE_TARGETS` 站内链接映射及 Pages 的路径触发条件。
+
+未发布的成果记录在开发日志及更新日志的未发布条目。首页版号、安装命令和下载资产跟随正式发行。
 
 ## 发布
 
