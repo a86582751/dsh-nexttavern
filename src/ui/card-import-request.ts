@@ -1,5 +1,64 @@
 export type CardImportRequestStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
+type ComposerUploadResult = {ok:true;value:{receiptId:string}} | {ok:false;error:unknown};
+type ComposerUploadProgress = (progress:{readonly loaded:number;readonly total?:number})=>void;
+export interface CardComposerUpload {
+    upload(sessionId:string,file:Blob,name?:string,signal?:AbortSignal,onProgress?:ComposerUploadProgress):Promise<ComposerUploadResult>;
+    uploadImage(sessionId:string,file:Blob,mediaType:string,name?:string,signal?:AbortSignal,
+        onProgress?:ComposerUploadProgress):Promise<ComposerUploadResult>;
+}
+
+/** Recognize the carrier only. The import owner validates its original bytes. */
+async function hasCardPngMetadata(file:Blob,signal?:AbortSignal) {
+    if(file.size<20||file.size>20_000_000)return false;
+    // One small window covers neighboring headers. Jump by the framed chunk
+    // size across image data or unrelated metadata without reading the payload.
+    const read=async (offset:number)=>new DataView(await file.slice(offset,offset+128).arrayBuffer());
+    let windowStart=0;
+    let view=await read(windowStart);
+    if(view.getUint32(0)!==0x89504e47||view.getUint32(4)!==0x0d0a1a0a)return false;
+    for(let offset=8,chunks=0;offset+12<=file.size&&chunks<4096;chunks++) {
+        if(Math.min(offset+14,file.size)>windowStart+view.byteLength) {
+            signal?.throwIfAborted();
+            windowStart=offset;
+            view=await read(windowStart);
+        }
+        const index=offset-windowStart;
+        const size=view.getUint32(index),type=view.getUint32(index+4),end=offset+size+12;
+        if(end>file.size||type===0x49454e44)return false;
+        if(type===0x74455874||type===0x7a545874||type===0x69545874) {
+            const keyword=index+8;
+            if(size>=6&&view.getUint32(keyword)===0x63686172&&view.getUint16(keyword+4)===0x6100)return true;
+            if(size>=5&&view.getUint32(keyword)===0x63637633&&view.getUint8(keyword+4)===0)return true;
+        }
+        offset=end;
+    }
+    return false;
+}
+
+/** rc.5 composer accepts either receipt in its attachment slot. Select the
+ * official raw file upload before its image endpoint re-encodes the PNG. */
+export function preserveCardPngComposerUploads(service:CardComposerUpload,isRoleplaySession:(id:string)=>boolean) {
+    const upload=Reflect.get(service,Symbol.for('cordis.original')) as CardComposerUpload|undefined??service;
+    const ordinary=upload.uploadImage;
+    const definition=Object.getOwnPropertyDescriptor(upload,'uploadImage');
+    // Change the service target once, then leave dispatch through Cordis's
+    // consumer-scope receiver for both official upload methods.
+    const uploadImage:CardComposerUpload['uploadImage']=async function(this:CardComposerUpload,id,file,mediaType,name,signal,onProgress) {
+        signal?.throwIfAborted();
+        const card=mediaType==='image/png'&&isRoleplaySession(id)&&await hasCardPngMetadata(file,signal);
+        signal?.throwIfAborted();
+        return card ? this.upload(id,file,name,signal,onProgress)
+            : ordinary.call(this,id,file,mediaType,name,signal,onProgress);
+    };
+    upload.uploadImage=uploadImage;
+    return ()=>{
+        if(upload.uploadImage!==uploadImage)return;
+        if(definition)Object.defineProperty(upload,'uploadImage',definition);
+        else Reflect.deleteProperty(upload,'uploadImage');
+    };
+}
+
 export interface CardImportRequestIndex {
     schemaVersion: 1;
     sessionId: string;

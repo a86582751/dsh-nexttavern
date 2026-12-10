@@ -1,7 +1,7 @@
 // Project-owned ST/CCv2/CCv3 adapter. Imported bytes are data, never code.
 import { createHash, randomBytes } from 'node:crypto'
-import { constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, readSync } from 'node:fs'
-import { resolve, relative, isAbsolute, sep, extname } from 'node:path'
+import { constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, readSync, writeFileSync, linkSync, unlinkSync } from 'node:fs'
+import { basename, dirname, resolve, relative, isAbsolute, sep, extname } from 'node:path'
 import { pngCrc } from './tavern-card-crc.js'
 import {isNextTavernCardDocument,isNativeTavernCardDocument,projectNextTavernCard,
   readNativeNextTavernAuthorExtensionV1,nativeNextTavernExecutionDocumentV1} from './nexttavern-card.js'
@@ -45,11 +45,16 @@ export interface WorldbookEntry {
   sourceMetadata: Record<string, unknown>
 }
 
-export function readCardSource(cwd: string, requested: unknown, maxBytes: number = CARD_LIMITS.bytes) {
+function cardSourcePath(requested: unknown): string {
   if (typeof requested !== 'string' || !requested.trim() || requested.length > 4096 || /[\x00-\x1f]/.test(requested)
     || /^[\\/]{2}/.test(requested) || /:/.test(requested.replace(/^[A-Za-z]:[\\/]/, ''))) fail('角色卡来源路径无效')
+  return requested
+}
+
+export function readCardSource(cwd: string, requested: unknown, maxBytes: number = CARD_LIMITS.bytes) {
+  const path = cardSourcePath(requested)
   const root = realpathSync(resolve(cwd))
-  const candidate = resolve(root, requested)
+  const candidate = resolve(root, path)
   if (!within(root, candidate)) fail('角色卡路径必须位于当前会话工作区内')
   const check = () => {
     let current = root
@@ -82,6 +87,54 @@ export function readCardSource(cwd: string, requested: unknown, maxBytes: number
     if (object(error) && error.code) fail('无法读取角色卡来源：请检查工作区路径、文件类型和访问权限')
     throw error
   } finally { if (fd !== undefined) closeSync(fd) }
+}
+
+/** Stage one player-supplied original as a regular workspace file without replacing existing files. */
+export function stageExternalCardSource(cwd: string, requested: string, authorize: () => string|undefined): string {
+  const path = cardSourcePath(requested), root = realpathSync(resolve(cwd)), source = resolve(root, path)
+  if (within(root, source)) return requested
+  if (!isAbsolute(path)||process.platform==='win32'&&!/^[A-Za-z]:[\\/]/.test(path)) {
+    fail('工作区外的角色卡必须使用玩家提供的绝对路径')
+  }
+  const expectedSha256=authorize()
+  const original = readCardSource(dirname(source), basename(source))
+  const sha256=digest(original.bytes)
+  if(expectedSha256&&expectedSha256!==sha256)fail('本轮角色卡导入原件已经变化')
+  // Keep writes on the physical directory even when a Linux workspace is moved.
+  const directoryFd=process.platform==='linux'?openSync(root,constants.O_RDONLY|constants.O_DIRECTORY|constants.O_NOFOLLOW):undefined
+  const targetRoot=directoryFd===undefined?root:`/proc/self/fd/${directoryFd}`
+  const matchesOriginal=(name:string,existing:ReturnType<typeof lstatSync>|undefined)=>{
+    if(!existing?.isFile()||existing.size!==original.bytes.length)return false
+    try {return readCardSource(root,name).bytes.equals(original.bytes)}catch {return false}
+  }
+  let temporary: string|undefined
+  try {
+    if(realpathSync(targetRoot)!==root)fail('当前会话工作区在复制前已经变化')
+    for (const name of [basename(source), `角色卡-${sha256}${original.extension}`]) {
+      const destination=resolve(targetRoot,name),workspacePath=resolve(root,name)
+      const existing=lstatSync(destination,{throwIfNoEntry:false})
+      if(existing) {
+        if(matchesOriginal(name,existing))return workspacePath
+        continue
+      }
+      if(expectedSha256)continue
+      if(!temporary) {
+        const candidate=resolve(targetRoot,`.nexttavern-card-${randomBytes(12).toString('hex')}.tmp`)
+        const fd=openSync(candidate,'wx',0o600)
+        temporary=candidate
+        try {writeFileSync(fd,original.bytes)} finally {closeSync(fd)}
+      }
+      if(realpathSync(targetRoot)!==root)fail('当前会话工作区在复制前已经变化')
+      try {linkSync(temporary,destination);return workspacePath}
+      catch(error) {
+        if(!object(error)||error.code!=='EEXIST')throw error
+        if(matchesOriginal(name,lstatSync(destination,{throwIfNoEntry:false})))return workspacePath
+      }
+    }
+    return fail('工作区内已有同名且内容不同的角色卡副本')
+  } finally {
+    try {if(temporary)unlinkSync(temporary)} finally {if(directoryFd!==undefined)closeSync(directoryFd)}
+  }
 }
 
 const utf8 = (bytes: Uint8Array): string => {
