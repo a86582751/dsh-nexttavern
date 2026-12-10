@@ -16,6 +16,7 @@ import type {SourceNativeCutFacts} from './roleplay-mvu-schema-journal.js'
 import type {MvuSchemaAuthorScript} from './tavern-mvu-schema-types.js'
 import type {ContextSession,ContextEvent} from './roleplay-context.js'
 import type {SessionEvent} from 'dsh-nexttavern-native-session'
+import {readNativeAuthorPublicationV1} from 'dsh-nexttavern-native-session/types'
 import type {WorldlineMessageEdits} from './roleplay-worldline-types.js'
 import type {MvuMessageTargetV1} from './roleplay-mvu-player-types.js'
 import type {MvuScopeReadFrameV1,MvuScopeSourceIdentityV1,MvuScopeOwnerV1,
@@ -193,15 +194,54 @@ export function schemaScopeReadFactsEqual(left:MvuScopeReadFrameV1,right:MvuScop
 }
 export const schemaScopeMessageKey=(ownerSessionId:string,nativeSeq:number,messageId:string,versionSha256:string)=>
   recordSha256({ownerSessionId,nativeSeq,messageId,versionSha256})
-function scopedMessage(source:MvuScopeSourceIdentityV1,position:number,seq:number,messageId:string,
-  messageVersionSha256:string,nativeOwner:string,published:ReadonlyMap<string,MvuScopeVariablesV1>):MvuScopedMessageV1 {
+const floorPublications=new WeakMap<object,NonNullable<ReturnType<typeof readNativeAuthorPublicationV1>>>()
+const floorValuesDigests=new WeakMap<object,string>()
+export function schemaScopeAuthorFloorPublication(source:MvuScopeSourceIdentityV1,messageSource:unknown) {
+  if(!object(messageSource)||!Object.hasOwn(messageSource,'authorPublication'))return
+  let publication=floorPublications.get(messageSource)
+  if(!publication) {
+    publication=readNativeAuthorPublicationV1(messageSource)
+    if(publication&&Object.isFrozen(messageSource))floorPublications.set(messageSource,publication)
+  }
+  const data=publication?.messageData
+  if(!publication||!data||data.source.sourceRecordSessionId!==source.sourceRecordSessionId
+    ||data.source.importId!==source.importId||data.source.rawSha256!==source.rawSha256)return
+  return {operationId:publication.operationId,values:data.values}
+}
+
+export function schemaScopeMessageVariables(source:MvuScopeSourceIdentityV1,seq:number,messageId:string,
+  messageVersionSha256:string,nativeOwner:string,published:ReadonlyMap<string,MvuScopeVariablesV1>,messageSource:unknown) {
   const key=schemaScopeMessageKey(nativeOwner,seq,messageId,messageVersionSha256),publication=published.get(key)
   // The Native origin still locates this message/version. A revised value
   // belongs to its actual child publication, while untouched inherited DATA
   // retains its ancestor scope and immutable state reference.
   const ownerSessionId=publication?.kind==='available'?publication.provenance.owner.sessionId:nativeOwner,
-    owner=schemaScopeOwner(source,'message',messageId,ownerSessionId),
-    variables=schemaScopeReowner(publication??schemaScopeEmpty(owner),owner)
+    owner=schemaScopeOwner(source,'message',messageId,ownerSessionId),seed=schemaScopeAuthorFloorPublication(source,messageSource)
+  let variables:MvuScopeVariablesV1
+  if(publication) {
+    variables=schemaScopeReowner(publication,owner)
+    if(seed&&variables.kind==='available') {
+      // An accepted numerical publication can supersede the numerical values
+      // without losing this floor's ordinary creation data.
+      const effective={...seed.values,...variables.variables}
+      variables={...variables,variables:effective,variablesSha256:recordSha256(effective)}
+    }
+  }else if(seed) {
+    let digest=floorValuesDigests.get(seed.values)
+    if(!digest) {
+      digest=recordSha256(seed.values)
+      if(Object.isFrozen(seed.values))floorValuesDigests.set(seed.values,digest)
+    }
+    variables={kind:'available',variables:seed.values,variablesSha256:digest,
+      provenance:{kind:'author-floor-seed',owner,seed:{schemaVersion:1,operationId:seed.operationId,nativeSeq:seq}}}
+  }else variables=schemaScopeEmpty(owner)
+  return {ownerSessionId,variables}
+}
+
+function scopedMessage(source:MvuScopeSourceIdentityV1,position:number,seq:number,messageId:string,
+  messageVersionSha256:string,nativeOwner:string,published:ReadonlyMap<string,MvuScopeVariablesV1>,
+  messageSource:unknown):MvuScopedMessageV1 {
+  const {ownerSessionId,variables}=schemaScopeMessageVariables(source,seq,messageId,messageVersionSha256,nativeOwner,published,messageSource)
   return {position,ownerSessionId,nativeSeq:seq,messageId,messageVersionSha256,
     selectedVariant:messageVersionSha256,isSystem:false,variables}
 }
@@ -231,7 +271,8 @@ export function schemaScopeSelectedMessagePoints(matches:readonly(readonly Canon
     const {seq,messageId}=entry.row,nativeOwner=ownerForSeq(seq)
     if(!nativeOwner||typeof messageId!=='string')fail('SCHEMA_SCOPE_MESSAGE_UNPROVEN')
     return scopedMessage(source,index,seq,messageId,
-      entry.messageFacts?.messageVersionSha256??recordSha256(entry.message),nativeOwner,published)
+      entry.messageFacts?.messageVersionSha256??recordSha256(entry.message),nativeOwner,published,
+      object(entry.message)?entry.message.source:undefined)
   }
 }
 function canonicalMessages(entries:Iterable<CanonicalChatEntry>,source:MvuScopeSourceIdentityV1,
@@ -241,7 +282,8 @@ function canonicalMessages(entries:Iterable<CanonicalChatEntry>,source:MvuScopeS
     const {seq,messageId}=entry.row,nativeOwner=ownerForSeq(seq)
     if(typeof messageId!=='string'||!nativeOwner)fail('SCHEMA_SCOPE_MESSAGE_UNPROVEN')
     const version=entry.messageFacts?.messageVersionSha256??recordSha256(entry.message)
-    messages.push(scopedMessage(source,messages.length,seq,messageId,version,nativeOwner,published))
+    messages.push(scopedMessage(source,messages.length,seq,messageId,version,nativeOwner,published,
+      object(entry.message)?entry.message.source:undefined))
   }
   return messages
 }
@@ -263,6 +305,7 @@ export function schemaScopeVisibleMessages(events:readonly SessionEvent[],projec
     const message=projected.projectedMessageAt(entry.seq)??original,nativeOwner=ownerForSeq(entry.seq)
     if(!message||message.id!==entry.messageId||!nativeOwner)fail('SCHEMA_SCOPE_MESSAGE_UNPROVEN')
     const messageId=message.id as string,messageVersionSha256=recordSha256(message)
-    return scopedMessage(source,position,entry.seq,messageId,messageVersionSha256,nativeOwner,published)
+    return scopedMessage(source,position,entry.seq,messageId,messageVersionSha256,nativeOwner,published,
+      event?.type==='user/message'?event.data.source:undefined)
   })
 }

@@ -5,12 +5,15 @@
  * pipeline delimiter here; strict delimiter escapes are deterministic rather
  * than dependent on the host's configurable ST parser flags. */
 import type {AuthorNativeCommandResultV1,AuthorNativeCommandStepV1} from './roleplay-author-commands.js'
+import type {MvuJsonObject} from './tavern-mvu-initvar.js'
 export type AuthorNativeCommand=
   |{readonly index:number;readonly kind:'getvar'|'setvar';readonly scope:'chat'|'global';readonly key:string;
     readonly text?:string;readonly variableIndex?:string;readonly as?:string}
   |{readonly index:number;readonly kind:'input';readonly text?:string;readonly defaultValue:string}
   |{readonly index:number;readonly kind:'echo';readonly text?:string}
   |{readonly index:number;readonly kind:'send';readonly text:string}
+  |{readonly index:number;readonly kind:'create-user-message';readonly text:string;
+    readonly data:MvuJsonObject;readonly readRevision:number}
   |{readonly index:number;readonly kind:'trigger';readonly awaitCompletion:boolean}
   |{readonly index:number;readonly kind:'ruby-read';readonly key:string;readonly json:boolean;
     readonly all:boolean;readonly book:string;readonly raw:boolean}

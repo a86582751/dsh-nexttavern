@@ -7,6 +7,10 @@ import { AuthorNativeCommandParseError, parseAuthorNativeCommands, executeParsed
 function remoteStepData(command) {
     switch (command.kind) {
         case 'send': return typeof command.text === 'string';
+        case 'create-user-message': return typeof command.text === 'string' && Number.isSafeInteger(command.readRevision)
+            && command.readRevision >= 0 && !!command.data && typeof command.data === 'object' && !Array.isArray(command.data)
+            && (!Object.hasOwn(command.data, 'stat_data') || !!command.data.stat_data
+                && typeof command.data.stat_data === 'object' && !Array.isArray(command.data.stat_data));
         case 'trigger': return typeof command.awaitCompletion === 'boolean';
         case 'ruby-read': return typeof command.key === 'string' && typeof command.book === 'string'
             && typeof command.json === 'boolean' && typeof command.all === 'boolean' && typeof command.raw === 'boolean';
@@ -29,11 +33,12 @@ async function executeRemoteStep(request, owners, signal, command, pipe) {
     signal.throwIfAborted();
     owners.assertCurrent();
     const operationId = request.operationId + ':' + command.index;
-    if (command.kind === 'send') {
-        const text = command.text.trim();
-        if (!text)
+    if (command.kind === 'send' || command.kind === 'create-user-message') {
+        const trimmed = command.text.trim();
+        if (!trimmed)
             return { ...result, kind: 'refused', code: 'AUTHOR_NATIVE_SEND_EMPTY' };
-        const published = await owners.publish(operationId, text);
+        const published = command.kind === 'send' ? await owners.publish(operationId, trimmed)
+            : await owners.publish(operationId, command.text, command.data);
         if (published.kind !== 'published')
             return { ...result, kind: published.kind === 'unknown' ? 'unknown' : 'refused', code: published.code };
         steps.push({ index: command.index, kind: 'send', receipt: published.receipt });

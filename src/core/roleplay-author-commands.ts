@@ -6,6 +6,8 @@ import type {RubyManualRunReceiptV1} from './roleplay-ruby-owner-types.js'
 import type {TavernLoreMutationReceiptV2} from './roleplay-tavern-lore-edits-types.js'
 import type {TavernLoreSourceDataV1} from './roleplay-tavern-lore-source-types.js'
 import type {RoleplayInputSourceDataWindowV1} from './roleplay-input-preparation.js'
+import type {MvuJsonObject} from './tavern-mvu-initvar.js'
+import type {NativeAuthorMessageDataV1} from 'dsh-nexttavern-native-session/types'
 import type {NativePublishedUserInputResultV1,NativePublishedInputReceiptV1,
   NativePublishedTriggerResultV1,NativePublishedTriggerReceiptV1} from 'dsh-nexttavern-native-agent-loop/published-input'
 
@@ -21,6 +23,7 @@ export interface AuthorNativeCommandSourceControlsV1 {
   writeCurrent():boolean
   published(source:TavernLoreSourceDataV1):Promise<void>|void
   readonly capturePublication?:()=>ReturnType<RoleplayInputSourceDataWindowV1['begin']>
+  readonly createUserMessage?:{readonly source:NativeAuthorMessageDataV1['source'];current():boolean}
 }
 export type AuthorNativeCommandStepV1=
   |{readonly index:number;readonly kind:'local';readonly action:'getvar'|'setvar'|'input'|'echo';readonly receipt?:never}
@@ -48,7 +51,7 @@ export interface AuthorNativeRubyCommandOutcomeV1 {
 }
 
 export interface AuthorNativeCommandOwnersV1 {
-  publish(operationId:string,text:string):Promise<NativePublishedUserInputResultV1>
+  publish(operationId:string,text:string,data?:MvuJsonObject):Promise<NativePublishedUserInputResultV1>
   trigger(operationId:string,awaitCompletion:boolean):Promise<AuthorNativeTriggerOutcomeV1>
   ruby?(operationId:string,command:AuthorNativeRubyCommand,signal:AbortSignal):Promise<AuthorNativeRubyCommandOutcomeV1>
   assertCurrent():void
@@ -59,6 +62,10 @@ export interface AuthorNativeCommandOwnersV1 {
 function remoteStepData(command:AuthorNativeCommand):boolean {
   switch(command.kind) {
     case 'send':return typeof command.text==='string'
+    case 'create-user-message':return typeof command.text==='string'&&Number.isSafeInteger(command.readRevision)
+      &&command.readRevision>=0&&!!command.data&&typeof command.data==='object'&&!Array.isArray(command.data)
+      &&(!Object.hasOwn(command.data,'stat_data')||!!command.data.stat_data
+        &&typeof command.data.stat_data==='object'&&!Array.isArray(command.data.stat_data))
     case 'trigger':return typeof command.awaitCompletion==='boolean'
     case 'ruby-read':return typeof command.key==='string'&&typeof command.book==='string'
       &&typeof command.json==='boolean'&&typeof command.all==='boolean'&&typeof command.raw==='boolean'
@@ -81,10 +88,11 @@ async function executeRemoteStep(request:AuthorNativeCommandRequestV1,
     {operationId:request.operationId,pipe,steps}
   signal.throwIfAborted();owners.assertCurrent()
   const operationId=request.operationId+':'+command.index
-  if(command.kind==='send') {
-    const text=command.text.trim()
-    if(!text)return {...result,kind:'refused',code:'AUTHOR_NATIVE_SEND_EMPTY'}
-    const published=await owners.publish(operationId,text)
+  if(command.kind==='send'||command.kind==='create-user-message') {
+    const trimmed=command.text.trim()
+    if(!trimmed)return {...result,kind:'refused',code:'AUTHOR_NATIVE_SEND_EMPTY'}
+    const published=command.kind==='send'?await owners.publish(operationId,trimmed)
+      :await owners.publish(operationId,command.text,command.data)
     if(published.kind!=='published')return {...result,kind:published.kind==='unknown'?'unknown':'refused',code:published.code}
     steps.push({index:command.index,kind:'send',receipt:published.receipt})
     result.refreshRequired=true

@@ -413,6 +413,10 @@ export function createRoleplayMvuSchemaPlayerCore(deps:Dependencies) {
       payloadSha256:recordSha256(request),outcome,replayed,...(refusalCode?{refusalCode}:{})},...(code?{code,error:code}:{})}
   }
   const outcomeFor=(event:MvuSchemaPlayerEventV1)=>event.outcome==='accepted'?'updated' as const:event.outcome
+  function readSavedRequest(sid:string,operationId:string):MvuPlayerEditRequest|undefined {
+    const old=deps.branch.get(mvuSchemaPlayerOperationKey(sid,operationId))
+    return old===undefined?undefined:validateMvuSchemaPlayerOperation(old as MvuSchemaPlayerOperationV1).request
+  }
   async function confirmStored(request:MvuPlayerEditRequest,session:Session,old:unknown):Promise<MvuPlayerEditResponse> {
     const sid=request.sessionId,operation=validateMvuSchemaPlayerOperation(old as MvuSchemaPlayerOperationV1)
     if(!same(operation.request,request))return response(request,'unknown',false,'MVU_PLAYER_OPERATION_CONFLICT')
@@ -611,7 +615,7 @@ export function createRoleplayMvuSchemaPlayerCore(deps:Dependencies) {
     reservation?.abort.abort()
     if(reservation?.owner)reservation.owner.driver?.invalidateOwner(reservation.owner.token)
   }
-  return {submit,confirm,pendingCode,captureLedger,editBlockCode:busy,awaitMutationBarrier,
+  return {submit,confirm,readSavedRequest,pendingCode,captureLedger,editBlockCode:busy,awaitMutationBarrier,
     mutationBlockCode:(session:{id:string})=>reservations.has(session.id)?'MVU_PLAYER_BUSY':undefined,
     invalidateSession,invalidateAgent:(agent:object)=>{
       for(const [sid,reservation] of reservations)if(reservation.agent===agent)invalidateSession(sid)

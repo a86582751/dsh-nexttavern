@@ -10,6 +10,17 @@ export function createTavernPromptTextKernelV1(services) {
         const lower = text.toLowerCase();
         return legacyAliases.some(([pattern]) => lower.includes(pattern.toLowerCase()));
     }
+    function projectLegacyIdentityV1(text, names) {
+        if (!text.includes('<'))
+            return text;
+        let result = text;
+        for (const [pattern, key] of legacyAliases) {
+            const name = names[key].value;
+            if (name !== null)
+                result = result.replace(new RegExp(pattern, 'gi'), () => name);
+        }
+        return result;
+    }
     /** Channel applicability is independent of the current text and rule order. */
     function tavernPromptRegexAppliesToChannelV1(rule, channel) {
         return channel === 'display' ? rule.markdownOnly : channel === 'prompt' ? rule.promptOnly :
@@ -548,6 +559,7 @@ export function createTavernPromptTextKernelV1(services) {
         return project(result, options.finalNames === 'default' ? null : override);
     }
     return { createMacroProjector: createTavernPromptMacroProjectorV1, hasMacroSyntax: hasTavernPromptMacroSyntaxV1,
+        projectLegacyIdentity: projectLegacyIdentityV1,
         appliesToChannel: tavernPromptRegexAppliesToChannelV1, sanitizeRegexMacro, compileRegex, regexSkipReason,
         trimCapture, captureValue, format, recordSha256: services.recordSha256 };
 }

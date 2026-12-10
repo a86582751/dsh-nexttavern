@@ -419,6 +419,10 @@ export function createRoleplayMvuSchemaPlayerCore(deps) {
                 payloadSha256: recordSha256(request), outcome, replayed, ...(refusalCode ? { refusalCode } : {}) }, ...(code ? { code, error: code } : {}) };
     }
     const outcomeFor = (event) => event.outcome === 'accepted' ? 'updated' : event.outcome;
+    function readSavedRequest(sid, operationId) {
+        const old = deps.branch.get(mvuSchemaPlayerOperationKey(sid, operationId));
+        return old === undefined ? undefined : validateMvuSchemaPlayerOperation(old).request;
+    }
     async function confirmStored(request, session, old) {
         const sid = request.sessionId, operation = validateMvuSchemaPlayerOperation(old);
         if (!same(operation.request, request))
@@ -663,7 +667,7 @@ export function createRoleplayMvuSchemaPlayerCore(deps) {
         if (reservation?.owner)
             reservation.owner.driver?.invalidateOwner(reservation.owner.token);
     }
-    return { submit, confirm, pendingCode, captureLedger, editBlockCode: busy, awaitMutationBarrier,
+    return { submit, confirm, readSavedRequest, pendingCode, captureLedger, editBlockCode: busy, awaitMutationBarrier,
         mutationBlockCode: (session) => reservations.has(session.id) ? 'MVU_PLAYER_BUSY' : undefined,
         invalidateSession, invalidateAgent: (agent) => {
             for (const [sid, reservation] of reservations)

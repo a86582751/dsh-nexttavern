@@ -19,6 +19,7 @@ const textKernel = createTavernPromptTextKernelV1({ recordSha256, stringifyYaml,
     cardOrder: TAVERN_PROMPT_CARD_ORDER_V1, postOrder: TAVERN_PROMPT_POST_ORDER_V1,
     instructOrder: TAVERN_PROMPT_INSTRUCT_ORDER_V1 });
 export const hasTavernPromptMacroSyntaxV1 = textKernel.hasMacroSyntax;
+export const projectLegacyTavernIdentityV1 = textKernel.projectLegacyIdentity;
 export const tavernPromptRegexAppliesToChannelV1 = textKernel.appliesToChannel;
 export const createTavernPromptMacroProjectorV1 = textKernel.createMacroProjector;
 export const formatTavernPromptTextV1 = textKernel.format;

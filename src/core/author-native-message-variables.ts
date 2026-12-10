@@ -342,5 +342,20 @@ export function createAuthorNativeMessageVariables(
     }
     return {rows:[row],refresh:refresh==='display_and_render_current'?'affected' as const:refresh}
   }
-  return {resolve,forMessage,swipeData,chatMessage,contextChatMessage,contextChatDraft,planSetChatMessages,legacySetChatMessage}
+  const planCreateChatMessages=(rows:unknown,options:unknown,readRevision:number)=>{
+    if(!Array.isArray(rows)||rows.length!==1)throw Error('AUTHOR_NATIVE_CREATE_CHAT_MESSAGES_UNSUPPORTED')
+    const row:unknown=rows[0]
+    if(!object(row)||Object.keys(row).some(key=>!['role','message','data','is_hidden'].includes(key))
+      ||row.role!=='user'||typeof row.message!=='string'||!row.message.trim()
+      ||row.is_hidden!==undefined&&row.is_hidden!==false||row.data!==undefined&&!object(row.data))
+      throw Error('AUTHOR_NATIVE_CREATE_CHAT_MESSAGES_UNSUPPORTED')
+    if(!object(options)||Object.keys(options).some(key=>!['insert_at','insert_before','refresh'].includes(key))
+      ||options.insert_at!==undefined&&options.insert_at!=='end'
+      ||options.insert_before!==undefined&&options.insert_before!=='end'
+      ||options.refresh!==undefined&&options.refresh!=='affected')
+      throw Error('AUTHOR_NATIVE_CREATE_CHAT_MESSAGES_OPTIONS_UNSUPPORTED')
+    return {index:0,kind:'create-user-message' as const,text:row.message,data:(row.data??{}) as MvuJsonObject,readRevision}
+  }
+  return {resolve,forMessage,swipeData,chatMessage,contextChatMessage,contextChatDraft,
+    planSetChatMessages,legacySetChatMessage,planCreateChatMessages}
 }

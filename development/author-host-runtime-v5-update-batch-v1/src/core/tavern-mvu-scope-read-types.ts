@@ -48,11 +48,17 @@ export interface MvuScopeInitializationRefV1 {
   baselineSha256:string
   valuesSha256:string
 }
+export interface MvuAuthorFloorSeedRefV1 {
+  schemaVersion:1
+  operationId:string
+  nativeSeq:number
+}
 export type MvuScopeVariablesV1=
   | {kind:'available';variables:MvuJsonObject;variablesSha256:string;provenance:
     | {kind:'initialized-empty';owner:MvuScopeOwnerV1;revision:0}
     | {kind:'initialization-baseline';owner:MvuScopeOwnerV1;initialization:MvuScopeInitializationRefV1}
-    | {kind:'published-state';owner:MvuScopeOwnerV1;state:MvuScopeStateRefV1}}
+    | {kind:'published-state';owner:MvuScopeOwnerV1;state:MvuScopeStateRefV1}
+    | {kind:'author-floor-seed';owner:MvuScopeOwnerV1;seed:MvuAuthorFloorSeedRefV1}}
   | {kind:'unavailable';code:'SCOPE_SOURCE_UNAVAILABLE'|'MESSAGE_STATE_UNAVAILABLE'}
 
 export interface MvuScopedMessageV1 {
