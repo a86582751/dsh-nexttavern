@@ -14,6 +14,7 @@ export interface OwnedDependencyAssembly {
   ownedRoot: string
   upstreamTree: string
   targetTree: string
+  includeUpstreamSourceMaps?: false
   overlays: string[]
 }
 interface Manifest {
@@ -128,7 +129,10 @@ export function assembleOwnedDependency(options: {
     }
     const prepared = path.join(staging, 'owned')
     fs.mkdirSync(prepared)
-    fs.cpSync(child(upstream, assembly.upstreamTree), child(prepared, assembly.targetTree), {recursive: true})
+    fs.cpSync(child(upstream, assembly.upstreamTree), child(prepared, assembly.targetTree), {
+      recursive: true,
+      filter: source => assembly.includeUpstreamSourceMaps !== false || !/\.(?:[cm]?js|[cm]?ts)\.map$/.test(source),
+    })
     for (const overlay of overlayPlan.files) {
       const target = child(prepared, overlay.target)
       fs.mkdirSync(path.dirname(target), {recursive: true})
