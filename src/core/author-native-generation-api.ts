@@ -3,6 +3,7 @@
 export function createAuthorNativeGenerationApi(input:{
   readonly realmId:string
   current():boolean
+  beforeStart?():Promise<void>
   request(operation:string,payload:unknown,operationId:string):Promise<any>
   emit(event:string,args:readonly unknown[]):Promise<unknown>
   readonly filters:Map<string,Function>
@@ -14,14 +15,16 @@ export function createAuthorNativeGenerationApi(input:{
   const assertCurrent=(job:LocalGeneration)=>{
     if(!input.current()||job.cancelled||active.get(job.generationId)!==job)throw cancelled()
   }
-  function requestJob(job:LocalGeneration,operation:string,payload:unknown):Promise<any> {
+  function waitForJob<T>(job:LocalGeneration,run:()=>Promise<T>):Promise<T> {
     assertCurrent(job)
     return new Promise((resolve,reject)=>{
       const stopped=()=>reject(cancelled()),finish=()=>job.abort.signal.removeEventListener('abort',stopped)
       job.abort.signal.addEventListener('abort',stopped,{once:true})
-      input.request(operation,payload,job.operationId).then(value=>{finish();resolve(value)},error=>{finish();reject(error)})
+      run().then(value=>{finish();resolve(value)},error=>{finish();reject(error)})
     })
   }
+  const requestJob=(job:LocalGeneration,operation:string,payload:unknown)=>
+    waitForJob(job,()=>input.request(operation,payload,job.operationId))
   function encode(config:any,generationId:string,operationId:string,requireCurrent=false):any {
     let cache=encodedFilters.get(operationId)
     if(requireCurrent&&!cache)throw cancelled()
@@ -100,6 +103,8 @@ export function createAuthorNativeGenerationApi(input:{
         encode({...config,generation_id:generationId},generationId,job.operationId)]})
       assertCurrent(job)
       const requested={...args[2],generation_id:generationId,mode},wire=await images(requested,job.abort.signal)
+      // Author callbacks may have queued edits consumed by this generation.
+      if(input.beforeStart)await waitForJob(job,input.beforeStart)
       assertCurrent(job)
       await requestJob(job,'start-author-generation',{options:wire})
       assertCurrent(job)

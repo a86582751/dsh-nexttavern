@@ -23,7 +23,8 @@ export function createAuthorNativeVariableWriters(
   lodash:()=>VariableLodash) {
   const updateVariablesWith=async(updater:(variables:MvuJsonObject)=>MvuJsonObject|Promise<MvuJsonObject>,
     options:AuthorNativeVariableOptionsV1={type:'chat'})=>{
-    const basis=capture(options),next=await updater(basis.variables)
+    const basis=capture(options),result=updater(basis.variables)
+    const next=typeof (result as Promise<MvuJsonObject>)?.then==='function'?await result:result as MvuJsonObject
     await basis.commit(next)
     return next
   }
