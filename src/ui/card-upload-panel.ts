@@ -47,6 +47,9 @@ const sameIndex = (a: CardUploadRequestIndex | null, b: CardUploadRequestIndex) 
     && a.requestId === b.requestId && a.createdAt === b.createdAt;
 const safeFailure = (cause: unknown, fallback: string) =>
     cause instanceof CardUploadRequestError ? cause.message : fallback;
+const isUnavailableReceipt = (cause: unknown) =>
+    cause instanceof Error && 'status' in cause && cause.status === 410
+    && 'code' in cause && cause.code === 'CARD_UPLOAD_RECEIPT_UNAVAILABLE';
 const fileFailure = (file: File) => {
     if (!/\.(png|json|md|markdown|txt|docx)$/i.test(file.name)) return '请选择 PNG、JSON、Markdown、TXT 或 DOCX 格式的角色卡';
     if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > 20_000_000) {
@@ -100,6 +103,7 @@ export function createCardUploadPanel({React, jsonFetch, toast, confirmWithDialo
                     return;
                 }
                 const file = event.currentTarget.files?.[0] ?? null;
+                event.currentTarget.value = '';
                 const error = file ? fileFailure(file) : '';
                 setState({sessionId, file: error ? null : file, index: null, error, busy: false, terminal: null});
             } catch (cause) {
@@ -113,8 +117,9 @@ export function createCardUploadPanel({React, jsonFetch, toast, confirmWithDialo
             setState(value => ({...value, busy: true, error: '', terminal: null}));
             const live = () => owner.live && operation.current === owner;
             let stage: 'preflight' | 'upload' | 'post' = 'preflight';
+            let index: CardUploadRequestIndex | null = null;
             try {
-                let index = journal.read(sessionId);
+                index = journal.read(sessionId);
                 const recovered = Boolean(index || owner.receiptId);
                 const file = current.file;
                 if (!index && !owner.receiptId) {
@@ -182,6 +187,19 @@ export function createCardUploadPanel({React, jsonFetch, toast, confirmWithDialo
                 }
             } catch (cause) {
                 if (!live()) return;
+                if (stage === 'post' && index && isUnavailableReceipt(cause)) {
+                    try {
+                        if (!journal.clear(index)) {
+                            throw new CardUploadRequestError('当前恢复标识已变化；请重新核对原导入任务');
+                        }
+                        owner.receiptId = null;
+                        setState({sessionId, file: null, index: null, error: '', busy: true, terminal: null});
+                        showError('原上传回执已失效，未开始导入。请重新选择角色卡文件。');
+                    } catch (recoveryError) {
+                        showError(safeFailure(recoveryError, '未能清除失效的上传恢复标识，请重新核对'));
+                    }
+                    return;
+                }
                 const fallback = stage === 'upload' ? '角色卡上传未取得可用回执；尚未提交导入，可重新选择同一文件后重试'
                     : stage === 'post' ? '导入回执未能确认；恢复标识已保留。若宿主重启导致上传回执失效，请人工核对原导入任务'
                         : '无法准备角色卡导入；尚未提交导入，请核对浏览器站点存储';
@@ -233,8 +251,8 @@ export function createCardUploadPanel({React, jsonFetch, toast, confirmWithDialo
             h('legend', null, '上传角色卡'),
             h('p', null, '支持 PNG、JSON、Markdown、TXT、DOCX，最大 20 MB。确认导入后会替换当前人设。'),
             h('label', {className:'dsh-rp-card-file'}, '选择角色卡文件', h('input', {type: 'file', accept: '.png,.json,.md,.markdown,.txt,.docx',
-                disabled: recovering || Boolean(current.error), onChange: selectFile})),
-            current.file ? h('p', null, '角色卡文件已选择，等待确认导入') : null,
+                disabled: recovering, onChange: selectFile})),
+            current.file ? h('p', null, `已选择「${current.file.name}」，等待确认导入。`) : null,
             recovering ? h('p', null, '已保留原导入任务的恢复标识；确认会使用同一任务，不需要重新选择文件。') : null,
             current.error ? h('p', {className: 'dsh-rp-error', role: 'alert'}, current.error) : null,
             h('button', {className:'dsh-rp-btn dsh-rp-card-import-primary',type: 'button', disabled: !recovering && !current.file, onClick: submit},
