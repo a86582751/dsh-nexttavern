@@ -1,6 +1,8 @@
 import {ensureSessionHistory, sessionEvents} from './session-history.js'
 import { createHash, randomUUID } from 'node:crypto';
 import { withTavernLock, taskFailureDetails, FAILURE_LABELS } from './tavern-tasks.js';
+import {isTelemetryJob, type TelemetryJob, type TelemetryRoute} from './tavern-task-types.js';
+export type {TelemetryJob} from './tavern-task-types.js';
 import {
     TELEMETRY_USAGE_FIELDS as fields,
     nonNegativeFinite as n,
@@ -8,6 +10,7 @@ import {
     safeTelemetryId as safeId,
     failureText as reasonText,
     telemetryOutcome as outcome,
+    publicTelemetryError,
 } from './tavern-telemetry-normalize.js';
 import { foldSessionCalls } from './tavern-telemetry-fold.js';
 import { createTelemetryIngest, TELEMETRY_USAGE_PREFIX as PREFIX,
@@ -48,45 +51,6 @@ export interface TelemetryTable {
     ]>;
     entriesPrefix?(prefix: string | readonly string[]): Iterable<[string, unknown]>;
 }
-interface TelemetryRoute {
-    provider?: unknown;
-    model?: unknown;
-    reasoningEffort?: unknown;
-}
-export interface TelemetryJob {
-    id: string;
-    sessionId?: string;
-    branchId?: string;
-    childSessionId?: string;
-    childSessionIds?: string[];
-    kind: string;
-    status: string;
-    createdAt: number;
-    startedAt?: number | null;
-    completedAt?: number | null;
-    generation?: string;
-    input?: {
-        character?: {
-            name?: string;
-            id?: string;
-        };
-    };
-    actualRoute?: TelemetryRoute;
-    error?: unknown;
-    failure?: {category?: string};
-    progress?: unknown;
-    fallback?: {
-        from?: TelemetryRoute;
-        to?: TelemetryRoute;
-        at?: unknown;
-        reason?: string;
-        failure?: {
-            category?: string;
-            code?: unknown;
-            status?: unknown;
-        };
-    };
-}
 interface TelemetryOptions {
     table: TelemetryTable;
     sessions: {
@@ -94,7 +58,7 @@ interface TelemetryOptions {
         list?(): RuntimeSession[];
     };
     query?: {
-        listSessions?(): {
+        listSessions?(signal?: AbortSignal): {
             header?: SessionHeader;
         }[] | Promise<{
             header?: SessionHeader;
@@ -102,46 +66,15 @@ interface TelemetryOptions {
         observeSession?: StoryObservationServices<TelemetryEvent>['sessionQuery']['observeSession'];
     };
     jobs?(sessionId?: string): readonly unknown[];
+    taskRecords?: {
+        all(): TelemetryJob[];
+        byOwner?(sessionId: string): readonly TelemetryJob[];
+        byChild(child: string, readArchive: boolean): readonly TelemetryJob[];
+        observeChild(observe: (child: string) => void): () => void;
+    };
+    liveTaskId?(sessionId: string): string | undefined;
     streamRows?(sessionId: string, read: () => readonly StoredCall[]): readonly StoredCall[];
-    domainRecords?: {observe(listener: (change: DomainChanged) => void): () => void; jobPrefixes: readonly string[]};
-}
-const objectRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
-function isTelemetryJob(value: unknown): value is TelemetryJob {
-    if (!objectRecord(value) || !['id', 'kind', 'status'].every(key => typeof value[key] === 'string')
-        ||
-            typeof value.createdAt !== 'number'
-        || !Number.isFinite(value.createdAt))
-        return false;
-    if (['sessionId', 'branchId', 'childSessionId', 'generation'].some(key => value[key] !== undefined && typeof value[key] !== 'string')
-        ||
-            ['startedAt', 'completedAt'].some(key => value[key] != null && (typeof value[key] !== 'number' || !Number.isFinite(value[key]))))
-        return false;
-    if (value.childSessionIds !== undefined
-        && (!Array.isArray(value.childSessionIds) || !value.childSessionIds.every(id => typeof id === 'string')))
-        return false;
-    if (value.input !== undefined) {
-        if (!objectRecord(value.input))
-            return false;
-        const character = value.input.character;
-        if (character !== undefined
-            && (!objectRecord(character)
-                || ['name', 'id'].some(key => character[key] !== undefined && typeof character[key] !== 'string')))
-            return false;
-    }
-    if (value.actualRoute !== undefined && !objectRecord(value.actualRoute))
-        return false;
-    if (value.fallback !== undefined) {
-        const fallback = value.fallback;
-        if (!objectRecord(fallback)
-            || ['from', 'to', 'failure'].some(key => fallback[key] !== undefined && !objectRecord(fallback[key]))
-            ||
-                (fallback.reason !== undefined && typeof fallback.reason !== 'string'))
-            return false;
-        if (objectRecord(fallback.failure) && fallback.failure.category !== undefined
-            && typeof fallback.failure.category !== 'string')
-            return false;
-    }
-    return true;
+    domainRecords?: {observe(listener: (change: DomainChanged) => void): () => void};
 }
 interface Coverage {
     scanning: boolean;
@@ -153,6 +86,11 @@ interface Coverage {
     corpusAvailable?: boolean;
     historical?: string;
     live?: string;
+}
+interface Scan {
+    coverage: Coverage;
+    settledAt: number;
+    pending?: Promise<Coverage>;
 }
 export type StoredCall = TelemetryCallRecord & {
     superseded?: boolean;
@@ -260,18 +198,23 @@ function presetOf(s: SessionView) {
     return p;
 }
 /** No prompts, tool arguments, output text, headers or credentials are stored. */
-export function createTelemetry({ table, sessions, query, jobs: readJobs = () => [], streamRows, domainRecords }: TelemetryOptions) {
-    const jobs = (sessionId?: string) => readJobs(sessionId).filter(isTelemetryJob);
-    let syncPromise: Promise<Coverage> | null = null, persistenceFailures = 0, lastSyncAt = 0, coverage: Coverage = {
-        scanning: false, scannedSessions: 0, totalSessions: 0, failedSessions: 0
-    };
+export function createTelemetry({ table, sessions, query, jobs: readJobs = () => [], taskRecords, liveTaskId, streamRows,
+    domainRecords }: TelemetryOptions) {
+    const jobs = () => taskRecords?.all() ?? readJobs().filter(isTelemetryJob);
+    const jobsForChild = (child: string, readArchive = true) => taskRecords
+        ? taskRecords.byChild(child, readArchive)
+        : readArchive ? readJobs(child).filter(isTelemetryJob).filter(job => job.childSessionId === child) : [];
+    const scanLifetime = new AbortController(), signal = scanLifetime.signal;
+    const scans = new Map<string | null, Scan>(), reading = new Map<string, Promise<void>>();
+    const failedByOwner = new Map<string, number>();
+    let listing: Promise<{header?: SessionHeader}[]> | undefined, persistenceFailures = 0;
     const scanned = new Map<string, number>(),
         known = new Map<string | null | undefined, SessionHeader | undefined>(),
         active = new Set<string>(),
         coldRead = new Set<string>();
     // Existing schema rows are selected by namespace; migration does not filter or rewrite legacy records.
     const values = <K extends keyof StoredRows>(prefix: K): StoredRows[K][] =>
-        [...table.entries(prefix)]
+        [...(table.entriesPrefix?.(prefix)??table.entries(prefix))]
             .filter(([k]) => k.startsWith(prefix))
             .map(([, v]) => v as StoredRows[K]);
     const records = () => values(PREFIX).filter(v => !v.superseded);
@@ -290,15 +233,20 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         }
         return h?.id ?? s.id;
     };
-    const incremental = createTelemetryIngest({table, domainRecords, isTelemetryJob, active,
+    function historicalJobsForChild(child: string, readArchive = true) {
+        if (!readArchive || !taskRecords?.byOwner) return jobsForChild(child, readArchive);
+        const ownerId = owner({id: child, header: known.get(child)});
+        return ownerId === null ? [] : taskRecords.byOwner(ownerId).filter(job => job.childSessionId === child);
+    }
+    const incremental = createTelemetryIngest({table, domainRecords, active,
+        jobs: historicalJobsForChild, observeJobs: taskRecords?.observeChild,
         owner, meta, headerPreset: s => s.header?.agentPreset,
         eligible: (s, preset) => {
             const id = owner(s);
             return preset === 'roleplay' ||
                 (known.get(id) ?? (id ? sessions.get(id)?.header : undefined))?.agentPreset === 'roleplay';
         }});
-    function eligible(s: SessionView) {
-        const recent = incremental.recent(s);
+    function eligible(s: SessionView, recent: ReturnType<typeof incremental.recent>) {
         if ((recent ? recent.preset : presetOf(s)) === 'roleplay')
             return true;
         const id = owner(s);
@@ -316,11 +264,11 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         await ensureSessionHistory(s);
         if (await incremental.ingest(s)) return;
         meta(s);
-        if (!eligible(s))
+        if (!eligible(s, incremental.recent(s)))
             return;
         const ownerSessionId = owner(s),
-            relatedJobIds = jobs(s.id)
-                .filter(j => j?.childSessionId === s.id && (j.sessionId ?? j.branchId) === ownerSessionId && j.id)
+            relatedJobIds = historicalJobsForChild(s.id)
+                .filter(j => (j.sessionId ?? j.branchId) === ownerSessionId && j.id)
                 .map(j => j.id),
             fingerprint = events(s).length;
         let sessionStreams: readonly StoredCall[] | undefined;
@@ -460,87 +408,100 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         scanned.set(s.id, fingerprint);
     }
     const ingest = (s: RuntimeSession) => withTavernLock(table, `usage-ingest-${s.id}`, () => ingestUnlocked(s));
-    async function sync() {
-        if (syncPromise)
-            return syncPromise;
-        coverage = {
-            ...coverage, scanning: true, scannedSessions: 0, failedSessions: 0
-        };
-        syncPromise = (async () => {
-            const live = sessions.list?.() ?? [], failures: string[] = [];
-            for (const s of live)
-                meta(s);
-            let corpus: {
-                header?: SessionHeader;
-            }[] = [];
-            try {
-                corpus = await query?.listSessions?.() ?? [];
-            }
-            catch {
-                failures.push('corpus');
-            }
-            for (const r of corpus)
-                if (r.header)
-                    known.set(r.header.id, r.header);
-            const ids = new Set([...live.map(s => s.id), ...corpus.map(r => r.header?.id).filter((id): id is string => Boolean(id))]);
-            coverage.totalSessions = ids.size;
-            for (const id of ids) {
-                try {
-                    let s = sessions.get(id);
-                    if (!s) {
-                        if (coldRead.has(id))
-                            continue;
-                        using snapshot = await query!.observeSession!(id, {projectionMode: 'none'});
-                        s = {
-                            id, header: snapshot.header,
-                            inheritedEventCount: snapshot.inheritedEventCount,
-                            events: snapshot.events
-                        };
-                        await ingest(s);
-                        coldRead.add(id);
-                    }
-                    else
-                        await ingest(s);
-                }
-                catch {
-                    failures.push(id);
-                }
-                finally {
-                    coverage.scannedSessions++;
-                }
-            }
-            coverage = {
-                ...coverage,
-                scanning: false,
-                failedSessions: failures.length,
-                persistenceFailures,
-                unattributedCalls: records().filter(r => r.ownerSessionId === null).length,
-                corpusAvailable: Boolean(query),
-                historical: 'session-event-evidence',
-                live: 'native-llm-stream'
-            };
-            lastSyncAt = Date.now();
-            return {
-                ...coverage
-            };
-        })();
-        try {
-            return await syncPromise;
+    const refreshInterval = 10000;
+    const emptyCoverage = (scanning: boolean): Coverage => ({scanning, scannedSessions: 0, totalSessions: 0, failedSessions: 0});
+    const failuresFor = (scope: string | null) => scope === null ? persistenceFailures : failedByOwner.get(scope) ?? 0;
+    function scanFor(scope: string | null): Scan {
+        const now = Date.now();
+        for (const [key, scan] of scans) {
+            if (key !== scope && !scan.pending && now - scan.settledAt > refreshInterval) scans.delete(key);
         }
-        finally {
-            syncPromise = null;
+        let scan = scans.get(scope);
+        if (!scan) {
+            scan = {coverage: emptyCoverage(false), settledAt: -Infinity};
+            scans.set(scope, scan);
+        }
+        return scan;
+    }
+    function listCorpus() {
+        if (listing) return listing;
+        const pending = Promise.resolve().then(() => query?.listSessions?.(signal) ?? []);
+        listing = pending;
+        const clear = () => { listing = undefined; };
+        void pending.then(clear, clear);
+        return pending;
+    }
+    async function scanSession(id: string) {
+        const existing = reading.get(id);
+        if (existing) return existing;
+        const pending = (async () => {
+            signal.throwIfAborted();
+            const live = sessions.get(id);
+            if (live) return ingest(live);
+            if (coldRead.has(id)) return;
+            using snapshot = await query!.observeSession!(id, {projectionMode: 'none', signal});
+            signal.throwIfAborted();
+            await ingest({id, header: snapshot.header, inheritedEventCount: snapshot.inheritedEventCount, events: snapshot.events});
+            if (!signal.aborted) coldRead.add(id);
+        })();
+        reading.set(id, pending);
+        try { await pending; }
+        finally { reading.delete(id); }
+    }
+    async function scanHistory(scope: string | null, scan: Scan) {
+        const live = sessions.list?.() ?? [], ids = new Set(live.map(session => session.id));
+        try {
+            const corpus = await listCorpus();
+            signal.throwIfAborted();
+            for (const {header} of corpus) if (header?.id) {
+                known.set(header.id, header);
+                ids.add(header.id);
+            }
+        } catch {
+            scan.coverage.failedSessions++;
+        }
+        signal.throwIfAborted();
+        for (const session of live) meta(session);
+        // Header ownership also locates old subagents whose task rows no longer exist.
+        // A fork's parent alone does not make its calls belong to another worldline.
+        const selected = scope === null ? [...ids] : [scope, ...[...ids].filter(id =>
+            id !== scope && owner({id, header: known.get(id)}) === scope)];
+        scan.coverage.totalSessions = selected.length;
+        for (const id of selected) {
+            signal.throwIfAborted();
+            try { await scanSession(id); }
+            catch { scan.coverage.failedSessions++; }
+            scan.coverage.scannedSessions++;
+        }
+        signal.throwIfAborted();
+        scan.coverage = {
+            ...scan.coverage, scanning: false,
+            unattributedCalls: scope === null ? records().filter(row => row.ownerSessionId === null).length : 0,
+            corpusAvailable: Boolean(query), historical: 'session-event-evidence', live: 'native-llm-stream'
+        };
+        return {...scan.coverage, persistenceFailures: failuresFor(scope)};
+    }
+    async function sync(scope: string | null = null) {
+        signal.throwIfAborted();
+        const scan = scanFor(scope);
+        if (scan.pending) return scan.pending;
+        scan.coverage = emptyCoverage(true);
+        scan.pending = scanHistory(scope, scan);
+        try { return await scan.pending; }
+        catch (error) {
+            scan.coverage.scanning = false;
+            if (!signal.aborted) scan.coverage.failedSessions++;
+            throw error;
+        } finally {
+            scan.settledAt = Date.now();
+            scan.pending = undefined;
         }
     }
-    function refresh() {
-        if (!syncPromise && Date.now() - lastSyncAt > 10000)
-            void sync().catch(() => {
-                coverage = {
-                    ...coverage, scanning: false, failedSessions: coverage.failedSessions + 1
-                };
-            });
-        return {
-            ...coverage, persistenceFailures
-        };
+    function refresh(scope: string | null = null) {
+        signal.throwIfAborted();
+        const scan = scanFor(scope);
+        if (!scan.pending && Date.now() - scan.settledAt > refreshInterval) void sync(scope).catch(() => {});
+        return {...scan.coverage, persistenceFailures: failuresFor(scope)};
     }
     async function recordEmbedding(call: EmbeddingCall): Promise<StoredCall> {
         if (!call || call.schemaVersion !== 1 || !safeId(call.id) || !safeId(call.provider) || !safeId(call.model)
@@ -655,15 +616,24 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         };
         if (s.id)
             meta(s);
-        if (liveSession && !eligible(s)) {
+        const recent = incremental.recent(s);
+        if (liveSession && !eligible(s, recent)) {
             yield* next();
             return;
         }
-        const recent = incremental.recent(s);
         const boundary = recent ? recent.boundary : events(s).findLast(e => e.type === 'step/start' || e.type === 'llm/retry-started');
         const startedAt = Date.now(), id = randomUUID();
-        const sessionJobs = recent && s.id ? incremental.jobs(s.id) : jobs(s.id ?? undefined);
-        const job = sessionJobs.find(j => j.childSessionId === s.id);
+        // A Native player input records its Main phase itself. Job ownership
+        // published while this process is live is already in the Domain feed.
+        const directPlayer = recent?.directPlayer && (!options.purpose || options.purpose === 'narrative');
+        // The task runner supplies the primary task ID on the live child,
+        // including when several tasks share one model call. Historical ingest
+        // still associates every job that used that child.
+        const taskId = s.id && s.header?.origin === 'subagent' ? liveTaskId?.(s.id) : undefined;
+        const bound = taskId ? table.get('tavern_job__' + taskId) : undefined;
+        const job = isTelemetryJob(bound) && bound.id === taskId && bound.childSessionId === s.id
+            ? bound
+            : s.id ? jobsForChild(s.id, !directPlayer)[0] : undefined;
         const message = recent ? recent.message?.data : events(s).findLast(e => e.type === 'user/message')?.data,
             phase = message?.source?.kind === 'roleplay-tasks'
                 ? (message.source.jobKind ?? message.source.stage ?? 'management')
@@ -698,6 +668,8 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
             }
             catch {
                 persistenceFailures++;
+                if (call.ownerSessionId !== null)
+                    failedByOwner.set(call.ownerSessionId, failuresFor(call.ownerSessionId) + 1);
             }
         };
         active.add(id);
@@ -740,7 +712,7 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         ownerSessionId: string | null | undefined,
         childSessionId: string | null | undefined,
     ) => `${ownerSessionId ?? ''}\u0000${childSessionId ?? ''}`;
-    const sharedJobIndex = (allJobs: TelemetryJob[]) => {
+    const sharedJobIndex = (allJobs: readonly TelemetryJob[]) => {
         const index = new Map<string, string[]>();
         for (const j of allJobs) {
             if (!(j.sessionId ?? j.branchId) || !j.id)
@@ -754,9 +726,11 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         }
         return index;
     };
-    function calls(allJobs = jobs()) {
+    const jobsIn = (scope: string | null) => scope === null ? jobs()
+        : taskRecords?.byOwner?.(scope) ?? jobs().filter(job => (job.sessionId ?? job.branchId) === scope);
+    function callsWithJobs(allJobs: readonly TelemetryJob[], scope: string | null) {
         const index = sharedJobIndex(allJobs);
-        return records().map(r => {
+        return records().filter(row => scope === null || row.ownerSessionId === scope).map(r => {
             const jobIds = index.get(jobKey(r.ownerSessionId, r.sessionId)) ?? [], value = jobIds.length ? {
                 ...r, source: {
                     ...r.source, jobIds: [...new Set([...(r.source.jobIds ?? []), ...jobIds])]
@@ -767,6 +741,7 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
             } : value;
         });
     }
+    const calls = (scope: string | null = null) => callsWithJobs(jobsIn(scope), scope);
     const prices = (): PriceState => {
         const saved = table.get(PRICE) as Partial<PriceState> | null | undefined;
         return {
@@ -833,14 +808,29 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
             return result;
         });
     }
-    function logs() {
-        const allJobs = jobs(), jobIndex = sharedJobIndex(allJobs), actualCalls = calls(allJobs), list: LogRecord[] = actualCalls.map(c => ({
+    type JobLink = Pick<TelemetryJob,'id'|'sessionId'|'branchId'|'childSessionId'|'childSessionIds'>;
+    function linkedCall(job:JobLink,call:Pick<StoredCall,'ownerSessionId'|'sessionId'|'source'>) {
+        return call.ownerSessionId===(job.sessionId??job.branchId)
+          && (call.sessionId===job.childSessionId || !!call.sessionId&&job.childSessionIds?.includes(call.sessionId)
+            || call.source.jobId===job.id || call.source.jobIds?.includes(job.id) || call.source.taskIds?.includes(job.id));
+    }
+    function callsForJob(job:JobLink,offset:number) {
+        const limit=12;
+        const linked=records().filter(call=>linkedCall(job,call))
+          .sort((a,b)=>b.startedAt-a.startedAt||a.id.localeCompare(b.id));
+        const rows=linked.slice(offset,offset+limit).map(call=>({id:call.id,kind:call.kind,
+          provider:safeId(call.provider),model:safeId(call.model),
+          status:call.status==='running'&&!active.has(call.id)&&call.source.kind==='stream'?'interrupted':call.status,
+          startedAt:n(call.startedAt),completedAt:n(call.completedAt),durationMs:n(call.durationMs),
+          firstTokenMs:n(call.firstTokenMs),usage:usageOf(call.usage),error:publicTelemetryError(call.error)}));
+        return {rows,total:linked.length,nextOffset:offset+rows.length<linked.length?offset+rows.length:null};
+    }
+    function logs(scope: string | null = null) {
+        const allJobs = jobsIn(scope), jobIndex = sharedJobIndex(allJobs), actualCalls = callsWithJobs(allJobs, scope), list: LogRecord[] = actualCalls.map(c => ({
             ...c, label: c.kind === 'narrative' ? '正文生成' : c.kind === 'session-title' ? '会话标题生成' : '模型调用'
         }));
         const jobUsage = (j: TelemetryJob) => {
-            const linked = actualCalls.filter(c => c.ownerSessionId === (j.sessionId ?? j.branchId)
-                && (c.sessionId === j.childSessionId || c.source.jobId === j.id || c.source.jobIds?.includes(j.id)
-                    || c.source.taskIds?.includes(j.id)));
+            const linked = actualCalls.filter(c => linkedCall(j,c));
             const known = linked.filter((c): c is typeof c & {
                 usage: TelemetryUsage;
             } => Boolean(c.usage)),
@@ -861,9 +851,10 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
             };
         };
         for (const j of allJobs) {
+            const finishedAt=j.completedAt??j.failedAt??null;
             const usage = jobUsage(j), baseLabel = ({
                 character: '角色推演 · ' + (j.input?.character?.name ?? j.input?.character?.id ?? ''),
-                memory: '记忆与场景整理',
+                memory: j.input?.taskStage==='background-notes'?'后台导演笔记':'记忆与场景整理',
                 status: '状态栏生成',
                 decision: '决策建议',
                 'card-import': '读取角色卡',
@@ -881,10 +872,10 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
                 provider: j.actualRoute?.provider,
                 model: j.actualRoute?.model,
                 startedAt: j.startedAt ?? j.createdAt,
-                completedAt: j.completedAt ?? null,
-                durationMs: j.completedAt ? j.completedAt - (j.startedAt ?? j.createdAt) : null,
+                completedAt: finishedAt,
+                durationMs: finishedAt===null ? null : Math.max(0,finishedAt-(j.startedAt??j.createdAt)),
                 error: j.failure?.category === 'truncated' ? FAILURE_LABELS.truncated
-                    : j.error ? '任务失败，请重试或查看关联模型调用' : null,
+                    : j.failure ? reasonText(j.failure) : j.error ? '任务失败，请查看关联模型调用' : null,
                 progress: j.progress,
                 fallback: publicFallback(j),
                 source: {
@@ -893,7 +884,8 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
                 ...usage
             });
         }
-        return [...list, ...values(LOG)].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+        const operations = values(LOG).filter(row => scope === null || row.ownerSessionId === scope);
+        return [...list, ...operations].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
     }
     return {
         observe,
@@ -902,12 +894,17 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         ingest,
         recordEmbedding,
         calls,
+        callsForJob,
         logs,
         prices,
         savePrices,
         sessionList: () => values(META).filter(r => r.sessionId === r.ownerSessionId).map(r => ({
             id: r.sessionId, label: r.label ?? `会话 ${r.sessionId.slice(-8)}`
         })),
-        dispose: incremental.dispose,
+        dispose() {
+            scanLifetime.abort();
+            scans.clear();
+            incremental.dispose();
+        },
     };
 }

@@ -1,4 +1,4 @@
-import {after as afterNativeDependencies} from 'node:test'
+import {after as afterNativeDependencies,test} from 'node:test'
 import assert from 'node:assert/strict'
 import {ownedPackages,installOwnedNativeTestDependencies} from './plugin-owned-packages-fixture.mts'
 import {createTestDirectory,cleanupTestDirectory} from '../src/operations/test-temp.mts'
@@ -6,6 +6,8 @@ import {createTestDirectory,cleanupTestDirectory} from '../src/operations/test-t
 const removeOwnedNativeDependencies=await installOwnedNativeTestDependencies(['session'])
 afterNativeDependencies(removeOwnedNativeDependencies)
 const { foldSessionCalls, aggregateUsage, createTelemetry, timeRange, queryUsageRequests }=await import('../lib/core/tavern-telemetry.js')
+const {registerTelemetryRoutes}=await import('../lib/core/roleplay-telemetry-routes.js')
+const {createTavernTasks}=await import('../lib/core/tavern-tasks.js')
 const {createRoleplayInputStateOwner}=await import('../lib/core/roleplay-input-state.js')
 const {createSessionHistory,sessionHistoryCut}=await import('../lib/core/session-history.js')
 class Table extends Map { async put(k,v){this.set(k,structuredClone(v))} }
@@ -26,19 +28,27 @@ class IdentityTable extends Map {
  const input=createRoleplayInputStateOwner({domainName:'roleplay',session:id=>sessions.get(id),agent:()=>undefined,active:()=>true})
  const facility=new DomainFacility({storage:{backend:{get:()=>backend}},logger:{warn(){},error(){}},
   emit(name,change){assert.equal(name,'domain/changed');input.domainChanged(change)}},{backend:'json'})
- let domain,api,current,history,beforePut,afterPut
+ let domain,api,tasks,current,history,beforePut,afterPut,playerBoundary
  const spec={name:'roleplay',version:1,layout:'per-record',tables:{branch:{valueSchema:z.unknown()}}}
  try{
   domain=await facility.open(spec)
   const durable=domain.table('branch')
-  const table=input.table('branch',{get:key=>durable.get(key),entries:()=>durable.entries(),async put(key,value){
+  const table=input.table('branch',{get:key=>{
+   assert(!playerBoundary||!key.endsWith('cold-foreign'),'opening a player request reads no foreign accounting row')
+   return durable.get(key)
+  },entries:()=>{
+   assert(!playerBoundary,'starting a player request does not open the profile ledger or jobs')
+   return durable.entries()
+  },async put(key,value){
    await beforePut?.(key,value)
    await durable.put(key,value)
    await afterPut?.(key,value)
   }})
   const allJobs=()=>[...durable.entries()].filter(([key])=>prefixes.some(prefix=>key.startsWith(prefix))).map(([,value])=>value)
-  const create=()=>createTelemetry({table,sessions:{get:id=>sessions.get(id),list:()=>[...sessions.values()]},jobs:allJobs,
-   domainRecords:{observe:input.observeDomainChanges,jobPrefixes:prefixes}})
+  const createTasks=()=>createTavernTasks({table,policy:{},observeRecords:input.observeDomainChanges})
+  tasks=createTasks()
+ const create=(liveTaskId)=>createTelemetry({table,sessions:{get:id=>sessions.get(id),list:()=>[...sessions.values()]},
+   taskRecords:tasks.telemetryRecords,liveTaskId,domainRecords:{observe:input.observeDomainChanges}})
   const live=(id,events,header,inherited=0)=>{
    const branded=SessionId(id),base=Session.create(branded)
    const value=Session.create(branded,events,{...base.header,agentPreset:'roleplay',...header},inherited)
@@ -69,6 +79,52 @@ class IdentityTable extends Map {
    assert.deepEqual(operationRows([...durable.entries()]),operationRows([...referenceTable]),'Native tail preserves final turn/step operation attribution')
    reference.dispose()
   }
+  const original=current
+  current=live('telemetry-native-player-cold')
+  await history.ready(current)
+  await durable.put('tavern_job__cold-foreign',{id:'cold-foreign',sessionId:'foreign',childSessionId:'foreign-task',
+   kind:'card-export',status:'running',createdAt:1})
+  await durable.put('tavern_usage__cold-foreign',{id:'cold-foreign',sessionId:'foreign',ownerSessionId:'foreign',
+   kind:'narrative',status:'completed',source:{kind:'stream',startSeq:3},startedAt:2})
+  api=create()
+  playerBoundary=true
+  append('user/message',{id:'native-player-first',role:'user',source:{kind:'user'},
+   content:[{type:'text',text:'Continue.'}]},{surfaceOp:'append'})
+  await api.ingest(current)
+  begin(1);route('live-player')
+  let started=false
+  for await(const _chunk of api.observe({sessionId:current.id},async function*(){
+   started=true
+   yield {type:'finish',reason:{kind:'stop'}}
+  })){}
+  assert(started,'the first real Native player provider iterator starts while foreign rows remain cold')
+  playerBoundary=false
+  const liveCall=api.calls().find(row=>row.sessionId===current.id)
+  assert.equal(liveCall?.kind,'narrative');assert.equal(liveCall?.source.jobId,null)
+  api.dispose()
+  current=live('telemetry-native-memory-child',[],{origin:'subagent',parentSession:original.id})
+  await history.ready(current)
+  const groupTask=id=>({id,sessionId:original.id,childSessionId:current.id,kind:'memory',status:'running',createdAt:1})
+  await durable.put('tavern_job__memory-a',groupTask('memory-a'))
+  await durable.put('tavern_job__memory-b',groupTask('memory-b'))
+  await durable.put('tavern_novel__legacy-memory',{id:'legacy-memory',branchId:original.id,childSessionId:current.id,
+   kind:'memory',status:'completed',createdAt:1})
+  tasks.dispose();tasks=createTasks()
+  tasks.pending(original)
+  api=create(id=>id===current.id?'memory-a':undefined)
+  begin(1);route('child-memory')
+  playerBoundary=true
+  for await(const _chunk of api.observe({sessionId:current.id},async function*(){yield {type:'finish',reason:{kind:'stop'}}})){}
+  playerBoundary=false
+  await api.ingest(current)
+  const memory=api.calls().find(row=>row.sessionId===current.id)
+  assert.equal(memory.kind,'memory')
+  assert.equal(memory.source.jobId,'memory-a')
+  assert.deepEqual(memory.source.jobIds,['memory-a','memory-b','legacy-memory'])
+  api.dispose()
+  await durable.delete('tavern_job__memory-a');await durable.delete('tavern_job__memory-b');await durable.delete('tavern_novel__legacy-memory')
+  for(const [key,row] of durable.entries())if(key.endsWith('cold-foreign')||row.sessionId===current.id)await durable.delete(key)
+  current=original
   await history.ready(current);api=create()
   begin(1);route('first');reply(1)
   append('tool/call',{turn:1,step:1,callId:'tool',name:'read_file',arguments:'PRIVATE_ARGUMENT'})
@@ -175,7 +231,7 @@ class IdentityTable extends Map {
   assert.equal(childCalls[0].ownerSessionId,parent.id)
   api.dispose();api=create();await check()
   console.log('telemetry-native-domain=ok (retry/seed/external/delete/ACK/tail/active/cold)')
- }finally{api?.dispose();history?.dispose();input.dispose();await domain?.close();native.close();cleanupTestDirectory(directory)}
+ }finally{api?.dispose();tasks?.dispose();history?.dispose();input.dispose();await domain?.close();native.close();cleanupTestDirectory(directory)}
 }
 const event=(seq,type,data,time=1000+seq*100)=>({seq,type,data,time})
 const usage={inputTokens:100,outputTokens:20,cacheReadTokens:900,cacheWriteTokens:0}
@@ -335,6 +391,24 @@ for(const trackedRead of [false,true]){
  assert.equal(api.calls().length,1,'task totals must never create an extra charge')
  assert.equal(row.usageSource.callIds.length,1)
  assert.ok(!JSON.stringify(api.logs()).includes('DO_NOT_LOG'))
+}
+{
+ const sessionId='notes-main',job={id:'notes-job',sessionId,kind:'memory',status:'failed',createdAt:100,
+  startedAt:120,failedAt:300032,error:'TASK_TIMEOUT',failure:{category:'timeout',code:'TASK_TIMEOUT'},
+  input:{taskStage:'background-notes'},actualRoute:{provider:'q',model:'flash'}}
+ const table=new Table()
+ table.set('tavern_usage__notes-call',{schemaVersion:1,id:'notes-call',sessionId:'notes-child',ownerSessionId:sessionId,
+  provider:'q',model:'flash',kind:'memory',status:'truncated',startedAt:106,completedAt:300032,durationMs:299926,
+  firstTokenMs:984,usage:null,source:{kind:'stream',jobId:job.id}})
+ const api=createTelemetry({table,sessions:{get:()=>null},jobs:()=>[job]})
+ const log=api.logs().find(row=>row.id==='job-notes-job')
+ assert.equal(log.label,'后台导演笔记')
+ assert.equal(log.completedAt,job.failedAt)
+ assert.equal(log.durationMs,299912)
+ assert.match(log.error,/TASK_TIMEOUT/)
+ assert.equal(log.usageSource.missingUsageCalls,1)
+ assert.equal(api.callsForJob(job,0).rows[0].firstTokenMs,984)
+ assert.deepEqual(api.callsForJob({...job,sessionId:'different-branch'},0).rows,[])
 }
 {
  const failed=foldSessionCalls({id:'failure-fixture',header:{},events:[event(0,'step/start',{}),event(1,'assistant/chunk',{chunk:{type:'finish',reason:{kind:'error',failure:{status:401,code:'invalid_api_key',message:'PRIVATE_KEY'}}}}),event(2,'assistant/message',{message:{content:[]}}),event(3,'step/end',{})]})[0]
@@ -499,6 +573,102 @@ assert.equal(progressive.refresh().scanning,true,'cold corpus enumeration cannot
 releaseHistory([])
 await progressive.sync()
 assert.equal(progressive.refresh().scanning,false)
+
+test('current logs and usage scan the requested owner and historical related calls',async()=>{
+ const make=(id,origin,parentSession)=>({id,header:{id,agentPreset:'roleplay',origin,parentSession},
+  events:[event(0,'step/start',{turn:1,step:1}),event(1,'assistant/message',{turn:1,step:1,message:{usage}})]})
+ const root=make('scope-owner'),child=make('scope-subagent','subagent',root.id),
+  nested=make('scope-nested','subagent',child.id),side=make('scope-side','fork',root.id),unrelated=make('scope-other')
+ const histories=new Map([root,child,nested,side,unrelated].map(source=>[source.id,source])),observed=[],released=[]
+ const jobs=['share-one','share-two'].map(id=>({id,sessionId:root.id,kind:'status',status:'completed',createdAt:1000,
+  completedAt:1300,childSessionId:child.id,childSessionIds:[nested.id]}))
+ const tasks=createTavernTasks({table:new Table(jobs.map(job=>[`tavern_job__${job.id}`,job])),policy:{},
+  observeRecords:()=>()=>{}}),stored=tasks.telemetryRecords
+ let global=false
+ const jobOwners=[]
+ const taskRecords={...stored,
+  all(){assert.ok(global,'scoped telemetry does not open the global task archive');return stored.all()},
+  byOwner(id){jobOwners.push(id);return stored.byOwner(id)},
+  byChild(id,readArchive){assert.equal(readArchive,false);return stored.byChild(id,readArchive)}}
+ const api=createTelemetry({table:new Table(),sessions:{get:id=>id===root.id?root:undefined,list:()=>[root]},taskRecords,
+  query:{listSessions:()=>[...histories.values()].map(({header})=>({header})),observeSession:async(id,options)=>{
+    assert.equal(options.projectionMode,'none');observed.push(id)
+    if(id===unrelated.id)throw Error('Unrelated Native history is unavailable')
+    return {...histories.get(id),inheritedEventCount:0,[Symbol.dispose](){released.push(id)}}
+  }}})
+ const routes=new Map()
+ registerTelemetryRoutes({ctx:{effect:fn=>fn(),connection:{fetch:{register:route=>routes.set(route.path,route)}}},
+  telemetry:api,resolveRoleplaySession:async id=>id===root.id?root:undefined,
+  priceCatalog:{state:()=>({entries:[]}),status:()=>({})},exchangeRates:{state:()=>({})}})
+ const get=async(endpoint,params='')=>{
+  const route=routes.get('/api/roleplay/'+endpoint)
+  const response=await route.fetch(new Request(`http://localhost${route.path}?sessionId=${root.id}&from=0&to=2000${params}`))
+  assert.equal(response.status,200)
+  return response.json()
+ }
+ try {
+  assert.equal((await get('logs')).coverage.scanning,true)
+  const related=await api.sync(root.id)
+  assert.equal(related.totalSessions,3)
+  assert.equal(related.scannedSessions,3)
+  assert.equal(related.failedSessions,0)
+  assert.deepEqual(observed,[child.id,nested.id])
+  assert.deepEqual(released,observed)
+  const current=await get('logs'),shared=current.rows.filter(row=>row.source.kind==='task')
+  assert.equal(current.coverage.scanning,false)
+  assert.equal(shared.length,2)
+  assert.deepEqual(shared[0].usageSource.callIds,shared[1].usageSource.callIds)
+  assert.equal(shared[0].usageSource.callIds.length,2)
+  assert.ok(current.rows.every(row=>row.ownerSessionId===root.id))
+  const usage=await get('usage')
+  assert.equal(usage.totals.calls,3)
+  const requests=await get('usage-requests')
+  assert.equal(requests.total,3)
+  assert.deepEqual(observed,[child.id,nested.id])
+  assert.deepEqual([...new Set(jobOwners)],[root.id])
+
+  assert.equal((await get('usage-requests',`&targetSessionId=${side.id}`)).coverage.scanning,true)
+  await api.sync(side.id)
+  assert.deepEqual(observed,[child.id,nested.id,side.id])
+  const selected=await get('logs',`&targetSessionId=${side.id}`)
+  assert.equal(selected.coverage.totalSessions,1)
+  assert.ok(selected.rows.length>0&&selected.rows.every(row=>row.ownerSessionId===side.id))
+
+  global=true
+  assert.equal((await get('logs','&scope=all')).coverage.scanning,true)
+  await api.sync()
+  assert.deepEqual(observed,[child.id,nested.id,side.id,unrelated.id])
+  const all=await get('logs','&scope=all'),local=await get('logs')
+  assert.equal(all.coverage.totalSessions,5)
+  assert.equal(all.coverage.failedSessions,1)
+  assert.equal(local.coverage.totalSessions,3)
+  assert.equal(local.coverage.failedSessions,0)
+ }finally {api.dispose();tasks.dispose()}
+})
+
+test('overlapping scans share a Native read and disposal closes a pending observation',async()=>{
+ const owner={id:'scope-root',agentPreset:'roleplay'},child={id:'scope-child',origin:'subagent',parentSession:owner.id},
+  entered=Promise.withResolvers(),release=Promise.withResolvers(),table=new Table(),observed=[]
+ let listings=0,disposals=0
+ const api=createTelemetry({table,sessions:{get:id=>id===owner.id?{id,header:owner,events:[]}:undefined},
+  query:{listSessions:async()=>{listings++;return [{header:owner},{header:child}]},observeSession:async(id,{signal})=>{
+    observed.push(id);entered.resolve(signal);await release.promise
+    return {header:child,inheritedEventCount:0,events:[],[Symbol.dispose](){disposals++}}
+  }}})
+ const scoped=api.sync(owner.id), all=api.sync()
+ const outcomes=Promise.allSettled([scoped,all])
+ try {
+  const signal=await entered.promise
+  assert.equal(listings,1)
+  assert.deepEqual(observed,[child.id])
+  api.dispose()
+  assert.equal(signal.aborted,true)
+ }finally {release.resolve()}
+ const results=await outcomes
+ assert.ok(results.every(row=>row.status==='rejected'&&row.reason.name==='AbortError'))
+ assert.deepEqual(observed,[child.id])
+ assert.equal(disposals,1)
+})
 
 // A stable ingest folds once; writes may yield while native history appends.
 {

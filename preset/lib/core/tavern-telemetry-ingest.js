@@ -1,6 +1,6 @@
 // Generated from runtime/alpha3/src/core/tavern-telemetry-ingest.ts; edit the TypeScript source.
 import { createHash } from 'node:crypto';
-import { sessionHistoryCut } from './session-history.js';
+import { nativeSessionClassification, sessionHistoryCut } from './session-history.js';
 import { createSessionCallFold } from './tavern-telemetry-fold.js';
 import { failureText, safeTelemetryId } from './tavern-telemetry-normalize.js';
 export const TELEMETRY_USAGE_PREFIX = 'tavern_usage__', TELEMETRY_LOG_PREFIX = 'tavern_log__', TELEMETRY_META_PREFIX = 'tavern_usage_session__';
@@ -20,6 +20,7 @@ function remove(index, key, value) {
     if (group?.delete(value) && !group.size)
         index.delete(key);
 }
+const directPlayer = (session, message) => session.header?.origin !== 'subagent' && message?.data?.source?.kind === 'user';
 /** The actual Domain feed owns row membership; accepted Native owners own
  * append cursors. Neither is a current permission or a durability receipt. */
 export function createTelemetryIngest(deps) {
@@ -28,13 +29,12 @@ export function createTelemetryIngest(deps) {
     const persisted = new Map(), revisions = new Map();
     const inFlight = new Map();
     const members = new Map();
-    const streams = new Map(), jobChildren = new Map();
+    const streams = new Map();
     const states = new WeakMap(), currentStates = new Map();
     const outputs = new Map();
     const currentState = (id) => currentStates.get(id)?.deref();
-    let indexed = false, ordinal = 0;
-    const jobPrefixes = deps.domainRecords?.jobPrefixes ?? [];
-    const relevant = (key) => key.startsWith(USAGE) || jobPrefixes.some(prefix => key.startsWith(prefix));
+    let streamIndexReady = false, ordinal = 0;
+    const relevant = (key) => key.startsWith(USAGE);
     function dirtyStart(session, start) {
         if (!session)
             return;
@@ -42,7 +42,7 @@ export function createTelemetryIngest(deps) {
         for (const call of state?.byStart.get(start) ?? [])
             bump(state.dirty, call.id);
     }
-    function index(key, value, external) {
+    function index(key, value, origin) {
         const previous = members.get(key);
         if (previous?.stream) {
             const session = streams.get(previous.session);
@@ -52,11 +52,10 @@ export function createTelemetryIngest(deps) {
                     streams.delete(previous.session);
             }
         }
-        if (previous?.child)
-            remove(jobChildren, previous.child, key);
         const row = value;
-        const job = deps.isTelemetryJob(value) ? value : undefined;
-        const member = { order: previous?.order ?? ordinal++, stream: false };
+        // Live changes may precede the first archive read. Reestablish physical
+        // insertion order when the seed reaches those keys.
+        const member = { order: origin === 'seed' ? ordinal++ : previous?.order ?? ordinal++, stream: false };
         if (key.startsWith(USAGE) && row) {
             member.session = typeof row.sessionId === 'string' ? row.sessionId : undefined;
             member.start = row.source?.startSeq;
@@ -70,33 +69,24 @@ export function createTelemetryIngest(deps) {
                 add(session, member.start, key);
             }
         }
-        if (job && jobPrefixes.some(prefix => key.startsWith(prefix)) && job.childSessionId) {
-            member.child = job.childSessionId;
-            member.jobId = job.id;
-            member.jobOwner = job.sessionId ?? job.branchId;
-            add(jobChildren, member.child, key);
-        }
         if (value === undefined)
             members.delete(key);
         else
             members.set(key, member);
-        if (indexed) {
-            if (previous?.stream || external)
+        if (origin !== 'seed') {
+            if (previous?.stream || origin === 'external')
                 dirtyStart(previous?.session, previous?.start);
-            if (member.stream || external)
+            if (member.stream || origin === 'external')
                 dirtyStart(member.session, member.start);
             if (member.stream && member.session)
                 currentState(member.session)?.associationKeys.add(key);
-            // Status/progress changes do not alter historical call association.
-            // A new relation must reach existing streams; removal keeps the same
-            // historical jobIds that the full parser retains.
-            if (member.child && (member.child !== previous?.child || member.jobId !== previous?.jobId || member.jobOwner !== previous?.jobOwner)) {
-                const state = currentState(member.child);
-                if (state)
-                    state.jobsDirty = true;
-            }
         }
     }
+    const stopJobs = deps.observeJobs?.(child => {
+        const state = currentState(child);
+        if (state)
+            state.jobsDirty = true;
+    });
     const stop = enabled ? deps.domainRecords.observe(change => {
         if (change.table !== 'branch')
             return;
@@ -116,16 +106,16 @@ export function createTelemetryIngest(deps) {
                     state.metaDirty = true;
             }
         }
-        if (indexed && relevant(change.key))
-            index(change.key, value, !own);
+        if (relevant(change.key))
+            index(change.key, value, own ? 'own' : 'external');
     }) : () => { };
-    function ensureIndex() {
-        if (indexed)
+    function ensureStreamIndex() {
+        if (streamIndexReady)
             return;
-        for (const [key, value] of table.entriesPrefix([USAGE, ...jobPrefixes]))
-            if (relevant(key))
-                index(key, value, false);
-        indexed = true;
+        for (const [key, value] of table.entriesPrefix(USAGE))
+            if (key.startsWith(USAGE))
+                index(key, value, 'seed');
+        streamIndexReady = true;
     }
     /** Serialize before yielding and give storage a detached value: stream
      * objects and parser attempts continue changing after each accepted write. */
@@ -147,11 +137,8 @@ export function createTelemetryIngest(deps) {
     }
     const ordered = (keys) => [...keys].filter(key => members.has(key))
         .sort((a, b) => members.get(a).order - members.get(b).order);
-    function jobs(sessionId) {
-        ensureIndex();
-        return ordered(jobChildren.get(sessionId) ?? []).map(key => table.get(key)).filter(deps.isTelemetryJob);
-    }
     function streamRows(sessionId, start, exact = false) {
+        ensureStreamIndex();
         const groups = streams.get(sessionId);
         const keys = exact ? (groups?.get(start) ?? []) : [...(groups?.values() ?? [])].flatMap(group => [...group]);
         return ordered(keys).map(key => table.get(key))
@@ -163,7 +150,6 @@ export function createTelemetryIngest(deps) {
         const cut = sessionHistoryCut(session);
         if (cut.source !== 'native')
             return;
-        ensureIndex();
         let state = states.get(cut.owner);
         if (!state) {
             state = { id: session.id, processed: 0, fold: createSessionCallFold(session), byId: new Map(), byStart: new Map(),
@@ -271,18 +257,23 @@ export function createTelemetryIngest(deps) {
         // Refresh after every persistence boundary; an awaited write may publish
         // new Native events or Domain rows before its ACK resumes this consumer.
         const refresh = () => { state = stateOf(session); };
+        const relatedJobs = () => deps.jobs(session.id, !directPlayer(session, state.message))
+            .filter(job => job.id && (job.sessionId ?? job.branchId) === state.ownerSessionId).map(job => job.id);
         for (;;) {
             if (state.jobsDirty) {
-                for (const row of streamRows(session.id))
-                    state.associationKeys.add(USAGE + row.id);
+                if (relatedJobs().length)
+                    for (const row of streamRows(session.id))
+                        state.associationKeys.add(USAGE + row.id);
                 state.jobsDirty = false;
             }
             const association = state.associationKeys.values().next().value;
             if (association) {
                 state.associationKeys.delete(association);
+                const ids = relatedJobs();
+                if (!ids.length)
+                    continue;
                 const row = table.get(association);
-                const ids = jobs(session.id).filter(job => job.id && (job.sessionId ?? job.branchId) === state.ownerSessionId).map(job => job.id);
-                if (ids.length && row && !row.superseded && row.sessionId === session.id && row.source?.kind === 'stream') {
+                if (row && !row.superseded && row.sessionId === session.id && row.source?.kind === 'stream') {
                     const jobIds = [...new Set([...(row.source.jobIds ?? []), ...(row.source.jobId ? [row.source.jobId] : []), ...ids])];
                     try {
                         await writeChanged(USAGE + row.id, { ...row, source: { ...row.source, jobIds } });
@@ -351,10 +342,26 @@ export function createTelemetryIngest(deps) {
             return true;
         }
     }
-    return { ingest, writeChanged, jobs,
+    return { ingest, writeChanged,
         recent(session) {
-            const state = stateOf(session);
-            return state ? { preset: state.selectedPreset ?? deps.headerPreset(session), boundary: state.boundary, message: state.message } : undefined;
+            if (!enabled)
+                return;
+            const cut = sessionHistoryCut(session);
+            if (cut.source !== 'native')
+                return;
+            const state = states.get(cut.owner), classification = nativeSessionClassification(session), actual = session;
+            let boundary, message;
+            for (let seq = cut.length - 1; seq >= (state?.processed ?? 0) && !(boundary && message); seq--) {
+                const event = cut.at(seq);
+                if (!boundary && (event?.type === 'step/start' || event?.type === 'llm/retry-started'))
+                    boundary = event;
+                if (!message && event?.type === 'user/message')
+                    message = event;
+            }
+            boundary ??= state?.boundary;
+            message ??= state?.message;
+            const preset = classification.lastSelectedPreset ?? classification.lastTruthySelectedPreset ?? deps.headerPreset(actual);
+            return { preset, boundary, message, directPlayer: directPlayer(actual, message) };
         },
-        dispose() { stop(); currentStates.clear(); outputs.clear(); members.clear(); streams.clear(); jobChildren.clear(); persisted.clear(); revisions.clear(); }, };
+        dispose() { stop(); stopJobs?.(); currentStates.clear(); outputs.clear(); members.clear(); streams.clear(); persisted.clear(); revisions.clear(); }, };
 }
