@@ -91,6 +91,41 @@ interface RebuildOffer {
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const MODE = ['keyword', 'semantic', 'hybrid'];
 const SETTINGS = 'memory-retrieval-settings-v1';
+type ArchivedStory = {rootSessionId:string;cwd:string};
+const storyWorkspace = (path:string, root:string) => hash(`story-conversation-v1:${path}:${root}`);
+
+async function purgeRetrievalSettings(table:Dependencies['table'], sessionIds:readonly string[]) {
+    const current = table.get(SETTINGS) as Settings|undefined;
+    if(!current)return;
+    const next = structuredClone(current);
+    let changed = false;
+    for(const bySession of [next.overrides,next.conversationIndex,next.autoConversations]) {
+        for(const id of sessionIds) {
+            if(bySession && Object.hasOwn(bySession,id)) {
+                delete bySession[id];
+                changed = true;
+            }
+        }
+    }
+    if(changed) {
+        next.revision++;
+        await table.put(SETTINGS,next);
+    }
+}
+
+/** Cold archive path for a host whose roleplay preset has not been mounted. */
+export async function purgeArchivedConversation(
+    sessionIds:readonly string[], bookIds:readonly string[], story?:ArchivedStory, options?:{table?:Dependencies['table']}
+):Promise<void> {
+    const service=createMemoryRetrieval({table:{get:()=>undefined,put:()=>{}},record:()=>{},session:()=>null,active:()=>false});
+    try {
+        await service.purgeArchivedConversation(sessionIds,bookIds,story);
+        if(options?.table)await purgeRetrievalSettings(options.table,sessionIds);
+    } finally {
+        service.dispose();
+    }
+}
+
 function eligible(session: Session) {
     const classification=readSessionClassification(session);
     const preset=classification.hasPresetSelection?classification.lastSelectedPreset:session.header?.agentPreset;
@@ -155,6 +190,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
         disposed = false,
         mutation = Promise.resolve<unknown>(null),
         ledgerWrites = Promise.resolve<unknown>(null);
+    const archivedSessions = new Set<string>(), retiredBooks = new Set<string>(), archivedStorySpaces = new Set<string>();
     const previous = deps.table.get(SETTINGS) as Settings | undefined;
     // Freeze legacy workspace enrollment at upgrade time; future conversations use only the explicit default.
     const migration = previous && (previous.conversationScopeSince === undefined || previous.adaptationProviderId === undefined) ? (async () => {
@@ -320,7 +356,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
         return hash(resolve(session.header.cwd));
     };
     const conversation = (session: Session) => deps.scopeOf?.(session) ?? session.id;
-    const workspace = (session: Session) => hash(`story-conversation-v1:${pathWorkspace(session)}:${conversation(session)}`);
+    const workspace = (session: Session) => storyWorkspace(pathWorkspace(session),conversation(session));
     const sessionEnabled = (cfg: Settings, s: Session) => {
         const root = conversation(s);
         if (Object.hasOwn(cfg.conversationIndex, root))
@@ -342,7 +378,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
         const run = mutation.catch(() => {
         }).then(async () => {
             await migration;
-            if (disposed || !session.header?.cwd || !eligible(session))
+            if (disposed || archivedSessions.has(session.id) || !session.header?.cwd || !eligible(session))
                 return;
             const cfg = settings();
             if (!cfg.autoIndexNewConversations || cfg.autoIndexNewSince === null || !Number.isFinite(session.header.createdAt)
@@ -364,6 +400,12 @@ export function createMemoryRetrieval(deps: Dependencies) {
         signal?.throwIfAborted();
         if (disposed)
             return Promise.reject(Error('检索服务已关闭'));
+        if((message.sessionId && archivedSessions.has(message.sessionId))
+            || (message.guardOwner && archivedSessions.has(message.guardOwner))
+            || (message.workspace && archivedStorySpaces.has(message.workspace))
+            || (archivedSessions.size && message.sources?.some(source=>archivedSessions.has(source.sessionId)))
+            || (retiredBooks.size && message.worldbookSources?.some(source=>retiredBooks.has(source.bookId))))
+            return Promise.reject(new DOMException('检索来源已永久删除','AbortError'));
         if (!worker) {
             mkdirSync(home, {
                 recursive: true, mode: 0o700
@@ -391,8 +433,9 @@ export function createMemoryRetrieval(deps: Dependencies) {
                     let allowed = false;
                     try {
                         allowed = !disposed&&(guard.sourceCheck.book
-                            ?deps.worldbookSourceCurrent?.(guard.sourceCheck.book.bookId,guard.sourceCheck.book.bookVersion)===true
-                            :!!owner&&deps.active(owner));
+                            ?!retiredBooks.has(guard.sourceCheck.book.bookId)
+                                &&deps.worldbookSourceCurrent?.(guard.sourceCheck.book.bookId,guard.sourceCheck.book.bookVersion)===true
+                            :!!owner&&!archivedSessions.has(owner.id)&&deps.active(owner));
                     }
                     catch {
                     }
@@ -481,7 +524,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
     }
     async function sync(session: Session) {
         await ensureSessionHistory(session);
-        if (disposed || !eligible(session) || !deps.active(session))
+        if (disposed || archivedSessions.has(session.id) || !eligible(session) || !deps.active(session))
             return;
         const cfg = settings(), ws = workspace(session);
         if (!sessionEnabled(cfg, session) || !cfg.activeProviderId)
@@ -504,10 +547,10 @@ export function createMemoryRetrieval(deps: Dependencies) {
     async function changed(session: Session) {
         // Most notifications cannot be indexed. Keep this cheap gate ahead of
         // history readiness so disabled/irrelevant streams never read a log.
-        if (disposed || !session.header?.cwd || !sessionEnabled(settings(), session))
+        if (disposed || archivedSessions.has(session.id) || !session.header?.cwd || !sessionEnabled(settings(), session))
             return;
         await ensureSessionHistory(session);
-        if (disposed || !eligible(session))
+        if (disposed || archivedSessions.has(session.id) || !eligible(session))
             return;
         if (delayed.has(session.id))
             clearTimeout(delayed.get(session.id));
@@ -1395,7 +1438,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
             providerId:cfg.activeProviderId,fingerprint:null,querySha256:hash(input.query),hits:[]};
         const current=()=>{
             input.signal.throwIfAborted();
-            if(!deps.active(session)||!input.current()||!configuration.current())
+            if(archivedSessions.has(session.id)||!deps.active(session)||!input.current()||!configuration.current())
                 throw new DOMException('世界书向量来源已撤销','AbortError');
         };
         current();
@@ -1451,6 +1494,31 @@ export function createMemoryRetrieval(deps: Dependencies) {
             ...prior?.reason&&action==='status'?{reason:prior.reason}:{}});
         return worldbookView(cfg);
     }
+    function purgeArchivedConversation(sessionIds:readonly string[],bookIds:readonly string[],story?:ArchivedStory):Promise<void> {
+        const storySpace=story && storyWorkspace(hash(resolve(story.cwd)),story.rootSessionId);
+        for(const id of sessionIds) {
+            archivedSessions.add(id);
+            clearTimeout(delayed.get(id));
+            delayed.delete(id);
+        }
+        for(const id of bookIds)retiredBooks.add(id);
+        for(const [id,item] of confirmations)
+            if(archivedSessions.has(item.sessionId))confirmations.delete(id);
+        if(storySpace) {
+            archivedStorySpaces.add(storySpace);
+            configured.delete(storySpace);
+            workspaceKinds.delete(storySpace);
+            localRebuilds.delete(storySpace);
+        }
+        worldbookResults.clear();
+        const run=mutation.catch(()=>{}).then(async()=>{
+            if(worker || existsSync(join(home,'vectors.sqlite')))
+                await request({action:'purge-archive',archive:{sessionIds,bookIds,storyWorkspace:storySpace}},180000);
+            await purgeRetrievalSettings(deps.table,sessionIds);
+        });
+        mutation=run;
+        return run;
+    }
     function dispose() {
         disposed = true;
         clearTimeout(restoreTimer);
@@ -1480,6 +1548,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
         worldbook,
         worldbookConfiguration,
         worldbookIndex,
+        purgeArchivedConversation,
         created,
         rebuildConfirmation,
         pendingRebuilds,

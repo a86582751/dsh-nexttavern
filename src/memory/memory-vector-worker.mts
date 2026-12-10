@@ -11,7 +11,7 @@ import type { WorkerRequest, EmbeddingProvider, EmbeddingCall, VectorSource, Wor
 
 const home = resolve(process.argv[2]!); mkdirSync(home, {recursive: true, mode: 0o700})
 const db = new DatabaseSync(join(home, 'vectors.sqlite'))
-db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;
 CREATE TABLE IF NOT EXISTS metadata(version INTEGER NOT NULL);
 INSERT INTO metadata SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM metadata);
 CREATE TABLE IF NOT EXISTS vectors(space TEXT,key TEXT,data BLOB,PRIMARY KEY(space,key));
@@ -30,6 +30,7 @@ db.exec('CREATE TABLE IF NOT EXISTS local_chunk_plans(workspace TEXT,space TEXT,
 if(db.prepare('SELECT 1 FROM local_chunk_plans WHERE version<>1 LIMIT 1').get())throw Error('Unsupported local chunk plan schema')
 db.exec('CREATE INDEX IF NOT EXISTS local_chunk_plan_content ON local_chunk_plans(workspace,space,sourceHash) WHERE error IS NULL')
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+const archivedSessions=new Set<string>(),retiredBooks=new Set<string>(),archivedStorySpaces=new Set<string>()
 const spaces = new Map<string, {provider: EmbeddingProvider; generation: string; enabled: boolean; guardOwner?:string; sharedOriginal?:boolean;
   worldbookBooks?:Map<string,readonly WorldbookVectorSourceV1[]>}>()
 let sourceCheckSerial=0
@@ -41,7 +42,7 @@ function sourceActive(owner:string,book?:{bookId:string;bookVersion:string}):Pro
     process.send?.({sourceCheck:{id,owner,...book?{book}:{}}})
   })
 }
-const queryCache=new Map<string,number[]>()
+const queryCache=new Map<string,{vector:number[];sessionId?:string}>()
 const requests=new Map<number,AbortController>()
 const pendingQueries=new Map<string,Promise<number[]>>()
 const legacySpaceOf = (p: EmbeddingProvider,workspace: string) => hash(JSON.stringify([1,workspace,p.kind,p.protocol,p.baseUrl,p.model,p.dimensions,'catalog-v1','story-v1','chunk480-overlap80']))
@@ -89,6 +90,81 @@ function registerSpace(p:EmbeddingProvider,workspace:string){
   return space
 }
 const indexEpochs=new Map<string,number>()
+function archiveCurrent(message:WorkerRequest):boolean {
+  return !(message.sessionId && archivedSessions.has(message.sessionId))
+    && !(message.guardOwner && archivedSessions.has(message.guardOwner))
+    && !(message.workspace && archivedStorySpaces.has(message.workspace))
+    && !(archivedSessions.size && message.sources?.some(source=>archivedSessions.has(source.sessionId)))
+    && !(retiredBooks.size && message.worldbookSources?.some(source=>retiredBooks.has(source.bookId)))
+}
+function assertArchiveCurrent(message:WorkerRequest) {
+  if(!archiveCurrent(message))throw new DOMException('检索来源已永久删除','AbortError')
+}
+
+function purgeArchive({sessionIds,bookIds,storyWorkspace}:NonNullable<WorkerRequest['archive']>) {
+  for(const id of sessionIds)archivedSessions.add(id)
+  for(const id of bookIds)retiredBooks.add(id)
+  if(storyWorkspace){
+    archivedStorySpaces.add(storyWorkspace)
+    indexEpochs.set(storyWorkspace,(indexEpochs.get(storyWorkspace)??0)+1)
+    spaces.delete(storyWorkspace)
+    releaseUnusedLocal()
+  }
+  for(const config of spaces.values())for(const id of bookIds)config.worldbookBooks?.delete(id)
+  const sessions=JSON.stringify(sessionIds),books=JSON.stringify(bookIds),story=storyWorkspace??null
+  const storySpaces=new Set((db.prepare('SELECT space FROM spaces WHERE workspace=?').all(story) as {space:string}[]).map(row=>row.space))
+  // The shared worldbook workspace stores exact book IDs in sources.session.
+  // Its jobs.owner is only the billing session, including jobs for library books.
+  const ownedSource=`workspace=? OR (
+    CASE WHEN workspace IN (SELECT workspace FROM archive_worldbook)
+      THEN session IN (SELECT value FROM json_each(?))
+      ELSE session IN (SELECT value FROM json_each(?)) END)`
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    db.exec(`
+      CREATE TEMP TABLE archive_worldbook AS SELECT DISTINCT workspace FROM spaces
+        WHERE CASE WHEN json_valid(recipe) THEN json_extract(recipe,'$.preprocessing.version')='worldbook-entry-v1' END;
+      CREATE TEMP TABLE archive_keys(workspace TEXT,key TEXT,PRIMARY KEY(workspace,key)) WITHOUT ROWID;
+    `)
+    db.prepare(`INSERT OR IGNORE INTO archive_keys SELECT workspace,key FROM sources WHERE ${ownedSource}`).run(story,books,sessions)
+    db.prepare(`INSERT OR IGNORE INTO archive_keys SELECT workspace,key FROM jobs
+      WHERE owner IN (SELECT value FROM json_each(?)) AND workspace NOT IN (SELECT workspace FROM archive_worldbook)`).run(sessions)
+    db.prepare(`DELETE FROM sources WHERE ${ownedSource}`).run(story,books,sessions)
+    db.prepare(`DELETE FROM local_chunk_plans WHERE workspace=? OR session IN (SELECT value FROM json_each(?))`).run(story,sessions)
+    // A content key remains reusable while another source in its workspace owns it.
+    db.exec(`DELETE FROM archive_keys WHERE EXISTS (
+      SELECT 1 FROM sources WHERE sources.workspace=archive_keys.workspace AND sources.key=archive_keys.key)`)
+    db.prepare(`DELETE FROM vectors WHERE (space,key) IN (
+      SELECT spaces.space,archive_keys.key FROM archive_keys JOIN spaces USING(workspace)
+      UNION
+      SELECT jobs.space,jobs.key FROM archive_keys JOIN jobs USING(workspace,key)
+      UNION
+      SELECT spaces.space,'query:'||calls.id FROM calls JOIN spaces
+        ON spaces.workspace=json_extract(calls.data,'$.workspaceId')
+        WHERE spaces.workspace IN (SELECT workspace FROM archive_worldbook)
+          AND json_extract(calls.data,'$.purpose')='query'
+          AND json_extract(calls.data,'$.ownerSessionId') IN (SELECT value FROM json_each(?))
+    ) OR space IN (SELECT space FROM spaces WHERE workspace=? UNION SELECT space FROM jobs WHERE workspace=?)`).run(sessions,story,story)
+    db.prepare(`DELETE FROM jobs WHERE workspace=? OR (workspace,key) IN (SELECT workspace,key FROM archive_keys)`).run(story)
+    db.prepare(`UPDATE jobs SET owner=NULL WHERE owner IN (SELECT value FROM json_each(?))`).run(sessions)
+    db.prepare('DELETE FROM spaces WHERE workspace=?').run(story)
+    db.prepare('DELETE FROM conversation_scope WHERE workspace=?').run(story)
+    db.exec('DROP TABLE archive_worldbook; DROP TABLE archive_keys; COMMIT')
+  } catch(error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+  for(const [key,entry] of queryCache)
+    if((entry.sessionId && archivedSessions.has(entry.sessionId)) ||
+      storySpaces.has(key.slice(0,key.indexOf(':'))))queryCache.delete(key)
+  // Earlier workers could leave removed job text in freed pages. Secure-delete
+  // covers subsequent writes, and checkpoint truncation removes pre-delete WAL frames.
+  if((db.prepare('PRAGMA user_version').get() as {user_version:number}).user_version===0)
+    db.exec('VACUUM; PRAGMA user_version=1')
+  if((db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get() as {busy:number}).busy)
+    throw Error('向量数据库仍有读取者，无法完成永久删除')
+  return true
+}
 function staleIndex(p:EmbeddingProvider,workspace:string){
   const fingerprint=spaceOf(p,workspace)
   if(db.prepare('SELECT 1 FROM vectors WHERE space=? LIMIT 1').get(fingerprint))return false
@@ -248,7 +324,7 @@ async function pump() {
       const space = spaceOf(config.provider,workspace)
       const epoch=indexEpochs.get(workspace)??0
       const largeLocal=config.provider.kind==='local'&&((LOCAL_MODELS.find(m=>m.id===config.provider.model)?.estimatedMiB??0)>=800||localTokenBudget(config.provider.model,config.provider.localMaxTokens)>512)
-      const rows = db.prepare("SELECT key,text,owner FROM jobs WHERE workspace=? AND space=? AND status='queued' LIMIT ?").all(workspace,space,largeLocal?1:4) as {key:string;text:string;owner:string}[]
+      const rows = db.prepare("SELECT key,text,owner FROM jobs WHERE workspace=? AND space=? AND status='queued' LIMIT ?").all(workspace,space,largeLocal?1:4) as {key:string;text:string;owner:string|null}[]
       if (!rows.length) continue
       let batch = rows.filter(r => r.owner === rows[0]!.owner)
       if(config.provider.inputProfile==='worldbook-entry-v1') {
@@ -261,7 +337,9 @@ async function pump() {
       if(config.guardOwner&&!(await sourceActive(config.guardOwner))){config.enabled=false;continue}
       if(spaces.get(workspace)!==config||!config.enabled)continue
       if (statSync(join(home, 'vectors.sqlite')).size > 2*1024**3) {config.enabled = false; continue}
-      for (const row of batch) db.prepare("UPDATE jobs SET status='running' WHERE workspace=? AND space=? AND key=?").run(workspace,space,row.key)
+      const claim=db.prepare("UPDATE jobs SET status='running' WHERE workspace=? AND space=? AND key=? AND status='queued'")
+      batch=batch.filter(row=>claim.run(workspace,space,row.key).changes!==0)
+      if(!batch.length)continue
       try {
         const vectors = await encode(config.provider,batch.map(r=>r.text),'index',workspace,batch[0]!.owner,largeLocal?60000:30000)
         if(config.guardOwner&&!(await sourceActive(config.guardOwner)))config.enabled=false
@@ -273,14 +351,16 @@ async function pump() {
         }
         db.exec('BEGIN')
         try {batch.forEach((row,i)=>{
+          // A permanent archive can remove the job while inference is in flight.
+          const clear=db.prepare("UPDATE jobs SET status='done',error=NULL,text='' WHERE workspace=? AND space=? AND key=? AND status='running'")
+          if(clear.run(workspace,space,row.key).changes===0)return
           const vector = Float32Array.from(vectors[i]!)
           db.prepare('INSERT OR IGNORE INTO vectors VALUES(?,?,?)').run(space,row.key,Buffer.from(vector.buffer))
-          db.prepare("UPDATE jobs SET status='done',error=NULL,text='' WHERE workspace=? AND space=? AND key=?").run(workspace,space,row.key)
         }); db.exec('COMMIT')} catch (error) {db.exec('ROLLBACK');throw error}
       } catch (error) {
         if((indexEpochs.get(workspace)??0)!==epoch)continue
         const message = String((error as Error).message).slice(0,160)
-        for (const row of batch) db.prepare("UPDATE jobs SET status=?,error=? WHERE workspace=? AND space=? AND key=?").run(/超时|fetch|aborted|timeout/i.test(message)?'unknown':'failed',message,workspace,space,row.key)
+        for (const row of batch) db.prepare("UPDATE jobs SET status=?,error=? WHERE workspace=? AND space=? AND key=? AND status='running'").run(/超时|fetch|aborted|timeout/i.test(message)?'unknown':'failed',message,workspace,space,row.key)
       }
     }
   } finally {pumping = false}
@@ -295,6 +375,7 @@ async function sync(workspace: string, sources: VectorSource[],billingSession?:s
   const plans=new Map<VectorSource,{sourceHash:string;ranges:LocalTextRange[]}>()
   let firstFailure:unknown
   const current=()=>spaces.get(workspace)===config&&(indexEpochs.get(workspace)??0)===epoch
+    && !(billingSession && archivedSessions.has(billingSession))
   for(const source of sources){
     const sourceHash=config.provider.kind==='local'?hash(source.text):source.hash
     try {
@@ -311,14 +392,15 @@ async function sync(workspace: string, sources: VectorSource[],billingSession?:s
       }
       plans.set(source,{sourceHash,ranges})
     }catch(error){
-      if(!current()||config.provider.kind!=='local')throw error
+      if(!current()||archivedSessions.has(source.sessionId)||config.provider.kind!=='local')throw error
       db.prepare('INSERT OR REPLACE INTO local_chunk_plans VALUES(?,?,?,?,1,?,NULL,?)')
         .run(workspace,space,source.sessionId,source.id,sourceHash,String((error as Error).message).slice(0,160))
       firstFailure??=error
     }
-    if(!current())throw Error('索引配置已变化，丢弃过期分段')
+    if(!current()||archivedSessions.has(source.sessionId))throw Error('索引配置或来源已变化，丢弃过期分段')
   }
   if(!plans.size){if(firstFailure&&reportSourceFailure)throw firstFailure;return}
+  if(archivedSessions.size && sources.some(source=>archivedSessions.has(source.sessionId)))throw Error('索引来源已永久删除')
   db.exec('BEGIN')
   try {
     for (const [source,{sourceHash,ranges}] of plans) {
@@ -387,8 +469,7 @@ async function authorizedWorldbookKeys(workspace:string,keys:readonly string[]):
       const bookVersion=JSON.parse(ref.id)[0] as string,identity=JSON.stringify([ref.session,bookVersion])
       let current=checks.get(identity)
       if(!current){current=sourceActive('',{bookId:ref.session,bookVersion});checks.set(identity,current)}
-      if(await current){allowed.add(key);break}
-      db.prepare('DELETE FROM sources WHERE workspace=? AND session=? AND id=?').run(workspace,ref.session,ref.id)
+      if(await current&&!retiredBooks.has(ref.session)){allowed.add(key);break}
       spaces.get(workspace)?.worldbookBooks?.delete(ref.session)
     }
   }
@@ -396,6 +477,8 @@ async function authorizedWorldbookKeys(workspace:string,keys:readonly string[]):
 }
 async function dispatch(message: WorkerRequest,signal?:AbortSignal): Promise<unknown> {
   const workspace=message.workspace??''
+  if(message.action==='purge-archive')return purgeArchive(message.archive!)
+  assertArchiveCurrent(message)
   if(['sync','status','query'].includes(message.action))importLegacy(message)
   if(message.action==='reset'){if(message.workspace)spaces.delete(message.workspace);else spaces.clear();releaseUnusedLocal();return true}
   if(message.action==='configure') {
@@ -463,7 +546,7 @@ async function dispatch(message: WorkerRequest,signal?:AbortSignal): Promise<unk
   if(message.action==='worldbook-query') {
     const p=spaces.get(workspace)!.provider,space=spaceOf(p,workspace),queryHash=hash(message.query!),epoch=indexEpochs.get(workspace)??0,
       cacheKey=space+':'+queryHash,callId=hash(JSON.stringify([message.callId,space,queryHash])),vectorKey='query:'+callId
-    let query=queryCache.get(cacheKey)
+    let query=queryCache.get(cacheKey)?.vector
     const saved=db.prepare('SELECT data FROM vectors WHERE space=? AND key=?').get(space,vectorKey) as {data:Uint8Array}|undefined
     if(!query&&saved)query=Array.from(new Float32Array(saved.data.buffer,saved.data.byteOffset,saved.data.byteLength/4))
     if(!query) {
@@ -478,6 +561,7 @@ async function dispatch(message: WorkerRequest,signal?:AbortSignal): Promise<unk
           try {
             const vector=(await encode(p,[message.query!],'query',workspace,message.sessionId!,30000,{signal,callId}))[0]!
             signal?.throwIfAborted()
+            assertArchiveCurrent(message)
             if((indexEpochs.get(workspace)??0)!==epoch)throw Error('世界书索引已清空，丢弃过期查询')
             db.prepare('INSERT OR REPLACE INTO vectors VALUES(?,?,?)').run(space,vectorKey,Buffer.from(Float32Array.from(vector).buffer))
             call.status='completed';return vector
@@ -489,8 +573,9 @@ async function dispatch(message: WorkerRequest,signal?:AbortSignal): Promise<unk
       query=await pending
     }
     signal?.throwIfAborted()
+    assertArchiveCurrent(message)
     if((indexEpochs.get(workspace)??0)!==epoch)throw Error('世界书索引已清空，丢弃过期查询')
-    queryCache.set(cacheKey,query)
+    queryCache.set(cacheKey,{vector:query,sessionId:message.sessionId})
     if(queryCache.size>128)queryCache.delete(queryCache.keys().next().value!)
     const scored=new Map<string,number>()
     for(const source of message.worldbookSources??[]) {
@@ -563,9 +648,10 @@ async function dispatch(message: WorkerRequest,signal?:AbortSignal): Promise<unk
           const stored=findVector.get(space,key) as {data:Uint8Array}|undefined
           if(!stored){seen.set(key,null);continue}
           if(!query){
-            query=queryCache.get(cacheKey)??(await encode(p,[message.query!],'query',workspace,message.sessionId!,3000))[0]!
+            query=queryCache.get(cacheKey)?.vector??(await encode(p,[message.query!],'query',workspace,message.sessionId!,3000))[0]!
+            assertArchiveCurrent(message)
             if((indexEpochs.get(workspace)??0)!==epoch)throw Error('向量索引已清空或重建，请重新查询')
-            queryCache.delete(cacheKey);queryCache.set(cacheKey,query)
+            queryCache.delete(cacheKey);queryCache.set(cacheKey,{vector:query,sessionId:message.sessionId})
             if(queryCache.size>128)queryCache.delete(queryCache.keys().next().value!)
           }
           const invalid=()=>Object.assign(Error('已保存向量的数据格式或维度无效，请重建索引'),{code:'EMBEDDING_INDEX_INVALID'})

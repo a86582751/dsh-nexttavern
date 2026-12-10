@@ -50,4 +50,5 @@ export interface WorkerRequest {
   worldbookSources?:readonly WorldbookVectorSourceV1[]
   callId?:string
   threshold?:number
+  archive?:{sessionIds:readonly string[];bookIds:readonly string[];storyWorkspace?:string}
 }

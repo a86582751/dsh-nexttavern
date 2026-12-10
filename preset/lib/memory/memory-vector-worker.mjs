@@ -11,7 +11,7 @@ import { onlineEmbedding, onlineEmbeddingProfile, validateVectors } from './memo
 const home = resolve(process.argv[2]);
 mkdirSync(home, { recursive: true, mode: 0o700 });
 const db = new DatabaseSync(join(home, 'vectors.sqlite'));
-db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+db.exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA secure_delete=ON;
 CREATE TABLE IF NOT EXISTS metadata(version INTEGER NOT NULL);
 INSERT INTO metadata SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM metadata);
 CREATE TABLE IF NOT EXISTS vectors(space TEXT,key TEXT,data BLOB,PRIMARY KEY(space,key));
@@ -34,6 +34,7 @@ if (db.prepare('SELECT 1 FROM local_chunk_plans WHERE version<>1 LIMIT 1').get()
     throw Error('Unsupported local chunk plan schema');
 db.exec('CREATE INDEX IF NOT EXISTS local_chunk_plan_content ON local_chunk_plans(workspace,space,sourceHash) WHERE error IS NULL');
 const hash = (value) => createHash('sha256').update(value).digest('hex');
+const archivedSessions = new Set(), retiredBooks = new Set(), archivedStorySpaces = new Set();
 const spaces = new Map();
 let sourceCheckSerial = 0;
 const sourceChecks = new Map();
@@ -112,6 +113,87 @@ function registerSpace(p, workspace) {
     return space;
 }
 const indexEpochs = new Map();
+function archiveCurrent(message) {
+    return !(message.sessionId && archivedSessions.has(message.sessionId))
+        && !(message.guardOwner && archivedSessions.has(message.guardOwner))
+        && !(message.workspace && archivedStorySpaces.has(message.workspace))
+        && !(archivedSessions.size && message.sources?.some(source => archivedSessions.has(source.sessionId)))
+        && !(retiredBooks.size && message.worldbookSources?.some(source => retiredBooks.has(source.bookId)));
+}
+function assertArchiveCurrent(message) {
+    if (!archiveCurrent(message))
+        throw new DOMException('检索来源已永久删除', 'AbortError');
+}
+function purgeArchive({ sessionIds, bookIds, storyWorkspace }) {
+    for (const id of sessionIds)
+        archivedSessions.add(id);
+    for (const id of bookIds)
+        retiredBooks.add(id);
+    if (storyWorkspace) {
+        archivedStorySpaces.add(storyWorkspace);
+        indexEpochs.set(storyWorkspace, (indexEpochs.get(storyWorkspace) ?? 0) + 1);
+        spaces.delete(storyWorkspace);
+        releaseUnusedLocal();
+    }
+    for (const config of spaces.values())
+        for (const id of bookIds)
+            config.worldbookBooks?.delete(id);
+    const sessions = JSON.stringify(sessionIds), books = JSON.stringify(bookIds), story = storyWorkspace ?? null;
+    const storySpaces = new Set(db.prepare('SELECT space FROM spaces WHERE workspace=?').all(story).map(row => row.space));
+    // The shared worldbook workspace stores exact book IDs in sources.session.
+    // Its jobs.owner is only the billing session, including jobs for library books.
+    const ownedSource = `workspace=? OR (
+    CASE WHEN workspace IN (SELECT workspace FROM archive_worldbook)
+      THEN session IN (SELECT value FROM json_each(?))
+      ELSE session IN (SELECT value FROM json_each(?)) END)`;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+        db.exec(`
+      CREATE TEMP TABLE archive_worldbook AS SELECT DISTINCT workspace FROM spaces
+        WHERE CASE WHEN json_valid(recipe) THEN json_extract(recipe,'$.preprocessing.version')='worldbook-entry-v1' END;
+      CREATE TEMP TABLE archive_keys(workspace TEXT,key TEXT,PRIMARY KEY(workspace,key)) WITHOUT ROWID;
+    `);
+        db.prepare(`INSERT OR IGNORE INTO archive_keys SELECT workspace,key FROM sources WHERE ${ownedSource}`).run(story, books, sessions);
+        db.prepare(`INSERT OR IGNORE INTO archive_keys SELECT workspace,key FROM jobs
+      WHERE owner IN (SELECT value FROM json_each(?)) AND workspace NOT IN (SELECT workspace FROM archive_worldbook)`).run(sessions);
+        db.prepare(`DELETE FROM sources WHERE ${ownedSource}`).run(story, books, sessions);
+        db.prepare(`DELETE FROM local_chunk_plans WHERE workspace=? OR session IN (SELECT value FROM json_each(?))`).run(story, sessions);
+        // A content key remains reusable while another source in its workspace owns it.
+        db.exec(`DELETE FROM archive_keys WHERE EXISTS (
+      SELECT 1 FROM sources WHERE sources.workspace=archive_keys.workspace AND sources.key=archive_keys.key)`);
+        db.prepare(`DELETE FROM vectors WHERE (space,key) IN (
+      SELECT spaces.space,archive_keys.key FROM archive_keys JOIN spaces USING(workspace)
+      UNION
+      SELECT jobs.space,jobs.key FROM archive_keys JOIN jobs USING(workspace,key)
+      UNION
+      SELECT spaces.space,'query:'||calls.id FROM calls JOIN spaces
+        ON spaces.workspace=json_extract(calls.data,'$.workspaceId')
+        WHERE spaces.workspace IN (SELECT workspace FROM archive_worldbook)
+          AND json_extract(calls.data,'$.purpose')='query'
+          AND json_extract(calls.data,'$.ownerSessionId') IN (SELECT value FROM json_each(?))
+    ) OR space IN (SELECT space FROM spaces WHERE workspace=? UNION SELECT space FROM jobs WHERE workspace=?)`).run(sessions, story, story);
+        db.prepare(`DELETE FROM jobs WHERE workspace=? OR (workspace,key) IN (SELECT workspace,key FROM archive_keys)`).run(story);
+        db.prepare(`UPDATE jobs SET owner=NULL WHERE owner IN (SELECT value FROM json_each(?))`).run(sessions);
+        db.prepare('DELETE FROM spaces WHERE workspace=?').run(story);
+        db.prepare('DELETE FROM conversation_scope WHERE workspace=?').run(story);
+        db.exec('DROP TABLE archive_worldbook; DROP TABLE archive_keys; COMMIT');
+    }
+    catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+    }
+    for (const [key, entry] of queryCache)
+        if ((entry.sessionId && archivedSessions.has(entry.sessionId)) ||
+            storySpaces.has(key.slice(0, key.indexOf(':'))))
+            queryCache.delete(key);
+    // Earlier workers could leave removed job text in freed pages. Secure-delete
+    // covers subsequent writes, and checkpoint truncation removes pre-delete WAL frames.
+    if (db.prepare('PRAGMA user_version').get().user_version === 0)
+        db.exec('VACUUM; PRAGMA user_version=1');
+    if (db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy)
+        throw Error('向量数据库仍有读取者，无法完成永久删除');
+    return true;
+}
 function staleIndex(p, workspace) {
     const fingerprint = spaceOf(p, workspace);
     if (db.prepare('SELECT 1 FROM vectors WHERE space=? LIMIT 1').get(fingerprint))
@@ -369,8 +451,10 @@ async function pump() {
                 config.enabled = false;
                 continue;
             }
-            for (const row of batch)
-                db.prepare("UPDATE jobs SET status='running' WHERE workspace=? AND space=? AND key=?").run(workspace, space, row.key);
+            const claim = db.prepare("UPDATE jobs SET status='running' WHERE workspace=? AND space=? AND key=? AND status='queued'");
+            batch = batch.filter(row => claim.run(workspace, space, row.key).changes !== 0);
+            if (!batch.length)
+                continue;
             try {
                 const vectors = await encode(config.provider, batch.map(r => r.text), 'index', workspace, batch[0].owner, largeLocal ? 60000 : 30000);
                 if (config.guardOwner && !(await sourceActive(config.guardOwner)))
@@ -386,9 +470,12 @@ async function pump() {
                 db.exec('BEGIN');
                 try {
                     batch.forEach((row, i) => {
+                        // A permanent archive can remove the job while inference is in flight.
+                        const clear = db.prepare("UPDATE jobs SET status='done',error=NULL,text='' WHERE workspace=? AND space=? AND key=? AND status='running'");
+                        if (clear.run(workspace, space, row.key).changes === 0)
+                            return;
                         const vector = Float32Array.from(vectors[i]);
                         db.prepare('INSERT OR IGNORE INTO vectors VALUES(?,?,?)').run(space, row.key, Buffer.from(vector.buffer));
-                        db.prepare("UPDATE jobs SET status='done',error=NULL,text='' WHERE workspace=? AND space=? AND key=?").run(workspace, space, row.key);
                     });
                     db.exec('COMMIT');
                 }
@@ -402,7 +489,7 @@ async function pump() {
                     continue;
                 const message = String(error.message).slice(0, 160);
                 for (const row of batch)
-                    db.prepare("UPDATE jobs SET status=?,error=? WHERE workspace=? AND space=? AND key=?").run(/超时|fetch|aborted|timeout/i.test(message) ? 'unknown' : 'failed', message, workspace, space, row.key);
+                    db.prepare("UPDATE jobs SET status=?,error=? WHERE workspace=? AND space=? AND key=? AND status='running'").run(/超时|fetch|aborted|timeout/i.test(message) ? 'unknown' : 'failed', message, workspace, space, row.key);
             }
         }
     }
@@ -423,7 +510,8 @@ async function sync(workspace, sources, billingSession, retry = false, reportSou
     const epoch = indexEpochs.get(workspace) ?? 0;
     const plans = new Map();
     let firstFailure;
-    const current = () => spaces.get(workspace) === config && (indexEpochs.get(workspace) ?? 0) === epoch;
+    const current = () => spaces.get(workspace) === config && (indexEpochs.get(workspace) ?? 0) === epoch
+        && !(billingSession && archivedSessions.has(billingSession));
     for (const source of sources) {
         const sourceHash = config.provider.kind === 'local' ? hash(source.text) : source.hash;
         try {
@@ -443,20 +531,22 @@ async function sync(workspace, sources, billingSession, retry = false, reportSou
             plans.set(source, { sourceHash, ranges });
         }
         catch (error) {
-            if (!current() || config.provider.kind !== 'local')
+            if (!current() || archivedSessions.has(source.sessionId) || config.provider.kind !== 'local')
                 throw error;
             db.prepare('INSERT OR REPLACE INTO local_chunk_plans VALUES(?,?,?,?,1,?,NULL,?)')
                 .run(workspace, space, source.sessionId, source.id, sourceHash, String(error.message).slice(0, 160));
             firstFailure ??= error;
         }
-        if (!current())
-            throw Error('索引配置已变化，丢弃过期分段');
+        if (!current() || archivedSessions.has(source.sessionId))
+            throw Error('索引配置或来源已变化，丢弃过期分段');
     }
     if (!plans.size) {
         if (firstFailure && reportSourceFailure)
             throw firstFailure;
         return;
     }
+    if (archivedSessions.size && sources.some(source => archivedSessions.has(source.sessionId)))
+        throw Error('索引来源已永久删除');
     db.exec('BEGIN');
     try {
         for (const [source, { sourceHash, ranges }] of plans) {
@@ -548,11 +638,10 @@ async function authorizedWorldbookKeys(workspace, keys) {
                 current = sourceActive('', { bookId: ref.session, bookVersion });
                 checks.set(identity, current);
             }
-            if (await current) {
+            if (await current && !retiredBooks.has(ref.session)) {
                 allowed.add(key);
                 break;
             }
-            db.prepare('DELETE FROM sources WHERE workspace=? AND session=? AND id=?').run(workspace, ref.session, ref.id);
             spaces.get(workspace)?.worldbookBooks?.delete(ref.session);
         }
     }
@@ -560,6 +649,9 @@ async function authorizedWorldbookKeys(workspace, keys) {
 }
 async function dispatch(message, signal) {
     const workspace = message.workspace ?? '';
+    if (message.action === 'purge-archive')
+        return purgeArchive(message.archive);
+    assertArchiveCurrent(message);
     if (['sync', 'status', 'query'].includes(message.action))
         importLegacy(message);
     if (message.action === 'reset') {
@@ -654,7 +746,7 @@ async function dispatch(message, signal) {
     }
     if (message.action === 'worldbook-query') {
         const p = spaces.get(workspace).provider, space = spaceOf(p, workspace), queryHash = hash(message.query), epoch = indexEpochs.get(workspace) ?? 0, cacheKey = space + ':' + queryHash, callId = hash(JSON.stringify([message.callId, space, queryHash])), vectorKey = 'query:' + callId;
-        let query = queryCache.get(cacheKey);
+        let query = queryCache.get(cacheKey)?.vector;
         const saved = db.prepare('SELECT data FROM vectors WHERE space=? AND key=?').get(space, vectorKey);
         if (!query && saved)
             query = Array.from(new Float32Array(saved.data.buffer, saved.data.byteOffset, saved.data.byteLength / 4));
@@ -672,6 +764,7 @@ async function dispatch(message, signal) {
                     try {
                         const vector = (await encode(p, [message.query], 'query', workspace, message.sessionId, 30000, { signal, callId }))[0];
                         signal?.throwIfAborted();
+                        assertArchiveCurrent(message);
                         if ((indexEpochs.get(workspace) ?? 0) !== epoch)
                             throw Error('世界书索引已清空，丢弃过期查询');
                         db.prepare('INSERT OR REPLACE INTO vectors VALUES(?,?,?)').run(space, vectorKey, Buffer.from(Float32Array.from(vector).buffer));
@@ -691,9 +784,10 @@ async function dispatch(message, signal) {
             query = await pending;
         }
         signal?.throwIfAborted();
+        assertArchiveCurrent(message);
         if ((indexEpochs.get(workspace) ?? 0) !== epoch)
             throw Error('世界书索引已清空，丢弃过期查询');
-        queryCache.set(cacheKey, query);
+        queryCache.set(cacheKey, { vector: query, sessionId: message.sessionId });
         if (queryCache.size > 128)
             queryCache.delete(queryCache.keys().next().value);
         const scored = new Map();
@@ -813,11 +907,12 @@ async function dispatch(message, signal) {
                         continue;
                     }
                     if (!query) {
-                        query = queryCache.get(cacheKey) ?? (await encode(p, [message.query], 'query', workspace, message.sessionId, 3000))[0];
+                        query = queryCache.get(cacheKey)?.vector ?? (await encode(p, [message.query], 'query', workspace, message.sessionId, 3000))[0];
+                        assertArchiveCurrent(message);
                         if ((indexEpochs.get(workspace) ?? 0) !== epoch)
                             throw Error('向量索引已清空或重建，请重新查询');
                         queryCache.delete(cacheKey);
-                        queryCache.set(cacheKey, query);
+                        queryCache.set(cacheKey, { vector: query, sessionId: message.sessionId });
                         if (queryCache.size > 128)
                             queryCache.delete(queryCache.keys().next().value);
                     }
