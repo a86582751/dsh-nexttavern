@@ -4,8 +4,9 @@ import { taskHash, isInlinePending, decodeTaskRecord, untilAborted } from './tav
 export { taskHash, isInlinePending, decodeTaskRecord };
 import { TaskValidationError, taskValidationFailure, FAILURE_LABELS, taskFailureDetails, isTaskRequestRejection, withTavernLock, nativeTaskOutputBudget } from './tavern-task-support.js';
 import { PURPOSES, selectedMainRoute, createModelPolicy } from './tavern-model-policy.js';
+import { isTavernTaskRecordKey, readTavernTaskLocatorAddress, tavernTaskLocatorKey, tavernTaskRecordPrefixes } from './roleplay-storage.js';
 export { TaskValidationError, taskValidationFailure, FAILURE_LABELS, taskFailureDetails, withTavernLock, nativeTaskOutputBudget, PURPOSES, selectedMainRoute, createModelPolicy };
-import { storedTask, executableTask, taskObject } from './tavern-task-types.js';
+import { storedTask, executableTask, taskObject, isTelemetryJob, taskRecordOwner, taskLocatorChildren } from './tavern-task-types.js';
 const copy = (value) => value == null ? value : structuredClone(value);
 function batchEntries(raw, field) {
     if (raw == null)
@@ -28,6 +29,80 @@ function taskResultText(result, format) {
 import { InlinePending, awaitTaskAdmissions, taskPhaseMessage, inlineTaskInstruction, inlineTaskMessages, taskStorySeqs, retireCompletedTaskContexts, internalTaskSeqs, tavernTaskToolBoundary, maintenanceTaskInputs } from './tavern-task-context.js';
 export { InlinePending, awaitTaskAdmissions, taskPhaseMessage, inlineTaskInstruction, inlineTaskMessages, taskStorySeqs, retireCompletedTaskContexts, internalTaskSeqs, tavernTaskToolBoundary };
 const keyOf = (id) => `tavern_job__${id}`;
+const cardWorkflowPrefix = 'tavern_cardjob__';
+const activityKey = isTavernTaskRecordKey;
+/** Only actual task writers use this table view. Locate ownership before
+ * publishing the body so an interrupted write cannot hide an admitted task. */
+export function createTavernTaskRecordOwner(table, withSource) {
+    const enabled = !!table.keys && !!table.keysPrefix;
+    const publications = new Map();
+    let repairs = Promise.resolve();
+    function locate(key, value) {
+        if (!enabled || !isTavernTaskRecordKey(key))
+            return undefined;
+        const owner = taskRecordOwner(value);
+        if (!owner)
+            return undefined;
+        const child = taskObject(value)?.childSessionId;
+        return { key: tavernTaskLocatorKey(owner, key), owner, ...typeof child === 'string' && child ? { child } : {} };
+    }
+    function missing(location) {
+        const previous = table.get(location.key);
+        return !previous || !!location.child && !taskLocatorChildren(previous).includes(location.child);
+    }
+    async function writeLocation(location) {
+        const old = table.get(location.key);
+        const children = taskLocatorChildren(old);
+        if (old && (!location.child || children.includes(location.child)))
+            return;
+        const row = { schemaVersion: 1, encoding: 'tavern-task-locator-v1',
+            ...location.child ? { children: [...children, location.child] } : {} };
+        await table.put(location.key, row);
+    }
+    function put(key, value) {
+        const location = locate(key, value);
+        if (!location)
+            return table.put(key, value);
+        // Archive waits for admitted task writers, including updates to an
+        // existing body. A late completion must not recreate an unlinked job.
+        if (!publications.has(key) && !missing(location))
+            return withSource(location.owner, async () => table.put(key, value));
+        return publish(location, key, value);
+    }
+    async function publish(location, key, value) {
+        publications.set(key, (publications.get(key) ?? 0) + 1);
+        try {
+            return await withSource(location.owner, () => withTavernLock(table, key, async () => {
+                await writeLocation(location);
+                return await table.put(key, value);
+            }));
+        }
+        finally {
+            const remaining = publications.get(key) - 1;
+            if (remaining)
+                publications.set(key, remaining);
+            else
+                publications.delete(key);
+        }
+    }
+    function recoverTaskLocator(key, value) {
+        const location = locate(key, value);
+        if (!location)
+            return;
+        // An older opaque address is already read once to establish ownership.
+        // Keep only the compact facts in the optional recovery queue.
+        repairs = repairs.then(() => withSource(location.owner, () => withTavernLock(table, key, async () => {
+            if (table.keysPrefix?.(key).next().value === key)
+                await writeLocation(location);
+        }))).catch(() => { });
+    }
+    return { table: new Proxy(table, { get(target, property) {
+                if (property === 'put')
+                    return put;
+                const value = Reflect.get(target, property, target);
+                return typeof value === 'function' ? value.bind(target) : value;
+            } }), recoverTaskLocator, whenRecovered: () => repairs };
+}
 const terminal = new Set(['completed', 'cancelled', 'stale', 'failed']);
 const privateCharacterTask = (kind) => kind === 'character' || kind === 'character-perception' || kind === 'character-offscreen';
 /**
@@ -35,7 +110,7 @@ const privateCharacterTask = (kind) => kind === 'character' || kind === 'charact
  * a future main-loop step: it persists and yields InlinePending to the stage
  * controller. Only native, independently executing children may be awaited.
  */
-export function createTavernTasks({ table, policy, subagents, isCurrent = () => true, isHistoricalResultCurrent, canPublishResult, observeRecords, inspectAuthorGeneration, auxiliaryInstructions }) {
+export function createTavernTasks({ table, policy, subagents, isCurrent = () => true, isHistoricalResultCurrent, canPublishResult, observeRecords, recoverTaskLocator, inspectAuthorGeneration, auxiliaryInstructions }) {
     const nativeResults = new WeakMap();
     const nativeResult = (id, generation) => { const token = {}; nativeResults.set(token, { id, generation }); return token; };
     const liveHistoricalResult = (session, job) => job.background === true && job.status === 'running'
@@ -44,63 +119,216 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
     const validators = new Map();
     const running = new Map(), controllers = new Map(), locks = new Map(), batches = new Map(), admissions = new Map(), holds = new Map();
     // Character inputs and lifecycle remain private to their owner.
-    const list = (session) => [...(table.entriesPrefix?.('tavern_job__') ?? table.entries())]
-        .flatMap(([key, value]) => { const job = key.startsWith('tavern_job__') ? storedTask(value) : null; return job?.sessionId === session.id && !privateCharacterTask(job.kind) ? [copy(job)] : []; });
-    // Only the Domain owns these rows. The index retains membership and original
-    // insertion order; every consumer still reads the current record and applies
-    // its own execution/source contract. Completed history is not a hot query.
-    const positions = new Map(), members = new Map(), activeBySession = new Map();
-    let nextPosition = 0, indexReady = false, closed = false;
+    function* sessionRecords(session) {
+        for (const [, value] of activityRows(session.id, 'tavern_job__', false)) {
+            const job = storedTask(value);
+            if (job?.sessionId === session.id && !privateCharacterTask(job.kind))
+                yield job;
+        }
+    }
+    const list = (session) => [...sessionRecords(session)].map(copy);
+    const time = (value) => typeof value === 'number' && Number.isFinite(value) ? value : null;
+    function recentBackgroundJobs(session) {
+        return [...sessionRecords(session)].filter(job => job.background === true)
+            .sort((a, b) => (time(b.updatedAt) ?? time(b.failedAt) ?? time(b.createdAt) ?? 0)
+            - (time(a.updatedAt) ?? time(a.failedAt) ?? time(a.createdAt) ?? 0)).slice(0, 8).map(job => {
+            const createdAt = time(job.createdAt), startedAt = time(job.startedAt), finishedAt = time(job.completedAt) ?? time(job.failedAt);
+            const from = startedAt ?? createdAt;
+            const failure = job.status === 'failed' ? taskFailureDetails(job.failure ?? job.error) : null;
+            return { id: job.id, kind: job.kind, purpose: job.input?.taskStage === 'background-notes' ? 'director-notes' : job.kind,
+                status: job.status, execution: job.execution ?? null, provider: job.actualRoute?.provider ?? null,
+                model: job.actualRoute?.model ?? null, createdAt, startedAt, finishedAt,
+                durationMs: from !== null && finishedAt !== null ? Math.max(0, finishedAt - from) : null,
+                failure: failure ? { category: failure.category, label: failure.label, code: failure.code, status: failure.status } : null };
+        });
+    }
+    const positions = new Map(), members = new Map(), recordsBySession = new Map();
+    const childMembers = new Map(), recordsByChild = new Map();
+    const compactLocators = new Map();
+    const childObservers = new Set();
+    const taskRows = () => table.entriesPrefix?.(tavernTaskRecordPrefixes) ?? table.entries();
+    let nextPosition = 0, indexReady = false, childrenReady = false, closed = false;
     function removeMember(key) {
         const sessionId = members.get(key);
         if (sessionId === undefined)
             return;
-        const keys = activeBySession.get(sessionId);
+        const keys = recordsBySession.get(sessionId);
         keys.delete(key);
         members.delete(key);
         if (!keys.size)
-            activeBySession.delete(sessionId);
+            recordsBySession.delete(sessionId);
     }
-    function indexRecord(key, value) {
+    function removeChildMember(key, old) {
+        removeChildAddress(key, old.child);
+        childMembers.delete(key);
+    }
+    function removeChildAddress(key, child) {
+        const keys = recordsByChild.get(child);
+        keys?.delete(key);
+        if (!keys?.size)
+            recordsByChild.delete(child);
+    }
+    function addChildAddress(key, child) {
+        let keys = recordsByChild.get(child);
+        if (!keys)
+            recordsByChild.set(child, keys = new Set());
+        keys.add(key);
+    }
+    function indexChild(key, value, notify) {
+        const old = childMembers.get(key), child = taskObject(value)?.childSessionId;
+        if (typeof child !== 'string' || !child || !isTelemetryJob(value)) {
+            if (old)
+                removeChildMember(key, old);
+            return;
+        }
+        const owner = value.sessionId ?? value.branchId;
+        if (old?.child === child && old.id === value.id && old.owner === owner)
+            return;
+        if (old)
+            removeChildMember(key, old);
+        addChildAddress(key, child);
+        childMembers.set(key, { child, id: value.id, owner });
+        // Older stream receipts keep their historical job IDs. Only a new
+        // association needs reconciliation with already accepted calls.
+        if (notify)
+            for (const observe of childObservers)
+                observe(child);
+    }
+    function indexRecord(key, value, notify = false) {
+        indexChild(key, value, notify);
+        // Deterministic card workflows have their own execution schema. Only
+        // their owner and status participate in the shared activity index.
+        const job = key.startsWith(cardWorkflowPrefix) ? taskObject(value) : storedTask(value);
+        const owner = typeof job?.sessionId === 'string' ? job.sessionId : isTelemetryJob(value) ? taskRecordOwner(value) : undefined;
+        indexAddress(key, owner, typeof job?.status === 'string' ? !terminal.has(job.status) : false);
+    }
+    function indexAddress(key, owner, active) {
         removeMember(key);
         if (!positions.has(key))
             positions.set(key, nextPosition++);
-        const job = storedTask(value);
-        if (!job || terminal.has(job.status))
+        if (!owner)
             return;
-        let keys = activeBySession.get(job.sessionId);
+        let keys = recordsBySession.get(owner);
         if (!keys)
-            activeBySession.set(job.sessionId, keys = new Map());
-        keys.set(key, positions.get(key));
-        members.set(key, job.sessionId);
+            recordsBySession.set(owner, keys = new Map());
+        keys.set(key, { order: positions.get(key), active });
+        members.set(key, owner);
     }
     const stopObserving = observeRecords?.(change => {
-        if (!indexReady || change.table !== 'branch')
+        if (change.table !== 'branch' || !activityKey(change.key))
             return;
         if (change.operation === 'deleted') {
+            const child = childMembers.get(change.key);
+            if (child)
+                removeChildMember(change.key, child);
+            const locator = compactLocators.get(change.key);
+            if (locator && childrenReady)
+                for (const candidate of taskLocatorChildren(table.get(locator)))
+                    removeChildAddress(change.key, candidate);
+            compactLocators.delete(change.key);
             removeMember(change.key);
             positions.delete(change.key);
         }
-        else
-            indexRecord(change.key, change.value);
-    });
-    function activeRecords(session, taskKeysOnly) {
-        if (!observeRecords || closed)
-            return taskKeysOnly ? list(session).filter(job => !terminal.has(job.status))
-                : [...table.entries()].flatMap(([, value]) => {
-                    const job = storedTask(value);
-                    return job?.sessionId === session.id && !terminal.has(job.status) ? [job] : [];
-                });
-        if (!indexReady) {
-            for (const [key, value] of table.entries())
-                indexRecord(key, value);
-            indexReady = true;
+        else if (indexReady)
+            indexRecord(change.key, change.value, true);
+        else {
+            // A direct player request may use jobs published in this process without
+            // opening the archived task ledger.
+            if (!positions.has(change.key))
+                positions.set(change.key, nextPosition++);
+            indexChild(change.key, change.value, true);
         }
-        const keys = [...(activeBySession.get(session.id) ?? [])].sort((left, right) => left[1] - right[1]), jobs = [];
-        for (const [key] of keys) {
-            if (taskKeysOnly && !key.startsWith('tavern_job__'))
+    });
+    function seedActivityIndex() {
+        if (indexReady)
+            return;
+        // Restore physical ordering for live writes observed before the seed.
+        positions.clear();
+        nextPosition = 0;
+        if (table.keys && recoverTaskLocator) {
+            const keys = [...table.keys()], owners = new Map();
+            for (const locator of keys) {
+                const address = readTavernTaskLocatorAddress(locator);
+                if (!address)
+                    continue;
+                const current = owners.get(address.taskKey);
+                owners.set(address.taskKey, current === undefined ? { owner: address.sessionId, locator } : null);
+            }
+            for (const key of keys) {
+                if (!activityKey(key))
+                    continue;
+                const address = owners.get(key);
+                if (address) {
+                    compactLocators.set(key, address.locator);
+                    indexAddress(key, address.owner, undefined);
+                }
+                else {
+                    const value = table.get(key);
+                    indexRecord(key, value);
+                    recoverTaskLocator(key, value);
+                }
+            }
+        }
+        else {
+            for (const [key, value] of taskRows())
+                if (activityKey(key))
+                    indexRecord(key, value);
+        }
+        indexReady = true;
+    }
+    function seedChildIndex() {
+        seedActivityIndex();
+        if (childrenReady)
+            return;
+        for (const [key, locator] of compactLocators)
+            for (const child of taskLocatorChildren(table.get(locator)))
+                addChildAddress(key, child);
+        childrenReady = true;
+    }
+    function* activityRows(sessionId, recordPrefix, activeOnly = true) {
+        const matches = (key) => recordPrefix === undefined ? activityKey(key) : key.startsWith(recordPrefix);
+        if (!observeRecords || closed) {
+            for (const row of recordPrefix === undefined ? taskRows() : table.entriesPrefix?.(recordPrefix) ?? table.entries()) {
+                if (matches(row[0]))
+                    yield row;
+            }
+            return;
+        }
+        seedActivityIndex();
+        const rows = [...(recordsBySession.get(sessionId) ?? [])].filter(([key, row]) => matches(key) && (!activeOnly || row.active !== false));
+        rows.sort(([, left], [, right]) => left.order - right.order);
+        for (const [key, row] of rows) {
+            const value = table.get(key);
+            if (row.active === undefined)
+                indexRecord(key, value);
+            if (taskRecordOwner(value) !== sessionId)
                 continue;
-            const job = storedTask(table.get(key));
+            if (activeOnly && terminal.has(String(taskObject(value)?.status)))
+                continue;
+            yield [key, value];
+        }
+    }
+    const telemetryRecords = {
+        all: () => [...taskRows()].filter(([key]) => activityKey(key)).map(([, value]) => value).filter(isTelemetryJob),
+        byOwner: (sessionId) => [...activityRows(sessionId, undefined, false)]
+            .map(([, value]) => value).filter(isTelemetryJob).filter(job => taskRecordOwner(job) === sessionId),
+        byChild: (child, readArchive) => {
+            if (!observeRecords || closed)
+                return readArchive ? telemetryRecords.all().filter(job => job.childSessionId === child) : [];
+            if (readArchive)
+                seedChildIndex();
+            return [...(recordsByChild.get(child) ?? [])].sort((a, b) => positions.get(a) - positions.get(b))
+                .map(key => table.get(key)).filter(isTelemetryJob).filter(job => job.childSessionId === child);
+        },
+        observeChild: (observe) => {
+            childObservers.add(observe);
+            return () => { childObservers.delete(observe); };
+        },
+    };
+    function activeRecords(session, taskKeysOnly) {
+        const jobs = [];
+        for (const [, value] of activityRows(session.id, taskKeysOnly ? 'tavern_job__' : undefined)) {
+            const job = storedTask(value);
             if (job?.sessionId === session.id && !terminal.has(job.status) && (!taskKeysOnly || !privateCharacterTask(job.kind)))
                 jobs.push(taskKeysOnly ? copy(job) : job);
         }
@@ -569,13 +797,16 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                         : independent
                             ? { ...found, status: 'failed', error: 'INDEPENDENT_TASK_COMPLETION_UNKNOWN',
                                 failure: { code: 'INDEPENDENT_TASK_COMPLETION_UNKNOWN' }, failedAt: Date.now(), updatedAt: Date.now() }
-                            : rubyTask
-                                ? { ...found, status: 'failed', error: 'RUBY_NATIVE_COMPLETION_UNKNOWN',
-                                    failure: { code: 'RUBY_NATIVE_COMPLETION_UNKNOWN' }, failedAt: Date.now(), updatedAt: Date.now() }
-                                : found.background || isolatedCompaction
-                                    ? { ...found, generation: randomUUID(), status: 'queued', recoveredAt: Date.now(), updatedAt: Date.now() }
-                                    : { ...found, generation: randomUUID(), execution: 'inline', actualRoute: copy(found.main), status: 'queued',
-                                        fallback: { from: found.actualRoute, reason: 'runtime-restart', at: Date.now() }, updatedAt: Date.now() };
+                            : found.fallbackToMain === false
+                                ? { ...found, status: 'failed', error: 'TASK_COMPLETION_UNKNOWN',
+                                    failure: { code: 'TASK_COMPLETION_UNKNOWN' }, failedAt: Date.now(), updatedAt: Date.now() }
+                                : rubyTask
+                                    ? { ...found, status: 'failed', error: 'RUBY_NATIVE_COMPLETION_UNKNOWN',
+                                        failure: { code: 'RUBY_NATIVE_COMPLETION_UNKNOWN' }, failedAt: Date.now(), updatedAt: Date.now() }
+                                    : found.background || isolatedCompaction
+                                        ? { ...found, generation: randomUUID(), status: 'queued', recoveredAt: Date.now(), updatedAt: Date.now() }
+                                        : { ...found, generation: randomUUID(), execution: 'inline', actualRoute: copy(found.main), status: 'queued',
+                                            fallback: { from: found.actualRoute, reason: 'runtime-restart', at: Date.now() }, updatedAt: Date.now() };
                 await table.put(key, found);
             }
             if (!found) {
@@ -591,6 +822,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                     ...(isolatedCompaction || independent ? { execution: 'spawn' } : {}),
                     generationOptions: spec.maxTokens === undefined ? {} : { maxTokens: spec.maxTokens },
                     ...(spec.validationFailurePolicy ? { validationFailurePolicy: spec.validationFailurePolicy } : {}),
+                    ...(spec.fallbackToMain === false ? { fallbackToMain: false } : {}),
                     status: 'queued', generation: randomUUID(), progress: { done: 0, total: 1 }, createdAt: Date.now(), updatedAt: Date.now() };
                 await table.put(key, found);
             }
@@ -637,7 +869,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
         // Normal non-main work is admitted for one event-loop turn.  A caller can
         // hold the session gate while it admits a dependent status/decision pair;
         // this never waits for a native result and background memory is excluded.
-        if (!job.background && !isolatedCompaction && !independent && spec.format !== 'workflow') {
+        if (!job.background && !isolatedCompaction && !independent && job.fallbackToMain !== false && spec.format !== 'workflow') {
             const admission = enqueue(session, job, spec);
             await spec.onAdmission?.(copy(job));
             admission.readyForDispatch();
@@ -839,7 +1071,8 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                         return;
                     }
                     const failure = taskFailureDetails(ac.signal.aborted ? ac.signal.reason : error);
-                    terminalFailure = live.background === true || isolatedCompaction || independent || failure.code === 'INVALID_REQUEST';
+                    terminalFailure = live.background === true || live.fallbackToMain === false || isolatedCompaction || independent
+                        || failure.code === 'INVALID_REQUEST';
                     if (terminalFailure) {
                         await table.put(key, { ...live, status: 'failed', failure, error: failure.label, failedAt: Date.now(), updatedAt: Date.now() });
                         return;
@@ -902,7 +1135,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
         };
         return { task: assertCurrent(), assertCurrent };
     }
-    return { list, request, submit, holdBatch, resolveRegisteredCardImport,
+    return { list, recentBackgroundJobs, request, submit, holdBatch, resolveRegisteredCardImport, telemetryRecords,
         async recordAuthorGenerationEffects(session, id, generation, progress, terminalRef) {
             await lock(id, async () => {
                 const job = owned(session, id);
@@ -917,14 +1150,27 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
             });
         },
         active: (session) => activeRecords(session, true),
+        activeCardWorkflowRows: (sessionId) => activityRows(sessionId, cardWorkflowPrefix),
+        cardWorkflowRows: (sessionId) => activityRows(sessionId, cardWorkflowPrefix, false),
+        novelExportRows: (sessionId) => activityRows(sessionId, 'tavern_novel__', false),
         /** Current DATA for a visible context's referenced task. Missing or foreign
          * records preserve the context; this read grants no publication authority. */
         contextJob(session, id) {
             const job = storedTask(table.get(keyOf(id)));
             return job?.id === id && job.sessionId === session.id && !privateCharacterTask(job.kind) ? job : undefined;
         },
-        dispose() { closed = true; stopObserving?.(); positions.clear(); members.clear(); activeBySession.clear(); },
-        activity: (session) => activeRecords(session, false).flatMap(j => ['queued', 'running'].includes(j.status)
+        dispose() {
+            closed = true;
+            stopObserving?.();
+            positions.clear();
+            members.clear();
+            recordsBySession.clear();
+            childMembers.clear();
+            recordsByChild.clear();
+            compactLocators.clear();
+            childObservers.clear();
+        },
+        activity: (session, includePrivate = true) => activeRecords(session, false).flatMap(j => (includePrivate || !privateCharacterTask(j.kind)) && ['queued', 'running'].includes(j.status)
             ? [{ sessionId: j.sessionId, kind: j.kind, status: j.status, execution: j.execution, background: j.background === true, createdAt: j.createdAt }] : []),
         async invalidate(session) {
             for (const job of activeRecords(session, true))

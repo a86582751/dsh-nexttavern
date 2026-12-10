@@ -151,6 +151,8 @@ export interface TaskHostDependencies {
   characterPrivate?:CharacterPrivateTaskHostV1
   storyEntryReader?:ContextStoryEntryReader
   observeRecords?:TaskOptions<HostSession,HostAgent>['observeRecords']
+  recoverTaskLocator?:TaskOptions<HostSession,HostAgent>['recoverTaskLocator']
+  taskTable?:(HostTables & AuthorTables)['branch']
   advancedCard?(session:HostSession):{state:string;characters:{id:string;name:unknown;content:string}[]}
   advancedCardReady?(session:HostSession):boolean
   assertCardWorkflow(session:import('./roleplay-import-types.js').ImportSession,

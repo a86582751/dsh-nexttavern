@@ -52,10 +52,11 @@ var __disposeResources = (this && this.__disposeResources) || (function (Suppres
     return e.name = "SuppressedError", e.error = error, e.suppressed = suppressed, e;
 });
 import { keyOf, sha256, recordSha256 } from './roleplay-data.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 import { eventsOf, surfaceEvents, surfaceEntries } from './roleplay-context.js';
 import { createCharacterCluster } from './character-cluster.js';
 import { createModelPolicy, createTavernTasks, selectedMainRoute, isInlinePending, taskPhaseMessage, taskHash } from './tavern-tasks.js';
-export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranchIsActive, statusFixedContext, taskDependenciesCurrent, taskInstruction, getMaintenanceJob, runStatusObligation, STATUS_SYSTEM, DECISION_SYSTEM, ORGANIZE_WORKER_SYSTEM, inputCurrency, inputCurrencyCurrent, inputHistoricalCurrencyCurrent, inputTaskRecoveryBlockCode, currentTaskClaim, assertCardWorkflow, advancedCard, advancedCardReady, observeRecords, storyEntryReader, characterPrivate, auxiliaryInstructions, }) {
+export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranchIsActive, statusFixedContext, taskDependenciesCurrent, taskInstruction, getMaintenanceJob, runStatusObligation, STATUS_SYSTEM, DECISION_SYSTEM, ORGANIZE_WORKER_SYSTEM, inputCurrency, inputCurrencyCurrent, inputHistoricalCurrencyCurrent, inputTaskRecoveryBlockCode, currentTaskClaim, assertCardWorkflow, advancedCard, advancedCardReady, observeRecords, recoverTaskLocator, taskTable = T.branch, storyEntryReader, characterPrivate, auxiliaryInstructions, }) {
     const continuationTimers = new Set();
     const authorDialogOwners = new Map();
     let disposed = false;
@@ -95,7 +96,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
             bySeq.set(entry.seq, entry);
         return [...bySeq.values()];
     };
-    const cluster = createCharacterCluster({ table: T.branch, subagents: ctx.subagents,
+    const cluster = createCharacterCluster({ table: taskTable, subagents: ctx.subagents,
         privateMemory: characterPrivate,
         rootOf: session => ctx.get('tavernConversations')?.rootOf(session.id) ?? session.id,
         main: (session, agent) => selectedMainRoute(session, agent, ctx.agentDefaultModel.currentSelection()),
@@ -120,7 +121,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
         if (characterPrivate?.enabled(session))
             return characterPrivate.catalog(session).map(character => ({ ...character, content: '' }));
         return advancedCard ? advancedCard(session).characters
-            : [...T.cards.entries()].filter(([key, c]) => key.startsWith(`${session.id}__`) && c?.kind !== 'user' && c?.id !== 'user' && c?.enabled !== false)
+            : [...recordsAtPrefix(T.cards, `${session.id}__`)].filter(([, c]) => c?.kind !== 'user' && c?.id !== 'user' && c?.enabled !== false)
                 .map(([, c]) => ({ id: c.id, name: c.name ?? c.id, content: c.content ?? '' }));
     };
     const clusterLoreVisible = (session, record, before = Infinity) => record.schemaVersion === 1 && surfaceEvents(session).some(e => e.type === 'tool/result' && e.seq < before && !e.data?.error
@@ -199,7 +200,8 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
             && (!source.fixedHash || source.fixedHash === recordSha256(statusFixedContext(session)))
             && taskDependenciesCurrent(T, session.id, source.dependencies);
     }
-    const tavernTasks = createTavernTasks({ table: T.branch, policy: modelPolicy, subagents: ctx.subagents,
+    const tavernTasks = createTavernTasks({ table: taskTable, policy: modelPolicy, subagents: ctx.subagents,
+        recoverTaskLocator,
         auxiliaryInstructions,
         async inspectAuthorGeneration(job) {
             if (typeof job.childSessionId !== 'string' || !job.authorExecution)
@@ -530,7 +532,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
         };
         return { session, job, assertCurrent };
     }
-    async function nativeTask({ session, agent, system, user, promptContext, format = 'json', kind, signal, timeoutMs, maxTokens, validate, source: providedSource, selection, generationKey, tools: allowedTools, taskStage, background = false, executionPolicy, onResult, onAdmission, validationFailurePolicy, }) {
+    async function nativeTask({ session, agent, system, user, promptContext, format = 'json', kind, signal, timeoutMs, maxTokens, validate, source: providedSource, selection, generationKey, tools: allowedTools, taskStage, background = false, executionPolicy, onResult, onAdmission, validationFailurePolicy, fallbackToMain, }) {
         if (!session)
             throw new Error('酒馆任务缺少所属会话');
         const independent = executionPolicy === 'independent';
@@ -600,7 +602,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
             return await tavernTasks.request({
                 session, agent: main, kind, source, input: { system, user, format, taskStage }, promptContext, requestKey,
                 format, signal, timeoutMs, maxTokens, selection, background, executionPolicy, tools: allowedTools,
-                onResult: consumeResult, onAdmission, validationFailurePolicy,
+                onResult: consumeResult, onAdmission, validationFailurePolicy, fallbackToMain,
                 validate: validate ?? (value => {
                     if (format === 'text') {
                         if (typeof value !== 'string' || !value.trim())

@@ -1,4 +1,5 @@
 import { keyOf, textOf } from './roleplay-data.js'
+import { recordsAtPrefix } from './roleplay-storage.js'
 import { adaptationTurns } from '../memory/memory-provenance.js'
 import { eventsOf, surfaceEntries } from './roleplay-context.js'
 import { taskPhaseMessage, withTavernLock } from './tavern-tasks.js'
@@ -183,7 +184,7 @@ export function registerTaskTools({
 
   ctx.effect(() => ctx.tools.register(simpleTool<TaskToolArguments, TaskToolExecution, Promise<unknown>>(
     'rp_history',
-    '查询当前世界线的玩家输入和有效剧情正文，包含已归档旧正文。排除状态、样式、工具和其他世界线。search 按玩家设置使用关键词、语义或混合；可用自然语言描述伏笔或事件，关键词模式用空格分词。search 可选 kind=agreements，按关键词召回导演笔记中已有的人物约定要素及来源；未提取的旧记录仍用普通检索。read 按 seq 与 nextOffset 连续读正文，约定结果可用 evidenceSeq 回读原文。角色私有模式例外：只查询本人知情材料，search仅本人关键词，read用recordId或本人片段seq，不支持全局agreements或全局语义检索。语义相近不等于事实成立。',
+    '查询当前世界线的玩家输入和有效剧情正文，包含已归档旧正文。search 按玩家设置检索，省略 query 可列最近正文；search 可选 kind=agreements 召回已有的人物约定。read 的 seq 必须使用本分支 search 返回的 seq 或约定的 evidenceSeq，分页沿用 nextOffset。seq 是原生事件游标，开场也应先用 search 确认游标。角色私有模式只查询本人知情材料，search 仅本人关键词，read 用 recordId 或本人片段 seq。',
     { type: 'object', properties: {
       action: { type: 'string', enum: ['search', 'read'] }, query: { type: 'string' },
       kind: { type: 'string', enum: ['agreements'], description: '仅 search 使用：查询已有的结构化人物约定；不补写旧记录。' },
@@ -207,7 +208,14 @@ export function registerTaskTools({
       const engine = ctx.get('compaction')
       if (!engine?.history) throw new Error('剧情历史服务尚未就绪')
       if(clusterJob(exec.agent))args={...args,scope:'story',maxChars:Math.min(12000,Math.max(1000,Number(args.maxChars)||6000)),limit:Math.min(8,Math.max(1,Number(args.limit)||5))}
-      const result=await (args.action === 'read' ? engine.historyRead(session, args) : engine.history(session, args))
+      let result
+      try {
+        result=await (args.action === 'read' ? engine.historyRead(session, args) : engine.history(session, args))
+      } catch (error) {
+        if (!(error instanceof Error) || !('code' in error) || error.code!=='STORY_HISTORY_ENTRY_UNAVAILABLE') throw error
+        result={ok:false,code:'STORY_HISTORY_ENTRY_UNAVAILABLE',sessionId:session.id,seq:args.seq??null,
+          error:'该事件不是当前世界线的有效剧情条目，请先检索并使用返回的 seq。',next:{action:'search'}}
+      }
       const current=await sessionOf(exec)
       if(current.id!==session.id||!storyBranchIsActive(current))throw new Error('历史查询授权已失效')
       return result
@@ -246,7 +254,8 @@ export function registerTaskTools({
           const all=surfaceEntries(session),window=T.branch.get(contextWindowKey(session.id))
           const stories=all.filter(e=>e.seq>Number(window?.startSeq??-1))
           const recentTurns=new Set([turn,...all.filter(e=>e.kind==='assistant').slice(-3).map(e=>e.turn)])
-          const lore=[...T.branch.entries()].filter(([key,v])=>key.startsWith(`${session.id}__cluster-lore-`)&&recentTurns.has(v.turn)&&clusterLoreVisible(session,v)).map(([,v])=>v)
+          const lore=[...recordsAtPrefix(T.branch,`${session.id}__cluster-lore-`)]
+            .filter(([,v])=>recentTurns.has(v.turn)&&clusterLoreVisible(session,v)).map(([,v])=>v)
           const notes=ctx.get('compaction')?.directorNotes?.(session)?.text??''
           context={stories,notes,lore:lore as {text:unknown}[],
             core:clusterCore?clusterCore(session):T.rules.get(keyOf(session.id,'spec'))?.core??'',userText:snapshot.userText}

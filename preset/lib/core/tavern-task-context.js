@@ -51,8 +51,11 @@ export function maintenanceTaskInputs(jobs, resident = []) {
                 return text;
             });
     const references = new Map(), sharedContext = [];
+    let parts = [];
+    if (counts.size)
+        parts = typeof resident === 'function' ? resident() : resident;
     for (const [text, count] of counts) {
-        const present = resident.find(part => part.text.includes(text));
+        const present = parts.find(part => part.text.includes(text));
         if (present)
             references.set(text, {
                 currentContextRef: present.name

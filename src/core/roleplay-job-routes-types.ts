@@ -57,6 +57,7 @@ export interface JobRoutesDependencies {
     sessionController: {resolveAgent(id: string): PromiseLike<{agent?: JobRouteAgent} | null | undefined>}
   }
   T: {branch: {get(key: string): unknown; entries(): Iterable<[string, unknown]>;
+    entriesPrefix?(prefix:string):Iterable<[string,unknown]>;
     put(key: string, value: unknown): unknown | PromiseLike<unknown>}}
   resolveRoleplaySession(id: string | null | undefined): Promise<HostSession | null | undefined>
   novelExports: ReturnType<typeof createNovelExports<HostSession, HostAgent | undefined>>

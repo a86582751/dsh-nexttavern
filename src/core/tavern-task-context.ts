@@ -55,14 +55,14 @@ function mapPromptStrings(value: unknown, visit: (text: string) => unknown): unk
         return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mapPromptStrings(item, visit)]));
     return value;
 }
+type ResidentParts = readonly {name:string;text:string}[]
+type ResidentInput = ResidentParts | (() => ResidentParts)
+
 /** Exact leaf equality only. No fuzzy merging of facts, branch IDs or instructions. */
 export function maintenanceTaskInputs(jobs: readonly {
     input?: unknown;
     promptContext?: unknown;
-}[], resident: readonly {
-    name: string;
-    text: string;
-}[] = []) {
+}[], resident: ResidentInput = []) {
     const prompts = jobs.map(checkedPrompt), counts = new Map<string, number>();
     for (const prompt of prompts)
         if (prompt)
@@ -75,8 +75,10 @@ export function maintenanceTaskInputs(jobs: readonly {
         id: string;
         text: string;
     }[] = [];
+    let parts: ResidentParts = [];
+    if (counts.size) parts = typeof resident === 'function' ? resident() : resident;
     for (const [text, count] of counts) {
-        const present = resident.find(part => part.text.includes(text));
+        const present = parts.find(part => part.text.includes(text));
         if (present)
             references.set(text, {
                 currentContextRef: present.name
@@ -317,10 +319,7 @@ export function inlineTaskEnvelope(text: string): unknown {
 export function inlineTaskInstruction(jobs: readonly InlineContextJob[], { sessionId, maxChars = 128000, resident = [] }: {
     sessionId?: string;
     maxChars?: number;
-    resident?: readonly {
-        name: string;
-        text: string;
-    }[];
+    resident?: ResidentInput;
 } = {}) {
     let remaining = Math.max(0, Math.min(128000, Number(maxChars) || 0));
     const eligible = jobs.filter(job => job.execution === 'inline' && ['queued', 'running'].includes(job.status)
@@ -366,10 +365,7 @@ export function inlineTaskInstruction(jobs: readonly InlineContextJob[], { sessi
 export function inlineTaskMessages(session: TaskContextSession, stage: string, jobs: readonly InlineContextJob[], { force = false, maxChars, resident }: {
     force?: boolean;
     maxChars?: number;
-    resident?: readonly {
-        name: string;
-        text: string;
-    }[];
+    resident?: ResidentInput;
 } = {}) {
     const content = inlineTaskInstruction(jobs, {
         sessionId: session.id, maxChars, resident

@@ -3,7 +3,7 @@ import { taskPhaseMessage, taskValidationFailure, isInlinePending } from './tave
 import { isTaskRequestRejection, type TaskFailure } from './tavern-task-support.js'
 import { decodeTavernCard } from './tavern-card.js'
 import {libraryContentDisposition} from './tavern-library-input.js'
-import { createCardAttachmentSources, createMusicAttachmentSources } from './roleplay-card-attachment.js'
+import { createCardAttachmentSources, createMusicAttachmentSources, UploadReceiptUnavailable } from './roleplay-card-attachment.js'
 import { jsonResponse } from './roleplay-state.js'
 import type { CardWorkflowSession } from './roleplay-card-workflow-types.js'
 import type { ContextSession } from './roleplay-context.js'
@@ -30,18 +30,18 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
     fileUploads: ctx.fileUploads, attachments: ctx.attachments})
   const musicSources = createMusicAttachmentSources({T, libraryFor,
     fileUploads: ctx.fileUploads, attachments: ctx.attachments})
-  const latestChildJobs=()=>{
+  const latestChildJobs=(rows:readonly unknown[])=>{
     const latest=new Map<string | undefined, JobRouteRecord>()
-    for(const [key,raw] of T.branch.entries()){
-      if(!key.startsWith('tavern_job__'))continue
+    for(const raw of rows){
       const child=raw as JobRouteRecord,parentId=child.source?.workflowId,previous=latest.get(parentId)
+      if(!parentId)continue
       if(!previous||(child.createdAt??0)-(previous.createdAt??0)>0)latest.set(parentId,child)
     }
     return latest
   }
-  const publicJob=(raw: unknown,children?: ReturnType<typeof latestChildJobs>)=>{
+  const publicJob=(raw: unknown,children:ReturnType<typeof latestChildJobs>)=>{
     const job=raw as JobRouteRecord
-    const child=job.source?.workflowId?null:(children??latestChildJobs()).get(job.id)
+    const child=job.source?.workflowId?null:children.get(job.id)
     const retryHint=ownerRetryHint(job)
     return {id:job.id,parentJobId:job.source?.workflowId??null,kind:job.kind,status:job.status,progress:job.progress,
       execution:child?.execution??job.execution,actualRoute:child?.actualRoute??job.actualRoute,
@@ -73,8 +73,8 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
       const session=await resolveRoleplaySession(body?.sessionId??url.searchParams.get('sessionId'))
       if(!session)return jsonResponse(404,{ok:false,error:'角色扮演会话不存在'})
       if(!body){
-        const jobs=[...cardWorkflows(session),...await novelExports.refresh(session),...tavernTasks.list(session)]
-        const children=jobs.length?latestChildJobs():undefined
+        const tasks=tavernTasks.list(session),jobs=[...cardWorkflows(session),...await novelExports.refresh(session),...tasks]
+        const children=latestChildJobs(tasks)
         return jsonResponse(200,{ok:true,jobs:jobs.map(job=>publicJob(job,children)),
           originalSourceKind:readOriginalSourceKind?.(session)})
       }
@@ -102,7 +102,7 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
         if(novel)job=await novelExports[body.action](session,body.jobId!)
         else if(card){
           const controlled=await controlCardWorkflow(session,card.id,body.action)
-          if(controlled.status==='completed')return jsonResponse(200,{ok:true,job:publicJob(controlled)})
+          if(controlled.status==='completed')return jsonResponse(200,{ok:true,job:publicJob(controlled,latestChildJobs(tavernTasks.list(session)))})
           job=controlled
         }
         else job=await tavernTasks[body.action](session,body.jobId!)
@@ -120,7 +120,7 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
           }else agent!.steer(taskPhaseMessage('management','继续尚未完成的酒馆任务。',
             novel||card?{jobId:job.id,jobKind:novel?'novel-export':card!.kind}:{}))
         }
-        return jsonResponse(200,{ok:true,job:publicJob(job)})
+        return jsonResponse(200,{ok:true,job:publicJob(job,latestChildJobs(tavernTasks.list(session)))})
       }
       if(!['novel-export','card-export','card-import','card-convert'].includes(body.kind))throw new Error('未知任务用途')
       if(body.mode!==undefined&&body.mode!=='original'&&body.mode!=='organized')throw new Error('未知导出模式')
@@ -134,8 +134,11 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
         sourceFile = materialized.sourceFile
       }
       const job=await startExportJob(session,body.kind,agent,sourceFile,body.requestId,body.mode)
-      return jsonResponse(202,{ok:true,job:publicJob(job)})
-    }catch(error){return jsonResponse(400,{ok:false,error:String((error as Error).message)})}
+      return jsonResponse(202,{ok:true,job:publicJob(job,latestChildJobs(tavernTasks.list(session)))})
+    }catch(error){
+      if(error instanceof UploadReceiptUnavailable)return jsonResponse(410,{ok:false,code:error.code,error:error.message})
+      return jsonResponse(400,{ok:false,error:String((error as Error).message)})
+    }
   }}),'roleplay: persistent jobs route')
   ctx.effect(()=>ctx.connection.fetch.register({requestBody:'buffered',path:'/api/roleplay/card-conversion',
     methods:['GET','POST'],fetch:async request=>{

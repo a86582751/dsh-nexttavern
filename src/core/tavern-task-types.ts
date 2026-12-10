@@ -68,6 +68,7 @@ export interface StoredTask {
   validationFailures?: number
   /** A schema proposal is one explicit result, never an automatic repair loop. */
   validationFailurePolicy?:'terminal'
+  fallbackToMain?:false
   [key: string]: unknown
 }
 export interface TaskJob extends StoredTask {
@@ -112,6 +113,7 @@ export interface TaskSpec<S, A> {
   timeoutMs?: number
   selection?: TaskSelection
   validationFailurePolicy?:'terminal'
+  fallbackToMain?:false
   validate?(value: unknown): unknown | PromiseLike<unknown>
   onAdmission?(job: TaskJob): unknown | PromiseLike<unknown>
   onResult?(job: TaskJob): unknown | PromiseLike<unknown>
@@ -127,14 +129,34 @@ export interface TaskChild {
   dispose(): unknown
   localAgent?: {session?: {events?: {type: string; data?: {reason?: unknown}}[]}}
 }
+export interface TavernTaskLocatorV1 {
+  readonly schemaVersion:1
+  readonly encoding:'tavern-task-locator-v1'
+  readonly children?:readonly string[]
+}
+/** The locator only narrows a query. Task ownership and activity always come
+ * from the exact authoritative job body. */
+export function taskRecordOwner(value:unknown):string|undefined {
+  const row=taskObject(value),owner=row?.sessionId??row?.branchId
+  return typeof owner==='string'&&owner?owner:undefined
+}
+export function taskLocatorChildren(value:unknown):readonly string[] {
+  const row=taskObject(value)
+  return row?.schemaVersion===1&&row.encoding==='tavern-task-locator-v1'&&Array.isArray(row.children)
+    ?row.children.filter((child):child is string=>typeof child==='string'&&child.length>0):[]
+}
+export interface TavernTaskRecordTable {
+  get(key:string):unknown
+  entries():Iterable<[string,unknown]>
+  entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>
+  keys?():IterableIterator<string>
+  keysPrefix?(prefix:string):IterableIterator<string>
+  put(key:string,value:unknown):unknown|PromiseLike<unknown>
+}
 export interface TaskOptions<S, A> {
   auxiliaryInstructions?(session:S,kind:string):string|undefined
-  table: {
-    get(key: string): unknown
-    entries(): Iterable<[string, unknown]>
-    entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>
-    put(key: string, value: unknown): unknown | PromiseLike<unknown>
-  }
+  table:TavernTaskRecordTable
+  recoverTaskLocator?(key:string,value:unknown):void
   /** Actual Domain row changes, including writes by other owners. */
   observeRecords?(observe:(change:import('@deepseek-ai/dsh-storage-domain').DomainChanged)=>void):()=>void
   inspectAuthorGeneration?(job:TaskJob):Promise<{
@@ -176,6 +198,69 @@ export interface TaskControl<S, A> {generation: string; controller: AbortControl
 
 export const taskObject = (value: unknown): Record<string, unknown> | undefined =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+
+export interface TelemetryRoute {
+  provider?: unknown
+  model?: unknown
+  reasoningEffort?: unknown
+}
+
+/** Historical usage needs card and novel workflows and branchId-only records
+ * that cannot execute as a current Tavern task. */
+export interface TelemetryJob {
+  id: string
+  sessionId?: string
+  branchId?: string
+  childSessionId?: string
+  childSessionIds?: string[]
+  kind: string
+  status: string
+  createdAt: number
+  startedAt?: number | null
+  completedAt?: number | null
+  failedAt?: number | null
+  generation?: string
+  input?: {taskStage?: string; character?: {name?: string; id?: string}}
+  actualRoute?: TelemetryRoute
+  error?: unknown
+  failure?: {category?: string}
+  progress?: unknown
+  fallback?: {
+    from?: TelemetryRoute
+    to?: TelemetryRoute
+    at?: unknown
+    reason?: string
+    failure?: {category?: string; code?: unknown; status?: unknown}
+  }
+}
+
+export function isTelemetryJob(value: unknown): value is TelemetryJob {
+  const row=taskObject(value)
+  if(!row||!['id','kind','status'].every(key=>typeof row[key]==='string')
+    ||typeof row.createdAt!=='number'||!Number.isFinite(row.createdAt))return false
+  if(['sessionId','branchId','childSessionId','generation'].some(key=>row[key]!==undefined&&typeof row[key]!=='string')
+    ||['startedAt','completedAt','failedAt'].some(key=>row[key]!=null&&(typeof row[key]!=='number'||!Number.isFinite(row[key]))))return false
+  if(row.childSessionIds!==undefined
+    &&(!Array.isArray(row.childSessionIds)||!row.childSessionIds.every(id=>typeof id==='string')))return false
+  if(row.input!==undefined) {
+    const input=taskObject(row.input)
+    if(!input)return false
+    if(input.character!==undefined) {
+      const character=taskObject(input.character)
+      if(!character||['name','id'].some(key=>character[key]!==undefined&&typeof character[key]!=='string'))return false
+    }
+  }
+  if(row.actualRoute!==undefined&&!taskObject(row.actualRoute))return false
+  if(row.fallback!==undefined) {
+    const fallback=taskObject(row.fallback)
+    if(!fallback||['from','to','failure'].some(key=>fallback[key]!==undefined&&!taskObject(fallback[key]))
+      ||fallback.reason!==undefined&&typeof fallback.reason!=='string')return false
+    const failure=taskObject(fallback.failure)
+    if(failure?.category!==undefined&&typeof failure.category!=='string')return false
+  }
+  return true
+}
+
 const isRoute = (value: unknown): value is TaskRoute => {
   const route=taskObject(value)
   return !!route && typeof route.provider==='string' && typeof route.model==='string'
@@ -188,6 +273,7 @@ export function storedTask(value: unknown): StoredTask | null {
   if(record.error!=null&&typeof record.error!=='string')return null
   if(record.background!==undefined&&typeof record.background!=='boolean')return null
   if(record.validationFailurePolicy!==undefined&&record.validationFailurePolicy!=='terminal')return null
+  if(record.fallbackToMain!==undefined&&record.fallbackToMain!==false)return null
   if(record.input!==undefined&&!taskObject(record.input))return null
   for(const key of ['main','actualRoute'])if(record[key]!==undefined&&!isRoute(record[key]))return null
   if(record.allowedTools!==undefined&&(!Array.isArray(record.allowedTools)||!record.allowedTools.every(value=>typeof value==='string')))return null
