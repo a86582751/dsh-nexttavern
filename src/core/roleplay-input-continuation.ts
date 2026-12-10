@@ -46,18 +46,18 @@ export function createRoleplayInputContinuation({current,checkCurrent}: {
   let control:NativeOwnedContinuationControlV1|undefined,epoch=0,maintenance=false
   const tokens=new WeakMap<object,Nomination>(),active=new Set<object>()
   function close() {epoch++;maintenance=false;active.clear()}
-  function scope() {
+  function scope(revokeOnFailure:boolean) {
     try {
       if(!checkCurrent()) {
         const value=current()
         if(value?.currency.source.kind==='story'&&value.currency.snapshot)return value
       }
-    } catch { /* Unknown observation cannot retain a nomination. */ }
-    close()
+    } catch { /* No current Work was proven. */ }
+    if(revokeOnFailure)close()
     return undefined
   }
   function valid(token:object,parent:NativeDurableInputWorkReceiptV1,turn:number) {
-    const entry=tokens.get(token),live=scope()
+    const entry=tokens.get(token),live=scope(true)
     return entry&&live&&!entry.blocked&&entry.epoch===epoch&&entry.turn===turn
       &&entry.parentSha256===recordSha256(parent)&&same(parent,live.checkpoint)
       &&entry.currencySha256===recordSha256(live.currency)?entry:undefined
@@ -76,9 +76,11 @@ export function createRoleplayInputContinuation({current,checkCurrent}: {
         return entry?.ref&&refs.some(ref=>same(ref,entry.ref))
       })
     },
-    isMaintenance() {return maintenance&&!!scope()},
+    // Read-side consumers can arrive while the next-step Work is still being
+    // stored. Deny the observation without revoking the actual Native claim.
+    isMaintenance() {return maintenance&&!!scope(false)},
     steer(message:Message,turn:number):OwnedContinuationResult {
-      const live=scope(),nominatedPurpose=purpose(message,turn)
+      const live=scope(true),nominatedPurpose=purpose(message,turn)
       if(!live||!control||live.checkpoint.actualTurn!==turn||!nominatedPurpose) {
         return blocked('INPUT_CONTINUATION_SCOPE_INVALID')
       }

@@ -1,10 +1,12 @@
 import {after as afterNativeDependencies} from 'node:test'
 import {installOwnedNativeTestDependencies} from './plugin-owned-packages-fixture.mts'
+import {installSchemaTestDependencies} from './mvu-schema-test-dependencies-fixture.mts'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 
-const removeOwnedNativeDependencies=await installOwnedNativeTestDependencies(['session'])
+const removeOwnedNativeDependencies=await installOwnedNativeTestDependencies(['session','llm','agent-loop'])
 afterNativeDependencies(removeOwnedNativeDependencies)
+afterNativeDependencies(installSchemaTestDependencies())
 const {createCharacterCluster,characterInput,clusterRoute,clusterSettings,CHARACTER_PERSONA}=await import('../lib/core/character-cluster.js')
 const {registerSettingsRoutes}=await import('../lib/core/roleplay-settings-routes.js')
 assert.equal(clusterRoute(null),null)
@@ -20,13 +22,34 @@ class Table extends Map {async put(k,v){this.set(k,structuredClone(v))}}
  const table=new Table(),routes=new Map(),primary={provider:'fixture',model:'main'}
  const cluster=createCharacterCluster({table,main:()=>primary,subagents:{start(){throw Error('settings must not generate')}}})
  registerSettingsRoutes({ctx:{effect:fn=>fn(),connection:{fetch:{register:route=>routes.set(route.path,route.fetch)}},get:()=>null,agentDefaultModel:{currentSelection:()=>primary},llm:{resolveModelInfo:async()=>({})}},
-   T:{branch:table},resolveRoleplaySession:async id=>({id,events:[]}),ensureBranch:async()=>{},taskAgents:new Map(),characterCluster:cluster,characterRoster:()=>[],memorySettingFields:[]})
+   T:{branch:table},resolveRoleplaySession:async id=>id==='missing'?null:({id,events:[]}),
+   worldbookBudgetStats(){throw Error('unavailable saved prompt material')},
+   ensureBranch:async()=>{},taskAgents:new Map(),characterCluster:cluster,characterRoster:()=>[],memorySettingFields:[]})
  const post=async body=>{const response=await routes.get('/api/roleplay/character-cluster')(new Request('http://fixture/api/roleplay/character-cluster',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}));return {status:response.status,body:await response.json()}}
  const changed=await post({sessionId:'a',scope:'global',settings:{enabled:false,defaultRoute:{provider:'fixture',model:'shared'},characters:{}},expectedRevision:0})
  assert.equal(changed.status,200)
  assert.equal(cluster.read({id:'b'}).defaultRoute?.model,'shared','saving the default model must apply across conversations')
  assert.equal(cluster.read({id:'a'}).enabled,false);assert.equal(cluster.read({id:'b'}).enabled,false,'global model save cannot enable any conversation')
  assert.equal((await post({sessionId:'b',scope:'global',settings:{enabled:false,defaultRoute:null},expectedRevision:0})).status,409,'global edits share one CAS revision')
+ const budget=routes.get('/api/roleplay/worldbook-budget'),url='http://fixture/api/roleplay/worldbook-budget'
+ async function getBudget(session) {
+   const response=await budget(new Request(url+'?sessionId='+session))
+   assert.equal(response.status,200)
+   const body=await response.json()
+   assert.equal(body.ok,true)
+   assert.equal(body.stats,undefined)
+   assert.match(body.statsError,/无法读取世界书用量/)
+   return body
+ }
+ const unavailable=await getBudget('a')
+ assert.equal(unavailable.budgetTokens,50_000)
+ assert.equal(unavailable.revision,0)
+ const saved=await budget(new Request(url,{method:'POST',headers:{'content-type':'application/json'},
+   body:JSON.stringify({budgetTokens:4096,expectedRevision:unavailable.revision})}))
+ assert.equal(saved.status,200,'unavailable statistics never block an otherwise valid global budget save')
+ const missing=await getBudget('missing')
+ assert.equal(missing.budgetTokens,4096)
+ assert.equal(missing.revision,1)
 }
 {
  const t=new Table(),primary={provider:'fixture',model:'primary'},global={provider:'fixture',model:'global'},override={provider:'fixture',model:'character'}

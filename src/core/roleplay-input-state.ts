@@ -9,6 +9,7 @@ import type {SchemaJournalRecord,SchemaJournalRecordOwner,SchemaDispatchRecord} 
 import type {SessionHistoryReader} from './session-history.js'
 import type {MvuSchemaStoryEventV2,MvuSchemaStoryRevisionEvent} from './roleplay-mvu-schema-story-types.js'
 import type {MvuSchemaPlayerEventV1,MvuSchemaPlayerRevisionEventV1} from './roleplay-mvu-schema-player-types.js'
+import {isAuthorChatRowSuffixV3} from './roleplay-author-chat-state.js'
 
 interface SchemaHistoryRecords {
   story:MvuSchemaStoryEventV2
@@ -17,6 +18,20 @@ interface SchemaHistoryRecords {
 }
 type SchemaHistoryCodecs={readonly [Kind in keyof SchemaHistoryRecords]:
   (input:SchemaHistoryRecords[Kind])=>SchemaHistoryRecords[Kind]}
+
+// Only the physical table can name the committed version of the exact value.
+// Replacement changes that token, including a put of the same input object.
+const publishedRowDigests=new WeakMap<object,string>()
+export function publishedRecordSha256(value:unknown,version?:object,sealedValueSha256?:string):string {
+  // The publisher can supply the digest it computed for this exact immutable
+  // object before put. A decoded or replaced value must supply its own bytes.
+  if(!version)return sealedValueSha256??recordSha256(value)
+  const previous=publishedRowDigests.get(version)
+  if(previous!==undefined)return previous
+  const digest=sealedValueSha256??recordSha256(value)
+  publishedRowDigests.set(version,digest)
+  return digest
+}
 
 /** Source currency excludes only the three counters published by the current
  * turn's ordinary completion. Frozen audit rows retain their complete bytes. */
@@ -32,7 +47,10 @@ function sourceMetadataSha256(value:unknown):string {
 
 type Slot='schema'|'source'|'author-identity'|'observation'|'history'|'closed-data'|'control'|'input'|'closing'
 export type RoleplaySourceRead='legacy-author'|'tavern-author'|'input-source'|'program-origin'|'card-export'|'reader-display-author'
+  |'tavern-author-metadata'|'tavern-author-presentation'
+  |'opening-catalog'
   |'author-worldbook'
+  |'author-source-registration'
   |'author-worldbook-editor'
   |'author-shared-scope-data'
   |'author-formatter'
@@ -44,7 +62,7 @@ export type RoleplaySourceRead='legacy-author'|'tavern-author'|'input-source'|'p
   |'native-card-conversion'
   |'text-only-source'
   |'tavern-inheritance'
-  |'schema-derived-genesis'
+  |'schema-derived-genesis'|'schema-revision-basis'
   |`program-opening:${number}:${boolean}:${string}`
 export interface RoleplayInputStateSession {readonly id:string}
 export interface RoleplayInputStateRead<T> {
@@ -67,6 +85,9 @@ export interface RoleplayInputStateScope {
 }
 interface ReadTable {
   get(key:string):unknown
+  versionOf?(key:string,value:unknown):object|undefined
+  keys?():Iterable<string>
+  keysPrefix?(prefix:string):Iterable<string>
   entries?(exactPrefix?:string|readonly string[]):Iterable<[string,unknown]>
   entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>
 }
@@ -94,6 +115,11 @@ interface ProgramFactRead extends ProgramFactFootprint {
   active:boolean
   data?:unknown
 }
+type CapturedOwner=Pick<Frame,'session'|'agent'|'scopeIdentity'>
+interface CurrentOwner {
+  readonly agent:object|undefined
+  scope?:{readonly identity:string|undefined}
+}
 interface Frame {
   slot:Slot
   session:RoleplayInputStateSession
@@ -119,8 +145,11 @@ interface Frame {
 const address=(table:string,key:string)=>table+'\0'+key
 const namespace=(table:string,sid:string)=>table+'\0'+sid
 function forkSubjects(value:unknown):string[] {
-  const members=(value as {members?:readonly {sessionId?:unknown}[]}|undefined)?.members
-  return Array.isArray(members)?members.flatMap(member=>typeof member.sessionId==='string'?[member.sessionId]:[]):[]
+  const group=value as {rootSessionId?:unknown;anchor?:{sourceSessionId?:unknown};
+    members?:readonly {sessionId?:unknown}[]}|undefined
+  const subjects=[group?.rootSessionId,group?.anchor?.sourceSessionId]
+  if(Array.isArray(group?.members))for(const member of group.members)subjects.push(member?.sessionId)
+  return [...new Set(subjects.filter((id):id is string=>typeof id==='string'))]
 }
 const sessionOf=(key:string)=>{
   const split=key.indexOf('__')
@@ -137,6 +166,7 @@ function explanatorySuffix(suffix:string,table='branch'):boolean {
     ||suffix.startsWith('mvu-scope-object-v2-'))return true
   if(table!=='branch')return false
   return suffix==='meta'||suffix.startsWith('native-input-v2-work-')
+    ||suffix.startsWith('mvu-schema-ordinary-prefix-donor-')
     ||suffix==='native-input-v2-current'
     ||suffix.startsWith('native-input-v2-blocked-')
     ||suffix.startsWith('task-input-snapshot-')
@@ -148,8 +178,7 @@ function explanatorySuffix(suffix:string,table='branch'):boolean {
     // Canonical ordinary-chat outputs have their own State currency. Source
     // membership does not consume Browser declarations or EJS namespace logs.
     ||suffix.startsWith('author-chat-head-v2-')||suffix.startsWith('author-chat-event-v2-')
-    ||suffix.startsWith('author-chat-root-v3-')||suffix.startsWith('author-chat-key-event-v3-')
-    ||suffix.startsWith('author-chat-publication-v3-')||suffix.startsWith('author-chat-fork-base-v3-')
+    ||isAuthorChatRowSuffixV3(suffix)
     ||suffix.startsWith('program-opening-material-')
     // Reconciliation may first publish this display index while starting a
     // child input. Actual text edits use Native message-edit invalidation.
@@ -202,6 +231,11 @@ export function createRoleplayInputStateOwner(deps:{
   const rowReaders=new Map<string,Set<Frame>>()
   const activeRowReaders=new Map<string,Set<Frame>>()
   const namespaceReaders=new Map<string,Set<Frame>>()
+  const forkGroupMembership=new Map<string,{order:number;subjects:readonly string[]}>()
+  const forkGroupsBySubject=new Map<string,Set<string>>()
+  const scopedForkSubjects=new Set<string>()
+  let forkAddressOrder:Map<string,number>|undefined
+  let nextForkGroupOrder=0,allForkGroupsLoaded=false
   const prefixReaders=new Map<string,Set<Frame>>()
   const selectionRows=new Map<string,Set<DomainSelectionRead>>()
   const pendingVariantGroups=new Set<DomainSelectionRead>()
@@ -210,7 +244,8 @@ export function createRoleplayInputStateOwner(deps:{
   const programFactPrefixes=new Map<string,Set<ProgramFactRead>>()
   const expectedPublications=new Map<string,Map<ReadonlySet<string>,unknown>>()
   const sessionReaders=new Map<string,Set<Frame>>()
-  const schemaJournalRows=new Map<string,{raw:unknown;record:SchemaJournalRecord;dispatchFrameSha256?:string;
+  let statusVersionOf:ReadTable['versionOf']
+  const schemaJournalRows=new Map<string,{version?:object;raw?:WeakRef<object>;record:SchemaJournalRecord;dispatchFrameSha256?:string;
     fullStep?:{dispatch:SchemaDispatchRecord;sha256:string}}>()
   const decodedJournalRecords=new WeakSet<SchemaJournalRecord>()
   const schemaHistoryRows=new Set<Map<string,WeakMap<object,unknown>>>()
@@ -249,12 +284,18 @@ export function createRoleplayInputStateOwner(deps:{
   const schemaJournal:SchemaJournalRecordOwner={decode:decodeJournalRecord,read(key,raw) {
     if(disposed)throw Error('INPUT_STATE_OWNER_DISPOSED')
     if(raw===undefined){schemaJournalRows.delete(key);return}
-    const retained=schemaJournalRows.get(key)
-    if(retained&&retained.raw===raw)return retained.record
+    const version=statusVersionOf?.(key,raw),retained=schemaJournalRows.get(key)
+    if(retained&&(version!==undefined?retained.version===version:retained.raw?.deref()===raw))return retained.record
     const record=decodeJournalRecord(raw as SchemaJournalRecord)
     if(schemaJournalKey(record)!==key)throw Error('SCHEMA_JOURNAL_MEMBERSHIP_INVALID')
-    schemaJournalRows.set(key,{raw,record})
+    // Domain can rehydrate the same publication after its raw value is collected.
+    // Detached data lacks that token and can reuse only its exact object identity.
+    schemaJournalRows.set(key,version!==undefined?{version,record}:{raw:new WeakRef(raw as object),record})
     return record
+  },retained({key,sha256}) {
+    if(disposed)throw Error('INPUT_STATE_OWNER_DISPOSED')
+    const record=schemaJournalRows.get(key)?.record
+    return record?.recordSha256===sha256?record:undefined
   },dispatchFrameSha256(record) {
     const retained=schemaJournalRows.get(schemaJournalKey(record))
     if(!retained||retained.record!==record)return
@@ -499,33 +540,50 @@ export function createRoleplayInputStateOwner(deps:{
     for(const child of frame.children)child.parents.delete(frame)
     for(const parent of frame.parents)parent.children.delete(frame)
   }
-  function nominalCurrent(frame:Frame):boolean {
-    const valid=!disposed&&!frame.dirty&&deps.session(frame.session.id)===frame.session
-      &&deps.agent(frame.session)===frame.agent
-      &&(frame.slot==='closed-data'||deps.scopeIdentity?.(frame.session)===frame.scopeIdentity)
+  function readCurrentOwner(session:RoleplayInputStateSession):CurrentOwner|undefined {
+    if(deps.session(session.id)===session)return {agent:deps.agent(session)}
+  }
+  function ownerMatches(captured:CapturedOwner,includeScope:boolean,readOwner:typeof readCurrentOwner):boolean {
+    const current=readOwner(captured.session)
+    if(!current||current.agent!==captured.agent)return false
+    if(!includeScope)return true
+    current.scope??={identity:deps.scopeIdentity?.(captured.session)}
+    return current.scope.identity===captured.scopeIdentity
+  }
+  function nominalCurrent(frame:Frame,readOwner=readCurrentOwner):boolean {
+    const valid=!disposed&&!frame.dirty&&ownerMatches(frame,frame.slot!=='closed-data',readOwner)
     if(valid&&(frame.slot==='history'||frame.slot==='closed-data'))deps.assertHistoryAvailable?.(frame.session)
     return valid
   }
-  function programFactOwnerCurrent(read:ProgramFactRead):boolean {
-    return read.active&&deps.session(read.session.id)===read.session
-      &&deps.agent(read.session)===read.agent&&deps.scopeIdentity?.(read.session)===read.scopeIdentity
+  function programFactOwnerCurrent(read:ProgramFactRead,readOwner=readCurrentOwner):boolean {
+    return read.active&&ownerMatches(read,true,readOwner)
   }
   function current(frame:Frame):boolean {
     // Completed independent reads may supply DATA to an audit. Its own Frame
     // cannot prove itself current, including through a dependency cycle.
     const visiting=new Set<Frame>(),completed=new Set<Frame>(),
       pending:{frame:Frame;exit:boolean}[]=[{frame,exit:false}]
+    // All frames still compare their own captured identities. This synchronous
+    // walk can share the registry observation for the same actual Session.
+    const owners=new Map<RoleplayInputStateSession,CurrentOwner>()
+    const observeOwner:typeof readCurrentOwner=session=>{
+      const observed=owners.get(session)
+      if(observed)return observed
+      const owner=readCurrentOwner(session)
+      if(owner)owners.set(session,owner)
+      return owner
+    }
     while(pending.length) {
       const next=pending.pop()!,candidate=next.frame
       if(next.exit) {
         for(const read of candidate.programFacts) {
-          if(!programFactOwnerCurrent(read)) {markDirty(candidate);return false}
+          if(!programFactOwnerCurrent(read,observeOwner)) {markDirty(candidate);return false}
         }
         // Entry already checked identity; these dependency reads are synchronous.
         visiting.delete(candidate);completed.add(candidate)
       }else {
         if(completed.has(candidate))continue
-        if(candidate===readingProgramFact?.frame||!nominalCurrent(candidate)||visiting.has(candidate)) {
+        if(candidate===readingProgramFact?.frame||!nominalCurrent(candidate,observeOwner)||visiting.has(candidate)) {
           markDirty(candidate);return false
         }
         visiting.add(candidate);pending.push({frame:candidate,exit:true})
@@ -557,6 +615,13 @@ export function createRoleplayInputStateOwner(deps:{
     },assertCurrent:()=>{check(frame);connect(frame)}}
     handles.set(result,frame)
     return result
+  }
+  function reuse<T>(slot:'schema'|'source',id:string,key:string,matches:(data:T)=>boolean):
+    RoleplayInputStateRead<T>|undefined {
+    const frame=slots.get(slot+'\0'+id+'\0'+key)
+    if(!frame||!current(frame)||!matches(frame.data as T))return
+    connect(frame)
+    return handle(frame,frame.data as T)
   }
   function read<T>(slot:Slot,id:string,key:string,compute:()=>T,cache:boolean,identity?:string,
     sourceOutputs?:RoleplayInputStateScope['outputRows'],prepare?:()=>void)
@@ -672,15 +737,21 @@ export function createRoleplayInputStateOwner(deps:{
    * ordered methods, and its change event is the single invalidation source. */
   function table<T extends ReadTable>(name:string,actual:T):T&Pick<ReadTable,'entries'>&{
     entriesPrefix(prefix:string|readonly string[]):Iterable<[string,unknown]>
+    keysPrefix(prefix:string):IterableIterator<string>
   } {
+    if(name==='status')statusVersionOf=actual.versionOf?.bind(actual)
     const methods=new Map<PropertyKey,unknown>()
     const indexes=new Map<string,TablePrefixIndex>()
-    function* prefixRows(prefixes:readonly string[]):IterableIterator<[string,unknown]> {
+    function* tableKeys():IterableIterator<string> {
+      if(actual.keys)yield* actual.keys()
+      else for(const [key] of actual.entries!())yield key
+    }
+    function indexedKeys(prefixes:readonly string[]):Iterable<string> {
       const identity=JSON.stringify(prefixes)
       let index=indexes.get(identity)
       if(!index) {
         const keys=new Set<string>()
-        if(prefixes.length)for(const [key] of actual.entries!()) {
+        if(prefixes.length)for(const key of tableKeys()) {
           metrics.inventoryRows++
           if(prefixes.some(prefix=>key.startsWith(prefix)))keys.add(key)
         }
@@ -690,9 +761,11 @@ export function createRoleplayInputStateOwner(deps:{
         if(!tables)tablePrefixIndexes.set(name,tables=new Set())
         tables.add(indexes)
       }
-      // Set preserves the real table's matching-key insertion order. Values
-      // belong only to the Domain, including writes between iterator resumes.
-      for(const key of index.keys)yield [key,actual.get(key)]
+      return index.keys
+    }
+    function* prefixRows(prefixes:readonly string[]):IterableIterator<[string,unknown]> {
+      if(actual.entriesPrefix)yield* actual.entriesPrefix(prefixes)
+      else for(const key of indexedKeys(prefixes))yield [key,actual.get(key)]
     }
     return new Proxy(actual,{
       get(target,property) {
@@ -716,11 +789,10 @@ export function createRoleplayInputStateOwner(deps:{
           methods.set(property,trackedGet)
           return trackedGet
         }
-        if((property==='entries'||property==='entriesPrefix')&&target.entries) {
+        if((property==='entries'||property==='entriesPrefix'||property==='keysPrefix')&&target.entries) {
           if(methods.has(property))return methods.get(property)
-          const trackedEntries=function*(exactPrefix?:string|readonly string[],queryPrefixes?:readonly string[]) {
+          const observeEnumeration=(exactPrefix?:string|readonly string[],queryPrefixes?:readonly string[])=>{
             const prefixes=typeof exactPrefix==='string'?[exactPrefix]:exactPrefix
-            const matches=(key:string)=>prefixes?.some(prefix=>key.startsWith(prefix))===true
             const frame=capturing,activeProjection=readingActive,
               variant=name==='branch'&&readingSelection?.kind==='pending-variant'?readingSelection:undefined,
               audit=readingProgramFact
@@ -752,6 +824,26 @@ export function createRoleplayInputStateOwner(deps:{
                 frame.namespaces.add(ref);subscribe(namespaceReaders,ref,frame)
               }
             }
+            return {prefixes,frame,activeProjection,variant,audit}
+          }
+          if(property==='keysPrefix') {
+            const readKeys=function*(prefix:string) {
+              // Subscriptions include future insertions into an empty prefix. An
+              // address lookup must never deserialize the payload of a matching row.
+              const {frame,audit}=observeEnumeration(prefix,[prefix])
+              for(const key of target.keysPrefix?.(prefix)??indexedKeys([prefix])) {
+                metrics.inventoryRows++
+                if(audit)programFactDependency('rows',address(name,key))
+                else if(frame){const sid=sessionOf(key);if(sid)dependSession(frame,sid)}
+                yield key
+              }
+            }
+            methods.set(property,readKeys)
+            return readKeys
+          }
+          const trackedEntries=function*(exactPrefix?:string|readonly string[],queryPrefixes?:readonly string[]) {
+            const {prefixes,frame,activeProjection,variant,audit}=observeEnumeration(exactPrefix,queryPrefixes)
+            const matches=(key:string)=>prefixes?.some(prefix=>key.startsWith(prefix))===true
             for(const [key,value] of queryPrefixes===undefined?target.entries!():prefixRows(queryPrefixes)) {
               metrics.inventoryRows++
               // A table-wide iterator may also include other worldlines. The
@@ -797,10 +889,63 @@ export function createRoleplayInputStateOwner(deps:{
         if(!methods.has(property))methods.set(property,value.bind(target))
         return methods.get(property)
       },
-    }) as T&Pick<ReadTable,'entries'>&{entriesPrefix(prefix:string|readonly string[]):Iterable<[string,unknown]>}
+    }) as T&Pick<ReadTable,'entries'>&{entriesPrefix(prefix:string|readonly string[]):Iterable<[string,unknown]>;
+      keysPrefix(prefix:string):IterableIterator<string>}
+  }
+  function changeForkGroupMembership(key:string,value:unknown) {
+    const previous=forkGroupMembership.get(key),subjects=forkSubjects(value)
+    for(const sid of previous?.subjects??[]) {
+      const groups=forkGroupsBySubject.get(sid)!
+      groups.delete(key)
+      if(!groups.size)forkGroupsBySubject.delete(sid)
+    }
+    if(value===undefined){forkGroupMembership.delete(key);forkAddressOrder?.delete(key)}
+    else forkGroupMembership.set(key,{order:previous?.order??nextForkGroupOrder++,subjects})
+    for(const sid of subjects) {
+      let groups=forkGroupsBySubject.get(sid)
+      if(!groups)forkGroupsBySubject.set(sid,groups=new Set())
+      groups.add(key)
+    }
+    return new Set([...(previous?.subjects??[]),...subjects])
+  }
+  function forkGroupKeys(subjects:readonly string[],load:()=>Iterable<[string,unknown]>,
+    scoped?:(subjects:readonly string[])=>Iterable<[string,unknown]>|undefined,
+    addressOrder?:()=>Iterable<string>):readonly string[] {
+    const missing=allForkGroupsLoaded?[]:subjects.filter(sid=>!scopedForkSubjects.has(sid))
+    if(missing.length) {
+      const outer=capturing,selection=readingSelection
+      capturing=undefined;readingSelection=undefined
+      try {
+        const rows=scoped?.(missing)
+        // Keep the previous lookup's tie order using addresses only. The
+        // compact catalog and scoped pointers narrow the actual value reads.
+        if(rows&&!forkAddressOrder&&addressOrder){
+          forkAddressOrder=new Map()
+          for(const key of addressOrder())if(key.startsWith('fork-group-'))forkAddressOrder.set(key,nextForkGroupOrder++)
+        }
+        for(const [key,value] of rows??load())if(value!==undefined)changeForkGroupMembership(key,value)
+        if(rows)for(const sid of missing)scopedForkSubjects.add(sid)
+        else allForkGroupsLoaded=true
+      }
+      finally {capturing=outer;readingSelection=selection}
+    }
+    if(readingSelection?.kind==='pending-variant')pendingVariantGroups.add(readingSelection)
+    const keys=new Set<string>()
+    for(const sid of subjects) {
+      for(const key of forkGroupsBySubject.get(sid)??[])keys.add(key)
+      if(capturing&&(readingActive||readingSelection?.kind!=='pending-variant')) {
+        // The pending-edit gate already tracks the selected fact across group publications.
+        const ref=namespace(readingActive?'active-branch':'fork-group',sid)
+        capturing.namespaces.add(ref);subscribe(namespaceReaders,ref,capturing)
+      }
+    }
+    const order=(key:string)=>forkAddressOrder?.get(key)??forkGroupMembership.get(key)!.order
+    return [...keys].sort((left,right)=>order(left)-order(right))
   }
   function domainChanged(change:DomainChanged):void {
     if(disposed||change.domain!==deps.domainName)return
+    const changedForkSubjects=change.table==='branch'&&change.key.startsWith('fork-group-')
+      ?changeForkGroupMembership(change.key,change.operation==='put'?change.value:undefined):undefined
     // Domain changes arrive after its in-memory table update. Refresh built
     // query memberships before any observer or captured branch predicate reads.
     for(const indexes of tablePrefixIndexes.get(change.table)??[])for(const {prefixes,keys} of indexes.values()){
@@ -871,8 +1016,10 @@ export function createRoleplayInputStateOwner(deps:{
       }
     }finally {capturing=outer}
     const activeReaders=new Set(activeRowReaders.get(address(change.table,change.key)))
-    if(!sid&&change.table==='branch'&&change.key.startsWith('fork-group-')&&change.operation==='put') {
-      for(const subject of forkSubjects(change.value)) {
+    if(changedForkSubjects||!sid&&change.table==='branch'&&change.key.startsWith('fork-group-')&&change.operation==='put') {
+      for(const subject of changedForkSubjects??forkSubjects(change.value)) {
+        for(const frame of namespaceReaders.get(namespace('fork-group',subject))??[])
+          if(!published.has(frame.outputRows))markDirty(frame)
         for(const frame of namespaceReaders.get(namespace('active-branch',subject))??[])activeReaders.add(frame)
       }
     }
@@ -929,6 +1076,17 @@ export function createRoleplayInputStateOwner(deps:{
       if(frame.session.id===id&&frame.slot==='observation')markDirty(frame)
     }
   }
+  function expectPublication(valueOwner:ReadonlySet<string>,row:{readonly table:string;readonly key:string;readonly value:unknown}) {
+    const ref=address(row.table,row.key)
+    let owners=expectedPublications.get(ref)
+    if(!owners){owners=new Map();expectedPublications.set(ref,owners)}
+    // Only this exact producer's own committed Domain emission can be skipped.
+    owners.set(valueOwner,row.value)
+    return ()=>{
+      if(owners.get(valueOwner)===row.value)owners.delete(valueOwner)
+      if(!owners.size&&expectedPublications.get(ref)===owners)expectedPublications.delete(ref)
+    }
+  }
   function captureActualOperation<T>(scope:RoleplayInputStateScope,identity:string,compute:()=>T)
     :RoleplayInputStateRead<T>&{
       readCurrent<R>(compute:()=>R):R
@@ -965,17 +1123,7 @@ export function createRoleplayInputStateOwner(deps:{
       return value
     },expectOutput(row){
       assertCurrent()
-      const ref=address(row.table,row.key)
-      let owners=expectedPublications.get(ref)
-      if(!owners){owners=new Map();expectedPublications.set(ref,owners)}
-      // The official Domain publishes this same object after its durable put.
-      // One matching emission is this capture's output. A later modification
-      // at the same address retains the ordinary invalidation contract.
-      owners.set(outputRows,row.value)
-      return ()=>{
-        if(owners.get(outputRows)===row.value)owners.delete(outputRows)
-        if(!owners.size&&expectedPublications.get(ref)===owners)expectedPublications.delete(ref)
-      }
+      return expectPublication(outputRows,row)
     },release(){
       for(const [ref,owners] of expectedPublications) {
         owners.delete(outputRows)
@@ -991,11 +1139,16 @@ export function createRoleplayInputStateOwner(deps:{
     const readout=read('closing',id,'completion-basis',compute,false),own=handles.get(readout)
     return {...readout,release(){if(own){markDirty(own);forget(own)}}}
   }
-  function borrowHistorical<T>(id:string,compute:()=>T):RoleplayInputStateRead<T>&{release():void} {
+  function borrowHistorical<T>(id:string,compute:()=>T,slot:'schema'|'history'='schema'):
+    RoleplayInputStateRead<T>&{onInvalidated(notify:()=>void):()=>void;release():void} {
     // Each waiter owns its exact historical dependencies. A different cut or
     // another waiter's release cannot replace this read through a shared slot.
-    const readout=read('schema',id,'historical-cut',compute,false),own=handles.get(readout)
-    return {...readout,release(){if(own){markDirty(own);forget(own)}}}
+    const readout=read(slot,id,'historical-cut',compute,false),own=handles.get(readout)
+    return {...readout,onInvalidated(notify){
+      if(!own||own.dirty)return ()=>{}
+      own.onInvalidate=notify
+      return ()=>{if(own.onInvalidate===notify)own.onInvalidate=undefined}
+    },release(){if(own){markDirty(own);own.onInvalidate=undefined;forget(own)}}}
   }
   function captureClosedData<T>(id:string,compute:()=>T) {
     // Each collector starts independently. A caller explicitly uses the fact
@@ -1037,7 +1190,7 @@ export function createRoleplayInputStateOwner(deps:{
     }}
   }
   return {
-    table,schemaJournal,schemaHistoryReader,nativeHistory:deps.nativeHistory,
+    table,schemaJournal,schemaHistoryReader,forkGroupKeys,nativeHistory:deps.nativeHistory,
     observeDomainChanges(observe:(change:DomainChanged)=>void) {
       domainObservers.add(observe)
       return ()=>{domainObservers.delete(observe)}
@@ -1075,16 +1228,17 @@ export function createRoleplayInputStateOwner(deps:{
     },
     readProgramOpeningPreparationFacts,
     captureSchema:<T>(id:string,compute:()=>T)=>read('schema',id,'verified-history',compute,true),
-    reuseSchema:<T>(id:string,matches:(data:T)=>boolean):RoleplayInputStateRead<T>|undefined=>{
-      const frame=slots.get('schema\0'+id+'\0verified-history')
-      if(!frame||!current(frame)||!matches(frame.data as T))return
-      // Only the matching historical cut borrows this dependency. A different
-      // cut must not become dependent on today's numerical head.
-      connect(frame)
-      return handle(frame,frame.data as T)
-    },
+    // Only the matching historical cut borrows the current read's dependencies.
+    reuseSchema:<T>(id:string,matches:(data:T)=>boolean)=>reuse('schema',id,'verified-history',matches),
+    reuseSource:<T>(id:string,kind:RoleplaySourceRead,matches:(data:T)=>boolean)=>reuse('source',id,kind,matches),
     captureSource:<T>(id:string,kind:RoleplaySourceRead,compute:()=>T,
-      outputs?:RoleplayInputStateScope['outputRows'],identity?:string)=>read('source',id,kind,compute,true,identity,outputs),
+      outputs?:RoleplayInputStateScope['outputRows'],identity?:string)=>{
+      const captured=read('source',id,kind,compute,true,identity,outputs),owner=handles.get(captured)!
+      return {...captured,expectOutput(row:{readonly table:string;readonly key:string;readonly value:unknown}) {
+        captured.assertCurrent()
+        return expectPublication(owner.outputRows,row)
+      }}
+    },
     captureOriginal:<T>(id:string,identity:string,compute:()=>T)=>
       read('source',id,`schema-original:${identity}`,compute,true),
     captureSourceFrame,
@@ -1097,15 +1251,17 @@ export function createRoleplayInputStateOwner(deps:{
     /** Immutable Native/Domain DATA whose exact dependencies are closed facts.
      * Eager invalidation covers their ancestors; current Source and selected
      * head authority stay with the enclosing live consumer. */
-    captureClosedHistoricalFacts:<T>(id:string,purpose:string,compute:()=>T,prepare?:()=>void)=>
-      read('closed-data',id,purpose,compute,true,undefined,undefined,prepare),
+    captureClosedHistoricalFacts:<T>(id:string,purpose:string,compute:()=>T,prepare?:()=>void,identity?:string)=>
+      read('closed-data',id,purpose,compute,true,identity,undefined,prepare),
     capturePlayerLedger:<T>(id:string,compute:()=>T)=>read('control',id,'schema-player-ledger',compute,true),
     currentSession:(id:string)=>[...(sessionReaders.get(id)??[])].some(frame=>frame.session.id===id&&current(frame)),
     diagnostics:()=>({...metrics}),
     dispose(){
       disposed=true
       for(const frame of [...frames]){markDirty(frame);forget(frame)}
-      slots.clear();schemaJournalRows.clear()
+      slots.clear();schemaJournalRows.clear();statusVersionOf=undefined
+      forkGroupMembership.clear();forkGroupsBySubject.clear()
+      scopedForkSubjects.clear();forkAddressOrder?.clear()
       expectedPublications.clear()
       for(const rows of schemaHistoryRows)rows.clear()
       schemaHistoryRows.clear()

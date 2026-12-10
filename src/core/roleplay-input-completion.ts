@@ -97,12 +97,18 @@ export function createRoleplayInputCompletion(deps:{
       &&same(actual.checkpoint,scope.receipt.checkpoint)&&same(actual.transition,scope.transition)
       &&!deps.checkStored(scope)&&deps.nativeCurrent(scope.receipt)
   }
-  async function put(row:InputCompletionRecord):Promise<void> {
+  async function put(row:InputCompletionRecord,expectedPending?:InputCompletionRecord):Promise<boolean> {
     const key=inputCompletionKey(deps.sessionId,row.scope.currency.preparationId)
-    // A thrown response can still have committed. Exact readback is evidence;
-    // it does not authorize a second write or a new completion invocation.
-    try {await deps.table.put(key,structuredClone(row) as unknown as Record<string,unknown>)} catch { /* read below */ }
-    if(!same(deps.table.get(key),row))throw new Error('INPUT_TERMINAL_WRITE_UNCONFIRMED')
+    try {
+      await deps.table.put(key,structuredClone(row) as unknown as Record<string,unknown>)
+    } catch(cause) {
+      // A failed response can follow a committed write. Recover its result without resending.
+      const actual=recordSha256(deps.table.get(key))
+      if(actual===recordSha256(row))return true
+      if(expectedPending&&actual===recordSha256(expectedPending))return false
+      throw new Error('INPUT_TERMINAL_WRITE_UNCONFIRMED',{cause})
+    }
+    return true
   }
   async function complete(receipt:NativeCompletedInputWorkReceiptV1,signal?:AbortSignal):Promise<NativeCompletedInputWorkAcknowledgementV1> {
     const receiptSha256=recordSha256(receipt)
@@ -127,11 +133,12 @@ export function createRoleplayInputCompletion(deps:{
         const existing=deps.table.get(inputCompletionKey(deps.sessionId,scope.currency.preparationId))
         if(existing!==undefined)throw new Error('INPUT_TERMINAL_ALREADY_ATTEMPTED')
         const legacy=plan.kind==='numerical'&&plan.intent.schemaVersion===2
-        record=seal({schemaVersion:legacy?3:plan.kind==='schema-numerical'?2:1,
+        const pending=seal({schemaVersion:legacy?3:plan.kind==='schema-numerical'?2:1,
           encoding:legacy?'roleplay-input-completion-v3':plan.kind==='schema-numerical'
             ?'roleplay-input-completion-v2':'roleplay-input-completion-v1',sessionId:deps.sessionId,
           scope:structuredClone(scope),plan:structuredClone(plan),status:'pending'})
-        await put(record)
+        await put(pending)
+        record=pending
         if(!owned()||!current(scope))throw new Error('INPUT_TERMINAL_PERMISSION_REVOKED')
         if(plan.kind==='numerical') {
           const nominated=terminal.nominate(receipt,plan.intent)
@@ -144,13 +151,23 @@ export function createRoleplayInputCompletion(deps:{
       if(published.kind!=='acknowledged')throw new Error(published.code)
       // The numerical head can now differ from the original snapshot. Only
       // the exact hot/stored work and the publisher's complete facts may ACK.
+      const canSettle=()=>owned()&&current(scope)&&deps.processor.verifySettlement(scope,plan,published.settlement)
+        &&(plan.kind!=='numerical'||!!token&&terminal.check(token,plan.intent).kind==='allow')
       await deps.enqueue(async()=>{
-        if(!record||!owned()||!current(scope)||!deps.processor.verifySettlement(scope,plan,published.settlement)
-          ||plan.kind==='numerical'&&(!token||terminal.check(token,plan.intent).kind!=='allow')) {
-          throw new Error('INPUT_TERMINAL_SETTLEMENT_UNCONFIRMED')
+        if(!record||!canSettle())throw new Error('INPUT_TERMINAL_SETTLEMENT_UNCONFIRMED')
+        const settled=seal({...record,status:'settled',settlement:structuredClone(published.settlement)})
+        if(!await put(settled,record)) {
+          // The failed replacement left this exact pending row. Use the
+          // failure write to finalize the same verified publication.
+          if(!canSettle())throw new Error('INPUT_TERMINAL_WRITE_UNCONFIRMED')
+          try {await put(settled)}
+          catch(error) {
+            // The pending row already keeps the cold admission gate closed.
+            record=undefined
+            throw error
+          }
         }
-        record=seal({...record,status:'settled',settlement:structuredClone(published.settlement)})
-        await put(record)
+        record=settled
         if(!owned()||!current(scope))throw new Error('INPUT_TERMINAL_PERMISSION_REVOKED')
       })
       if(token)terminal.finish(token)

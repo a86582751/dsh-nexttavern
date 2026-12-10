@@ -3,11 +3,21 @@
  * It does not own the input ledger, import transaction or a recovery driver. */
 import { recordSha256 } from './roleplay-data.js';
 import { extname } from 'node:path';
+import { chatCardPathAlias } from './roleplay-chat-card-source.js';
 function fail(code) { throw new Error(code); }
 const same = (a, b) => recordSha256(a) === recordSha256(b);
 const activationProof = (record, transaction) => ({ importId: record.importId,
     transactionId: transaction.transactionId, oldPointerSha256: recordSha256(transaction.activePointerPrev ?? null),
     writeDigests: Object.fromEntries(transaction.writes.map(write => [`${write.tableName}:${write.key}`, write.nextSha256])) });
+function suppliedPath(text, path) {
+    for (let index = text.indexOf(path); index !== -1; index = text.indexOf(path, index + path.length)) {
+        const before = text[index - 1] ?? '', after = text[index + path.length] ?? '';
+        if ((!before || /[\s`'"“‘(<\[（《「『【：:]/u.test(before))
+            && (!after || /[\s`'"”’)>\]）》，,。；;」』】]/u.test(after)))
+            return true;
+    }
+    return false;
+}
 export function createRoleplayImportInputTransition(deps) {
     const legacyRecords = new Map();
     const starts = new WeakMap();
@@ -42,6 +52,25 @@ export function createRoleplayImportInputTransition(deps) {
             state.proof = proof;
         }
         return {
+            chatPathAlias(path) {
+                return deps.fileHostPath ? chatCardPathAlias(actual.intent, path, deps.fileHostPath) : undefined;
+            },
+            authorizeExternalSource(path) {
+                exec.signal?.throwIfAborted();
+                if (state.duplicate?.channel === 'chat-attachment' || session.header.origin === 'subagent'
+                    || Number(exec.agent?.options?.subagentDepth) > 0) {
+                    fail('本轮没有新的工作区外角色卡导入授权');
+                }
+                if (typeof message.source?.rpcId !== 'string' || message.source.principal !== undefined) {
+                    fail('只有当前宿主所有者的聊天请求可从工作区外导入，请上传角色卡原件');
+                }
+                const content = message.sourceMaterial?.rawSource ?? message.content ?? [];
+                if (!content.some(block => block.type === 'text' && typeof block.text === 'string' && suppliedPath(block.text, path))) {
+                    fail('请在当前导入请求中提供角色卡原件的完整绝对路径');
+                }
+                deps.assertExternalSourceAccess?.(session);
+                return state.duplicate?.rawSourceSha256;
+            },
             async reserve(source) {
                 const proof = deps.chatProof(session, source.requestId);
                 if (proof.intent.messageId !== message.id || proof.intent.turn !== actual.turn

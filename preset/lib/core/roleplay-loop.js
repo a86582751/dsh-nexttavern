@@ -1,6 +1,8 @@
 // Generated from runtime/alpha3/src/core/roleplay-loop.ts; edit the TypeScript source.
 import { randomUUID } from 'node:crypto';
+import { TOOL_INPUT_INVALID_JSON_CODE } from 'dsh-nexttavern-native-llm';
 import { ensureSessionHistory } from './session-history.js';
+import { residentAuthorSections } from './roleplay-author-contributions.js';
 import { provenImportPreludeAssistants } from './tavern-task-retirement.js';
 import { isSettingManagementCall, createTaskHistoryClassification, inlineTaskEnvelope } from './tavern-task-context.js';
 import { createTaskRetirement } from './tavern-task-retirement.js';
@@ -76,11 +78,29 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
         if (isRoleplaySession(agent.session) && !(Number(agent.options?.subagentDepth) > 0)) {
             const binding = inputBinding?.(agent);
             submissionBindings.begin(payload, binding?.readClaimedMaintenanceInput()?.messages ?? binding?.readClaimedMessages());
-            if (agent.cancel)
-                requestSignals.set(agent.session, { agent, turn: payload.turn, step: payload.step, signal: payload.signal });
+            requestSignals.set(agent.session, { agent, turn: payload.turn, step: payload.step, signal: payload.signal });
         }
         return config;
     });
+    ctx.on('agent/request-error', async (payload, next) => {
+        const { agent, turn, step, signal, failure, retryPolicy } = payload;
+        if (failure.code !== TOOL_INPUT_INVALID_JSON_CODE || retryPolicy?.mode !== 'normal' || !retryPolicy.maxRetries
+            || retryPolicy.retryableCodes.includes(failure.code))
+            return next();
+        const request = requestSignals.get(agent.session), binding = inputBinding?.(agent);
+        if (signal.aborted || request?.agent !== agent || request.signal !== signal || request.turn !== turn || request.step !== step
+            || binding?.currentStep()?.kind !== 'maintenance' || binding.readClaimedMaintenanceInput()?.turn !== turn)
+            return next();
+        // An existing provider policy owns its retry count. Supply one fallback
+        // only when the owned maintenance request needs this additional code.
+        payload.retryPolicy = { ...retryPolicy, maxRetries: 1, retryableCodes: [...retryPolicy.retryableCodes, failure.code] };
+        try {
+            return await next();
+        }
+        finally {
+            payload.retryPolicy = retryPolicy;
+        }
+    }, { prepend: true });
     ctx.on('llm/stream', (options, next) => {
         const request = submissionBindings.capture(options);
         const stream = next();
@@ -130,7 +150,9 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
         const cached = authorPrompts.get(session), turn = currentTurn(session);
         if (turn === undefined || !cached || cached.turn !== turn)
             return [];
-        const author = cached.revision === authorContext?.(session).revision ? cached.parts : [];
+        // A maintenance reference names current author text that the model has
+        // already seen in this turn. The sent sections own the latter fact.
+        const author = cached.sections.length && authorContext ? authorContext(session).parts.filter(part => cached.sections.some(section => section.name === part.section && section.text.includes(part.renderedText))) : [];
         // Reuse only this turn's visible input/body. Older evidence may have been
         // removed by the hard window and must remain in the frozen task payload.
         const story = (storyEntryReader?.surfaceEntriesForTurn(session, turn)
@@ -280,9 +302,9 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
                 return assembly;
             const session = context.agent?.session;
             if (session && authorContext) {
-                const candidate = authorContext(session);
-                authorPrompts.set(session, { revision: candidate.revision, turn: currentTurn(session), parts: candidate.parts
-                        .filter(part => assembly.sections.some(section => section.name === part.section && typeof section.text === 'string' && section.text.includes(part.renderedText))) });
+                const sections = assembly.sections.flatMap(section => (section.name === residentAuthorSections.cards || section.name === residentAuthorSections.rules)
+                    && typeof section.text === 'string' && section.text.length ? [{ name: section.name, text: section.text }] : []);
+                authorPrompts.set(session, { turn: currentTurn(session), sections });
             }
             return projected;
         }
@@ -317,7 +339,7 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
         if (boundary.legacyImportId && importSteps.includes(execution.name) && args?.import_id !== boundary.legacyImportId)
             return '当前维护只允许继续其实际绑定的导入来源。';
     }), 'roleplay: maintenance tool boundary');
-    const taskInstruction = (session) => inlineTaskInstruction(tavernTasks.pending(session), { sessionId: session.id, resident: residentContext(session) });
+    const taskInstruction = (session) => inlineTaskInstruction(tavernTasks.pending(session), { sessionId: session.id, resident: () => residentContext(session) });
     ctx.on('agent/pre-step', async (payload, next) => {
         const session = payload?.agent?.session;
         await ensureSessionHistory(session, payload.signal);
@@ -363,7 +385,10 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
                     const tasks = inlineTaskEnvelope(textOf(message.content));
                     return Array.isArray(tasks) ? tasks : [];
                 });
-                if (nominated.length && !nominated.some(({ id, generation }) => {
+                // A stale wake may finish without a request only before its first
+                // step. After a tool submission the owning workflow must publish the
+                // result and let Native finish the already-running turn.
+                if (payload.step === 1 && nominated.length && !nominated.some(({ id, generation }) => {
                     const job = tavernTasks.contextJob(session, id);
                     return job && job.generation === generation && (job.status === 'queued' || job.status === 'running');
                 })) {
@@ -385,7 +410,7 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
                         assertInput();
                         // Native keeps the original kickoff claim across steps. Replace
                         // that generic text with the current task, including after reads.
-                        return { ...decision, messages: inlineTaskMessages(session, 'management', tavernTasks.pending(session), { force: true, resident: residentContext(session) }) };
+                        return { ...decision, messages: inlineTaskMessages(session, 'management', tavernTasks.pending(session), { force: true, resident: () => residentContext(session) }) };
                     }
                 }
                 // Management wakes publish their completed task results through the
@@ -485,7 +510,7 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
             if (isInlinePending(error) && !programmaticOpening) {
                 if (input && inputStep)
                     await input.prepare(inputStep);
-                return { kind: 'enter', messages: inlineTaskMessages(session, 'management', tavernTasks.pending(session), { resident: residentContext(session) }) };
+                return { kind: 'enter', messages: inlineTaskMessages(session, 'management', tavernTasks.pending(session), { resident: () => residentContext(session) }) };
             }
             throw error;
         }
@@ -545,7 +570,7 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
                 const restore = taskPhaseMessage(needsCast ? 'character-cast' : 'story', needsCast
                     ? '本轮角色集群准备：现在还没有进入正文。请根据随后玩家输入选择预计出场的主要人物，先调用 rp_character_cast（无人出场时传空数组）。程序已备好人物上下文，禁止手工搬运。等待角色建议返回及程序的正文阶段通知后再开始写故事，不把选角说明写成正文。如果玩家要求读卡、写卡、管理或诊断，直接执行对应工具，不推演角色。'
                     : researching ? '当前仍在长文本改编创作。按玩家要求继续阅读、问卷或写卡；用 rp_source_status/notes 恢复独立研究资料。尚未进入角色扮演，不把原著或草稿当作已发生剧情。用户要求停止改编回到原卡时调用 rp_source_close。'
-                        : '现在进入正常正文阶段。先前维护指令与工具结果仅是历史后台记录，不是待办或剧情；不要重复执行或复述。当前状态和笔记以随后最新锚点为准；以下是玩家原始输入。');
+                        : '现在进入正常正文阶段。先写完整的剧情正文，并按本轮卡片的格式要求保留作者指定的显示标记、状态栏和变量块。先前维护指令与工具结果仅是历史后台记录，不是待办或剧情；不要重复执行或复述。当前状态和笔记以随后最新锚点为准；以下是玩家原始输入。');
                 const originalIds = new Set(originalMessages.map(m => m.id));
                 const messagesForCandidate = () => {
                     const messages = candidate.snapshot.contextWindow.rollover
@@ -591,7 +616,7 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
             if (isInlinePending(error) && !programmaticOpening) {
                 if (input && inputStep)
                     await input.prepare(inputStep);
-                return { kind: 'enter', messages: inlineTaskMessages(session, 'prepare', tavernTasks.pending(session), { resident: residentContext(session) }) };
+                return { kind: 'enter', messages: inlineTaskMessages(session, 'prepare', tavernTasks.pending(session), { resident: () => residentContext(session) }) };
             }
             // Fail closed: a missing prerequisite cannot admit unprepared prose.
             throw error;

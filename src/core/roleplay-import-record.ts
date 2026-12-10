@@ -1,7 +1,7 @@
 // Frozen import evidence and source-span validation. No table writes, workflow
 // state or import locks live here; validation remains usable by export/readback.
 import { sha256, cloneRecord, stableJson, recordSha256 } from './roleplay-data.js';
-import { readCardSource, decodeTavernCard, readTavernExecutionCard, inspectTavernCardDocument, projectTavernCard, projectTavernCardCompact,
+import { readCardSource, stageExternalCardSource, decodeTavernCard, readTavernExecutionCard, inspectTavernCardDocument, projectTavernCard, projectTavernCardCompact,
   compileTavernFieldCoverage, compileTavernExtensionInventory, compileTavernExtensionInventoryV1,
   compileTavernExtensionInventoryV3, compileTavernExtensionBindingsV1, compileTavernCardAgentSourceIndexV1,
   compileTavernCapabilityReport, compileTavernCapabilityReportV1 } from './tavern-card.js';
@@ -11,6 +11,7 @@ import type {ArchivedOriginalFile} from './roleplay-card-attachment.js';
 import {projectNextTavernCard} from './nexttavern-card.js';
 import type {
   ImportRecord,
+  ImportSourceEnvelope,
   ImportAssignment,
   SourceSpan,
   SourceDescriptor,
@@ -24,6 +25,23 @@ export function textImportFormat(record:Pick<ImportRecord,'schemaVersion'|'norma
   if(record.schemaVersion===3)return 'text'
   if(record.schemaVersion===7)return 'docx'
 }
+/** Follow a portable reference that identifies the import but has no owner ID. */
+export function findArchivedImportRecord(table:{get(key:string):unknown;keys?():Iterable<string>;
+  entries():Iterable<[string,unknown]>},importId:string,normalizedSourceSha256:string):ImportRecord|undefined {
+  const suffix='__import-'+importId
+  function* candidates() {
+    if(table.keys) {
+      for(const key of table.keys())if(key.endsWith(suffix))yield table.get(key)
+    }else {
+      for(const [key,value] of table.entries())if(key.endsWith(suffix))yield value
+    }
+  }
+  for(const value of candidates()) {
+    const record=value as ImportRecord|undefined
+    if(record?.importId===importId&&record.normalizedSha256===normalizedSourceSha256
+      &&typeof record.normalizedSource==='string')return record
+  }
+}
 /** Decode execution data without reading the inert transport archive. */
 export function readStructuredImportDataV1(record:ImportRecord,transportBytes?:Buffer) {
   const envelope=record.sourceEnvelope;
@@ -34,7 +52,20 @@ export function readStructuredImportDataV1(record:ImportRecord,transportBytes?:B
     transportResourceId:envelope.schemaVersion===2?envelope.transportResourceId:null,
     executionSha256:decoded.sourceSha256,executionBytes:bytes?.length??Buffer.byteLength(record.rawSource,'utf8')}};
 }
+/** The import publisher establishes that this document matches the upload.
+ * Metadata views consume the saved document without decoding the transport. */
+export function readPublishedStructuredImportDataV1(rawSource:string,envelope:ImportSourceEnvelope):DecodedTavernCard {
+  return {schemaVersion:1,...inspectTavernCardDocument(JSON.parse(rawSource)),format:envelope.format,
+    sourceSha256:envelope.schemaVersion===2?envelope.executionSha256:envelope.sourceSha256}
+}
 const IMPORT_SOURCE_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.docx', '.png', '.json']);
+export function stageWorkspaceImportPath(cwd:string,path:string,authorize:()=>string|undefined) {
+  return stageExternalCardSource(cwd,path,()=>{
+    if(!IMPORT_SOURCE_EXTENSIONS.has(extname(path).toLowerCase()))
+      throw new Error('工作区外的原件必须使用支持的角色卡格式');
+    return authorize();
+  });
+}
 // Hard limits protect the storage domain and the synchronous line/span
 // coverage pass from a malformed or adversarial tool payload.  These are
 // deliberately generous for long-form RP cards and reject rather than
@@ -539,8 +570,7 @@ export const importSummary = (record: ImportRecord,authorRules?:Record<string,un
       // object here would also retain its unused, potentially large avatar.
       decoded=decodedInput?{schemaVersion:decodedInput.schemaVersion,format:decodedInput.format,
         sourceSha256:decodedInput.sourceSha256,document:decodedInput.document,data:decodedInput.data}
-        :{schemaVersion:1,...inspectTavernCardDocument(JSON.parse(record.rawSource)),
-        format:envelope.format,sourceSha256};
+        :readPublishedStructuredImportDataV1(record.rawSource,envelope);
       derived={rawSource:record.rawSource,format:envelope.format,sourceSha256,decoded,
         schemaVersion:record.schemaVersion,normalizer:record.normalizer,normalizedSource:record.normalizedSource,
         extensionBindings:compileTavernExtensionBindingsV1(decoded),

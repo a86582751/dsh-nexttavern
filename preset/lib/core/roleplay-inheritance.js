@@ -1,6 +1,7 @@
 // Generated from runtime/alpha3/src/core/roleplay-inheritance.ts; edit the TypeScript source.
 import { randomUUID } from 'node:crypto';
 import { keyOf, durableSeq, provenanceSeq, rollLogEntries, rollLogRecord, recordSha256 } from './roleplay-data.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 import { eventsOf, surfaceEntries, visibleCompactionCheckpoint, canonicalAssistantForTurn } from './roleplay-context.js';
 import { importActiveKey } from './roleplay-import.js';
 import { cloneRoleplayTavernLoreDataV1 } from './roleplay-tavern-lore-data.js';
@@ -54,17 +55,17 @@ export function createRoleplayInheritance(deps) {
                         // 创作配置：fork 后仍应保留同一角色卡、世界书和作者美化；这些
                         // 不是剧情正史，不能因从较早轮次分叉而突然消失。
                         if (!sourceBinding) {
-                            for (const [k, v] of T.cards.entries()) {
-                                if (k.startsWith(pPrefix) && v)
+                            for (const [k, v] of recordsAtPrefix(T.cards, pPrefix)) {
+                                if (v)
                                     await T.cards.put(cP + k.slice(pPrefix.length), cloneBranchRecord(v));
                             }
-                            for (const [k, v] of T.worldbook.entries()) {
-                                if (k.startsWith(pPrefix) && v)
+                            for (const [k, v] of recordsAtPrefix(T.worldbook, pPrefix)) {
+                                if (v)
                                     await T.worldbook.put(cP + k.slice(pPrefix.length), cloneBranchRecord(v));
                             }
                             for (const table of [T.rules, T.opening]) {
-                                for (const [k, v] of table.entries()) {
-                                    if (k.startsWith(pPrefix) && v)
+                                for (const [k, v] of recordsAtPrefix(table, pPrefix)) {
+                                    if (v)
                                         await table.put(cP + k.slice(pPrefix.length), cloneBranchRecord(v));
                                 }
                             }
@@ -73,8 +74,8 @@ export function createRoleplayInheritance(deps) {
                                 await deps.nativeCardAdvanced.applyForkSeed(session.id, conversionSeed);
                         }
                         const parentSettings = T.branch.get(keyOf(parent, 'settings'));
-                        for (const [k, v] of [...T.branch.entries()])
-                            if (k.startsWith(`${parent}__cluster-lore-`) && Number(v.seq) < Number(seedLength) && clusterLoreVisible(session, v, Number(seedLength)))
+                        for (const [, v] of recordsAtPrefix(T.branch, `${parent}__cluster-lore-`))
+                            if (Number(v.seq) < seedLength && clusterLoreVisible(session, v, seedLength))
                                 await T.branch.put(keyOf(session.id, `cluster-lore-${v.seq}`), { ...cloneBranchRecord(v), branchId: session.id });
                         // A fresh native fork can receive explicit settings before its first story turn.
                         // Inheritance fills missing fields without overwriting those saved choices.
@@ -179,8 +180,8 @@ export function createRoleplayInheritance(deps) {
                         }
                         // 待选择决策属于父分支的下一步 UI，不继承到已经开始重生/编辑的
                         // 子分支；子分支正文落定后 Phase B 会生成自己的决策卡。
-                        for (const [k, v] of T.rolls.entries()) {
-                            if (!k.startsWith(pPrefix) || !v)
+                        for (const [k, v] of recordsAtPrefix(T.rolls, pPrefix)) {
+                            if (!v)
                                 continue;
                             const filtered = rollLogEntries(v).filter((item) => {
                                 const record = item;

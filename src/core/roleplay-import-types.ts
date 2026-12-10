@@ -1,5 +1,5 @@
 import type { ContextSession } from './roleplay-context.js'
-import type {ChatCardSelector, ChatCardSourceResult} from './roleplay-chat-card-source.js'
+import type {ChatCardPathAlias, ChatCardSelector, ChatCardSourceResult} from './roleplay-chat-card-source.js'
 import type { TavernCapabilityReport, TavernExtensionInventory, TavernExtensionInventoryV3,
   TavernFieldCoverage } from './tavern-card.js'
 import type { CardAssignment } from './tavern-card.js'
@@ -134,6 +134,7 @@ export interface ImportTransaction {
 export interface ImportTable<T = unknown> {
   get(key: string): T | undefined
   entries(exactPrefix?:string): Iterable<[string, T]>
+  entriesPrefix?(prefix:string): Iterable<[string, T]>
   put(key: string, value: unknown): unknown | PromiseLike<unknown>
   delete(key: string): unknown | PromiseLike<unknown>
 }
@@ -188,6 +189,8 @@ export interface ImportInputTransition {
   begin(session: ImportSession, exec: ImportExec, args: ImportArguments): {
     reserve(source: ChatCardSourceResult): Promise<void>
     reserveWorkspace?(source: WorkspaceImportSourceProof): Promise<string>
+    chatPathAlias?(path:string):ChatCardPathAlias|undefined
+    authorizeExternalSource?(path: string): string|undefined
   } | undefined
   bindJob(session: ImportSession, exec: ImportExec, job: CardWorkflow): Promise<void>
   bindLegacyRecord?(session: ImportSession, exec: ImportExec, record: ImportRecord): Promise<void>
@@ -211,7 +214,8 @@ export interface CardImportDependencies {
   /** Current structured authoring DATA, supplied by the actual Source owner. */
   readCurrentLoreExport?(session:ImportSession):import('./roleplay-tavern-lore-export.js').TavernLoreExportReadV1
   /** Core resolves only actual own visible native files; the model supplies no ref/path proof. */
-  resolveChatCardSource?(session: ImportSession, exec: ImportExec, selector: ChatCardSelector): Promise<ChatCardSourceResult>
+  resolveChatCardSource?(session: ImportSession, exec: ImportExec, selector: ChatCardSelector,
+    occurrence?:ChatCardPathAlias): Promise<ChatCardSourceResult>
   beforeWrite?(exec:ImportExec):Promise<void>
   ctx: { effect(work: () => unknown, label?: string): unknown; tools: { register(tool: unknown): unknown } }
   T: { branch: ImportTable; cards: ImportTable<MaterialRecord>; worldbook: ImportTable<MaterialRecord>; rules: ImportTable<RulesRecord>; status: ImportTable<TextRecord>; opening: ImportTable<TextRecord> }

@@ -6,13 +6,15 @@ import {fileURLToPath,pathToFileURL} from 'node:url'
 import {TYPESCRIPT_RUNTIME_NAME,TYPESCRIPT_RUNTIME_VERSION} from './tavern-typescript-runtime-descriptor.mjs'
 import type {AdmittedTypeScript} from 'dsh-nexttavern-typescript-runtime'
 import type {ReleasedComponentRef} from '../operations/released-component-types.mjs'
+import type {BundledRuntimeActivation} from '../operations/bundled-package-bootstrap.mjs'
 
-export function createRoleplayTypeScriptAssetOwner() {
+export function createRoleplayTypeScriptAssetOwner(profileContext?:object) {
   let closed=false
   const runtimes=new Map<string,Promise<AdmittedTypeScript>>()
   const current=()=>{if(closed)throw Error('TYPESCRIPT_RUNTIME_DISPOSED')}
   type ProductAssets={root:string;require:ReturnType<typeof createRequire>;
     identity:ReturnType<typeof import('../operations/bundled-package-bootstrap.mjs').readBundleIdentity>;
+    admission?:BundledRuntimeActivation;
     protection:typeof import('../operations/protected-packages.mjs')}
   let product:Promise<ProductAssets>|undefined
   async function loadProduct():Promise<ProductAssets> {
@@ -33,11 +35,12 @@ export function createRoleplayTypeScriptAssetOwner() {
       typeof import('../operations/protected-packages.mjs')
     current()
     const identity=bootstrap.readBundleIdentity(root)
-    return {root,require:createRequire(path.join(root,'package.json')),identity,protection}
+    return {root,require:createRequire(path.join(root,'package.json')),identity,protection,
+      admission:bootstrap.bundledRuntimeActivation(profileContext,root)}
   }
   const productAssets=()=>product??=loadProduct().catch(error=>{product=undefined;throw error})
   async function load(ref?:ReleasedComponentRef):Promise<AdmittedTypeScript> {
-    const {root,require,identity,protection}=await productAssets()
+    const {root,require,identity,protection,admission}=await productAssets()
     current()
     const selected=ref??identity.currentRuntime?.roles.typescript
     const binding=selected?identity.runtimeComponents.get(selected.name+'\0'+selected.generation+'\0'+(selected.context??'')):undefined
@@ -53,7 +56,7 @@ export function createRoleplayTypeScriptAssetOwner() {
       relative=path.relative(owned,entry)
     if(path.isAbsolute(relative)||relative==='..'||relative.startsWith('..'+path.sep))
       throw Error('TYPESCRIPT_RUNTIME_ENTRY_OWNER_CHANGED')
-    protection.verifyProtectedPackage(owned,spec)
+    if(!binding||!admission?.owns(binding,owned))protection.verifyProtectedPackage(owned,spec)
     current()
     const factory=await import(pathToFileURL(entry).href) as typeof import('dsh-nexttavern-typescript-runtime')
     current()

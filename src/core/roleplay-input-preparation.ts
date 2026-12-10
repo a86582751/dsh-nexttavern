@@ -23,7 +23,8 @@ import type {TavernLoreEditReceiptV1,TavernLoreMutationReceiptV2} from './rolepl
 import type {taskPhaseMessage} from './tavern-task-context.js'
 import type {NativeInputAdmissionAgentV2, NativeInputAdmissionHookV2, NativeInputAdmissionCheckV2,
   NativeDurableInputWorkReceiptV1,NativeCompletedInputWorkReceiptV1, NativeInputRefusalBeforeFirstStepV1, NativeInputRef, NativePreparationReceiptV1,
-  NativeInputStopNoticeV1, NativeInputBlocked, NativeInputLinkV1} from 'dsh-nexttavern-native-agent-loop'
+  NativeInputStopNoticeV1, NativeInputBlocked, NativeInputLinkV1, NativeProviderFailedInputWorkV1}
+  from 'dsh-nexttavern-native-agent-loop'
 
 export interface InputClosingView {
   agent:NativeInputAdmissionAgentV2
@@ -56,8 +57,10 @@ export interface RoleplayInputRecoveryDiagnosticV1 {
 }
 export interface InputPreparationTable {
   get(key: string): unknown
+  versionOf?(key: string, value: unknown): object | undefined
   put(key: string, value: Record<string, unknown>): Promise<unknown>
   entries(exactPrefix?:string): Iterable<[string, unknown]>
+  entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>
 }
 /** Exact explanatory output of this process's real input writer. These rows
  * grant no claim, dispatch, readiness, Source currency or execution right. */
@@ -290,6 +293,7 @@ interface Work extends Record<string, unknown> {
    * alone is never evidence of this disposition. */
   unclaimedRefusal?:UnclaimedInputRefusal
   claimedRefusal?:ClaimedInputRefusal
+  providerFailure?:NativeProviderFailedInputWorkV1
   transition?: Transition
   stop?: {status: 'terminal' | 'unknown'; notice?: NativeInputStopNoticeV1; code?: string}
 }
@@ -371,6 +375,17 @@ const validRefusal=(work:Work):boolean=>{
     &&proof.refsSha256===digest(work.refs)&&Number.isSafeInteger(proof.throughSeq)&&proof.throughSeq>=0
     &&sha(proof.historyPrefixSha256)&&proofSha256===refusalSeal(work,payload)
 }
+const archivedProviderFailure=(work:Work):boolean=>{
+  const failure=work.providerFailure
+  return !!failure&&work.terminalRequired===true&&work.status==='stopped'&&work.stop?.status==='terminal'
+    &&!work.transition&&failure.schemaVersion===1&&!!work.checkpoint&&equal(failure.checkpoint,work.checkpoint)
+    &&Number.isSafeInteger(failure.turnEndSeq)&&failure.turnEndSeq>failure.checkpoint.firstStepStartSeq
+    &&sha(failure.turnEndSha256)
+}
+const mayRetireClosedProviderFailure=(work:Work):work is Work&{checkpoint:NativeDurableInputWorkReceiptV1}=>
+  work.terminalRequired===true&&!!work.checkpoint&&!work.providerFailure&&!work.transition
+  &&(work.status==='unknown'&&work.stop?.code==='INPUT_COMPLETION_TURN_NOT_COMPLETED'
+    ||work.status==='stopped'&&work.stop?.status==='terminal')
 const isWork = (value: unknown, sessionId: string): value is Work => {
   const row = value as Work | undefined
   return !!row && row.schemaVersion === 2 && row.namespace === ROLEPLAY_INPUT_NAMESPACE
@@ -384,6 +399,7 @@ const isWork = (value: unknown, sessionId: string): value is Work => {
     && (row.unclaimedRefusal===undefined||validRefusal(row))
     && (row.claimedRefusal===undefined||row.claimedRefusal.schemaVersion===1
       &&row.claimedRefusal.kind==='claimed-native-refusal')
+    && (row.providerFailure===undefined||archivedProviderFailure(row))
     && row.credentialSha256 === digest(identityOf(row))
     && equal(row.preparation, {schemaVersion: 1, namespace: ROLEPLAY_INPUT_NAMESPACE,
       preparationKeySha256: digest({sessionId, preparationId: row.preparationId}), credentialSha256: row.credentialSha256})
@@ -608,7 +624,8 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
   const inventory = (sid: string) => {
     const works:Work[]=[],stops:unknown[]=[]
     let malformed=false
-    for(const [key,value] of table.entries()) {
+    const prefixes=[`${prefix(sid)}work-`,`${prefix(sid)}stop-`]
+    for(const [key,value] of table.entriesPrefix?.(prefixes)??table.entries()) {
       if(key.startsWith(`${prefix(sid)}work-`)) {
         if(isWork(value,sid))works.push(clone(value))
         else malformed=true
@@ -697,6 +714,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       }
       for(const work of known??scanned!.works)if(work.terminalRequired) {
         if(verifyUnclaimedRefusal(sid,work))continue
+        if(work.providerFailure)continue
         // The sole writer already archived the exact Native refusal. Later
         // gates consume its terminal disposition, without reopening history.
         if(work.claimedRefusal&&work.status==='stopped'&&work.stop?.status==='terminal'
@@ -729,8 +747,9 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
     if(!gate.initialized) {
       // The index subscribes to Domain changes itself. Enrolling its work
       // prefix in a historical consumer would let future inputs revoke it.
-      for(const [key] of table.entries(prefix(sid)))if(key.startsWith(`${prefix(sid)}work-`)
-        ||key.startsWith(`${prefix(sid)}stop-`))gate.dirty.add(key)
+      const workPrefix=`${prefix(sid)}work-`,stopPrefix=`${prefix(sid)}stop-`
+      const rows=table.entriesPrefix?.([workPrefix,stopPrefix])??table.entries(prefix(sid))
+      for(const [key] of rows)if(key.startsWith(workPrefix)||key.startsWith(stopPrefix))gate.dirty.add(key)
       gate.initialized=true
     }
     for(const key of gate.dirty) {
@@ -776,7 +795,8 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       addRef(gate.workPreparations,canonical(work.preparation),key)
       if(!sameGeneration)gate.generations.set(work.receiptGeneration,(gate.generations.get(work.receiptGeneration)??0)+1)
       gate.latestGeneration=Math.max(gate.latestGeneration,work.receiptGeneration)
-      if(work.terminalRequired&&work.status==='unknown'&&!work.checkpoint&&!work.transition)gate.unknownWorks.add(entry)
+      if(work.terminalRequired&&work.status==='unknown'&&!work.checkpoint&&!work.transition
+        ||mayRetireClosedProviderFailure(work))gate.unknownWorks.add(entry)
       if(work.terminalRequired){gate.structural.add(entry);gate.consumed.add(entry)}
     }
     gate.dirty.clear()
@@ -798,7 +818,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         // claim. Keep it in the small unresolved set until that disposition
         // has an immutable Native owner; it is never cached as permission.
         if(verifyUnclaimedRefusal(sid,work))continue
-        if(work.claimedRefusal&&work.status==='stopped'&&work.stop?.status==='terminal'
+        if(work.providerFailure||work.claimedRefusal&&work.status==='stopped'&&work.stop?.status==='terminal'
           &&!work.checkpoint&&!work.transition) {
           gate.structural.delete(entry);gate.consumed.delete(entry)
           continue
@@ -843,7 +863,8 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         &&(!sessionForRowFacts||(sessionForRowFacts(sid) as object|undefined)===gate.session)) {
         refreshInputRows(gate)
         if(gate.unknownStops.size||refs.some(ref=>gate.stopRefs.has(canonical(ref))))return false
-      }else for(const [recordKey,value] of table.entries(`${prefix(sid)}stop-`))if(recordKey.startsWith(`${prefix(sid)}stop-`)) {
+      }else for(const [recordKey,value] of table.entriesPrefix?.(`${prefix(sid)}stop-`)??table.entries(`${prefix(sid)}stop-`)) {
+        if(!recordKey.startsWith(`${prefix(sid)}stop-`))continue
         const tombstone=value as {refs?:NativeInputRef[];notice?:NativeInputStopNoticeV1}
         if(!Array.isArray(tombstone.refs)||tombstone.notice?.refsCode&&!tombstone.refs.length
           ||tombstone.refs.some(ref=>work.refs.some(owned=>equal(ref,owned))))return false
@@ -991,7 +1012,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         || work.source.kind !== 'story' || work.transition || work.stop || !equal(observeExact(agent.session), work.source)) {
         return {code: 'HISTORICAL_CURRENCY_CHANGED'}
       }
-      if ([...table.entries()].some(([recordKey, value]) => {
+      if ([...(table.entriesPrefix?.(`${prefix(sid)}stop-`)??table.entries())].some(([recordKey, value]) => {
         if (!recordKey.startsWith(`${prefix(sid)}stop-`)) return false
         const row = value as {refs?: NativeInputRef[]; notice?: NativeInputStopNoticeV1}
         return !Array.isArray(row.refs) || row.notice?.refsCode && !row.refs.length
@@ -1127,7 +1148,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       }
       // An unrelated idle stop has no historical selector. Do not mutate old
       // completed input based solely on the stale current pointer.
-      const matchesHot = !!hot && (notice.refsCode || continuation.ownsRefs(notice.refs)
+      const matchesHot = !!hot && !hot.providerFailure && (notice.refsCode || continuation.ownsRefs(notice.refs)
         || notice.preparation && equal(hot.preparation, notice.preparation)
         || notice.refs.some(ref => hot!.refs.some(owned => equal(ref, owned))))
       if (hot && matchesHot) {
@@ -1178,8 +1199,10 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
             if (!equal(table.get(tombstoneKey), tombstone)) fail('INPUT_STOP_WRITE_UNKNOWN')
           }
           for (const target of targets) {
-            const saved = table.get(key(target))
-            const work = hot?.preparationId === target.preparationId ? hot : isWork(saved, sid) ? clone(saved) : target
+            const row = durable(target)
+            const saved = isWork(row,sid) ? row : undefined
+            if(saved?.providerFailure)continue
+            const work = hot?.preparationId === target.preparationId ? hot : saved ? clone(saved) : target
             work.stop = {status: unknownCode ? 'unknown' : 'terminal', notice: clone(notice), ...(unknownCode ? {code: unknownCode} : {})}
             work.status = unknownCode ? 'unknown' : 'stopped'
             await save(work)
@@ -1196,7 +1219,8 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       })()
     }
     const onBlocked = (notice: NativeInputBlocked) => {
-      if (!hot || !continuation.ownsRefs(notice.refs)&&!notice.refs.some(ref => hot!.refs.some(owned => equal(ref, owned)))) return
+      if (!hot||hot.providerFailure||!continuation.ownsRefs(notice.refs)
+        &&!notice.refs.some(ref => hot!.refs.some(owned => equal(ref, owned)))) return
       continuation.close()
       claimedMaintenance=undefined
       terminal?.revoke()
@@ -1207,6 +1231,8 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       hot.stop ??= {status: 'unknown', code: notice.code}
       const target = hot
       void enqueue(async()=>{
+        const saved=durable(target)
+        if(isWork(saved,sid)&&saved.providerFailure)return
         if(notice.refusal)archiveClaimedRefusal(target,notice.refusal)
         await save(target)
       }).catch(report)
@@ -1217,6 +1243,21 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       work.claimedRefusal={schemaVersion:1,kind:'claimed-native-refusal',native:clone(facts)}
       work.status='stopped'
       work.stop={...work.stop,status:'terminal'}
+      return true
+    }
+    async function archiveProviderFailure(work:Work,receipt:NativeProviderFailedInputWorkV1):Promise<boolean> {
+      if(!work.terminalRequired||work.transition||!work.checkpoint||!equal(receipt.checkpoint,work.checkpoint)
+        ||readCompletion(sid,work.preparationId)||!sameDurable(work))return false
+      const retired:Work={...work,status:'stopped',stop:{status:'terminal',code:'INPUT_PROVIDER_FAILED'},
+        providerFailure:clone(receipt)}
+      await save(retired)
+      if(hot===work&&live&&!revoked) {
+        continuation.close()
+        claimedMaintenance=undefined
+        terminal?.revoke()
+        revoked=true
+      }
+      Object.assign(work,retired)
       return true
     }
     type MaterialInput=RoleplayInputMaterialScopeInputV1
@@ -1409,6 +1450,12 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
               await save(work)
             }
           }
+          for(const work of uncertain)if(mayRetireClosedProviderFailure(work)) {
+            // Older builds kept this definite provider failure as an unknown
+            // owner row, which a subsequent Stop may have marked stopped.
+            const failure=agent.lookupProviderFailedInputWork?.(work.checkpoint)
+            if(failure)await archiveProviderFailure(work,failure)
+          }
           const terminalGate=readTerminalAdmissionGate(sid,previous)
           if(terminalGate.kind==='blocked')return terminalGate
           const actualSource = observeExact(agent.session)
@@ -1521,7 +1568,12 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       onStop: stop,
       onBlocked,
       ...materialOwner?{requestMaterial:materialOwner.requestMaterial}:{},
-      ...(terminal?{completedWork:terminal.complete}:{}),
+      ...(terminal?{completedWork:terminal.complete,
+        providerFailedWork:(receipt:NativeProviderFailedInputWorkV1)=>enqueue(async()=>{
+          const work=hot
+          return !!work&&live&&(work.status==='active'||mayRetireClosedProviderFailure(work))
+            &&archiveProviderFailure(work,receipt)
+        })}:{}),
       ...(onCompletedWork?{onCompletedWork:async(receipt:NativeCompletedInputWorkReceiptV1)=>{
         const work=hot
         if(work&&work.source.kind==='story'&&work.checkpoint&&equal(work.checkpoint,receipt.checkpoint))
@@ -1592,6 +1644,11 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
           const story = work.source.kind === 'story' && !work.transition
           if (story && (!snapshot || !sha(snapshot.sha256) || !snapshot.key)) fail('INPUT_STORY_SNAPSHOT_MISSING')
           if (!story && snapshot) fail('INPUT_MANAGEMENT_SNAPSHOT_FORBIDDEN')
+          // beginStep already persisted this owned continuation with the same
+          // prepared snapshot. Admission below still checks the current Work.
+          if (step.kind === 'maintenance' && work.attempt?.prepared && equal(snapshot, work.attempt.snapshot)) {
+            return {...clone(step.currency), ...(snapshot ? {snapshot: clone(snapshot)} : {})}
+          }
           work.attempt = {...work.attempt!, prepared: true, ...(snapshot ? {snapshot: clone(snapshot)} : {})}
           if (!story) delete work.attempt.snapshot
           await save(work)
@@ -1897,7 +1954,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       // The pointer contains no refs/work key. Match its actual identity in
       // raw inventory before validating or detaching any work; unrelated
       // history is neither diagnostic input nor a reason to clone every row.
-      for(const [key,value] of table.entries()) {
+      for(const [key,value] of table.entriesPrefix?.(workPrefix)??table.entries(workPrefix)) {
         if(!key.startsWith(workPrefix))continue
         const row=value as Partial<Work>|null|undefined
         if(!row||row.preparationId!==pointer.preparationId||row.credentialSha256!==pointer.credentialSha256

@@ -182,6 +182,7 @@ export function createStableRoleplayFence(options:{interpolate?:boolean}={}) {
 }
 export function readRoleplayActivity(session: ContextSession,preparation: ContextPreparation | null | undefined,jobs: readonly ActivityJob[]=[],now=Date.now()) {
   const events=eventsOf(session),startIndex=events.findLastIndex(e=>e.type==='turn/start'),start=events[startIndex],turn=start?.data?.turn??null
+  const timestamp=(value:number|undefined)=>typeof value==='number'&&Number.isFinite(value)?value:null
   // Read the current turn once without copying its potentially large chunk
   // tail. Keep the latest marker of each kind, including unexposed phases.
   let end: ContextEvent | undefined
@@ -225,7 +226,8 @@ export function readRoleplayActivity(session: ContextSession,preparation: Contex
       }
     }
   }
-  const pendingPlayer=original&&!observed?{messageId:original.id,text:textOf(original.content),attachmentCount:(original.content??[]).filter(b=>b.type==='image').length,time:preparation?.createdAt}:null
+  const pendingPlayer=original&&!observed?{messageId:original.id??null,text:textOf(original.content),
+    attachmentCount:(original.content??[]).filter(b=>b.type==='image'||b.type==='file').length,time:timestamp(preparation?.createdAt)}:null
   let stage=!running?'done':preparing?'prepare':phase?.data?.source?.stage==='story'?'story':work.some(j=>j.kind==='memory')?'memory':work.some(j=>j.kind==='status')?'status':work.some(j=>j.kind==='decision')?'decision':phase?'management':'story'
   if(!running&&(pendingPlayer||work.length))stage='paused'
   const stepNumber=step?.data?.step
@@ -234,15 +236,16 @@ export function readRoleplayActivity(session: ContextSession,preparation: Contex
   const provenSeq=proofBody?.type==='assistant/message'&&proofBody.data?.turn===turn&&visibleNodes.has(proofBody.seq)?proofBody.seq:null
   const error=end?.data?.reason?.kind==='error'?end.data.reason.error:undefined
   const providerRoleRejection=error?.code==='REQUEST_MATERIAL_ROLE_POSITION_REJECTED'
-    ?{code:error.code,reason:error.message?.slice(0,400)}:undefined
+    ?{code:error.code,reason:error.message?.slice(0,400)??null}:undefined
+  const startedAt=timestamp(start?.time)
   return {schemaVersion:1,sessionId:session.id,turn,turnStartSeq:start?.seq??null,running,stage,
-    ending:end?.data?.reason?.kind??null,startedAt:start?.time??null,
-    providerRoleRejection,
+    ending:end?.data?.reason?.kind??null,startedAt,
+    ...(providerRoleRejection?{providerRoleRejection}:{}),
     phaseSeq:phase?.seq??null,storyStep,
-    elapsedMs:start?Math.max(0,(running?now:end?.time??now)-Number(start.time)):0,observedAt:now,pendingPlayer,
+    elapsedMs:startedAt===null?0:Math.max(0,(running?now:timestamp(end?.time)??now)-startedAt),observedAt:now,pendingPlayer,
     storySeq:provenSeq??(end?canonicalAssistantForTurn(session,turn)?.seq??null:null),
-    jobs:work.map(j=>({kind:j.kind,status:j.status,execution:j.execution})),
-    backgroundJobs:backgroundJobs.map(j=>({kind:j.kind,status:j.status,execution:j.execution,createdAt:j.createdAt}))}
+    jobs:work.map(j=>({kind:j.kind,status:j.status,execution:j.execution??null})),
+    backgroundJobs:backgroundJobs.map(j=>({kind:j.kind,status:j.status,execution:j.execution??null,createdAt:timestamp(j.createdAt)}))}
 }
 export function retireRoleplayContexts(session: ContextSession & Pick<TaskContextSession,'append'>,turn: number,
   prepared:readonly ContextMessage[]=[],options:{retireNumerical?:boolean}={}) {
@@ -354,6 +357,13 @@ export function bindCanonicalAssistantPointReader(session:ContextSession,read:(t
   // A retiring Core/Agent must not remove a newer binding on the same object.
   return ()=>{if(canonicalPointReaders.get(session)===binding)canonicalPointReaders.delete(session)}
 }
+/** Read the current text of a final reply, whether or not it belongs to Story. */
+export function finalAssistantProse(session:ContextSession,event:ContextEvent) {
+  const message=projectStoryEvent(session,event).data?.message
+  if(event.data?.interrupted===true||!message?.id
+    ||message.content?.some(block=>block.type==='tool-call')||!textOf(message.content).trim())return
+  return message
+}
 /** Native request completion only. Management replies remain excluded from story projections.
  * A terminal internal worker, hidden/empty reply or unfinished turn cannot complete a fork. */
 export function completedAssistantReceiptForTurn(session: ContextSession, turn: unknown) {
@@ -369,9 +379,7 @@ export function completedAssistantReceiptForTurn(session: ContextSession, turn: 
     if(event.type==='assistant/message'&&Number(event.data?.turn)===target) {
       // Completion fallbacks must agree with the current visible body. Keep
       // the original receipt identity, but an edit to empty prose cannot land a fork.
-      const message = projectStoryEvent(session, event).data?.message
-      candidate=!internal&&visible.has(event.seq)&&event.data?.interrupted!==true&&message?.id
-        &&!(message.content??[]).some(block=>block.type==='tool-call')&&textOf(message.content).trim()?event:null
+      candidate=!internal&&visible.has(event.seq)&&finalAssistantProse(session,event)?event:null
     }
     if(event.type==='turn/end'){completed=isCompletedTurnEnd(event);current=null}
   }

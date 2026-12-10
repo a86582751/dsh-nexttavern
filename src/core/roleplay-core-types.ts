@@ -86,6 +86,7 @@ type CoreConversationCatalog = ReturnType<typeof import('./tavern-conversations.
   & {ready?: PromiseLike<unknown>}
 
 export type CoreContext = {
+  readonly profileContext?:object
   attachments:Pick<import('@deepseek-ai/dsh-attachment').AttachmentStore,'admitPromptContent'>
   nexttavernMessageEdits: WorldlineMessageEdits
   nexttavernMvuPlayerMarkers:typeof import('dsh-nexttavern-session-format/mvu-player-marker').mvuPlayerMarkers
@@ -96,7 +97,7 @@ export type CoreContext = {
   userQuestions: {ask(input:{agent:NonNullable<import('./roleplay-task-tools-types.js').TaskToolExecution['agent']>;signal?:AbortSignal;questions:{id:string;question:string;header?:string;detail?:string;options?:{label:string;description:string}[]}[]}):Promise<{answers:{id:string;selected:string[];custom?:string}[]}>}
   sessions: {get(id: string): CoreSession | undefined; flush(session: BranchSession): Promise<boolean>;
     readonly messageProjections:readonly import('dsh-nexttavern-native-session').SessionMessageProjection[]}
-  agents?: {list(): readonly CoreAgent[]}
+  agents?: {list(): readonly CoreAgent[]; get?(id:string):CoreAgent|undefined}
   sessionController: {
     registerOrdinaryForkPreparation(prepare:(reservation:import('./roleplay-branch-routes-types.js').ForkReservation)
       =>Promise<void|(()=>Promise<void>)>):()=>void
@@ -104,6 +105,8 @@ export type CoreContext = {
       beforePublish:(reservation:import('./roleplay-opening-variant-activation.js').OpeningVariantForkReservation)=>Promise<void>)
       :PromiseLike<{sessionId:string}>
     resolveAgent(id: string): Promise<{agent?: CoreAgent; error?: Error} | undefined>
+    withBorrowedAgent<T>(id:string,work:(result:{agent?:CoreAgent;error?:Error})=>Promise<T>):Promise<T>
+    retainBorrowedAgent?(id:string):Promise<void>|undefined
     registerUserSourceOperation(agent:CoreAgent,
       operation:import('dsh-nexttavern-session-controller/types').UserSourceOperation):()=>void
     appendAuthorUserInput(agent:CoreAgent,input:import('dsh-nexttavern-session-controller/types').AuthorUserInput,
@@ -112,7 +115,9 @@ export type CoreContext = {
   get(name:'agentLoop'):{getInputAdmissionAgent(agent:unknown):object | undefined;
     getProgrammaticOpeningAgent(agent:unknown):import('dsh-nexttavern-native-agent-loop').NativeProgrammaticOpeningAgentV1|undefined} | undefined
   get(name:'agentPresets'):{serviceFor(agent:unknown,name:'roleplay'):unknown} | undefined
+  storage?: {backend:{get(name:'json'):import('dsh-nexttavern-native-storage-json').JsonStorageBackend|undefined}}
   storageDomain: {open(options: unknown): Promise<{table<K extends keyof CoreTables>(name: K): CoreTables[K]; close(): unknown}>}
+  emit(name:'domain/changed',change:import('@deepseek-ai/dsh-storage-domain').DomainChanged):unknown
   sessionQuery: Parameters<typeof createTelemetry>[0]['query']
   get(name: 'roleplay'): {nativeTask: NativeTask}
   provide(name: 'roleplay', service: unknown): unknown
@@ -129,5 +134,6 @@ export type CoreContext = {
   get(name: 'compaction'): CoreCompaction | null | undefined
   get(name: 'ptcRuntime'): LoopPtcRuntime | null | undefined
   get(name: 'tavernConversations'): CoreConversationCatalog | null | undefined
+  get(name: 'tavernArchivePurge'): Pick<ReturnType<typeof import('./tavern-conversations.js').createArchivedConversationPurge>, 'withForkSource'> | undefined
   get(name: string): unknown
 } & SharedCoreContext

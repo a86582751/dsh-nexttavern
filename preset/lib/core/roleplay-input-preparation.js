@@ -98,6 +98,16 @@ const validRefusal = (work) => {
         && proof.refsSha256 === digest(work.refs) && Number.isSafeInteger(proof.throughSeq) && proof.throughSeq >= 0
         && sha(proof.historyPrefixSha256) && proofSha256 === refusalSeal(work, payload);
 };
+const archivedProviderFailure = (work) => {
+    const failure = work.providerFailure;
+    return !!failure && work.terminalRequired === true && work.status === 'stopped' && work.stop?.status === 'terminal'
+        && !work.transition && failure.schemaVersion === 1 && !!work.checkpoint && equal(failure.checkpoint, work.checkpoint)
+        && Number.isSafeInteger(failure.turnEndSeq) && failure.turnEndSeq > failure.checkpoint.firstStepStartSeq
+        && sha(failure.turnEndSha256);
+};
+const mayRetireClosedProviderFailure = (work) => work.terminalRequired === true && !!work.checkpoint && !work.providerFailure && !work.transition
+    && (work.status === 'unknown' && work.stop?.code === 'INPUT_COMPLETION_TURN_NOT_COMPLETED'
+        || work.status === 'stopped' && work.stop?.status === 'terminal');
 const isWork = (value, sessionId) => {
     const row = value;
     return !!row && row.schemaVersion === 2 && row.namespace === ROLEPLAY_INPUT_NAMESPACE
@@ -111,6 +121,7 @@ const isWork = (value, sessionId) => {
         && (row.unclaimedRefusal === undefined || validRefusal(row))
         && (row.claimedRefusal === undefined || row.claimedRefusal.schemaVersion === 1
             && row.claimedRefusal.kind === 'claimed-native-refusal')
+        && (row.providerFailure === undefined || archivedProviderFailure(row))
         && row.credentialSha256 === digest(identityOf(row))
         && equal(row.preparation, { schemaVersion: 1, namespace: ROLEPLAY_INPUT_NAMESPACE,
             preparationKeySha256: digest({ sessionId, preparationId: row.preparationId }), credentialSha256: row.credentialSha256 });
@@ -278,7 +289,8 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
     const inventory = (sid) => {
         const works = [], stops = [];
         let malformed = false;
-        for (const [key, value] of table.entries()) {
+        const prefixes = [`${prefix(sid)}work-`, `${prefix(sid)}stop-`];
+        for (const [key, value] of table.entriesPrefix?.(prefixes) ?? table.entries()) {
             if (key.startsWith(`${prefix(sid)}work-`)) {
                 if (isWork(value, sid))
                     works.push(clone(value));
@@ -386,6 +398,8 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
                 if (work.terminalRequired) {
                     if (verifyUnclaimedRefusal(sid, work))
                         continue;
+                    if (work.providerFailure)
+                        continue;
                     // The sole writer already archived the exact Native refusal. Later
                     // gates consume its terminal disposition, without reopening history.
                     if (work.claimedRefusal && work.status === 'stopped' && work.stop?.status === 'terminal'
@@ -424,9 +438,10 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
         if (!gate.initialized) {
             // The index subscribes to Domain changes itself. Enrolling its work
             // prefix in a historical consumer would let future inputs revoke it.
-            for (const [key] of table.entries(prefix(sid)))
-                if (key.startsWith(`${prefix(sid)}work-`)
-                    || key.startsWith(`${prefix(sid)}stop-`))
+            const workPrefix = `${prefix(sid)}work-`, stopPrefix = `${prefix(sid)}stop-`;
+            const rows = table.entriesPrefix?.([workPrefix, stopPrefix]) ?? table.entries(prefix(sid));
+            for (const [key] of rows)
+                if (key.startsWith(workPrefix) || key.startsWith(stopPrefix))
                     gate.dirty.add(key);
             gate.initialized = true;
         }
@@ -488,7 +503,8 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
             if (!sameGeneration)
                 gate.generations.set(work.receiptGeneration, (gate.generations.get(work.receiptGeneration) ?? 0) + 1);
             gate.latestGeneration = Math.max(gate.latestGeneration, work.receiptGeneration);
-            if (work.terminalRequired && work.status === 'unknown' && !work.checkpoint && !work.transition)
+            if (work.terminalRequired && work.status === 'unknown' && !work.checkpoint && !work.transition
+                || mayRetireClosedProviderFailure(work))
                 gate.unknownWorks.add(entry);
             if (work.terminalRequired) {
                 gate.structural.add(entry);
@@ -517,7 +533,7 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
                 // has an immutable Native owner; it is never cached as permission.
                 if (verifyUnclaimedRefusal(sid, work))
                     continue;
-                if (work.claimedRefusal && work.status === 'stopped' && work.stop?.status === 'terminal'
+                if (work.providerFailure || work.claimedRefusal && work.status === 'stopped' && work.stop?.status === 'terminal'
                     && !work.checkpoint && !work.transition) {
                     gate.structural.delete(entry);
                     gate.consumed.delete(entry);
@@ -580,13 +596,14 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
                     return false;
             }
             else
-                for (const [recordKey, value] of table.entries(`${prefix(sid)}stop-`))
-                    if (recordKey.startsWith(`${prefix(sid)}stop-`)) {
-                        const tombstone = value;
-                        if (!Array.isArray(tombstone.refs) || tombstone.notice?.refsCode && !tombstone.refs.length
-                            || tombstone.refs.some(ref => work.refs.some(owned => equal(ref, owned))))
-                            return false;
-                    }
+                for (const [recordKey, value] of table.entriesPrefix?.(`${prefix(sid)}stop-`) ?? table.entries(`${prefix(sid)}stop-`)) {
+                    if (!recordKey.startsWith(`${prefix(sid)}stop-`))
+                        continue;
+                    const tombstone = value;
+                    if (!Array.isArray(tombstone.refs) || tombstone.notice?.refsCode && !tombstone.refs.length
+                        || tombstone.refs.some(ref => work.refs.some(owned => equal(ref, owned))))
+                        return false;
+                }
             return work.terminalRequired === true && work.status === 'active' && !work.stop
                 && equal(currencyOfStored(work), scope.currency) && equal(work.checkpoint, scope.receipt.checkpoint)
                 && equal(work.refs, scope.receipt.checkpoint.refs) && equal(work.transition, scope.transition);
@@ -754,7 +771,7 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
                 || work.source.kind !== 'story' || work.transition || work.stop || !equal(observeExact(agent.session), work.source)) {
                 return { code: 'HISTORICAL_CURRENCY_CHANGED' };
             }
-            if ([...table.entries()].some(([recordKey, value]) => {
+            if ([...(table.entriesPrefix?.(`${prefix(sid)}stop-`) ?? table.entries())].some(([recordKey, value]) => {
                 if (!recordKey.startsWith(`${prefix(sid)}stop-`))
                     return false;
                 const row = value;
@@ -914,7 +931,7 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
             }
             // An unrelated idle stop has no historical selector. Do not mutate old
             // completed input based solely on the stale current pointer.
-            const matchesHot = !!hot && (notice.refsCode || continuation.ownsRefs(notice.refs)
+            const matchesHot = !!hot && !hot.providerFailure && (notice.refsCode || continuation.ownsRefs(notice.refs)
                 || notice.preparation && equal(hot.preparation, notice.preparation)
                 || notice.refs.some(ref => hot.refs.some(owned => equal(ref, owned))));
             if (hot && matchesHot) {
@@ -978,8 +995,11 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
                                 fail('INPUT_STOP_WRITE_UNKNOWN');
                         }
                         for (const target of targets) {
-                            const saved = table.get(key(target));
-                            const work = hot?.preparationId === target.preparationId ? hot : isWork(saved, sid) ? clone(saved) : target;
+                            const row = durable(target);
+                            const saved = isWork(row, sid) ? row : undefined;
+                            if (saved?.providerFailure)
+                                continue;
+                            const work = hot?.preparationId === target.preparationId ? hot : saved ? clone(saved) : target;
                             work.stop = { status: unknownCode ? 'unknown' : 'terminal', notice: clone(notice), ...(unknownCode ? { code: unknownCode } : {}) };
                             work.status = unknownCode ? 'unknown' : 'stopped';
                             await save(work);
@@ -997,7 +1017,8 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
             })();
         };
         const onBlocked = (notice) => {
-            if (!hot || !continuation.ownsRefs(notice.refs) && !notice.refs.some(ref => hot.refs.some(owned => equal(ref, owned))))
+            if (!hot || hot.providerFailure || !continuation.ownsRefs(notice.refs)
+                && !notice.refs.some(ref => hot.refs.some(owned => equal(ref, owned))))
                 return;
             continuation.close();
             claimedMaintenance = undefined;
@@ -1009,6 +1030,9 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
             hot.stop ??= { status: 'unknown', code: notice.code };
             const target = hot;
             void enqueue(async () => {
+                const saved = durable(target);
+                if (isWork(saved, sid) && saved.providerFailure)
+                    return;
                 if (notice.refusal)
                     archiveClaimedRefusal(target, notice.refusal);
                 await save(target);
@@ -1021,6 +1045,22 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
             work.claimedRefusal = { schemaVersion: 1, kind: 'claimed-native-refusal', native: clone(facts) };
             work.status = 'stopped';
             work.stop = { ...work.stop, status: 'terminal' };
+            return true;
+        }
+        async function archiveProviderFailure(work, receipt) {
+            if (!work.terminalRequired || work.transition || !work.checkpoint || !equal(receipt.checkpoint, work.checkpoint)
+                || readCompletion(sid, work.preparationId) || !sameDurable(work))
+                return false;
+            const retired = { ...work, status: 'stopped', stop: { status: 'terminal', code: 'INPUT_PROVIDER_FAILED' },
+                providerFailure: clone(receipt) };
+            await save(retired);
+            if (hot === work && live && !revoked) {
+                continuation.close();
+                claimedMaintenance = undefined;
+                terminal?.revoke();
+                revoked = true;
+            }
+            Object.assign(work, retired);
             return true;
         }
         const phaseACandidates = new WeakMap();
@@ -1257,6 +1297,14 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
                                 await save(work);
                             }
                         }
+                    for (const work of uncertain)
+                        if (mayRetireClosedProviderFailure(work)) {
+                            // Older builds kept this definite provider failure as an unknown
+                            // owner row, which a subsequent Stop may have marked stopped.
+                            const failure = agent.lookupProviderFailedInputWork?.(work.checkpoint);
+                            if (failure)
+                                await archiveProviderFailure(work, failure);
+                        }
                     const terminalGate = readTerminalAdmissionGate(sid, previous);
                     if (terminalGate.kind === 'blocked')
                         return terminalGate;
@@ -1414,7 +1462,12 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
             onStop: stop,
             onBlocked,
             ...materialOwner ? { requestMaterial: materialOwner.requestMaterial } : {},
-            ...(terminal ? { completedWork: terminal.complete } : {}),
+            ...(terminal ? { completedWork: terminal.complete,
+                providerFailedWork: (receipt) => enqueue(async () => {
+                    const work = hot;
+                    return !!work && live && (work.status === 'active' || mayRetireClosedProviderFailure(work))
+                        && archiveProviderFailure(work, receipt);
+                }) } : {}),
             ...(onCompletedWork ? { onCompletedWork: async (receipt) => {
                     const work = hot;
                     if (work && work.source.kind === 'story' && work.checkpoint && equal(work.checkpoint, receipt.checkpoint))
@@ -1497,6 +1550,11 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
                         fail('INPUT_STORY_SNAPSHOT_MISSING');
                     if (!story && snapshot)
                         fail('INPUT_MANAGEMENT_SNAPSHOT_FORBIDDEN');
+                    // beginStep already persisted this owned continuation with the same
+                    // prepared snapshot. Admission below still checks the current Work.
+                    if (step.kind === 'maintenance' && work.attempt?.prepared && equal(snapshot, work.attempt.snapshot)) {
+                        return { ...clone(step.currency), ...(snapshot ? { snapshot: clone(snapshot) } : {}) };
+                    }
                     work.attempt = { ...work.attempt, prepared: true, ...(snapshot ? { snapshot: clone(snapshot) } : {}) };
                     if (!story)
                         delete work.attempt.snapshot;
@@ -1872,7 +1930,7 @@ export function createRoleplayInputPreparation({ table, observe, onError, comple
             // The pointer contains no refs/work key. Match its actual identity in
             // raw inventory before validating or detaching any work; unrelated
             // history is neither diagnostic input nor a reason to clone every row.
-            for (const [key, value] of table.entries()) {
+            for (const [key, value] of table.entriesPrefix?.(workPrefix) ?? table.entries(workPrefix)) {
                 if (!key.startsWith(workPrefix))
                     continue;
                 const row = value;

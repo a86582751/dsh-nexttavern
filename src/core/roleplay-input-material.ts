@@ -14,11 +14,11 @@ import type {InputPreparationCurrency,InputPreparationTable,RoleplayInputStep,
 import type {PhaseACandidate,PhaseACheckpointOptions} from './roleplay-preparation-types.js'
 import type {ContextMessage} from './roleplay-context.js'
 import {recordSha256,keyOf} from './roleplay-data.js'
+import {publishedRecordSha256} from './roleplay-input-state.js'
 import type {TavernRenderedAuthorMaterialV1} from './roleplay-tavern-prompt-types.js'
 
 /** One preparation budget covers lock waits, deterministic workers and record
  * publication. Nested work cannot renew it by starting another evaluator. */
-export const ROLEPLAY_INPUT_MATERIAL_LIMITS_V1=Object.freeze({deadlineMs:15_000})
 
 /** Only the original pre-step binder can stage these process-local callbacks.
  * Their snapshots are candidates until commit; they confer no dispatch right. */
@@ -139,6 +139,50 @@ interface MaterialRecordV1 extends Record<string,unknown> {
   kind:'snapshot'|'plan'
   payload:Readonly<Record<string,unknown>>
 }
+type StorySnapshotBodyV1={readonly schemaVersion:1;readonly encoding:'core-input-material-payload-v1';
+  readonly owner:Readonly<Record<string,unknown>>;readonly payload:Readonly<Record<string,unknown>>}
+export const roleplayStorySnapshotBodyKeyV1=(snapshotKey:string)=>snapshotKey+'-body'
+export function roleplayStorySnapshotBodyRefV1(snapshotKey:string,value:Readonly<Record<string,unknown>>) {
+  const ref=value.snapshotBody as {key:string;sha256:string;payloadOrder:readonly string[]}|undefined
+  if(ref===undefined)return
+  if(!ref||ref.key!==roleplayStorySnapshotBodyKeyV1(snapshotKey)||!/^[a-f0-9]{64}$/.test(ref.sha256)
+    ||!Array.isArray(ref.payloadOrder)||ref.payloadOrder.some(field=>typeof field!=='string'))fail('INPUT_MATERIAL_SNAPSHOT_BODY_INVALID')
+  return ref
+}
+export function readRoleplayStorySnapshotBodyV1(table:Pick<InputPreparationTable,'get'|'versionOf'>,
+  key:string,owner:Readonly<Record<string,unknown>>,sha256?:string) {
+  const body=table.get(key) as StorySnapshotBodyV1|undefined
+  if(body?.schemaVersion!==1||body.encoding!=='core-input-material-payload-v1'||!body.payload
+    ||recordSha256(body.owner)!==recordSha256(owner))fail('INPUT_MATERIAL_SNAPSHOT_BODY_INVALID')
+  const digest=publishedRecordSha256(body,table.versionOf?.(key,body))
+  if(sha256!==undefined&&digest!==sha256)fail('INPUT_MATERIAL_SNAPSHOT_BODY_CHANGED')
+  return {key,sha256:digest,value:body}
+}
+export function restoreRoleplayStorySnapshotV1<T extends Readonly<Record<string,unknown>>>(
+  table:Pick<InputPreparationTable,'get'|'versionOf'>,key:string,row:T):T {
+  const ref=roleplayStorySnapshotBodyRefV1(key,row)
+  if(!ref)return row
+  const {snapshotBody:_body,payload,...basis}=row,
+    body=readRoleplayStorySnapshotBodyV1(table,ref.key,roleplayMaterialPreparationJournalOwnerV1(row),ref.sha256).value,
+    light=payload as Readonly<Record<string,unknown>>
+  return Object.freeze({...basis,payload:Object.freeze(Object.fromEntries(ref.payloadOrder.map(field=>
+    [field,Object.hasOwn(light,field)?light[field]:body.payload[field]])))}) as unknown as T
+}
+function sealStorySnapshot(key:string,snapshot:MaterialRecordV1,prior:unknown) {
+  const {payload,...basis}=snapshot
+  // A prepared V1 snapshot remains the pending writer's original contract.
+  if((payload.encoding!=='native-tavern-prompt-capture-v1'&&payload.encoding!=='native-tavern-prompt-capture-v2')
+    ||prior&&!(prior as Record<string,unknown>).snapshotBody) {
+    return {value:snapshot,ref:{key,sha256:recordSha256(snapshot)},body:undefined}
+  }
+  const {injections,extensionFailures,...large}=payload,
+    value:StorySnapshotBodyV1=Object.freeze({schemaVersion:1,encoding:'core-input-material-payload-v1',
+      owner:roleplayMaterialPreparationJournalOwnerV1(snapshot),payload:Object.freeze(large)}),
+    body={key:roleplayStorySnapshotBodyKeyV1(key),sha256:recordSha256(value),value},
+    envelope=Object.freeze({...basis,payload:Object.freeze({injections,extensionFailures}),
+      snapshotBody:Object.freeze({key:body.key,sha256:body.sha256,payloadOrder:Object.freeze(Object.keys(payload))})})
+  return {value:envelope,ref:{key,sha256:recordSha256(envelope)},body}
+}
 interface Ready {
   readonly token:RoleplayInputStep
   readonly initial:NativeRequestMaterialPrepareInputV1
@@ -155,6 +199,7 @@ interface Ready {
   readonly plan:{key:string;sha256:string}
   readonly captureSha256:string
   readonly records:{readonly snapshot:unknown;readonly plan:unknown}
+  readonly snapshotBody?:{readonly key:string;readonly value:unknown}
   routeSha256?:string
   transformed?:{decisionSha256:string;decision?:NativeRequestMaterialTransformV1|NativeRequestMaterialTransformV2;
     materialRef?:{seq:number;sha256:string}}
@@ -169,6 +214,7 @@ interface MaterialCandidate {
   readonly responseHooks?:RoleplayInputMaterialBuildV1['responseHooks']
   readonly materialSha256:string
   readonly snapshot:MaterialRecordV1
+  readonly storedSnapshot:ReturnType<typeof sealStorySnapshot>
   readonly plan:MaterialRecordV1
   readonly refs:Pick<Ready,'snapshot'|'plan'>
   readonly captureSha256:string
@@ -334,8 +380,8 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
     row.checks.assertCurrent()
     // Domain keeps these stored DATA objects immutable. A replaced record is
     // a different observation; its full hash was checked once after writing.
-    if(owner.table.get(row.snapshot.key)!==row.records.snapshot
-      ||owner.table.get(row.plan.key)!==row.records.plan)fail('INPUT_MATERIAL_RECORD_CHANGED')
+    if(owner.table.get(row.snapshot.key)!==row.records.snapshot||owner.table.get(row.plan.key)!==row.records.plan
+      ||row.snapshotBody&&owner.table.get(row.snapshotBody.key)!==row.snapshotBody.value)fail('INPUT_MATERIAL_RECORD_CHANGED')
   }
   const requestMaterial:NativeRequestMaterialOwnerV2={schemaVersion:1,sectionNames:deps.sectionNames,
     story:{schemaVersion:2,
@@ -348,14 +394,6 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
       }},
     prepare(input) {
       const controller=new AbortController()
-      let began=performance.now(),spent=0,preparing=true,running=true
-      const expire=()=>controller.abort(Error('INPUT_MATERIAL_PREPARATION_DEADLINE'))
-      let timer=setTimeout(expire,ROLEPLAY_INPUT_MATERIAL_LIMITS_V1.deadlineMs)
-      const pauseBudget=()=>{spent+=performance.now()-began;running=false;clearTimeout(timer)}
-      const resumeBudget=()=>{
-        began=performance.now();running=true
-        timer=setTimeout(expire,Math.max(0,ROLEPLAY_INPUT_MATERIAL_LIMITS_V1.deadlineMs-spent))
-      }
       controllers.add(controller)
       const operation=(async():Promise<NativeRequestMaterialPrepareDecisionV1>=>{
       let releaseBuild:(()=>void)|undefined
@@ -370,27 +408,22 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
         }
         clearReady()
         const signal=AbortSignal.any([input.signal,disposal.signal,controller.signal])
-        const assertBudgetAndSignal=()=>{
-          signal.throwIfAborted()
-          if(preparing&&spent+(running?performance.now()-began:0)>=ROLEPLAY_INPUT_MATERIAL_LIMITS_V1.deadlineMs) {
-            controller.abort(Error('INPUT_MATERIAL_PREPARATION_DEADLINE'));signal.throwIfAborted()
-          }
-        }
         const sourceDataSuccessor=Symbol('source-data-successor')
         const planCandidate=async(original:RoleplayInputMaterialScopeV1)=>{
         const prefix=keyOf(original.session.id,
           `tavern-prompt-v1-${original.currency.preparationId}-${original.currency.attemptGeneration}-${original.step}`)
         const scope:RoleplayInputMaterialScopeV1={...original,signal:AbortSignal.any([original.signal,signal]),
-          outputRows:[...original.outputRows??[],{table:'branch',key:prefix+'-snapshot'},{table:'branch',key:prefix+'-plan'}],
+          outputRows:[...original.outputRows??[],{table:'branch',key:prefix+'-snapshot'},{table:'branch',key:prefix+'-plan'},
+            {table:'branch',key:roleplayStorySnapshotBodyKeyV1(prefix+'-snapshot')}],
           assertCurrent(){
-          assertBudgetAndSignal()
+          signal.throwIfAborted()
           // The scope proves the live input binder. Package byte verification
           // belongs to the outer material checkpoint, not every scope read.
           original.assertCurrent()
         },assertOwnerFactsCurrent(){
-          // Facts obey the same combined cancellation and monotonic budget.
+          // Facts obey the same Native cancellation and owner revocation.
           // They cannot publish ready or bypass the Native/material gate.
-          assertBudgetAndSignal()
+          signal.throwIfAborted()
           original.assertOwnerFactsCurrent()
         }}
         const construct=async(initial:NativeRequestMaterialPrepareInputV1,
@@ -430,12 +463,13 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
         const snapshot=Object.freeze({...basis,kind:'snapshot',payload:payload.snapshot}) as MaterialRecordV1
         const plan=Object.freeze({...basis,kind:'plan',payload:Object.freeze({promptPlan:payload.plan,
           nativeTransform:material,nativeTransformSha256:materialSha256})}) as MaterialRecordV1
-        const refs={snapshot:{key:prefix+'-snapshot',sha256:recordSha256(snapshot)},
+        const snapshotKey=prefix+'-snapshot',
+          storedSnapshot=sealStorySnapshot(snapshotKey,snapshot,owner.table.get(snapshotKey)),refs={snapshot:storedSnapshot.ref,
           plan:{key:prefix+'-plan',sha256:recordSha256(plan)}}
         return {kind:'material-candidate',initial,scope,checks,material,responseHooks:data.responseHooks,
           ...payload.finalize?{finalize:payload.finalize}:{},
           ...data.renderedAuthorMaterial?{renderedAuthorMaterial:data.renderedAuthorMaterial}:{},
-          materialSha256,snapshot,plan,refs,
+          materialSha256,snapshot,storedSnapshot,plan,refs,
           ...(preparedRoute?{routeSha256:nativeInputSha256(preparedRoute)}:{}),
           captureSha256:recordSha256({schemaVersion:1,encoding:'core-input-material-capture-v1',
             ...refs,nativeSelectedSha256:initial.selected.sha256,assemblySha256:initial.assemblySha256})}
@@ -479,7 +513,7 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
             return chosen.kind==='outside-declared-domain'?{kind:'unchanged' as const}:candidateTransform(chosen)
           })
           const first=await preview()
-          assertBudgetAndSignal()
+          signal.throwIfAborted()
           if(scope.phaseA) {
             const checkpoint=checkpointForPreview(scope.phaseA.current(),selectedBasis!,first)
             if(checkpoint) {
@@ -487,9 +521,8 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
               // Releasing the old DATA baseline makes its writes visible to the
               // next capture without replaying author generation callbacks.
               releaseBuild?.();releaseBuild=undefined
-              pauseBudget()
               await scope.phaseA.checkpoint(checkpoint.options)
-              resumeBudget();assertBudgetAndSignal()
+              signal.throwIfAborted()
               const final=await preview()
               if(final.measurement?.capacity.status==='known'&&final.measurement.capacity.excess>0)
                 fail('INPUT_REQUEST_CONTEXT_TOO_LARGE_AFTER_CHECKPOINT')
@@ -499,7 +532,8 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
         }else {
           if(scope.phaseA) {
             if(scope.phaseA.current().needsCheckpoint) {
-              pauseBudget();await scope.phaseA.checkpoint();resumeBudget();assertBudgetAndSignal()
+              await scope.phaseA.checkpoint()
+              signal.throwIfAborted()
             }
             await scope.phaseA.commit()
           }
@@ -517,9 +551,9 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
           catch(error) {
             if(error!==sourceDataSuccessor)throw error
             releaseBuild?.();releaseBuild=undefined
-            assertBudgetAndSignal()
-            // Same Native invocation and monotonic budget, with fresh Phase A
-            // and selected basis supplied only by the original input owner.
+            signal.throwIfAborted()
+            // The same Native invocation gets fresh Phase A and selected DATA
+            // from the original input owner.
             nextScope=owner.scope(input,true)
           }
         }
@@ -534,21 +568,22 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
           const persistence=createRoleplayMaterialPreparationJournalV1({snapshotKey:chosen.refs.snapshot.key,
             owner:roleplayMaterialPreparationJournalOwnerV1(chosen.snapshot),
             table:owner.table,enqueue:owner.enqueue,
-            assertOwnerFactsCurrent(){assertBudgetAndSignal();publishedScope.assertOwnerFactsCurrent()},
+            assertOwnerFactsCurrent(){signal.throwIfAborted();publishedScope.assertOwnerFactsCurrent()},
             register(row,phase){owner.registerNonNumericalBranchRow?.(input,publishedScope,
               {...row,kind:'input-material-journal',phase})}})
           const additions=await chosen.finalize(persistence.journal),journalRefs=persistence.references()
-          assertBudgetAndSignal();publishedScope.assertOwnerFactsCurrent()
+          signal.throwIfAborted();publishedScope.assertOwnerFactsCurrent()
           if(journalRefs.length||Object.keys(additions?.snapshot??{}).length||Object.keys(additions?.plan??{}).length) {
             const snapshot=Object.freeze({...chosen.snapshot,payload:Object.freeze({...chosen.snapshot.payload,
               ...additions?.snapshot,...journalRefs.length?{materialPreparationJournalRefs:journalRefs}:{}})}),
               plan=Object.freeze({...chosen.plan,payload:Object.freeze({...chosen.plan.payload,
                 promptPlan:Object.freeze({...chosen.plan.payload['promptPlan'] as Readonly<Record<string,unknown>>,
                   ...additions?.plan})})}),
-              refs={snapshot:{key:chosen.refs.snapshot.key,sha256:recordSha256(snapshot)},
+              storedSnapshot=sealStorySnapshot(chosen.refs.snapshot.key,snapshot,owner.table.get(chosen.refs.snapshot.key)),
+              refs={snapshot:storedSnapshot.ref,
                 plan:{key:chosen.refs.plan.key,sha256:recordSha256(plan)}},
               changed=refs.snapshot.sha256!==chosen.refs.snapshot.sha256||refs.plan.sha256!==chosen.refs.plan.sha256
-            chosen={...chosen,snapshot,plan,refs,captureSha256:recordSha256({schemaVersion:1,
+            chosen={...chosen,snapshot,storedSnapshot,plan,refs,captureSha256:recordSha256({schemaVersion:1,
               encoding:'core-input-material-capture-v1',...refs,nativeSelectedSha256:chosen.initial.selected.sha256,
               assemblySha256:chosen.initial.assemblySha256})}
             if(changed&&input.candidate) {
@@ -568,21 +603,38 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
             }
           }
         }
-        const {checks,material,materialSha256,snapshot,plan,refs,captureSha256}=chosen
-        const records:{snapshot?:unknown;plan?:unknown}={}
+        const {checks,material,materialSha256,storedSnapshot,plan,refs,captureSha256}=chosen
+        const records:{snapshot?:unknown;plan?:unknown;body?:unknown}={}
         await owner.enqueue(async()=>{
           checks.assertCurrent()
-          for(const [kind,record] of [['snapshot',snapshot],['plan',plan]] as const) {
-            const ref=refs[kind],old=owner.table.get(ref.key)
-            if(old!==undefined&&old!==null&&recordSha256(old)!==ref.sha256)fail('INPUT_MATERIAL_RECORD_CONFLICT')
+          const {body}=storedSnapshot
+          const rows=[...body?[{kind:'body' as const,value:body.value,ref:body}]:[],
+            {kind:'snapshot' as const,value:storedSnapshot.value,ref:refs.snapshot},
+            {kind:'plan' as const,value:plan,ref:refs.plan}]
+          for(const {kind,value:record,ref} of rows) {
+            const old=owner.table.get(ref.key)
+            const differs=old!=null&&publishedRecordSha256(old,owner.table.versionOf?.(ref.key,old))!==ref.sha256,
+              replace=differs&&kind==='body'&&owner.table.get(refs.snapshot.key)==null
+            // An orphaned draft has no envelope or Native identity. The same
+            // ordered writer may replace it before the envelope becomes visible.
+            if(differs&&!replace)fail('INPUT_MATERIAL_RECORD_CONFLICT')
             const fact={key:ref.key,value:record,sha256:ref.sha256,
-              kind:kind==='snapshot'?'input-material-snapshot' as const:'input-material-plan' as const}
+              kind:kind==='plan'?'input-material-plan' as const:'input-material-snapshot' as const}
             // Only this original writer registers the explanatory output. A
             // thrown put leaves writing data and never becomes Ready.
             owner.registerNonNumericalBranchRow?.(input,publishedScope,{...fact,phase:'writing'})
-            if(old===undefined||old===null)await owner.table.put(ref.key,record)
+            let bodyFailure:unknown
+            if(old==null||replace)try {await owner.table.put(ref.key,record)}
+            catch(error) {if(kind!=='body')throw error;bodyFailure=error}
             const readback=owner.table.get(ref.key)
-            if(recordSha256(readback)!==ref.sha256)fail('INPUT_MATERIAL_WRITE_UNCONFIRMED')
+            // The writer sealed this immutable record before handing it to
+            // Domain. A distinct readback still needs exact digest equality.
+            const committedDigest=publishedRecordSha256(readback,owner.table.versionOf?.(ref.key,readback),
+              readback===record?ref.sha256:undefined)
+            if(committedDigest!==ref.sha256) {
+              if(bodyFailure!==undefined)throw bodyFailure
+              fail('INPUT_MATERIAL_WRITE_UNCONFIRMED')
+            }
             records[kind]=readback
             owner.registerNonNumericalBranchRow?.(input,publishedScope,{...fact,phase:'written'})
             // Readback precedes the cheap owner checkpoint. Both rows must
@@ -594,6 +646,7 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
           responseHooks:chosen.responseHooks,
           ...chosen.renderedAuthorMaterial?{renderedAuthorMaterial:chosen.renderedAuthorMaterial}:{},
           records:{snapshot:records.snapshot,plan:records.plan},
+          ...storedSnapshot.body?{snapshotBody:{key:storedSnapshot.body.key,value:records.body}}:{},
           captureSha256,...chosen.routeSha256?{routeSha256:chosen.routeSha256,
             transformed:{decisionSha256:nativeInputSha256(candidateTransform(chosen))}}:{}}
         current(row);ready=row;releaseBuild=undefined
@@ -601,7 +654,7 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
       }catch(error) {releaseBuild?.();return {kind:'blocked' as const,code:codeOf(error)}}
       })()
       preparations.add(operation)
-      const settled=()=>{preparing=false;clearTimeout(timer);controllers.delete(controller);preparations.delete(operation)}
+      const settled=()=>{controllers.delete(controller);preparations.delete(operation)}
       void operation.then(settled,settled)
       return operation
     },

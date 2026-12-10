@@ -13,7 +13,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TYPESCRIPT_RUNTIME_NAME, TYPESCRIPT_RUNTIME_VERSION } from './tavern-typescript-runtime-descriptor.mjs';
-export function createRoleplayTypeScriptAssetOwner() {
+export function createRoleplayTypeScriptAssetOwner(profileContext) {
     let closed = false;
     const runtimes = new Map();
     const current = () => { if (closed)
@@ -38,11 +38,12 @@ export function createRoleplayTypeScriptAssetOwner() {
         const protection = await import(__rewriteRelativeImportExtension(pathToFileURL(path.join(root, 'lib/operations/protected-packages.mjs')).href));
         current();
         const identity = bootstrap.readBundleIdentity(root);
-        return { root, require: createRequire(path.join(root, 'package.json')), identity, protection };
+        return { root, require: createRequire(path.join(root, 'package.json')), identity, protection,
+            admission: bootstrap.bundledRuntimeActivation(profileContext, root) };
     }
     const productAssets = () => product ??= loadProduct().catch(error => { product = undefined; throw error; });
     async function load(ref) {
-        const { root, require, identity, protection } = await productAssets();
+        const { root, require, identity, protection, admission } = await productAssets();
         current();
         const selected = ref ?? identity.currentRuntime?.roles.typescript;
         const binding = selected ? identity.runtimeComponents.get(selected.name + '\0' + selected.generation + '\0' + (selected.context ?? '')) : undefined;
@@ -57,7 +58,8 @@ export function createRoleplayTypeScriptAssetOwner() {
         const entry = fs.realpathSync(historical ? path.join(owned, 'lib/index.js') : require.resolve(TYPESCRIPT_RUNTIME_NAME)), relative = path.relative(owned, entry);
         if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep))
             throw Error('TYPESCRIPT_RUNTIME_ENTRY_OWNER_CHANGED');
-        protection.verifyProtectedPackage(owned, spec);
+        if (!binding || !admission?.owns(binding, owned))
+            protection.verifyProtectedPackage(owned, spec);
         current();
         const factory = await import(__rewriteRelativeImportExtension(pathToFileURL(entry).href));
         current();
