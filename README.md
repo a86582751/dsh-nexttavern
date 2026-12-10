@@ -536,6 +536,8 @@ PNG／JSON 人物卡解析由产品内置；文件上传和附件使用宿主的
 
 本版最低支持 Harness **0.2.2-rc.5**，随包 pi-ai 为 **0.85.1**。产品使用自有 UI、Session Controller、持久化、投影、计量和 pi-ai 兼容提供者；它们随包校验并准备为独立版本组件，不要求玩家修改宿主已安装文件。版本、来源与许可证见随包 metadata、`provenance.json` 和 [NOTICE](NOTICE.md)。
 
+**开发状态：** 未发布的桌面稳定性候选已随附基于 pi-ai 1.3.0 的 SDK。体验和验收范围见[开发日志](DEVELOPMENT-0.3.md#桌面稳定性开发2026-12-10)，依赖来源见 [NOTICE](NOTICE.md)。
+
 发行包预置 Google SDK／protobuf 运行依赖及 `koffi` 预构建 bundle，补齐私有组件的依赖声明；npm 元数据新增 9 个相关关键词、官网／问题反馈／标准仓库地址，并通过宿主官方 `locale/*` 导出机制提供英文和简体中文标题与说明。这些发现字段可以帮助识别正式包，第三方市场 catalog 仍需另行同步。
 
 - [anydoc](https://github.com/a86582751/dsh-plugin-anydoc) 基于 [beancookie/dsh-plugin-anydoc](https://github.com/beancookie/dsh-plugin-anydoc)，保留原作者历史与 MIT 署名，由自有 TypeScript 源码维护。
