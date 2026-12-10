@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs'
 
 const removeOwnedNativeDependencies=await installOwnedNativeTestDependencies(['session'])
 afterNativeDependencies(removeOwnedNativeDependencies)
-const {taskHash,InlinePending}=await import('../lib/core/tavern-tasks.js')
+const {taskHash,InlinePending,createTavernTasks,createTavernTaskRecordOwner}=await import('../lib/core/tavern-tasks.js')
 const {createNovelExports,novelUnits,validateNovelChunk}=await import('../lib/core/novel-export.js')
 const entries=[{seq:1,role:'user',text:'我拿起三只蓝瓶。'}, {seq:2,role:'assistant',text:'“等到月落再开门。”她递来七枚银叶。\n\n只有铜灯熄灭，温室铜钥匙才能转动。'}]
 const units=novelUnits(entries)
@@ -105,6 +105,31 @@ assert.equal(exporter.get(session,job.id).status,'stale','completed frozen expor
 }
 // Produced by the pre-TypeScript exporter, interrupted after chunk validation.
 const legacy=JSON.parse(readFileSync(new URL('./fixtures/novel-export-legacy-v1.json',import.meta.url),'utf8'))
+{
+  const session={id:legacy.job.sessionId},outside='tavern_novel__foreign',selected=`tavern_novel__${legacy.job.id}`
+  class ScopedNovelTable extends Table {
+    reopened=false;
+    *keysPrefix(prefix){for(const key of this.keys())if(key.startsWith(prefix))yield key}
+    get(key){if(this.reopened&&key===outside)assert.fail('foreign novel opened');return super.get(key)}
+    entries(){return assert.fail('the full novel table must not be opened')}
+  }
+  const table=new ScopedNovelTable(),owner=createTavernTaskRecordOwner(table,(_sid,write)=>write())
+  table.set(selected,{...legacy.job,status:'waiting-main'})
+  table.set(outside,{...legacy.job,id:'foreign',sessionId:'foreign',branchId:'foreign',status:'waiting-main'})
+  const open=()=>createTavernTasks({table:owner.table,policy:{},recoverTaskLocator:owner.recoverTaskLocator,
+    observeRecords:()=>()=>{}})
+  const migrating=open()
+  assert.equal([...migrating.novelExportRows(session.id)].length,1)
+  await owner.whenRecovered()
+  migrating.dispose()
+  table.reopened=true
+  const cold=open()
+  const api=createNovelExports({table:owner.table,scopedRows:cold.novelExportRows,history:()=>legacy.history,
+    request:async()=>assert.fail('reader and resume inventory never request a model'),archive:async()=>assert.fail('no archive')})
+  assert.deepEqual(api.list(session,true).map(job=>[job.id,job.status]),[[legacy.job.id,'waiting-main']])
+  assert.deepEqual((await api.refresh(session)).map(job=>job.id),[legacy.job.id])
+  cold.dispose()
+}
 {
   assert.deepEqual(novelUnits(legacy.history),legacy.job.chunks.flatMap(chunk=>chunk.units),'unit IDs, offsets and JSON-encoded hashes match the old runtime')
   assert.equal(taskHash(legacy.job.source),legacy.job.sourceHash,'source hash remains stable across migration')

@@ -54,7 +54,7 @@ function chunksOf(units) {
         chunks.push({ id: `chunk-${chunks.length}`, units: current });
     return chunks;
 }
-export function createNovelExports({ table, history, narrative, request, archive }) {
+export function createNovelExports({ table, scopedRows, history, narrative, request, archive }) {
     const active = new Map();
     const historyIndices = new WeakMap();
     const get = (session, id) => {
@@ -65,7 +65,7 @@ export function createNovelExports({ table, history, narrative, request, archive
     };
     const activeJob = (status) => status === 'queued' || status === 'running' || status === 'waiting-main';
     function* jobRows(session, activeOnly) {
-        for (const [name, value] of table.entriesPrefix?.('tavern_novel__') ?? table.entries()) {
+        for (const [name, value] of scopedRows?.(session.id) ?? table.entriesPrefix?.('tavern_novel__') ?? table.entries()) {
             if (name.startsWith('tavern_novel__') && record(value) && value.sessionId === session.id
                 && (!activeOnly || activeJob(value.status)))
                 yield value;

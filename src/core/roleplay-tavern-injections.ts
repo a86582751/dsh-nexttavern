@@ -6,7 +6,7 @@ import {createHash,type Hash} from 'node:crypto'
 import {recordSha256,stableJson} from './roleplay-data.js'
 import type {TavernTemplateFrozenSnapshotV1,TavernTemplateInjectionPromptV1,
   TavernTemplateInjectionEffectV1,TavernTemplateActivationProposalV1} from './tavern-template-types.mjs'
-import type {captureRoleplayTavernMaterialHistoryV1} from './roleplay-tavern-material-history.js'
+import type {captureRoleplayTavernRegistryHistoryV1} from './roleplay-tavern-material-history.js'
 import type {AuthorPromptInjectionV1} from './tavern-author-prompt-types.mjs'
 import type {BrowserGenerationOutputV3,BrowserEffectV3} from './roleplay-author-browser-generation-types.js'
 import type {AuthorInjectionCleanupV1,AuthorInjectionDeclarationV1}
@@ -182,7 +182,7 @@ interface Dependencies {
   readonly step:number
   readonly attemptId:string
   readonly auxiliaryOperationId?:string
-  readonly history:ReturnType<typeof captureRoleplayTavernMaterialHistoryV1>
+  readonly history:ReturnType<typeof captureRoleplayTavernRegistryHistoryV1>
   currentNativeCut?():SessionHistoryCut<SessionEvent>
   readonly definitions:readonly TavernInjectionDefinitionV1[]
   readonly ejs:true
@@ -259,7 +259,7 @@ function flushRetiredFilters(owner:FilterReferences):void {
 }
 /** Captured callback pins belong to a live preparation, never to cold DATA. */
 export function releaseTavernNativeInjectionConsumptionV1(consumption:TavernNativeInjectionConsumptionV1,
-  history:ReturnType<typeof captureRoleplayTavernMaterialHistoryV1>):void {
+  history:ReturnType<typeof captureRoleplayTavernRegistryHistoryV1>):void {
   const owner=history.publicationSequence&&filterReferences.get(history.publicationSequence.owner)
   if(owner)for(const pass of consumption.passes.values())owner.pins.delete(pass.pin)
   consumption.passes.clear()
@@ -1081,7 +1081,7 @@ export function createRoleplayTavernInjectionRegistryV1(deps:Dependencies) {
 /** Ordinary registration/cleanup reads the same accepted fold; no prompt
  * construction, EJS evaluation, provisional owner-close or second table. */
 export function captureCommittedTavernInjectionRegistryV1(input:{
-  readonly sessionId:string;readonly history:ReturnType<typeof captureRoleplayTavernMaterialHistoryV1>
+  readonly sessionId:string;readonly history:ReturnType<typeof captureRoleplayTavernRegistryHistoryV1>
   readonly signal:AbortSignal;retireEjs(programInstanceId:string):void
   retireNativeFilters?(references:readonly TavernNativeFilterReferenceV1[]):void
 }) {

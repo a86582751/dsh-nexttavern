@@ -1,5 +1,6 @@
 import {sessionHistoryCut} from './session-history.js'
 import {withTavernLock} from './tavern-task-support.js'
+export const MVU_ANALYSIS_PURPOSE='mvu-analysis'
 
 export const PURPOSES = Object.freeze([
   {id:'memory',label:'记忆与场景整理'}, {id:'card-import',label:'读卡'},
@@ -7,6 +8,7 @@ export const PURPOSES = Object.freeze([
   {id:'decision',label:'决策建议'}, {id:'novel-export',label:'小说整理'},
   {id:'author-dialog',label:'作者对话'},
   {id:'ruby-analysis',label:'RUBY 额外分析'},
+  {id:MVU_ANALYSIS_PURPOSE,label:'MVU 额外解析'},
 ])
 
 export interface ModelRoute { provider: string; model: string; reasoningEffort?: string }
@@ -103,21 +105,33 @@ export function selectedMainRoute(session: PolicySession | null | undefined,agen
 
 /** Models come from the host; no provider credentials are copied into records. */
 export function createModelPolicy<S extends PolicySession, A = PolicyAgent>({table,main,session,canonicalize=value=>value,legacy}: Options<S,A>) {
-  async function globalRecord(): Promise<SettingsRecord> {
-    return withTavernLock(table,settingKey('global'),async()=>{
-      let raw=table.get(settingKey('global'))
-      if(raw===undefined) {
-        const worker=legacy?.provider&&legacy?.model?route(legacy):null
-        raw={schemaVersion:1,revision:1,allMain:!worker,routes:worker?Object.fromEntries(['memory','status','decision'].map(id=>[id,worker])):{},source:{kind:worker?'legacy-explicit-worker':'default'},updatedAt:Date.now()}
-        await table.put(settingKey('global'),raw)
-      }
-      const value=decodePolicy(raw)
-      if(value.inherit===true)throw new Error('全局模型策略不能继承')
-      return copy(value)
+  const globalKey=settingKey('global')
+  function defaultPolicy():SettingsRecord {
+    const worker=legacy?.provider&&legacy?.model?route(legacy):null
+    const routes=worker?Object.fromEntries(['memory','status','decision'].map(id=>[id,worker])):{}
+    return {schemaVersion:1,revision:1,allMain:!worker,routes,
+      source:{kind:worker?'legacy-explicit-worker':'default'},updatedAt:Date.now()}
+  }
+  function decodeGlobal(raw:unknown):SettingsRecord {
+    const value=decodePolicy(raw)
+    if(value.inherit===true)throw new Error('全局模型策略不能继承')
+    return copy(value)
+  }
+  async function globalRecord(initialize:boolean): Promise<SettingsRecord> {
+    if(!initialize) {
+      const raw=table.get(globalKey)
+      return raw===undefined?defaultPolicy():decodeGlobal(raw)
+    }
+    return withTavernLock(table,globalKey,async()=>{
+      const raw=table.get(globalKey)
+      if(raw!==undefined)return decodeGlobal(raw)
+      const stored=defaultPolicy()
+      await table.put(globalKey,stored)
+      return copy(stored)
     })
   }
-  async function read(target: S,agent?: A) {
-    const global=await globalRecord()
+  async function read(target: S,agent?: A,initialize=true) {
+    const global=await globalRecord(initialize)
     let override: SettingsRecord | null=null,owner: S | null | undefined=target
     const seen=new Set<string>()
     while(owner&&!seen.has(owner.id)) {
@@ -130,6 +144,12 @@ export function createModelPolicy<S extends PolicySession, A = PolicyAgent>({tab
     const local=table.get(settingKey(target.id))
     return {global,session:local===undefined?null:copy(decodePolicy(local)),effective,main:route(await main(target,agent)),inheritedFrom:override&&owner&&owner.id!==target.id?owner.id:null,purposes:PURPOSES}
   }
+  async function selectRoute(target:S,kind:string,agent:A|undefined,initialize:boolean) {
+    if(!validPurpose(kind))throw new Error('未知模型用途')
+    const data=await read(target,agent,initialize),independent=kind===MVU_ANALYSIS_PURPOSE
+    const actualRoute=data.effective.allMain&&!independent?data.main:data.effective.routes[kind]??data.main
+    return {actualRoute,main:data.main,policyRevision:{global:data.global.revision,session:data.session?.revision??0}}
+  }
   async function write(target:S,key:string,prior:PolicyRecord|null,value:unknown) {
     const next:PolicyRecord={schemaVersion:1,revision:(prior?.revision??0)+1,
       ...(value===null?{inherit:true as const}:settings(value)),
@@ -139,6 +159,8 @@ export function createModelPolicy<S extends PolicySession, A = PolicyAgent>({tab
   }
   return {
     read,
+    /** Effective configuration for display without initialization or adapter I/O. */
+    configuredRoute:(target:S,kind:string,agent?:A)=>selectRoute(target,kind,agent,false),
     async savePurpose(target:S,kind:string,value:unknown,expectedRevision:number) {
       if(!validPurpose(kind))throw new Error('未知模型用途')
       const selected=value===null?null:route(value),key=settingKey(target.id)
@@ -146,7 +168,7 @@ export function createModelPolicy<S extends PolicySession, A = PolicyAgent>({tab
         const raw=table.get(key),prior=raw===undefined?null:decodePolicy(raw)
         if(expectedRevision!==(prior?.revision??0))throw new Error('配置已更新，请重新载入后保存')
         const data=await read(target)
-        if(data.effective.allMain)throw new Error('当前统一跟随主模型，请在模型页调整统一策略')
+        if(data.effective.allMain&&kind!==MVU_ANALYSIS_PURPOSE)throw new Error('当前统一跟随主模型，请在模型页调整统一策略')
         // First local override follows the existing whole-settings snapshot contract.
         const base=prior&&prior.inherit!==true?prior:data.effective
         return write(target,key,prior,{allMain:base.allMain,routes:{...base.routes,[kind]:selected}})
@@ -163,11 +185,10 @@ export function createModelPolicy<S extends PolicySession, A = PolicyAgent>({tab
       })
     },
     async resolve(target: S,kind: string,agent?: A): Promise<ModelResolution> {
-      if(!validPurpose(kind))throw new Error('未知模型用途')
-      const data=await read(target,agent),selected=data.effective.allMain?data.main:data.effective.routes[kind]??data.main
-      const actual=route(await canonicalize(selected)),primary=route(await canonicalize(data.main))
-      const inline=actual.provider===primary.provider&&actual.model===primary.model
-      return {execution:inline?'inline':'spawn',actualRoute:inline?primary:actual,main:primary,policyRevision:{global:data.global.revision,session:data.session?.revision??0}}
+      const configured=await selectRoute(target,kind,agent,true)
+      const actual=route(await canonicalize(configured.actualRoute)),primary=route(await canonicalize(configured.main))
+      const inline=kind!==MVU_ANALYSIS_PURPOSE&&actual.provider===primary.provider&&actual.model===primary.model
+      return {execution:inline?'inline':'spawn',actualRoute:inline?primary:actual,main:primary,policyRevision:configured.policyRevision}
     },
   }
 }

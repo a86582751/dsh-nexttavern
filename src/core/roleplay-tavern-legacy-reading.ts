@@ -2,6 +2,7 @@
  * the Native evaluator: a passive query cannot reopen hidden/unselected source,
  * execute another template or turn its importer defaults into activation. */
 import {keyOf,recordSha256} from './roleplay-data.js'
+import {recordsAtPrefix} from './roleplay-storage.js'
 import {captureRoleplayTavernPromptSourceV1,captureRoleplayTavernPromptSourceDataV1}
   from './roleplay-tavern-prompt-source.js'
 import {ST_LORE_ENTRY_DEFAULTS_V1} from './tavern-lore-fixed-profile.mjs'
@@ -108,8 +109,8 @@ function projectPassiveLegacyRead(captured:CapturedReadData,tables:AuthorTables,
   const rows:[string,AuthorRecord][]=[]
   // Preserve the legacy table order in supplemental hashes and summaries.
   // InputState owns this synchronous actual scan and its later invalidation.
-  for(const [key,value] of tables.worldbook.entries()) {
-    if(!key.startsWith(`${sessionId}__`)||!value||linked.has(key))continue
+  for(const [key,value] of recordsAtPrefix(tables.worldbook,`${sessionId}__`)) {
+    if(!value||linked.has(key))continue
     if(typeof value.content==='string'&&value.content.includes('<%'))fail('LEGACY_READ_TEMPLATE_REQUIRES_NATIVE_MATERIAL')
     rows.push([key,structuredClone(value)])
   }

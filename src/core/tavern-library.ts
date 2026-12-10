@@ -1,5 +1,6 @@
 // Canonical TypeScript source for the Tavern resource archive.
 // Project-owned Tavern resource archive. It never exposes a filesystem path as an API.
+import {recordsAtPrefix} from './roleplay-storage.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants,
      closeSync,
@@ -52,6 +53,7 @@ export interface PendingResource {
 export interface LibraryTable {
   get(key: string): unknown
   entries(): Iterable<[string, unknown]>
+  entriesPrefix?(prefix:string):Iterable<[string,unknown]>
   put(key: string, value: unknown): unknown | PromiseLike<unknown>
 }
 export interface CompletedMigration {
@@ -124,19 +126,19 @@ export function createTavernLibrary({ workspace, table }: { workspace: string; t
 
   const records = () => {
     const result: TavernResource[] = []
-    for (const [key, raw] of table.entries()) {
+    for (const [, raw] of recordsAtPrefix(table,recordPrefix)) {
       // Retain the legacy schema filter; file integrity is verified on access.
       const value = raw as TavernResource | null | undefined
-      if (typeof key === 'string' && key.startsWith(recordPrefix) && value?.schemaVersion === 1) result.push(copy(value))
+      if (value?.schemaVersion === 1) result.push(copy(value))
     }
     result.sort((left, right) => left.id.localeCompare(right.id, 'en'))
     return result
   }
   const pendingRecords = () => {
     const result: PendingResource[] = []
-    for (const [key, raw] of table.entries()) {
+    for (const [, raw] of recordsAtPrefix(table,pendingPrefix)) {
       const value = raw as PendingResource | null | undefined
-      if (typeof key === 'string' && key.startsWith(pendingPrefix) && value?.schemaVersion === 1 && value.state === 'pending') result.push(copy(value))
+      if (value?.schemaVersion === 1 && value.state === 'pending') result.push(copy(value))
     }
     return result
   }

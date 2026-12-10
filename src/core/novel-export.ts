@@ -31,6 +31,7 @@ interface Dependencies<S extends Session, A> {
   table: { get(key: string): unknown; entries(): Iterable<[string, unknown]>;
     entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>;
     put(key: string, value: NovelExportJob): unknown | Promise<unknown> }
+  scopedRows?(sessionId:string):Iterable<[string,unknown]>
   history(session: S): readonly Readonly<StoryEntry>[]
   narrative?(session: S, entries: readonly Readonly<StoryEntry>[]):
     readonly Readonly<StoryEntry>[] | Promise<readonly Readonly<StoryEntry>[]>
@@ -79,7 +80,7 @@ function chunksOf(units: NovelUnit[]): SourceChunk[] {
   return chunks
 }
 
-export function createNovelExports<S extends Session = Session, A = unknown>({ table, history, narrative, request, archive }: Dependencies<S, A>) {
+export function createNovelExports<S extends Session = Session, A = unknown>({ table, scopedRows, history, narrative, request, archive }: Dependencies<S, A>) {
   const active = new Map<string, { generation: string; promise: Promise<NovelExportJob> }>()
   const historyIndices = new WeakMap<readonly Readonly<StoryEntry>[], Map<number, string | undefined>>()
   const get = (session: S, id: string): NovelExportJob => {
@@ -89,7 +90,7 @@ export function createNovelExports<S extends Session = Session, A = unknown>({ t
   }
   const activeJob = (status: unknown) => status === 'queued' || status === 'running' || status === 'waiting-main'
   function* jobRows(session: S, activeOnly: boolean) {
-    for (const [name, value] of table.entriesPrefix?.('tavern_novel__') ?? table.entries()) {
+    for (const [name, value] of scopedRows?.(session.id) ?? table.entriesPrefix?.('tavern_novel__') ?? table.entries()) {
       if (name.startsWith('tavern_novel__') && record(value) && value.sessionId === session.id
         && (!activeOnly || activeJob(value.status))) yield value
     }
