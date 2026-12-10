@@ -113,7 +113,7 @@ export function createRoleplayMvuEditFacts(deps) {
             fail('NUMERICAL_EDIT_HISTORY_UNKNOWN');
         const current = deps.currentEdits(session, events), targets = new Set();
         for (const edit of current) {
-            if (!seq(edit.seq) || !same(events[edit.seq], edit) || targets.has(Number(edit.data?.targetSeq))) {
+            if (!seq(edit.seq) || events[edit.seq] !== edit && !same(events[edit.seq], edit) || targets.has(Number(edit.data?.targetSeq))) {
                 fail('NUMERICAL_EDIT_HISTORY_UNKNOWN');
             }
             targets.add(Number(edit.data?.targetSeq));
@@ -151,15 +151,16 @@ export function createRoleplayMvuEditFacts(deps) {
     }
     function inventory(sid, events, basis) {
         const rows = new Map();
+        const indexed = deps.table.entriesPrefix?.(prefix(sid));
         // Only denial receipts belong to this inventory's change footprint.
         // Completing a task edit must not revoke its published numerical view.
-        for (const [key, value] of editRows(sid))
+        for (const [key, value] of indexed ?? deps.table.entries(prefix(sid)))
             if (key.startsWith(prefix(sid))) {
                 if (rows.size >= 4096 || rows.has(key))
                     fail('NUMERICAL_EDIT_RECORD_LIMIT');
                 const row = clone(value);
-                const actual = clone(deps.table.get(key));
-                if (!same(row, actual) || !seq(row.editSeq))
+                // The indexed Domain iterator already read the committed address.
+                if (!seq(row.editSeq) || !indexed && !same(row, clone(deps.table.get(key))))
                     fail('NUMERICAL_EDIT_READ_UNKNOWN');
                 if (!hash(row.sourceSha256))
                     fail('NUMERICAL_EDIT_RECORD_INVALID');
@@ -211,6 +212,11 @@ export function createRoleplayMvuEditFacts(deps) {
             return false;
         }
     }
+    // An unchanged member only needs to retire a transient this owner started.
+    // Its ACK must still wait whenever that exact transient has not cleared.
+    function confirmPendingNoEdit(sid) {
+        return !pending.has(sid) || confirmNoEdit(sid);
+    }
     function readInvalidation(sid) {
         try {
             const basis = basisValid(deps.readNumericalBasisFacts(sid));
@@ -230,8 +236,7 @@ export function createRoleplayMvuEditFacts(deps) {
             let fromSeq;
             for (const edit of current.filter(event => event.seq >= basis.editFloorSeq)) {
                 const key = mvuEditInvalidationKey(sid, editIdentity(edit, events).editEventSha256), row = rows.get(key);
-                const actual = deps.table.get(key);
-                if (!row || actual === undefined || !same(clone(actual), row))
+                if (!row)
                     fail('NUMERICAL_EDIT_EFFECTS_MISSING');
                 fromSeq = Math.min(fromSeq ?? row.targetSeq, row.targetSeq);
             }
@@ -244,11 +249,13 @@ export function createRoleplayMvuEditFacts(deps) {
     }
     async function persistEdit(input) {
         const sid = input.sessionId, started = pending.get(sid);
+        let basisRead;
         try {
             if (!id(sid))
                 fail('NUMERICAL_EDIT_SESSION_INVALID');
             return await deps.withSourceLock(sid, async () => {
-                const basis = basisValid(deps.readNumericalBasisFacts(sid));
+                basisRead = deps.captureNumericalBasisFacts?.(sid);
+                const basis = basisValid(basisRead?.basis ?? deps.readNumericalBasisFacts(sid));
                 if (basis.kind === 'unknown')
                     fail('NUMERICAL_EDIT_BASIS_UNKNOWN');
                 const { events, current } = history(sid);
@@ -277,21 +284,27 @@ export function createRoleplayMvuEditFacts(deps) {
                 // Reuse the exact validated historical observation. A new edit alone
                 // records the current Source; neither path rewrites an older receipt.
                 const row = existing ?? expected(sid, edit, events, basis);
-                const before = deps.table.get(key);
-                if (before !== undefined && !same(clone(before), row))
-                    fail('NUMERICAL_EDIT_WRITE_CONFLICT');
-                // A lost response is accepted only through exact immediate readback.
-                // No retry occurs inside this invocation and no numerical write occurs.
-                if (before === undefined && !existing)
-                    try {
-                        await deps.table.put(key, clone(row));
+                if (!existing) {
+                    const before = deps.table.get(key);
+                    if (before !== undefined) {
+                        if (!same(clone(before), row))
+                            fail('NUMERICAL_EDIT_WRITE_CONFLICT');
                     }
-                    catch { /* readback determines denial facts */ }
-                if (!same(clone(deps.table.get(key)), row))
-                    fail('NUMERICAL_EDIT_WRITE_UNKNOWN');
-                const afterBasis = basisValid(deps.readNumericalBasisFacts(sid)), after = history(sid);
-                if (!same(afterBasis, basis) || !after.current.some(event => event.seq === edit.seq && same(event, edit))) {
-                    fail('NUMERICAL_EDIT_OBSERVATION_CHANGED');
+                    else {
+                        // A lost response is accepted only through exact immediate readback.
+                        try {
+                            await deps.table.put(key, clone(row));
+                        }
+                        catch { /* readback determines denial facts */ }
+                        if (!same(clone(deps.table.get(key)), row))
+                            fail('NUMERICAL_EDIT_WRITE_UNKNOWN');
+                        if (!basisRead?.current()) {
+                            const afterBasis = basisValid(deps.readNumericalBasisFacts(sid)), after = history(sid);
+                            if (!same(afterBasis, basis) || !after.current.some(event => event.seq === edit.seq && (event === edit || same(event, edit)))) {
+                                fail('NUMERICAL_EDIT_OBSERVATION_CHANGED');
+                            }
+                        }
+                    }
                 }
                 if (pending.get(sid) === started)
                     pending.delete(sid);
@@ -301,6 +314,9 @@ export function createRoleplayMvuEditFacts(deps) {
         catch (error) {
             return { kind: 'unknown', code: codeOf(error) };
         }
+        finally {
+            basisRead?.dispose();
+        }
     }
-    return { begin, confirmNoEdit, persistEdit, readInvalidation };
+    return { begin, confirmNoEdit, confirmPendingNoEdit, persistEdit, readInvalidation };
 }

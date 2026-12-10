@@ -2,6 +2,7 @@
  * Core supplies verified genesis and the frozen cut. This reader never borrows
  * a live Agent, current owner/head pointer, permission token or flush capability. */
 import {recordSha256,sha256} from './roleplay-data.js'
+import {recordsAtPrefix} from './roleplay-storage.js'
 import {formatPrefixMvuPromptFactsV1,MvuPromptFactsRefusal} from './roleplay-mvu-prompt-numerical-facts.js'
 import type {MvuPromptPrefixNumericalFactsV1,MvuPromptValidatedStoryInputV1,
   MvuPromptValidatedManualInputV1,MvuPromptRowRefV1} from './roleplay-mvu-prompt-numerical-facts.js'
@@ -21,7 +22,8 @@ import type {NativeDurableInputWorkReceiptV1, NativeInputRef, NativePreparationR
 import type {MvuNumericalSnapshot, MvuStateTerminalIntent, MvuStatePublisherSettlement,MvuStateUpdatePreparation} from './roleplay-mvu-state.js'
 
 const NAMESPACE = 'nexttavern.roleplay.input.v2'
-export interface MvuPrefixLedgerTable {get(key: string): unknown; entries(): Iterable<[string, unknown]>}
+export interface MvuPrefixLedgerTable {get(key: string): unknown; entries(): Iterable<[string, unknown]>;
+  entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>}
 export interface MvuPrefixSettlementFactsInput {
   intent: MvuStateTerminalIntent
   base: MvuNumericalSnapshot
@@ -303,16 +305,15 @@ export function createRoleplayMvuPrefixLedger(deps: MvuPrefixLedgerDeps) {
         if (observed !== undefined && !same(value, observed)) fail('LEDGER_READBACK_CHANGED')
         return value
       }
-      for (const [rowKey, row] of deps.branch.entries()) {
-        if (!rowKey.startsWith(ownPrefix(sid)) && !rowKey.startsWith(`${sid}__mvu-player-operation-`)
-          && !rowKey.startsWith(`${sid}__mvu-player-complete-`)) continue
+      const branchPrefixes=[ownPrefix(sid),`${sid}__mvu-player-operation-`,`${sid}__mvu-player-complete-`]
+      for (const [rowKey, row] of recordsAtPrefix(deps.branch,branchPrefixes)) {
         if (branchRows.size >= MVU_STATE_BOUNDS.records) fail('LEDGER_BUDGET')
         if(!pathKey(rowKey))fail('LEDGER_KEY_INVALID')
         inspect(row)
         branchRows.set(rowKey,row)
       }
-      for (const [rowKey, row] of deps.status.entries()) {
-        if (!rowKey.startsWith(`${sid}__mvu-state-event-`) && !rowKey.startsWith(`${sid}__mvu-state-settlement-`)) continue
+      const statusPrefixes=[`${sid}__mvu-state-event-`,`${sid}__mvu-state-settlement-`]
+      for (const [rowKey, row] of recordsAtPrefix(deps.status,statusPrefixes)) {
         if (statusRows.size >= MVU_STATE_BOUNDS.records) fail('LEDGER_BUDGET')
         if(!pathKey(rowKey))fail('LEDGER_KEY_INVALID')
         inspect(row)
@@ -625,10 +626,9 @@ export function createRoleplayMvuPrefixLedger(deps: MvuPrefixLedgerDeps) {
     ownerInheritedEventCount:request.ownerInheritedEventCount,prefixLength:request.events.length,
     prefixSha256:recordSha256(request.events),sourceSha256:request.sourceSha256,
     genesisSnapshotSha256:request.genesis.stateSnapshotSha256})
-  const enumeratedKey=(table:'branch'|'status',sid:string,key:string)=>table==='branch'
-    ?key.startsWith(ownPrefix(sid))||key.startsWith(`${sid}__mvu-player-operation-`)
-      ||key.startsWith(`${sid}__mvu-player-complete-`)
-    :key.startsWith(`${sid}__mvu-state-event-`)||key.startsWith(`${sid}__mvu-state-settlement-`)
+  const enumerationPrefixes=(table:'branch'|'status',sid:string)=>table==='branch'
+    ?[ownPrefix(sid),`${sid}__mvu-player-operation-`,`${sid}__mvu-player-complete-`]
+    :[`${sid}__mvu-state-event-`,`${sid}__mvu-state-settlement-`]
   function validateClosure(input:unknown,request:MvuPrefixLedgerRequest):MvuPrefixInputClosureV1 {
     inspect(request,16_777_216)
     inspect(input,67_108_864)
@@ -658,9 +658,10 @@ export function createRoleplayMvuPrefixLedger(deps: MvuPrefixLedgerDeps) {
         rows.set(row.key,row)
       }
       const seen=new Set<string>()
+      const prefixes=enumerationPrefixes(table,request.ownerSessionId)
       for(const key of raw.membership) {
         const row=rows.get(key) as {exists:boolean}|undefined
-        if(!pathKey(key)||!enumeratedKey(table,request.ownerSessionId,key)||seen.has(key)||!row?.exists)
+        if(!pathKey(key)||!prefixes.some(prefix=>key.startsWith(prefix))||seen.has(key)||!row?.exists)
           fail('PREFIX_FROZEN_CLOSURE_INVALID')
         seen.add(key)
       }
@@ -674,6 +675,7 @@ export function createRoleplayMvuPrefixLedger(deps: MvuPrefixLedgerDeps) {
       inspect(request,16_777_216)
       const views=(['branch','status'] as const).map(table=>{
         const live=deps[table],rows=new Map<string,{key:string;exists:boolean;sha256:string;value:unknown}>()
+        const prefixes=enumerationPrefixes(table,request.ownerSessionId)
         let membership:readonly string[]|undefined
         const remember=(key:string,value:unknown)=>{
           const previous=rows.get(key)
@@ -684,7 +686,7 @@ export function createRoleplayMvuPrefixLedger(deps: MvuPrefixLedgerDeps) {
           if(rows.size>=12_288)fail('PREFIX_FROZEN_CLOSURE_BUDGET')
           rows.set(key,row);return value
         }
-        const actualEntries=()=>[...live.entries()].filter(([key])=>enumeratedKey(table,request.ownerSessionId,key))
+        const actualEntries=()=>[...recordsAtPrefix(live,prefixes)]
         const view:MvuPrefixLedgerTable={get:key=>{
           const previous=rows.get(key)
           return previous?(previous.exists?previous.value:undefined):remember(key,live.get(key))

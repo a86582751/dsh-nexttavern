@@ -3,6 +3,9 @@
  * and validator-local successes contain no Source, Native or owner authority. */
 import { cloneSchemaDescriptorData, cloneSchemaDescriptorEnvelopeV4 } from './tavern-mvu-schema-data.js';
 const ownedImmutableClones = new WeakSet();
+export function isOwnedImmutableDescriptorData(value) {
+    return value !== null && typeof value === 'object' && ownedImmutableClones.has(value);
+}
 export function freezeImmutableDescriptorData(input, maxBytes, bounds) {
     // Always traverse and charge the whole new envelope, including repeated
     // tagged child references. A prior clone's budget cannot pay for a new parent.

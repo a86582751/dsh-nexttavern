@@ -8,7 +8,7 @@ import type {createRoleplayMvuSchemaJournal,SchemaJournalBrowserFacts,SchemaJour
   SchemaJournalLiveCapture,SchemaJournalRef,SchemaNativeMarkerRef,SourceNativeCutFacts}
   from './roleplay-mvu-schema-journal.js'
 import type {AuthorHostBrowserDispatchV5,AuthorHostBrowserCompletionV5} from './roleplay-author-host-types-v5.js'
-import type {AuthorNativeMvuHookRequest,AuthorNativeMvuHookResult,PrepareAuthorNativeMvuHook}
+import type {AuthorNativeMvuHookRequest,AuthorNativeMvuHookResult,AuthorNativeMvuPreparedHook}
   from './author-native-mvu-hook-types.js'
 import type {SessionHistoryCut} from './session-history.js'
 import type {Session,SessionEvent} from 'dsh-nexttavern-native-session'
@@ -22,12 +22,15 @@ export interface MvuBrowserHookFact {
   frontier:{nativeCut:number;tailSha256:string;frontierSha256:string}
 }
 export type MvuBrowserHookNativeEvents=readonly SessionEvent[]|SessionHistoryCut<SessionEvent>
+export type PrepareRoleplayMvuBrowserHook=(request:AuthorNativeMvuHookRequest,signal:AbortSignal,
+  nativeProgramSha256:string)=>Promise<AuthorNativeMvuPreparedHook|undefined>
 export interface MvuBrowserHookDependencies {
   session:Session
   realmEpoch:string
   programSha256:string
+  nativeProgramSha256:string
   signal:AbortSignal
-  prepareHook:PrepareAuthorNativeMvuHook
+  prepareHook:PrepareRoleplayMvuBrowserHook
   check(code?:string):void
   withSourceBoundary<T>(action:()=>Promise<T>):Promise<T>
   journal:Pick<ReturnType<typeof createRoleplayMvuSchemaJournal>,'putProduced'>
@@ -45,7 +48,7 @@ function fail(code:string):never {throw Error(code)}
 export async function executeRoleplayMvuBrowserHook(request:AuthorNativeMvuHookRequest,deps:MvuBrowserHookDependencies)
   :Promise<MvuBrowserHookFact|undefined> {
   deps.check()
-  const {session,signal}=deps,prepared=await deps.prepareHook(request,signal)
+  const {session,signal}=deps,prepared=await deps.prepareHook(request,signal,deps.nativeProgramSha256)
   if(!prepared)return
   let dispatch!:AuthorHostBrowserDispatchV5,dispatchRef!:SchemaJournalRef,dispatchMarker!:SchemaNativeMarkerRef
   try {

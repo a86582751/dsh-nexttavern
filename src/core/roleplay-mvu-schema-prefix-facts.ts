@@ -1,10 +1,11 @@
 /** Consumed schema story facts over an actual inherited Native prefix.
  * This reader owns no live permission and neither executes author code nor
  * writes/reconciles state. Core separately verifies lineage and full journals. */
+import {isDeepStrictEqual} from 'node:util'
 import {recordSha256,sha256} from './roleplay-data.js'
 import {readInputCompletion,inputCompletionKey} from './roleplay-input-completion.js'
 import {ROLEPLAY_INPUT_NAMESPACE} from './roleplay-input-preparation.js'
-import {mvuSchemaStoryStartKey,validateMvuSchemaStoryStart} from './roleplay-mvu-schema-story-start.js'
+import {mvuSchemaStoryStartKey,sealMvuSchemaStoryStart,validateMvuSchemaStoryStart} from './roleplay-mvu-schema-story-start.js'
 import type {MvuSchemaStoryStartV1} from './roleplay-mvu-schema-story-start.js'
 import {nativeInputSha256,inspectNativeOpeningGenerationObservationV1} from 'dsh-nexttavern-native-agent-loop'
 import {inputSnapshotReferenceCurrent} from './roleplay-preparation.js'
@@ -29,6 +30,7 @@ export interface MvuSchemaInheritedStoryRequest {
   /** Original owner's actual inheritance boundary, not the child's seed cut. */
   ownerInheritedEventCount:number
   events:readonly MvuInheritedPrefixEvent[]
+  eventKey:string
   event:MvuSchemaStoryEventV2
 }
 export interface MvuSchemaInheritedStoryPlanRequest {
@@ -38,7 +40,8 @@ export interface MvuSchemaInheritedStoryPlanRequest {
   plan:MvuSchemaStoryPlan
 }
 export interface MvuSchemaInheritedStoryDeps extends MvuInheritedCompletedFactDeps {
-  branch:{get(key:string):unknown;entries(exactPrefix?:string):Iterable<[string,unknown]>}
+  branch:{get(key:string):unknown;entries(exactPrefix?:string):Iterable<[string,unknown]>;
+    entriesPrefix?(prefix:string):Iterable<[string,unknown]>}
   status:{get(key:string):unknown}
 }
 export interface MvuSchemaInheritedStoryWork {
@@ -142,7 +145,7 @@ function frozen<T>(input:T):T {
 function read(table:{get(key:string):unknown},key:string):unknown {
   const row=table.get(key);inspect(row)
   if(row===undefined)fail()
-  return structuredClone(row)
+  return row
 }
 function validateRefs(value:unknown,sid:string):asserts value is readonly NativeInputRef[] {
   if(!Array.isArray(value)||!value.length||value.length>64)fail()
@@ -230,7 +233,7 @@ export function readMvuSchemaStoryStartFacts(startInput:MvuSchemaStoryStartV1,
   const canonical=deps.readProjectedCanonical(events.slice(0,start.initialCut.nativeCut),checkpoint.actualTurn)
   if(!same(canonical,{seq:start.canonical.seq,messageId:start.canonical.messageId,
     versionSha256:start.canonical.versionSha256,narrative:start.canonical.narrative}))fail()
-  return {start,work,snapshot}
+  return {start,work:structuredClone(work),snapshot:structuredClone(snapshot)}
 }
 
 /** A terminal may retain its settlement when the final owner ACK is lost.
@@ -266,7 +269,7 @@ function terminalSettlement(input:unknown,plan:MvuSchemaStoryPlan):void {
 
 /** Resolve each address when consumed so the reader retains its proof order. */
 export function schemaInheritedStoryInputKeys(plan:MvuSchemaStoryPlan):{
-  terminal:string;work:string;snapshot:string;phaseB:string
+  terminal:string;work:string;snapshot:string;phaseB:string;executionStart?:string
 } {
   const sid=plan.base.sessionId,{currency,receipt}=plan.scope,checkpoint=receipt.checkpoint
   return {
@@ -274,23 +277,36 @@ export function schemaInheritedStoryInputKeys(plan:MvuSchemaStoryPlan):{
     get work(){return `${sid}__native-input-v2-work-${recordSha256(checkpoint.refs)}`},
     get snapshot(){return currency.snapshot!.key},
     get phaseB(){return `${sid}__phaseb-${checkpoint.actualTurn}`},
+    ...(plan.schemaVersion===13&&plan.executionStart?{executionStart:plan.executionStart.key}:{}),
   }
 }
 
+export function schemaInheritedStoryStopRows(sid:string,branch:MvuSchemaInheritedStoryDeps['branch']) {
+  const prefix=`${sid}__native-input-v2-stop-`
+  return [...branch.entriesPrefix?.(prefix)??branch.entries(prefix)].filter(([key])=>key.startsWith(prefix))
+}
+
+export function schemaInheritedStoryPhaseCurrent(value:unknown,plan:MvuSchemaStoryPlan):value is Record<string,unknown> {
+  return object(value)&&value.state==='completed'&&value.sessionId===plan.base.sessionId
+    &&value.turnId===plan.scope.receipt.checkpoint.actualTurn&&value.assistantSeq===plan.canonical.seq
+}
+
 function readStoryPlanFacts(request:MvuSchemaInheritedStoryPlanRequest,
-  deps:MvuSchemaInheritedStoryDeps,mode:'inherited',parsedPlan?:MvuSchemaStoryPlan):MvuSchemaInheritedStoryPlanFacts
+  deps:MvuSchemaInheritedStoryDeps,mode:'inherited',parsedPlan:MvuSchemaStoryPlan):Pick<MvuSchemaInheritedStoryPlanFacts,'terminal'>
+function readStoryPlanFacts(request:MvuSchemaInheritedStoryPlanRequest,
+  deps:MvuSchemaInheritedStoryDeps,mode:'inherited'):MvuSchemaInheritedStoryPlanFacts
 function readStoryPlanFacts(request:MvuSchemaInheritedStoryPlanRequest,
   deps:MvuSchemaInheritedStoryDeps,mode:'unpublished-tail'):MvuSchemaUnpublishedStoryPlanFacts
 function readStoryPlanFacts(request:MvuSchemaInheritedStoryPlanRequest,
-  deps:MvuSchemaInheritedStoryDeps,mode:StoryPlanReadMode,parsedPlan?:MvuSchemaStoryPlan):MvuSchemaUnpublishedStoryPlanFacts {
+  deps:MvuSchemaInheritedStoryDeps,mode:StoryPlanReadMode,parsedPlan?:MvuSchemaStoryPlan):
+  MvuSchemaUnpublishedStoryPlanFacts|Pick<MvuSchemaInheritedStoryPlanFacts,'terminal'> {
   try {
     exact(request,['ownerSessionId','ownerInheritedEventCount','events','plan'])
     // Native owns the history data; this reader checks the consumed records and
     // their exact sequence/receipt relationships without a second input budget.
     const sid=request.ownerSessionId,events=request.events
     if(!id(sid)||!integer(request.ownerInheritedEventCount)||!Array.isArray(events)
-      ||request.ownerInheritedEventCount>events.length||events.length>100000
-      ||events.some((event,index)=>!object(event)||event.seq!==index||typeof event.type!=='string'))fail()
+      ||request.ownerInheritedEventCount>events.length||events.length>100000)fail()
     // The validated event already owns this plan's pure DATA grammar. Public
     // raw-plan readers still enter the complete parser here.
     const plan=parsedPlan??validateMvuSchemaStoryPlan(request.plan)
@@ -302,19 +318,23 @@ function readStoryPlanFacts(request:MvuSchemaInheritedStoryPlanRequest,
     const terminalKey=inputKeys.terminal,rawTerminal=read(deps.branch,terminalKey)
     exact(rawTerminal,['schemaVersion','encoding','sessionId','scope','plan','status','recordSha256'],['settlement','code'])
     const terminal=readInputCompletion({get:key=>key===terminalKey?rawTerminal:undefined},sid,currency.preparationId)
+    // The input owner sealed its immutable plan before storing the terminal.
+    // Use that plan identity to join the two records without hashing both copies.
     if(!terminal||terminal.schemaVersion!==2||terminal.encoding!=='roleplay-input-completion-v2'
-      ||terminal.plan.kind!=='schema-numerical'||!same(terminal.scope,scope)||!same(terminal.plan.plan,plan))fail()
+      ||terminal.plan.kind!=='schema-numerical'||!same(terminal.scope,scope)
+      ||terminal.plan.plan?.planSha256!==plan.planSha256)fail()
     exact(terminal.plan,['kind','plan'])
     if(terminal.status==='pending') {
       if(Object.hasOwn(rawTerminal,'code')||Object.hasOwn(rawTerminal,'settlement'))fail()
     } else if(terminal.status==='settled') {
       if(Object.hasOwn(rawTerminal,'code')||!Object.hasOwn(rawTerminal,'settlement'))fail()
-      terminalSettlement(terminal.settlement,plan)
+      // Published-history callers compare against the validated settlement row.
+      if(!parsedPlan)terminalSettlement(terminal.settlement,plan)
     } else {
       if(typeof terminal.code!=='string'||!/^[A-Z][A-Z0-9_]{0,63}$/.test(terminal.code))fail()
       if(Object.hasOwn(rawTerminal,'settlement'))terminalSettlement(terminal.settlement,plan)
     }
-    const prefix=`${sid}__native-input-v2-`,workKey=inputKeys.work
+    const workKey=inputKeys.work
     const work=workFacts(read(deps.branch,workKey),sid,terminal,mode)
     const expectedCurrency:InputPreparationCurrency={schemaVersion:2,preparationId:work.preparationId,
       credentialSha256:work.credentialSha256,receiptGeneration:work.receiptGeneration,
@@ -325,9 +345,7 @@ function readStoryPlanFacts(request:MvuSchemaInheritedStoryPlanRequest,
       ||work.source.headRef?.kind!=='schema-head'||work.source.headRef.sha256!==plan.base.stateSnapshotSha256)fail()
     // Native admission owns work/ref uniqueness. This reader consumes the
     // exact original work above and durable stops that can revoke it.
-    const stopPrefix=`${prefix}stop-`
-    for(const [key,row] of deps.branch.entries(stopPrefix)) {
-      if(!key.startsWith(stopPrefix))continue
+    for(const [,row] of schemaInheritedStoryStopRows(sid,deps.branch)) {
       inspect(row)
       if(!object(row)||!Array.isArray(row.refs))fail()
       if(row.refs.some(ref=>work.refs.some(owned=>same(ref,owned)))
@@ -338,18 +356,19 @@ function readStoryPlanFacts(request:MvuSchemaInheritedStoryPlanRequest,
     if(snapshot.branchId!==sid||snapshot.turnId!==checkpoint.actualTurn
       ||!same(snapshot.numericalState,plan.base))fail()
     if(plan.schemaVersion===13&&plan.executionStart) {
-      const start=validateMvuSchemaStoryStart(read(deps.branch,plan.executionStart.key) as MvuSchemaStoryStartV1),
-        {schemaVersion:_startVersion,encoding:_startEncoding,work:startedWork,startSha256,...started}=start,
-        {schemaVersion:_version,encoding:_encoding,scope:_scope,candidate:_candidate,planSha256:_planSha256,
-          executionStart,maintenance,...execution}=plan
-      if(startSha256!==executionStart.sha256
-        ||executionStart.key!==mvuSchemaStoryStartKey(sid,currency.preparationId,plan.canonical.seq)
-        ||!same(started,execution)||!same(startedWork.currency,currency)||!same(startedWork.checkpoint,checkpoint)
-        ||!same(maintenance?.basis.prepared.start,executionStart))fail()
+      const {schemaVersion:_version,encoding:_encoding,scope:_scope,candidate:_candidate,planSha256:_hash,
+        executionStart,maintenance,randomSeed,selectors,...execution}=plan
+      // The published plan already validated the entire execution frame. Rebuild
+      // its original start with the observed work and compare the stored row once.
+      const start=sealMvuSchemaStoryStart({...execution,work:{sessionId:sid,workKey,currency,
+        refs:work.refs,checkpoint}})
+      if(executionStart.key!==mvuSchemaStoryStartKey(sid,currency.preparationId,plan.canonical.seq)
+        ||executionStart.sha256!==start.startSha256||randomSeed!==start.randomSeed
+        ||!isDeepStrictEqual(selectors,start.selectors)||!isDeepStrictEqual(maintenance?.basis.prepared.start,executionStart)
+        ||!isDeepStrictEqual(read(deps.branch,executionStart.key),start))fail()
     }
     const phaseKey=inputKeys.phaseB,phaseB=read(deps.branch,phaseKey)
-    if(!object(phaseB)||phaseB.state!=='completed'||phaseB.sessionId!==sid||phaseB.turnId!==checkpoint.actualTurn
-      ||phaseB.assistantSeq!==plan.canonical.seq)fail()
+    if(!schemaInheritedStoryPhaseCurrent(phaseB,plan))fail()
     const canonical=deps.readProjectedCanonical(events.slice(0,receipt.turnEndSeq+1),checkpoint.actualTurn)
     inspect(canonical)
     if(!canonical)fail()
@@ -359,13 +378,12 @@ function readStoryPlanFacts(request:MvuSchemaInheritedStoryPlanRequest,
       ||!verifyInheritedCompletedFact({ownerSessionId:sid,ownerInheritedEventCount:request.ownerInheritedEventCount,
         events,receipt,canonical:nativeCanonical},
       {readProjectedCanonical:()=>projected,editProtocol:deps.editProtocol}))fail()
-    const rows={terminal:{key:terminalKey,row:rawTerminal},work:{key:workKey,row:work},
-      snapshot:{key:snapshotKey,row:snapshot},phaseB:{key:phaseKey,row:phaseB}}
-    const refs={} as Record<keyof typeof rows,MvuSchemaInheritedStoryRowRef>
-    for(const name of Object.keys(rows) as (keyof typeof rows)[]) {
-      const selected=rows[name]
-      refs[name]={key:selected.key,sha256:recordSha256(selected.row)}
-    }
+    // Replaying an already published story only consumes its settlement.
+    // The standalone plan readers still publish evidence for their callers.
+    if(parsedPlan)return {terminal}
+    const refs={terminal:{key:terminalKey,sha256:recordSha256(rawTerminal)},
+      work:{key:workKey,sha256:recordSha256(work)},snapshot:{key:snapshotKey,sha256:currency.snapshot.sha256},
+      phaseB:{key:phaseKey,sha256:recordSha256(phaseB)}}
     return frozen({plan,terminal,work,snapshot,phaseB,refs})
   } catch {return fail()}
 }
@@ -387,21 +405,19 @@ export function readMvuSchemaUnpublishedStoryPlanFacts(request:MvuSchemaInherite
 }
 
 export function readMvuSchemaInheritedStoryFacts(request:MvuSchemaInheritedStoryRequest,
-  deps:MvuSchemaInheritedStoryDeps):MvuSchemaInheritedStoryFacts {
+  deps:MvuSchemaInheritedStoryDeps):Pick<MvuSchemaInheritedStoryFacts,'event'|'terminal'|'settlement'> {
   try {
-    exact(request,['ownerSessionId','ownerInheritedEventCount','events','event'])
+    exact(request,['ownerSessionId','ownerInheritedEventCount','events','eventKey','event'])
     const event=validateMvuSchemaStoryEvent(request.event),sid=request.ownerSessionId
-    if(event.sessionId!==sid||event.frontier.nativeCut>request.events.length)fail()
+    if(event.sessionId!==sid||request.eventKey!==mvuSchemaStoryEventKey(sid,event.eventId)
+      ||event.frontier.nativeCut>request.events.length)fail()
     const facts=readStoryPlanFacts({ownerSessionId:sid,
       ownerInheritedEventCount:request.ownerInheritedEventCount,events:request.events,plan:event.plan},deps,'inherited',event.plan)
-    const eventKey=mvuSchemaStoryEventKey(sid,event.eventId),storedEvent=read(deps.status,eventKey)
-    if(!same(storedEvent,event))fail()
     const settlementKey=mvuSchemaStorySettlementKey(sid,event.plan.planSha256)
     const settlement=validateMvuSchemaStorySettlement(read(deps.status,settlementKey) as MvuSchemaStorySettlementV2,event)
-    if(facts.terminal.status!=='settled'||!same(facts.terminal.settlement,settlement))fail()
-    const refs={...facts.refs,event:{key:eventKey,sha256:recordSha256(storedEvent)},
-      settlement:{key:settlementKey,sha256:recordSha256(settlement)}}
-    return frozen({event,terminal:facts.terminal,settlement,work:facts.work,snapshot:facts.snapshot,phaseB:facts.phaseB,refs})
+    const settlementSha256=recordSha256(settlement)
+    if(facts.terminal.status!=='settled'||recordSha256(facts.terminal.settlement)!==settlementSha256)fail()
+    return {event,terminal:facts.terminal,settlement}
   } catch {return fail()}
 }
 
@@ -416,9 +432,9 @@ export function verifyMvuSchemaInheritedOpeningFacts(request:MvuSchemaInheritedO
   try {
     exact(request,['intent','preparation','plan','native','event','head','events'])
     const {events,...rootInput}=request,root=validateSchemaOpeningRootFacts(rootInput),{intent,event,head}=root
-    inspect(events)
-    if(!Array.isArray(events)||events.length>100000
-      ||events.some((row,index)=>!object(row)||row.seq!==index||typeof row.type!=='string'))return false
+    // Native owns the transcript. The opening receipt covers its own turn;
+    // later narrative has no descriptor-size limit and can only retire it by edit.
+    if(!Array.isArray(events))return false
     if(event.native.kind==='generated') {
       const native=event.native,birth=request.preparation.birth
       if(birth.kind!=='generated'||!deps.projections)return false
@@ -433,7 +449,8 @@ export function verifyMvuSchemaInheritedOpeningFacts(request:MvuSchemaInheritedO
     const receipt=event.native.receipt,identity=event.plan.identity
     if(receipt.flushed!==true||receipt.sessionId!==identity.sessionId||receipt.turnEndSeq>=events.length)return false
     const start=events[receipt.turnStartSeq],body=events[receipt.assistantSeq],end=events[receipt.turnEndSeq]
-    if(!start||!body||!end||!object(start.data)||!object(body.data)||!object(end.data))return false
+    if(start?.seq!==receipt.turnStartSeq||body?.seq!==receipt.assistantSeq||end?.seq!==receipt.turnEndSeq
+      ||!object(start.data)||!object(body.data)||!object(end.data))return false
     const message=body.data.message
     const marker={schemaVersion:1,operationId:identity.operationId,messageId:identity.messageId,
       producer:'dsh-nexttavern',origin:`card-opening:${identity.source.importId}`,textSha256:identity.renderedSha256}

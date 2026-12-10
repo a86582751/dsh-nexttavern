@@ -160,6 +160,7 @@ export interface MvuStatePublisherSettlement {
 export type MvuStateRecord = MvuStateCurrentHead | MvuStateUpdateEvent | MvuStatePublisherSettlement
   | MvuPlayerStateCurrentHead | MvuPlayerStateUpdateEvent | MvuPlayerStatePublisherSettlement
 export interface MvuStateTable {
+  entriesPrefix?(prefix:string):Iterable<[string,unknown]>
   get(key: string): unknown
   put(key: string, value: MvuStateRecord): Promise<unknown>
   /** Complete synchronous inventory, including every owned partial row. */
@@ -490,7 +491,7 @@ export function createRoleplayMvuState(deps: MvuStateDeps) {
   }
   function scan(sid: string): Map<string, unknown> {
     const rows = new Map<string, unknown>(), prefix = `${sid}__mvu-state-`
-    for (const [key, value] of deps.table.entries()) if (key.startsWith(prefix)) {
+    for (const [key, value] of deps.table.entriesPrefix?.(prefix)??deps.table.entries()) if (key.startsWith(prefix)) {
       if (rows.size >= MAX_RECORDS || rows.has(key)) fail('RECORD_LIMIT')
       if (value === undefined) fail('RECORD_INVALID')
       rows.set(key, cloneJson(value))

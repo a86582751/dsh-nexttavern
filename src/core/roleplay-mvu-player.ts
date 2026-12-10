@@ -2,6 +2,7 @@
  * Source-lock lease. Persisted operation facts can confirm an old result but
  * never create a replacement lease or authorize automatic cold publication. */
 import {recordSha256} from './roleplay-data.js'
+import {recordsAtPrefix} from './roleplay-storage.js'
 import {mvuStateSettlementKey} from './roleplay-mvu-state.js'
 import {readMvuPlayerRequest,readMvuPlayerOperation,readMvuPlayerOperationFacts,cloneMvuPlayerData,
   mvuPlayerOperationKey,mvuPlayerCompletionKey,mvuPlayerRefusalKey,mvuPlayerIntentFor,verifyMvuPlayerMarker}
@@ -69,13 +70,14 @@ export function createRoleplayMvuPlayer(deps:MvuPlayerDeps) {
       &&record.sessionId===session.id&&record.operationId===operation.operationId
       &&record.operationSha256===operation.operationSha256&&/^[A-Z0-9_]+$/.test(record.code)
       &&refusalSha256===recordSha256(body)&&!markerFor(operation,session)
-      &&![...deps.status.entries()].some(([,row]:any)=>row?.intent?.operation?.key===mvuPlayerOperationKey(session.id,operation.operationId))
+      &&![...recordsAtPrefix(deps.status,`${session.id}__mvu-state-settlement-`)]
+        .some(([,row]:any)=>row?.intent?.operation?.key===mvuPlayerOperationKey(session.id,operation.operationId))
   }
   function manualGate(sid:string,allowedIntent?:MvuPlayerStateIntent):string|undefined {
     try {
       const session=deps.session(sid)
       if(!session)return 'MVU_PLAYER_SESSION_INACTIVE'
-      const prefix=`${sid}__mvu-player-`,rows=[...deps.branch.entries()].filter(([key])=>key.startsWith(prefix))
+      const prefix=`${sid}__mvu-player-`,rows=[...recordsAtPrefix(deps.branch,prefix)]
       if(rows.length>4096)return 'OWNED_PARTIAL_OR_ORPHAN'
       const operations=rows.filter(([key])=>key.startsWith(`${prefix}operation-`))
       for(const [key,raw] of operations) {

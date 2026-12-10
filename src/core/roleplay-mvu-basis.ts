@@ -1,5 +1,6 @@
 import {recordSha256} from './roleplay-data.js'
 import {eventsOf} from './roleplay-context.js'
+import {recordsAtPrefix} from './roleplay-storage.js'
 import {mvuInitializationEventKey, mvuInitializationHeadKey} from './roleplay-mvu-initialization.js'
 import type {ReadBranchSession} from './roleplay-worldline-types.js'
 import type {FreshNativeBasisFacts, MvuSourceSnapshot} from './roleplay-mvu-source.js'
@@ -7,7 +8,11 @@ import type {
   FrozenMvuOpeningInitializationV2, MvuInitializationEvent, MvuInitializationHead, MvuNativeOpeningReceipt,
 } from './roleplay-mvu-initialization.js'
 
-interface BasisTable {get(key:string):unknown; entries():Iterable<[string,unknown]>}
+interface BasisTable {
+  get(key:string):unknown
+  entries():Iterable<[string,unknown]>
+  entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>
+}
 export interface MvuBasisDependencies {
   branch:BasisTable
   numerical:BasisTable
@@ -46,7 +51,7 @@ export function createRoleplayMvuBasis(deps:MvuBasisDependencies) {
     const prefix = `${sessionId}__mvu-`
     // Every numerical-owner row counts, including unknown versions. A future
     // update authority cannot be silently ignored by initialization replay.
-    return [...deps.numerical.entries()].filter(([key]) => key.startsWith(prefix)).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0)
+    return [...recordsAtPrefix(deps.numerical,prefix)].sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0)
   }
   function fresh(sessionId:string, swipes:MvuSourceSnapshot['swipes']):
     {kind:'fresh';facts:FreshNativeBasisFacts} | {kind:'unknown' | 'not-fresh'} {

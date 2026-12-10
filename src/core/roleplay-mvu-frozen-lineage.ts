@@ -6,11 +6,17 @@ import {describeRoleplayInputSourceV1} from './roleplay-input-source-data.js'
 import type {RoleplayInputSourceDescriptorV1} from './roleplay-input-source-data.js'
 import {createRoleplayMvuLineage,validateMvuDerivedSourceProof} from './roleplay-mvu-lineage.js'
 import type {MvuDerivedSourceProof,MvuLineageDeps} from './roleplay-mvu-lineage.js'
-import {inheritanceDataV1,inheritanceExactV1,inheritanceHashV1,inheritanceIdV1,
+import {inheritanceDataV1,inheritanceExactV1,inheritanceHashV1,inheritanceIdV1,inheritanceObjectV1,
   validateTavernSourceInheritanceDescriptorV1,frozenInheritanceRefV1}
   from './roleplay-tavern-source-inheritance-data.js'
 import type {TavernSourceInheritanceOwnerV1,TavernSourceInheritanceDescriptorV1,
-  TavernSourceNumericalCaptureV1,TavernSourceFrozenRefV1,TavernSourceStaticTransactionV1} from './roleplay-tavern-source-inheritance-types.js'
+  TavernSourceNumericalCapture,TavernSourceFrozenRefV1,TavernSourceStaticTransactionV1} from './roleplay-tavern-source-inheritance-types.js'
+
+type NumericalProjection=({readonly policy:'roleplay-input-source-observation-v1';
+  readonly parentCaptureSha256:string;readonly childCaptureSha256:string}
+  |{readonly policy:'source-transaction-v1'})&{
+    readonly copyRelationPolicy:'exact-static-copy-with-declared-owner-rebinding-v1'
+  }
 
 export interface MvuDerivedSourceProofV2 {
   readonly schemaVersion:2
@@ -26,9 +32,7 @@ export interface MvuDerivedSourceProofV2 {
   readonly parentPointerSha256:string
   readonly childPointerSha256:string
   readonly sourceInheritance:TavernSourceInheritanceDescriptorV1
-  readonly numericalProjection:{readonly policy:'roleplay-input-source-observation-v1';
-    readonly parentCaptureSha256:string;readonly childCaptureSha256:string;
-    readonly copyRelationPolicy:'exact-static-copy-with-declared-owner-rebinding-v1'}
+  readonly numericalProjection:NumericalProjection
   readonly originalImport:MvuDerivedSourceProof['originalImport']
   readonly materialRows:readonly {readonly table:MvuDerivedSourceProof['materialRows'][number]['table'];
     readonly parentKey:string;readonly childKey:string;readonly exists:boolean;
@@ -94,11 +98,14 @@ function validateFrozenSourceProof(raw:unknown,version:2|3):FrozenSourceProof {
     ||source.childSessionId!==value.childSessionId||source.nativeCut.seedLength!==value.expectedSeedLength
     ||source.nativeCut.parentInheritedEventCount!==value.parentInheritedEventCount
     ||source.childPointerAtCommitSha256!==value.childPointerSha256)fail()
-  inheritanceExactV1(value.numericalProjection,['policy','parentCaptureSha256','childCaptureSha256','copyRelationPolicy'])
-  if(value.numericalProjection.policy!=='roleplay-input-source-observation-v1'
-    ||value.numericalProjection.copyRelationPolicy!=='exact-static-copy-with-declared-owner-rebinding-v1'
-    ||!inheritanceHashV1(value.numericalProjection.parentCaptureSha256)
-    ||!inheritanceHashV1(value.numericalProjection.childCaptureSha256))fail()
+  const projection=value.numericalProjection
+  if(!inheritanceObjectV1(projection))fail()
+  if(projection.policy==='roleplay-input-source-observation-v1') {
+    inheritanceExactV1(projection,['policy','parentCaptureSha256','childCaptureSha256','copyRelationPolicy'])
+    if(!inheritanceHashV1(projection.parentCaptureSha256)||!inheritanceHashV1(projection.childCaptureSha256))fail()
+  }else inheritanceExactV1(projection,['policy','copyRelationPolicy'])
+  if((projection.policy!=='roleplay-input-source-observation-v1'&&projection.policy!=='source-transaction-v1')
+    ||projection.copyRelationPolicy!=='exact-static-copy-with-declared-owner-rebinding-v1')fail()
   inheritanceExactV1(value.originalImport,['ownerSessionId','importId','rawSha256','normalizedSha256',
     'transactionId','coverageSha256','recordSha256','activationSha256'])
   const originalImport=value.originalImport
@@ -144,7 +151,7 @@ export function validateMvuDerivedSourceProofUnion(raw:unknown):MvuDerivedSource
     :value.schemaVersion===3?validateMvuFrozenDerivedSourceProofV3(value):validateMvuDerivedSourceProof(value)
 }
 // Source owns numerical capture validation and returns deeply frozen transactions.
-const descriptor=(capture:TavernSourceNumericalCaptureV1)=>
+const descriptor=(capture:TavernSourceNumericalCapture)=>
   describeRoleplayInputSourceV1(capture.inputSource)
 
 export function createRoleplayMvuFrozenLineage(deps:MvuFrozenLineageDeps) {
@@ -181,6 +188,13 @@ export function createRoleplayMvuFrozenLineage(deps:MvuFrozenLineageDeps) {
         originalActivationKey:originalActivationSha256===null?null:activationKey,originalActivationSha256,
         mappingKind:'identity-copy' as const}
     })
+    // The outer prepared/commit refs already bind both numerical captures.
+    // Preserve the exact identity of old proofs when reopening those branches.
+    const copyRelationPolicy='exact-static-copy-with-declared-owner-rebinding-v1' as const
+    const numericalProjection:NumericalProjection=before.schemaVersion===1&&after.schemaVersion===1
+      ?{policy:'roleplay-input-source-observation-v1',copyRelationPolicy,
+        parentCaptureSha256:before.captureSha256,childCaptureSha256:after.captureSha256}
+      :{policy:'source-transaction-v1',copyRelationPolicy}
     const originalImport={ownerSessionId:original.sourceRecordSessionId,importId:original.importId,
       rawSha256:original.rawSha256,normalizedSha256:original.normalizedSha256,transactionId:original.transactionId,
       coverageSha256:original.coverageSha256,recordSha256:original.importRecordRef.sha256,activationSha256:original.activationSha256},
@@ -190,9 +204,7 @@ export function createRoleplayMvuFrozenLineage(deps:MvuFrozenLineageDeps) {
         parentInheritedEventCount:parent.nativeCut.parentInheritedEventCount,
         parentSourceSha256:recordSha256(parentDescriptor),childSourceSha256:recordSha256(childDescriptor),
         parentPointerSha256:recordSha256(before.pointer),childPointerSha256:recordSha256(after.pointer),
-        sourceInheritance:inheritance,numericalProjection:{policy:'roleplay-input-source-observation-v1' as const,
-          parentCaptureSha256:before.captureSha256,childCaptureSha256:after.captureSha256,
-          copyRelationPolicy:'exact-static-copy-with-declared-owner-rebinding-v1' as const},originalImport,materialRows,
+        sourceInheritance:inheritance,numericalProjection,originalImport,materialRows,
         macroContext:{parentBindingSha256:before.openingContext.bindingSha256,
           childBindingSha256:after.openingContext.bindingSha256,valuesSha256:recordSha256(after.openingContext.context)}}
     return validateFrozenSourceProof({...body,proofSha256:recordSha256(body)},version)
@@ -212,7 +224,7 @@ export function createRoleplayMvuFrozenLineage(deps:MvuFrozenLineageDeps) {
       :source.readCommittedSourceLineage(subject).ancestors.find(row=>row.prepared.childSessionId===proof.childSessionId)
     if(!current)fail('FROZEN_SOURCE_COMMIT_CHANGED')
     const expected=captureFromTransaction(proof.childSessionId,frozenInheritanceRefV1(current.prepared),current,proof.schemaVersion)
-    if(!same(proof,expected))fail('FROZEN_SOURCE_COMMIT_CHANGED')
+    if(proof.proofSha256!==expected.proofSha256)fail('FROZEN_SOURCE_COMMIT_CHANGED')
     return {proof,current}
   }
   function readHistorical(raw:unknown,subjectSessionId:string) {
@@ -223,8 +235,7 @@ export function createRoleplayMvuFrozenLineage(deps:MvuFrozenLineageDeps) {
    * callers consume only today's numerical Source dependencies here. */
   function currentProof(proof:FrozenSourceProof):boolean {
     try {
-      return recordSha256(deps.readSourceDescriptor(proof.childSessionId))===proof.childSourceSha256
-        &&deps.readSourceSha256(proof.childSessionId)===proof.childSourceSha256
+      return deps.readSourceSha256(proof.childSessionId)===proof.childSourceSha256
     }catch {return false}
   }
   function current(raw:unknown):boolean {

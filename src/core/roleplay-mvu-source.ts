@@ -58,7 +58,8 @@ const openingMacroInputs=new WeakMap<MvuSchemaAuthorSource,NonNullable<MvuSchema
 export type MvuSchemaCurrentAuthorMaterialDecision=
   |{kind:'author-material';source:MvuSchemaCurrentAuthorMaterial}
   |Exclude<MvuSchemaAuthorSourceDecision,{kind:'author-source'}>
-export type MvuSchemaAuthorSourceDecision={kind:'author-source';source:MvuSchemaAuthorSource}
+export type MvuSchemaAuthorSourceDecision={kind:'author-source';source:MvuSchemaAuthorSource;
+  openingCandidates:readonly TavernOpeningCandidate[]}
   |{kind:'absent'}|{kind:'unsupported';diagnostics:readonly MvuSourceDiagnostic[]}
 /** Raw initialization data only. The surrounding author card is a separate
  * schema program, so this descriptor never grants native-json permissions. */
@@ -675,7 +676,7 @@ function authorSourceOf(captured:Captured,current?:{executionV4:boolean}):
       snapshot,scripts,material,materialSha256}
     const source=freezeAuthorSourceData({...body,authorSourceSha256:recordSha256(body)})
     if(captured.macroInput)openingMacroInputs.set(source,captured.macroInput)
-    return {kind:'author-source',source}
+    return {kind:'author-source',source,openingCandidates:freezeAuthorSourceData(captured.candidates)}
   } catch(error) {
     return {kind:'unsupported',diagnostics:[error instanceof SourceFailure
       ?error.diagnostic:{code:'SOURCE_INVALID',pointer:'/source'}]}

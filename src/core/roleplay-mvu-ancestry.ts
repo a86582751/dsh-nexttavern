@@ -1,12 +1,15 @@
 /** Read-only Native ancestry. Header and inheritance facts come from exact
  * Session observations, never a domain descriptor or an activated ancestor Agent. */
 import type {MvuLineageSession} from './roleplay-mvu-lineage.js'
+import {keyOf} from './roleplay-data.js'
 
-interface Observation extends Disposable {
+type NativeEvent=Readonly<{seq:number;type:string;data?:unknown}>
+interface NativeHistory {
   header: {id:string;parentSession?:unknown;isSeeded?:unknown}
   inheritedEventCount:number
-  events:readonly {seq:number;type:string}[]
+  events:readonly NativeEvent[]
 }
+interface Observation extends NativeHistory,Disposable {}
 interface ValidatedAncestrySession extends MvuLineageSession {
   header:{id:string;parentSession?:unknown;isSeeded?:unknown}
   inheritedEventCount:number
@@ -33,17 +36,32 @@ interface CapturedAncestryV1 {
   readonly inheritedPrefixSha256:string
   readonly edges:MvuRetainedSourceOwnerFactsV1['edges']
 }
+type ArchivedNativeEdgeV1=MvuRetainedSourceOwnerFactsV1['edges'][number]&{
+  readonly parentHeader:NativeHistory['header']
+  readonly parentInheritedEventCount:number
+  /** Only the parent birth suffix missing from the surviving child's seed. */
+  readonly tail:readonly NativeEvent[]
+}
+interface ArchivedNativeAncestryV1 {
+  readonly schemaVersion:1
+  readonly encoding:'native-archive-ancestry-v1'
+  readonly sessionId:string
+  readonly edges:readonly ArchivedNativeEdgeV1[]
+}
+export const nativeArchiveAncestryKey=(id:string)=>keyOf(id,'native-archive-ancestry-v1')
+
 export function createRoleplayMvuAncestry(deps:{
   live(id:string):MvuLineageSession | undefined
   observe(id:string,options:{projectionMode:'none';signal?:AbortSignal}):Promise<Observation>
   /** Raw events from the actual live Session. Kept separately from projected
    * story bodies and supplied only by Core's installed Native format owner. */
-  events?(session:MvuLineageSession):readonly {readonly seq:number;readonly type:string;readonly data?:unknown}[]
+  events?(session:MvuLineageSession,cut?:number):readonly NativeEvent[]
   nativePrefixSha256?(events:readonly unknown[]):string
+  readArchive?(id:string):unknown|Promise<unknown>
 }) {
   const headers=new Map<string,ValidatedAncestrySession>()
   const retained=new Map<string,MvuRetainedNativeObservationV1>()
-  const jobs=new WeakMap<object,Promise<void>>()
+  const jobs=new WeakMap<object,Promise<ArchivedNativeAncestryV1|undefined>>()
   let captures=new WeakMap<object,CapturedAncestryV1>()
   const actualLookup=deps.live,actualEvents=deps.events,actualHash=deps.nativePrefixSha256
   let disposed=false
@@ -52,15 +70,25 @@ export function createRoleplayMvuAncestry(deps:{
       &&(value.header.parentSession===undefined?value.inheritedEventCount===0:
         typeof value.header.parentSession==='string'&&value.header.isSeeded===true)
   }
-  async function capture(session:MvuLineageSession,signal?:AbortSignal) {
+  function atBirth(events:readonly NativeEvent[],cut:number):readonly NativeEvent[] {
+    return events.length<=cut?events:events.slice(0,cut)
+  }
+  async function capture(session:MvuLineageSession,signal?:AbortSignal,
+    archiveObservation?:Observation):Promise<ArchivedNativeAncestryV1|undefined> {
+    if(!valid(session))throw Error('DERIVED_ANCESTRY_UNPROVEN')
     const chain=new Map<string,ValidatedAncestrySession>()
     const observations=new Map<string,MvuRetainedNativeObservationV1>()
     const edges:MvuRetainedSourceOwnerFactsV1['edges'][number][]=[]
     const capturedId=session.id,capturedBirth=session.inheritedEventCount,
       capturedHeaderSha256=actualHash?.([session.header])
-    const original=deps.events?.(session)
-    if(original&&(original.length>131_072||original.some((event,index)=>event.seq!==index)
-      ||Buffer.byteLength(JSON.stringify(original),'utf8')>67_108_864))throw Error('DERIVED_ANCESTRY_BUDGET')
+    // Ancestry owns the Native birth boundary. The live child may continue its
+    // own story while its parent observations are being opened.
+    const observed=archiveObservation?.events??deps.events?.(session,capturedBirth)
+    const original=observed&&atBirth(observed,capturedBirth)
+    if(original&&original.length!==capturedBirth)throw Error('DERIVED_ANCESTRY_PREFIX_CHANGED')
+    if(original&&(original.length>131_072||original.some((event,index)=>event.seq!==index)))throw Error('DERIVED_ANCESTRY_BUDGET')
+    const bytes=original?Buffer.byteLength(JSON.stringify(original),'utf8'):0
+    if(bytes>67_108_864)throw Error('DERIVED_ANCESTRY_BUDGET')
     // Shared bytes are retained once. When a descendant cut lies inside its
     // parent's inherited seed, that parent's own birth needs a longer prefix
     // from the real observation, never invented from the short descendant.
@@ -71,9 +99,32 @@ export function createRoleplayMvuAncestry(deps:{
     if(pinned) {
       freeze(pinned)
     }
-    let comparison=pinned,totalEvents=pinned?.length??0,
-      totalBytes=pinned?Buffer.byteLength(JSON.stringify(pinned),'utf8'):0
-    let current=session
+    const capturedBirthSha256=pinned&&actualHash?.(pinned)
+    let comparison=pinned,totalEvents=pinned?.length??0,totalBytes=bytes
+    let current:MvuLineageSession=session
+    let archiveEdges:ReadonlyMap<string,ArchivedNativeEdgeV1>|undefined
+    async function observeParent(parent:string,child:ValidatedAncestrySession,prefix:readonly NativeEvent[]|undefined) {
+      try {return await deps.observe(parent,{projectionMode:'none',signal})}
+      catch(error) {
+        if(!deps.readArchive||!actualHash||!prefix||(error as {code?:string})?.code!=='SESSION_QUERY_SESSION_NOT_FOUND')throw error
+        if(!archiveEdges?.has(child.id)) {
+          const saved=await deps.readArchive(child.id) as ArchivedNativeAncestryV1|undefined
+          if(!saved)throw error
+          if(saved.schemaVersion!==1||saved.encoding!=='native-archive-ancestry-v1'||saved.sessionId!==child.id
+            ||!Array.isArray(saved.edges)||saved.edges.length>31)throw Error('DERIVED_ANCESTRY_UNPROVEN')
+          archiveEdges=new Map(saved.edges.map(edge=>[edge.childSessionId,edge]))
+        }
+        const cut=child.inheritedEventCount,edge=archiveEdges.get(child.id)
+        if(!edge||edge.parentSessionId!==parent||edge.inheritedEventCount!==cut||edge.parentHeader?.id!==parent
+          ||!Number.isSafeInteger(edge.parentInheritedEventCount)||edge.parentInheritedEventCount<0
+          ||!Array.isArray(edge.tail)||edge.tail.length!==Math.max(0,edge.parentInheritedEventCount-cut))
+          throw Error('DERIVED_ANCESTRY_UNPROVEN')
+        const inherited=prefix.slice(0,cut)
+        if(inherited.length!==cut||actualHash(inherited)!==edge.prefixSha256)throw Error('DERIVED_ANCESTRY_PREFIX_CHANGED')
+        return {header:edge.parentHeader,inheritedEventCount:edge.parentInheritedEventCount,
+          events:[...inherited,...edge.tail],[Symbol.dispose]() {}}
+      }
+    }
     while(true) {
       signal?.throwIfAborted()
       if(disposed||chain.size>=32||chain.has(current.id)||!valid(current))throw Error('DERIVED_ANCESTRY_UNPROVEN')
@@ -81,19 +132,20 @@ export function createRoleplayMvuAncestry(deps:{
         inheritedEventCount:current.inheritedEventCount})
       const parent=current.header.parentSession
       if(parent===undefined)break
-      // A cold observation owns only a pinned read. It must never resolve an
-      // Agent or reuse a proof's claimed seed boundary as a native fact.
-      using observation=await deps.observe(parent as string,{projectionMode:'none',signal})
+      // A cold observation owns only a pinned read. Once Native removes its
+      // row, use the exact prior observation held by the surviving seed.
+      using observation=await observeParent(parent as string,current,comparison)
       if(observation.header.id!==parent||observation.events.length<current.inheritedEventCount
         ||!Number.isSafeInteger(observation.inheritedEventCount)
         ||observation.inheritedEventCount<0||observation.inheritedEventCount>observation.events.length
         ||observation.events.some((event,index)=>event.seq!==index))throw Error('DERIVED_ANCESTRY_UNPROVEN')
-      if(pinned) {
+      if(pinned&&actualHash) {
         const cut=current.inheritedEventCount
-        if(!comparison||cut>comparison.length||deps.nativePrefixSha256!(observation.events.slice(0,cut))
-          !==deps.nativePrefixSha256!(comparison.slice(0,cut)))throw Error('DERIVED_ANCESTRY_PREFIX_CHANGED')
+        if(!comparison||cut>comparison.length)throw Error('DERIVED_ANCESTRY_PREFIX_CHANGED')
+        const prefixSha256=current===session?capturedBirthSha256!:actualHash(comparison.slice(0,cut))
+        if(actualHash(observation.events.slice(0,cut))!==prefixSha256)throw Error('DERIVED_ANCESTRY_PREFIX_CHANGED')
         edges.push(Object.freeze({childSessionId:current.id,parentSessionId:parent as string,
-          inheritedEventCount:cut,prefixSha256:deps.nativePrefixSha256!(comparison.slice(0,cut))}))
+          inheritedEventCount:cut,prefixSha256}))
         const length=Math.max(cut,observation.inheritedEventCount),rawTail=observation.events.slice(cut,length)
         totalEvents+=rawTail.length
         totalBytes+=Buffer.byteLength(JSON.stringify(rawTail),'utf8')
@@ -109,18 +161,31 @@ export function createRoleplayMvuAncestry(deps:{
         inheritedEventCount:observation.inheritedEventCount}
     }
     if(disposed)throw Error('DERIVED_ANCESTRY_UNPROVEN')
-    if(pinned&&deps.nativePrefixSha256!(deps.events!(session).slice(0,pinned.length))
-      !==deps.nativePrefixSha256!(pinned))throw Error('DERIVED_ANCESTRY_PREFIX_CHANGED')
+    if(archiveObservation) {
+      const saved:ArchivedNativeAncestryV1={schemaVersion:1,encoding:'native-archive-ancestry-v1',sessionId:session.id,
+        edges:edges.map(edge=>{
+          const parent=observations.get(edge.parentSessionId)!
+          return {...edge,parentHeader:parent.header,parentInheritedEventCount:parent.inheritedEventCount,
+            tail:parent.snapshotEvents().slice(edge.inheritedEventCount)}
+        })}
+      return saved
+    }
+    if(capturedBirthSha256!==undefined) {
+      const liveBirth=atBirth(deps.events!(session,capturedBirth),capturedBirth)
+      if(liveBirth.length!==capturedBirth||actualHash!(liveBirth)!==capturedBirthSha256)
+        throw Error('DERIVED_ANCESTRY_PREFIX_CHANGED')
+    }
     for(const [id,header] of chain)headers.set(id,Object.freeze(header))
     for(const [id,observation] of observations) {
       const previous=retained.get(id)
       if(!previous||previous.snapshotEvents().length<=observation.snapshotEvents().length)retained.set(id,observation)
     }
-    if(pinned&&actualHash&&typeof capturedHeaderSha256==='string'&&valid(session)
+    if(capturedBirthSha256!==undefined&&typeof capturedHeaderSha256==='string'&&valid(session)
       &&session.id===capturedId&&session.inheritedEventCount===capturedBirth
-      &&actualHash([session.header])===capturedHeaderSha256)captures.set(session,Object.freeze({session,
+      &&actualHash!([session.header])===capturedHeaderSha256)captures.set(session,Object.freeze({session,
         headerSha256:capturedHeaderSha256,inheritedEventCount:session.inheritedEventCount,
-        inheritedPrefixSha256:actualHash(pinned.slice(0,session.inheritedEventCount)),edges:Object.freeze(edges)}))
+        inheritedPrefixSha256:capturedBirthSha256,edges:Object.freeze(edges)}))
+    return undefined
   }
   async function ready(session:MvuLineageSession,signal?:AbortSignal) {
     if(disposed)throw Error('DERIVED_ANCESTRY_UNPROVEN')
@@ -155,9 +220,9 @@ export function createRoleplayMvuAncestry(deps:{
         ||session.inheritedEventCount!==saved.inheritedEventCount||actualHash([session.header])!==saved.headerSha256) {
         throw Error('DERIVED_ANCESTRY_OWNER_CHANGED')
       }
-      const events=actualEvents(session)
-      if(events.length<saved.inheritedEventCount||events.slice(0,saved.inheritedEventCount).some((event,index)=>event.seq!==index)
-        ||actualHash(events.slice(0,saved.inheritedEventCount))!==saved.inheritedPrefixSha256) {
+      const birth=atBirth(actualEvents(session,saved.inheritedEventCount),saved.inheritedEventCount)
+      if(birth.length!==saved.inheritedEventCount||birth.some((event,index)=>event.seq!==index)
+        ||actualHash(birth)!==saved.inheritedPrefixSha256) {
         throw Error('DERIVED_ANCESTRY_PREFIX_CHANGED')
       }
     }
@@ -185,7 +250,18 @@ export function createRoleplayMvuAncestry(deps:{
     }
     return current.id
   }
-  return {ready,ownerForSeq,retainedSourceOwnerFacts,retainedSourceOwnerCatalog,
+  async function captureArchive(sessionId:string,inspect?:(observation:Observation)=>void) {
+    if(!actualHash)throw Error('DERIVED_ANCESTRY_UNPROVEN')
+    using observation=await deps.observe(sessionId,{projectionMode:'none'})
+    if(observation.header.id!==sessionId||observation.inheritedEventCount>observation.events.length)
+      throw Error('DERIVED_ANCESTRY_UNPROVEN')
+    inspect?.(observation)
+    const saved=await capture({id:sessionId,header:observation.header,inheritedEventCount:observation.inheritedEventCount},
+      undefined,observation)
+    if(!saved?.edges.length)throw Error('DERIVED_ANCESTRY_UNPROVEN')
+    return saved
+  }
+  return {ready,captureArchive,ownerForSeq,retainedSourceOwnerFacts,retainedSourceOwnerCatalog,
     readSession:(id:string)=>disposed?undefined:deps.live(id)??headers.get(id),
     readNativeObservation:(id:string):MvuRetainedNativeObservationV1|undefined=>{
       if(disposed)return undefined

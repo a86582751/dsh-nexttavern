@@ -36,7 +36,8 @@ import type {SchemaGuestOutput,SchemaEvaluationInput} from './roleplay-mvu-schem
 import type {MvuScopeReadFrameV1} from './tavern-mvu-scope-read-types.js'
 import type {SchemaJournalRef} from './roleplay-mvu-schema-journal.js'
 import type {MvuSchemaPhaseErrorPolicyV4} from './tavern-mvu-schema-types-v4.js'
-import type {MvuSchemaHistoryBasisRef,MvuSchemaFrozenPrefixV1} from './roleplay-mvu-schema-derived-types.js'
+import type {MvuSchemaHistoryBasisRef,MvuSchemaFrozenPrefixV1,MvuSchemaStoredFrozenPrefix}
+  from './roleplay-mvu-schema-derived-types.js'
 import type {MvuSchemaPrefixInputClosure} from './roleplay-mvu-schema-frozen-prefix-input.js'
 
 export type MvuSchemaStoryPhase='update-core'
@@ -204,6 +205,12 @@ export interface MvuSchemaStoryRevisionBasisV1 {
   closure:MvuSchemaPrefixInputClosure
   basisSha256:string
 }
+export interface MvuSchemaStoryRevisionBasisV2 extends Omit<MvuSchemaStoryRevisionBasisV1,'schemaVersion'|'encoding'|'prefix'> {
+  schemaVersion:2
+  encoding:'native-mvu-schema-revision-basis-v2'
+  prefix:MvuSchemaStoredFrozenPrefix
+}
+export type MvuSchemaStoryRevisionBasis=MvuSchemaStoryRevisionBasisV1|MvuSchemaStoryRevisionBasisV2
 export interface MvuSchemaStoryRevisionDescriptorV2 {
   schemaVersion:2
   encoding:'native-mvu-schema-story-revision-descriptor-v2'
@@ -540,8 +547,8 @@ export function mvuSchemaStoryUpdateInput(plan:MvuSchemaStoryPlanV13|MvuSchemaSt
       }
     }else {
       if(plan.schemaVersion!==13||!plan.maintenance||!plan.executionStart)fail()
-      const canonical=previous.update.commands,proposal=plan.maintenance.result.variableCandidate
-      commands=canonical.length?canonical:proposal?.kind==='commands'?proposal.commands:[]
+      const proposal=plan.maintenance.result.variableCandidate
+      commands=plan.maintenance.kind==='canonical'?previous.update.commands:proposal?.kind==='commands'?proposal.commands:[]
     }
     return {schemaVersion:1,encoding:'native-mvu-196-native-resume-v1',updateId,
       yieldOrdinal:previous.update.yieldOrdinal,commands,interests}
@@ -775,8 +782,17 @@ function validateMvu196StoryExecution(plan:MvuSchemaStoryPlanV13|MvuSchemaStoryR
       ||phase.association.outputSha256!==recordSha256(output)
       ||!same(input,mvuSchemaStoryPhaseInput(plan,index,phases,input.scopeReadFrame,input.scopeReadRef,undefined,
         input.update.interests,resumeHook,input.update.encoding==='native-mvu-196-update-start-v1'?input.update.macros:undefined)))fail()
-    if(index===0&&(phase.association.dispatchMarker.seq!==plan.initialCut.nativeCut
-      ||phase.association.sourceNativeCutSha256!==recordSha256(plan.initialCut)))fail()
+    if(index===0) {
+      const startsAtPlannedCut=phase.association.dispatchMarker.seq===plan.initialCut.nativeCut
+      // A stored revision can start after a cold Native end-seed. Its logical
+      // Scope facts still match the plan; the Journal joins the actual dispatch
+      // cut and Source to the association when the owner consumes the result.
+      if(!startsAtPlannedCut&&plan.schemaVersion===13)fail()
+      if(startsAtPlannedCut) {
+        const plannedSha256=plan.schemaVersion===13?plan.scopeReadRef.sourceNativeCutSha256:plan.scopeReadFrame.sourceNativeCutSha256
+        if(phase.association.sourceNativeCutSha256!==plannedSha256)fail()
+      }
+    }
     cut=phase.association.completionMarker.seq+1
     if(output.kind==='refused'){if(index!==phases.length-1)fail();break}
     if(!output.update||output.update.updateId!==mvuSchemaStoryExecutionId(plan))fail()
@@ -891,13 +907,15 @@ function revisionHistoryBasis(value:MvuSchemaHistoryBasisRef):void {
   exact(value,['basisKey','basisSha256'])
   if(!id(value.basisKey,512)||!hash(value.basisSha256))fail()
 }
-/** Prefix and closure interpretation belongs to their existing owners. This
- * seal preserves the selected baseline DATA across a process boundary. */
-export function validateMvuSchemaStoryRevisionBasis(input:MvuSchemaStoryRevisionBasisV1):MvuSchemaStoryRevisionBasisV1 {
+/** The Native descriptor names the published row and includes its complete
+ * digest. That digest also covers the basis id used in its storage key. */
+export function validateMvuSchemaStoryRevisionBasis(input:MvuSchemaStoryRevisionBasis,ref:SchemaJournalRef):MvuSchemaStoryRevisionBasis {
   const value=freezeMvuSchemaStoryData(input)
   exact(value,['schemaVersion','encoding','sessionId','historyBasis','closedRevision','prefix','closure','basisSha256'])
-  fact(value,'basisSha256')
-  if(value.schemaVersion!==1||value.encoding!=='native-mvu-schema-revision-basis-v1'||!id(value.sessionId,64))fail()
+  if(!hash(value.basisSha256)||ref.key!==mvuSchemaStoryRevisionBasisKey(value.sessionId,value.basisSha256)
+    ||recordSha256(value)!==ref.sha256)throw Error('SCHEMA_REVISION_BASE_UNPROVEN')
+  if(!id(value.sessionId,64)||(value.schemaVersion===1?value.encoding!=='native-mvu-schema-revision-basis-v1'
+    :value.schemaVersion!==2||value.encoding!=='native-mvu-schema-revision-basis-v2'))fail()
   if(value.historyBasis!==null)revisionHistoryBasis(value.historyBasis)
   if(value.closedRevision!==null)revisionReference(value.closedRevision)
   return value
@@ -1009,7 +1027,6 @@ export function mvuSchemaStorySettlement(event:MvuSchemaStoryEventV2):MvuSchemaS
 }
 export function validateMvuSchemaStorySettlement(input:MvuSchemaStorySettlementV2,event:MvuSchemaStoryEventV2):MvuSchemaStorySettlementV2 {
   const value=freezeMvuSchemaStoryData(input)
-  fact(value,'settlementSha256')
   if(!same(value,mvuSchemaStorySettlement(validateMvuSchemaStoryEvent(event))))fail()
   return value
 }

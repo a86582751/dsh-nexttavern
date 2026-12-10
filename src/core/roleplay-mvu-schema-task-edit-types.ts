@@ -35,6 +35,16 @@ export interface SchemaTaskEditIntentV2 extends Omit<SchemaTaskEditIntentV1,
   artifacts:readonly []
 }
 export type SchemaTaskEditIntent=SchemaTaskEditIntentV1|SchemaTaskEditIntentV2
+
+/** Native restore may put its ordinary empty lifecycle marker at the sealed
+ * cut. A binding still owns one exact edit, immediately after that marker. */
+export function schemaTaskEditNativeSlot(events:readonly {seq:number;type:string;data?:unknown}[],cut:number):number {
+  const marker=events[cut]
+  return marker?.seq===cut&&marker.type==='session/end-seed'
+    &&marker.data&&typeof marker.data==='object'&&!Array.isArray(marker.data)
+    &&Object.keys(marker.data).length===0?cut+1:cut
+}
+
 export interface SchemaTaskEditBindingV1 {
   schemaVersion:1
   encoding:'native-mvu-schema-task-edit-binding-v1'

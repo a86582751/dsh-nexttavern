@@ -18,6 +18,7 @@ import type {SchemaExecutorIdentityTuple,OwnedMvuSchemaExecutor}
 import type {SchemaTraceRunner} from './roleplay-mvu-schema-executor-types.js'
 import {validateSchemaExecutorIdentityTuple} from './roleplay-mvu-schema-executor-types.js'
 import type {ReleasedComponentRef} from '../operations/released-component-types.mjs'
+import type {BundledRuntimeActivation} from '../operations/bundled-package-bootstrap.mjs'
 
 const policyPackageName='dsh-nexttavern-mvu-schema-runtime-v4-update-batch-v1'
 const sameDirectory=(left:URL,right:string)=>left.protocol==='file:'
@@ -38,15 +39,16 @@ function productRoot(name:string,packageVersion:string):string {
 
 /** Core owns this lazy lifecycle. Revocation during loading disposes the
  * actual factory instead of allowing a delayed import to recreate it. */
-export function createRoleplayMvuSchemaAssetOwner() {
+export function createRoleplayMvuSchemaAssetOwner(profileContext?:object) {
   let closed=false
-  const typescriptAssets=createRoleplayTypeScriptAssetOwner()
+  const typescriptAssets=createRoleplayTypeScriptAssetOwner(profileContext)
   type AdmittedRuntime={runtime:MvuSchemaRuntimeV4;
     executor:OwnedMvuSchemaExecutor}
   const runtimes=new Map<string,Promise<AdmittedRuntime>>()
   const runtimesByIdentity=new Map<string,OwnedMvuSchemaExecutor>()
   type ProductAssets={root:string;require:ReturnType<typeof createRequire>;
     identity:ReturnType<typeof import('../operations/bundled-package-bootstrap.mjs').readBundleIdentity>;
+    admission?:BundledRuntimeActivation;
     protection:typeof import('../operations/protected-packages.mjs')}
   let product:Promise<ProductAssets>|undefined
   async function loadProduct(name:string,packageVersion:string):Promise<ProductAssets> {
@@ -57,7 +59,7 @@ export function createRoleplayMvuSchemaAssetOwner() {
       typeof import('../operations/protected-packages.mjs')
     const identity=bootstrap.readBundleIdentity(root)
     if(identity.productRoot!==root)throw Error('SCHEMA_RUNTIME_INVENTORY_OWNER_CHANGED')
-    return {root,require,identity,protection}
+    return {root,require,identity,protection,admission:bootstrap.bundledRuntimeActivation(profileContext,root)}
   }
   function productAssets(name:string,packageVersion:string):Promise<ProductAssets> {
     // Package generations share this owner's fixed installed product catalog.
@@ -65,7 +67,7 @@ export function createRoleplayMvuSchemaAssetOwner() {
   }
   async function load(ref?:ReleasedComponentRef):Promise<AdmittedRuntime> {
     const packageVersion='0.4.0'
-    const {root,require,identity,protection}=await productAssets(policyPackageName,packageVersion)
+    const {root,require,identity,protection,admission}=await productAssets(policyPackageName,packageVersion)
     const selected=ref??identity.currentRuntime?.roles.schema
     if(closed)throw Error('SCHEMA_RUNTIME_DISPOSED')
     const binding=selected?identity.runtimeComponents.get(
@@ -85,7 +87,7 @@ export function createRoleplayMvuSchemaAssetOwner() {
     if(path.isAbsolute(relative)||relative==='..'||relative.startsWith('..'+path.sep)) {
       throw Error('SCHEMA_RUNTIME_ENTRY_OWNER_CHANGED')
     }
-    protection.verifyProtectedPackage(owned,spec)
+    if(!binding||!admission?.owns(binding,owned))protection.verifyProtectedPackage(owned,spec)
     const inventory={name,version:spec.version,files:structuredClone(spec.files),generation:spec.generation}
     if(closed)throw Error('SCHEMA_RUNTIME_DISPOSED')
     const verifyOwnedPackage=(fixed:URL)=>{

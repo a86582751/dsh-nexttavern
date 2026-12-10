@@ -213,8 +213,9 @@ function inputFacts(value) {
         || swipe[0].sourcePointer !== value.identity.sourcePointer || swipe[0].renderedSha256 !== value.identity.renderedSha256)
         fail();
 }
-export function validateMvuSchemaOpeningPreparation(input) {
-    const value = freezeMvuSchemaOpeningData(input);
+const checkedPreparations = new WeakSet();
+const checkedIntents = new WeakSet();
+function checkOpeningPreparation(value) {
     exact(value, ['schemaVersion', 'encoding', 'identity', 'authorSourceSha256', 'sourceSnapshot', 'initSource', 'birth',
         'selector', 'realmEpoch', 'clockEpochMs', 'randomSeed', 'preparationSha256', 'host', 'compilation', 'phaseSelectors']);
     fact(value, 'preparationSha256');
@@ -228,7 +229,11 @@ export function validateMvuSchemaOpeningPreparation(input) {
         fail();
     if (!same({ realmEpoch: value.realmEpoch, selector: value.selector, phaseSelectors: value.phaseSelectors }, deriveAuthorHostOpeningExecutionV6(value.identity, value.host)))
         fail();
+    checkedPreparations.add(value);
     return value;
+}
+export function validateMvuSchemaOpeningPreparation(input) {
+    return checkedPreparations.has(input) ? input : checkOpeningPreparation(freezeMvuSchemaOpeningData(input));
 }
 function executionPhasesV8(plan) {
     const derived = deriveAuthorHostOpeningExecutionV6(plan.identity, plan.host);
@@ -311,11 +316,13 @@ export function validateMvuSchemaNativeOpening(suppliedReceipt, suppliedIntent) 
         fail();
 }
 export function validateMvuSchemaOpeningIntent(input) {
+    if (checkedIntents.has(input))
+        return input;
     const value = freezeMvuSchemaOpeningData(input);
     exact(value, ['schemaVersion', 'sessionId', 'source', 'index', 'sourcePointer', 'sourceSha256', 'renderedSha256', 'renderedText', 'messageId',
         'operationId', 'revision', 'mode', 'status', 'textRetained', 'preparation'], ['committedTurn', 'rejectionCode', 'initialization', 'initializationCode', 'nativeReceipt', 'initializationReceipt']);
     identity(mvuSchemaOpeningIdentity(value));
-    validateMvuSchemaOpeningPreparation(value.preparation);
+    checkOpeningPreparation(value.preparation);
     if (value.schemaVersion !== 5 || value.mode !== 'schema' || value.textRetained !== true || !integer(value.revision, 1)
         || !['preparing', 'pending', 'native-committed', 'completed', 'blocked', 'unknown'].includes(value.status)
         || typeof value.renderedText !== 'string' || Buffer.byteLength(value.renderedText, 'utf8') > 65536 || sha256(value.renderedText) !== value.renderedSha256
@@ -352,6 +359,7 @@ export function validateMvuSchemaOpeningIntent(input) {
             || value.initializationReceipt.valuesSha256 !== value.initialization.valuesSha256)
             fail();
     }
+    checkedIntents.add(value);
     return value;
 }
 export function mvuSchemaOpeningEvent(plan, supplied) {

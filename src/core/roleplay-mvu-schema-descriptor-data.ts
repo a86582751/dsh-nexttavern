@@ -3,6 +3,10 @@
 import {cloneSchemaDescriptorData,cloneSchemaDescriptorEnvelopeV4} from './tavern-mvu-schema-data.js'
 
 const ownedImmutableClones=new WeakSet<object>()
+export function isOwnedImmutableDescriptorData(value:unknown):boolean {
+  return value!==null&&typeof value==='object'&&ownedImmutableClones.has(value)
+}
+
 export function freezeImmutableDescriptorData<T>(input:T,maxBytes:number,
   bounds?:{nodes:number;depth:number}):T {
   // Always traverse and charge the whole new envelope, including repeated

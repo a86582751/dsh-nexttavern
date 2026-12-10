@@ -330,7 +330,7 @@ export function createRoleplayMvuState(deps) {
     }
     function scan(sid) {
         const rows = new Map(), prefix = `${sid}__mvu-state-`;
-        for (const [key, value] of deps.table.entries())
+        for (const [key, value] of deps.table.entriesPrefix?.(prefix) ?? deps.table.entries())
             if (key.startsWith(prefix)) {
                 if (rows.size >= MAX_RECORDS || rows.has(key))
                     fail('RECORD_LIMIT');

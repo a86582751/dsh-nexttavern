@@ -34,6 +34,7 @@ import type {RoleplayInputStateOwner} from './roleplay-input-state.js'
 import {verifyProgrammaticCardCopySpanV1} from './roleplay-program-copy-span.js'
 import {openingVariantActivationSeedKey} from './roleplay-opening-variant-activation.js'
 import type {OpeningVariantActivationHandoff} from './roleplay-opening-variants.js'
+import type {OpeningVariantParentAuthorization} from './roleplay-opening-variant-activation.js'
 import type {OpeningVariantActivationPacketV1} from './roleplay-opening-variant-activation.js'
 import type {OpeningIntentV6} from './roleplay-prompt-template-only-types.js'
 import type {OpeningIntentV7} from './roleplay-program-opening-records.js'
@@ -51,7 +52,8 @@ import type {PromptTemplateOnlyRuntimeOwnerV1,PromptTemplateOnlySourceProofV1,Pr
   PromptInheritedSourceProofV2,PromptInheritedScopeFactsV2,PromptTemplateOnlySourceDepsV1}
   from './roleplay-prompt-template-only-types.js'
 
-interface ReadTable {get(key:string):unknown;entries():Iterable<[string,unknown]>}
+interface ReadTable {get(key:string):unknown;entries():Iterable<[string,unknown]>;
+  entriesPrefix?(prefix:string):Iterable<[string,unknown]>}
 interface WritableTable extends ReadTable {put(key:string,value:unknown):Promise<unknown>}
 export interface MvuOpeningDependencies {
   readAuthorCapture?:MvuSourceDeps['readAuthorCapture']
@@ -74,7 +76,7 @@ export interface MvuOpeningDependencies {
   /** Actual owning Agent lookup/idle/flush; never called inside native admission or while holding source lock. */
   nativeLookup(identity:MvuOpeningIdentity,text:string):Promise<{status:'committed';turn:number} | {status:'absent' | 'unknown'}>
   catalog(sessionId:string):OpeningCatalog
-  activateOpeningVariant?(handoff:OpeningVariantActivationHandoff,authorizeParent:()=>Promise<void>,signal?:AbortSignal,
+  activateOpeningVariant?(handoff:OpeningVariantActivationHandoff,authorizeParent:OpeningVariantParentAuthorization,signal?:AbortSignal,
     resumeSource?:boolean):Promise<import('./roleplay-opening-variants.js').OpeningVariantActivationResult>
   readPreparedOpeningVariant?:import('./roleplay-opening-variants.js').OpeningVariantsDeps['readPreparedActivation']
   openingVariantModelSelection?(sid:string):OpeningVariantActivationPacketV1['model']
@@ -87,20 +89,23 @@ export interface MvuOpeningDependencies {
   derivedBasisRequired?(sessionId:string):boolean
   schemaDerivedRequired?(sessionId:string):boolean
   readSchemaDerivedGenesis?(sessionId:string):MvuSchemaDerivedGenesis|undefined
+  readSchemaDerivedDenialBasis?:MvuSchemaStoryCoreDeps['readDerivedDenialBasis']
+  readPublishedDerivedProgram?:MvuSchemaStoryCoreDeps['readPublishedDerivedProgram']
   readInheritedOpeningVariantFact?(sessionId:string,key:string):unknown
   captureSchemaRevisionPrefix?:MvuSchemaStoryCoreDeps['captureRevisionPrefix']
   recoverSchemaRevisionPrefix?:MvuSchemaStoryCoreDeps['recoverRevisionPrefix']
   readSchemaEditInvalidation?:MvuSchemaStoryCoreDeps['readEditInvalidation']
-  prepareMvuHook?:import('./author-native-mvu-hook-types.js').PrepareAuthorNativeMvuHook
+  prepareMvuHook?:import('./roleplay-mvu-browser-hook.js').PrepareRoleplayMvuBrowserHook
   awaitBrowserSource?(sessionId:string,programSha256:string,signal:AbortSignal):Promise<void>
-  readMvuHookInterests?(sessionId:string):readonly import('./tavern-mvu-update-protocol-v1.js').Mvu196HookStage[]
+  readMvuHookInterests?(sessionId:string,nativeProgramSha256:string):
+    readonly import('./tavern-mvu-update-protocol-v1.js').Mvu196HookStage[]
   /** Private actual product/Native owner. No persisted capability satisfies it. */
   promptTemplateRuntime?:PromptTemplateOnlyRuntimeOwnerV1
   /** Private frozen inheritance reader for the independent v2 domain. It
    * cannot make this module's own-root v1 producer accept a child. */
   readInheritedPromptTemplateSource?:PromptTemplateOnlyInheritedReadOwnerV2['read']
   readSourceInheritance?:TavernLoreSourceDepsV1['readSourceInheritance']
-  schema?:Pick<MvuSchemaCoreDeps,'agent'|'resolveAgent'|'active'|'markers'|'flush'>&{
+  schema?:Pick<MvuSchemaCoreDeps,'agent'|'resolveAgent'|'active'|'markers'|'flush'|'profileContext'>&{
     playerMarkers:typeof mvuPlayerMarkers
     observe(sid:string):Promise<MvuStateObservation>
     appendOpeningOnAgent(request:Parameters<OpeningSelectionDeps['appendOpening']>[0],
@@ -129,7 +134,8 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
   const source = createRoleplayMvuSource({...sourceDeps,captureOriginal:deps.inputState.captureOriginal})
   const scopeStore=deps.schema?createRoleplayMvuScopeStoreV2({table:deps.tables.status,inputState:deps.inputState}):undefined
   const promptDomainDeps:PromptTemplateOnlySourceDepsV1={...sourceDeps,
-    session:deps.session,branchReady:deps.branchReady,entries:table=>deps.tables[table].entries(),
+    session:deps.session,branchReady:deps.branchReady,
+    entries:(table,prefix)=>deps.tables[table].entriesPrefix?.(prefix)??deps.tables[table].entries(),
     readInheritedPromptTemplateSource:deps.readInheritedPromptTemplateSource,readSourceInheritance:deps.readSourceInheritance}
   const promptTemplateSource=createRoleplayPromptTemplateOnlySourceV1(promptDomainDeps)
   const legacyPlainSource=createRoleplayTavernLoreSourceV1(promptDomainDeps)
@@ -245,8 +251,11 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
       },
       manualEditBlockCode:(id:string)=>schemaVariants?.pendingCode(id)??schemaPlayer?.editBlockCode(id),
       readOpeningVariantPacks:(id,initial,variables)=>schemaVariants!.readPacks(id,initial,variables),
-      readOpeningVariantAddresses:(id,message,selectedIndex)=>schemaVariants!.readAddresses(id,message,selectedIndex),
+      readOpeningVariantAddresses:(source,message,selectedPosition,swipes)=>
+        schemaVariants!.readAddresses(source,message,selectedPosition,swipes),
       derivedRequired:deps.schemaDerivedRequired,readDerivedGenesis:deps.readSchemaDerivedGenesis,
+      readDerivedDenialBasis:deps.readSchemaDerivedDenialBasis,
+      readPublishedDerivedProgram:deps.readPublishedDerivedProgram,
       readInheritedOpeningVariantFact:deps.readInheritedOpeningVariantFact,
       captureRevisionPrefix:deps.captureSchemaRevisionPrefix,
       recoverRevisionPrefix:deps.recoverSchemaRevisionPrefix,
@@ -402,12 +411,14 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
   }
   function captureLegacyPlainOpening(sessionId:string,capturedSourceSha256?:string) {
     try {
+      const session=deps.session(sessionId)
+      if(!session||session.inheritedEventCount===0)return
       const pointer=deps.tables.branch.get(deps.importActiveKey(sessionId)) as {inheritedFrom?:unknown}|undefined
       if(typeof pointer?.inheritedFrom!=='string')return
       const captured=legacyPlainSource.capture(sessionId)
       if(captured.kind!=='captured-data')return
-      const source=captured.source,copy=source.legacyInheritance,session=deps.session(sessionId)
-      if(!copy||copy.freshFirstTurn||copy.seedLength<=0||!session)return
+      const source=captured.source,copy=source.legacyInheritance
+      if(!copy)return
       const original=source.original,intent=readRetainedPlainOpeningV4(deps.tables.branch,source.sourceRecordSessionId,
         original.activePointer.importId)
       if(!intent||!intent.nativeReceipt||!intent.absenceScopeProof)return
@@ -449,8 +460,13 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     if(hasSchemaOpening(sessionId))return schemaStory?.observation(sessionId)??management('SCHEMA_STORY_PREFLIGHT_REQUIRED')
     if (deps.legacyImportPending?.(sessionId)) return {kind:'legacy',sourceSha256,reason:'LEGACY_SEMANTIC_IMPORT'}
     if (!pointer) {
-      const hasLegacyMaterial = [...deps.tables.cards.entries(),...deps.tables.worldbook.entries()]
-        .some(([key]) => key.startsWith(`${sessionId}__`) && key !== `${sessionId}__user`)
+      const prefix=`${sessionId}__`
+      const hasLegacyMaterial=[deps.tables.cards,deps.tables.worldbook].some(table=>{
+        for(const [key] of table.entriesPrefix?.(prefix)??table.entries()) {
+          if(key.startsWith(prefix)&&key!==`${prefix}user`)return true
+        }
+        return false
+      })
       return hasLegacyMaterial ? {kind:'legacy',sourceSha256,reason:'LEGACY_MANUAL_MATERIAL'} : management('NO_ACTIVE_SOURCE')
     }
     if (!imported || imported['status'] !== 'active') return management('ACTIVE_SOURCE_INVALID')
@@ -669,8 +685,9 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     captureReaderStoryMessages:(id:string)=>schemaStory?.captureReaderStoryMessages(id),
     captureReaderDisplayScopes:(id:string)=>schemaStory?.captureReaderDisplayScopes(id),
     captureSchemaPromptScopes,
-    captureSchemaBrowserFacts:(id:string)=>schemaStory?.captureBrowserFacts(id)??Promise.resolve(undefined),
-    captureReaderDocumentFacts:(id:string)=>schemaStory?.captureReaderDocumentFacts(id)??Promise.resolve(undefined),
+    captureSchemaBrowserFacts:(id:string,attachSignal?:AbortSignal)=>schemaStory?.captureBrowserFacts(id,attachSignal)??Promise.resolve(undefined),
+    captureReaderDocumentFacts:(id:string,presentationSignal?:AbortSignal)=>schemaStory?.captureReaderDocumentFacts(id,presentationSignal)
+      ??Promise.resolve(undefined),
     mutateOpeningVariants:(...args:Parameters<ReturnType<typeof createRoleplayOpeningVariantCore>['mutate']>)=>{
       if(!schemaVariants)throw Error('OPENING_VARIANT_RUNTIME_UNAVAILABLE')
       return schemaVariants.mutate(...args)
@@ -725,16 +742,24 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     },
     readSchemaEditBasis:(id:string)=>schemaStory?.readEditBasis(id),
     reconcileSchemaStoryEdit:(id:string,editSeq:number)=>hasSchemaOpening(id)
-      ?schemaStory?.reconcileAcceptedEdit(id,editSeq)??Promise.resolve():Promise.resolve(),
+      ?schemaStory?.reconcileAcceptedEdit(id,editSeq)??Promise.resolve(false):Promise.resolve(true),
     submitSchemaPlayer:(input:unknown,current?:()=>boolean)=>schemaPlayer?.submit(input,current)??Promise.resolve({ok:false,
       code:'SCHEMA_PLAYER_UNAVAILABLE',error:'SCHEMA_PLAYER_UNAVAILABLE'}),
     confirmSchemaPlayer:(input:unknown)=>schemaPlayer?.confirm(input)??Promise.resolve({ok:false,
       code:'SCHEMA_PLAYER_UNAVAILABLE',error:'SCHEMA_PLAYER_UNAVAILABLE'}),
+    readSchemaPlayerRequest:(id:string,operationId:string)=>schemaPlayer?.readSavedRequest(id,operationId),
     schemaPlayerEditBlockCode:(id:string)=>schemaPlayer?schemaPlayer.editBlockCode(id):'SCHEMA_PLAYER_UNAVAILABLE',
     awaitSchemaPlayerBarrier:(session:{id:string},signal:AbortSignal)=>schemaPlayer?.awaitMutationBarrier(session,signal)??Promise.resolve(),
     schemaPlayerMutationBlockCode:(session:{id:string})=>schemaPlayer?.mutationBlockCode(session),
     preflightSchema:(id:string,signal?:AbortSignal)=>hasSchemaOpening(id)&&schemaStory
       ?schemaStory.preflight(id,signal):Promise.resolve(),
+    preflightSchemaPresentation:(id:string,signal:AbortSignal)=>hasSchemaOpening(id)&&schemaStory
+      ?schemaStory.preflightPresentation(id,signal):Promise.resolve(),
+    requiresBrowserGeneration:(id:string)=>{
+      if(!hasSchemaOpening(id))return false
+      if(!schemaStory)throw Error('SCHEMA_RUNTIME_UNAVAILABLE')
+      return schemaStory.requiresBrowserGeneration(id)
+    },
     captureSchemaAuthorDataPublicationBasis:(id:string)=>schemaStory?.captureAuthorDataPublicationBasis(id),
     releaseSchemaClosing:(lease:object)=>schemaStory?.releaseClosing(lease),
     checkSchemaTextEdit:(id:string,targetSeq:number)=>hasSchemaOpening(id)&&schemaStory

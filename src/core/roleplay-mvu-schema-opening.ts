@@ -14,20 +14,33 @@ import type {SchemaOpeningDeps,SchemaOpeningRequest,SchemaOpeningExecutionLive,S
 
 export type {SchemaOpeningDeps,SchemaOpeningExecutionLive,SchemaOpeningReadiness,OpeningIntentV5}
   from './roleplay-mvu-schema-opening-types.js'
-const same=(a:unknown,b:unknown)=>recordSha256(a)===recordSha256(b)
+const same=(a:unknown,b:unknown)=>a===b||recordSha256(a)===recordSha256(b)
 const codeOf=(error:unknown)=>schemaOpeningCode(error instanceof Error?error.message:undefined)
 function fail(code:string):never {throw Error(code)}
 const project=(intent:OpeningIntentV5,code:string):OpeningIntentV5=>
-  freezeMvuSchemaOpeningData({...intent,status:'blocked' as const,initializationCode:schemaOpeningCode(code)})
+  Object.freeze({...intent,status:'blocked' as const,initializationCode:schemaOpeningCode(code)})
+
+// Root produces this refusal before acquiring the Native maintenance owner.
+// Any attempt that reached initialization or Native publication stays closed.
+const retryableNativeBusy=(intent:OpeningIntentV5):boolean=>
+  intent.status==='unknown'&&intent.initializationCode==='SCHEMA_NATIVE_BUSY'
+  &&!intent.initialization&&!intent.nativeReceipt&&intent.committedTurn===undefined
 
 export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
   const active=new Set<string>()
+  const verifiedRows=new WeakMap<OpeningIntentV5,{version:object;intent:OpeningIntentV5}>()
   const intentKey=(intent:OpeningIntentV5)=>openingIntentKey(intent.sessionId,intent.source.importId)
   function stored(sessionId:string,importId:string):OpeningIntentV5|undefined {
-    const value=freezeRead(deps.branch,openingIntentKey(sessionId,importId))
+    const key=openingIntentKey(sessionId,importId),value=deps.branch.get(key) as OpeningIntentV5|undefined
     if(value===undefined)return
-    if((value as {schemaVersion?:unknown}).schemaVersion!==5)fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
-    return validateMvuSchemaOpeningIntent(value as OpeningIntentV5)
+    if(value?.schemaVersion!==5)fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
+    // Tie the parsed DATA to the physical publication without retaining old
+    // raw rows that scoped storage would otherwise release.
+    const version=deps.branch.versionOf?.(key,value),verified=version?verifiedRows.get(value):undefined
+    if(verified&&verified.version===version)return verified.intent
+    const intent=validateMvuSchemaOpeningIntent(value)
+    if(version)verifiedRows.set(value,{version,intent})
+    return intent
   }
   const exactIntent=(intent:OpeningIntentV5)=>same(stored(intent.sessionId,intent.source.importId),intent)
   function sourceCurrent(intent:OpeningIntentV5):boolean {
@@ -35,16 +48,25 @@ export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
   }
   /** Mutable intent transitions use exact prior readback, immutable event/head
    * writes only accept absence or the same fact. Lost ACK never repeats guest. */
-  async function putExact(table:SchemaOpeningTable,key:string,next:unknown,prior?:unknown):Promise<void> {
-    const value=freezeMvuSchemaOpeningData(next),actual=freezeRead(table,key)
-    if(!same(actual,prior)&&!same(actual,value))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
-    if(!same(actual,value))try {await table.put(key,value)}catch { /* Resolve a lost acknowledgement by exact readback only. */ }
-    if(!same(freezeRead(table,key),value))fail('SCHEMA_OPENING_WRITE_UNKNOWN')
+  async function putExact(table:SchemaOpeningTable,key:string,
+    value:OpeningIntentV5|MvuSchemaOpeningEventV2|MvuSchemaOpeningHeadV2,prior?:OpeningIntentV5):Promise<void> {
+    // These write values are already detached by their opening codec. The
+    // physical table can return that same value after committing the write.
+    const actual=table.get(key)
+    if(actual===value)return
+    if(actual!==prior) {
+      const digest=recordSha256(freezeRecord(actual))
+      if(digest===recordSha256(value))return
+      if(digest!==recordSha256(prior))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
+    }
+    try {await table.put(key,value)}catch { /* Resolve a lost acknowledgement by exact readback only. */ }
+    const readback=table.get(key)
+    if(readback!==value&&!same(freezeRecord(readback),value))fail('SCHEMA_OPENING_WRITE_UNKNOWN')
   }
-  function freezeRead(table:SchemaOpeningTable,key:string):unknown {
-    const value=table.get(key)
+  function freezeRecord(value:unknown):unknown {
     return value===undefined?undefined:freezeMvuSchemaOpeningData(value)
   }
+  const freezeRead=(table:SchemaOpeningTable,key:string)=>freezeRecord(table.get(key))
   async function transition(prior:OpeningIntentV5,next:OpeningIntentV5):Promise<OpeningIntentV5> {
     const value=validateMvuSchemaOpeningIntent(next)
     return deps.withLock(`opening-choice:${prior.sessionId}`,async()=>{
@@ -66,6 +88,7 @@ export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
     const intent=stored(source.sessionId,source.importId)
     if(!intent||!same(intent.source,source))return null
     if(!sourceCurrent(intent))return project(intent,'SOURCE_CHANGED')
+    if(retryableNativeBusy(intent))return intent
     // The synchronous facade cannot run historical QuickJS verification. A
     // completed JSON row is never presented here as execution authority.
     return project(intent,intent.status==='completed'?'SCHEMA_HISTORY_UNVERIFIED':
@@ -77,9 +100,11 @@ export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
       intent=stored(source.sessionId,source.importId)
       if(!intent)return {kind:'blocked',code:'SCHEMA_OPENING_INTENT_MISSING'}
       if(!same(intent.source,source))return {kind:'blocked',code:'SOURCE_CHANGED',intent:project(intent,'SOURCE_CHANGED')}
-      if(intent.status!=='completed')return {kind:'blocked',code:intent.initializationCode??'SCHEMA_OPENING_INCOMPLETE',
-        intent:project(intent,intent.initializationCode??'SCHEMA_OPENING_INCOMPLETE')}
       if(!sourceCurrent(intent))fail('SOURCE_CHANGED')
+      if(intent.status!=='completed') {
+        const code=intent.initializationCode??'SCHEMA_OPENING_INCOMPLETE'
+        return {kind:'blocked',code,intent:retryableNativeBusy(intent)?intent:project(intent,code)}
+      }
       const plan=intent.initialization!,id=mvuSchemaOpeningEvent(plan,intent.nativeReceipt!).eventId
       const eventKey=mvuInitializationEventKey(intent.sessionId,id),headKey=mvuInitializationHeadKey(intent.sessionId)
       const event=freezeRead(deps.status,eventKey) as MvuSchemaOpeningEventV2|undefined
@@ -103,6 +128,7 @@ export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
     }
   }
   async function existing(intent:OpeningIntentV5):Promise<SchemaOpeningSelectResult> {
+    if(retryableNativeBusy(intent))return {status:'busy',intent:sourceCurrent(intent)?intent:project(intent,'SOURCE_CHANGED')}
     if(intent.status==='completed') {
       const ready=await readVerified(intent.source)
       return ready.kind==='ready'?intent:{status:'busy',intent:ready.intent??project(intent,ready.code)}
@@ -160,7 +186,7 @@ export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
     const prior=stored(identity.sessionId,identity.source.importId)
     if(prior) {
       if(!same(mvuSchemaOpeningIdentity(prior),identity))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
-      return existing(prior)
+      if(!retryableNativeBusy(prior))return existing(prior)
     }
     // Pure preparation may perform durable lookup/capture, but cannot spend
     // guest or Native dispatch side effects before the preparing readback.
@@ -169,16 +195,16 @@ export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
     const preparation=validateMvuSchemaOpeningPreparation(prepared.preparation)
     if(!same(preparation.identity,identity))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
     const candidate:OpeningIntentV5=validateMvuSchemaOpeningIntent({...identity,schemaVersion:5,mode:'schema',status:'preparing',
-      renderedText:request.renderedText,revision:1,textRetained:true,preparation})
+      renderedText:request.renderedText,revision:(prior?.revision??0)+1,textRetained:true,preparation})
     const admitted=await deps.withLock(`opening-choice:${identity.sessionId}`,async()=>{
       const previous=stored(identity.sessionId,identity.source.importId)
-      if(previous) {
-        if(!same(mvuSchemaOpeningIdentity(previous),identity))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
+      if(previous&&!same(mvuSchemaOpeningIdentity(previous),identity))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
+      if(!same(prior,previous)||active.has(identity.sessionId)) {
+        if(!previous)fail('SCHEMA_OPENING_BUSY')
         return {hot:false,intent:previous}
       }
-      if(active.has(identity.sessionId))fail('SCHEMA_OPENING_BUSY')
       if(!sourceCurrent(candidate))fail('SOURCE_CHANGED')
-      await putExact(deps.branch,intentKey(candidate),candidate)
+      await putExact(deps.branch,intentKey(candidate),candidate,prior)
       if(!sourceCurrent(candidate))return {hot:false,intent:candidate}
       active.add(identity.sessionId)
       return {hot:true,intent:candidate}

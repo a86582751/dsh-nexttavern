@@ -158,7 +158,11 @@ export interface SchemaOpeningRootFacts {
 export type SchemaOpeningReadiness=({kind:'ready'}&SchemaOpeningRootFacts)
   |{kind:'blocked';code:string;intent?:OpeningIntentV5}
 export type SchemaOpeningSelectResult=OpeningIntentV5|{status:'busy';intent:OpeningIntentV5}
-export interface SchemaOpeningTable {get(key:string):unknown;put(key:string,value:unknown):Promise<unknown>}
+export interface SchemaOpeningTable {
+  get(key:string):unknown
+  put(key:string,value:unknown):Promise<unknown>
+  versionOf?(key:string,value:unknown):object|undefined
+}
 export interface SchemaOpeningPublicationBoundary {
   intent:OpeningIntentV5
   event?:MvuSchemaOpeningEventV2
@@ -350,8 +354,10 @@ function inputFacts(value:Pick<MvuSchemaOpeningPreparation,'identity'|'authorSou
   if(swipe.length!==1||swipe[0]!.sourceSha256!==value.identity.sourceSha256
     ||swipe[0]!.sourcePointer!==value.identity.sourcePointer||swipe[0]!.renderedSha256!==value.identity.renderedSha256)fail()
 }
-export function validateMvuSchemaOpeningPreparation(input:MvuSchemaOpeningPreparation):MvuSchemaOpeningPreparation {
-  const value=freezeMvuSchemaOpeningData(input)
+const checkedPreparations=new WeakSet<MvuSchemaOpeningPreparation>()
+const checkedIntents=new WeakSet<OpeningIntentV5>()
+
+function checkOpeningPreparation(value:MvuSchemaOpeningPreparation):MvuSchemaOpeningPreparation {
   exact(value,['schemaVersion','encoding','identity','authorSourceSha256','sourceSnapshot','initSource','birth',
     'selector','realmEpoch','clockEpochMs','randomSeed','preparationSha256','host','compilation','phaseSelectors'])
   fact(value,'preparationSha256');inputFacts(value)
@@ -363,7 +369,11 @@ export function validateMvuSchemaOpeningPreparation(input:MvuSchemaOpeningPrepar
     ||!integer(value.clockEpochMs)||typeof value.randomSeed!=='string'||!value.randomSeed.length||value.randomSeed.length>256)fail()
   if(!same({realmEpoch:value.realmEpoch,selector:value.selector,phaseSelectors:value.phaseSelectors},
     deriveAuthorHostOpeningExecutionV6(value.identity,value.host)))fail()
+  checkedPreparations.add(value)
   return value
+}
+export function validateMvuSchemaOpeningPreparation(input:MvuSchemaOpeningPreparation):MvuSchemaOpeningPreparation {
+  return checkedPreparations.has(input)?input:checkOpeningPreparation(freezeMvuSchemaOpeningData(input))
 }
 function executionPhasesV8(plan:FrozenMvuOpeningInitializationV8):void {
   const derived=deriveAuthorHostOpeningExecutionV6(plan.identity,plan.host)
@@ -430,11 +440,12 @@ export function validateMvuSchemaNativeOpening(suppliedReceipt:MvuNativeOpeningR
     ||!intent.initialization||receipt.turnStartSeq!==intent.initialization.frontier.nativeCut)fail()
 }
 export function validateMvuSchemaOpeningIntent(input:OpeningIntentV5):OpeningIntentV5 {
+  if(checkedIntents.has(input))return input
   const value=freezeMvuSchemaOpeningData(input)
   exact(value,['schemaVersion','sessionId','source','index','sourcePointer','sourceSha256','renderedSha256','renderedText','messageId',
     'operationId','revision','mode','status','textRetained','preparation'],
   ['committedTurn','rejectionCode','initialization','initializationCode','nativeReceipt','initializationReceipt'])
-  identity(mvuSchemaOpeningIdentity(value));validateMvuSchemaOpeningPreparation(value.preparation)
+  identity(mvuSchemaOpeningIdentity(value));checkOpeningPreparation(value.preparation)
   if(value.schemaVersion!==5||value.mode!=='schema'||value.textRetained!==true||!integer(value.revision,1)
     ||!['preparing','pending','native-committed','completed','blocked','unknown'].includes(value.status)
     ||typeof value.renderedText!=='string'||Buffer.byteLength(value.renderedText,'utf8')>65536||sha256(value.renderedText)!==value.renderedSha256
@@ -463,6 +474,7 @@ export function validateMvuSchemaOpeningIntent(input:OpeningIntentV5):OpeningInt
     if(!value.initialization||value.status!=='completed'||value.initializationReceipt.planSha256!==value.initialization.planSha256
       ||value.initializationReceipt.valuesSha256!==value.initialization.valuesSha256)fail()
   }
+  checkedIntents.add(value)
   return value
 }
 export function mvuSchemaOpeningEvent(plan:FrozenMvuOpeningInitializationV3,supplied:SchemaOpeningNative|MvuNativeOpeningReceipt):MvuSchemaOpeningEventV2 {

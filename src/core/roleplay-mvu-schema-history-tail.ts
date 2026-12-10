@@ -43,7 +43,7 @@ export interface MvuSchemaUnpublishedTailRequest {
   original:SchemaFrozenOriginal
 }
 export interface MvuSchemaUnpublishedTailDeps {
-  branch:{get(key:string):unknown;entries():Iterable<[string,unknown]>}
+  branch:{get(key:string):unknown;entries(prefix?:string):Iterable<[string,unknown]>}
   status:{get(key:string):unknown}
   projectPrefix:WorldlineMessageEdits['projectPrefix']
   editProtocol:MvuInheritedMessageEditProtocol
@@ -88,7 +88,10 @@ function candidatePlans(request:MvuSchemaUnpublishedTailRequest,deps:MvuSchemaUn
   const sid=request.sessionId,realm=request.ready.epoch.realmEpoch,result:Candidate[]=[]
   const terminalPrefix=`${sid}__native-input-v2-terminal-`,playerPrefix=`${sid}__mvu-schema-player-plan-`,
     startPrefix=`${sid}__mvu-schema-maintenance-start-`
-  for(const [key,row] of deps.branch.entries()) {
+  // The MVU input view owns prefix reads via entries(prefix). A bare
+  // enumeration loads even unrelated sessions' pending numerical records.
+  const records=[terminalPrefix,playerPrefix,startPrefix].flatMap(prefix=>[...deps.branch.entries(prefix)])
+  for(const [key,row] of records) {
     let kind:Candidate['kind'],raw:unknown
     if(key.startsWith(terminalPrefix)) {
       const wrapper=own(row,'plan')

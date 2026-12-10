@@ -119,6 +119,7 @@ export interface SchemaJournalRow {key:string;record:SchemaJournalRecord}
 export interface SchemaJournalTable {
   get(key:string):unknown
   entries(prefix?:string,include?:(key:string,value:unknown)=>boolean):Iterable<[string,unknown]>
+  entriesPrefix?(prefix:string):Iterable<[string,unknown]>
   put(key:string,value:SchemaJournalRecord):Promise<unknown>
 }
 export interface SchemaJournalFrozenCutV1 {
@@ -640,7 +641,19 @@ function frozenEncoding(frozen:SchemaJournalFrozenCut):boolean {
     ||frozen.schemaVersion===3&&frozen.encoding==='native-mvu-schema-frozen-cut-v3'
     ||frozen.schemaVersion===4&&frozen.encoding==='native-mvu-schema-frozen-cut-v4'
 }
-export function freezeSchemaJournalCut(input:SchemaJournalFrozenCut):SchemaJournalFrozenCut {
+function retainFrozenJournalRow(input:unknown,owner?:SchemaJournalRecordOwner):SchemaJournalRow|undefined {
+  if(!owner?.retained||!input||typeof input!=='object'||types.isProxy(input)
+    ||![Object.prototype,null].includes(Object.getPrototypeOf(input)))return
+  const fields=Object.getOwnPropertyDescriptors(input)
+  if(Reflect.ownKeys(fields).length!==2||!fields.key?.enumerable||!fields.record?.enumerable)return
+  const key=fields.key.value,raw=fields.record.value
+  if(typeof key!=='string'||!raw||typeof raw!=='object'||types.isProxy(raw))return
+  const sha256=Object.getOwnPropertyDescriptor(raw,'recordSha256')?.value
+  if(!hash(sha256))return
+  const record=owner.retained({key,sha256})
+  if(record)return Object.freeze({key,record})
+}
+export function freezeSchemaJournalCut(input:SchemaJournalFrozenCut,owner?:SchemaJournalRecordOwner):SchemaJournalFrozenCut {
   if(frozenJournalCuts.has(input))return input
   if(types.isProxy(input))fail('SCHEMA_PROXY_VALUE')
   const descriptors=Object.getOwnPropertyDescriptors(input),rows=descriptors.records,objects=descriptors.scopeObjects
@@ -653,7 +666,7 @@ export function freezeSchemaJournalCut(input:SchemaJournalFrozenCut):SchemaJourn
   const clone=schemaDescriptorEnvelopeSequenceClonerV4()
   const frozen=freezeJournalData(metadata,clone) as SchemaJournalFrozenCut
   const cut=Object.freeze({...frozen,records:Object.freeze(journalArray(rows.value!)
-    .map(row=>freezeJournalData(row,clone) as SchemaJournalRow)),
+    .map(row=>retainFrozenJournalRow(row,owner)??freezeJournalData(row,clone) as SchemaJournalRow)),
     ...(objects?{scopeObjects:Object.freeze(journalArray(objects.value!).map(scopeObject))}:{})})
   // DATA ownership only: Native joins and persisted checksums are still
   // validated on every new capture. External Object.freeze cannot mint it.
@@ -974,6 +987,8 @@ export interface SchemaJournalRecordOwner {
   /** One DATA codec for production inputs and actual stored rows. */
   decode?(input:SchemaJournalRecord):SchemaJournalRecord
   read(key:string,raw:unknown):SchemaJournalRecord|undefined
+  /** Immutable DATA already admitted at this exact status address and digest. */
+  retained?(ref:SchemaJournalRef):SchemaJournalRecord|undefined
   /** Derived DATA from this owner's exact parsed row; Native joins stay in capture. */
   dispatchFrameSha256?(record:SchemaDispatchRecord):string|undefined
   fullStepSha256?(completion:SchemaCompletionRecord,dispatch:SchemaDispatchRecord):string|undefined
@@ -1120,8 +1135,10 @@ export function createRoleplayMvuSchemaJournal(deps:{table:SchemaJournalTable;ma
       selected.set(key,{raw,record})
       return true
     }):undefined
-    for(const [key] of deps.table.entries(prefix,include))if(key.startsWith(prefix)) {
-      const raw=deps.table.get(key),checked=selected.get(key)
+    const scoped=deps.table.entriesPrefix?.(prefix)
+    for(const [key,listed] of scoped??deps.table.entries(prefix,include))if(key.startsWith(prefix)) {
+      // The indexed table already resolved this exact committed record.
+      const raw=scoped?listed:deps.table.get(key),checked=selected.get(key)
       const record=checked&&checked.raw===raw?checked.record:decode(key,raw)
       if(!record||record.sessionId!==sessionId)fail('SCHEMA_JOURNAL_MEMBERSHIP_INVALID')
       if(!withinCut(record))continue
@@ -1527,7 +1544,7 @@ export function createRoleplayMvuSchemaJournal(deps:{table:SchemaJournalTable;ma
     catch(error) {return {kind:'blocked',code:codeOf(error)}}
   }
   function validateFrozenReady(input:SchemaJournalFrozenCut,events:readonly SessionEvent[]):SchemaJournalReady {
-    const frozen=freezeSchemaJournalCut(input)
+    const frozen=freezeSchemaJournalCut(input,deps.recordOwner)
     exact(frozen,frozenKeys(frozen))
     if(!frozenEncoding(frozen)||frozen.nativeCut!==events.length) {
       fail('SCHEMA_FROZEN_CUT_INVALID')
@@ -1536,8 +1553,15 @@ export function createRoleplayMvuSchemaJournal(deps:{table:SchemaJournalTable;ma
       [revision.descriptor.key,revision.descriptor.value] as const):[]),
       baseline=frozen.schemaVersion===4?resolveBaseline(frozen.executionBaseline,frozen.sessionId):undefined,
       scope=scopeBindings(null,baseline,'scopeObjects' in frozen?frozen.scopeObjects:[])
-    const result=captured(deps.markers,frozen.sessionId,frozen.realmEpoch,events,new BoundedRows(frozen.records),true,
-      undefined,undefined,ref=>descriptors.get(ref.key),deps.nativeHistory?.prefixes,scope.readScopeReferences,scope.captureScopeObjects,baseline)
+    const owner=deps.recordOwner
+    // A newer basis can reference the same checked status rows that an old
+    // ancestor embedded. Read the already admitted record rather than parsing
+    // the embedded copy again. Native still joins the selected rows to its cut.
+    const rows=owner?.retained?new CheckedRows(frozen.records.map(({key,record})=>Object.freeze({key,
+      record:owner.retained!({key,sha256:record.recordSha256})??validateClonedSchemaJournalRecord(record)})))
+      :new BoundedRows(frozen.records)
+    const result=captured(deps.markers,frozen.sessionId,frozen.realmEpoch,events,rows,true,
+      owner,undefined,ref=>descriptors.get(ref.key),deps.nativeHistory?.prefixes,scope.readScopeReferences,scope.captureScopeObjects,baseline)
     if(result.kind!=='ready'||schemaJournalHostFrontierSha256(result)!==frozen.frontierSha256
       ||result.frozen.nativePrefixSha256!==frozen.nativePrefixSha256
       ||result.frozen.schemaVersion!==frozen.schemaVersion
@@ -1568,7 +1592,9 @@ export function createRoleplayMvuSchemaJournal(deps:{table:SchemaJournalTable;ma
         if(previous.record.recordSha256!==row.record.recordSha256)fail('SCHEMA_JOURNAL_WRITE_CONFLICT')
         return previous
       }
-      return Object.freeze({key:row.key,record:validateClonedSchemaJournalRecord(row.record)})
+      const record=deps.recordOwner?.retained?.({key:row.key,sha256:row.record.recordSha256})
+        ??validateClonedSchemaJournalRecord(row.record)
+      return Object.freeze({key:row.key,record})
     })
     const descriptors=new Map(frozen.schemaVersion!==1?frozen.revisions.map(revision=>
       [revision.descriptor.key,revision.descriptor.value] as const):[]),

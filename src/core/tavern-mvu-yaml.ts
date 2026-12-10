@@ -18,6 +18,7 @@ class YamlRefusal extends Error {
 function refuse(code:string, pointer?:string):never {throw new YamlRefusal(code,pointer)}
 const childPointer = (parent:string,key:string) => `${parent}/${key.replace(/~/g,'~0').replace(/\//g,'~1')}`
 const forbidden = new Set(['__proto__','prototype','constructor'])
+export const isMvuYamlPrototypeKey=(key:string):boolean=>forbidden.has(key)
 
 /** Validate library CST before its recursive AST composer runs. Parser.stack is
  * its documented public stack; bounded lexical steps prevent deep composition.
@@ -168,7 +169,7 @@ function jsonData(root:unknown):MvuJsonObject {
           if(!isScalar(keyNode)||typeof keyNode.value!=='string')refuse('YAML_STRING_KEY_REQUIRED',pointer)
           if(keyNode.tag)refuse('YAML_TAG_UNSUPPORTED',pointer)
           const key=keyNode.value,path=childPointer(pointer,key)
-          if(forbidden.has(key))refuse('YAML_PROTOTYPE_KEY',path)
+          if(isMvuYamlPrototypeKey(key))refuse('YAML_PROTOTYPE_KEY',path)
           if(key==='<<')refuse('YAML_MERGE_UNSUPPORTED',path)
           if(seen.has(key))refuse('YAML_DUPLICATE_KEY',path)
           seen.add(key)

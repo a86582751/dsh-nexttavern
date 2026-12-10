@@ -413,6 +413,9 @@ const BOOTSTRAP = String.raw `((wire,materialWire,libraryWire,scriptWire,planWir
           const collector=frame.internalData,
             before={...frame.before.stat_data},candidate={...frame.variables.stat_data};
           delete before.$internal;delete candidate.$internal;
+          // MVU reconciles only changed values. Plain opening prose must not
+          // run a second transform on values just produced by initialization.
+          if(lodash.isEqual(before,candidate))return;
           let next=candidate,basis=before;
           for(let registration=0;registration<registrations.length;registration++){
             const parsed=parse(schemaFor(registrations[registration]),next);

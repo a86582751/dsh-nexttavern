@@ -23,7 +23,15 @@ export interface MvuSchemaMaintenanceAdmissionV1 {
   readonly receiptGeneration:number
   readonly refs:RoleplayNewInputWorkV1['refs']
   readonly source:RoleplayNewInputWorkV1['source']
+  readonly extraSelection?:TaskSelection
   readonly admissionSha256:string
+}
+export interface MvuSchemaMaintenanceAnalysisMaterialV1 {
+  readonly sourceSha256:string
+  readonly evaluationInputSha256:string
+  readonly evaluationPlanSha256:string
+  readonly finalLore:readonly unknown[]
+  readonly playerInput?:string
 }
 export interface MvuSchemaMaintenanceBasisV1 {
   readonly schemaVersion:1
@@ -38,6 +46,7 @@ export interface MvuSchemaMaintenanceBasisV1 {
   readonly material:TavernSourceMaterialPublicationV1
   readonly prepared:{readonly start:SchemaJournalRef;readonly phase:SchemaExecutionAssociation}
   readonly candidateKind:'parsed'|'no-update'
+  readonly analysisMaterialSha256?:string
   readonly basisSha256:string
 }
 export type MvuSchemaMaintenanceVariableCandidateV1=
@@ -80,6 +89,9 @@ export const mvuSchemaMaintenanceAdmissionKey=(sid:string,preparationId:string)=
   `${sid}__mvu-schema-maintenance-admission-${preparationId}`
 export const mvuSchemaMaintenanceBasisKey=(sid:string,seq:number)=>`${sid}__mvu-schema-maintenance-basis-${seq}`
 export const mvuSchemaMaintenanceTaskKey=(sid:string,seq:number)=>`${sid}__mvu-schema-maintenance-task-${seq}`
+export const mvuSchemaMaintenanceAnalysisKey=(sid:string,seq:number)=>`${sid}__mvu-schema-maintenance-analysis-${seq}`
+export const mvuSchemaMaintenanceRequiresProposal=(basis:MvuSchemaMaintenanceBasisV1)=>
+  basis.analysisMaterialSha256!==undefined||basis.candidateKind==='no-update'
 export function sealMvuSchemaMaintenanceData<T extends object,K extends string>(body:T,field:K):T&Record<K,string> {
   return {...body,[field]:recordSha256(body)} as T&Record<K,string>
 }
@@ -105,11 +117,13 @@ export function normalizeMvuSchemaMaintenanceResultV1(raw:unknown,candidateKind:
     return {schemaVersion:1,variableCandidate:{kind:'unchanged'},options}
   }
   if(proposal.kind!=='commands')throw Error('SCHEMA_MAINTENANCE_CANDIDATE_INVALID')
-  // Task JSON can carry literal values directly. The updater also accepts
-  // existing argument expressions, so retain strings and encode typed literals.
+  // Match the fixed MVU parser's command shape before author hooks see it.
+  // Retain argument expressions and encode typed Task JSON as literals.
   const commands=Array.isArray(proposal.commands)?proposal.commands.map(command=>
     object(command)&&Array.isArray(command.args)
-      ?{...command,args:command.args.map(arg=>typeof arg==='string'?arg:JSON.stringify(arg))}
+      ?{type:command.type,full_match:command.full_match,
+        args:command.args.map(arg=>typeof arg==='string'?arg:JSON.stringify(arg)),
+        reason:Object.hasOwn(command,'reason')?command.reason:''}
       :command):proposal.commands
   assertMvu196CommandsV1(commands)
   if(!commands.length)throw Error('SCHEMA_MAINTENANCE_COMMANDS_EMPTY')
@@ -122,9 +136,9 @@ export function validateMvuSchemaMaintenanceCandidateSourceV1(source:MvuSchemaMa
   exact(source,['schemaVersion','encoding','kind','admission','basis','task','result'])
   const {admission,basis,task,result}=source,{scope,canonical,base}=input
   exact(admission,['schemaVersion','encoding','sessionId','preparationId','credentialSha256',
-    'receiptGeneration','refs','source','admissionSha256'])
+    'receiptGeneration','refs','source','admissionSha256'],['extraSelection'])
   exact(basis,['schemaVersion','encoding','sessionId','admissionSha256','currency','workSha256','turn',
-    'canonical','baseStateSnapshotSha256','material','prepared','candidateKind','basisSha256'])
+    'canonical','baseStateSnapshotSha256','material','prepared','candidateKind','basisSha256'],['analysisMaterialSha256'])
   exact(task,['taskId','generation','resultHash','actualRoute','execution'])
   exact(result,['schemaVersion','options'],['variableCandidate'])
   const {admissionSha256,...admissionBody}=admission,{basisSha256,...basisBody}=basis,
@@ -145,9 +159,11 @@ export function validateMvuSchemaMaintenanceCandidateSourceV1(source:MvuSchemaMa
     ||typeof task.taskId!=='string'||!task.taskId||typeof task.generation!=='string'||!task.generation
     ||task.resultHash!==taskHash(result)||!['inline','spawn'].includes(task.execution)
     ||result.schemaVersion!==1||!Array.isArray(result.options)
-    ||source.kind==='canonical'&&(basis.candidateKind!=='parsed'
+    ||basis.analysisMaterialSha256!==undefined&&(!admission.extraSelection||admission.extraSelection.execution!=='spawn'
+      ||task.execution!=='spawn'||recordSha256(admission.extraSelection.actualRoute)!==recordSha256(task.actualRoute))
+    ||source.kind==='canonical'&&(mvuSchemaMaintenanceRequiresProposal(basis)
       ||result.variableCandidate!==undefined)
-    ||source.kind==='task-result'&&(basis.candidateKind!=='no-update'
+    ||source.kind==='task-result'&&(!mvuSchemaMaintenanceRequiresProposal(basis)
       ||!result.variableCandidate)
     ||!['canonical','task-result'].includes(source.kind))throw Error('SCHEMA_MAINTENANCE_SOURCE_UNPROVEN')
   if(source.kind==='task-result') {

@@ -2,6 +2,7 @@
  * a fresh-root initialization producer nor an activation of the child's rows.
  * Core owns the parent capture and child commit locks; every read is synchronous. */
 import {recordSha256} from './roleplay-data.js'
+import {recordsAtPrefix} from './roleplay-storage.js'
 import {assertImportRecordIntegrity, importCoverage} from './roleplay-import-record.js'
 import type {ImportRecord} from './roleplay-import-types.js'
 import type {MvuSourceTable} from './roleplay-mvu-source.js'
@@ -10,6 +11,7 @@ import type {TavernOpeningContext} from './tavern-card.js'
 export interface MvuLineageTable {
   get(key: string): unknown
   entries(): Iterable<[string, unknown]>
+  entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>
 }
 export interface MvuLineageSession {
   id: string
@@ -233,7 +235,7 @@ export function createRoleplayMvuLineage(deps: MvuLineageDeps) {
       if (rows.size > MAX_ROWS) fail('SOURCE_BUDGET')
     }
     for (const table of ['cards', 'worldbook', 'rules', 'opening'] as const) {
-      for (const [rowKey] of deps.tables[table].entries()) if (rowKey.startsWith(`${sessionId}__`)) read(table, rowKey)
+      for (const [rowKey] of recordsAtPrefix(deps.tables[table],`${sessionId}__`)) read(table, rowKey)
     }
     for (const [table, sub] of [['branch', 'settings'], ['rules', 'spec'], ['status', 'spec'], ['opening', 'scene']] as const) {
       if (!rows.has(`${table}:${sessionId}__${sub}`)) read(table, `${sessionId}__${sub}`)

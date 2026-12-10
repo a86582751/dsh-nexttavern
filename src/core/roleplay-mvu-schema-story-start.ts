@@ -23,13 +23,19 @@ export const mvuSchemaStoryStartKey=(sessionId:string,preparationId:string,canon
 const same=(left:unknown,right:unknown)=>recordSha256(left)===recordSha256(right)
 function fail():never {throw Error('SCHEMA_STORY_START_INVALID')}
 
-export function makeMvuSchemaStoryStart(input:Omit<MvuSchemaStoryStartV1,
-  'schemaVersion'|'encoding'|'selectors'|'randomSeed'|'startSha256'>):MvuSchemaStoryStartV1 {
+type StoryStartInput=Omit<MvuSchemaStoryStartV1,'schemaVersion'|'encoding'|'selectors'|'randomSeed'|'startSha256'>
+
+/** Generation and historical comparison describe the same durable start. */
+export function sealMvuSchemaStoryStart(input:StoryStartInput):MvuSchemaStoryStartV1 {
   const identity=recordSha256({work:input.work,canonical:input.canonical,realmEpoch:input.realmEpoch}),
     body={...input,schemaVersion:1 as const,encoding:'native-mvu-196-story-start-v1' as const,
       randomSeed:identity,
       selectors:[{sessionId:input.work.sessionId,batchId:`story-${identity}-1`,anchor:input.initialCut.anchor}]}
-  return validateMvuSchemaStoryStart({...body,startSha256:recordSha256(body)})
+  return {...body,startSha256:recordSha256(body)}
+}
+
+export function makeMvuSchemaStoryStart(input:StoryStartInput):MvuSchemaStoryStartV1 {
+  return validateMvuSchemaStoryStart(sealMvuSchemaStoryStart(input))
 }
 
 /** Only the descriptor boundary checks these bytes. Actual Work, Native history

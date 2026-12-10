@@ -2,10 +2,13 @@
 /** Durable edit intent owns the short Source/Native append boundary. Schema
  * phases remain exclusively owned by the existing Story revision publisher. */
 import { recordSha256 } from './roleplay-data.js';
-import { schemaTaskEditIntentKey, schemaTaskEditBindingKey, schemaTaskEditActiveKey, validateSchemaTaskEditIntent, validateSchemaTaskEditBindingV1, schemaExistingUserEditRecoveryIntentKey, validateSchemaExistingUserEditRecoveryIntentV1 } from './roleplay-mvu-schema-task-edit-types.js';
+import { schemaTaskEditIntentKey, schemaTaskEditBindingKey, schemaTaskEditActiveKey, schemaTaskEditNativeSlot, validateSchemaTaskEditIntent, validateSchemaTaskEditBindingV1, schemaExistingUserEditRecoveryIntentKey, validateSchemaExistingUserEditRecoveryIntentV1 } from './roleplay-mvu-schema-task-edit-types.js';
 import { SchemaTaskEditNotAppliedError } from './roleplay-mvu-schema-task-edit-types.js';
 export function createRoleplayMvuSchemaTaskEdits(deps) {
     const activeRef = (sid) => deps.branch.get(schemaTaskEditActiveKey(sid));
+    // The exact sealed intent crosses the initial fanout's borrowed Agent
+    // lifetimes. A persisted intent read back on retry uses the current owner.
+    const runtimeAdmitted = new WeakSet();
     function intentAt(ref) {
         const intent = validateSchemaTaskEditIntent(deps.status.get(ref.key));
         if (recordSha256(intent) !== ref.sha256)
@@ -30,19 +33,29 @@ export function createRoleplayMvuSchemaTaskEdits(deps) {
         return bindingFor(validateSchemaTaskEditIntent(raw))?.edit;
     }
     function exactEdit(session, intent) {
-        const event = deps.events(session)[intent.basis.nativeCut];
+        if (session.id !== intent.sessionId)
+            return;
+        const events = deps.events(session), seq = schemaTaskEditNativeSlot(events, intent.basis.nativeCut), event = events[seq];
         if (!event)
             return;
         const { target } = intent;
-        if (event.seq !== intent.basis.nativeCut || event.type !== 'roleplay/message-edit'
+        if (event.seq !== seq || event.type !== 'roleplay/message-edit'
             || event.data?.targetSeq !== target.seq || event.data.messageId !== target.messageId
             || event.data.role !== target.role || event.data.text !== target.text)
             return;
         return event;
     }
     function notAppliedReason(session, intent) {
-        if (session.seq !== intent.basis.nativeCut)
+        const cut = intent.basis.nativeCut;
+        if (session.id !== intent.sessionId)
             return 'native-cut-changed';
+        if (session.seq !== cut) {
+            // The original Native prefix is append-only. Resume either just added
+            // its one marker or reopened with that same marker already at the tail.
+            if (session.seq !== cut + 1 || (session.firstLiveSeq !== cut && session.firstLiveSeq !== cut + 1)
+                || schemaTaskEditNativeSlot(deps.events(session), cut) !== session.seq)
+                return 'native-cut-changed';
+        }
         if (deps.sourceSha256(session.id) !== intent.basis.sourceSha256)
             return 'source-changed';
     }
@@ -85,6 +98,10 @@ export function createRoleplayMvuSchemaTaskEdits(deps) {
                     : notAppliedReason(session, intent);
                 if (reason)
                     throw new SchemaTaskEditNotAppliedError(intent, reason);
+                // The intent can outlive an interrupted shared publication. Recheck
+                // its executor before handing it back to the group's publisher.
+                await deps.requirePreparedSuffixRuntime(intent);
+                runtimeAdmitted.add(intent);
             }
             return intent;
         }
@@ -104,27 +121,33 @@ export function createRoleplayMvuSchemaTaskEdits(deps) {
                 throw Error('SCHEMA_TASK_EDIT_ARTIFACT_CHANGED');
             if (!facts.canReviseSettledCanonicalSuffix)
                 throw Error('SCHEMA_TASK_EDIT_FANOUT_BASIS_UNAVAILABLE');
+            await facts.requireSuffixRuntime?.();
             const body = { schemaVersion: 2, encoding: 'native-mvu-schema-suffix-edit-intent-v2',
                 scope: 'settled-canonical-suffix', sessionId: session.id, operationId: options.operationId,
                 requestSha256, target: { ...target, role: 'user' }, options, artifacts: [],
                 basis: { nativeCut: facts.nativeCut, sourceSha256: facts.sourceSha256, headSha256: facts.headSha256 } };
-            return validateSchemaTaskEditIntent({ ...body, intentSha256: recordSha256(body) });
+            const intent = validateSchemaTaskEditIntent({ ...body, intentSha256: recordSha256(body) });
+            runtimeAdmitted.add(intent);
+            return intent;
         }
         const own = facts.artifacts.find(row => row.canonicalSeq === target.seq);
         if (own && !options.target)
             throw Error('SCHEMA_TASK_EDIT_TARGET_REQUIRED');
         if (options.target && (!own || own.sourceEventRef.sha256 !== options.target.expectedArtifactSha256))
             throw Error('SCHEMA_TASK_EDIT_ARTIFACT_CHANGED');
+        await facts.requireSuffixRuntime?.();
         const mode = options.target?.mode ?? 'retain';
         const body = { schemaVersion: 1, encoding: 'native-mvu-schema-task-edit-intent-v1',
             sessionId: session.id, operationId: options.operationId, requestSha256, target, options,
             artifacts: facts.artifacts.map(artifact => ({ canonicalSeq: artifact.canonicalSeq, artifact,
                 mode: artifact === own ? mode : 'retain' })),
             basis: { nativeCut: facts.nativeCut, sourceSha256: facts.sourceSha256, headSha256: facts.headSha256 } };
-        return validateSchemaTaskEditIntent({ ...body, intentSha256: recordSha256(body) });
+        const intent = validateSchemaTaskEditIntent({ ...body, intentSha256: recordSha256(body) });
+        runtimeAdmitted.add(intent);
+        return intent;
     }
-    async function storeIntent(session, intent) {
-        const key = schemaTaskEditIntentKey(session.id, intent.operationId), raw = deps.status.get(key);
+    async function storeIntent(sid, intent) {
+        const key = schemaTaskEditIntentKey(sid, intent.operationId), raw = deps.status.get(key);
         if (raw) {
             if (raw.intentSha256 !== intent.intentSha256)
                 throw Error('SCHEMA_TASK_EDIT_OPERATION_CONFLICT');
@@ -132,7 +155,7 @@ export function createRoleplayMvuSchemaTaskEdits(deps) {
         }
         await deps.status.put(key, intent);
     }
-    const persistIntent = (session, intent) => deps.withSourceLock(session.id, () => storeIntent(session, intent));
+    const persistIntent = (intent) => deps.withSourceLock(intent.sessionId, () => storeIntent(intent.sessionId, intent));
     async function activate(session, intent) {
         const key = schemaTaskEditIntentKey(session.id, intent.operationId), active = activeRef(session.id);
         if (active && active.key !== key)
@@ -142,8 +165,13 @@ export function createRoleplayMvuSchemaTaskEdits(deps) {
                 encoding: 'native-mvu-schema-task-edit-active-v1', key, sha256: recordSha256(intent) });
     }
     async function append(session, intent, append, admit) {
+        if (!runtimeAdmitted.has(intent) && !exactEdit(session, intent) && !notAppliedReason(session, intent)) {
+            // A published save can resume after an installation change. Its
+            // original cut owns the runtime while ordinary reads show it as pending.
+            await deps.requirePreparedSuffixRuntime(intent);
+        }
         return deps.withSourceLock(session.id, async () => {
-            await storeIntent(session, intent);
+            await storeIntent(session.id, intent);
             const binding = bindingFor(intent);
             if (binding) {
                 const event = exactEdit(session, intent);

@@ -31,6 +31,12 @@ export interface MvuEditInvalidationRecord {
   textSha256:string
   recordSha256:string
 }
+interface MvuEditBasisRead {
+  basis:MvuEditBasisFacts
+  /** Both the basis inputs and the actual Native Session cut still apply. */
+  current():boolean
+  dispose():void
+}
 export interface MvuEditFactsDeps {
   table:{get(key:string):unknown;entries(exactPrefix?:string):Iterable<[string,unknown]>;
     entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>;
@@ -43,6 +49,7 @@ export interface MvuEditFactsDeps {
    * or derived child's actual inherited cut. Never infer it from wall-clock
    * time, current head or a table write. Corrupt/unavailable facts are unknown. */
   readNumericalBasisFacts(sessionId:string):MvuEditBasisFacts
+  captureNumericalBasisFacts?(sessionId:string):MvuEditBasisRead|undefined
   /** True means the actual shared player variant still needs local projection.
    * Unknown observations fail closed. This callback must be synchronous. */
   readPendingVariantFacts?(sessionId:string):boolean|'unknown'
@@ -121,7 +128,7 @@ export function createRoleplayMvuEditFacts(deps:MvuEditFactsDeps) {
     if(events.length>100000||events.some((event,index)=>event.seq!==index))fail('NUMERICAL_EDIT_HISTORY_UNKNOWN')
     const current=deps.currentEdits(session,events),targets=new Set<number>()
     for(const edit of current) {
-      if(!seq(edit.seq)||!same(events[edit.seq],edit)||targets.has(Number(edit.data?.targetSeq))) {
+      if(!seq(edit.seq)||events[edit.seq]!==edit&&!same(events[edit.seq],edit)||targets.has(Number(edit.data?.targetSeq))) {
         fail('NUMERICAL_EDIT_HISTORY_UNKNOWN')
       }
       targets.add(Number(edit.data?.targetSeq))
@@ -157,13 +164,14 @@ export function createRoleplayMvuEditFacts(deps:MvuEditFactsDeps) {
   }
   function inventory(sid:string,events:readonly StoryEvent[],basis:Extract<MvuEditBasisFacts,{kind:'verified'}>) {
     const rows=new Map<string,MvuEditInvalidationRecord>()
+    const indexed=deps.table.entriesPrefix?.(prefix(sid))
     // Only denial receipts belong to this inventory's change footprint.
     // Completing a task edit must not revoke its published numerical view.
-    for(const [key,value] of editRows(sid))if(key.startsWith(prefix(sid))) {
+    for(const [key,value] of indexed??deps.table.entries(prefix(sid)))if(key.startsWith(prefix(sid))) {
       if(rows.size>=4096||rows.has(key))fail('NUMERICAL_EDIT_RECORD_LIMIT')
       const row=clone(value) as MvuEditInvalidationRecord
-      const actual=clone(deps.table.get(key))
-      if(!same(row,actual)||!seq(row.editSeq))fail('NUMERICAL_EDIT_READ_UNKNOWN')
+      // The indexed Domain iterator already read the committed address.
+      if(!seq(row.editSeq)||!indexed&&!same(row,clone(deps.table.get(key))))fail('NUMERICAL_EDIT_READ_UNKNOWN')
       if(!hash(row.sourceSha256))fail('NUMERICAL_EDIT_RECORD_INVALID')
       const edit=events[row.editSeq]
       // Source changes cannot rewrite an accepted denial. The actual edit,
@@ -204,6 +212,11 @@ export function createRoleplayMvuEditFacts(deps:MvuEditFactsDeps) {
       return true
     } catch {return false}
   }
+  // An unchanged member only needs to retire a transient this owner started.
+  // Its ACK must still wait whenever that exact transient has not cleared.
+  function confirmPendingNoEdit(sid:string):boolean {
+    return !pending.has(sid)||confirmNoEdit(sid)
+  }
   function readInvalidation(sid:string):MvuEditInvalidation {
     try {
       const basis=basisValid(deps.readNumericalBasisFacts(sid))
@@ -219,8 +232,7 @@ export function createRoleplayMvuEditFacts(deps:MvuEditFactsDeps) {
       let fromSeq:number|undefined
       for(const edit of current.filter(event=>event.seq>=basis.editFloorSeq)) {
         const key=mvuEditInvalidationKey(sid,editIdentity(edit,events).editEventSha256),row=rows.get(key)
-        const actual=deps.table.get(key)
-        if(!row||actual===undefined||!same(clone(actual),row))fail('NUMERICAL_EDIT_EFFECTS_MISSING')
+        if(!row)fail('NUMERICAL_EDIT_EFFECTS_MISSING')
         fromSeq=Math.min(fromSeq??row.targetSeq,row.targetSeq)
       }
       return fromSeq===undefined?{kind:'clear'}:{kind:'invalidated',code:'NUMERICAL_EDIT_INVALIDATED',
@@ -229,10 +241,12 @@ export function createRoleplayMvuEditFacts(deps:MvuEditFactsDeps) {
   }
   async function persistEdit(input:{sessionId:string;editSeq:number}):Promise<MvuEditPersistence> {
     const sid=input.sessionId,started=pending.get(sid)
+    let basisRead:MvuEditBasisRead|undefined
     try {
       if(!id(sid))fail('NUMERICAL_EDIT_SESSION_INVALID')
       return await deps.withSourceLock(sid,async():Promise<MvuEditPersistence>=>{
-        const basis=basisValid(deps.readNumericalBasisFacts(sid))
+        basisRead=deps.captureNumericalBasisFacts?.(sid)
+        const basis=basisValid(basisRead?.basis??deps.readNumericalBasisFacts(sid))
         if(basis.kind==='unknown')fail('NUMERICAL_EDIT_BASIS_UNKNOWN')
         const {events,current}=history(sid)
         if(basis.kind==='verified'&&basis.editFloorSeq>events.length)fail('NUMERICAL_EDIT_BASIS_UNKNOWN')
@@ -254,20 +268,26 @@ export function createRoleplayMvuEditFacts(deps:MvuEditFactsDeps) {
         // Reuse the exact validated historical observation. A new edit alone
         // records the current Source; neither path rewrites an older receipt.
         const row=existing??expected(sid,edit,events,basis)
-        const before=deps.table.get(key)
-        if(before!==undefined&&!same(clone(before),row))fail('NUMERICAL_EDIT_WRITE_CONFLICT')
-        // A lost response is accepted only through exact immediate readback.
-        // No retry occurs inside this invocation and no numerical write occurs.
-        if(before===undefined&&!existing)try {await deps.table.put(key,clone(row))} catch { /* readback determines denial facts */ }
-        if(!same(clone(deps.table.get(key)),row))fail('NUMERICAL_EDIT_WRITE_UNKNOWN')
-        const afterBasis=basisValid(deps.readNumericalBasisFacts(sid)),after=history(sid)
-        if(!same(afterBasis,basis)||!after.current.some(event=>event.seq===edit.seq&&same(event,edit))) {
-          fail('NUMERICAL_EDIT_OBSERVATION_CHANGED')
+        if(!existing) {
+          const before=deps.table.get(key)
+          if(before!==undefined) {
+            if(!same(clone(before),row))fail('NUMERICAL_EDIT_WRITE_CONFLICT')
+          }else {
+            // A lost response is accepted only through exact immediate readback.
+            try {await deps.table.put(key,clone(row))} catch { /* readback determines denial facts */ }
+            if(!same(clone(deps.table.get(key)),row))fail('NUMERICAL_EDIT_WRITE_UNKNOWN')
+            if(!basisRead?.current()) {
+              const afterBasis=basisValid(deps.readNumericalBasisFacts(sid)),after=history(sid)
+              if(!same(afterBasis,basis)||!after.current.some(event=>event.seq===edit.seq&&(event===edit||same(event,edit)))) {
+                fail('NUMERICAL_EDIT_OBSERVATION_CHANGED')
+              }
+            }
+          }
         }
         if(pending.get(sid)===started)pending.delete(sid)
         return {kind:'invalidated',record:clone(row)}
       })
-    } catch(error){return {kind:'unknown',code:codeOf(error)}}
+    } catch(error){return {kind:'unknown',code:codeOf(error)}}finally {basisRead?.dispose()}
   }
-  return {begin,confirmNoEdit,persistEdit,readInvalidation}
+  return {begin,confirmNoEdit,confirmPendingNoEdit,persistEdit,readInvalidation}
 }
