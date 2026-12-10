@@ -28,6 +28,8 @@ export const ACCOUNT_QUOTA_EXCEEDED_CODE = 'ACCOUNT_QUOTA';
  * to repeat.
  */
 export const EMPTY_RESPONSE_CODE = 'EMPTY_RESPONSE';
+/** A completed provider response contained a tool argument block with invalid JSON. */
+export const TOOL_INPUT_INVALID_JSON_CODE = 'TOOL_INPUT_INVALID_JSON';
 /**
  * Canonical provider-neutral code for a credential that was supplied but
  * cannot be used — malformed rather than absent. Distinct from

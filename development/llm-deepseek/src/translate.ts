@@ -1,6 +1,6 @@
 /** Translate Messages events while preserving block order and cumulative usage. */
 
-import { LlmError, ToolCallId } from 'dsh-nexttavern-native-llm'
+import { LlmError, TOOL_INPUT_INVALID_JSON_CODE, ToolCallId } from 'dsh-nexttavern-native-llm'
 import type { ContentBlock, FinishReason, StreamChunk, TokenUsage } from 'dsh-nexttavern-native-llm'
 import { object, replayState } from './replay.js'
 import type { ReplayBlock } from './replay.js'
@@ -152,7 +152,10 @@ export async function* translate(events: AsyncIterable<Record<string, unknown>>,
         for (const { content } of blocks.values()) {
           if (content.type !== 'tool-call') continue
           let parsed: unknown
-          try { parsed = JSON.parse(content.arguments) } catch (_invalidProviderToolJson) { return malformed('tool input is invalid JSON') }
+          try { parsed = JSON.parse(content.arguments) }
+          catch (_invalidProviderToolJson) {
+            throw new LlmError('DeepSeek Messages stream: tool input is invalid JSON', TOOL_INPUT_INVALID_JSON_CODE)
+          }
           object(parsed)
         }
       }

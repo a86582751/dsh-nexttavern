@@ -82,6 +82,7 @@ export function serialize(
   let historySystem: string | undefined
   let activeSystem: string | undefined
   let materialSystem=''
+  const adjacentMaterial: string[] = []
   const systemSnapshot=()=>[options.system,activeSystem,materialSystem].filter(Boolean).join('\n\n')
   const systemUpdates: WireMessage[] = []
   // Harness admits system updates before user input. Messages places the same
@@ -91,7 +92,19 @@ export function serialize(
     if (messages.at(-1)?.role !== 'user') return unsupported('system update without a preceding user or tool-result turn')
     messages.push(...systemUpdates.splice(0))
   }
+  const flushAdjacentMaterial = () => {
+    flushSystemUpdates()
+    // An in-history update is a full prompt. Adjacent injections occupy one
+    // boundary, so replay only their combined snapshot at that boundary.
+    const text = adjacentMaterial.join('\n\n')
+    materialSystem = materialSystem ? `${materialSystem}\n\n${text}` : text
+    messages.push({ role: 'system', content: [{ type: 'text', text: systemSnapshot() }] })
+    adjacentMaterial.length = 0
+  }
   for (const message of history) {
+    if (adjacentMaterial.length > 0 && (message.role !== 'system' || message.source?.kind !== 'request-material')) {
+      flushAdjacentMaterial()
+    }
     if (message.role === 'developer') {
       const content = message.content.flatMap((block): WireBlock[] => {
         switch (block.type) {
@@ -111,12 +124,12 @@ export function serialize(
       const texts = message.content.filter(block => block.type === 'text')
       if (texts.length !== message.content.length) return unsupported('non-text system message')
       const text = texts.flatMap(block => block.type === 'text' ? [block.text] : []).join('')
-      if(message.source?.kind==='request-material'){
-        flushSystemUpdates()
-        if(inHistory)materialSystem=materialSystem?`${materialSystem}\n\n${text}`:text
-        // Messages reads the latest update as a full prompt. Preserve both
-        // the active instructions and this exact boundary between turns.
-        messages.push({role:'system',content:[{type:'text',text:inHistory?systemSnapshot():text}]})
+      if (message.source?.kind === 'request-material') {
+        if (inHistory) adjacentMaterial.push(text)
+        else {
+          flushSystemUpdates()
+          messages.push({ role: 'system', content: [{ type: 'text', text }] })
+        }
         continue
       }
       activeSystem=text
@@ -141,6 +154,7 @@ export function serialize(
     if (previous?.role === wireRole) previous.content.push(...content)
     else messages.push({ role: wireRole, content })
   }
+  if (adjacentMaterial.length > 0) flushAdjacentMaterial()
   flushSystemUpdates()
   let pending = new Set<string>()
   for (const message of messages) {

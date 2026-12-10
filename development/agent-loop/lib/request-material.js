@@ -318,8 +318,8 @@ function canonicalInsertions(raw) {
 }
 /** Only the canonical adjacent tool-result group is supported. An orphan,
  * duplicate, missing result or intervening message is not guessed into a group. */
-function forbiddenToolBoundaries(base) {
-    const forbidden = new Set();
+function toolGroupStarts(base) {
+    const starts = new Map();
     const globallySeen = new Set();
     for (let index = 0; index < base.length; index++) {
         const message = base[index];
@@ -347,12 +347,12 @@ function forbiddenToolBoundaries(base) {
             if (!result || result.role !== 'tool' || !pending.delete(result.toolCallId)) {
                 fail('TOOL_GROUP_UNSUPPORTED', `base[${callIndex}].results`);
             }
-            forbidden.add(index);
+            starts.set(index, callIndex);
         }
     }
-    return forbidden;
+    return starts;
 }
-function resolveStructure(input) {
+function resolveStructure(input, liveDepths) {
     validateBase(input);
     if (input.requestLocalSampling) {
         const local = input.requestLocalSampling;
@@ -388,10 +388,35 @@ function resolveStructure(input) {
                 fail('MATERIAL_MISMATCH', 'projection.output');
             projected.set(target.id, message);
         }
-    const forbidden = insertions.length > 0 ? forbiddenToolBoundaries(input.baseMessages) : new Set();
-    const located = insertions.map((item, insertionOrdinal) => {
-        const baseIndex = Math.max(input.protectedPrefixLength, input.baseMessages.length - item.requestedDepth);
-        if (forbidden.has(baseIndex))
+    const starts = insertions.length > 0 ? toolGroupStarts(input.baseMessages) : undefined;
+    const chatBoundaries = starts?.size && liveDepths?.size ? [input.baseMessages.length] : undefined;
+    if (chatBoundaries && starts) {
+        // SillyTavern applies chat depth before expanding one assistant invocation
+        // row into its provider messages. Count the whole tool group as one row.
+        for (let end = input.baseMessages.length; end > input.protectedPrefixLength;) {
+            const start = starts.get(end - 1) ?? end - 1;
+            if (start < input.protectedPrefixLength)
+                break;
+            chatBoundaries.push(start);
+            end = start;
+        }
+    }
+    const located = insertions.map((original, insertionOrdinal) => {
+        let item = original;
+        let baseIndex = Math.max(input.protectedPrefixLength, input.baseMessages.length - item.requestedDepth);
+        if (chatBoundaries && liveDepths?.has(item.contributionRef)) {
+            const requested = chatBoundaries[item.requestedDepth], oldest = chatBoundaries.at(-1);
+            if (requested === undefined && oldest !== input.protectedPrefixLength)
+                fail('TOOL_GROUP_SPLIT', `insertions[${insertionOrdinal}]`);
+            const resolved = requested ?? oldest;
+            if (resolved !== baseIndex) {
+                // Retain the physical depth needed by the strict archive replay.
+                baseIndex = resolved;
+                item = { ...item, requestedDepth: input.baseMessages.length - baseIndex };
+                insertions[insertionOrdinal] = item;
+            }
+        }
+        if (starts?.has(baseIndex))
             fail('TOOL_GROUP_SPLIT', `insertions[${insertionOrdinal}]`);
         const row = { role: item.requestedRole, content: [{ type: 'text', text: item.renderedText }],
             provenance: { kind: 'insertion', contributionRef: item.contributionRef, sourceSha256: item.sourceSha256 },
@@ -494,8 +519,8 @@ function materialize(input) {
 }
 /** The live draft holds only Native-owned structure; final refs never enter
  * text coordinates and no generated message identity exists before sealing. */
-export function prepareNativeMaterialTextV1(input) {
-    const owned = ownedData(input, 'structure'), structure = resolveStructure(owned), surface = structureSurface(structure.rows);
+export function prepareNativeMaterialTextV1(input, liveDepths) {
+    const owned = ownedData(input, 'structure'), structure = resolveStructure(owned, liveDepths), surface = structureSurface(structure.rows);
     return Object.freeze({ surface, seal: (refs, finalTextProjection) => sealStructure({ ...owned, ...refs,
             ...finalTextProjection ? { finalTextProjection } : {} }, structure) });
 }

@@ -5,7 +5,8 @@
  */
 
 import { brandString } from '@deepseek-ai/dsh-brand'
-import { contentHasImage, IMAGE_OFFLOAD_REQUIRED_CODE, LlmError, offloadedImageText, projectOffloadedImages, requestImageHandleText, requiredImageOffload } from 'dsh-nexttavern-native-llm'
+import { contentHasImage, IMAGE_OFFLOAD_REQUIRED_CODE, LlmError, offloadedImageText, projectOffloadedImages, requestImageHandleText,
+  requiredImageOffload, REQUEST_MATERIAL_ROLE_POSITION_REJECTED } from 'dsh-nexttavern-native-llm'
 import type { ContentBlock, GenerateOptions, ImageAttachmentAccessResolver, Message, RequestMessage, ToolCallId } from 'dsh-nexttavern-native-llm'
 import type {
   AttachmentId,
@@ -173,6 +174,36 @@ export interface PiRequestContext extends PiContext {
   requestSystemMessages?:ReadonlyMap<string,string>
 }
 
+export type PiRequestSystemMode='native'|'messages'|'input'
+
+/** Anthropic places leading instructions in `system` and only allows later
+ * instructions at complete user-to-assistant boundaries on supported models. */
+export function anthropicRequestSystemMessages(context:PiRequestContext,supportsMidConversation:boolean):PiRequestContext {
+  const {messages}=context
+  const prefix=context.systemPrompt?[context.systemPrompt]:[]
+  let first=0
+  for(;first<messages.length;first++){
+    const message=messages[first]!
+    if(message.role!=='system')break
+    const text=typeof message.content==='string'?message.content:message.content.map(part=>part.text).join('\n')
+    prefix.push(text)
+  }
+  let previous:PiMessage['role']|undefined
+  for(let index=first;index<messages.length;index++){
+    const message=messages[index]!
+    if(message.role==='system'){
+      if(messages[index+1]?.role==='system')continue
+      const next=messages[index+1]?.role
+      if(!supportsMidConversation||(previous!=='user'&&previous!=='toolResult')||next!==undefined&&next!=='assistant'){
+        throw new LlmError('Anthropic Messages cannot represent the selected system insertion position',
+          REQUEST_MATERIAL_ROLE_POSITION_REJECTED)
+      }
+    }else previous=message.role
+  }
+  if(first===0)return context
+  return {...context,systemPrompt:prefix.join('\n\n'),messages:messages.slice(first)}
+}
+
 function piContext(systemPrompt: string | undefined, options: GenerateOptions, messages: PiMessage[],
   requestSystemMessages?:ReadonlyMap<string,string>): PiRequestContext {
   const tools = toolsOf(options)
@@ -203,13 +234,18 @@ function appendSystemOrAssistant(
   messages: PiMessage[],
   toolNames: Map<ToolCallId, string>,
   onReplayDegrade?: (reason: string) => void,
+  systemMode?:PiRequestSystemMode,
   requestSystemMessages?:Map<string,string>,
 ): boolean {
   if (message.role === 'system') {
     const text=flattenText(message)
     if(message.source?.kind==='request-material'){
+      if(systemMode==='native'){
+        messages.push({role:'system',content:text,timestamp:0})
+        return true
+      }
       if(!requestSystemMessages)
-        throw new LlmError('pi-ai cannot retain system role at a request-only depth','REQUEST_MATERIAL_ROLE_POSITION_UNSUPPORTED')
+        throw new LlmError('The provider protocol has no system-message insertion mapping',REQUEST_MATERIAL_ROLE_POSITION_REJECTED)
       // The existing serializer owns replay and tool handling. The transport
       // hook replaces this opaque text before any model request may leave.
       const marker=`__nexttavern_system_${randomUUID()}__`
@@ -230,17 +266,17 @@ function appendSystemOrAssistant(
 }
 
 function textOnlyContext(options: GenerateOptions, onReplayDegrade?: (reason: string) => void,
-  systemAtDepth=false): PiRequestContext {
+  systemMode?:PiRequestSystemMode): PiRequestContext {
   assertSupportedHistory(options.messages)
   const split = splitSystemPrompt(options)
   const toolNames = new Map<ToolCallId, string>()
   const messages: PiMessage[] = []
-  const requestSystemMessages=systemAtDepth?new Map<string,string>():undefined
+  const requestSystemMessages=systemMode==='messages'||systemMode==='input'?new Map<string,string>():undefined
   for (const message of split.messages) {
     if (contentHasImage(message.content)) {
       throw new LlmError('pi-ai image conversion requires the durable attachment service', 'UNSUPPORTED_CONTENT')
     }
-    if (appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade,requestSystemMessages)) continue
+    if (appendSystemOrAssistant(message,messages,toolNames,onReplayDegrade,systemMode,requestSystemMessages)) continue
     if (message.role === 'tool') {
       messages.push(toolResultOf(message, toolNames, flattenText(message)))
       continue
@@ -288,7 +324,7 @@ export function toPiContext(
   options: GenerateOptions,
   images?: undefined,
   onReplayDegrade?: (reason: string) => void,
-  systemAtDepth?:boolean,
+  systemMode?:PiRequestSystemMode,
 ): PiRequestContext
 /**
  * Convert harness history to a pi-ai Context while resolving durable images.
@@ -306,24 +342,24 @@ export function toPiContext(
   options: GenerateOptions,
   images: PiImageRequestContext,
   onReplayDegrade?: (reason: string) => void,
-  systemAtDepth?:boolean,
+  systemMode?:PiRequestSystemMode,
 ): Promise<PiRequestContext>
 export function toPiContext(
   options: GenerateOptions,
   images?: PiImageRequestContext,
   onReplayDegrade?: (reason: string) => void,
-  systemAtDepth=false,
+  systemMode?:PiRequestSystemMode,
 ): PiRequestContext | Promise<PiRequestContext> {
   return images === undefined
-    ? textOnlyContext(options, onReplayDegrade,systemAtDepth)
-    : toPiContextWithImages(options, images, onReplayDegrade,systemAtDepth)
+    ? textOnlyContext(options,onReplayDegrade,systemMode)
+    : toPiContextWithImages(options,images,onReplayDegrade,systemMode)
 }
 
 async function toPiContextWithImages(
   options: GenerateOptions,
   images: PiImageRequestContext,
   onReplayDegrade?: (reason: string) => void,
-  systemAtDepth=false,
+  systemMode?:PiRequestSystemMode,
 ): Promise<PiRequestContext> {
   assertSupportedHistory(options.messages)
   const split=splitSystemPrompt(options)
@@ -332,10 +368,10 @@ async function toPiContextWithImages(
   const {resolveImageAccess}=images
   const toolNames = new Map<ToolCallId, string>()
   const messages: PiMessage[] = []
-  const requestSystemMessages=systemAtDepth?new Map<string,string>():undefined
+  const requestSystemMessages=systemMode==='messages'||systemMode==='input'?new Map<string,string>():undefined
 
   for (const message of exactMessages) {
-    if (appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade,requestSystemMessages)) continue
+    if (appendSystemOrAssistant(message,messages,toolNames,onReplayDegrade,systemMode,requestSystemMessages)) continue
     if (message.role === 'tool') {
       messages.push(toolResultOf(message, toolNames, userContent(message.content, requestImages, resolveImageAccess)))
       continue
@@ -347,13 +383,12 @@ async function toPiContextWithImages(
   return piContext(split.systemPrompt, options, messages,requestSystemMessages)
 }
 
-/** Restore exact system messages in the protocol's finished request body. */
-export function positionRequestSystemMessages(payload:unknown,markers:ReadonlyMap<string,string>):unknown {
-  if(payload&&typeof payload==='object'&&'context' in payload&&payload.context&&typeof payload.context==='object')
-    return {...payload,context:positionRequestSystemMessages(payload.context,markers)}
-  if(payload&&typeof payload==='object')for(const field of ['messages','contents','input'] as const){
+/** OpenAI's wire accepts positioned system messages even when Pi's model catalog collapses them. */
+export function positionRequestSystemMessages(payload:unknown,markers:ReadonlyMap<string,string>,field:'messages'|'input'):unknown {
+  if(payload&&typeof payload==='object'){
     const collection=(payload as Record<string,unknown>)[field]
-    if(!Array.isArray(collection))continue
+    if(!Array.isArray(collection))throw new LlmError('The provider serializer did not emit '+field,
+      'REQUEST_MATERIAL_SERIALIZATION_UNAVAILABLE')
     const seen=new Set<string>()
     const replace=(value:unknown):string|undefined=>{
       if(typeof value!=='string'||!markers.has(value))return undefined
@@ -365,11 +400,10 @@ export function positionRequestSystemMessages(payload:unknown,markers:ReadonlyMa
       if(!item||typeof item!=='object')return [item]
       const message=item as Record<string,unknown>
       if(message.role!=='user')return [message]
-      const key='parts' in message?'parts':'content'
-      const content=message[key]
+      const content=message.content
       if(typeof content==='string'){
         const text=replace(content)
-        return [text===undefined?message:{...message,role:'system',[key]:text}]
+        return [text===undefined?message:{...message,role:'system',content:text}]
       }
       if(!Array.isArray(content))return [message]
       const ordered:Record<string,unknown>[]=[]
@@ -377,12 +411,12 @@ export function positionRequestSystemMessages(payload:unknown,markers:ReadonlyMa
       for(const [index,part] of content.entries()){
         const text=replace(part?.text)
         if(text===undefined)continue
-        if(index>start)ordered.push({...message,[key]:content.slice(start,index)})
-        ordered.push({...message,role:'system',[key]:[{...part,text}]})
+        if(index>start)ordered.push({...message,content:content.slice(start,index)})
+        ordered.push({...message,role:'system',content:[{...part,text}]})
         start=index+1
       }
       if(start===0)return [message]
-      if(start<content.length)ordered.push({...message,[key]:content.slice(start)})
+      if(start<content.length)ordered.push({...message,content:content.slice(start)})
       return ordered
     })
     if(seen.size===markers.size)return {...payload,[field]:output}

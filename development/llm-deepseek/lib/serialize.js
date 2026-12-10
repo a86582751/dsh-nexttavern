@@ -76,6 +76,7 @@ export function serialize(options, connection, history, images, access, onReplay
     let historySystem;
     let activeSystem;
     let materialSystem = '';
+    const adjacentMaterial = [];
     const systemSnapshot = () => [options.system, activeSystem, materialSystem].filter(Boolean).join('\n\n');
     const systemUpdates = [];
     // Harness admits system updates before user input. Messages places the same
@@ -87,7 +88,19 @@ export function serialize(options, connection, history, images, access, onReplay
             return unsupported('system update without a preceding user or tool-result turn');
         messages.push(...systemUpdates.splice(0));
     };
+    const flushAdjacentMaterial = () => {
+        flushSystemUpdates();
+        // An in-history update is a full prompt. Adjacent injections occupy one
+        // boundary, so replay only their combined snapshot at that boundary.
+        const text = adjacentMaterial.join('\n\n');
+        materialSystem = materialSystem ? `${materialSystem}\n\n${text}` : text;
+        messages.push({ role: 'system', content: [{ type: 'text', text: systemSnapshot() }] });
+        adjacentMaterial.length = 0;
+    };
     for (const message of history) {
+        if (adjacentMaterial.length > 0 && (message.role !== 'system' || message.source?.kind !== 'request-material')) {
+            flushAdjacentMaterial();
+        }
         if (message.role === 'developer') {
             const content = message.content.flatMap((block) => {
                 switch (block.type) {
@@ -110,12 +123,12 @@ export function serialize(options, connection, history, images, access, onReplay
                 return unsupported('non-text system message');
             const text = texts.flatMap(block => block.type === 'text' ? [block.text] : []).join('');
             if (message.source?.kind === 'request-material') {
-                flushSystemUpdates();
                 if (inHistory)
-                    materialSystem = materialSystem ? `${materialSystem}\n\n${text}` : text;
-                // Messages reads the latest update as a full prompt. Preserve both
-                // the active instructions and this exact boundary between turns.
-                messages.push({ role: 'system', content: [{ type: 'text', text: inHistory ? systemSnapshot() : text }] });
+                    adjacentMaterial.push(text);
+                else {
+                    flushSystemUpdates();
+                    messages.push({ role: 'system', content: [{ type: 'text', text }] });
+                }
                 continue;
             }
             activeSystem = text;
@@ -146,6 +159,8 @@ export function serialize(options, connection, history, images, access, onReplay
         else
             messages.push({ role: wireRole, content });
     }
+    if (adjacentMaterial.length > 0)
+        flushAdjacentMaterial();
     flushSystemUpdates();
     let pending = new Set();
     for (const message of messages) {

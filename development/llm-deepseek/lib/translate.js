@@ -1,6 +1,6 @@
 // Generated from runtime/alpha3/compat/llm-deepseek/src/translate.ts; edit the TypeScript source.
 /** Translate Messages events while preserving block order and cumulative usage. */
-import { LlmError, ToolCallId } from 'dsh-nexttavern-native-llm';
+import { LlmError, TOOL_INPUT_INVALID_JSON_CODE, ToolCallId } from 'dsh-nexttavern-native-llm';
 import { object, replayState } from './replay.js';
 /** Decode a required string from provider JSON.
  * @param value - provider field.
@@ -164,7 +164,7 @@ export async function* translate(events, model) {
                         parsed = JSON.parse(content.arguments);
                     }
                     catch (_invalidProviderToolJson) {
-                        return malformed('tool input is invalid JSON');
+                        throw new LlmError('DeepSeek Messages stream: tool input is invalid JSON', TOOL_INPUT_INVALID_JSON_CODE);
                     }
                     object(parsed);
                 }

@@ -179,7 +179,8 @@ const COMPLETIONS_COMPAT_GATE = {
     zaiToolStream: 'withhold',
     supportsOpenAIGrammarTools: 'withhold',
     sendSessionAffinityHeaders: 'withhold',
-    deferredToolsMode: 'withhold',
+    supportsMidConvoSystemMessages: 'withhold',
+    supportsMidConvoToolAdditions: 'withhold',
     sessionAffinityFormat: 'withhold',
 };
 /** Disposition of every `OpenAIResponsesCompat` field; a drift gate like the one above. */
@@ -193,6 +194,8 @@ const RESPONSES_COMPAT_GATE = {
     supportsAdditionalTools: 'withhold',
     supportsToolSearch: 'withhold',
     supportsExplicitPromptCacheMode: 'withhold',
+    supportsMidConvoSystemMessages: 'withhold',
+    supportsMidConvoEffort: 'withhold',
 };
 /** Disposition of every `AnthropicMessagesCompat` field; a drift gate like the one above. */
 const ANTHROPIC_COMPAT_GATE = {
@@ -204,13 +207,18 @@ const ANTHROPIC_COMPAT_GATE = {
     allowEmptySignature: 'offer',
     supportsStrictTools: 'offer',
     sendSessionAffinityHeaders: 'withhold',
-    supportsToolReferences: 'withhold',
+    sessionAffinityFormat: 'withhold',
+    supportsMidConvoSystemMessages: 'withhold',
+    supportsMidConvoToolChanges: 'withhold',
     supportsMidConvoEffort: 'withhold',
     allowedFallbackModels: 'withhold',
 };
 /** Disposition of every `BedrockCompat` field; a drift gate like the one above. */
 const BEDROCK_COMPAT_GATE = {
     supportsStrictMode: 'offer',
+};
+const MISTRAL_COMPAT_GATE = {
+    supportsMidConvoSystemMessages: 'withhold',
 };
 /**
  * The compat gate of every wire protocol a profile may configure.
@@ -228,6 +236,7 @@ const COMPAT_GATES = {
     'openai-codex-responses': RESPONSES_COMPAT_GATE,
     'anthropic-messages': ANTHROPIC_COMPAT_GATE,
     'bedrock-converse-stream': BEDROCK_COMPAT_GATE,
+    'mistral-conversations': MISTRAL_COMPAT_GATE,
 };
 /**
  * The compat gate of one resolved protocol. A `string` lookup rather than a
@@ -567,13 +576,16 @@ export function resolveRouteModels(request, validation = 'strict') {
         // the model's capability and stays out of request defaults.
         if (entry.maxTokens !== undefined)
             configuredMaxTokens.set(entry.id, entry.maxTokens);
+        const { compat: catalogCompat, ...catalogDefaults } = base ?? {};
         return {
             // The installed entry lays the floor, and the fields below override it.
             // Enumerating instead would silently drop every `Model` field this
             // package does not model — reasoning-level spellings, compatibility
             // quirks, model headers, and whatever a pi-ai upgrade adds next. Spread,
             // never enumerate.
-            ...base,
+            ...catalogDefaults,
+            // A catalog compat block describes its original wire protocol.
+            ...(base?.api === api && catalogCompat !== undefined ? { compat: catalogCompat } : {}),
             id: entry.id,
             name: entry.name ?? base?.name ?? entry.id,
             api,

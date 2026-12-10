@@ -205,6 +205,10 @@ export class ReactLoopAgent {
     readPublishedUserInput(operationId) {
         return this.inbox.publishedHistory().batch(operationId)?.users.map(user => user.message);
     }
+    readPendingPublishedNumericalSeed(triggerOperationId) {
+        const facts = this.inbox.publishedHistory();
+        return facts.trigger(triggerOperationId) ? undefined : facts.pendingNumericalSeed();
+    }
     async appendPublishedUserInput(input) {
         if (this.phase.kind !== 'idle' || this.inputDisposed || this.isolatedInput || this.programmaticTurnPoisoned
             || this.inputCompletionBlocked || this.openingCompletionBlocked)
@@ -218,7 +222,7 @@ export class ReactLoopAgent {
             history: () => this.inbox.publishedHistory(), hash: nativeInputSha256, flush: () => this.ctx.sessions.flush(this.session) }));
     }
     async triggerPublishedInput(input) {
-        const { operationId, assertCurrent } = input;
+        const { operationId, numericalSeed, assertCurrent } = input;
         if (this.phase.kind !== 'idle' || this.inputDisposed || this.isolatedInput || this.programmaticTurnPoisoned
             || this.inputCompletionBlocked || this.openingCompletionBlocked)
             return { kind: 'blocked', code: 'PUBLISHED_INPUT_BUSY' };
@@ -235,6 +239,10 @@ export class ReactLoopAgent {
                     if (facts.hasIncomplete())
                         return { kind: 'blocked', code: 'PUBLISHED_TRIGGER_BATCH_INCOMPLETE' };
                     const users = facts.pending();
+                    const pendingSeed = facts.pendingNumericalSeed(users)?.ref;
+                    if (pendingSeed?.userSeq !== numericalSeed?.userSeq || pendingSeed?.messageId !== numericalSeed?.messageId
+                        || pendingSeed?.messageSha256 !== numericalSeed?.messageSha256)
+                        return { kind: 'blocked', code: 'PUBLISHED_TRIGGER_NUMERICAL_SEED_CHANGED' };
                     if (!users.length)
                         return { kind: 'empty', code: 'PUBLISHED_TRIGGER_EMPTY' };
                     assertCurrent();
@@ -597,6 +605,28 @@ export class ReactLoopAgent {
     lookupInputOwnership(ref) { return this.inbox.lookupOwnership(ref); }
     lookupDurableInputWork(selector) {
         return this.inbox.lookupDurableWork(selector);
+    }
+    lookupProviderFailedInputWork(checkpoint) {
+        if (!this.inbox.matchesLatestProviderFailure(checkpoint))
+            return undefined;
+        const events = this.session.snapshotEvents(SessionLogOffset(checkpoint.firstStepStartSeq + 1));
+        let failureCode;
+        for (const event of events) {
+            if (event.type === 'assistant/message' || event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'step/start')
+                return undefined;
+            if (event.type === 'assistant/attempt') {
+                const final = event.data.stream.at(-1);
+                failureCode = event.data.turn === checkpoint.actualTurn && event.data.step === 1 && final?.type === 'chunk'
+                    && final.chunk.type === 'finish' && final.chunk.reason.kind === 'error' ? final.chunk.reason.failure.code : undefined;
+            }
+            if (event.type === 'turn/end') {
+                const reason = event.data.reason;
+                if (event.data.turn !== checkpoint.actualTurn || reason.kind !== 'error' || failureCode !== reason.error.code)
+                    return undefined;
+                return Object.freeze({ schemaVersion: 1, checkpoint, turnEndSeq: Number(event.seq), turnEndSha256: nativeInputSha256(event) });
+            }
+        }
+        return undefined;
     }
     /** Wake only work already owned by this inbox, never send or insert a message. */
     wakePending() {
@@ -1753,6 +1783,34 @@ export class ReactLoopAgent {
             return fail(signal.aborted ? 'INPUT_COMPLETION_REVOKED' : 'INPUT_COMPLETION_OPERATION_FAILED');
         }
     }
+    async retireProviderFailedWork(admission, end, signal) {
+        const hook = admission.registration.hook, checkpoint = admission.receipt;
+        if (hook.schemaVersion !== 2 || !hook.providerFailedWork || !checkpoint || admission.supplement)
+            return false;
+        const ownsFailure = () => !this.inputDisposed && admission.registration.active && this.inputAdmission === admission.registration;
+        try {
+            if (!ownsFailure())
+                return false;
+            const receipt = this.lookupProviderFailedInputWork(checkpoint);
+            if (!receipt || receipt.turnEndSeq !== end.seq)
+                return false;
+            if (!await this.ctx.sessions.flush(this.session) || !ownsFailure())
+                return false;
+            if (!await hook.providerFailedWork(receipt))
+                return false;
+            if (this.inputCompletion?.result.checkpoint === checkpoint) {
+                this.inputCompletion = undefined;
+                this.inputStopWork = undefined;
+            }
+            // A concurrent Stop owns future wake permission after the historical ACK.
+            if (ownsFailure() && !signal.aborted && !this.inputStop && this.phase.kind === 'running' && this.inbox.hasPending)
+                this.phase.wakeRequested = true;
+            return true;
+        }
+        catch {
+            return false;
+        }
+    }
     materialRequestOwner(decision) {
         const admission = decision.admission;
         if (admission?.registration.requestMaterial)
@@ -2448,10 +2506,6 @@ export class ReactLoopAgent {
                     result: Object.freeze({ status: turnEnds?.kind === 'completed' ? 'pending' : 'blocked',
                         checkpoint: currentAdmission.receipt,
                         ...(turnEnds?.kind === 'completed' ? {} : { code: 'INPUT_COMPLETION_TURN_NOT_COMPLETED' }) }) };
-                // Preserve the actual admission refusal for the owner's failure anchor.
-                // This terminal code only explains exits without a more specific notice.
-                if (turnEnds?.kind !== 'completed' && !this.inputAdmissionBlocked)
-                    this.blockInput(currentAdmission.registration, 'INPUT_COMPLETION_TURN_NOT_COMPLETED', 'final', currentAdmission.proposal, currentAdmission.claim);
             }
             else {
                 currentAdmission?.registration.nominations?.clear();
@@ -2477,6 +2531,14 @@ export class ReactLoopAgent {
                 if (requiresCompletion && currentAdmission)
                     this.blockInput(currentAdmission.registration, 'INPUT_COMPLETION_END_UNKNOWN', 'final', currentAdmission.proposal, currentAdmission.claim);
                 this.throwError(error);
+            }
+            if (requiresCompletion && currentAdmission?.receipt && turnEnds?.kind !== 'completed' && !this.inputAdmissionBlocked) {
+                // Only the failed work owner can retire a closed, unpublished attempt.
+                // Other noncompleted turns remain gated with their original refs.
+                const retired = turnEnds?.kind === 'error' && capturedEnd
+                    && await this.retireProviderFailedWork(currentAdmission, capturedEnd, signal);
+                if (!retired)
+                    this.blockInput(currentAdmission.registration, 'INPUT_COMPLETION_TURN_NOT_COMPLETED', 'final', currentAdmission.proposal, currentAdmission.claim);
             }
             if (requiresCompletion && currentAdmission && !currentAdmission.receipt) {
                 let refused = false;
@@ -3006,7 +3068,7 @@ export class ReactLoopAgent {
                 messageSha256: this.#ownedMaterialMessageSha256(message) })), protectedPrefixLength, insertions: anchored.insertions,
             ...plan.schemaVersion === 2 ? { messageTextProjections: plan.messageTextProjections } : {},
             ...plan.messageProjection ? { messageProjection: plan.messageProjection } : {},
-            ...plan.story?.sampling ? { requestLocalSampling: nativeStorySamplingBaseV1(config) } : {} });
+            ...plan.story?.sampling ? { requestLocalSampling: nativeStorySamplingBaseV1(config) } : {} }, new Set(plan.insertions.map(item => item.contributionRef)));
         return { surface: resolved.surface, seal: (plan) => {
                 const result = resolved.seal({ snapshot: plan.snapshot, plan: plan.plan }, plan.finalTextProjection);
                 for (const expected of anchored.resolutions) {

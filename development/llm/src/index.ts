@@ -32,7 +32,7 @@ import { resolveRetryPolicy } from './retry-policy.js'
 import type { ResolvedRetryPolicy } from './retry-policy.js'
 import { callConfigEquals,assertAgentLoopRequestCurrent,forwardAgentLoopRequestGuard } from './call-config.js'
 import type { LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.js'
-import { INVALID_CREDENTIAL_CODE } from './error.js'
+import { INVALID_CREDENTIAL_CODE, TOOL_INPUT_INVALID_JSON_CODE } from './error.js'
 import { LlmError } from './host-abi.js'
 export { LlmError, type LlmErrorOptions } from './host-abi.js'
 import { normalizeLlmFailure } from './adapter-failure.js'
@@ -405,8 +405,16 @@ export class LlmRuntime extends TypertRemoteService {
         throw new LlmError(`adapter metadata for provider "${provider}" must preserve its id and have a non-empty name`, 'INVALID_ADAPTER')
       }
       unique.add(provider)
-      const retryPolicy = adapter.providerRetryPolicy(provider)
+      const configuredRetry = adapter.providerRetryPolicy(provider)
         ?? resolveRetryPolicy(undefined, `llm: provider "${provider}" retryPolicy`)
+      // The more precise failure used to be reported as MALFORMED_RESPONSE.
+      // Keep explicit policies and their shared count for both error codes.
+      const retryPolicy = configuredRetry.mode === 'normal'
+        && configuredRetry.retryableCodes.includes('MALFORMED_RESPONSE')
+        && !configuredRetry.retryableCodes.includes(TOOL_INPUT_INVALID_JSON_CODE)
+        ? Object.freeze({ ...configuredRetry,
+          retryableCodes: Object.freeze([...configuredRetry.retryableCodes, TOOL_INPUT_INVALID_JSON_CODE]) })
+        : configuredRetry
       registrations.push({
         adapter,
         provider: { id: info.id, name: info.name },

@@ -61,8 +61,9 @@ import type {
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { ResolvedPiAiProviderProfile } from './config.js'
-import { positionRequestSystemMessages,toPiContext,toOrderedCompletionsInputV1,toOrderedCompletionsInputV2 } from './context.js'
-import type {PiImageRequestContext} from './context.js'
+import { anthropicRequestSystemMessages,positionRequestSystemMessages,toPiContext,
+  toOrderedCompletionsInputV1,toOrderedCompletionsInputV2 } from './context.js'
+import type {PiImageRequestContext,PiRequestSystemMode} from './context.js'
 import type {OrderedCompletionsInputV1,OrderedCompletionsTraceReceiptV1,
   OrderedCompletionsInputV2,OrderedCompletionsTraceReceiptV2} from 'dsh-nexttavern-pi-ai/api/openai-ordered-input'
 import type {OpenAICompletionsSimpleOptions} from 'dsh-nexttavern-pi-ai/api/openai-completions'
@@ -84,7 +85,21 @@ function supportsRequestMaterialText(profile:ResolvedPiAiProviderProfile,model:M
   const compat=(model as Model<'openai-completions'>).compat
   return compat?.supportsDeveloperRole===false&&compat.requiresAssistantAfterToolResult===false
     &&compat.requiresThinkingAsText===false&&compat.requiresReasoningContentOnAssistantMessages===false
-    &&compat.deferredToolsMode===undefined
+    &&compat.supportsMidConvoSystemMessages!==true&&compat.supportsMidConvoToolAdditions!==true
+}
+
+function requestSystemMode(api:Api):PiRequestSystemMode|undefined {
+  switch(api){
+    case 'openai-completions':return 'messages'
+    case 'openai-responses':case 'azure-openai-responses':case 'openai-codex-responses':return 'input'
+    case 'anthropic-messages':case 'google-generative-ai':case 'google-vertex':case 'pi-messages':return 'native'
+  }
+}
+
+function supportsSystemAtDepth(model:Model<Api>):boolean {
+  if(model.api==='anthropic-messages')return (model as Model<'anthropic-messages'>).compat?.supportsMidConvoSystemMessages===true
+  const mode=requestSystemMode(model.api)
+  return mode==='messages'||mode==='input'||model.api==='pi-messages'
 }
 
 /** The ordered entry has its own narrow protocol domain. Capability must
@@ -102,9 +117,9 @@ function supportsOrderedMaterial(profile:ResolvedPiAiProviderProfile,model:Model
     ||profile.reasoning!==undefined&&profile.reasoning!=='off'
     ||profile.transport!==undefined&&profile.transport!=='sse')return false
   const compat=(model as Model<'openai-completions'>).compat
-  return compat?.cacheControlFormat===undefined&&compat?.deferredToolsMode===undefined
+  return compat?.cacheControlFormat===undefined
     &&compat?.supportsOpenAIGrammarTools!==true&&compat?.zaiToolStream!==true
-    &&compat?.requiresToolResultName!==true&&model.samplingParams===undefined
+    &&compat?.requiresToolResultName!==true&&model.samplingParams===undefined&&model.samplingParamsByThinkingLevel===undefined
 }
 
 /** Material must preserve text and cannot cause the SDK to synthesize missing
@@ -390,7 +405,8 @@ export class PiAiAdapter extends LlmAdapter {
       requestMaterialText:{schemaVersion:1,
         user:materialText?'role-and-position':'unsupported',
         assistant:materialText?'role-and-position':'unsupported',
-        systemAtDepth:ordered||profile.requestMaterialSerialization===undefined?'role-and-position':'unsupported'},
+        systemAtDepth:(profile.requestMaterialSerialization===undefined?supportsSystemAtDepth(resolvedModel):ordered)
+          ?'role-and-position':'unsupported'},
       ...configuredMaxTokens === undefined ? {} : { defaultMaxTokens: configuredMaxTokens },
       ...reasoningInfo(resolvedModel, defaultLevel),
     }
@@ -485,8 +501,12 @@ export class PiAiAdapter extends LlmAdapter {
             maxBytes: profile.requestImageMaxBytes,
           },
         }
-      const context=ordered?undefined:imageContext===undefined?toPiContext(options,undefined,onReplayDegrade,hasSystem)
-        :await toPiContext({...options,signal:watchdog.signal},imageContext,onReplayDegrade,hasSystem)
+      const systemMode=hasSystem?requestSystemMode(model.api):undefined
+      let context=ordered?undefined:imageContext===undefined?toPiContext(options,undefined,onReplayDegrade,systemMode)
+        :await toPiContext({...options,signal:watchdog.signal},imageContext,onReplayDegrade,systemMode)
+      if(context&&hasSystem&&model.api==='anthropic-messages'){
+        context=anthropicRequestSystemMessages(context,supportsSystemAtDepth(model))
+      }
       const orderedInput=!ordered?undefined:profile.requestMaterialSerialization==='ordered-chat-v2'
         ?await toOrderedCompletionsInputV2({...options,signal:watchdog.signal},imageContext,onReplayDegrade)
         :await toOrderedCompletionsInputV1({...options,signal:watchdog.signal},imageContext,onReplayDegrade)
@@ -513,8 +533,8 @@ export class PiAiAdapter extends LlmAdapter {
         ...ordered||!(hasMaterial||usesNativeTransport&&guardedTransport)?{}:{onPayload:(payload:unknown)=>{
           assertCurrent()
           watchdog.signal.throwIfAborted()
-          if(!markers)return undefined
-          const result=positionRequestSystemMessages(payload,markers)
+          if(!markers||(systemMode!=='messages'&&systemMode!=='input'))return undefined
+          const result=positionRequestSystemMessages(payload,markers,systemMode)
           payloadReady=true
           return result
         }},

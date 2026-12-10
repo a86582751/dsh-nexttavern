@@ -5,7 +5,7 @@
  * @module dsh-llm-pi-ai/context
  */
 import { brandString } from '@deepseek-ai/dsh-brand';
-import { contentHasImage, IMAGE_OFFLOAD_REQUIRED_CODE, LlmError, offloadedImageText, projectOffloadedImages, requestImageHandleText, requiredImageOffload } from 'dsh-nexttavern-native-llm';
+import { contentHasImage, IMAGE_OFFLOAD_REQUIRED_CODE, LlmError, offloadedImageText, projectOffloadedImages, requestImageHandleText, requiredImageOffload, REQUEST_MATERIAL_ROLE_POSITION_REJECTED } from 'dsh-nexttavern-native-llm';
 import { randomUUID } from 'node:crypto';
 import { toPiAssistant, assertPiRequestProjectionV1 } from './replay.js';
 import { requestImageDimensions } from '@deepseek-ai/dsh-attachment';
@@ -123,6 +123,37 @@ function splitSystemPrompt(options) {
     const text = flattenText(first);
     return { systemPrompt: text.length > 0 ? text : undefined, messages: options.messages.slice(1) };
 }
+/** Anthropic places leading instructions in `system` and only allows later
+ * instructions at complete user-to-assistant boundaries on supported models. */
+export function anthropicRequestSystemMessages(context, supportsMidConversation) {
+    const { messages } = context;
+    const prefix = context.systemPrompt ? [context.systemPrompt] : [];
+    let first = 0;
+    for (; first < messages.length; first++) {
+        const message = messages[first];
+        if (message.role !== 'system')
+            break;
+        const text = typeof message.content === 'string' ? message.content : message.content.map(part => part.text).join('\n');
+        prefix.push(text);
+    }
+    let previous;
+    for (let index = first; index < messages.length; index++) {
+        const message = messages[index];
+        if (message.role === 'system') {
+            if (messages[index + 1]?.role === 'system')
+                continue;
+            const next = messages[index + 1]?.role;
+            if (!supportsMidConversation || (previous !== 'user' && previous !== 'toolResult') || next !== undefined && next !== 'assistant') {
+                throw new LlmError('Anthropic Messages cannot represent the selected system insertion position', REQUEST_MATERIAL_ROLE_POSITION_REJECTED);
+            }
+        }
+        else
+            previous = message.role;
+    }
+    if (first === 0)
+        return context;
+    return { ...context, systemPrompt: prefix.join('\n\n'), messages: messages.slice(first) };
+}
 function piContext(systemPrompt, options, messages, requestSystemMessages) {
     const tools = toolsOf(options);
     return {
@@ -141,12 +172,16 @@ function appendAssistant(message, messages, toolNames, onReplayDegrade) {
     messages.push(assistant);
 }
 /** Append the system and assistant roles both context builders treat identically; true when consumed. */
-function appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade, requestSystemMessages) {
+function appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade, systemMode, requestSystemMessages) {
     if (message.role === 'system') {
         const text = flattenText(message);
         if (message.source?.kind === 'request-material') {
+            if (systemMode === 'native') {
+                messages.push({ role: 'system', content: text, timestamp: 0 });
+                return true;
+            }
             if (!requestSystemMessages)
-                throw new LlmError('pi-ai cannot retain system role at a request-only depth', 'REQUEST_MATERIAL_ROLE_POSITION_UNSUPPORTED');
+                throw new LlmError('The provider protocol has no system-message insertion mapping', REQUEST_MATERIAL_ROLE_POSITION_REJECTED);
             // The existing serializer owns replay and tool handling. The transport
             // hook replaces this opaque text before any model request may leave.
             const marker = `__nexttavern_system_${randomUUID()}__`;
@@ -165,17 +200,17 @@ function appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade, 
     }
     return false;
 }
-function textOnlyContext(options, onReplayDegrade, systemAtDepth = false) {
+function textOnlyContext(options, onReplayDegrade, systemMode) {
     assertSupportedHistory(options.messages);
     const split = splitSystemPrompt(options);
     const toolNames = new Map();
     const messages = [];
-    const requestSystemMessages = systemAtDepth ? new Map() : undefined;
+    const requestSystemMessages = systemMode === 'messages' || systemMode === 'input' ? new Map() : undefined;
     for (const message of split.messages) {
         if (contentHasImage(message.content)) {
             throw new LlmError('pi-ai image conversion requires the durable attachment service', 'UNSUPPORTED_CONTENT');
         }
-        if (appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade, requestSystemMessages))
+        if (appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade, systemMode, requestSystemMessages))
             continue;
         if (message.role === 'tool') {
             messages.push(toolResultOf(message, toolNames, flattenText(message)));
@@ -189,12 +224,12 @@ function textOnlyContext(options, onReplayDegrade, systemAtDepth = false) {
 function requestImageTarget(ref, budget) {
     return { ...requestImageDimensions(ref.width, ref.height, budget.maxPixels), maxBytes: budget.maxBytes };
 }
-export function toPiContext(options, images, onReplayDegrade, systemAtDepth = false) {
+export function toPiContext(options, images, onReplayDegrade, systemMode) {
     return images === undefined
-        ? textOnlyContext(options, onReplayDegrade, systemAtDepth)
-        : toPiContextWithImages(options, images, onReplayDegrade, systemAtDepth);
+        ? textOnlyContext(options, onReplayDegrade, systemMode)
+        : toPiContextWithImages(options, images, onReplayDegrade, systemMode);
 }
-async function toPiContextWithImages(options, images, onReplayDegrade, systemAtDepth = false) {
+async function toPiContextWithImages(options, images, onReplayDegrade, systemMode) {
     assertSupportedHistory(options.messages);
     const split = splitSystemPrompt(options);
     const prepared = await prepareImageHistory(split.messages, options.signal, images);
@@ -202,9 +237,9 @@ async function toPiContextWithImages(options, images, onReplayDegrade, systemAtD
     const { resolveImageAccess } = images;
     const toolNames = new Map();
     const messages = [];
-    const requestSystemMessages = systemAtDepth ? new Map() : undefined;
+    const requestSystemMessages = systemMode === 'messages' || systemMode === 'input' ? new Map() : undefined;
     for (const message of exactMessages) {
-        if (appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade, requestSystemMessages))
+        if (appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade, systemMode, requestSystemMessages))
             continue;
         if (message.role === 'tool') {
             messages.push(toolResultOf(message, toolNames, userContent(message.content, requestImages, resolveImageAccess)));
@@ -215,58 +250,54 @@ async function toPiContextWithImages(options, images, onReplayDegrade, systemAtD
     }
     return piContext(split.systemPrompt, options, messages, requestSystemMessages);
 }
-/** Restore exact system messages in the protocol's finished request body. */
-export function positionRequestSystemMessages(payload, markers) {
-    if (payload && typeof payload === 'object' && 'context' in payload && payload.context && typeof payload.context === 'object')
-        return { ...payload, context: positionRequestSystemMessages(payload.context, markers) };
-    if (payload && typeof payload === 'object')
-        for (const field of ['messages', 'contents', 'input']) {
-            const collection = payload[field];
-            if (!Array.isArray(collection))
-                continue;
-            const seen = new Set();
-            const replace = (value) => {
-                if (typeof value !== 'string' || !markers.has(value))
-                    return undefined;
-                if (seen.has(value))
-                    throw new LlmError('The provider serializer duplicated a request message', 'REQUEST_MATERIAL_SERIALIZATION_UNAVAILABLE');
-                seen.add(value);
-                return markers.get(value);
-            };
-            const output = collection.flatMap((item) => {
-                if (!item || typeof item !== 'object')
-                    return [item];
-                const message = item;
-                if (message.role !== 'user')
-                    return [message];
-                const key = 'parts' in message ? 'parts' : 'content';
-                const content = message[key];
-                if (typeof content === 'string') {
-                    const text = replace(content);
-                    return [text === undefined ? message : { ...message, role: 'system', [key]: text }];
-                }
-                if (!Array.isArray(content))
-                    return [message];
-                const ordered = [];
-                let start = 0;
-                for (const [index, part] of content.entries()) {
-                    const text = replace(part?.text);
-                    if (text === undefined)
-                        continue;
-                    if (index > start)
-                        ordered.push({ ...message, [key]: content.slice(start, index) });
-                    ordered.push({ ...message, role: 'system', [key]: [{ ...part, text }] });
-                    start = index + 1;
-                }
-                if (start === 0)
-                    return [message];
-                if (start < content.length)
-                    ordered.push({ ...message, [key]: content.slice(start) });
-                return ordered;
-            });
-            if (seen.size === markers.size)
-                return { ...payload, [field]: output };
-        }
+/** OpenAI's wire accepts positioned system messages even when Pi's model catalog collapses them. */
+export function positionRequestSystemMessages(payload, markers, field) {
+    if (payload && typeof payload === 'object') {
+        const collection = payload[field];
+        if (!Array.isArray(collection))
+            throw new LlmError('The provider serializer did not emit ' + field, 'REQUEST_MATERIAL_SERIALIZATION_UNAVAILABLE');
+        const seen = new Set();
+        const replace = (value) => {
+            if (typeof value !== 'string' || !markers.has(value))
+                return undefined;
+            if (seen.has(value))
+                throw new LlmError('The provider serializer duplicated a request message', 'REQUEST_MATERIAL_SERIALIZATION_UNAVAILABLE');
+            seen.add(value);
+            return markers.get(value);
+        };
+        const output = collection.flatMap((item) => {
+            if (!item || typeof item !== 'object')
+                return [item];
+            const message = item;
+            if (message.role !== 'user')
+                return [message];
+            const content = message.content;
+            if (typeof content === 'string') {
+                const text = replace(content);
+                return [text === undefined ? message : { ...message, role: 'system', content: text }];
+            }
+            if (!Array.isArray(content))
+                return [message];
+            const ordered = [];
+            let start = 0;
+            for (const [index, part] of content.entries()) {
+                const text = replace(part?.text);
+                if (text === undefined)
+                    continue;
+                if (index > start)
+                    ordered.push({ ...message, content: content.slice(start, index) });
+                ordered.push({ ...message, role: 'system', content: [{ ...part, text }] });
+                start = index + 1;
+            }
+            if (start === 0)
+                return [message];
+            if (start < content.length)
+                ordered.push({ ...message, content: content.slice(start) });
+            return ordered;
+        });
+        if (seen.size === markers.size)
+            return { ...payload, [field]: output };
+    }
     throw new LlmError('The provider serializer did not retain the history location of a system message', 'REQUEST_MATERIAL_SERIALIZATION_UNAVAILABLE');
 }
 /** Shared controlled image preparation. Each serializer keeps its own ordered

@@ -309,7 +309,7 @@ function validateBase(input: NativeMaterialStructureInputV1): void {
     nodeIndex++
   }
 }
-function canonicalInsertions(raw: readonly NativeMaterialInsertionV1[]): readonly NativeMaterialInsertionV1[] {
+function canonicalInsertions(raw: readonly NativeMaterialInsertionV1[]): NativeMaterialInsertionV1[] {
   if (raw.length > limits.insertions) fail('DATA_LIMIT', 'insertions')
   let totalBytes = 0
   const identities = new Set<string>()
@@ -335,8 +335,8 @@ function canonicalInsertions(raw: readonly NativeMaterialInsertionV1[]): readonl
 }
 /** Only the canonical adjacent tool-result group is supported. An orphan,
  * duplicate, missing result or intervening message is not guessed into a group. */
-function forbiddenToolBoundaries(base: readonly Message[]): ReadonlySet<number> {
-  const forbidden = new Set<number>()
+function toolGroupStarts(base: readonly Message[]): ReadonlyMap<number,number> {
+  const starts = new Map<number,number>()
   const globallySeen = new Set<string>()
   for (let index = 0; index < base.length; index++) {
     const message = base[index]
@@ -360,12 +360,12 @@ function forbiddenToolBoundaries(base: readonly Message[]): ReadonlySet<number> 
       if (!result || result.role !== 'tool' || !pending.delete(result.toolCallId)) {
         fail('TOOL_GROUP_UNSUPPORTED', `base[${callIndex}].results`)
       }
-      forbidden.add(index)
+      starts.set(index,callIndex)
     }
   }
-  return forbidden
+  return starts
 }
-function resolveStructure(input:NativeMaterialStructureInputV1) {
+function resolveStructure(input:NativeMaterialStructureInputV1, liveDepths?:ReadonlySet<string>) {
   validateBase(input)
   if(input.requestLocalSampling) {
     const local=input.requestLocalSampling
@@ -398,10 +398,34 @@ function resolveStructure(input:NativeMaterialStructureInputV1) {
       fail('MATERIAL_MISMATCH','projection.output')
     projected.set(target.id,message)
   }
-  const forbidden = insertions.length > 0 ? forbiddenToolBoundaries(input.baseMessages) : new Set<number>()
-  const located = insertions.map((item, insertionOrdinal) => {
-    const baseIndex = Math.max(input.protectedPrefixLength, input.baseMessages.length - item.requestedDepth)
-    if (forbidden.has(baseIndex)) fail('TOOL_GROUP_SPLIT', `insertions[${insertionOrdinal}]`)
+  const starts = insertions.length > 0 ? toolGroupStarts(input.baseMessages) : undefined
+  const chatBoundaries=starts?.size&&liveDepths?.size?[input.baseMessages.length]:undefined
+  if(chatBoundaries&&starts) {
+    // SillyTavern applies chat depth before expanding one assistant invocation
+    // row into its provider messages. Count the whole tool group as one row.
+    for(let end=input.baseMessages.length;end>input.protectedPrefixLength;) {
+      const start=starts.get(end-1)??end-1
+      if(start<input.protectedPrefixLength)break
+      chatBoundaries.push(start)
+      end=start
+    }
+  }
+  const located = insertions.map((original, insertionOrdinal) => {
+    let item=original
+    let baseIndex = Math.max(input.protectedPrefixLength, input.baseMessages.length - item.requestedDepth)
+    if(chatBoundaries&&liveDepths?.has(item.contributionRef)) {
+      const requested=chatBoundaries[item.requestedDepth],oldest=chatBoundaries.at(-1)!
+      if(requested===undefined&&oldest!==input.protectedPrefixLength)
+        fail('TOOL_GROUP_SPLIT', `insertions[${insertionOrdinal}]`)
+      const resolved=requested??oldest
+      if(resolved!==baseIndex) {
+        // Retain the physical depth needed by the strict archive replay.
+        baseIndex=resolved
+        item={...item,requestedDepth:input.baseMessages.length-baseIndex}
+        insertions[insertionOrdinal]=item
+      }
+    }
+    if(starts?.has(baseIndex))fail('TOOL_GROUP_SPLIT', `insertions[${insertionOrdinal}]`)
     const row:StructureRow={role:item.requestedRole,content:[{type:'text',text:item.renderedText}],
       provenance:{kind:'insertion',contributionRef:item.contributionRef,sourceSha256:item.sourceSha256},
       seal:(inputSha,content)=>({id:brandString<Message['id']>(`native-material-${inputSha}-${insertionOrdinal}`),
@@ -498,9 +522,9 @@ function materialize(input:NativeRequestMaterialPlanInputV1|NativeRequestMateria
 }
 /** The live draft holds only Native-owned structure; final refs never enter
  * text coordinates and no generated message identity exists before sealing. */
-export function prepareNativeMaterialTextV1(input:NativeMaterialStructureInputV1) {
+export function prepareNativeMaterialTextV1(input:NativeMaterialStructureInputV1, liveDepths?:ReadonlySet<string>) {
   const owned=ownedData(input,'structure') as unknown as NativeMaterialStructureInputV1,
-    structure=resolveStructure(owned),surface=structureSurface(structure.rows)
+    structure=resolveStructure(owned,liveDepths),surface=structureSurface(structure.rows)
   return Object.freeze({surface,seal:(refs:{readonly snapshot:NativeMaterialDataRefV1;readonly plan:NativeMaterialDataRefV1},
     finalTextProjection?:NativeMaterialFinalTextProjectionV1)=>sealStructure({...owned,...refs,
       ...finalTextProjection?{finalTextProjection}:{}},structure)})
