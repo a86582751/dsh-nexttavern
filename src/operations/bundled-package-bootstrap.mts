@@ -236,7 +236,7 @@ const runtimeComponentKey=(ref:ReleasedComponentRef)=>ref.name+'\0'+ref.generati
  * arbitrary installed package. Returned modules remain inside the root bundle:
  * pinning a future profile resolution must not switch a running process's graph.
  */
-export function inspectBundledPackages(productRoot: string, hostAnchor: string, resolveManifest?: PeerManifestResolver) {
+function inspectBundle(productRoot: string, hostAnchor: string, resolveManifest?: PeerManifestResolver) {
   const identity = readBundleIdentity(productRoot)
   const hostManifest = fs.realpathSync(hostAnchor)
   const ownedNames = new Set(identity.packages.map(spec => spec.name))
@@ -296,7 +296,44 @@ export function inspectBundledPackages(productRoot: string, hostAnchor: string, 
     verifyPeers(metadataPath,metadata,hostManifest,identity.rootManifest,ownedNames,resolveManifest,peerManifests)
     return {...spec,source}
   })
-  return {productRoot: identity.productRoot, version: identity.version, packages, bundles,historicalComponents}
+  return {identity,bundle:{productRoot: identity.productRoot, version: identity.version, packages, bundles,historicalComponents}}
+}
+
+export function inspectBundledPackages(productRoot: string, hostAnchor: string, resolveManifest?: PeerManifestResolver) {
+  return inspectBundle(productRoot,hostAnchor,resolveManifest).bundle
+}
+
+export interface BundledRuntimeActivation {
+  owns(binding:ReleasedRuntimeComponent,source:string):boolean
+}
+const activeRuntimeBundles=new WeakMap<object,{root:string;admission:BundledRuntimeActivation}>()
+
+/** Remember the Loader's verified private tree only for this live activation.
+ * Installation receipts and inventory-only reads cannot create this proof. */
+export function admitBundledRuntimeActivation(profile:object,productRoot:string,hostAnchor:string,
+  resolveManifest?:PeerManifestResolver):()=>void {
+  const {identity,bundle}=inspectBundle(productRoot,hostAnchor,resolveManifest)
+  const current=new Map(bundle.packages.map(row=>[row.name,row.source])),
+    historical=new Map(bundle.historicalComponents.map(row=>[row.path,row.source]))
+  const components=new Map([...identity.runtimeComponents].map(([key,component])=>[key,{
+    component,source:component.path?historical.get(component.path):current.get(component.name),
+  }]))
+  const active={root:identity.productRoot,admission:Object.freeze({owns(binding:ReleasedRuntimeComponent,source:string) {
+    if(activeRuntimeBundles.get(profile)!==active)return false
+    const verified=components.get(runtimeComponentKey(binding))
+    return verified?.source===source&&verified.component.version===binding.version
+      &&verified.component.factory===binding.factory&&verified.component.path===binding.path
+      &&JSON.stringify(verified.component.dependencies)===JSON.stringify(binding.dependencies)
+  }})}
+  activeRuntimeBundles.set(profile,active)
+  return ()=>{
+    if(activeRuntimeBundles.get(profile)===active)activeRuntimeBundles.delete(profile)
+  }
+}
+
+export function bundledRuntimeActivation(profile:object|undefined,productRoot:string):BundledRuntimeActivation|undefined {
+  const active=profile?activeRuntimeBundles.get(profile):undefined
+  return active?.root===productRoot?active.admission:undefined
 }
 
 /**

@@ -9,7 +9,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url'
 import {isDeepStrictEqual} from 'node:util'
 import {capture, composition, loaderEntry, PRODUCT_ENTRY, productWanted, providerDisabledExpression,
   type CompositionState, type ProfilePlan} from './nexttavern-entry-policy.mjs'
-import {inspectBundledPackages} from './bundled-package-bootstrap.mjs'
+import {admitBundledRuntimeActivation} from './bundled-package-bootstrap.mjs'
 import {bindPackagePreparation, createOwnedPackagePreparation, relinkPreparedReferences,
   type PackagePreparationScheduler} from './nexttavern-package-preparation.mjs'
 import {createOwnedMarketInstallation} from './nexttavern-market.mjs'
@@ -65,6 +65,7 @@ export default class NextTavernEntry extends EntryTree {
   private epoch = 0
   private modules = new Map<string,string>()
   private hostFiber?: Fiber
+  private releaseRuntimeAdmission?:()=>void
   private settingsBridge?: SettingsBridge
   private preparation?: PackagePreparationScheduler
   private market?: PackagePreparationScheduler
@@ -297,7 +298,9 @@ export default class NextTavernEntry extends EntryTree {
       // durable pin preparation must not be awaited from this reload lifecycle.
       if (productMetadata.bundleDependencies) {
         const packages = this.ctx.get('pluginPackages')
-        inspectBundledPackages(productRoot, this.ctx.profileContext.installAnchor,
+        this.releaseRuntimeAdmission?.()
+        this.releaseRuntimeAdmission=admitBundledRuntimeActivation(this.ctx.profileContext,productRoot,
+          this.ctx.profileContext.installAnchor,
           packages ? (name, parentURL) => packages.packageOf(name, parentURL)?.manifestPath : undefined)
       }
       const rows = this.rows()
@@ -391,6 +394,8 @@ export default class NextTavernEntry extends EntryTree {
 
   async stop(): Promise<void> {
     if (this.stopping) return this.stopping
+    this.releaseRuntimeAdmission?.()
+    this.releaseRuntimeAdmission=undefined
     if (this.released) return
     this.epoch += 1
     // Cancel a preparation that has not started, so a stopping product never
