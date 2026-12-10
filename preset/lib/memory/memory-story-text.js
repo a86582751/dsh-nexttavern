@@ -1,6 +1,6 @@
 // Generated from runtime/alpha3/src/memory/memory-story-text.ts; edit the TypeScript source.
 import { createHash } from 'node:crypto';
-import { selectedStoryHistorySnapshot, historySourceKeys, queryStoryHistory, readStoryHistory, importManagementInputs } from './memory-history.js';
+import { selectedStoryHistorySnapshot, historySourceKeys, queryStoryHistory, readStoryHistory, StoryHistoryEntryUnavailable, importManagementInputs } from './memory-history.js';
 import { projectStoryEvent } from '../core/roleplay-message-view.js';
 import { storyProseOmissions } from '../core/roleplay-reader-narrative-display.js';
 import { sessionEvents, sessionHistoryCut } from '../core/session-history.js';
@@ -406,7 +406,7 @@ export function queryRetrievalRows(rows, sessionId, options = {}) {
 export function readRetrievalRows(rows, options = {}) {
     const seq = Number.isSafeInteger(options.seq) ? Number(options.seq) : null, row = rows.find(item => item.seq === seq);
     if (!row)
-        throw new Error('历史条目不属于当前选中分支');
+        throw new StoryHistoryEntryUnavailable();
     const offset = Number.isSafeInteger(options.offset) ? Math.max(0, Number(options.offset)) : 0, budget = bounds(options.maxChars, 12000, 60000);
     let start = 0, cursor = 0;
     while (start < row.spans.length && row.spans[start].end <= offset) {

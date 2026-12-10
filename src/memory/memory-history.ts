@@ -25,7 +25,8 @@ export interface StoryEvent {
     compactionId?: unknown
     error?: unknown
     shadowedSeqs?: unknown
-    source?: { kind?: string; stage?: string; form?: string; jobKind?: string; storySeq?: unknown; turn?: unknown; compactionId?: unknown }
+    source?: { kind?: string; stage?: string; form?: string; jobKind?: string; storySeq?: unknown; turn?: unknown;
+      compactionId?: unknown; authorPublication?:{readonly messageData?:unknown} }
   }
   sourceEventSeqs?: unknown
   surfaceOp?: StorySurfaceOp
@@ -376,7 +377,13 @@ export function createSelectedCanonicalChatCursor(options:{
   function eligible(seq:number):CanonicalChatEntry|undefined {
     if(!selected.has(seq))return
     const event=eventAt(seq),item=itemAt(seq)
-    if(!event||!item||item.row.turn===null||!item.row.text.trim()||management(seq))return
+    if(!event||!item||!item.row.text.trim()||management(seq))return
+    if(item.row.turn===null) {
+      // A Helper may publish a complete user floor before starting a turn.
+      // The Native surface already has this message; triggering does not append it again.
+      return options.includeOpenUsers!==false&&event.type==='user/message'&&event.data?.source?.kind==='user'
+        &&event.data.source.authorPublication?.messageData!==undefined?item:undefined
+    }
     if(event.type==='user/message')return event.data?.source?.kind==='user'
       &&(options.includeOpenUsers!==false||isCompletedTurnEnd(nativeTurnEnds.get(item.row.turn))||provedTurns.has(item.row.turn))?item:undefined
     return event.data?.interrupted!==true&&canonical.get(Number(event.data?.turn))===seq?item:undefined
@@ -629,8 +636,10 @@ function selectedCanonicalHistory(session: StorySession,includeOpenUsers:boolean
   }).filter((event): event is StoryEvent => {
     if (!isStoryEvent(event, canonical, management)) return false
     const turn = originalTurn(event)
-    return turn !== null && (completed.has(turn) || afterStory.turns.has(turn)
-      ||includeOpenUsers&&event.type==='user/message')
+    if(turn===null)return includeOpenUsers&&event.type==='user/message'
+      &&event.data?.source?.authorPublication?.messageData!==undefined
+    return completed.has(turn) || afterStory.turns.has(turn)
+      ||includeOpenUsers&&event.type==='user/message'
   }).map((event) => ({
     id: `${session.id}:${event.seq}`,
     seq: event.seq,
@@ -714,12 +723,17 @@ export function queryStoryHistory(session: StorySession,
     nextBeforeSeq: candidates.length > results.length ? results[0]?.seq ?? null : null }
 }
 
+export class StoryHistoryEntryUnavailable extends Error {
+  readonly code = 'STORY_HISTORY_ENTRY_UNAVAILABLE'
+  constructor() {super('历史条目不属于当前选中分支')}
+}
+
 export function readStoryHistory(session: StorySession,
   { seq, offset = 0, maxChars = 12000, scope = 'story' }: ReadOptions = {},
   storyRows?:readonly Readonly<StoryRow>[]) {
   const rows=scope==='story'&&storyRows?storyRows:queryHistoryRows(session,scope)
   const entry = rows.find((entry) => entry.seq === durableSeq(seq))
-  if (!entry) throw new Error('历史条目不属于当前选中分支')
+  if (!entry) throw new StoryHistoryEntryUnavailable()
   const start = Math.max(0, Math.min(entry.text.length, Number.isSafeInteger(offset) ? Number(offset) : 0))
   const budget = Math.max(256, Math.min(60000, Number(maxChars) || 12000))
   const end = Math.min(entry.text.length, start + budget)
