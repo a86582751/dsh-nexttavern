@@ -7,6 +7,32 @@ import { AUTHOR_NATIVE_MVU_HOOK_EVENTS } from './author-native-mvu-hook-types.js
 const sameBinding = (left, right) => left.browserSessionId === right.browserSessionId && left.generation === right.generation
     && left.sessionId === right.sessionId && left.programSha256 === right.programSha256;
 function fail(code) { throw Error(code); }
+export const AUTHOR_BROWSER_READER_WAIT_MS = 30_000;
+const AUTHOR_BROWSER_CALLBACK_WAIT_MS = 30_000;
+/** Reader discovery can wait across attachment and registration. This timer
+ * belongs only to that wait, so material capture and guest execution get no charge. */
+export async function waitForAuthorBrowserReader(signal, wait) {
+    signal.throwIfAborted();
+    const deadline = new AbortController(), combined = AbortSignal.any([signal, deadline.signal]);
+    const timer = setTimeout(() => deadline.abort(Error('BROWSER_GENERATION_READER_REQUIRED')), AUTHOR_BROWSER_READER_WAIT_MS);
+    try {
+        return await wait(combined);
+    }
+    catch (error) {
+        if (combined.aborted && combined.reason === deadline.signal.reason)
+            throw combined.reason;
+        throw error;
+    }
+    finally {
+        clearTimeout(timer);
+    }
+}
+function waitForAuthorBrowserCallback(signal, stop) {
+    const abort = () => stop('BROWSER_GENERATION_CANCELLED');
+    const timer = setTimeout(() => stop('BROWSER_GENERATION_CALLBACK_DEADLINE'), AUTHOR_BROWSER_CALLBACK_WAIT_MS);
+    signal.addEventListener('abort', abort, { once: true });
+    return () => { clearTimeout(timer); signal.removeEventListener('abort', abort); };
+}
 export function createRoleplayAuthorBrowserGeneration(options) {
     let closed = false, waiter, pending;
     let latestRegistrations = [], latestRegistrationRevision;
@@ -99,30 +125,27 @@ export function createRoleplayAuthorBrowserGeneration(options) {
         if (!realms.has(input.realmId) || input.resource.browserSessionId !== options.binding.browserSessionId
             || input.resource.generation !== options.binding.generation)
             fail('AUTHOR_NATIVE_INJECTION_FILTER_SOURCE_CHANGED');
-        while (!waiter) {
-            await new Promise((resolve, reject) => {
-                const abort = () => { readerArrivals.delete(arrival); reject(Error('BROWSER_GENERATION_CANCELLED')); };
-                const arrival = { resolve: () => { signal.removeEventListener('abort', abort); resolve(); },
-                    reject: (error) => { signal.removeEventListener('abort', abort); reject(error); } };
-                readerArrivals.add(arrival);
-                signal.addEventListener('abort', abort, { once: true });
-            });
-            assertCurrent();
-            signal.throwIfAborted();
-        }
+        const reader = waiter ?? await waitForAuthorBrowserReader(signal, awaitReader);
+        assertCurrent();
+        signal.throwIfAborted();
+        if (reader !== waiter)
+            fail('BROWSER_GENERATION_READER_UNAVAILABLE');
         if (pending || hook || filterCall)
             fail('BROWSER_GENERATION_BUSY');
         const invocation = { ...input, schemaVersion: 1,
             encoding: 'author-native-injection-filter-invocation-v1', invocationId: randomUUID(), binding: options.binding };
-        const reader = waiter;
         waiter = undefined;
         reader.cleanup();
         const result = new Promise((resolve, reject) => {
-            const abort = () => { if (filterCall !== value)
-                return; filterCall = undefined; value.cleanup(); reject(Error('BROWSER_GENERATION_CANCELLED')); };
-            const value = { invocation, sourceData, resolve, reject, cleanup: () => signal.removeEventListener('abort', abort) };
+            const cleanup = waitForAuthorBrowserCallback(signal, code => {
+                if (filterCall !== value)
+                    return;
+                filterCall = undefined;
+                value.cleanup();
+                reject(Error(code));
+            });
+            const value = { invocation, sourceData, resolve, reject, cleanup };
             filterCall = value;
-            signal.addEventListener('abort', abort, { once: true });
         });
         reader.resolve(invocation);
         return result;
@@ -173,18 +196,18 @@ export function createRoleplayAuthorBrowserGeneration(options) {
             fail('BROWSER_GENERATION_CAPTURE_CHANGED');
         const invocation = Object.freeze({ schemaVersion: 1,
             encoding: 'author-native-generation-invocation-v1', invocationId: randomUUID(),
-            binding: options.binding, registrations: reader.registrations.filter(row => row.event === 'GENERATION_AFTER_COMMANDS'), ...input });
+            binding: options.binding, registrations: reader.registrations.filter(row => row.event === 'GENERATION_AFTER_COMMANDS'),
+            snapshot: input.snapshot });
         const result = new Promise((resolve, reject) => {
-            const abort = () => {
+            const cleanup = waitForAuthorBrowserCallback(signal, code => {
                 if (pending !== value)
                     return;
                 pending = undefined;
                 value.cleanup();
-                reject(Error('BROWSER_GENERATION_CANCELLED'));
-            };
-            const value = { invocation, sourceData, resolve, reject, cleanup: () => signal.removeEventListener('abort', abort) };
+                reject(Error(code));
+            });
+            const value = { invocation, capture: input.capture, sourceData, resolve, reject, cleanup };
             pending = value;
-            signal.addEventListener('abort', abort, { once: true });
         });
         waiter = undefined;
         reader.cleanup();
@@ -207,19 +230,14 @@ export function createRoleplayAuthorBrowserGeneration(options) {
         }
         return waiter;
     }
-    async function prepareHook(request, signal) {
+    function prepareHook(request, signal) {
         // Native's closing owner supplies this stage's current graph. Its earlier
         // snapshot may have expired while the same Source realm remains live.
-        assertSourceCurrent();
+        if (!hasReader())
+            return undefined;
         signal.throwIfAborted();
         const event = AUTHOR_NATIVE_MVU_HOOK_EVENTS[request.stage];
-        if (!latestRegistrations.some(row => row.event === event))
-            return undefined;
-        // The previous completion and the next long-poll cross HTTP separately.
-        // A known listener waits for the same Reader's next admitted poll.
-        const reader = await awaitReader(signal);
-        if (pending || hook || filterCall)
-            fail('BROWSER_GENERATION_BUSY');
+        const reader = waiter;
         const callbacks = reader.registrations.filter(row => row.event === event);
         if (!callbacks.length)
             return undefined;
@@ -363,7 +381,7 @@ export function createRoleplayAuthorBrowserGeneration(options) {
         }
         const body = { schemaVersion: 1, encoding: 'author-native-generation-output-v1',
             authority: 'consumer-data-only', invocationId: invocation.invocationId, programSha256: options.program.programSha256,
-            captureSha256: invocation.capture.captureSha256, effects: Object.freeze(effects.map(effect => Object.freeze(effect))),
+            captureSha256: value.capture.captureSha256, effects: Object.freeze(effects.map(effect => Object.freeze(effect))),
             callbacksExecuted: raw.callbackIds.length, ...libraryReads.length ? { libraryReads } : {} };
         const output = Object.freeze({ ...body, outputSha256: recordSha256(body) });
         producedPrompts ||= output.effects.some(effect => effect.kind === 'inject' && effect.prompts.length > 0);
@@ -424,17 +442,19 @@ export function createRoleplayAuthorBrowserGeneration(options) {
             stage.reject?.(Error('BROWSER_GENERATION_RESOURCE_RETIRED'));
         }
     }
+    const readerStatus = () => sourceCurrent() ? (waiter && !hook ? 'polling' : 'idle') : undefined;
+    const hasReader = () => readerStatus() === 'polling';
+    const hasHookListener = (stage) => latestRegistrations.some(row => row.event === AUTHOR_NATIVE_MVU_HOOK_EVENTS[stage]);
     return { wait, updateRegistrations(binding, input, revision) {
             assertBinding(binding, assertSourceCurrent);
             if (revision === undefined)
                 fail('BROWSER_GENERATION_REGISTRATION_INVALID');
             acceptRegistrations(input, revision);
         }, awaitReader, invoke, complete, invokeFilter, completeFilter, retireFilterCallbacks,
-        prepareHook, completeHook, dispose, retireResource,
-        hookInterests: () => sourceCurrent() ?
-            Object.keys(AUTHOR_NATIVE_MVU_HOOK_EVENTS)
-                .filter((stage) => stage !== 'initialized' && stage !== 'before-message-update'
-                && latestRegistrations.some(row => row.event === AUTHOR_NATIVE_MVU_HOOK_EVENTS[stage])) : [],
+        prepareHook, completeHook, dispose, retireResource, hasHookListener, readerStatus,
+        hookInterests: () => Object.keys(AUTHOR_NATIVE_MVU_HOOK_EVENTS)
+            .filter((stage) => stage !== 'initialized' && stage !== 'before-message-update'
+            && hasHookListener(stage)),
         sourceDataFor: (realmId) => {
             const filter = filterCall;
             if (filter?.sourceData && filter.invocation.realmId === realmId && current())
@@ -451,6 +471,6 @@ export function createRoleplayAuthorBrowserGeneration(options) {
         },
         snapshotFor: (invocationId) => current() ? (pending?.invocation.invocationId === invocationId
             ? pending.invocation.snapshot : filterCall?.invocation.invocationId === invocationId ? filterCall.invocation.snapshot : undefined) : undefined,
-        hasProducedPrompts: () => producedPrompts, hasReader: () => current() && waiter !== undefined && !hook };
+        hasProducedPrompts: () => producedPrompts, hasReader };
 }
 export { createRoleplayAuthorBrowserGeneration as createRoleplayAuthorBrowserGenerationV3 };

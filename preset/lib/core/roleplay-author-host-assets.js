@@ -56,14 +56,14 @@ export function createRoleplayAuthorHostAssetOwner(deps) {
         const identity = bootstrap.readBundleIdentity(root);
         if (identity.productRoot !== root)
             throw Error('AUTHOR_HOST_INVENTORY_OWNER_CHANGED');
-        return { root, require, identity, protection };
+        return { root, require, identity, protection, admission: bootstrap.bundledRuntimeActivation(deps.profileContext, root) };
     }
     function productAssets() {
         // Installed product identity is fixed until this owner is disposed.
         return product ??= loadProduct().catch(error => { product = undefined; throw error; });
     }
     function admit(assets, roles, role, fallback) {
-        const { root, require, identity, protection } = assets;
+        const { root, require, identity, protection, admission } = assets;
         const ref = roles?.[role], binding = ref ? identity.runtimeComponents.get(ref.name + '\0' + ref.generation + '\0' + (ref.context ?? '')) : undefined;
         const name = binding?.name ?? fallback, historical = binding?.path !== undefined;
         const specs = roles ? binding ? [binding] : [] : identity.packages.filter(spec => spec.name === name);
@@ -76,7 +76,8 @@ export function createRoleplayAuthorHostAssetOwner(deps) {
         if (metadata !== path.join(owned, 'package.json')
             || entry !== path.join(owned, 'dist', 'index.mjs'))
             throw Error('AUTHOR_HOST_PACKAGE_OWNER_CHANGED');
-        protection.verifyProtectedPackage(owned, spec);
+        if (!binding || !admission?.owns(binding, owned))
+            protection.verifyProtectedPackage(owned, spec);
         return { entry, owned, binding, inventory: { name, version: spec.version, files: structuredClone(spec.files), generation: spec.generation } };
     }
     async function load(roles, selectedServer) {

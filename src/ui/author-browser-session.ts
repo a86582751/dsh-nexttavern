@@ -1,4 +1,5 @@
 import {createAuthorNativeHelperFrame} from './author-native-helper-frame.js';
+import {sanitizeDisplayTree} from '../core/tavern-display-html.js';
 import type {AuthorDomScene} from './author-dom-scene.js';
 import type {RoleplayExtensionFailureV1} from '../core/roleplay-extension-types.js';
 import type {AuthorNativeSceneV1} from '../core/author-native-helper-types.js';
@@ -10,7 +11,9 @@ import type {AuthorNativeHelperFrameControllerV1,AuthorNativeHelperGenerationCal
 import type {AuthorCharacterLibraryPacketV1} from '../core/roleplay-author-character-library.js';
 import type {AuthorNativeRealmV1,AuthorNativeProgramV1} from '../core/author-native-program.mjs';
 import {AUTHOR_NATIVE_EVENTS_V1,authorNativeNamespaceCauseV1} from '../core/author-native-origin.js';
+import {AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1,AUTHOR_BROWSER_ATTACH_FORMAT_HEADER} from '../core/roleplay-author-browser-types.js';
 import type {AuthorBrowserAttachment,AuthorBrowserReply,AuthorBrowserRequest,AuthorBrowserSnapshot,
+    AuthorBrowserAttachWithAvatarRefsV1,AuthorBrowserSnapshotWithAvatarRefsV1,AuthorBrowserGenerationWithSnapshotRefsV1,
     AuthorNativeNamespaceRequestV1,AuthorNativeWorldbookRequestV1,AuthorNativeWorldbookManagementRequestV1,
     AuthorNativePersonaRequestV1}
     from '../core/roleplay-author-browser-types.js';
@@ -45,11 +48,22 @@ import {readerRegexDocumentTransportV1,type ReaderRegexDocumentTransportV1} from
 import type {ReaderPreparationState} from './reader-submission-handoff.js';
 import type {CommunityAuthorPresetCatalogV1,CommunityAuthorPresetOperationV1} from '../core/community-preset-types.js';
 
+type WorldbookRequestKind='saving'|'recovering';
+export type AuthorBrowserWorldbookStatus=AuthorBrowserWorldbookPendingV3&{inFlight?:WorldbookRequestKind};
+interface ActiveWorldbookRequest {
+    sessionId:string;
+    kind:WorldbookRequestKind;
+    settled:Promise<void>;
+}
+// A replacement Reader in this window can still observe the old transport.
+// After a reload the durable row remains available for explicit recovery.
+const activeWorldbookRequests=new WeakMap<Pick<Storage,'getItem'|'setItem'>,Map<string,ActiveWorldbookRequest>>();
+
 export interface AuthorBrowserStatus {
     kind:'loading'|'inactive'|'starting'|'ready'|'pending'|'failed';
     code?:string;
     pending?:NumericalPendingV2;
-    worldbooks?:AuthorBrowserWorldbookPendingV3[];
+    worldbooks?:AuthorBrowserWorldbookStatus[];
     personas?:AuthorBrowserPersonaPendingV1[];
     ordinary?:AuthorBrowserOrdinaryPending[];
     opening?:AuthorNativeOpeningPendingV1;
@@ -57,14 +71,89 @@ export interface AuthorBrowserStatus {
     presets?:AuthorBrowserPresetPendingV1[];
     characterLibraries?:AuthorBrowserCharacterLibraryPendingV1[];
 }
-export type AuthorBrowserTransport=(request:AuthorBrowserRequest,signal?:AbortSignal)=>Promise<AuthorBrowserReply>;
-export const authorBrowserTransport:AuthorBrowserTransport=async(request,signal)=>{
-    const response=await fetch('/api/roleplay/author-browser',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(request),signal});
-    const reply=await response.json() as AuthorBrowserReply;
+interface RetainedCharacterAvatar {readonly value:string;readonly sha256:string}
+interface RetainedAuthorBrowserData {
+    readonly worldbook?:AuthorBrowserSnapshot['worldbook'];
+    readonly characterAvatar?:RetainedCharacterAvatar;
+}
+export type AuthorBrowserTransport=(request:AuthorBrowserRequest,signal?:AbortSignal,
+    retained?:RetainedAuthorBrowserData)=>Promise<AuthorBrowserReply>;
+function decodeSnapshotAvatars(snapshot:AuthorBrowserSnapshot|AuthorBrowserSnapshotWithAvatarRefsV1,
+    retainedAvatar?:RetainedCharacterAvatar):AuthorBrowserSnapshot {
+    const {avatarPaths,formatter}=snapshot;
+    if(!avatarPaths||!formatter)return snapshot as AuthorBrowserSnapshot;
+    // An absent character path references the exact image offered with this
+    // request. An explicit null is a current avatar removal.
+    const paths={user:avatarPaths.user,character:avatarPaths.character===undefined?retainedAvatar!.value:avatarPaths.character};
+    const dynamic=formatter.macros.dynamic.map(binding=>{
+        if(!('valueFromAvatarPath' in binding))return binding;
+        const {valueFromAvatarPath,...read}=binding;
+        return {...read,value:paths[valueFromAvatarPath]};
+    });
+    return {...snapshot,avatarPaths:paths,formatter:{...formatter,macros:{...formatter.macros,dynamic}}};
+}
+export const authorBrowserTransport:AuthorBrowserTransport=async(request,signal,retained)=>{
+    const headers:Record<string,string>={'Content-Type':'application/json'};
+    const characterAvatarSha256=retained?.characterAvatar?.sha256;
+    let body=request;
+    if(request.action==='attach'){
+        headers[AUTHOR_BROWSER_ATTACH_FORMAT_HEADER]=AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1;
+        if(characterAvatarSha256)body={...request,snapshotRefsV1:{characterAvatarSha256}};
+    }else if(request.action==='generation-wait'){
+        body={...request,snapshotRefsV1:{worldbookDataSha256:retained?.worldbook?.dataSha256,characterAvatarSha256}};
+    }
+    const response=await fetch('/api/roleplay/author-browser',{method:'POST',headers,body:JSON.stringify(body),signal});
+    const reply=await response.json() as AuthorBrowserReply|AuthorBrowserAttachWithAvatarRefsV1|AuthorBrowserGenerationWithSnapshotRefsV1;
     if(!response.ok||!reply.ok)throw Error(reply.ok?'BROWSER_TRANSPORT_FAILED':reply.code);
+    if(reply.kind==='attached'&&'attachFormat' in reply){
+        const {attachFormat:_,attachment,...replyFields}=reply;
+        return {...replyFields,attachment:{...attachment,
+            snapshot:decodeSnapshotAvatars(attachment.snapshot,retained?.characterAvatar)}};
+    }
+    if(reply.kind==='generation-invocation'&&'snapshotRefsV1' in reply){
+        const {snapshotRefsV1,invocation,...replyFields}=reply;
+        const snapshot=decodeSnapshotAvatars(invocation.snapshot,retained?.characterAvatar);
+        return {...replyFields,invocation:{...invocation,
+            snapshot:snapshotRefsV1.worldbook?{...snapshot,worldbook:retained?.worldbook}:snapshot}};
+    }
     return reply;
 };
+function readCharacterAvatar(snapshot:AuthorBrowserSnapshot):RetainedCharacterAvatar|undefined {
+    const value=snapshot.avatarPaths?.character;
+    if(!value?.startsWith('data:'))return;
+    const macro=snapshot.formatter?.macros.dynamic.find(row=>row.key==='charAvatarPath');
+    if(macro?.value===value&&macro.valueSha256)return {value,sha256:macro.valueSha256};
+}
+/** The Reader view retains its last character avatar and profile library.
+ * Their current owners confirm the exact identities on the next attachment. */
+export function createReaderAuthorBrowserTransport(send:AuthorBrowserTransport=authorBrowserTransport):AuthorBrowserTransport {
+    let library:AuthorCharacterLibraryPacketV1|undefined;
+    let characterAvatar:RetainedCharacterAvatar|undefined;
+    return async(request,signal,retainedData)=>{
+        const initialAttach=request.action==='attach'&&!request.binding;
+        const retained=initialAttach?library:undefined;
+        const reply=await send(initialAttach&&retained?{...request,characterEpoch:retained.epoch,
+            characterEntriesEpoch:retained.entriesEpoch}:request,signal,{...retainedData,characterAvatar});
+        if(!reply.ok)return reply;
+        if(reply.characterLibrary)library=reply.characterLibrary;
+        if(reply.kind==='generation-invocation'&&reply.invocation.encoding==='author-native-generation-invocation-v1')
+            characterAvatar=readCharacterAvatar(reply.invocation.snapshot);
+        if(reply.kind!=='attached')return reply;
+        const attachment=reply.attachment;
+        characterAvatar=readCharacterAvatar(attachment.snapshot);
+        if(attachment.characterLibrary)library=attachment.characterLibrary;
+        if(retained&&attachment.retainedCharacterEpoch===retained.epoch)
+            return {...reply,attachment:{...attachment,characterLibrary:retained}};
+        const catalog=attachment.characterLibraryCatalog;
+        if(retained?.entriesEpoch&&catalog?.entriesEpoch===retained.entriesEpoch&&catalog.profileId===retained.profileId){
+            const packet={...catalog,entries:retained.entries};
+            library=packet;
+            return {...reply,attachment:{...attachment,characterLibrary:packet}};
+        }
+        if(initialAttach&&!attachment.characterLibrary)library=undefined;
+        return reply;
+    };
+}
 const sameBinding=(a:AuthorNativeBindingV1|undefined,b:AuthorNativeBindingV1)=>
     a?.generation===b.generation&&a.browserSessionId===b.browserSessionId;
 type Snapshot=AuthorBrowserSnapshot;
@@ -72,9 +161,82 @@ type Read=AuthorNativeNamespaceRequestV1['read'];
 interface NativeRealm extends AuthorNativeRealmV1 {
     resource:AuthorNativeHelperResourceV1;
     controller?:AuthorNativeHelperFrameControllerV1;
+    presentationWrite?:Promise<void>;
 }
 /** Core owns captures and durable writes. This session owns native windows,
  * the live callback registry, and waits that end when their bridge is closed. */
+interface AuthorConfirmPopup {
+    content:string;
+    leftAlign?:boolean;
+    okButton?:string|boolean;
+    cancelButton?:string|boolean;
+    allowEscapeClose?:boolean;
+    defaultResult?:number|null;
+    customButtons:readonly {text:string;result:number|null;appendAtEnd?:boolean}[];
+}
+
+const confirmPopupDisplay={
+    tagCase:'upper' as const,
+    allowedTags:new Set(['P','BR','DIV','SPAN','STRONG','B','EM','I','SMALL','UL','OL','LI','CODE','PRE']),
+    dropTags:new Set(['STYLE','SVG','MATH','TEMPLATE']),
+    safeAttributes:new Set<string>(),
+    rejectActiveTags:true,
+    styleAttribute:()=>'',
+};
+
+/** The user selects a result in the host. The script realm supplies display
+ * DATA and never gets the host document or a way to click its buttons. */
+export function showAuthorConfirmPopup(documentRef:Document,input:AuthorConfirmPopup,signal:AbortSignal):Promise<number|null> {
+    signal.throwIfAborted();
+    const fragment=documentRef.createElement('template');
+    fragment.innerHTML=input.content;
+    sanitizeDisplayTree(fragment.content,confirmPopupDisplay);
+    const dialog=documentRef.createElement('dialog');
+    dialog.className='dsh-rp-confirm-dialog';
+    dialog.setAttribute('aria-label','确认作者脚本操作');
+    const content=documentRef.createElement('div');
+    content.append(fragment.content);
+    if(input.leftAlign)content.style.textAlign='left';
+    const actions=documentRef.createElement('div');
+    actions.className='dsh-rp-confirm-actions';
+    dialog.append(content,actions);
+    return new Promise((resolve,reject)=>{
+        const defaultResult=input.defaultResult===undefined?1:input.defaultResult;
+        const finish=(result:number|null)=>{
+            signal.removeEventListener('abort',abort);
+            dialog.removeEventListener('close',close);
+            if(dialog.open)dialog.close();
+            dialog.remove();
+            if(signal.aborted)reject(signal.reason);
+            else resolve(result);
+        };
+        const abort=()=>finish(null);
+        const close=()=>finish(null);
+        const addButton=(text:string,result:number|null)=>{
+            const button=documentRef.createElement('button');
+            button.type='button';
+            button.className=result===1?'dsh-rp-btn dsh-rp-primary':'dsh-rp-btn';
+            button.autofocus=result===defaultResult;
+            button.textContent=text;
+            button.addEventListener('click',()=>finish(result));
+            actions.append(button);
+        };
+        if(input.cancelButton!==false)addButton(typeof input.cancelButton==='string'?input.cancelButton:'取消',0);
+        for(const button of input.customButtons)if(!button.appendAtEnd)addButton(button.text,button.result);
+        if(input.okButton!==false)addButton(typeof input.okButton==='string'?input.okButton:'确认',1);
+        for(const button of input.customButtons)if(button.appendAtEnd)addButton(button.text,button.result);
+        dialog.addEventListener('cancel',event=>{
+            event.preventDefault();
+            if(input.allowEscapeClose!==false)finish(null);
+        });
+        dialog.addEventListener('close',close);
+        signal.addEventListener('abort',abort,{once:true});
+        documentRef.body.append(dialog);
+        try {dialog.showModal();}
+        catch(error){signal.removeEventListener('abort',abort);dialog.remove();reject(error);}
+    });
+}
+
 export function createAuthorBrowserSession(options:{
     commandUi?:import('../core/author-native-commands.js').AuthorNativeCommandUiV1;
     sessionId:string;
@@ -86,6 +248,7 @@ export function createAuthorBrowserSession(options:{
     transport?:AuthorBrowserTransport;
     openingTransport?:ReaderRegexDocumentTransportV1;
     startPendingOpeningSource?:StartPendingOpeningSource;
+    readerOpeningTransition?():Promise<boolean>|undefined;
     storage?:Pick<Storage,'getItem'|'setItem'>;
     nativeLibraries?:readonly ReaderNativeLibraryV1[];
     navigate?(sessionId:string,intent?:AuthorNativeNavigationIntent):Promise<unknown>|void;
@@ -97,14 +260,27 @@ export function createAuthorBrowserSession(options:{
     releaseScene?(scene:AuthorDomScene):void;
     reportExtensionFailure?(failure:RoleplayExtensionFailureV1):unknown;
 }) {
-    const transport=async(request:AuthorBrowserRequest,signal?:AbortSignal)=>{
-        const reply=await(options.transport??authorBrowserTransport)(request,signal);
+    const transport=async(request:AuthorBrowserRequest,signal?:AbortSignal,retained?:RetainedAuthorBrowserData)=>{
+        const reply=await(options.transport??authorBrowserTransport)(request,signal,retained);
         if(!reply.ok)throw Error(reply.code);
         if(reply.characterLibrary)publishCharacterLibrary(reply.characterLibrary);
         return reply;
     };
-    const store=createAuthorBrowserPendingStore(options.storage??localStorage);
-    const ordinaryStore=createAuthorBrowserOrdinaryPendingStore(options.storage??localStorage);
+    const storage=options.storage??localStorage;
+    const store=createAuthorBrowserPendingStore(storage);
+    const ordinaryStore=createAuthorBrowserOrdinaryPendingStore(storage);
+    const worldbookRequests=activeWorldbookRequests.get(storage)??new Map<string,ActiveWorldbookRequest>();
+    activeWorldbookRequests.set(storage,worldbookRequests);
+    const worldbookRequestKey=(id:string)=>options.sessionId+'\0'+id;
+    function beginWorldbookRequest(id:string,kind:WorldbookRequestKind):()=>void {
+        const key=worldbookRequestKey(id),{promise:settled,resolve}=Promise.withResolvers<void>();
+        const request={sessionId:options.sessionId,kind,settled};
+        worldbookRequests.set(key,request);
+        return ()=>{
+            if(worldbookRequests.get(key)===request)worldbookRequests.delete(key);
+            resolve();
+        };
+    }
     const eventRouter=options.eventRouter??createAuthorNativeSessionEventRouter();
     const auxiliary=new Map<string,{realmId:string;generationId:string;started:boolean;settled:boolean;
         filters:AuthorNativeGenerationFilterV1[];
@@ -119,6 +295,7 @@ export function createAuthorBrowserSession(options:{
     let activeFilter:BrowserFilterInvocation|undefined;
     let refreshing:Promise<void>|undefined,refreshAgain=false,checking:Promise<void>|undefined;
     let openingIndex:number|undefined,generationLoopOwner:object|undefined;
+    let generationReadyOwner:object|undefined;
     let generationWait:AbortController|undefined,generationExecuting=false,sequence=0;
     let canonicalRevision=0,lastStatus:AuthorBrowserStatus={kind:'loading'};
     let buttons:ReturnType<typeof mountAuthorNativeScriptButtons>|undefined;
@@ -142,8 +319,13 @@ export function createAuthorBrowserSession(options:{
     function notify(value:AuthorBrowserStatus=lastStatus) {
         if(!current())return;
         const pending=store.read(options.sessionId);
+        let worldbooks:AuthorBrowserWorldbookStatus[]=store.readWorldbooks(options.sessionId);
+        if(worldbookRequests.size)worldbooks=worldbooks.map(operation=>{
+            const request=worldbookRequests.get(worldbookRequestKey(operation.operationId));
+            return request&&operation.state!=='terminal'?{...operation,inFlight:request.kind}:operation;
+        });
         lastStatus={...value,pending:pending?.state==='terminal'?undefined:pending,
-            worldbooks:store.readWorldbooks(options.sessionId),personas:store.readPersonas(options.sessionId),
+            worldbooks,personas:store.readPersonas(options.sessionId),
             ordinary:ordinaryStore.readHelper(options.sessionId),opening:store.readOpening(options.sessionId),
             messageBodies:store.readBodies(options.sessionId),presets:store.readPresets(options.sessionId),
             characterLibraries:store.readCharacterLibrary(options.sessionId)};
@@ -157,7 +339,7 @@ export function createAuthorBrowserSession(options:{
         buttons?.dispose();buttons=undefined;
         buttonProgram=undefined;
         generationWait?.abort();generationWait=undefined;generationExecuting=false;
-        generationLoopOwner=undefined;
+        generationLoopOwner=undefined;generationReadyOwner=undefined;
         activeGeneration=undefined;activeGenerationScope='';activeFilter=undefined;mvuHookRegistryStart=undefined;
         owner=undefined;ready=false;captured=undefined;currentSnapshotScope='';presetLibrary=undefined;characterLibrary=undefined;
         for(const row of realms.values())row.controller?.dispose();
@@ -321,6 +503,12 @@ export function createAuthorBrowserSession(options:{
                         close:async trialId=>{await call({action:'close',trialId});},
                     }})};
             }
+            if(request.operation==='confirm-popup'){
+                const value=await showAuthorConfirmPopup(options.container.ownerDocument,data,_signal);
+                if(!current()||owner!==expectedOwner||!sameBinding(binding,target)||_signal.aborted)
+                    throw Error('AUTHOR_NATIVE_BINDING_REVOKED');
+                return {value};
+            }
             if(request.operation==='command-release'){
                 const prefix=row.realmId+':'+request.operationId+':';
                 for(const key of commandInteractions.keys())if(key.startsWith(prefix))commandInteractions.delete(key);
@@ -395,7 +583,9 @@ export function createAuthorBrowserSession(options:{
                     request:{realmId:row.realmId,operationId:request.operationId,cursor:data.cursor}});
                 if(reply.kind!=='generation-update')throw Error('AUTHOR_GENERATION_UPDATE_UNAVAILABLE');
                 if(reply.update.settled)job.settled=true;
-                return {value:reply.update};
+                if(!reply.snapshot)return {value:reply.update};
+                adopt(reply.snapshot,expectedOwner);
+                return response(reply.update,row.realmId);
             }
             if(request.operation==='character-regex-replace'||request.operation==='named-character-worldbook-bind'){
                 const wire={...data,realmId:row.realmId,operationId:request.operationId},
@@ -461,13 +651,22 @@ export function createAuthorBrowserSession(options:{
                 notify({kind:ready?'ready':'starting',code:warning});
                 return {...response(result.result,row.realmId),presetLibrary:result.catalog};
             }
-            if(request.operation==='replace-script-buttons'){
+            if(request.operation==='replace-script-buttons'||request.operation==='replace-script-info'){
                 sourceWriteStarted?.();
-                const reply=await transport({action:'mutate-script-buttons',binding:target,
-                    request:{...data,operationId:request.operationId,realmId:row.realmId}},_signal);
-                if(reply.kind!=='script-buttons-mutated')throw Error('AUTHOR_SCRIPT_BUTTON_ACK_UNKNOWN');
-                if(reply.snapshot||reply.result.kind==='edited-data')adopt(reply.snapshot,expectedOwner);
-                return response(reply.result,row.realmId);
+                const info=request.operation==='replace-script-info';
+                // Helper setters are synchronous to the author. Preserve their issue order
+                // across HTTP so the next write sees its predecessor's committed field.
+                const publish=async()=>{
+                    const reply=await transport({action:info?'mutate-script-info':'mutate-script-buttons',binding:target,
+                        request:{...data,operationId:request.operationId,realmId:row.realmId}},_signal);
+                    if(reply.kind!==(info?'script-info-mutated':'script-buttons-mutated'))
+                        throw Error(info?'AUTHOR_SCRIPT_INFO_ACK_UNKNOWN':'AUTHOR_SCRIPT_BUTTON_ACK_UNKNOWN');
+                    if(reply.snapshot||reply.result.kind==='edited-data')adopt(reply.snapshot,expectedOwner);
+                    return response(reply.result,row.realmId);
+                };
+                const write=row.presentationWrite?row.presentationWrite.then(publish):publish();
+                row.presentationWrite=write.then(()=>{},()=>{});
+                return write;
             }
             if(request.operation==='mutate-prompts'){
                 sourceWriteStarted?.();
@@ -487,7 +686,9 @@ export function createAuthorBrowserSession(options:{
                 const reply=await transport({action:'generate-raw',binding:target,
                     request:{realmId:row.realmId,options:data.options,operationId:request.operationId}});
                 if(reply.kind!=='generated')throw Error('BROWSER_NATIVE_TASK_UNAVAILABLE');
-                return {value:reply.result};
+                if(!reply.snapshot)return {value:reply.result};
+                adopt(reply.snapshot,expectedOwner);
+                return response(reply.result,row.realmId);
             }
             if(request.operation==='execute-commands'){
                 // This existing mixed route may publish Source facts. Its
@@ -606,21 +807,39 @@ export function createAuthorBrowserSession(options:{
                     ...data,realmId:row.realmId,operationId:request.operationId,read:basis.read};
                 const book=basis.snapshot.worldbook;
                 if(!book||book.dataSha256!==wire.expectedDataSha256)throw Error('AUTHOR_WORLDBOOK_STALE_BASE');
-                const envelope=store.beginWorldbook(target,wire,book.profileId);notify();
-                sourceWriteStarted?.();
-                let result:Extract<AuthorBrowserReply,{kind:'worldbook-mutated'|'worldbook-managed'}>;
-                try{const reply=request.operation==='worldbook-mutate'
-                    ?await transport({action:'mutate-worldbook',binding:target,request:wire as AuthorNativeWorldbookRequestV1})
-                    :await transport({action:'manage-worldbook',binding:target,request:wire as AuthorNativeWorldbookManagementRequestV1});
-                    if(reply.kind!=='worldbook-mutated'&&reply.kind!=='worldbook-managed')
-                        throw Error('AUTHOR_WORLDBOOK_MUTATION_ACK_UNKNOWN');result=reply;
-                }catch(error){record(()=>store.recordWorldbook(envelope,undefined,String(error)));revoke();notify({kind:'pending'});throw error;}
-                const warning=record(()=>store.recordWorldbook(envelope,result.reply.result));
-                if(result.reply.snapshot||result.reply.result.kind==='committed')adopt(result.reply.snapshot,expectedOwner);
-                notify({...lastStatus,code:warning});
-                const reply={...result.reply,worldbookReadCurrent:result.reply.worldbookReadCurrent
-                    &&captured===result.reply.snapshot?true as const:undefined};
-                return response(reply,row.realmId);
+                const envelope=store.beginWorldbook(target,wire,book.profileId),
+                    finish=beginWorldbookRequest(envelope.operationId,'saving');
+                let status:AuthorBrowserStatus|undefined;
+                try {
+                    notify();sourceWriteStarted?.();
+                    let result:Extract<AuthorBrowserReply,{kind:'worldbook-mutated'|'worldbook-managed'}>;
+                    try {
+                        const reply=request.operation==='worldbook-mutate'
+                            ?await transport({action:'mutate-worldbook',binding:target,request:wire as AuthorNativeWorldbookRequestV1})
+                            :await transport({action:'manage-worldbook',binding:target,request:wire as AuthorNativeWorldbookManagementRequestV1});
+                        if(reply.kind!=='worldbook-mutated'&&reply.kind!=='worldbook-managed')
+                            throw Error('AUTHOR_WORLDBOOK_MUTATION_ACK_UNKNOWN');
+                        result=reply;
+                    }catch(error){
+                        if(error instanceof Error&&error.message==='AUTHOR_WORLDBOOK_STALE_BASE'){
+                            // Core refuses before admission. Keep this Source's UI.
+                            const refusal={kind:'refused' as const,diagnostics:[{code:error.message}]};
+                            const warning=record(()=>store.recordWorldbook(envelope,refusal));
+                            status={...lastStatus,code:warning};
+                            return response({result:refusal},row.realmId);
+                        }
+                        record(()=>store.recordWorldbook(envelope,undefined,String(error)));
+                        revoke();status={kind:'pending'};throw error;
+                    }
+                    const warning=record(()=>store.recordWorldbook(envelope,result.reply.result));
+                    if(result.reply.snapshot||result.reply.result.kind==='committed')adopt(result.reply.snapshot,expectedOwner);
+                    status={...lastStatus,code:warning};
+                    const reply={...result.reply,worldbookReadCurrent:result.reply.worldbookReadCurrent
+                        &&captured===result.reply.snapshot?true as const:undefined};
+                    return response(reply,row.realmId);
+                }finally{
+                    finish();notify(status);
+                }
             }
             if(request.operation==='persona-mutate'){
                 const wire:AuthorNativePersonaRequestV1={...data,realmId:row.realmId,operationId:request.operationId};
@@ -655,7 +874,10 @@ export function createAuthorBrowserSession(options:{
                 }catch(error){record(()=>store.recordOpening(envelope));revoke();notify({kind:'pending',code:'READER_WRITE_ACK_UNKNOWN'});throw error;}
                 const warning=record(()=>store.recordOpening(envelope,result.result));
                 if(result.snapshot||result.result.kind!=='refused')adopt(result.snapshot,expectedOwner);
-                notify({...lastStatus,code:warning});
+                notify({...lastStatus,code:warning??(result.result.kind==='refused'?result.result.code:undefined)});
+                if(result.result.kind==='refused'&&(result.result.code==='READER_READ_BASIS_CHANGED'
+                    ||result.result.code==='OPENING_VARIANT_READ_BASIS_CHANGED'))
+                    void row.controller?.waitForAdmittedSourceWrites().then(refresh).catch(()=>{});
                 navigateCommitted(row,result.result,expectedOwner,basis.snapshot,[messagePlan.row],sourceTransferred);
                 return response(result.result,row.realmId);
             }
@@ -721,11 +943,32 @@ export function createAuthorBrowserSession(options:{
         while(current()&&owner===expectedOwner){
             const wait=new AbortController();generationWait=wait;
             try{
+                // A write can adopt fresh DATA while this poll is pending. Keep
+                // the exact worldbook advertised by this request until its reply.
                 const challenge=transport({action:'generation-wait',binding:target,registrations:[...registrations],
-                    registrationRevision,sourceCursor},wait.signal);
-                // Start admission before releasing the Reader's send handoff;
-                // awaiting the challenge itself would deadlock that send.
-                preparation({kind:'waiting'});
+                    registrationRevision,sourceCursor},wait.signal,{worldbook:captured?.worldbook});
+                if(options.preparation&&generationReadyOwner!==expectedOwner){
+                    const confirmation=new AbortController();
+                    try{
+                        // Lifecycle delivery can consume the poll immediately.
+                        // Let that message finish or release the send handoff
+                        // when Core confirms a pending callback waiter.
+                        const first=await Promise.race([
+                            challenge.then(()=> 'invocation' as const),
+                            transport({action:'generation-readiness',binding:target},
+                                AbortSignal.any([wait.signal,confirmation.signal])),
+                        ]);
+                        if(first!=='invocation'){
+                            if(first.kind!=='generation-ready')throw Error('BROWSER_GENERATION_WAIT_FAILED');
+                            if(!current()||owner!==expectedOwner)return;
+                            if(wait.signal.aborted)continue;
+                            generationReadyOwner=expectedOwner;
+                            preparation({kind:'waiting'});
+                        }
+                    }finally{confirmation.abort();}
+                }else if(!options.preparation){
+                    preparation({kind:'waiting'});
+                }
                 const reply=await challenge;
                 if(reply.kind!=='generation-invocation')throw Error('BROWSER_GENERATION_WAIT_FAILED');
                 transportFailures=0;
@@ -824,20 +1067,31 @@ export function createAuthorBrowserSession(options:{
                 const code=error instanceof Error?error.message:'BROWSER_GENERATION_WAIT_FAILED';
                 if(code==='BROWSER_GENERATION_RESOURCE_RETIRED'||code==='BROWSER_GENERATION_INVOCATION_REVOKED')continue;
                 preparation({kind:'failed',code});notify({kind:'ready',code});return;
-            }finally{if(generationWait===wait){generationWait=undefined;generationExecuting=false;}}
+            }finally{
+                wait.abort();
+                if(generationWait===wait){generationWait=undefined;generationExecuting=false;}
+            }
         }
     }
     function startGenerationLoop(expectedOwner:object,target:AuthorNativeBindingV1) {
         if(generationLoopOwner===expectedOwner){
-            if(generationWait&&!generationWait.signal.aborted&&!generationExecuting)preparation({kind:'waiting'});
+            if(generationReadyOwner===expectedOwner&&generationWait&&!generationWait.signal.aborted&&!generationExecuting)
+                preparation({kind:'waiting'});
             return;
         }
         generationLoopOwner=expectedOwner;
         void generationLoop(expectedOwner,target).finally(()=>{
-            if(generationLoopOwner===expectedOwner)generationLoopOwner=undefined;
+            if(generationLoopOwner===expectedOwner){generationLoopOwner=undefined;generationReadyOwner=undefined;}
         });
     }
     async function refreshOnce() {
+        if(!hasFrame()&&worldbookRequests.size) {
+            const writes=[...worldbookRequests.values()].filter(request=>request.sessionId===options.sessionId);
+            if(writes.length) {
+                notify();await Promise.all(writes.map(request=>request.settled));
+                if(!current())return;
+            }
+        }
         const pending=store.read(options.sessionId),opening=store.readOpening(options.sessionId);
         if(!hasFrame()&&store.readCharacterLibrary(options.sessionId).some(row=>row.state!=='terminal')){
             preparation({kind:'blocked',code:'作者角色库操作尚未确认，请先恢复原操作。'});notify({kind:'pending'});return;
@@ -846,18 +1100,39 @@ export function createAuthorBrowserSession(options:{
             ||store.readPersonas(options.sessionId).some(row=>row.state!=='terminal'))){
             preparation({kind:'blocked',code:'作者操作尚未确认，请先处理阅读视图中的提示。'});notify({kind:'pending'});return;
         }
+        // An attach can replace its server-side binding before the reply arrives.
+        await Promise.all([...realms.values()].map(row=>row.controller!.waitForAdmittedSourceWrites()));
+        if(!current())return;
+        // The Reader document has its own writer and receipt. Its old view
+        // cannot refresh this Helper while that opening is being handed off.
+        while(binding){
+            const transition=options.readerOpeningTransition?.();
+            if(!transition)break;
+            if(!await transition||!current())return;
+        }
         const beforeWrite=canonicalRevision,oldBinding=binding,beforeOwner=owner,requestedOpeningIndex=openingIndex;
-        const reply=await transport({action:'attach',sessionId:options.sessionId,
+        const request:AuthorBrowserRequest={action:'attach',sessionId:options.sessionId,
             ...requestedOpeningIndex!==undefined?{openingIndex:requestedOpeningIndex}:{},...oldBinding?{binding:oldBinding,
             ...hasFrame()&&characterLibrary?{characterEpoch:characterLibrary.epoch}:{},
-            ...hasFrame()&&presetLibrary?{presetRevision:presetLibrary.revision}:{}}:{}});
-        await Promise.all([...realms.values()].map(row=>row.controller!.waitForAdmittedSourceWrites()));
+            ...hasFrame()&&presetLibrary?{presetRevision:presetLibrary.revision}:{}}:{}};
+        const reply=await transport(request).catch(error=>{
+            // A publication superseded an in-flight read before the Host could attach it.
+            // Recapture this same view once while its session and binding are still current.
+            if(error?.message!=='SCHEMA_BROWSER_FACTS_CHANGED'||!current()||owner!==beforeOwner
+                ||binding!==oldBinding||openingIndex!==requestedOpeningIndex)throw error;
+            return transport(request);
+        });
         if(!current()){if(reply.kind==='attached')release(reply.attachment.binding);return;}
         if(owner!==beforeOwner||binding!==oldBinding||openingIndex!==requestedOpeningIndex){
             if(reply.kind==='attached'&&!sameBinding(binding,reply.attachment.binding))release(reply.attachment.binding);
             refreshAgain=true;return;
         }
-        if(reply.kind==='inactive'){clearDiagnostics();revoke();preparation({kind:'not-required'});notify({kind:'inactive',code:reply.code});return;}
+        if(reply.kind==='inactive'){
+            clearDiagnostics();revoke();
+            if(reply.code==='BROWSER_PROGRAM_UNAVAILABLE')preparation({kind:'not-required'});
+            else preparation({kind:'failed',code:reply.code});
+            notify({kind:'inactive',code:reply.code});return;
+        }
         if(reply.kind!=='attached')throw Error('BROWSER_ATTACHMENT_UNAVAILABLE');
         let attachment:AuthorBrowserAttachment=reply.attachment;
         for(const envelope of store.readPresets(options.sessionId).filter(row=>row.state!=='terminal')){
@@ -949,9 +1224,18 @@ export function createAuthorBrowserSession(options:{
         if(!current())return Promise.resolve();
         refreshAgain=true;if(refreshing)return refreshing;
         refreshing=(async()=>{
-            try{while(current()&&refreshAgain){refreshAgain=false;await refreshOnce();}}
-            catch(error){const code=error instanceof Error?error.message:String(error);preparation({kind:'failed',code});notify({kind:'failed',code});throw error;}
-            finally{refreshing=undefined;}
+            try {
+                while(current()&&refreshAgain) {
+                    refreshAgain=false;
+                    try {await refreshOnce();}
+                    catch(error) {
+                        // A Native update can queue a fresher read while the previous attachment is in flight.
+                        if(current()&&refreshAgain)continue;
+                        const code=error instanceof Error?error.message:String(error);
+                        preparation({kind:'failed',code});notify({kind:'failed',code});throw error;
+                    }
+                }
+            }finally{refreshing=undefined;}
         })();return refreshing;
     }
     function refresh():Promise<void> {return refreshWork().catch(()=>{});}
@@ -1052,20 +1336,25 @@ export function createAuthorBrowserSession(options:{
             if(refreshAfter)await refresh();
         });
     }
-    function retryWorldbook(operationId:string):Promise<void> {
-        return recovery('worldbook:'+operationId,async()=>{
-            const envelope=store.readWorldbooks(options.sessionId).find(row=>row.operationId===operationId);
-            if(!envelope||envelope.state==='terminal')return;
-            try{const locator=worldbookPendingRetryLocator(envelope);
-                const reply=await transport({action:'retry-worldbook',sessionId:options.sessionId,operationId,...locator?{locator}:{}});
-                if(reply.kind!=='worldbook-retried')throw Error('AUTHOR_WORLDBOOK_MUTATION_ACK_UNKNOWN');
-                const code=reply.result.kind==='refused'&&reply.result.diagnostics.some(row=>row.code==='AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED')
-                    ?'AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED':undefined;
-                store.recordWorldbook(envelope,reply.result,code);
-                if(sameBinding(binding,envelope.binding))revoke();
-                notify(hasFrame()?lastStatus:{kind:'failed',code:'BROWSER_GENERATION_REVOKED'});
-            }catch(error){store.recordWorldbook(envelope,undefined,String(error));notify();}
-        });
+    async function retryWorldbook(operationId:string):Promise<void> {
+        const activeRequest=worldbookRequests.get(worldbookRequestKey(operationId));
+        if(activeRequest)return activeRequest.settled;
+        const envelope=store.readWorldbooks(options.sessionId).find(row=>row.operationId===operationId);
+        if(!envelope||envelope.state==='terminal')return;
+        const finish=beginWorldbookRequest(operationId,'recovering');
+        let status:AuthorBrowserStatus|undefined;
+        try {
+            notify();
+            const locator=worldbookPendingRetryLocator(envelope);
+            const reply=await transport({action:'retry-worldbook',sessionId:options.sessionId,operationId,...locator?{locator}:{}});
+            if(reply.kind!=='worldbook-retried')throw Error('AUTHOR_WORLDBOOK_MUTATION_ACK_UNKNOWN');
+            const code=reply.result.kind==='refused'&&reply.result.diagnostics.some(row=>row.code==='AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED')
+                ?'AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED':undefined;
+            store.recordWorldbook(envelope,reply.result,code);
+            if(sameBinding(binding,envelope.binding))revoke();
+            status=hasFrame()?lastStatus:{kind:'failed',code:'BROWSER_GENERATION_REVOKED'};
+        }catch(error){store.recordWorldbook(envelope,undefined,String(error));}
+        finally{finish();notify(status);}
     }
     function characterLibraryRecovery(operationId:string,refreshAfter=true):Promise<void> {
         return recovery('character-library:'+operationId,async()=>{

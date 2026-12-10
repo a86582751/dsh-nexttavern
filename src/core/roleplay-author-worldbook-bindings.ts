@@ -1,8 +1,9 @@
 /** Binding order belongs to its actual profile/character/chat owner. Shared
  * library content is referenced by stable ID and is never copied on bind. */
 import {recordSha256} from './roleplay-data.js'
-import {createAuthorWorldbookJournalV1,freezeAuthorWorldbookDataV1,sameAuthorWorldbookRefV1}
-  from './roleplay-author-worldbook-journal.js'
+import {authorWorldbookHeadKeyV1,createAuthorWorldbookJournalV1,freezeAuthorWorldbookDataV1,
+  pendingAuthorWorldbookRetirementLinksV1,sameAuthorWorldbookRefV1} from './roleplay-author-worldbook-journal.js'
+import {withTavernLock} from './tavern-task-support.js'
 import type {AuthorWorldbookDependenciesV1,AuthorWorldbookBindingOwnerV1,AuthorWorldbookBindingSelectionV1,
   AuthorWorldbookBindingCaptureV1,AuthorWorldbookWriterV1,AuthorWorldbookCaptureV1} from './roleplay-author-worldbook-types.js'
 
@@ -24,6 +25,7 @@ function empty(owner:AuthorWorldbookBindingOwnerV1):AuthorWorldbookBindingSelect
 }
 export function createRoleplayAuthorWorldbookBindingsV1(deps:Dependencies) {
   const profileId=deps.profile.profileId
+  const catalogHead=authorWorldbookHeadKeyV1(recordSha256({kind:'catalog',profileId}))
   function makeJournal(owner:AuthorWorldbookBindingOwnerV1) {
     return createAuthorWorldbookJournalV1<AuthorWorldbookBindingSelectionV1,AuthorWorldbookBindingSelectionV1>(
       deps,{kind:'bindings',profileId,owner},()=>empty(owner),(_state,payload)=>payload)
@@ -47,21 +49,34 @@ export function createRoleplayAuthorWorldbookBindingsV1(deps:Dependencies) {
     captures.set(key,result)
     return result
   }
+  function requireAvailableBooks(selection:AuthorWorldbookBindingSelectionV1) {
+    const retiring=pendingAuthorWorldbookRetirementLinksV1(deps.table,catalogHead)
+    for(const bookId of authorWorldbookBindingBookIdsV1(selection)) {
+      // An accepted retirement can outlive a failed acknowledgement. It has
+      // already reserved this metadata history even before the head advances.
+      const {metadata}=deps.captureBook(bookId)
+      if(retiring?.some(link=>sameAuthorWorldbookRefV1(link.ref,metadata)))
+        throw Error('AUTHOR_WORLDBOOK_EVENT_RETIRED')
+    }
+  }
   async function bindBooks(basis:AuthorWorldbookBindingCaptureV1,next:AuthorWorldbookBindingSelectionV1,
     operationId:string,writer:AuthorWorldbookWriterV1) {
     if(basis.profileId!==profileId)throw Error('AUTHOR_WORLDBOOK_PROFILE_MISMATCH')
     if(next.kind!==basis.owner.kind)throw Error('AUTHOR_WORLDBOOK_BINDING_KIND_MISMATCH')
     const {journal}=selected(basis.owner)
-    const result=await journal.commit({expectedHead:basis.head,operationId,
+    // Hold the catalog from selection through the binding head write. A book
+    // accepted here must appear in the reference set seen by archive cleanup.
+    const result=await withTavernLock(deps.table,catalogHead,()=>journal.commit({expectedHead:basis.head,operationId,
       input:{expectedHead:basis.head,selection:next},plan:()=>{
-        const ids=authorWorldbookBindingBookIdsV1(next)
-        for(const bookId of ids)deps.captureBook(bookId)
+        requireAvailableBooks(next)
         return next
-      }},writer)
+      },beforeRepublish:event=>requireAvailableBooks(event.payload)},writer))
     return {receipt:result.receipt,bindings:captureBindings(basis.owner)}
   }
   async function retryBindings(owner:AuthorWorldbookBindingOwnerV1,operationId:string,writer:AuthorWorldbookWriterV1) {
-    const result=await selected(owner).journal.retry(operationId,writer)
+    const {journal}=selected(owner)
+    const result=await withTavernLock(deps.table,catalogHead,()=>journal.retry(operationId,writer,
+      event=>requireAvailableBooks(event.payload)))
     return {receipt:result.receipt,bindings:captureBindings(owner)}
   }
   function resolveBindings(owner:AuthorWorldbookBindingOwnerV1,head:AuthorWorldbookBindingCaptureV1['head']) {

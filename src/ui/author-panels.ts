@@ -67,7 +67,23 @@ interface AuthorDraft extends PanelDraft {
     beautyCss?: string | null;
     beautyJs?: string | null;
     beautyRules?: string | null;
-    worldbookBudgetTokens?: string | null;
+}
+interface WorldbookBudgetStats {
+    current: {books: number; entries: number; tokens: number} | null;
+    last: {
+        turn: number;
+        requested: {entries: number; tokens: number | null};
+        sent: {entries: number; tokens: number};
+        budgetTokens: number;
+    } | null;
+}
+interface WorldbookBudget {
+    budgetTokens: number;
+    defaultTokens: number;
+    maxTokens: number;
+    revision: number;
+    stats?: WorldbookBudgetStats;
+    statsError?: string;
 }
 interface MemoryPolicy {
     defaults: Record<string, number>;
@@ -82,9 +98,6 @@ interface MemoryPolicy {
 }
 export interface AuthorState extends StateReply {
     recordVersions?: RecordVersions;
-    settings?: {
-        worldbookBudgetTokens?: number | null;
-    };
     directorNotes?: {
         text?: string;
     };
@@ -509,6 +522,110 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
             className: 'dsh-rp-muted'
         }, 'seq ' + d.evidenceSeq + ' · ' + (d.status ?? '')), d.summary)));
     }
+    function WorldbookBudgetPanel({sessionId}: {sessionId?: string}) {
+        const endpoint = '/api/roleplay/worldbook-budget';
+        const [settings, setSettings] = React.useState<WorldbookBudget>();
+        const [usage, setUsage] = React.useState<Pick<WorldbookBudget, 'stats' | 'statsError'>>({});
+        const [draft, setDraft] = React.useState<string | null>(null);
+        const [loading, setLoading] = React.useState(true);
+        const [saving, setSaving] = React.useState(false);
+        const [error, setError] = React.useState('');
+        const input = draft ?? settings?.budgetTokens.toString() ?? '';
+        const load = async (signal?: AbortSignal) => {
+            setError('');
+            setLoading(true);
+            try {
+                const url = sessionId ? `${endpoint}?sessionId=${encodeURIComponent(sessionId)}` : endpoint;
+                const next = await jsonFetch<WorldbookBudget>(url, {signal});
+                if (signal?.aborted) return;
+                setSettings(next);
+                setUsage({stats: next.stats, statsError: next.statsError});
+            } catch (e) {
+                if (!signal?.aborted) setError(String(errorMessage(e)));
+            } finally {
+                if (!signal?.aborted) setLoading(false);
+            }
+        };
+        React.useEffect(() => {
+            const controller = new AbortController();
+            void load(controller.signal);
+            return () => controller.abort();
+        }, [sessionId]);
+        const save = async (budgetTokens: number | null) => {
+            if (!settings) return;
+            setError('');
+            setSaving(true);
+            try {
+                setSettings(await jsonFetch<WorldbookBudget>(endpoint, {method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({budgetTokens, expectedRevision: settings.revision})}));
+                setDraft(null);
+                if (sessionId) invalidateState(sessionId);
+                toast('全局世界书预算已保存');
+            } catch (e) {
+                setError(String(errorMessage(e)));
+            } finally {
+                setSaving(false);
+            }
+        };
+        const h = React.createElement;
+        const disabled = loading || saving || !settings;
+        const format = (number: number) => number.toLocaleString('zh-CN');
+        const {stats, statsError} = usage;
+        const last = stats?.last;
+        const ratio = last && last.budgetTokens > 0 ? last.sent.tokens / last.budgetTokens : null;
+        const percent = ratio === null ? undefined : ratio.toLocaleString('zh-CN', {
+            style: 'percent', maximumFractionDigits: 1
+        });
+        const metric = (label: string, row: {entries: number; tokens: number | null} | null | undefined,
+            detail?: string) => h('div', {className: 'dsh-rp-worldbook-budget-metric'}, h('dt', null, label),
+            h('dd', null, row ? h(React.Fragment, null, h('strong', null, `${format(row.entries)} 条`),
+                h('span', {className: 'dsh-rp-muted'}, row.tokens === null ? 'token 暂无数据' : `约 ${format(row.tokens)} token`))
+                : h('span', {className: 'dsh-rp-muted'}, '暂无数据'),
+                detail && h('span', {className: 'dsh-rp-muted'}, detail)));
+        const settingsForm = h('form', {className: 'dsh-rp-item dsh-rp-worldbook-budget', onSubmit: (event: ReactAPI.FormEvent) => {
+            event.preventDefault();
+            void save(Number(input));
+        }}, h('h4', null, '全局世界书预算'),
+        h('p', {className: 'dsh-rp-muted', id: 'dsh-rp-worldbook-budget-help'},
+            '限制每次生成自动注入的世界书条目总量。保存后对所有对话的后续生成生效。'),
+        h('label', {className: 'dsh-rp-worldbook-budget-field'}, '预算（token）',
+            h('input', {className: 'dsh-rp-input', type: 'number', inputMode: 'numeric', required: true,
+                min: 1, max: settings?.maxTokens, step: 1, value: input, disabled,
+                'aria-describedby': 'dsh-rp-worldbook-budget-help',
+                onChange: (e: ReactAPI.ChangeEvent<HTMLInputElement>) => setDraft(e.target.value)})),
+        settings && h('p', {className: 'dsh-rp-muted'},
+            `当前全局 ${format(settings.budgetTokens)} token · 默认 ${format(settings.defaultTokens)} token`),
+        error && h('p', {role: 'alert', className: 'dsh-rp-error'}, error),
+        h('div', {className: 'dsh-rp-row'},
+            h('button', {className: 'dsh-rp-btn dsh-rp-primary', type: 'submit', disabled},
+                saving ? '保存中…' : '保存预算'),
+            btn('恢复默认', () => save(null), {disabled})));
+        return h('div', {className: 'dsh-rp-worldbook-budget-grid'},
+            h('section', {className: 'dsh-rp-item dsh-rp-worldbook-budget', 'aria-label': '当前对话的世界书用量',
+                'aria-busy': loading},
+                h('div', {className: 'dsh-rp-item-head'}, h('h4', null, '当前对话的世界书用量'),
+                    btn('刷新用量', () => load(), {disabled: loading || saving})),
+                loading && h('p', {role: 'status', className: 'dsh-rp-muted'}, '正在读取世界书预算与用量…'),
+                statsError && h('p', {role: 'alert', className: 'dsh-rp-error'}, statsError),
+                (stats || !statsError) && h('dl', {className: 'dsh-rp-worldbook-budget-metrics'},
+                    metric('当前激活世界书', stats?.current,
+                        stats?.current ? `共 ${format(stats.current.books)} 本，含额外绑定的世界书` : undefined),
+                    metric('上一轮按激活规则拟发送', last?.requested),
+                    metric('上一轮实际发送', last?.sent),
+                    h('div', {className: 'dsh-rp-worldbook-budget-metric'},
+                        h('dt', null, '上一轮实际发送占预算'),
+                        h('dd', null, ratio !== null && last ? h(React.Fragment, null,
+                            h('strong', null, percent),
+                            h('progress', {max: 1, value: Math.min(ratio, 1), 'aria-label': '上一轮实际发送占预算',
+                                'aria-valuetext': percent}),
+                            h('span', {className: 'dsh-rp-muted'}, `当轮预算 ${format(last.budgetTokens)} token`))
+                            : h('span', {className: 'dsh-rp-muted'}, '暂无数据')))),
+                (stats || !statsError) && h('p', {className: 'dsh-rp-muted'}, last ? `上一轮记录来自第 ${format(last.turn)} 轮剧情。`
+                    : '暂无可统计的剧情轮次。',
+                    ' 实际发送量按可归因的自动注入统计。token 为估算，超预算的候选条目可能按源文估算。')),
+            settingsForm);
+    }
     // ── 世界书面板 ──
     function WorldbookPanel(props: PanelProps) {
         const { scope, visible } = props;
@@ -517,7 +634,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         const scrollPanel = React.useRef<HTMLElement>(null);
         const [worldbookView, setWorldbookView] = React.useState<{
             sessionId: string | undefined;
-            kind: 'supplemental' | 'structured' | 'library';
+            kind: 'supplemental' | 'structured' | 'library' | 'budget';
             visitedLibrary: boolean;
             visitedStructured: boolean;
         }>(() => {
@@ -635,7 +752,8 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         if (!visible) return null;
         const modes = React.createElement('div', {
             className: 'dsh-rp-subtabs', role: 'group', 'aria-label': '世界书管理方式'
-        }, ([['supplemental', '补充条目'], ['structured', '结构化世界书'], ['library', '世界书库']] as const)
+        }, ([['supplemental', '补充条目'], ['structured', '结构化世界书'], ['library', '世界书库'],
+            ['budget', '世界书预算']] as const)
             .map(([kind, label]) => btn(label, () => {
                 if (scrollPanel.current) scrollPanel.current.scrollTop = 0;
                 setWorldbookView(previous => ({
@@ -644,7 +762,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                     visitedStructured: kind === 'structured' || previous.sessionId === sessionId && previous.visitedStructured
                 }));
             }, {
-                key: kind, disabled: saving || !sessionId, 'aria-pressed': view === kind
+                key: kind, disabled: saving || (!sessionId && kind !== 'budget'), 'aria-pressed': view === kind
             })));
         const library = sessionId && worldbookView.sessionId === sessionId && worldbookView.visitedLibrary
             ? React.createElement('div', {hidden: view !== 'library', key: sessionId},
@@ -737,7 +855,8 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         return React.createElement('section', {
             ref: scrollPanel, className: 'dsh-rp-panel dsh-rp-management-page dsh-rp-worldbook',
             'aria-label': '世界书', tabIndex: 0
-        }, React.createElement('h3', {className: 'dsh-rp-management-title'}, '世界书'), modes, library, structured, content);
+        }, React.createElement('h3', {className: 'dsh-rp-management-title'}, '世界书'), modes, library, structured,
+            view === 'budget' ? React.createElement(WorldbookBudgetPanel, {sessionId}) : content);
     }
     // ── 角色卡面板 ──
     function CardsPanel(props: PanelProps) {
@@ -1027,7 +1146,6 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         const [beautyCss, setBeautyCss] = React.useState<string | null>(null);
         const [beautyJs, setBeautyJs] = React.useState<string | null>(null);
         const [beautyRules, setBeautyRules] = React.useState<string | null>(null);
-        const [worldbookBudgetTokens, setWorldbookBudgetTokens] = React.useState<string | null>(null);
         const [saving, setSaving] = React.useState(false);
         const rememberSettings = (patch: PanelDraft) => {
             const prior = sessionDrafts.get(`${sessionId}:settings`);
@@ -1052,8 +1170,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                 ['opening', setOpening],
                 ['beautyCss', setBeautyCss],
                 ['beautyJs', setBeautyJs],
-                ['beautyRules', setBeautyRules],
-                ['worldbookBudgetTokens', setWorldbookBudgetTokens]
+                ['beautyRules', setBeautyRules]
             ] as const)
                 if (draft[key] !== undefined)
                     setter(draft[key]);
@@ -1071,7 +1188,6 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                 setOpening(data.opening?.text ?? '');
                 setBeautyCss(data.rules?.beauty?.css ?? '');
                 setBeautyJs(data.rules?.beauty?.js ?? '');
-                setWorldbookBudgetTokens(data.settings?.worldbookBudgetTokens?.toString() ?? '');
             }
             if (statusText === null)
                 setStatusText(data.statusSpec?.text ?? '');
@@ -1091,8 +1207,6 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                 setBeautyCss(data.rules?.beauty?.css ?? '');
             if (beautyJs === null)
                 setBeautyJs(data.rules?.beauty?.js ?? '');
-            if (worldbookBudgetTokens === null)
-                setWorldbookBudgetTokens(data.settings?.worldbookBudgetTokens?.toString() ?? '');
             if (beautyRules === null) {
                 const rr = Array.isArray(data.rules?.beauty?.regexRules) ? data.rules.beauty.regexRules : [];
                 setBeautyRules(rr.length ? JSON.stringify(rr,
@@ -1107,8 +1221,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
             setSaving(true);
             try {
                 const draft = sessionDrafts.get(`${sessionId}:settings`);
-                const fields = body.kind === 'settings' ? ['worldbookBudgetTokens'] :
-                    body.kind === 'status' ? ['statusText'] : body.kind === 'opening' ? ['opening'] : body.beauty ? ['beautyRules',
+                const fields = body.kind === 'status' ? ['statusText'] : body.kind === 'opening' ? ['opening'] : body.beauty ? ['beautyRules',
                      'beautyCss',
                      'beautyJs'] : [
                     ...(body.core !== undefined ? ['core'] : []),
@@ -1144,22 +1257,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         });
         return React.createElement(PanelShell, {
             title: '自定义规则', visible, sessionId, error, refresh
-        }, React.createElement('h4', null, '世界书自动注入预算'),
-        React.createElement('p', null, '留空或填 0 使用默认 2048 tokens。提高预算可容纳更多条目，也会增加模型输入和费用；从下一次生成起生效。'),
-        React.createElement('input', {
-            type: 'number', min: 0, max: 10000000, step: 1,
-            'aria-label': '世界书自动注入总预算',
-            value: worldbookBudgetTokens ?? '',
-            onChange: (e: ReactAPI.ChangeEvent<HTMLInputElement>) => {
-                setWorldbookBudgetTokens(e.target.value);
-                rememberSettings({ worldbookBudgetTokens: e.target.value });
-            }
-        }), React.createElement('div', { className: 'dsh-rp-row' },
-        btn(saving ? '…' : '保存世界书预算', () => save({
-            kind: 'settings', worldbookBudgetTokens: worldbookBudgetTokens ?? '',
-            expectedRevision: data?.recordVersions?.settings ?? 'missing'
-        }, '世界书预算已保存'), { disabled: saving })),
-        React.createElement('h4', null, '状态栏设定（正文后生成状态栏的格式）'), ta(statusText, value => {
+        }, React.createElement('h4', null, '状态栏设定（正文后生成状态栏的格式）'), ta(statusText, value => {
             setStatusText(value);
             rememberSettings({
                 statusText: value

@@ -12,6 +12,8 @@ const sameRef = (left, right) => left === right
 const address = (namespace) => recordSha256(namespace);
 const forkBaseKey = (namespace, namespaceSha256) => `${namespace.sessionId}__author-chat-fork-base-v3_${namespaceSha256}`;
 export const authorChatEventKeyV3 = (namespace, operationId) => `${namespace.sessionId}__author-chat-key-event-v3_${recordSha256({ namespace, operationId })}`;
+export const isAuthorChatRowSuffixV3 = (suffix) => /^author-chat-(?:key-event|publication|fork-base)-v3_[a-f0-9]{64}$/.test(suffix)
+    || /^author-chat-(?:root|key-event|publication|fork-base)-v3-/.test(suffix);
 export const authorChatContributionIdV3 = (namespace, inputId) => recordSha256({ namespace, inputId });
 export function createCanonicalAuthorChatStateV1(options) {
     const { table, roots } = options;
@@ -551,9 +553,14 @@ export function createCanonicalAuthorChatStateV1(options) {
     }
     /** Core supplies actual material/live-capture and prepared-Source anchors.
      * These facts explain persisted DATA; they cannot admit a Source writer. */
-    function readOwnedRowFactsV3(input) {
+    function readOwnedRowFactsV3(input, archiveRow) {
         const facts = new Map(), visited = new Set(), collectedPublications = new Set();
         function include(key, value) {
+            if (archiveRow) {
+                archiveRow(value.encoding === 'native-author-chat-fork-base-record-v3'
+                    ? value.seed.childNamespace.sessionId : value.namespace.sessionId, key);
+                return;
+            }
             let fact = rowFacts.get(value);
             if (!fact) {
                 fact = Object.freeze({ table: 'branch', key, value: value,
@@ -621,7 +628,7 @@ export function createCanonicalAuthorChatStateV1(options) {
             visited.add(digest);
             // Foreign ancestry is append-only owner DATA. Its first cold traversal
             // certifies the pinned cut; a later parent head does not change that cut.
-            if (root.namespace.sessionId !== input.sessionId && certifiedRoots.has(digest))
+            if (!archiveRow && root.namespace.sessionId !== input.sessionId && certifiedRoots.has(digest))
                 return;
             if (root.base)
                 visitFork(root.base, root.namespace);
@@ -650,6 +657,8 @@ export function createCanonicalAuthorChatStateV1(options) {
                 visitFork(ref, seed.childNamespace);
                 visitRoot({ namespace: seed.childNamespace, head: null, base: ref });
             }
+            else if (archiveRow)
+                fail('AUTHOR_CHAT_HISTORY_MISSING');
         }
         for (const { request, root } of input.pending) {
             if (!same(request.namespace, root.namespace))
@@ -732,4 +741,13 @@ export function createCanonicalAuthorChatStateV1(options) {
         commitOrdinaryV3, lookupOrdinaryV3, confirmOrdinary, replaceAcceptedContribution, lookupAcceptedContribution, confirmAcceptedContribution,
         captureNamespaceWithoutContribution, readAcceptedContribution, readOwnedRowFactsV3,
         freezeForkBaseV3, applyForkBaseV3 };
+}
+/** Read immutable branch records selected by already committed Source
+ * publications. A cold archive collector has no active Native namespace. */
+export function readAuthorChatArchiveRowsV3(table, sessionId, forks, visit) {
+    const unavailable = () => fail('AUTHOR_CHAT_ARCHIVE_READ_ONLY');
+    const owner = createCanonicalAuthorChatStateV1({ table: { get: key => table.get(key), put: unavailable }, roots: {
+            currentRoot: unavailable, cutRoot: unavailable, markerHeadsAtCut: unavailable, publish: unavailable, flush: unavailable
+        } });
+    owner.readOwnedRowFactsV3({ sessionId, roots: [], pending: [], forks }, visit);
 }

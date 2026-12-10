@@ -45,7 +45,7 @@
       {
         "artifact": "roleplay-mvu-schema-journal-typescript",
         "path": "src/core/roleplay-mvu-schema-journal.ts",
-        "sha256": "1321cce2ed097afc375356f244a20f0ed97a14959bd8f543f73b1b3bdee95edb"
+        "sha256": "fdb7aa11872feca73ccb7a9e8601db4fd70a3fc3cb56fae59c0881dbcc8c1aff"
       },
       {
         "artifact": "roleplay-mvu-schema-replay-typescript",
@@ -120,17 +120,17 @@
       {
         "artifact": "tavern-mvu-scope-read-types-typescript",
         "path": "src/core/tavern-mvu-scope-read-types.ts",
-        "sha256": "421a801f66e5b36a3eb7ec0acc3bdcf7f275412bf581f4ac8fd41bd7bd0837e6"
+        "sha256": "de04e6f6250c92cdcd8f7b31c3ef31dff6f7f791f47ecb4c70e85858082c385c"
       },
       {
         "artifact": "tavern-mvu-scope-read-typescript",
         "path": "src/core/tavern-mvu-scope-read.ts",
-        "sha256": "8859aeb222056c74077c4b944ac35a73bae42fa74080a725a999828a93f8651a"
+        "sha256": "888a9410690cace116368fe9788108bbd9aab2339926baaf5d88bc4f326663ac"
       },
       {
         "artifact": "tavern-mvu-scope-view-v2-typescript",
         "path": "src/core/tavern-mvu-scope-view-v2.ts",
-        "sha256": "62b2ddadb0307d8dc675f64e9cb171dac324f09d1e6ed92d40c8c87bf2097b5f"
+        "sha256": "044207ca11cd8da1d8625b48bad38469b1b0b03075179e4570f8e2fb8308ec2c"
       },
       {
         "artifact": "tavern-mvu-state-loader-policy-v4-typescript",

@@ -2,11 +2,11 @@
 /** The ordinary author prompt and a material residual use one field-level
  * producer. These references describe text; they never grant input authority. */
 import { keyOf, recordSha256, sha256 } from './roleplay-data.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 import { statusAuthorRules } from '../status-template.js';
 export const renderCoreContributionV1 = (content) => content ? '【核心设定·固定世界基础】\n' + content : '';
 const compare = ([left], [right]) => left < right ? -1 : left > right ? 1 : 0;
-const branchRows = (table, id) => [...table.entries()]
-    .filter(([key]) => key.startsWith(`${id}__`)).sort(compare);
+const branchRows = (table, id) => [...recordsAtPrefix(table, `${id}__`)].sort(compare);
 const text = (value) => String(value ?? '');
 const rowRef = (table, key, value) => ({ table, key, exists: value !== undefined && value !== null, sha256: recordSha256(value) });
 function fail(code) { throw Error(code); }
@@ -55,11 +55,12 @@ export function authorContributionTextsV1(parts, splitExamples) {
     return { cardsText: parts.filter(part => part.kind === 'card').map(part => part.text).join('\n\n'), rulesText: rules.join('\n\n'),
         examplesText: splitExamples ? parts.filter(part => part.kind === 'examples').map(part => part.text).join('\n\n') : '' };
 }
+export const residentAuthorSections = { cards: 'roleplay:cards', rules: 'roleplay:rules' };
 function residentParts(cardsText, core, plot, pinned) {
-    return [{ section: 'roleplay:cards', name: 'roleplay:cards', text: cardsText },
-        { section: 'roleplay:rules', name: 'roleplay:rules / 核心设定', text: core },
-        { section: 'roleplay:rules', name: 'roleplay:rules / 剧情指引', text: plot },
-        ...pinned.map((entry, index) => ({ section: 'roleplay:rules', name: `roleplay:rules / 常驻世界书 ${index + 1}`, text: entry }))]
+    return [{ section: residentAuthorSections.cards, name: residentAuthorSections.cards, text: cardsText },
+        { section: residentAuthorSections.rules, name: 'roleplay:rules / 核心设定', text: core },
+        { section: residentAuthorSections.rules, name: 'roleplay:rules / 剧情指引', text: plot },
+        ...pinned.map((entry, index) => ({ section: residentAuthorSections.rules, name: `roleplay:rules / 常驻世界书 ${index + 1}`, text: entry }))]
         .filter(part => !!part.text);
 }
 /** Ordinary resident consumers need only text. Projected reads retain the

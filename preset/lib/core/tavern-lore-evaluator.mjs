@@ -1,5 +1,6 @@
 // Generated from runtime/alpha3/src/core/tavern-lore-evaluator.mts; edit the TypeScript source.
 import { recordSha256 } from './roleplay-data.js';
+import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { schemaTextSha256 } from './tavern-mvu-schema-data.js';
 import { cloneRoleplayTavernLoreDataV1 } from './roleplay-tavern-lore-data.js';
@@ -183,13 +184,15 @@ async function evaluate(input, producer, templateProducer, capturedComposition, 
         refuse('LORE_EVALUATOR_SOURCE_MISMATCH');
     const eligible = sourceEligibility ?? createTavernLoreSourceEligibilityV1(compilation);
     const standaloneExclusions = new Set(snapshot.standaloneExclusions?.entryIds ?? []);
+    const mvuExclusions = snapshot.mvuAnalysis ? new Set(snapshot.mvuAnalysis.excludedEntryIds) : undefined;
     const items = composition.entries.map(entry => {
         const semantic = tavernLoreEvaluationSemanticV1(entry), sourceEligible = eligible(entry);
-        return { entry, semantic: standaloneExclusions.has(entry.entryId) ? { ...semantic, enabled: false } : semantic,
+        return { entry, semantic: standaloneExclusions.has(entry.entryId) || mvuExclusions?.has(entry.entryId)
+                ? { ...semantic, enabled: false } : semantic,
             eligible: sourceEligible, sourceEligible };
     });
     for (const item of items)
-        if (!item.semantic.enabled && !('origin' in item.entry)) {
+        if (!item.semantic.enabled && !mvuExclusions?.has(item.entry.entryId) && !('origin' in item.entry)) {
             const invalidEnabled = item.entry.diagnosticIndexes.some(index => {
                 const diagnostic = compilation.diagnostics[index];
                 return diagnostic.blocking && diagnostic.code === 'LORE_FIELD_VALUE_UNSUPPORTED'
@@ -216,7 +219,7 @@ async function evaluate(input, producer, templateProducer, capturedComposition, 
             decision.sourceContentSha256 = item.semantic.content.contentSha256;
             decision.effectiveContentSha256 = item.semantic.content.contentSha256;
         }
-    });
+    }, mvuExclusions);
     const matcher = new TavernLoreBoundedMatcherV1(checkpoint), activated = [], admitted = new Set();
     const failedProbability = new Set(), queued = new Set(), feedbackSeen = new Set();
     const externalActivations = new Set(), standaloneSelected = new Set();
@@ -233,6 +236,8 @@ async function evaluate(input, producer, templateProducer, capturedComposition, 
     }
     for (const proposal of composition.ordinaryPreparation?.activationProposals ?? []) {
         templates.activation(proposal);
+        if (mvuExclusions?.has(proposal.entryId))
+            continue;
         if (!proposal.mode)
             externalActivations.add(proposal.entryId);
         else
@@ -249,6 +254,8 @@ async function evaluate(input, producer, templateProducer, capturedComposition, 
     for (const contribution of initialInjection.contributions)
         buffer.inject(contribution.text);
     for (const proposal of initialInjection.activationProposals) {
+        if (mvuExclusions?.has(proposal.entryId))
+            continue;
         if (!proposal.mode)
             externalActivations.add(proposal.entryId);
         else
@@ -267,16 +274,16 @@ async function evaluate(input, producer, templateProducer, capturedComposition, 
     timed = new TavernLoreTimedStateV1(snapshot.timed, byId);
     const counts = new Map(snapshot.tokenizer.counts.map(row => [row.textSha256, row.tokens]));
     let countWorkBytes = 0, renderedBytes = 0, consumed = 0, overflowed = false, cumulative = '', loop = 0;
-    const count = async (text) => {
+    const count = async (text, knownHash, workBytes) => {
         checkpoint();
-        const hash = schemaTextSha256(text), cached = counts.get(hash);
+        const hash = knownHash ?? schemaTextSha256(text), cached = counts.get(hash);
         if (cached !== undefined)
             return cached;
         if (!producer)
             refuse('LORE_TOKEN_COUNT_MISSING');
         if (counts.size >= 4096)
             refuse('LORE_TOKEN_COUNT_LIMIT');
-        countWorkBytes += Buffer.byteLength(text, 'utf8');
+        countWorkBytes += workBytes ?? Buffer.byteLength(text, 'utf8');
         if (countWorkBytes > 16_777_216)
             refuse('LORE_TOKEN_COUNT_WORK_LIMIT');
         const tokens = await boundary(() => producer.count(text, producer.signal));
@@ -286,7 +293,8 @@ async function evaluate(input, producer, templateProducer, capturedComposition, 
         counts.set(hash, tokens);
         return tokens;
     };
-    const delayLevels = [...new Set(items.map(item => item.semantic.delayUntilRecursion === true ? 1 :
+    const delaySources = mvuExclusions ? items.filter(item => !mvuExclusions.has(item.entry.entryId)) : items;
+    const delayLevels = [...new Set(delaySources.map(item => item.semantic.delayUntilRecursion === true ? 1 :
             Number(item.semantic.delayUntilRecursion)).filter(level => level > 0))].sort((a, b) => a - b);
     let delayLevel = delayLevels.shift() ?? 0, state = 'initial';
     let termination = 'converged';
@@ -366,6 +374,8 @@ async function evaluate(input, producer, templateProducer, capturedComposition, 
         const grouped = inclusionGroups(candidates, activated, snapshot, timed, loop, composition.planSha256), baseText = buffer.budgetBaseText;
         const baseTokens = await count(baseText), selectedIds = [], newIds = [], probabilityIds = [];
         const feedback = [], rendered = [];
+        const cumulativeHash = createHash('sha256');
+        let cumulativeBytes = 0;
         cumulative = '';
         consumed = baseTokens;
         for (const item of grouped) {
@@ -391,11 +401,14 @@ async function evaluate(input, producer, templateProducer, capturedComposition, 
             standaloneSelected.add(item.entry.entryId);
             item.text = result.text;
             item.decision.effectiveContentSha256 = schemaTextSha256(result.text);
-            renderedBytes += Buffer.byteLength(result.text, 'utf8');
+            const textBytes = Buffer.byteLength(result.text, 'utf8');
+            renderedBytes += textBytes;
             if (renderedBytes > 2_000_000)
                 refuse('LORE_EFFECTIVE_CONTENT_LIMIT');
             rendered.push(item);
             for (const proposal of result.proposals) {
+                if (mvuExclusions?.has(proposal.entryId))
+                    continue;
                 const disposition = admitted.has(proposal.entryId) || standaloneSelected.has(proposal.entryId)
                     || failedProbability.has(proposal.entryId)
                     ? 'already-seen' : feedbackSeen.has(proposal.entryId) ? 'duplicate' : 'queued';
@@ -411,10 +424,16 @@ async function evaluate(input, producer, templateProducer, capturedComposition, 
             }
             // Count each pass's newContent separately from the recursive base text.
             // Keep an overflow candidate in newContent for later ignoreBudget queries.
-            cumulative += `${item.text}\n`;
-            if (Buffer.byteLength(cumulative, 'utf8') > 2_000_000)
+            const line = `${item.text}\n`, lineBytes = textBytes + 1;
+            cumulative += line;
+            cumulativeBytes += lineBytes;
+            if (cumulativeBytes > 2_000_000)
                 refuse('LORE_BUDGET_TEXT_LIMIT');
-            consumed = baseTokens + await count(cumulative);
+            // Preserve each frozen prefix hash. The UTF-16 length estimator does
+            // not scan that prefix; an actual tokenizer still reads all its bytes.
+            cumulativeHash.update(line, 'utf8');
+            const workBytes = snapshot.tokenizer.method === 'estimated-utf16-div2_5-v1' ? lineBytes : cumulativeBytes;
+            consumed = baseTokens + await count(cumulative, cumulativeHash.copy().digest('hex'), workBytes);
             if (!item.semantic.ignoreBudget && consumed >= snapshot.settings.budgetTokens) {
                 overflowed = true;
                 item.decision.decision = 'budget-excluded';
@@ -431,6 +450,8 @@ async function evaluate(input, producer, templateProducer, capturedComposition, 
         for (const contribution of injection.contributions)
             buffer.inject(contribution.text);
         for (const proposal of injection.activationProposals) {
+            if (mvuExclusions?.has(proposal.entryId))
+                continue;
             const disposition = admitted.has(proposal.entryId) || standaloneSelected.has(proposal.entryId)
                 || failedProbability.has(proposal.entryId)
                 ? 'already-seen' : feedbackSeen.has(proposal.entryId) ? 'duplicate' : 'queued';

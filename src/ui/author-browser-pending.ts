@@ -63,7 +63,8 @@ interface WorldbookPendingCollectionV3 {
 // Native helper outboxes are separate from unpublished VM test records.
 const worldbookKey = (sessionId: string) => 'nexttavern.author-native.worldbook-pending.v1:' + sessionId;
 export const terminalWorldbookReceipt = (result: WorldbookResult) => result.kind === 'committed'
-    || result.diagnostics.some(value => value.code === 'AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED');
+    || result.diagnostics.some(value => value.code === 'AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED'
+        || value.code === 'AUTHOR_WORLDBOOK_STALE_BASE');
 function worldbookResultScope(result?: WorldbookResult): AuthorWorldbookRetryLocatorV1 | undefined {
     if (result?.kind === 'committed') {
         return result.receipt.owner;

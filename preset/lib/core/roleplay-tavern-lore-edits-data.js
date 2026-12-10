@@ -284,23 +284,31 @@ export function authorMetadataRequestData(raw) {
         fail('REQUEST_INVALID');
     return value;
 }
-export function identityOf(source) {
-    if (!object(source) || source.schemaVersion !== 1 || source.encoding !== 'tavern-lore-current-source-data-v1'
-        || source.authority !== 'consumer-data-only' || !hash(source.sourceSha256))
+export function identityOf(source, owner) {
+    const identity = identityOfAcceptedSource(source);
+    // The Source owner computed both digests before publishing this frozen object.
+    // Detached recovery records still establish their identity from their own data.
+    if (owner?.ownsCapture?.(source))
+        return identity;
+    const { sourceSha256, ...body } = source;
+    if (recordSha256(body) !== sourceSha256 || recordSha256(source.original.primary.value) !== identity.bookSha256)
         fail('SOURCE_IDENTITY_INVALID');
-    const { sourceSha256, ...sourceBody } = source;
-    if (recordSha256(sourceBody) !== sourceSha256)
+    return identity;
+}
+/** Inheritance has already checked the Source and its original book bytes. */
+export function identityOfAcceptedSource(source) {
+    if (!object(source) || source.schemaVersion !== 1 || source.encoding !== 'tavern-lore-current-source-data-v1'
+        && source.encoding !== 'native-tavern-source-parent-projection-v1'
+        || source.authority !== 'consumer-data-only' || !hash(source.sourceSha256))
         fail('SOURCE_IDENTITY_INVALID');
     const original = source.original, primary = original.primary;
     if (!hash(original.rawSha256) || !hash(original.documentSha256) || !hash(primary.bookSha256)
-        || primary.bookSha256 !== recordSha256(primary.value)
         || !['primary', 'proven-absence'].includes(primary.binding))
         fail('SOURCE_IDENTITY_INVALID');
     if (primary.binding === 'proven-absence') {
         const proof = primary.absenceProof;
         const ancestor = source.inheritance?.originalBinding;
-        validateTavernLoreAbsentSourceReferenceV1(compilerInput(source, { schemaVersion: 1,
-            encoding: 'st-character-book-current-native-overlay-v1', entries: [] }).source);
+        validateTavernLoreAbsentSourceReferenceV1(compilerSourceReference(source));
         if (proof.dataSha256 !== original.dataSha256 || proof.decodedFormat !== original.decodedFormat
             || proof.normalizedSha256 !== original.normalizedSha256 || proof.coverageSha256 !== original.coverageSha256
             || proof.transactionId !== original.transactionId || !same(proof.activePointer, ancestor?.originalPointer ?? original.activePointer)
@@ -309,19 +317,23 @@ export function identityOf(source) {
             fail('SOURCE_IDENTITY_INVALID');
         }
     }
-    const value = { schemaVersion: 1, encoding: 'tavern-lore-edit-original-identity-v1',
+    return tavernLoreEditIdentityV1({
         sessionId: source.sessionId, sourceRecordSessionId: source.sourceRecordSessionId,
         importId: original.activePointer.importId, rawSha256: original.rawSha256, transactionId: original.transactionId,
-        documentSha256: original.documentSha256, bookPointer: primary.bookPointer, bookSha256: primary.bookSha256 };
+        documentSha256: original.documentSha256, bookPointer: primary.bookPointer, bookSha256: primary.bookSha256
+    });
+}
+export function tavernLoreEditIdentityV1(value) {
     sessionId(value.sessionId);
     sessionId(value.sourceRecordSessionId);
     if (typeof value.importId !== 'string' || !ID.test(value.importId) || typeof value.transactionId !== 'string'
         || !value.transactionId.length || Buffer.byteLength(value.transactionId, 'utf8') > 256
         || value.bookPointer !== '/data/character_book')
         fail('SOURCE_IDENTITY_INVALID');
-    return freeze(value);
+    return freeze({ schemaVersion: 1, encoding: 'tavern-lore-edit-original-identity-v1', ...value });
 }
-export const namespace = (identitySha256) => `tavern_loreedit_v1__${identitySha256}__`;
+export const TAVERN_LORE_EDIT_PREFIX = 'tavern_loreedit_v1__';
+export const namespace = (identitySha256) => `${TAVERN_LORE_EDIT_PREFIX}${identitySha256}__`;
 export const headKey = (identitySha256) => `${namespace(identitySha256)}head`;
 export const eventKey = (identitySha256, operationId) => `${namespace(identitySha256)}event__${sha256(operationId)}`;
 /** The address/key grammar has one owner. Clients retain this DATA verbatim;
@@ -445,20 +457,24 @@ export function nextHead(event) {
         chainSha256: recordSha256({ schemaVersion: 1, encoding: 'tavern-lore-edit-chain-link-v1',
             identitySha256: event.identitySha256, previousChainSha256: event.baseHead.chainSha256, eventRef }) });
 }
-export function compilerInput(source, overlay, membership) {
+function compilerSourceReference(source) {
     const original = source.original;
-    return { schemaVersion: 1, encoding: 'st-character-book-compilation-input-v1', book: original.primary.value,
-        source: { schemaVersion: 1, encoding: 'st-character-book-source-reference-v1', ownerSessionId: source.sessionId,
-            sourceRecordSessionId: source.sourceRecordSessionId, importId: original.activePointer.importId,
-            rawSourceSha256: original.rawSha256, importRecordSha256: original.importRecordRef.sha256,
-            sourceSnapshotSha256: source.sourceSha256, documentSha256: original.documentSha256,
-            bookPointer: original.primary.bookPointer, bookValueSha256: original.primary.bookSha256,
-            sourceFormat: original.decodedFormat === 'json-nexttavern-v1' ? 'nexttavern-character-book'
-                : original.decodedFormat.endsWith('v3') ? 'ccv3-character-book' : 'ccv2-character-book',
-            ...(source.inheritance ? { inheritance: source.inheritance } : {}),
-            ...(source.legacyInheritance ? { legacyInheritance: source.legacyInheritance } : {}),
-            ...(original.primary.binding === 'proven-absence'
-                ? { bookPresence: 'proven-absence', absenceProof: original.primary.absenceProof } : {}) }, currentNativeOverlay: overlay,
+    return { schemaVersion: 1, encoding: 'st-character-book-source-reference-v1', ownerSessionId: source.sessionId,
+        sourceRecordSessionId: source.sourceRecordSessionId, importId: original.activePointer.importId,
+        rawSourceSha256: original.rawSha256, importRecordSha256: original.importRecordRef.sha256,
+        sourceSnapshotSha256: source.sourceSha256, documentSha256: original.documentSha256,
+        bookPointer: original.primary.bookPointer, bookValueSha256: original.primary.bookSha256,
+        sourceFormat: original.decodedFormat === 'json-nexttavern-v1' ? 'nexttavern-character-book'
+            : original.decodedFormat.endsWith('v3') ? 'ccv3-character-book' : 'ccv2-character-book',
+        ...(source.inheritance ? { inheritance: source.inheritance } : {}),
+        ...(source.legacyInheritance ? { legacyInheritance: source.legacyInheritance } : {}),
+        ...(original.primary.binding === 'proven-absence'
+            ? { bookPresence: 'proven-absence', absenceProof: original.primary.absenceProof } : {}) };
+}
+export function compilerInput(source, overlay, membership) {
+    return { schemaVersion: 1, encoding: 'st-character-book-compilation-input-v1',
+        book: source.original.primary.value, source: compilerSourceReference(source),
+        currentNativeOverlay: overlay,
         ...(membership ? { currentNativeMembership: membership } : {}) };
 }
 export function validateFields(source, request) {

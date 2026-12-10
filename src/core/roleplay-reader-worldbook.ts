@@ -5,13 +5,13 @@ import {tavernEntryRendersInPhaseV1} from './roleplay-tavern-prompt-variables-da
 import {projectTavernSourceRenderLoreV1} from './tavern-source-render-catalog.mjs'
 import {applyTavernPromptTransformsV1} from './tavern-prompt-transform.mjs'
 import {createReaderWorldbookTargetCaptureV1,createReaderWorldbookSharedCaptureV1} from './roleplay-reader-worldbook-context.js'
-import {resolveCapturedTavernPromptSettingsV1} from './roleplay-tavern-content.js'
+import type {TavernLoreFrozenSettingsV1} from './tavern-lore-evaluator-types.mjs'
 import {selectReaderWorldbookEntriesV1} from './roleplay-reader-worldbook-entries.js'
 import {renderReaderWorldbookPhaseV1} from './tavern-reader-worldbook-render.mjs'
 import {createRoleplayTavernInjectionRegistryV1} from './roleplay-tavern-injections.js'
 import {materializeTavernEjsJournal} from './roleplay-tavern-ejs-programs.js'
 import type {TavernInjectionDefinitionV1} from './roleplay-tavern-injections.js'
-import type {captureRoleplayTavernMaterialHistoryV1} from './roleplay-tavern-material-history.js'
+import type {captureRoleplayTavernRegistryHistoryV1} from './roleplay-tavern-material-history.js'
 import type {TavernEjsResource} from './tavern-template-ejs-host-types.mjs'
 import type {TavernEjsReadSupplierV1} from './roleplay-tavern-ejs-preparation.js'
 import type {TavernEjsReplayEngine,TavernEjsReplayRecord} from './tavern-template-ejs-replay.mjs'
@@ -31,7 +31,7 @@ export interface ReaderWorldbookProjectionV1 {
   readonly result:Extract<ReaderWorldbookRenderResultV1,{kind:'rendered'}>
 }
 export interface ReaderRegexInputsV1 {
-  readonly history:ReturnType<typeof captureRoleplayTavernMaterialHistoryV1>
+  readonly history:ReturnType<typeof captureRoleplayTavernRegistryHistoryV1>
   readonly definitions:readonly TavernInjectionDefinitionV1[]
   readonly turn:number
   readonly step:number
@@ -46,6 +46,7 @@ export interface ReaderNarrativeHtmlV1 {
   readonly html:string
 }
 interface Dependencies {
+  readonly worldInfoSettings:TavernLoreFrozenSettingsV1
   readonly readCaptured?:TavernEjsReadSupplierV1
   readonly currentCharacterReference?:import('./tavern-template-ejs-host-types.mjs').TavernEjsHostCapture['currentCharacterReference']
   readonly generationModel?:import('./tavern-template-ejs-host-types.mjs').TavernEjsHostCapture['generationModel']
@@ -82,6 +83,8 @@ export async function prepareReaderWorldbookV1(deps:Dependencies) {
     return {before:[],diagnostics,after:async(_rows:readonly {displayText:string}[])=>[],dynamic:undefined,
       dispose:async()=>{}}
   }
+  const openingSeq=facts.data.messages[0]?.nativeSeq
+  if(openingSeq!=null&&deps.rows.every(row=>row.seq<openingSeq))return
   // Reader's captured surface contains visible canonical messages. It has no
   // injected director-note message, so note-relative ordering uses that actual
   // no-note surface instead of borrowing a Main preparation's note position.
@@ -96,11 +99,14 @@ export async function prepareReaderWorldbookV1(deps:Dependencies) {
       if(result.kind!=='transformed')throw Error(result.diagnostics[0]?.code??'READER_WORLDBOOK_CATALOG_UNAVAILABLE')
       return result.output
     }})
-  const loreSha256=recordSha256(lore),worldInfoSettings=resolveCapturedTavernPromptSettingsV1(catalog.source),
+  const loreSha256=recordSha256(lore),{worldInfoSettings}=deps,
     currentCharacterReference=deps.currentCharacterReference,
     shared=createReaderWorldbookSharedCaptureV1({source:catalog.source,snapshot:facts.data,lore,macros:deps.macros,
       rules:deps.helperRules,scriptOrder:deps.scriptOrder}),
     targets=deps.rows.map((row,index)=>{
+    // An import instruction can remain visible before opening zero. It has
+    // no target in this Source's author chat and keeps its ordinary display.
+    if(openingSeq!=null&&row.seq<openingSeq)return undefined
     const target=createReaderWorldbookTargetCaptureV1({source:catalog.source,snapshot:facts.data,row,
       clockEpochMs:deps.clockEpochMs(row)!,lore,loreSha256,worldInfo,worldInfoSettings,
       macros:deps.macros,presetCatalog:facts.presetCatalog,rules:deps.helperRules,scriptOrder:deps.scriptOrder,
@@ -144,7 +150,7 @@ export async function prepareReaderWorldbookV1(deps:Dependencies) {
       // Its DATA stays local; it never calls a live Native/Main disposer.
       for(const disposal of input.nativeDisposals)invocations.push(await program.invoke(disposal.operationId,
         {kind:'dispose',batchOrdinal:disposal.batchOrdinal},undefined,signal))
-      const target=targets.find(row=>row.kind==='captured'&&row.capture.snapshot===input.snapshot)
+      const target=targets.find(row=>row?.kind==='captured'&&row.capture.snapshot===input.snapshot)
       if(!target||target.kind!=='captured')throw Error('READER_REGEX_TARGET_CHANGED')
       invocations.push(await program.invoke(input.operationId,{...input.action,
         ...input.action.kind==='regex'?{consumer:'reader-regex-phase-v1' as const}:{}},target.capture,signal,
@@ -156,7 +162,7 @@ export async function prepareReaderWorldbookV1(deps:Dependencies) {
   async function render(phase:'before'|'after',rows?:readonly {displayText:string}[]):Promise<ReaderWorldbookProjectionV1[]> {
     const projections:ReaderWorldbookProjectionV1[]=[]
     for(const [index,target] of targets.entries()) {
-      if(target.kind!=='captured')continue
+      if(target?.kind!=='captured')continue
       deps.assertCurrent()
       if(!facts!.current())throw Error('READER_WORLDBOOK_SCOPE_CHANGED')
       const displayText=phase==='after'?rows![index]!.displayText:undefined,
@@ -190,9 +196,11 @@ export async function prepareReaderWorldbookV1(deps:Dependencies) {
   }
   async function apply(phase:'message-before'|'message-html',row:number,text:string,fragmentIndex:number|null) {
     if(!registry)return text
-    const target=targets[row]
-    if(!target||target.kind!=='captured')throw Error('READER_REGEX_TARGET_UNAVAILABLE')
     assertCurrent()
+    const target=targets[row]
+    // Pre-Source history can share the page with current messages. Its text
+    // stays readable without a callback borrowing the selected Source's facts.
+    if(target?.kind!=='captured')return text
     const {role,depth,index,swipeId,isLast}=target.target,
       result=await registry.applyRegexBatch({phase,phaseId:deps.phaseId+':'+phase+':'+row+':'+fragmentIndex,
         snapshot:target.capture.snapshot,pieces:[{id:'narrative',text,role,depth,env:{

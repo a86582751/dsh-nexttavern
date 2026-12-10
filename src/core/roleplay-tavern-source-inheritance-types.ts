@@ -3,7 +3,8 @@ import type {ForkReservation} from './roleplay-branch-routes-types.js'
 import type {ImportPointer} from './roleplay-import-types.js'
 import type {TavernOpeningContext} from './tavern-card.js'
 import type {RoleplayInputSourceCaptureV1} from './roleplay-input-source-data.js'
-import type {TavernLoreSourceCaptureV1,TavernLoreSourceDataV1} from './roleplay-tavern-lore-source-types.js'
+import type {TavernLoreSourceCaptureV1,TavernLoreSourceDataV1,TavernLoreSourcePrimaryV1}
+  from './roleplay-tavern-lore-source-types.js'
 import type {TavernLoreBookAbsenceProofV1,TavernLoreCurrentNativeOverlayV1} from './tavern-lore-plan-types.mjs'
 import type {TavernLoreEditIdentityV1,TavernLoreEditHeadV1,TavernLoreJournalEventV2,
   TavernLoreEditRefV1,TavernLoreEditHeadRefV1} from './roleplay-tavern-lore-edits-types.js'
@@ -17,17 +18,33 @@ import type {NativeCardConversionForkSeedV1} from './native-card-advanced.js'
 export type TavernSourceStaticTableV1='cards'|'worldbook'|'rules'|'opening'|'status'|'branch'
 export interface TavernSourceInheritanceTableV1 {
   get(key:string):unknown
+  versionOf?(key:string,value:unknown):object|undefined
   entries():Iterable<[string,unknown]>
+  entriesPrefix?(prefix:string):Iterable<[string,unknown]>
   put(key:string,value:object):PromiseLike<unknown>
 }
 export interface TavernSourceInheritanceRefV1 {readonly key:string;readonly sha256:string}
+export interface TavernSourceWorldbookBaseRefV1 {
+  readonly schemaVersion:1
+  readonly encoding:'native-tavern-worldbook-base-ref-v1'
+  readonly ownerSessionId:string
+  readonly membershipSha256:string
+}
 export interface TavernSourceStaticRowV1 {
   readonly table:TavernSourceStaticTableV1
   readonly key:string
   readonly exists:boolean
   readonly sha256:string|'missing'
   readonly value:Readonly<Record<string,unknown>>|null
+  readonly reference?:'native-tavern-worldbook-base-member-v1'
 }
+type TavernSourcePrimaryIdentity<Primary extends TavernLoreSourcePrimaryV1=TavernLoreSourcePrimaryV1>=
+  Primary extends TavernLoreSourcePrimaryV1?Omit<Primary,'value'|'entries'>:never
+export interface TavernSourceParentProjectionV1 extends Omit<TavernLoreSourceDataV1,'encoding'|'original'|'current'> {
+  readonly encoding:'native-tavern-source-parent-projection-v1'
+  readonly original:Omit<TavernLoreSourceDataV1['original'],'primary'>&{readonly primary:TavernSourcePrimaryIdentity}
+}
+export type TavernSourcePreparedParent=TavernLoreSourceDataV1|TavernSourceParentProjectionV1
 export interface TavernSourceStaticWriteV1 {
   readonly table:TavernSourceStaticTableV1
   readonly parentKey:string
@@ -38,9 +55,7 @@ export interface TavernSourceStaticWriteV1 {
 }
 /** Actual inputs for Root's sole observation-v1 body constructor. No inferred
  * numeric SHA, stripped fieldProof, latest numerical head or lore journal. */
-export interface TavernSourceNumericalCaptureV1 {
-  readonly schemaVersion:1
-  readonly encoding:'native-tavern-numerical-source-capture-v1'
+interface TavernSourceNumericalCaptureData {
   readonly inputSource:RoleplayInputSourceCaptureV1
   readonly sessionId:string
   readonly pointer:Readonly<ImportPointer>
@@ -52,8 +67,21 @@ export interface TavernSourceNumericalCaptureV1 {
   readonly openingScene:TavernSourceStaticRowV1
   readonly openingContext:{readonly context:TavernOpeningContext;readonly bindingSha256:string}
   readonly staticRows:readonly TavernSourceStaticRowV1[]
+}
+interface TavernSourceNumericalCaptureV1 extends TavernSourceNumericalCaptureData {
+  readonly schemaVersion:1
+  readonly encoding:'native-tavern-numerical-source-capture-v1'
   readonly captureSha256:string
 }
+interface TavernSourceNumericalCaptureV2 extends TavernSourceNumericalCaptureData {
+  readonly schemaVersion:2
+  readonly encoding:'native-tavern-numerical-source-capture-v2'
+}
+interface TavernSourceNumericalCaptureV3 extends TavernSourceNumericalCaptureData {
+  readonly schemaVersion:3
+  readonly encoding:'native-tavern-numerical-source-capture-v3'
+}
+export type TavernSourceNumericalCapture=TavernSourceNumericalCaptureV1|TavernSourceNumericalCaptureV2|TavernSourceNumericalCaptureV3
 /** Supplied only by Core's actual live/retained Native Session lookup. This
  * reference is never accepted in an operation body or deserialized from a row. */
 export interface TavernSourceNativeSessionV1 {
@@ -287,18 +315,20 @@ export interface TavernSourcePreparedV1 {
   readonly parentSessionId:string
   readonly childSessionId:string
   readonly nativeCut:TavernSourceNativeCutV1
-  readonly parentSource:TavernLoreSourceDataV1
-  readonly parentNumericalSource:TavernSourceNumericalCaptureV1
+  readonly parentSource:TavernSourcePreparedParent
+  readonly parentNumericalSource:TavernSourceNumericalCapture
   readonly originalBinding:TavernSourceOriginalBindingV1
   readonly originalAbsenceProof:TavernLoreBookAbsenceProofV1|null
   readonly parentInventory:readonly TavernSourceStaticRowV1[]
   readonly parentInventorySha256:string
+  readonly worldbookBaseV1?:TavernSourceWorldbookBaseRefV1
   readonly childPointer:Readonly<ImportPointer>&{readonly inheritedFrom:string;readonly sourceRecordSessionId:string}
   readonly editLayers:readonly TavernSourcePublishedEditLayerV1[]
   readonly materialPublications:readonly TavernSourceMaterialPublicationV1[]
   readonly frozenNonNumericalOpeningV1?:TavernSourceFrozenNonNumericalOpeningV1
   readonly frozenProgramAbsenceOpeningV1?:TavernSourceFrozenProgramAbsenceOpeningV1
   readonly authorChatForkBasesV3?:readonly AuthorChatForkBaseV3[]
+  readonly authorScriptButtonsV1?:import('./roleplay-author-script-buttons-core.js').AuthorScriptButtonPinV1
   readonly authorChatScopeForkBasesV1?:readonly AuthorChatScopeForkBaseV1[]
   readonly authorChatScopeBirthV1?:{readonly record:AuthorChatScopeBirthRecordV1;readonly recordRef:TavernSourceInheritanceRefV1}
   readonly frozenNativeCardConversionSeedV1?:NativeCardConversionForkSeedV1
@@ -311,6 +341,7 @@ export interface TavernSourceApplyIntentV1 {
   readonly childSessionId:string
   readonly preparedRef:TavernSourceInheritanceRefV1
   readonly createdAt:number
+  readonly worldbookStorage?:'native-tavern-source-worldbook-member-refs-v1'
   readonly nativeSetup:{readonly eventCount:number;readonly prefixSha256:string}|null
   readonly priorMeta:TavernSourceStaticRowV1
   readonly priorPointer:TavernSourceStaticRowV1
@@ -329,7 +360,7 @@ export interface TavernSourceCommitV1 {
   readonly materialBaselineRef:TavernSourceInheritanceRefV1
   readonly childInventorySha256:string
   readonly childPointerSha256:string
-  readonly childNumericalSource:TavernSourceNumericalCaptureV1
+  readonly childNumericalSource:TavernSourceNumericalCapture
   readonly commitSha256:string
 }
 export interface TavernSourceReadyV1 {
@@ -362,7 +393,8 @@ export interface TavernSourceFrozenRefV1 {
   readonly frozenRefSha256:string
 }
 export type TavernSourceInheritancePreparationV1={readonly kind:'legacy-unchanged'}
-  |{readonly kind:'prepared-data';readonly disposition:'created'|'replayed';readonly frozenRef:TavernSourceFrozenRefV1}
+  |{readonly kind:'prepared-data';readonly disposition:'created'|'replayed';
+    assertCanPublish():void}
 export type TavernSourceInheritanceReadV1={readonly kind:'committed-data';readonly data:TavernSourceInheritanceDescriptorV1;
   readonly originalAbsenceProof:TavernLoreBookAbsenceProofV1|null;
   readonly sourceLineage?:TavernSourceCommittedLineageV1;
@@ -378,17 +410,25 @@ export type TavernSourceInheritanceCodeV1='SOURCE_INHERITANCE_INVALID'|'SOURCE_I
   |'SOURCE_INHERITANCE_CHILD_CONFLICT'|'SOURCE_INHERITANCE_WRITE_UNCONFIRMED'|'SOURCE_INHERITANCE_NOT_READY'
   |'SOURCE_INHERITANCE_STATIC_OWNER_UNSUPPORTED'|'SOURCE_INHERITANCE_REQUIRES_NEW_SOURCE_ACTIVATION'
 export interface TavernSourceInheritanceDepsV1 {
+  readonly captureAuthorScriptButtons?:import('./roleplay-author-script-buttons-core.js').AuthorScriptButtonProjection
   readonly tables:Readonly<Record<TavernSourceStaticTableV1,TavernSourceInheritanceTableV1>>
-  /** InputState owns the subscriptions of this completed static Source read.
-   * Current Native carrier/namespace observations remain outside this capture. */
-  readonly captureClosedRead?:<T>(sessionId:string,compute:()=>T)=>{
+  readonly worldbookBases?:{
+    freeze(parent:string,rows:readonly TavernSourceStaticRowV1[],retainedOwners?:ReadonlySet<string>):
+      Promise<TavernSourceWorldbookBaseRefV1|undefined>
+    install(child:string,ref:TavernSourceWorldbookBaseRefV1):Promise<void>
+    assertChild(child:string,ref:TavernSourceWorldbookBaseRefV1|undefined,installed:boolean):void
+  }
+  /** InputState tracks prepared inputs separately from the closed transaction.
+   * The consumer still checks the current Native carrier and namespace. */
+  readonly captureClosedRead?:<T>(sessionId:string,compute:()=>T,phase?:'prepared')=>{
     readonly data:T;current():boolean;assertCurrent():void
   }
   /** Same actual Source FIFO as import/editor. No lock spans parent and child. */
   readonly withSourceLock:<T>(sessionId:string,work:()=>Promise<T>)=>Promise<T>
   readonly readNativeSession:(sessionId:string)=>TavernSourceNativeSessionV1|undefined
-  readonly source:{capture(sessionId:string):TavernLoreSourceCaptureV1;current(source:TavernLoreSourceDataV1):boolean}
+  readonly source:{capture(sessionId:string):TavernLoreSourceCaptureV1}
   readonly readOpeningContext:(sessionId:string)=>{readonly context:TavernOpeningContext;readonly bindingSha256:string}
+  readonly readForkUserValues:(userCard:Readonly<Record<string,unknown>> | null | undefined)=>{name:string;gender:string}
   /** Root's actual observation-v1 supplier. Missing data is refusal, never a
    * guessed numeric descriptor assembled from the unrelated lore Source SHA. */
   readonly readNumericalSourceCapture?:(sessionId:string)=>RoleplayInputSourceCaptureV1
@@ -479,9 +519,12 @@ export interface TavernSourceOwnedRowFactsV1 {
 export interface TavernSourceCommittedLineageV1 {
   readonly current:TavernSourceStaticTransactionV1
   readonly ancestors:readonly TavernSourceStaticTransactionV1[]
+  /** Joins a historical consumer to the same closed Source publication. */
+  assertClosedRowsCurrent?():void
 }
 export interface TavernSourceInheritanceOwnerV1 {
-  prepareSourceInheritance(operation:ForkPreparationOperation,reservation:ForkReservation):Promise<TavernSourceInheritancePreparationV1>
+  prepareSourceInheritance(operation:ForkPreparationOperation,reservation:ForkReservation,
+    captureAuthorScopes?:TavernSourceInheritanceDepsV1['captureAuthorChatScopeForkV1']):Promise<TavernSourceInheritancePreparationV1>
   readPreparedFrozenSourceRef(childSessionId:string):TavernSourceFrozenRefV1
   readPreparedSourceInheritance(childSessionId:string):TavernSourcePreparedV1
   readCommittedStaticSourceInheritance(childSessionId:string):TavernSourceStaticTransactionV1
@@ -492,12 +535,11 @@ export interface TavernSourceInheritanceOwnerV1 {
     :TavernSourceCommittedLineageV1
   /** Dependency-only historical read. Optional subject is an actual caller
    * context, never a stored packet flag or mutable ancestor authorization. */
-  readFrozenParent(committedRef:TavernSourceInheritanceRefV1,subjectSessionId?:string):TavernSourceNumericalCaptureV1
+  readFrozenParent(committedRef:TavernSourceInheritanceRefV1,subjectSessionId?:string):TavernSourceNumericalCapture
   assertOwnedRowFactsCurrent(sourceRows:TavernSourceOwnedRowFactsV1):void
   /** Synchronous consumer only; frames expire before this method returns. */
   withOwnedRowFacts<T>(childSessionId:string,consume:(sourceRows:TavernSourceOwnedRowFactsV1,
     transaction:TavernSourceStaticTransactionV1,opening:TavernSourceProgramAbsenceObservationV1|undefined)=>T):T
-  assertPreparedParentCurrent(childSessionId:string):void
   applyPreparedSourceInheritance(childSessionId:string):Promise<
     TavernSourceInheritanceReadyBindingV1|TavernSourceLegacyCopyV1|null>
   publishSourceInheritanceReady(childSessionId:string,metadata:Readonly<Record<string,unknown>>):Promise<void>

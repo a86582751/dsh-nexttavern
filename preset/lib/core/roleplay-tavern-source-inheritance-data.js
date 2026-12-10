@@ -2,6 +2,9 @@
 /** Strict inheritance data and static row ownership. This module reads no
  * Native owner/table, publishes nothing and grants no capability. */
 import { recordSha256 } from './roleplay-data.js';
+import { validateAuthorScriptButtonPinV1 } from './roleplay-author-script-buttons-core.js';
+import { tavernSourcePreparedKeyV1, tavernSourceCommitKeyV1 } from './roleplay-storage.js';
+export { tavernSourcePreparedKeyV1, tavernSourceCommitKeyV1 } from './roleplay-storage.js';
 import { cloneRoleplayTavernLoreDataV1, TavernLoreDataFailureV1 } from './roleplay-tavern-lore-data.js';
 import { validateProgramAbsenceOpeningClosureV1 } from './roleplay-program-absence-inheritance-data.js';
 export const TAVERN_SOURCE_INHERITANCE_BOUNDS_V1 = Object.freeze({ bytes: 16_777_216, nodes: 131_072,
@@ -82,9 +85,7 @@ export function inheritanceCountV1(value, maximum = Number.MAX_SAFE_INTEGER) {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > maximum)
         inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
 }
-export const tavernSourcePreparedKeyV1 = (sid) => `${sid}__tavern-source-prepared-v1`;
 export const tavernSourceApplyKeyV1 = (sid) => `${sid}__tavern-source-apply-v1`;
-export const tavernSourceCommitKeyV1 = (sid) => `${sid}__tavern-source-commit-v1`;
 export const tavernSourceReadyKeyV1 = (sid) => `${sid}__tavern-source-ready-v1`;
 export const tavernSourceEditBaselineKeyV1 = (sid) => `${sid}__tavern-source-edit-baseline-v1`;
 export const tavernSourceMaterialBaselineKeyV1 = (sid) => `${sid}__tavern-source-material-baseline-v1`;
@@ -453,26 +454,29 @@ export function validateTavernSourceInheritanceDescriptorV1(raw) {
         inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
     return rememberParsedDataV1(value);
 }
-export function validateStaticRowV1(raw, owner) {
-    inheritanceExactV1(raw, ['table', 'key', 'exists', 'sha256', 'value']);
+export function validateStaticRowV1(raw, owner, allowWorldbookReference = false) {
+    const reference = allowWorldbookReference && inheritanceObjectV1(raw) && raw.reference === 'native-tavern-worldbook-base-member-v1';
+    inheritanceExactV1(raw, ['table', 'key', 'exists', 'sha256', 'value', ...reference ? ['reference'] : []]);
     if (!['cards', 'worldbook', 'rules', 'opening', 'status', 'branch'].includes(String(raw.table))
         || !inheritanceKeyV1(raw.key) || !raw.key.startsWith(`${owner}__`) || typeof raw.exists !== 'boolean'
-        || (raw.exists ? !inheritanceObjectV1(raw.value) || raw.sha256 !== inheritanceDataSha256V1(raw.value) : raw.value !== null || raw.sha256 !== 'missing'))
+        || (reference ? raw.table !== 'worldbook' || !raw.exists || raw.value !== null || !inheritanceHashV1(raw.sha256)
+            : raw.exists ? !inheritanceObjectV1(raw.value) || raw.sha256 !== inheritanceDataSha256V1(raw.value) : raw.value !== null || raw.sha256 !== 'missing'))
         inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
 }
-export function validateStaticInventoryV1(raw, owner) {
+export function validateStaticInventoryV1(raw, owner, worldbookReferences = false) {
     if (!Array.isArray(raw) || raw.length > TAVERN_SOURCE_INHERITANCE_BOUNDS_V1.rows)
         inheritanceFailV1('SOURCE_INHERITANCE_BUDGET');
     const seen = new Set();
     let previous = '';
     for (const row of raw) {
-        validateStaticRowV1(row, owner);
+        validateStaticRowV1(row, owner, worldbookReferences);
         const key = `${row.table}:${row.key}`;
         if (seen.has(key) || previous && key < previous)
             inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
         seen.add(key);
         previous = key;
-        if (row.table === 'branch' && row.key !== `${owner}__settings`
+        if (worldbookReferences && row.table === 'worldbook' && !row.reference
+            || row.table === 'branch' && row.key !== `${owner}__settings`
             || row.table === 'status' && row.key !== `${owner}__spec`)
             inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
     }
@@ -480,11 +484,22 @@ export function validateStaticInventoryV1(raw, owner) {
         if (!seen.has(`${table}:${owner}__${suffix}`))
             inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
 }
-export function validateNumericalCaptureV1(raw) {
-    const value = sealed(raw, 'native-tavern-numerical-source-capture-v1', 'captureSha256', ['inputSource', 'sessionId', 'pointer', 'importIdentity', 'recordVersions', 'statusSpec', 'openingScene', 'openingContext', 'staticRows']);
+/** Prepared and commit own the persisted bytes. The legacy digest survives as
+ * part of the old numerical proof identity. */
+export function validateNumericalCapture(raw) {
+    if (!inheritanceObjectV1(raw))
+        inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
+    const legacy = raw.schemaVersion === 1, references = raw.schemaVersion === 3;
+    inheritanceExactV1(raw, ['schemaVersion', 'encoding', 'inputSource', 'sessionId', 'pointer', 'importIdentity',
+        'recordVersions', 'statusSpec', 'openingScene', 'openingContext', 'staticRows', ...(legacy ? ['captureSha256'] : [])]);
+    if (legacy ? raw.encoding !== 'native-tavern-numerical-source-capture-v1' || !inheritanceHashV1(raw.captureSha256)
+        : references ? raw.encoding !== 'native-tavern-numerical-source-capture-v3'
+            : raw.schemaVersion !== 2 || raw.encoding !== 'native-tavern-numerical-source-capture-v2')
+        inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
+    const value = inheritanceFreezeV1(raw);
     if (!inheritanceIdV1(value.sessionId))
         inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
-    validateStaticInventoryV1(value.staticRows, value.sessionId);
+    validateStaticInventoryV1(value.staticRows, value.sessionId, references);
     validateStaticRowV1(value.statusSpec, value.sessionId);
     validateStaticRowV1(value.openingScene, value.sessionId);
     if (value.statusSpec.key !== `${value.sessionId}__spec` || value.statusSpec.table !== 'status'
@@ -534,21 +549,35 @@ export function validatePreparedInheritanceV1(raw) {
         'parentNumericalSource', 'originalBinding', 'originalAbsenceProof', 'parentInventory', 'parentInventorySha256', 'childPointer',
         'editLayers', 'materialPublications', 'ancestors'], [
         'frozenNonNumericalOpeningV1', 'frozenProgramAbsenceOpeningV1',
-        'authorChatForkBasesV3', 'authorChatScopeForkBasesV1', 'authorChatScopeBirthV1', 'authorContextForkV1', 'frozenNativeCardConversionSeedV1', 'frozenCharacterPrivateV1'
+        'authorChatForkBasesV3', 'authorChatScopeForkBasesV1', 'authorChatScopeBirthV1', 'authorContextForkV1', 'frozenNativeCardConversionSeedV1',
+        'frozenCharacterPrivateV1', 'worldbookBaseV1', 'authorScriptButtonsV1'
     ]);
+    if (value.authorScriptButtonsV1 !== undefined && !validateAuthorScriptButtonPinV1(value.authorScriptButtonsV1))
+        inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
     if (value.origin !== 'core-reservation' || !inheritanceIdV1(value.operationId) || value.operationKey !== `fork-op-${value.operationId}`
         || !inheritanceIdV1(value.parentSessionId) || !inheritanceIdV1(value.childSessionId) || value.parentSessionId === value.childSessionId
         || !inheritanceHashV1(value.anchorSha256))
         inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
     validateInheritanceCutV1(value.nativeCut);
     validateOriginalInheritanceBindingV1(value.originalBinding);
-    validateStaticInventoryV1(value.parentInventory, value.parentSessionId);
+    const source = value.parentSource, projected = source.encoding === 'native-tavern-source-parent-projection-v1';
+    validateStaticInventoryV1(value.parentInventory, value.parentSessionId, projected);
     if (recordSha256(value.parentInventory) !== value.parentInventorySha256)
         inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
-    const source = value.parentSource, { sourceSha256, ...sourceBody } = source;
-    if (source.schemaVersion !== 1 || source.encoding !== 'tavern-lore-current-source-data-v1'
+    const { sourceSha256, ...sourceBody } = source;
+    if (projected) {
+        inheritanceExactV1(source, ['schemaVersion', 'encoding', 'authority', 'sessionId', 'sourceRecordSessionId', 'normalizer',
+            'original', 'sourceSha256', ...Object.hasOwn(source, 'inheritance') ? ['inheritance'] : [],
+            ...Object.hasOwn(source, 'legacyInheritance') ? ['legacyInheritance'] : []]);
+        const primary = source.original.primary;
+        inheritanceExactV1(primary, ['binding', 'bookPointer', 'bookSha256', ...primary.binding === 'proven-absence' ? ['absenceProof'] : []]);
+        if (!inheritanceHashV1(sourceSha256) || !inheritanceHashV1(primary.bookSha256) || primary.bookPointer !== '/data/character_book'
+            || !['primary', 'proven-absence'].includes(primary.binding) || !value.worldbookBaseV1 && value.parentInventory.some(row => row.reference))
+            inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
+    }
+    if (source.schemaVersion !== 1 || !projected && (source.encoding !== 'tavern-lore-current-source-data-v1' || recordSha256(sourceBody) !== sourceSha256)
         || source.authority !== 'consumer-data-only' || source.sessionId !== value.parentSessionId
-        || recordSha256(sourceBody) !== sourceSha256 || source.sourceRecordSessionId !== value.originalBinding.sourceRecordSessionId
+        || source.sourceRecordSessionId !== value.originalBinding.sourceRecordSessionId
         || source.original.importRecordRef.key !== value.originalBinding.importRecordRef.key
         || source.original.importRecordRef.sha256 !== value.originalBinding.importRecordRef.sha256)
         inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
@@ -556,8 +585,9 @@ export function validatePreparedInheritanceV1(raw) {
         sourceRecordSessionId: value.originalBinding.sourceRecordSessionId };
     if (!inheritanceSameV1(value.childPointer, expected))
         inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
-    const numeric = validateNumericalCaptureV1(value.parentNumericalSource);
-    if (numeric.sessionId !== value.parentSessionId || !inheritanceSameV1(numeric.staticRows, value.parentInventory)
+    const numeric = validateNumericalCapture(value.parentNumericalSource);
+    if (projected !== (numeric.schemaVersion === 3) || numeric.sessionId !== value.parentSessionId
+        || !inheritanceSameV1(numeric.staticRows, value.parentInventory)
         || !inheritanceSameV1(numeric.pointer, source.original.activePointer))
         inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
     if (!Array.isArray(value.editLayers) || value.editLayers.length > TAVERN_SOURCE_INHERITANCE_BOUNDS_V1.ancestors
@@ -566,6 +596,14 @@ export function validatePreparedInheritanceV1(raw) {
         inheritanceFailV1('SOURCE_INHERITANCE_BUDGET');
     for (const ancestor of value.ancestors)
         validateLayer(ancestor);
+    if (value.worldbookBaseV1) {
+        const ref = value.worldbookBaseV1;
+        inheritanceExactV1(ref, ['schemaVersion', 'encoding', 'ownerSessionId', 'membershipSha256']);
+        const owners = [value.parentSessionId, ...value.ancestors.map(ancestor => ancestor.parentSessionId)];
+        if (ref.schemaVersion !== 1 || ref.encoding !== 'native-tavern-worldbook-base-ref-v1' || !owners.includes(ref.ownerSessionId)
+            || ref.membershipSha256 !== tavernSourceWorldbookMembershipV1(value.parentSessionId, value.parentInventory))
+            inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
+    }
     if (value.authorContextForkV1 !== undefined) {
         const frozen = value.authorContextForkV1;
         if (frozen.schemaVersion !== 1 || frozen.encoding !== 'author-context-fork-v1' || !frozen.characterId)
@@ -657,8 +695,21 @@ export function validatePreparedInheritanceV1(raw) {
     checkedPreparedInheritance.add(value);
     return value;
 }
+export function tavernSourceWorldbookMembershipV1(sessionId, rows) {
+    return recordSha256(rows.filter(row => row.table === 'worldbook').map(row => [row.key.slice(sessionId.length + 2), row.sha256]));
+}
+const validatedSourcePublications = new WeakSet();
+/** Successful publication parsers own these exact deeply frozen records. */
+export function isValidatedSourcePublicationV1(raw) {
+    return inheritanceObjectV1(raw) && validatedSourcePublications.has(raw);
+}
 export function validateApplyInheritanceV1(raw) {
-    const value = sealed(raw, 'native-tavern-source-inheritance-apply-intent-v1', 'applyIntentSha256', ['childSessionId', 'preparedRef', 'createdAt', 'nativeSetup', 'priorMeta', 'priorPointer', 'writes', 'childInventorySha256']);
+    if (isValidatedSourcePublicationV1(raw) && raw.encoding === 'native-tavern-source-inheritance-apply-intent-v1')
+        return raw;
+    const value = sealed(raw, 'native-tavern-source-inheritance-apply-intent-v1', 'applyIntentSha256', ['childSessionId', 'preparedRef', 'createdAt', 'nativeSetup', 'priorMeta', 'priorPointer', 'writes', 'childInventorySha256'], ['worldbookStorage']);
+    const references = value.worldbookStorage === 'native-tavern-source-worldbook-member-refs-v1';
+    if (Object.hasOwn(value, 'worldbookStorage') && !references)
+        inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
     if (!inheritanceIdV1(value.childSessionId) || !inheritanceHashV1(value.childInventorySha256))
         inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
     validateInheritanceRefV1(value.preparedRef, tavernSourcePreparedKeyV1(value.childSessionId));
@@ -679,18 +730,21 @@ export function validateApplyInheritanceV1(raw) {
     for (const write of value.writes) {
         inheritanceExactV1(write, ['table', 'parentKey', 'childKey', 'prior', 'next', 'policy']);
         validateStaticRowV1(write.prior, value.childSessionId);
-        validateStaticRowV1(write.next, value.childSessionId);
-        if (write.prior.key !== write.childKey || write.next.key !== write.childKey || write.prior.table !== write.table
+        if (!inheritanceObjectV1(write.next) || write.prior.key !== write.childKey || write.next.key !== write.childKey || write.prior.table !== write.table
             || write.next.table !== write.table || typeof write.policy !== 'string'
             || !['exact-static-copy', 'parent-settings-then-explicit-child-fields'].includes(write.policy))
             inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
     }
-    validateStaticInventoryV1(value.writes.map(write => write.next), value.childSessionId);
-    if (recordSha256(value.writes.map(write => write.next)) !== value.childInventorySha256)
+    const inventory = value.writes.map(write => write.next);
+    validateStaticInventoryV1(inventory, value.childSessionId, references);
+    if (recordSha256(inventory) !== value.childInventorySha256)
         inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
+    validatedSourcePublications.add(value);
     return rememberParsedDataV1(value);
 }
 export function validateCommitInheritanceV1(raw) {
+    if (isValidatedSourcePublicationV1(raw) && raw.encoding === 'native-tavern-source-inheritance-commit-v1')
+        return raw;
     const value = sealed(raw, 'native-tavern-source-inheritance-commit-v1', 'commitSha256', ['childSessionId', 'preparedRef', 'applyIntentRef', 'editBaselineRef', 'editBaselineSlotRef', 'materialBaselineRef',
         'childInventorySha256', 'childPointerSha256', 'childNumericalSource']);
     if (!inheritanceIdV1(value.childSessionId) || !inheritanceHashV1(value.childInventorySha256)
@@ -701,10 +755,11 @@ export function validateCommitInheritanceV1(raw) {
     validateInheritanceRefV1(value.editBaselineRef, tavernSourceEditBaselineKeyV1(value.childSessionId));
     validateInheritanceRefV1(value.editBaselineSlotRef);
     validateInheritanceRefV1(value.materialBaselineRef, tavernSourceMaterialBaselineKeyV1(value.childSessionId));
-    const numeric = validateNumericalCaptureV1(value.childNumericalSource);
+    const numeric = validateNumericalCapture(value.childNumericalSource);
     if (numeric.sessionId !== value.childSessionId || inheritanceDataSha256V1(numeric.staticRows) !== value.childInventorySha256
         || inheritanceDataSha256V1(numeric.pointer) !== value.childPointerSha256)
         inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
+    validatedSourcePublications.add(value);
     return rememberParsedDataV1(value);
 }
 export function validateReadyInheritanceV1(raw) {

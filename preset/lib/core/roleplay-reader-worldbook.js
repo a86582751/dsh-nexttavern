@@ -6,7 +6,6 @@ import { tavernEntryRendersInPhaseV1 } from './roleplay-tavern-prompt-variables-
 import { projectTavernSourceRenderLoreV1 } from './tavern-source-render-catalog.mjs';
 import { applyTavernPromptTransformsV1 } from './tavern-prompt-transform.mjs';
 import { createReaderWorldbookTargetCaptureV1, createReaderWorldbookSharedCaptureV1 } from './roleplay-reader-worldbook-context.js';
-import { resolveCapturedTavernPromptSettingsV1 } from './roleplay-tavern-content.js';
 import { selectReaderWorldbookEntriesV1 } from './roleplay-reader-worldbook-entries.js';
 import { renderReaderWorldbookPhaseV1 } from './tavern-reader-worldbook-render.mjs';
 import { createRoleplayTavernInjectionRegistryV1 } from './roleplay-tavern-injections.js';
@@ -34,6 +33,9 @@ export async function prepareReaderWorldbookV1(deps) {
         return { before: [], diagnostics, after: async (_rows) => [], dynamic: undefined,
             dispose: async () => { } };
     }
+    const openingSeq = facts.data.messages[0]?.nativeSeq;
+    if (openingSeq != null && deps.rows.every(row => row.seq < openingSeq))
+        return;
     // Reader's captured surface contains visible canonical messages. It has no
     // injected director-note message, so note-relative ordering uses that actual
     // no-note surface instead of borrowing a Main preparation's note position.
@@ -48,8 +50,12 @@ export async function prepareReaderWorldbookV1(deps) {
                 throw Error(result.diagnostics[0]?.code ?? 'READER_WORLDBOOK_CATALOG_UNAVAILABLE');
             return result.output;
         } });
-    const loreSha256 = recordSha256(lore), worldInfoSettings = resolveCapturedTavernPromptSettingsV1(catalog.source), currentCharacterReference = deps.currentCharacterReference, shared = createReaderWorldbookSharedCaptureV1({ source: catalog.source, snapshot: facts.data, lore, macros: deps.macros,
+    const loreSha256 = recordSha256(lore), { worldInfoSettings } = deps, currentCharacterReference = deps.currentCharacterReference, shared = createReaderWorldbookSharedCaptureV1({ source: catalog.source, snapshot: facts.data, lore, macros: deps.macros,
         rules: deps.helperRules, scriptOrder: deps.scriptOrder }), targets = deps.rows.map((row, index) => {
+        // An import instruction can remain visible before opening zero. It has
+        // no target in this Source's author chat and keeps its ordinary display.
+        if (openingSeq != null && row.seq < openingSeq)
+            return undefined;
         const target = createReaderWorldbookTargetCaptureV1({ source: catalog.source, snapshot: facts.data, row,
             clockEpochMs: deps.clockEpochMs(row), lore, loreSha256, worldInfo, worldInfoSettings,
             macros: deps.macros, presetCatalog: facts.presetCatalog, rules: deps.helperRules, scriptOrder: deps.scriptOrder,
@@ -96,7 +102,7 @@ export async function prepareReaderWorldbookV1(deps) {
             // Its DATA stays local; it never calls a live Native/Main disposer.
             for (const disposal of input.nativeDisposals)
                 invocations.push(await program.invoke(disposal.operationId, { kind: 'dispose', batchOrdinal: disposal.batchOrdinal }, undefined, signal));
-            const target = targets.find(row => row.kind === 'captured' && row.capture.snapshot === input.snapshot);
+            const target = targets.find(row => row?.kind === 'captured' && row.capture.snapshot === input.snapshot);
             if (!target || target.kind !== 'captured')
                 throw Error('READER_REGEX_TARGET_CHANGED');
             invocations.push(await program.invoke(input.operationId, { ...input.action,
@@ -108,7 +114,7 @@ export async function prepareReaderWorldbookV1(deps) {
     async function render(phase, rows) {
         const projections = [];
         for (const [index, target] of targets.entries()) {
-            if (target.kind !== 'captured')
+            if (target?.kind !== 'captured')
                 continue;
             deps.assertCurrent();
             if (!facts.current())
@@ -158,10 +164,12 @@ export async function prepareReaderWorldbookV1(deps) {
     async function apply(phase, row, text, fragmentIndex) {
         if (!registry)
             return text;
-        const target = targets[row];
-        if (!target || target.kind !== 'captured')
-            throw Error('READER_REGEX_TARGET_UNAVAILABLE');
         assertCurrent();
+        const target = targets[row];
+        // Pre-Source history can share the page with current messages. Its text
+        // stays readable without a callback borrowing the selected Source's facts.
+        if (target?.kind !== 'captured')
+            return text;
         const { role, depth, index, swipeId, isLast } = target.target, result = await registry.applyRegexBatch({ phase, phaseId: deps.phaseId + ':' + phase + ':' + row + ':' + fragmentIndex,
             snapshot: target.capture.snapshot, pieces: [{ id: 'narrative', text, role, depth, env: {
                         message_id: index, swipe_id: swipeId, is_user: role === 'user', is_system: role === 'system', is_last: isLast

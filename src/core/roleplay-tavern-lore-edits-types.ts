@@ -17,15 +17,15 @@ export type TavernLoreEditSourceDataCaptureV1=Extract<TavernLoreSourceCaptureV1,
 
 /** Actual trusted adapters only. No operation JSON selects a table or reader. */
 export interface TavernLoreEditsDepsV1 {
-  readonly branch:Pick<ImportTable,'get'|'put'|'entries'>
+  readonly branch:Pick<ImportTable,'get'|'put'|'entries'|'entriesPrefix'>
   readonly source:{capture(sessionId:string):TavernLoreSourceCaptureV1;current(source:TavernLoreSourceDataV1):boolean;
+    ownsCapture?(source:TavernLoreSourceDataV1):boolean
     captureCurrent?:ReturnType<typeof import('./roleplay-tavern-lore-source.js').createRoleplayTavernLoreSourceV1>['captureCurrent']}
   readonly withSourceLock:<T>(sessionId:string,work:()=>T|PromiseLike<T>)=>Promise<T>
   /** The journal supplies only its canonical published event. The callback's
    * actual Domain/profile owner completes namespace registration on replay. */
   readonly authorMetadataPublished?:(event:TavernAuthorMetadataEventV1)=>void|Promise<void>
   /** Process projections become dirty before a put whose ACK can be lost. */
-  readonly authorMetadataChanging?:(source:TavernLoreSourceDataV1)=>void
 }
 export interface TavernLoreEditRequestV1 {
   readonly sessionId:string

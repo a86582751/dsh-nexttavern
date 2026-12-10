@@ -20,14 +20,15 @@ export function openingNavigationIntent(operationId:string,changed:boolean,
 }
 
 export async function continuePreparedOpening(sourceSessionId:string,prepared:OpeningVariantPrepared,
-  startSource:StartPendingOpeningSource|undefined,transport:ReaderRegexDocumentTransportV1,signal?:AbortSignal)
+  startSource:StartPendingOpeningSource|undefined,transport:ReaderRegexDocumentTransportV1)
   :Promise<OpeningVariantMutationResult> {
   const {childSessionId,operationId}=prepared
   if(!startSource)return {kind:'unknown',operationId,code:'OPENING_VARIANT_SOURCE_UNAVAILABLE'}
   const host=startSource({sourceSessionId,childSessionId,operationId})
   try {
-    const reply=await transport({action:'retry-opening-variants',sessionId:sourceSessionId,operationId,resumeSource:true},
-      signal?AbortSignal.any([signal,host.signal]):host.signal)
+    // A prepared operation is owned by the selected conversation's temporary
+    // Source host. Replacing the parent reader document cannot cancel it.
+    const reply=await transport({action:'retry-opening-variants',sessionId:sourceSessionId,operationId,resumeSource:true},host.signal)
     if(!reply.ok||reply.kind!=='opening-variants-confirmed')throw Error('READER_WRITE_ACK_UNKNOWN')
     return reply.result
   }finally{host.dispose()}
@@ -45,8 +46,9 @@ export function createAuthorNativeNavigationOwner() {
     if(!transition?.accepted||!target?.snapshot||target.sessionId!==transition.target||!target.current())return
     const swipe=transition.intent?.swipe
     const message=swipe?target.snapshot.messages.find(message=>message.variants?.swipe_id===swipe.swipeId
-      &&message.ordinary?.selectedTarget.identity.variant.kind==='opening-variant'
-      &&message.ordinary.selectedTarget.identity.variant.id===swipe.variantId):undefined
+      &&(message.variants.selectedCandidateId===swipe.variantId
+        ||message.ordinary?.selectedTarget.identity.variant.kind==='opening-variant'
+        &&message.ordinary.selectedTarget.identity.variant.id===swipe.variantId)):undefined
     if(swipe&&!message)return
     pending=undefined
     if(transition.source!==transition.target&&transition.source!==null)

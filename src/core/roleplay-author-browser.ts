@@ -6,7 +6,9 @@ import type {RoleplayInputSourceDataWindowV1} from './roleplay-input-preparation
 import {jsonResponse} from './roleplay-state.js'
 import type {AuthorNativeBindingV1 as BrowserBindingV1} from './author-native-helper-types.js'
 import type {MvuPlayerEditResponse} from './roleplay-mvu-player-types.js'
+import {AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1,AUTHOR_BROWSER_ATTACH_FORMAT_HEADER} from './roleplay-author-browser-types.js'
 import type {AuthorBrowserRequest,AuthorBrowserReply,AuthorBrowserSnapshot,
+  AuthorBrowserAttachWithAvatarRefsV1,AuthorBrowserSnapshotWithAvatarRefsV1,AuthorBrowserGenerationWithSnapshotRefsV1,
   AuthorBrowserWriteProgram,AuthorNativeNamespaceRequestV1,AuthorNativeGenerateRawRequestV1,
   AuthorNativeWorldbookRequestV1,AuthorNativeWorldbookManagementRequestV1,
   AuthorNativePersonaRequestV1,AuthorNativeCharacterLibraryMutationV1,
@@ -27,11 +29,13 @@ import {sameAuthorWorldbookRefV1} from './roleplay-author-worldbook-journal.js'
 import type {PromptCaptureV1} from './tavern-author-prompt-types.mjs'
 import type {AuthorBrowserPreparationFacts,BrowserGenerationOutput} from './roleplay-author-browser-generation-types.js'
 import type {AuthorInjectionCleanupV1} from 'dsh-nexttavern-session-format/author-injection-cleanup'
-import {createRoleplayAuthorBrowserGeneration} from './roleplay-author-browser-generation.js'
+import {AUTHOR_BROWSER_READER_WAIT_MS,createRoleplayAuthorBrowserGeneration,waitForAuthorBrowserReader}
+  from './roleplay-author-browser-generation.js'
 import type {AuthorScriptResourceReaderV1} from './roleplay-author-script-resources.js'
 import type {AuthorNativeCommandRequestV1,AuthorNativeCommandResultV1,AuthorNativeCommandSourceControlsV1}
   from './roleplay-author-commands.js'
-import type {PrepareAuthorNativeMvuHook} from './author-native-mvu-hook-types.js'
+import type {AuthorNativeMvuPreparedHook} from './author-native-mvu-hook-types.js'
+import type {PrepareRoleplayMvuBrowserHook} from './roleplay-mvu-browser-hook.js'
 import type {AuthorMessageBodyRequestV1,AuthorMessageEditInputV1,AuthorMessageEditResultV1}
   from './roleplay-author-message-edit-types.js'
 import {authorMessageBodyRequestValid} from './roleplay-author-message-edit-types.js'
@@ -47,6 +51,45 @@ import {createAuthorNativeLibraryReadsV1} from './author-native-library-reads.js
 import type {AuthorNativeResolvedLibraryReadV1} from './author-native-helper-types.js'
 
 const sceneTopOffsets=new WeakMap<AuthorNativeProgramV1,Readonly<Record<number,readonly number[]>>>()
+
+function encodeSnapshotAvatars(snapshot:AuthorBrowserSnapshot,characterAvatarSha256?:string)
+  :AuthorBrowserSnapshotWithAvatarRefsV1|undefined {
+  const {avatarPaths,formatter}=snapshot
+  if(!avatarPaths||!formatter)return undefined
+  let referenced=false,reuseCharacter=false
+  const dynamic=formatter.macros.dynamic.map(binding=>{
+    const path=binding.key==='userAvatarPath'?'user':binding.key==='charAvatarPath'?'character':undefined
+    if(path===undefined||binding.value!==avatarPaths[path]||!binding.value?.startsWith('data:'))return binding
+    const {value:_,...read}=binding
+    referenced=true
+    // The formatter owner already hashed this exact, currently admitted path.
+    if(path==='character'&&characterAvatarSha256!==undefined&&characterAvatarSha256===binding.valueSha256)reuseCharacter=true
+    return {...read,valueFromAvatarPath:path} as const
+  })
+  if(referenced)return {...snapshot,avatarPaths:reuseCharacter?{user:avatarPaths.user}:avatarPaths,
+    formatter:{...formatter,macros:{...formatter.macros,dynamic}}}
+}
+
+function encodeAttachmentAvatars(reply:Extract<AuthorBrowserReply,{kind:'attached'}>,characterAvatarSha256?:string)
+  :typeof reply|AuthorBrowserAttachWithAvatarRefsV1 {
+  const snapshot=encodeSnapshotAvatars(reply.attachment.snapshot,characterAvatarSha256)
+  return snapshot?{...reply,attachFormat:AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1,
+    attachment:{...reply.attachment,snapshot}}:reply
+}
+
+function encodeGenerationSnapshot(reply:Extract<AuthorBrowserReply,{kind:'generation-invocation'}>,
+  refs:NonNullable<Extract<AuthorBrowserRequest,{action:'generation-wait'}>['snapshotRefsV1']>)
+  :typeof reply|AuthorBrowserGenerationWithSnapshotRefsV1 {
+  const {invocation}=reply
+  if(invocation.encoding!=='author-native-generation-invocation-v1')return reply
+  const original=invocation.snapshot,worldbook=original.worldbook
+  const reuseWorldbook=worldbook!==undefined&&worldbook.dataSha256===refs.worldbookDataSha256
+  const avatars=encodeSnapshotAvatars(original,refs.characterAvatarSha256)
+  if(!reuseWorldbook&&!avatars)return reply
+  const snapshot=avatars??original
+  return {...reply,snapshotRefsV1:reuseWorldbook?{worldbook:true}:{},
+    invocation:{...invocation,snapshot:reuseWorldbook?{...snapshot,worldbook:undefined}:snapshot}}
+}
 
 /** Legacy Helper modules use the Tavern window as their top-level DOM. Only
  * the isolated same-origin author scene can supply that window. Keep Original
@@ -108,10 +151,12 @@ export interface AuthorBrowserCapturedFactsV3 {
   sourceCurrent():boolean
   /** A namespace writer can refresh its DATA while a numerical Browser stage
    * is pending. The facts owner retains its accepted numerical/message cut. */
-  captureOrdinarySuccessor?():AuthorBrowserCapturedFactsV3|undefined
+  captureOrdinarySuccessor?():AuthorBrowserCapturedFactsV3|undefined|Promise<AuthorBrowserCapturedFactsV3|undefined>
 }
 export type AuthorBrowserCapturedFacts=AuthorBrowserCapturedFactsV3
 interface Dependencies {
+  requiresGenerationReader?(sid:string):Promise<boolean>|boolean
+  awaitImportBarrier?(sid:string):Promise<void>
   mvuTrial?:ReturnType<typeof import('./roleplay-author-mvu-trial.js').createRoleplayAuthorMvuTrialsV1>['handle']
   releaseMvuTrials?(owner:object):void
   mutateCharacterLibrary?(sid:string,operation:AuthorNativeCharacterLibraryMutationV1,current:()=>boolean,
@@ -124,9 +169,8 @@ interface Dependencies {
     capturePublication?:()=>ReturnType<RoleplayInputSourceDataWindowV1['begin']>):Promise<CommunityAuthorPresetResultV1>
   lifecycle?:AuthorNativeLifecyclePublisher
   mutateScriptButtons?(sid:string,program:AuthorNativeProgramV1,realm:AuthorNativeRealmV1,
-    request:import('./author-native-helper-types.js').AuthorNativeScriptButtonsRequestV1,current:()=>boolean,
-    signal:AbortSignal,capturePublication?:()=>ReturnType<RoleplayInputSourceDataWindowV1['begin']>):
-      Promise<import('./roleplay-tavern-lore-edits-types.js').TavernAuthorMetadataMutationResultV1>
+    request:import('./author-native-helper-types.js').AuthorNativeScriptPresentationRequestV1,current:()=>boolean,
+    signal:AbortSignal):Promise<import('./roleplay-author-script-buttons-core.js').AuthorScriptButtonResultV1>
   editMessageBody?(sid:string,input:AuthorMessageEditInputV1,current:()=>boolean,signal:AbortSignal)
     :Promise<AuthorMessageEditResultV1>
   confirmMessageBody?(sid:string,operationId:string):Promise<AuthorMessageEditResultV1>|AuthorMessageEditResultV1
@@ -139,7 +183,7 @@ interface Dependencies {
   /** Captures the actual Session, Agent, catalog selection and Stop generation. */
   captureOwner(sid:string):(()=>boolean)|undefined
   captureSourceOwner?(sid:string):(()=>boolean)|undefined
-  captureFacts(sid:string,openingIndex?:number):Promise<AuthorBrowserCapturedFacts|undefined>
+  captureFacts(sid:string,openingIndex?:number,attachSignal?:AbortSignal):Promise<AuthorBrowserCapturedFacts|undefined>
   acquireParentOrigins(groups:readonly string[]):Promise<Readonly<Record<string,string>>>
   captureAuthorScene?(sessionId:string):Promise<import('./author-native-helper-types.js').AuthorNativeSceneV1|undefined>
   submit(input:unknown,current:()=>boolean):Promise<MvuPlayerEditResponse>
@@ -162,13 +206,13 @@ interface Dependencies {
     sourceCurrent:()=>boolean,signal:AbortSignal):Promise<BrowserOrdinaryNamespaceReplyV3>
   mutateWorldbook?(sid:string,program:AuthorBrowserWriteProgram,request:AuthorNativeWorldbookRequestV1,
     basis:AuthorNamedWorldbookData,originalOwnerCurrent:()=>boolean,signal:AbortSignal,
-    capturePublication?:()=>ReturnType<RoleplayInputSourceDataWindowV1['begin']>):
+    capturePublication?:()=>ReturnType<RoleplayInputSourceDataWindowV1['begin']>,scope?:object):
       Promise<Omit<BrowserWorldbookMutationReplyV2,'snapshot'>>
   manageWorldbook?(sid:string,program:AuthorBrowserWriteProgram,request:AuthorNativeWorldbookManagementRequestV1,
     basis:AuthorNamedWorldbookData,originalOwnerCurrent:()=>boolean,signal:AbortSignal,
-    capturePublication?:()=>ReturnType<RoleplayInputSourceDataWindowV1['begin']>):
+    capturePublication?:()=>ReturnType<RoleplayInputSourceDataWindowV1['begin']>,scope?:object):
       Promise<Omit<BrowserWorldbookMutationReplyV2,'snapshot'>>
-  readWorldbook?(sid:string,name:string,basis:AuthorNamedWorldbookData,current:()=>boolean,signal:AbortSignal):
+  readWorldbook?(sid:string,name:string,basis:AuthorNamedWorldbookData,current:()=>boolean,signal:AbortSignal,scope:object):
     Promise<AuthorWorldbookHelperCaptureV1>
   retryWorldbook?(sid:string,operationId:string,current:()=>boolean,signal:AbortSignal,
     locator?:AuthorWorldbookRetryLocatorV1):
@@ -218,20 +262,24 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
   const actionQueues=new Map<string,Promise<void>>()
   const waitingGenerations=new Set<WaitingReader>()
   const waitingSourceReaders=new Set<WaitingReader>()
+  const waitingHookReaders=new Set<WaitingReader>()
+  const hookReaders=new Set<Attachment>()
   let disposed=false
   const fail=(code:string):never=>{throw Error(code)}
   const revoke=(value:Attachment)=>{
     deps.releaseMvuTrials?.(value)
-    for(const waiting of waitingGenerations)if(waiting.sessionId===value.binding.sessionId
-      &&waiting.programSha256===value.program.programSha256)waiting.stop('BROWSER_ATTACHMENT_REVOKED')
-    for(const waiting of waitingSourceReaders)if(waiting.sessionId===value.binding.sessionId
-      &&waiting.programSha256===value.program.programSha256)waiting.stop('BROWSER_ATTACHMENT_REVOKED')
+    attachments.delete(value.binding.browserSessionId)
+    const {sessionId}=value.binding,{programSha256}=value.program
+    if((waitingGenerations.size||waitingSourceReaders.size)&&!generationReader(sessionId,programSha256)) {
+      for(const group of [waitingGenerations,waitingSourceReaders])for(const waiting of group)
+        if(waiting.sessionId===sessionId&&waiting.programSha256===programSha256)waiting.stop('BROWSER_ATTACHMENT_REVOKED')
+    }
     if(deps.cleanupPrompts) {
       deps.cleanupPrompts?.({schemaVersion:1,encoding:'native-author-injection-cleanup-v1',
         sessionId:value.binding.sessionId,programSha256:value.program.programSha256,kind:'resource-closed',
         resource:{browserSessionId:value.binding.browserSessionId,generation:value.binding.generation}})
     }
-    attachments.delete(value.binding.browserSessionId)
+    hookReaders.delete(value)
     value.generationQueue?.dispose()
     deps.releaseOwner?.(value.current)
     if(value.sourceLifetime)deps.releaseOwner?.(value.sourceLifetime)
@@ -239,10 +287,11 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
   function retained(binding:BrowserBindingV1,sourceOnly=false):Attachment {
     const value=attachments.get(binding.browserSessionId)
     if(!value||!sameBinding(value.binding,binding))return fail('BROWSER_ATTACHMENT_REVOKED')
-    if(!(sourceOnly?originalSourceLifetime(value)():value.current())) {
+    if(!originalSourceLifetime(value)()) {
       revoke(value)
       return fail('BROWSER_ATTACHMENT_REVOKED')
     }
+    if(!sourceOnly&&!value.current())return fail('READER_READ_BASIS_CHANGED')
     return value
   }
   function nativeRealm(value:Attachment,realmId:string):AuthorNativeRealmV1 {
@@ -264,13 +313,34 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
     // cut must not manufacture a new write revision and stale an in-flight read.
     const identity=JSON.stringify([data.scopeFrame.frameSha256,data.ordinaryChat.root,data.ordinaryPublicationSeq,
       authorSharedScopeRootsV1(data.sharedScopes),
-      data.scriptButtons?.sourceSha256,data.scriptButtons?.revision,
-      data.worldbook?.dataSha256,data.personas?.dataSha256,data.readonlyPreset?.fingerprint,
+      data.worldbook?.dataSha256,data.personas?.dataSha256,data.readonlyPreset?.fingerprint,data.templateEjs,
       data.messages[0]?.variants?.setSha256,numerical.kind,numerical.canEdit,
       'editBlockCode' in numerical?numerical.editBlockCode:'code' in numerical?numerical.code:undefined])
-    if(value.lastSnapshot&&value.snapshotIdentity===identity
-      &&value.lastSnapshot.avatarPaths?.user===data.avatarPaths?.user
-      &&value.lastSnapshot.avatarPaths?.character===data.avatarPaths?.character)return value.lastSnapshot
+    const previous=value.lastSnapshot
+    if(previous&&value.snapshotIdentity===identity
+      &&previous.avatarPaths?.user===data.avatarPaths?.user
+      &&previous.avatarPaths?.character===data.avatarPaths?.character) {
+      const mvuMetadata=(context:typeof data.context)=>
+        JSON.stringify([context?.extensionSettings,context?.nextTavernMvuAnalysis])
+      const buttons=data.scriptButtons,priorButtons=previous.scriptButtons
+      const buttonsUnchanged=buttons===priorButtons||buttons?.sourceSha256===priorButtons?.sourceSha256
+        &&buttons?.revision===priorButtons?.revision
+      const regexes=data.tavernRegexes,priorRegexes=previous.tavernRegexes,
+        character=regexes?.character,priorCharacter=priorRegexes?.character,
+        regexesUnchanged=regexes?.global===priorRegexes?.global&&character?.rules===priorCharacter?.rules
+          &&character?.metadata?.registration.sha256===priorCharacter?.metadata?.registration.sha256
+      if(buttonsUnchanged&&regexesUnchanged&&previous.formatter===data.formatter
+        &&mvuMetadata(previous.context)===mvuMetadata(data.context))return previous
+      // Source metadata and model settings can change while these realms keep
+      // the same captured numerical and ordinary write basis.
+      const context={...previous.context}
+      for(const key of ['extensionSettings','nextTavernMvuAnalysis']) {
+        const metadata=data.context?.[key]
+        if(metadata===undefined)delete context[key]
+        else context[key]=metadata
+      }
+      return value.lastSnapshot={...previous,context,scriptButtons:buttons,formatter:data.formatter,tavernRegexes:regexes}
+    }
     const snapshot={...data,generation:value.binding.generation,readRevision:++value.readRevision}
     value.snapshotIdentity=identity
     value.lastSnapshot=snapshot
@@ -287,7 +357,7 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
     const sourceDataMutation=kind==='source-data'
     if(!value.ownerCurrent()||!sourceDataMutation&&!sourceCurrent())return undefined
     const facts=kind==='ordinary'&&value.facts.captureOrdinarySuccessor
-      ?value.facts.captureOrdinarySuccessor():await deps.captureFacts(value.binding.sessionId,value.openingIndex)
+      ?await value.facts.captureOrdinarySuccessor():await deps.captureFacts(value.binding.sessionId,value.openingIndex)
     if(disposed||attachments.get(value.binding.browserSessionId)!==value||!value.ownerCurrent()
       ||!sourceDataMutation&&!sourceCurrent()||!facts||!facts.current()
       ||facts.program.programSha256!==value.program.programSha256)return undefined
@@ -399,9 +469,11 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
       return {ok:true,kind:'saved',result:await deps.submit(input.operation,owner)}
     })
     if(input.action==='attach')return withSession(input.sessionId,async session=>{
+      // Initial Reader admission can precede the full state projection.
+      if(!input.binding)await deps.awaitImportBarrier?.(session.id)
       const owner=deps.captureSourceOwner?deps.captureSourceOwner(session.id):deps.captureOwner(session.id)
       if(!owner)return {ok:true,kind:'inactive',code:'BROWSER_SESSION_INACTIVE'}
-      const facts=await deps.captureFacts(session.id,input.openingIndex)
+      const facts=await deps.captureFacts(session.id,input.openingIndex,signal)
       if(!facts)return {ok:true,kind:'inactive',code:'BROWSER_PROGRAM_UNAVAILABLE'}
       if(!owner()||!facts.current())return fail('BROWSER_ATTACHMENT_REVOKED')
       let value=input.binding?attachments.get(input.binding.browserSessionId):undefined,created=false
@@ -435,7 +507,14 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
       }
       const catalog=deps.capturePresetLibrary?.(session.id),presetLibrary=catalog&&(created||input.presetRevision!==catalog.revision)?catalog:undefined
       if(catalog)value.libraryReads.deliverPreset(catalog)
-      if(facts.characterLibrary)value.libraryReads.deliverCharacter(facts.characterLibrary)
+      const characterLibrary=facts.characterLibrary
+      if(characterLibrary)value.libraryReads.deliverCharacter(characterLibrary)
+      const retainedCharacterEpoch=!input.binding&&characterLibrary?.epoch===input.characterEpoch
+        ?characterLibrary?.epoch:undefined
+      const characterLibraryCatalog=!input.binding&&!retainedCharacterEpoch&&characterLibrary?.entriesEpoch
+        &&characterLibrary.entriesEpoch===input.characterEntriesEpoch
+        ?{profileId:characterLibrary.profileId,epoch:characterLibrary.epoch,
+          entriesEpoch:characterLibrary.entriesEpoch,catalog:characterLibrary.catalog}:undefined
       const authorScene=await deps.captureAuthorScene?.(session.id)
       if(!originalSourceLifetime(value)()||!facts.current())return fail('BROWSER_ATTACHMENT_REVOKED')
       const attachedSnapshot=project(value,facts)
@@ -445,8 +524,10 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         binding:value.binding,program:value.program,parentOrigins:value.parentOrigins,snapshot:attachedSnapshot,
         ...authorScene?{authorScene}:{},
         ...sceneTopOffsets&&Object.keys(sceneTopOffsets).length?{sceneTopOffsets}:{},
-        ...facts.characterLibrary&&(created||input.characterEpoch!==facts.characterLibrary.epoch)
-          ?{characterLibrary:facts.characterLibrary}:{},
+        ...retainedCharacterEpoch?{retainedCharacterEpoch}:{},
+        ...characterLibraryCatalog?{characterLibraryCatalog}:{},
+        ...!retainedCharacterEpoch&&!characterLibraryCatalog&&characterLibrary&&(created||input.characterEpoch!==characterLibrary.epoch)
+          ?{characterLibrary}:{},
         ...presetLibrary?{presetLibrary}:{}}}
     },input.binding)
     if(input.action==='mvu-trial') {
@@ -485,7 +566,8 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
           ||!current&&request.epoch!==packet?.epoch)return fail('AUTHOR_CHARACTER_LIBRARY_READ_CHANGED')
         if(input.action==='character-regex-replace') {
           const metadata=current??entry!.regex,regexRequest=input.request
-          if(regexRequest.expectedSourceSha256!==metadata.sourceSha256||regexRequest.expectedRevision!==metadata.revision
+          if(current&&regexRequest.expectedSourceSha256!==current.sourceSha256
+            ||regexRequest.expectedRevision!==metadata.revision
             ||regexRequest.identitySha256!==metadata.identitySha256)return fail('AUTHOR_CHARACTER_LIBRARY_READ_CHANGED')
         }else if(!sameAuthorWorldbookRefV1(input.request.expectedHead,entry!.binding.head))
           return fail('AUTHOR_CHARACTER_LIBRARY_READ_CHANGED')
@@ -565,9 +647,15 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
       let sourceCurrent=originalSourceLifetime(value)
       let publishedSnapshot:AuthorBrowserSnapshot|undefined
       const capturePublication=value.generationQueue?.sourceDataFor(realm.realmId)
+      const create=input.request.step?.kind==='create-user-message'?input.request.step:undefined
+      const source=value.lastSnapshot?.scopeFrame.source
       const result=await deps.commands(session.id,
         `helper:${value.program.programSha256}:${realm.realmId}`,input.request,()=>sourceCurrent(),signal,{
           writeCurrent:()=>!signal.aborted&&value.ownerCurrent(),
+          ...(create&&source?{createUserMessage:{source:{sourceRecordSessionId:source.sourceRecordSessionId,
+            importId:source.importId,rawSha256:source.rawSha256},current:()=>value.current()
+            &&value.lastSnapshot?.readRevision===create.readRevision
+            &&(!Object.hasOwn(create.data,'stat_data')||value.lastSnapshot.numerical.kind==='schema-ready')}}:{}),
           async published() {
             publishedSnapshot=await adoptCommittedFacts(value,sourceCurrent,'source-data')
             if(!publishedSnapshot)fail('BROWSER_ATTACHMENT_REVOKED')
@@ -577,17 +665,19 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         })
       // Publication may invalidate old DATA. Its real receipt remains valid;
       // only the original live Source can adopt a successor for this realm.
-      try {const refreshed=result.refreshRequired?await adoptCommittedFacts(value,sourceCurrent):publishedSnapshot
+      try {const refreshed=result.refreshRequired||create&&result.kind==='refused'&&result.code==='READER_READ_BASIS_CHANGED'
+        ?await adoptCommittedFacts(value,sourceCurrent):publishedSnapshot
         return {ok:true,kind:'commands-executed',result,...refreshed?{snapshot:refreshed}:{}}
       }catch{return {ok:true,kind:'commands-executed',result}}
-    },{serialize:false})
+    },{sourceOnly:input.request.step?.kind==='create-user-message',serialize:false})
     if(input.action==='mutate-opening-variants')return withAttachment(input.binding,async(session,value)=>{
       nativeRealm(value,input.realmId)
       const snapshot=input.read.kind==='generation'?value.generationQueue?.snapshotFor(input.read.invocationId)
         :value.lastSnapshot?.readRevision===input.read.readRevision?value.lastSnapshot:undefined,
         first=snapshot?.messages[0]
       if(!snapshot||snapshot.readRevision!==input.request.readRevision||first?.nativeSeq===null||!first)
-        return {ok:false,code:'READER_READ_BASIS_CHANGED'}
+        return {ok:true,kind:'opening-variants-mutated',result:{kind:'refused',operationId:input.request.operationId,
+          code:'READER_READ_BASIS_CHANGED'}}
       const sourceCurrent=originalSourceLifetime(value),capture:AuthorOpeningVariantCaptureV1={
         binding:value.binding,snapshot,openingMessage:{seq:first.nativeSeq,messageId:first.messageId,
           messageVersionSha256:first.messageVersionSha256},current:value.current,sourceCurrent}
@@ -596,7 +686,7 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
       try {const refreshed=await adoptCommittedFacts(value,sourceCurrent)
         return {ok:true,kind:'opening-variants-mutated',result,...refreshed?{snapshot:refreshed}:{}}
       }catch{return {ok:true,kind:'opening-variants-mutated',result}}
-    })
+    },{sourceOnly:true})
     if(input.action==='mutate-prompts')return withAttachment(input.binding,async(session,value)=>{
       const realm=nativeRealm(value,input.request.realmId),resource=input.request.resource
       if(resource.browserSessionId!==value.binding.browserSessionId||resource.generation!==value.binding.generation)
@@ -661,28 +751,29 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         return {ok:true,kind:'author-namespace-mutated',reply,...refreshed?{snapshot:refreshed}:{}}
       }catch {return {ok:true,kind:'author-namespace-mutated',reply}}
     },{sourceOnly:true})
-    if(input.action==='mutate-script-buttons')return withAttachment(input.binding,async(session,value)=>{
+    if(input.action==='mutate-script-buttons'||input.action==='mutate-script-info')return withAttachment(input.binding,async(session,value)=>{
       if(!deps.mutateScriptButtons)return {ok:false,code:'AUTHOR_SCRIPT_BUTTON_WRITE_UNAVAILABLE'}
       const realm=nativeRealm(value,input.request.realmId),sourceCurrent=originalSourceLifetime(value)
       if(!sourceCurrent())return fail('BROWSER_ATTACHMENT_REVOKED')
       const basis=value.lastSnapshot?.scriptButtons,request=input.request,publication=value.lastButtonPublication
+      if(request.basis&&request.basis.identitySha256!==basis?.identitySha256)
+        return fail('AUTHOR_SCRIPT_BUTTON_BASIS_CHANGED')
       const followsOwnWrite=request.previousOperationId!==undefined
         &&value.buttonPredecessors?.get(realm.realmId)===request.previousOperationId
         &&publication&&basis&&publication.sourceSha256===basis.sourceSha256&&publication.revision===basis.revision
         &&request.expectedSourceSha256===basis.sourceSha256
       const accepted=followsOwnWrite?{...request,expectedRevision:basis.revision}:request
-      const result=await deps.mutateScriptButtons(session.id,value.program,realm,accepted,value.ownerCurrent,signal,
-        value.generationQueue?.sourceDataFor(realm.realmId))
-      if(result.kind!=='edited-data')return {ok:true,kind:'script-buttons-mutated',result,
-        ...value.current()&&value.lastSnapshot?{snapshot:value.lastSnapshot}:{}}
-      let refreshed:AuthorBrowserSnapshot|undefined
-      try {refreshed=await adoptCommittedFacts(value,sourceCurrent,'source-data')}catch{}
-      if(refreshed?.scriptButtons){
+      const result=await deps.mutateScriptButtons(session.id,value.program,realm,accepted,sourceCurrent,signal)
+      const refreshed=sourceCurrent()&&value.lastSnapshot
+        ?value.lastSnapshot={...value.lastSnapshot,scriptButtons:result.buttons}:undefined
+      if(refreshed){
         (value.buttonPredecessors??=new Map()).set(realm.realmId,request.operationId)
-        value.lastButtonPublication={sourceSha256:refreshed.scriptButtons.sourceSha256,revision:refreshed.scriptButtons.revision}
+        value.lastButtonPublication={sourceSha256:result.buttons.sourceSha256,revision:result.buttons.revision}
       }
-      return {ok:true,kind:'script-buttons-mutated',result,...refreshed?{snapshot:refreshed}:{}}
-    })
+      const {schemaVersion,kind,receipt}=result
+      return {ok:true,kind:input.action==='mutate-script-info'?'script-info-mutated':'script-buttons-mutated',result:{schemaVersion,kind,receipt},
+        ...refreshed?{snapshot:refreshed}:{}}
+    },{sourceOnly:true})
     if(input.action==='mutate-persona')return withAttachment(input.binding,async(session,value)=>{
       const program=value.program
       if(!value.facts.data.personas||!deps.mutatePersona)
@@ -703,35 +794,45 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
     if(input.action==='read-worldbook')return withAttachment(input.binding,async(session,value)=>{
       nativeRealm(value,input.realmId)
       const snapshot=input.read.kind==='generation'?value.generationQueue?.snapshotFor(input.read.invocationId)
-        :value.lastSnapshot?.readRevision===input.read.readRevision?value.lastSnapshot:undefined,
+        :value.lastSnapshot,
         basis=snapshot?.worldbook
-      if(!basis||!deps.readWorldbook||basis.dataSha256!==input.expectedDataSha256)
+      if(!snapshot||!basis||!deps.readWorldbook||basis.dataSha256!==input.expectedDataSha256)
         return {ok:false,code:'AUTHOR_WORLDBOOK_STALE_BASE'}
       // Worldbook has its own exact read basis. A new message cut, including
       // an opening reservation, does not invalidate that book or its Source.
       return {ok:true,kind:'worldbook-read',book:await deps.readWorldbook(session.id,input.name,basis,
-        originalSourceLifetime(value),signal)}
+        originalSourceLifetime(value),signal,input.read.kind==='generation'?snapshot:value)}
     },{sourceOnly:true})
     if(input.action==='mutate-worldbook')return withAttachment(input.binding,async(session,value)=>{
       const program=value.program,snapshot=input.request.read.kind==='generation'
         ?value.generationQueue?.snapshotFor(input.request.read.invocationId)
-        :value.lastSnapshot?.readRevision===input.request.read.readRevision?value.lastSnapshot:undefined,
+        :value.lastSnapshot,
         basis=snapshot?.worldbook
       if(!deps.mutateWorldbook)return {ok:false,code:'AUTHOR_WORLDBOOK_UNAVAILABLE'}
-      if(!basis)return {ok:false,code:'AUTHOR_WORLDBOOK_STALE_BASE'}
+      // A story or ordinary variable update may advance the Reader revision
+      // while the exact book and binding data is still the one the realm read.
+      if(!snapshot||!basis||basis.dataSha256!==input.request.expectedDataSha256)
+        return {ok:false,code:'AUTHOR_WORLDBOOK_STALE_BASE'}
       nativeRealm(value,input.request.realmId)
       const sourceCurrent=originalSourceLifetime(value)
       if(!sourceCurrent())return fail('BROWSER_ATTACHMENT_REVOKED')
       // The existing journal owns Source/head publication under its FIFO.
       // Its own writes must not turn a captured DATA proof into writer Stop.
       const reply=await deps.mutateWorldbook(session.id,program,input.request,basis,sourceCurrent,signal,
-        value.generationQueue?.sourceDataFor(input.request.realmId))
-      if(reply.result.kind!=='committed')return {ok:true,kind:'worldbook-mutated',reply}
+        value.generationQueue?.sourceDataFor(input.request.realmId),input.request.read.kind==='generation'?snapshot:value)
+      if(reply.result.kind!=='committed') {
+        if(reply.result.diagnostics.some(({code})=>code==='AUTHOR_WORLDBOOK_STALE_BASE'))try {
+          const refreshed=await adoptCommittedFacts(value,sourceCurrent)
+          if(refreshed)return {ok:true,kind:'worldbook-mutated',reply:{...reply,snapshot:refreshed}}
+        }catch { /* A refused write stays terminal when the read cannot refresh. */ }
+        return {ok:true,kind:'worldbook-mutated',reply}
+      }
       try {
         const refreshed=await adoptCommittedFacts(value,sourceCurrent,'source-data')
         let currentBook=refreshed?.worldbook?.books.find(book=>book.address.bookId===reply.target?.bookId)
         if(!currentBook&&refreshed?.worldbook&&deps.readWorldbook&&reply.target)
-          currentBook=await deps.readWorldbook(session.id,input.request.name,refreshed.worldbook,sourceCurrent,signal)
+          currentBook=await deps.readWorldbook(session.id,input.request.name,refreshed.worldbook,
+            originalSourceLifetime(value),signal,value)
         // Another session can publish this shared book while our snapshot is
         // refreshing. A committed reply grants cache/write basis only when its
         // exact book refs belong to the snapshot adopted by this realm.
@@ -746,24 +847,26 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
     if(input.action==='manage-worldbook')return withAttachment(input.binding,async(session,value)=>{
       const program=value.program,snapshot=input.request.read.kind==='generation'
         ?value.generationQueue?.snapshotFor(input.request.read.invocationId)
-        :value.lastSnapshot?.readRevision===input.request.read.readRevision?value.lastSnapshot:undefined,
+        :value.lastSnapshot,
         basis=snapshot?.worldbook
       if(!deps.manageWorldbook)return {ok:false,code:'AUTHOR_WORLDBOOK_UNAVAILABLE'}
-      if(!basis)return {ok:false,code:'AUTHOR_WORLDBOOK_STALE_BASE'}
+      if(!snapshot||!basis||basis.dataSha256!==input.request.expectedDataSha256)
+        return {ok:false,code:'AUTHOR_WORLDBOOK_STALE_BASE'}
       nativeRealm(value,input.request.realmId)
       const sourceCurrent=originalSourceLifetime(value)
       if(!sourceCurrent())return fail('BROWSER_ATTACHMENT_REVOKED')
       const reply=await deps.manageWorldbook(session.id,program,input.request,basis,sourceCurrent,signal,
-        value.generationQueue?.sourceDataFor(input.request.realmId))
+        value.generationQueue?.sourceDataFor(input.request.realmId),input.request.read.kind==='generation'?snapshot:value)
       if(reply.result.kind!=='committed')return {ok:true,kind:'worldbook-managed',reply}
       try {
         const refreshed=await adoptCommittedFacts(value,sourceCurrent,'source-data')
         if(refreshed?.worldbook&&deps.readWorldbook&&reply.target&&input.request.mutation.kind==='create-book'
           &&!refreshed.worldbook.books.some(book=>book.address.bookId===reply.target!.bookId))
-          await deps.readWorldbook(session.id,input.request.mutation.name,refreshed.worldbook,originalSourceLifetime(value),signal)
+          await deps.readWorldbook(session.id,input.request.mutation.name,refreshed.worldbook,
+            originalSourceLifetime(value),signal,value)
         return {ok:true,kind:'worldbook-managed',reply:{...reply,...refreshed?{snapshot:refreshed}:{}}}
       }catch{return {ok:true,kind:'worldbook-managed',reply}}
-    })
+    },{sourceOnly:true})
     if(input.action==='read-source-resource')return withAttachment(input.binding,async(session,value)=>{
       if(!value.resources)return {ok:false,code:'AUTHOR_SCRIPT_RESOURCE_UNAVAILABLE'}
       nativeRealm(value,input.request.realmId)
@@ -773,6 +876,15 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
     })
     if(input.action==='capture')return withAttachment(input.binding,async(_session,value)=>
       ({ok:true,kind:'snapshot',snapshot:await snapshot(value)}))
+    if(input.action==='generation-requirement')return withSession(input.sessionId,async session=>{
+      if(!deps.requiresGenerationReader)return {ok:false,code:'BROWSER_GENERATION_REQUIREMENT_UNAVAILABLE'}
+      return {ok:true,kind:'generation-requirement',requiresReader:await deps.requiresGenerationReader(session.id)}
+    })
+    if(input.action==='generation-readiness')return withAttachment(input.binding,async(_session,value)=>{
+      if(!value.generationQueue)return {ok:false,code:'BROWSER_GENERATION_UNAVAILABLE'}
+      await value.generationQueue.awaitReader(signal)
+      return {ok:true,kind:'generation-ready'}
+    },{sourceOnly:true,serialize:false})
     if(input.action==='generation-registrations')return withAttachment(input.binding,async(_session,value)=>{
       if(!value.generationQueue)return {ok:false,code:'BROWSER_GENERATION_UNAVAILABLE'}
       value.generationQueue.updateRegistrations(input.binding,input.registrations,input.registrationRevision)
@@ -785,9 +897,14 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
       // preparation now, before an asynchronous readiness notification can race.
       const waiting=[...waitingGenerations].find(row=>row.sessionId===value.binding.sessionId
         &&row.programSha256===value.program.programSha256)
-      if(value.generationQueue.hasReader())waiting?.start(value)
-      for(const source of waitingSourceReaders)if(source.sessionId===value.binding.sessionId
-        &&source.programSha256===value.program.programSha256)source.start(value)
+      if(value.generationQueue.hasReader()) {
+        hookReaders.delete(value);hookReaders.add(value)
+        if(waiting)waiting.start(value)
+        else for(const hook of waitingHookReaders)if(hook.sessionId===value.binding.sessionId
+          &&hook.programSha256===value.program.programSha256){hook.start(value);break}
+      }
+      if(value.generationQueue.hasReader())for(const source of waitingSourceReaders)
+        if(source.sessionId===value.binding.sessionId&&source.programSha256===value.program.programSha256)source.start(value)
       const invocation=await reader
       if(invocation.encoding==='author-native-lifecycle-invocation-v1'){
         const snapshot=await adoptCommittedFacts(value,originalSourceLifetime(value))
@@ -823,16 +940,20 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         const current=originalSourceLifetime(value)
         if(input.action==='start-author-generation')return {ok:true,kind:'generation-started',
           ...generation.start(session.id,program,realm,input.request,current,signal)}
-        if(input.action==='author-generation-next')return {ok:true,kind:'generation-update',
-          update:await generation.next(session.id,program,realm,input.request.operationId,input.request.cursor,current,signal)}
+        if(input.action==='author-generation-next') {
+          const update=await generation.next(session.id,program,realm,input.request.operationId,input.request.cursor,current,signal)
+          const snapshot=update.settled&&!value.current()?await adoptCommittedFacts(value,current):undefined
+          return {ok:true,kind:'generation-update',update,...snapshot?{snapshot}:{}}
+        }
         if(input.action==='stop-author-generation')return {ok:true,kind:'generation-stopped',
           stopped:await generation.cancel(session.id,program,realm,input.request.operationId,current,signal)}
         if(input.action==='author-generation-filter-result'){
           generation.completeFilter(session.id,program,realm,input.request.operationId,input.request,current,signal)
           return {ok:true,kind:'generation-filter-acknowledged'}
         }
-        return {ok:true,kind:'generated',result:await generation.generateRaw(
-          session.id,program,realm,input.request,current,signal)}
+        const result=await generation.generateRaw(session.id,program,realm,input.request,current,signal)
+        const snapshot=!value.current()?await adoptCommittedFacts(value,current):undefined
+        return {ok:true,kind:'generated',result,...snapshot?{snapshot}:{}}
       },{sourceOnly:input.action!=='generate-raw',serialize:input.action==='start-author-generation'})
     if(input.action==='save')return withAttachment(input.binding,async(session,value)=>{
       const request=input.request,operation=input.operation
@@ -880,18 +1001,32 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         if(input?.action!=='start-author-generation'&&Buffer.byteLength(text,'utf8')>2*1048576)
           return jsonResponse(413,{ok:false,code:'MVU_PLAYER_DATA_LIMIT'})
         const result=await handle(input,request.signal)
-        return jsonResponse(result.ok?200:result.code==='BROWSER_REQUEST_INVALID'?400:409,result)
+        if(!result.ok)return jsonResponse(result.code==='BROWSER_REQUEST_INVALID'?400:409,result)
+        if(input.action==='attach'&&result.kind==='attached'
+          &&request.headers.get(AUTHOR_BROWSER_ATTACH_FORMAT_HEADER)===AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1)
+          return jsonResponse(200,encodeAttachmentAvatars(result,input.snapshotRefsV1?.characterAvatarSha256))
+        if(input.action==='generation-wait'&&input.snapshotRefsV1&&result.kind==='generation-invocation')
+          return jsonResponse(200,encodeGenerationSnapshot(result,input.snapshotRefsV1))
+        return jsonResponse(200,result)
       }catch(error){return jsonResponse(409,{ok:false,code:codeOf(error)})}
     }}),'roleplay: owned author browser attachment')
   const invalidateSession=(sid:string)=>{
     for(const waiting of waitingGenerations)if(waiting.sessionId===sid)waiting.stop('BROWSER_ATTACHMENT_REVOKED')
     for(const waiting of waitingSourceReaders)if(waiting.sessionId===sid)waiting.stop('BROWSER_ATTACHMENT_REVOKED')
+    for(const waiting of waitingHookReaders)if(waiting.sessionId===sid)waiting.stop('BROWSER_ATTACHMENT_REVOKED')
     for(const value of attachments.values())if(value.binding.sessionId===sid)revoke(value)
   }
   async function invokeGeneration(sid:string,program:AuthorNativeProgramV1,capture:PromptCaptureV1,
     facts:AuthorBrowserPreparationFacts,signal:AbortSignal,sourceData?:RoleplayInputSourceDataWindowV1) {
     if(disposed)return fail('BROWSER_ATTACHMENT_REVOKED')
-    const invoke=(value:Attachment)=>{
+    const invoke=async(value:Attachment)=>{
+      // A Native write can advance DATA while the same Source Reader is
+      // already polling. Refresh that binding before delivering owned input.
+      if(!value.current()&&!await adoptCommittedFacts(value,originalSourceLifetime(value)))fail('BROWSER_ATTACHMENT_REVOKED')
+      signal.throwIfAborted()
+      // Generation changes the message read cut. Presentation writes already
+      // acknowledged on this attachment can be newer than its Source capture.
+      const scriptButtons=value.lastSnapshot?.scriptButtons??value.facts.data.scriptButtons
       const common={
         generation:value.binding.generation,readRevision:++value.readRevision,
         basis:{sessionId:sid,sourceSnapshotSha256:capture.sourceSnapshotSha256,...facts.basis,
@@ -907,7 +1042,9 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
           ?{worldbook:value.facts.data.worldbook}:{},
         ...value.facts.data.avatarPaths?{avatarPaths:value.facts.data.avatarPaths}:{},
         ...value.facts.data.tavernRegexes?{tavernRegexes:value.facts.data.tavernRegexes}:{},
+        ...value.facts.data.templateEjs?{templateEjs:true as const}:{},
         ...value.facts.data.formatter?{formatter:value.facts.data.formatter}:{},
+        ...scriptButtons?{scriptButtons}:{},
         ...value.facts.data.readonlyPreset?{readonlyPreset:value.facts.data.readonlyPreset}:{}}
       const snapshot:AuthorBrowserSnapshot={...common,schemaVersion:1,encoding:'author-native-helper-snapshot-v1',
         ordinaryChat:facts.ordinaryChat,...facts.ordinaryMessages?{ordinaryMessages:facts.ordinaryMessages}:{},
@@ -924,53 +1061,97 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
       const cleanup=()=>{
         if(!waitingGenerations.delete(waiting))return false
         signal.removeEventListener('abort',abort)
+        clearTimeout(deadline)
         return true
       }
-      const abort=()=>waiting.stop(codeOf(signal.reason)==='INPUT_MATERIAL_PREPARATION_DEADLINE'
-        ?'BROWSER_GENERATION_READER_REQUIRED':'BROWSER_GENERATION_CANCELLED')
+      const abort=()=>waiting.stop('BROWSER_GENERATION_CANCELLED')
       const waiting:WaitingReader={sessionId:sid,programSha256:program.programSha256,
         start(value) {
           if(!cleanup())return
           try {resolve(invoke(value))}catch(error){reject(error)}
         },
         stop(code) {if(cleanup())reject(Error(code))}}
+      const deadline=setTimeout(()=>waiting.stop('BROWSER_GENERATION_READER_REQUIRED'),AUTHOR_BROWSER_READER_WAIT_MS)
       waitingGenerations.add(waiting)
       signal.addEventListener('abort',abort,{once:true})
       if(signal.aborted)abort()
       else {
-        const value=[...attachments.values()].find(row=>row.binding.sessionId===sid
-          &&row.program.programSha256===program.programSha256&&row.current()&&row.generationQueue?.hasReader())
+        const value=generationReader(sid,program.programSha256,true)
         if(value)waiting.start(value)
       }
     })
   }
-  const prepareHook:PrepareAuthorNativeMvuHook=async(request,signal)=>{
-    const value=[...attachments.values()].find(row=>row.binding.sessionId===request.sessionId&&originalSourceLifetime(row)())
-    return value?.generationQueue?.prepareHook(request,signal)
+  function selectHookReader(sid:string,programSha256:string) {
+    let live:Attachment|undefined,last:Attachment|undefined
+    for(const value of hookReaders){
+      if(value.binding.sessionId!==sid||value.program.programSha256!==programSha256)continue
+      const status=value.generationQueue?.readerStatus()
+      if(!status)continue
+      last=value
+      if(status==='polling')live=value
+    }
+    return {live,reader:live??last}
+  }
+  const prepareHook:PrepareRoleplayMvuBrowserHook=async(request,signal,nativeProgramSha256)=>{
+    const {sessionId,stage}=request,{live,reader}=selectHookReader(sessionId,nativeProgramSha256)
+    if(live)return live.generationQueue!.prepareHook(request,signal)
+    if(!reader?.generationQueue?.hasHookListener(stage))return undefined
+    // Completion can precede the UI's next long-poll. Wait at Session/Source
+    // scope until the next admitted Reader reserves its own registered callback.
+    return new Promise<AuthorNativeMvuPreparedHook|undefined>((resolve,reject)=>{
+      const cleanup=()=>{
+        if(!waitingHookReaders.delete(waiting))return false
+        signal.removeEventListener('abort',abort)
+        clearTimeout(deadline)
+        return true
+      }
+      const abort=()=>waiting.stop('BROWSER_GENERATION_CANCELLED')
+      const waiting:WaitingReader={sessionId,programSha256:nativeProgramSha256,
+        start(value){
+          if(!cleanup())return
+          try {resolve(value.generationQueue!.prepareHook(request,signal))}catch(error){reject(error)}
+        },
+        stop(code){if(cleanup())reject(Error(code))}}
+      const deadline=setTimeout(()=>waiting.stop('BROWSER_GENERATION_READER_REQUIRED'),AUTHOR_BROWSER_READER_WAIT_MS)
+      waitingHookReaders.add(waiting)
+      signal.addEventListener('abort',abort,{once:true})
+      if(signal.aborted)abort()
+    })
+  }
+  function generationReader(sid:string,programSha256:string,onlyPolling=false):Attachment|undefined {
+    let idle:Attachment|undefined
+    for(const value of attachments.values()){
+      if(value.binding.sessionId!==sid||value.program.programSha256!==programSha256)continue
+      const status=value.generationQueue?.readerStatus()
+      if(status==='polling')return value
+      if(status==='idle')idle=value
+    }
+    return onlyPolling?undefined:idle
   }
   const awaitReader=async(sid:string,programSha256:string,signal:AbortSignal,waitForAttachment=false)=>{
-    const value=[...attachments.values()].find(row=>row.binding.sessionId===sid
-      &&row.program.programSha256===programSha256&&originalSourceLifetime(row)())
-    if(value?.generationQueue){await value.generationQueue.awaitReader(signal);return}
-    if(!waitForAttachment)return fail('BROWSER_GENERATION_READER_REQUIRED')
     if(disposed)return fail('BROWSER_ATTACHMENT_REVOKED')
-    await new Promise<void>((resolve,reject)=>{
+    const value=generationReader(sid,programSha256)
+    if(value?.generationQueue?.hasReader()){
+      await value.generationQueue.awaitReader(signal)
+      return
+    }
+    if(!value&&!waitForAttachment)return fail('BROWSER_GENERATION_READER_REQUIRED')
+    // An opening preview and the selected view may both own this Source.
+    // Readiness belongs to whichever one actually polls for the next callback.
+    await waitForAuthorBrowserReader(signal,waitSignal=>new Promise<void>((resolve,reject)=>{
       const cleanup=()=>{
         if(!waitingSourceReaders.delete(waiting))return false
-        signal.removeEventListener('abort',abort)
+        waitSignal.removeEventListener('abort',abort)
         return true
       }
       const abort=()=>waiting.stop('BROWSER_GENERATION_CANCELLED')
       const waiting:WaitingReader={sessionId:sid,programSha256,
-        start(attached){
-          if(!cleanup())return
-          attached.generationQueue!.awaitReader(signal).then(()=>resolve(),reject)
-        },
+        start(){if(cleanup())resolve()},
         stop(code){if(cleanup())reject(Error(code))}}
       waitingSourceReaders.add(waiting)
-      signal.addEventListener('abort',abort,{once:true})
-      if(signal.aborted)abort()
-    })
+      waitSignal.addEventListener('abort',abort,{once:true})
+      if(waitSignal.aborted)abort()
+    }))
   }
   const invokeFilter=(binding:BrowserBindingV1,input:import('./author-native-helper-types.js').AuthorNativeFilterInvocationV1,
     signal:AbortSignal,sourceData?:RoleplayInputSourceDataWindowV1)=>retained(binding).generationQueue!.invokeFilter(input,signal,sourceData)
@@ -984,8 +1165,8 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
     nativeRealm(value,realmId)
     value.generationQueue!.retireFilterCallbacks({encoding:'author-native-injection-filter-retired-v1',realmId,resource,ids})
   }
-  const hookInterests=(sid:string)=>[...attachments.values()].find(row=>row.binding.sessionId===sid&&originalSourceLifetime(row)())
-    ?.generationQueue?.hookInterests()??[]
+  const hookInterests=(sid:string,programSha256:string)=>
+    selectHookReader(sid,programSha256).reader?.generationQueue?.hookInterests()??[]
   function resolveLibraryReads(binding:BrowserBindingV1,reads:readonly import('./author-native-helper-types.js').AuthorNativeRealmLibraryReadV1[]) {
     const value=attachments.get(binding.browserSessionId)
     if(!value||!sameBinding(value.binding,binding)||!originalSourceLifetime(value)())return
@@ -995,6 +1176,7 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
     disposed=true
     for(const waiting of waitingGenerations)waiting.stop('BROWSER_ATTACHMENT_REVOKED')
     for(const waiting of waitingSourceReaders)waiting.stop('BROWSER_ATTACHMENT_REVOKED')
+    for(const waiting of waitingHookReaders)waiting.stop('BROWSER_ATTACHMENT_REVOKED')
     for(const value of attachments.values())revoke(value)
   }}
 }

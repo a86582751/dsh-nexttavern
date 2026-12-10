@@ -10,7 +10,7 @@ import {captureRoleplayTavernMaterialHistoryV1} from './roleplay-tavern-material
 import {captureRoleplayTavernTimedHistoryV2} from './roleplay-tavern-lore-timed-lineage.js'
 import {produceRoleplayTavernMacroSnapshotV1,captureRoleplayTavernScopedRegexV1} from './roleplay-tavern-prompt-macros.js'
 import {prepareRoleplayTavernContentV1,produceTavernPromptVariableRefV1,
-  resolveCapturedTavernPromptSettingsV1} from './roleplay-tavern-content.js'
+  readTavernWorldbookBudget,resolveTavernPromptSettingsV1} from './roleplay-tavern-content.js'
 import type {TavernContentExecutionV1} from './roleplay-tavern-content.js'
 import {ST_LORE_ENTRY_DEFAULTS_V1} from './tavern-lore-fixed-profile.mjs'
 import {freezeAuthorDialogPromptV1} from './roleplay-author-dialog.js'
@@ -57,6 +57,17 @@ import {TAVERN_PROMPT_TRANSFORM_LIMITS_V1} from './tavern-prompt-transform-types
 import type {TavernTemplateReadV1} from './tavern-template-types.mjs'
 import type {AuthorNativeGenerationFilterV1} from './author-native-helper-types.js'
 import {applyAuthorChatOverlayV3} from './roleplay-author-chat-state-types.js'
+import {mvuAnalysisLorePartition,mvuAnalysisStoryText} from './roleplay-mvu-analysis.js'
+import type {MvuAnalysisPlayerInputV1,MvuAnalysisSourceBasisV1} from './roleplay-mvu-analysis.js'
+import type {MvuSchemaStoryCanonical} from './roleplay-mvu-schema-story-types.js'
+
+interface MvuUpdateLoreTarget {
+  readonly namespace:AuthorChatNamespaceV3
+  readonly canonical:MvuSchemaStoryCanonical
+  readonly playerInput?:MvuAnalysisPlayerInputV1
+  readonly source:MvuAnalysisSourceBasisV1
+  readonly effects:'readonly'
+}
 
 export const AUTHOR_DIALOG_CONTENT_POLICY_V1=Object.freeze({schemaVersion:1,
   encoding:'native-readonly-author-dialog-content-policy-v1',authority:'consumer-data-only',
@@ -267,17 +278,31 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
       return result
     }}
     const selection=await deps.prepareAuthorDialogRoute({sessionId:sid,binding:target.binding,operationId,current,signal})
-    return preparePrompt(sid,target,request,operationId,current,signal,consumption,selection)
+    const result=await preparePrompt(sid,target,request.options as Readonly<Record<string,unknown>>,
+      operationId,current,signal,consumption,selection)
+    if('updateLore' in result)fail('AUTHOR_GENERATION_CONTENT_TARGET_CHANGED')
+    return result
   }
-  async function preparePrompt(sid:string,target:AdmittedAuthorDialogTarget,request:AuthorNativeGenerateRawRequestV1,
+  async function captureMvuUpdateLore(sid:string,target:Omit<MvuUpdateLoreTarget,'effects'>,
+    operationId:string,current:()=>boolean,signal:AbortSignal,selection:TaskSelection) {
+    const result=await preparePrompt(sid,{...target,effects:'readonly'},{},operationId,current,signal,
+      createTavernNativeInjectionConsumptionV1(),selection)
+    if(!('updateLore' in result)||!result.updateLore)fail('MVU_ANALYSIS_CONTENT_TARGET_CHANGED')
+    return result.updateLore
+  }
+  async function preparePrompt(sid:string,target:AdmittedAuthorDialogTarget|MvuUpdateLoreTarget,
+    options:Readonly<Record<string,unknown>>,
     operationId:string,current:()=>boolean,signal:AbortSignal,
     consumption:ReturnType<typeof createTavernNativeInjectionConsumptionV1>,selection:TaskSelection) {
-    const options=request.options as Readonly<Record<string,unknown>>,attemptId=`author-dialog:${operationId}`,
+    const update='canonical' in target?target:undefined,
+      namespace='binding' in target?target.binding.namespace:target.namespace,
+      identity='binding' in target?{binding:target.binding}:{namespace},
+      attemptId=`${update?'mvu-analysis':'author-dialog'}:${operationId}`,
       preparedRoute={model:selection.actualRoute.model,configSha256:recordSha256(selection.actualRoute)}
     const assertMutationAllowed=()=>{
       if(target.effects==='readonly')fail('AUTHOR_GENERATION_READONLY_EFFECT')
     }
-    await deps.preflight(sid,signal)
+    if(!update)await deps.preflight(sid,signal)
     const session=deps.session(sid)
     if(!session)fail('AUTHOR_DIALOG_SESSION_INACTIVE')
     const assertOwner=()=>{
@@ -289,12 +314,18 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
       const includeCardStyle=deps.includeCardStyle(sid),
         captured=captureRoleplayTavernPromptSourceDataV1(deps,sid,includeCardStyle)
       if(captured.kind==='outside-declared-domain')fail('AUTHOR_DIALOG_SOURCE_UNAVAILABLE')
-      const schema=deps.schemaScopes(sid),binding=target.binding,browser=schema?.authorBrowserV3,
+      const communityPolicy=deps.presets.policy(sid)
+      if(update&&(captured.source.sourceSha256!==update.source.sourceSha256
+        ||captured.edits.dataSha256!==update.source.editsSha256
+        ||captured.compilation.plan.planSha256!==update.source.lorePlanSha256
+        ||captured.original.dataSha256!==update.source.originalAuthorSha256
+        ||communityPolicy.fingerprint!==update.source.communityFingerprint))fail('MVU_ANALYSIS_SOURCE_CHANGED')
+      const schema=deps.schemaScopes(sid),browser=schema?.authorBrowserV3,
         plain=schema?undefined:deps.plainScopes(sid,captured.currentIdentitySha256)
       if(!schema&&!plain)fail('AUTHOR_DIALOG_SOURCE_CHANGED')
       // Both reads occur inside this InputState operation. Its exact State2
       // head subscription includes an absent head and survives the model wait.
-      const ordinaryChat=deps.captureOrdinaryChat(binding.namespace),namespaceRootSha256=recordSha256(ordinaryChat.root)
+      const ordinaryChat=deps.captureOrdinaryChat(namespace),namespaceRootSha256=recordSha256(ordinaryChat.root)
       const storyText=deps.captureStoryText?.(sid),messageView=schema?.ordinaryMessageView?.(),
         clock=captureReadonlyAuthorDialogChatClockV1({session,inputState:deps.inputState,
         storyText,
@@ -311,23 +342,23 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
           ownHistory:history,clock,projections:deps.projections(),sourceLineage:inherited?.sourceLineage,
           inheritedHistory:inherited?.inheritedHistory,assertOwnerCurrent:assertOwner,
           assertSourceLineageCurrent:()=>inherited?.assertCurrent()})
-      const catalog=deps.presets.authorCatalog(sid),name=typeof options.preset_name==='string'?options.preset_name:'in_use',
-        preset=name==='in_use'?catalog.current.data:catalog.presets.find(row=>row.name===name)?.data
-      if(!preset)fail('AUTHOR_GENERATION_PRESET_NOT_FOUND')
+      const catalog=update?undefined:deps.presets.authorCatalog(sid),
+        name=typeof options.preset_name==='string'?options.preset_name:'in_use',
+        preset=name==='in_use'?catalog?.current.data:catalog?.presets.find(row=>row.name===name)?.data
+      if(!update&&!preset)fail('AUTHOR_GENERATION_PRESET_NOT_FOUND')
       const shared=deps.variables.captureSharedScopes(sid,operationId,attemptId)
-      const communityPolicy=deps.presets.policy(sid),
-        cardMaterial=produceCommunityPresetCardMaterialV1({captured,persona:deps.persona?.(),
+      const cardMaterial=produceCommunityPresetCardMaterialV1({captured,persona:deps.persona?.(),
           mappingScope:{sessionId:sid,conversationId:communityPolicy.conversationId},
           override:communityPolicy.effective.features.nativeCardMapping as unknown as CommunityCardFieldMappingV1|undefined})
       if(cardMaterial.kind==='mapping-required')fail('COMMUNITY_CARD_MAPPING_REQUIRED')
-      return {captured,scopeData,clock,timed,binding,ordinaryChat,namespaceRootSha256,includeCardStyle,history,preset,shared,communityPolicy,
+      return {captured,scopeData,clock,timed,ordinaryChat,namespaceRootSha256,includeCardStyle,history,preset,shared,communityPolicy,
         storyText,messageView,cardMaterial,
-        contentExecution:deps.captureContentExecution?.(sid,captured.compilation.plan)}
+        contentExecution:update?undefined:deps.captureContentExecution?.(sid,captured.compilation.plan)}
     }),signal)
     let collector:ReturnType<typeof createRoleplayTavernEjsPreparation>|undefined,accepted=false
     try {
       read.assertCurrent()
-      const {captured,scopeData,clock,timed,binding,ordinaryChat,namespaceRootSha256,includeCardStyle,contentExecution,
+      const {captured,scopeData,clock,timed,ordinaryChat,namespaceRootSha256,includeCardStyle,contentExecution,
           history,preset,shared,communityPolicy,storyText,messageView,cardMaterial}=read.data,
         {source,compilation}=captured,
         assertCurrent=()=>{
@@ -338,12 +369,12 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
         },
         seed=recordSha256({policySha256,operationId,
           sourceSha256:source.sourceSha256,scopeEvidence:scopeData.evidence,namespaceRootSha256}),
-        clockEpochMs=Date.now(),settings=resolveCapturedTavernPromptSettingsV1(source),
-        normalized=normalizeAuthorGenerationOptionsV1(options,sampling(preset.settings)),
+        clockEpochMs=Date.now(),settings=resolveTavernPromptSettingsV1(readTavernWorldbookBudget(deps.branch)),
+        normalized=normalizeAuthorGenerationOptionsV1(options,preset?sampling(preset.settings):undefined),
         overrides=object(options.overrides)?options.overrides:{},
         ordinaryStage=createRoleplayTavernOrdinaryStage({inputId:operationId,
           assertMutationAllowed,
-          contributionId:authorChatContributionIdV3(binding.namespace,operationId),attemptId,
+          contributionId:authorChatContributionIdV3(namespace,operationId),attemptId,
           replacesAttemptId:null,initialRoot:ordinaryChat.root,values:ordinaryChat.values,
           ...ordinaryChat.scopeRef!==undefined?{expectedScopeRef:ordinaryChat.scopeRef}:{}}),
         sharedStage=createRoleplayTavernSharedScopeStageV1(shared,[],assertMutationAllowed),
@@ -369,14 +400,21 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
       const macros=macrosFor(scopeData.bindings),
         rules=communityRegexRules(communityPolicy,captureRoleplayTavernScopedRegexV1(captured.cardData,source.sourceSha256,true)),
         context=source.current.openingContext.context,
-        visibleMessages:TavernLoreVisibleMessageV1[]=[...clock.scanRows].reverse()
+        scanRows=update?[
+          ...clock.scanRows.slice(update.playerInput?-998:-999)
+            .filter(row=>row.id!==update.canonical.messageId&&row.id!==update.playerInput?.id),
+          ...update.playerInput?[{...update.playerInput,role:'user' as const,authorMetadata:undefined}]:[],
+          {id:update.canonical.messageId,role:'assistant' as const,messageSha256:update.canonical.versionSha256,
+            text:mvuAnalysisStoryText(update.canonical.narrative),authorMetadata:undefined},
+        ]:clock.scanRows,
+        visibleMessages:TavernLoreVisibleMessageV1[]=[...scanRows].reverse()
           .filter(row=>row.authorMetadata?.is_hidden!==true).map(row=>{
           const speakerName=row.authorMetadata?.name??(row.role==='user'?context.user!:context.char!),text=row.text,
             scanText=settings.includeNames?`${speakerName}: ${text}`:text
           return {messageId:row.id,versionSha256:row.messageSha256,role:row.role,speakerName,text,textSha256:sha256(text),
             scanPolicy:'owner-captured-st-message-string-v1',scanText,scanTextSha256:sha256(scanText)}
         }),runtime=await deps.loadEjs(signal),ejsContext={user:context.user,char:context.char,
-          messages:clock.scanRows.map(row=>({messageId:row.id,role:row.role,content:row.text,mes:row.text,
+          messages:scanRows.map(row=>({messageId:row.id,role:row.role,content:row.text,mes:row.text,
             is_user:row.role==='user',name:row.authorMetadata?.name??(row.role==='user'?context.user:context.char),
             is_hidden:row.authorMetadata?.is_hidden??false,extra:row.authorMetadata?.extra??{}}))}
       assertCurrent()
@@ -398,8 +436,8 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
         helperMessages:()=>helperMessages??=({
           rules,
           scriptOrder:communityPolicy.regexOrder,
-          rows:clock.scanRows.map((row,index)=>({index,messageId:row.id,messageVersionSha256:row.messageSha256,
-            depth:clock.scanRows.length-index-1,name:row.authorMetadata?.name??(row.role==='user'?context.user!:context.char!),
+          rows:scanRows.map((row,index)=>({index,messageId:row.id,messageVersionSha256:row.messageSha256,
+            depth:scanRows.length-index-1,name:row.authorMetadata?.name??(row.role==='user'?context.user!:context.char!),
             nameSource:row.authorMetadata?.name!==undefined?'message' as const:
               row.role==='user'?'user' as const:'character' as const,
             isUser:row.role==='user',isSystem:false,text:row.text}))}),
@@ -426,9 +464,10 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
         invokeEjs:input=>ejs.invoke({...input,macros:ejs.macros(macros)}),retireEjs:deps.ejsPrograms.retire,
         assertCurrent,signal})
       injections.advanceRegex({boundary:'generation-start',phaseId:attemptId})
-      const libraryReads=[...target.libraryReads]
+      const libraryReads='libraryReads' in target?[...target.libraryReads]:[]
       const consumeRequestInjections=async(consumer:'scan'|'chat')=>{
-        const result=await consumeAuthorGenerationInjectionsV1(normalized.injects,consumer,target.invokeFilter)
+        const result=await consumeAuthorGenerationInjectionsV1(normalized.injects,consumer,
+          'invokeFilter' in target?target.invokeFilter:undefined)
         assertOwner()
         if(!read.current())throw TAVERN_NATIVE_FILTER_RECAPTURE
         assertCurrent();libraryReads.push(...result.libraryReads)
@@ -437,7 +476,9 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
       let regexOrdinal=0,explicitScanConsumed=false,
         generateLoader:ReturnType<typeof createRoleplayTavernGenerateLoaderV1>|undefined
       const sourceCatalog=createTavernSourceRenderCatalogV1({source,plan:compilation.plan})
-      const ordered:OrderedPrompt[]=normalized.mode==='raw'?[...normalized.order]:preset.prompts
+      const mvuLore=update?mvuAnalysisLorePartition(captured,sourceCatalog):undefined
+      if(update&&!mvuLore)fail('MVU_ANALYSIS_SOURCE_CHANGED')
+      const ordered:OrderedPrompt[]=update?[]:normalized.mode==='raw'?[...normalized.order]:(preset?.prompts??[])
         .filter(row=>row.enabled&&row.position?.type!=='in_chat')
         .map(row=>presetMarkers[row.id]??{role:row.role,content:row.content??''})
       // The explicit input occupies the same history cut in retrieval and in
@@ -458,9 +499,12 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
       }
       const prepared=await prepareRoleplayTavernContentV1({captured,scopeData,timed:timed.timed,settings,visibleMessages,macrosFor,
         currentCardFields,
+        ...mvuLore?{mvuAnalysis:{schemaVersion:1,channel:'update',excludedEntryIds:mvuLore.analysisExcluded}}:{},
         ...deps.worldbookVector?{worldbookVector:{access:deps.worldbookVector,operationId:`${operationId}:worldbook`,
-          basisSha256:clock.selected.sha256,
+          basisSha256:update?recordSha256({clock:clock.selected.sha256,reply:update.canonical.versionSha256}):clock.selected.sha256,
           messages:count=>{
+            if(update)return visibleMessages.filter(row=>row.text.trim()).slice(0,count)
+              .map(row=>({kind:'native' as const,messageId:row.messageId,versionSha256:row.versionSha256,role:row.role,text:row.text}))
             const messages:import('./roleplay-worldbook-vector.js').RoleplayWorldbookVectorMessageV1[]=[],
               request=(row:RolePrompt,key:string)=>{
                 if(row.role!=='system'&&row.content.trim())messages.push({kind:'request',
@@ -489,18 +533,20 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
             return messages
           }}}:{},
         ...contentExecution?{execution:contentExecution.execution}:{},
-        attempt:{attemptId,traceCounter:0,provenance:produceTavernPromptVariableRefV1(`${sid}:actual-author-dialog`,
-          recordSha256({operationId,binding,namespaceRootSha256}),{schemaVersion:1,
-            encoding:'native-author-dialog-content-attempt-v1',policySha256,operationId,binding,
+        attempt:{attemptId,traceCounter:0,provenance:produceTavernPromptVariableRefV1(
+          `${sid}:${update?'actual-mvu-analysis':'actual-author-dialog'}`,
+          recordSha256({operationId,...identity,namespaceRootSha256}),{schemaVersion:1,
+            encoding:update?'native-mvu-analysis-content-attempt-v1':'native-author-dialog-content-attempt-v1',
+            policySha256,operationId,...identity,
             namespaceRootSha256,nativeClockSha256:clock.data.clockSha256})},
-        beforeLore:async({render,bindings})=>{
+        ...!update?{beforeLore:async({render,bindings,excludedEntries})=>{
           const phaseMacros=macrosFor(bindings)
           generateLoader=createRoleplayTavernGenerateLoaderV1({catalog:sourceCatalog,lookup:render.snapshot.lore,
-            authorsNoteDepth:0,settings,phaseId:attemptId,seed,
+            authorsNoteDepth:0,settings,phaseId:attemptId,seed,excludedEntries,
             projectKey:(row,field,index,text)=>render.projectGenerateKey(row,field,index,text,phaseMacros),
             renderEntry:(row,call)=>render.renderGenerateLoaderEntry(row,call,phaseMacros),assertCurrent,signal})
           await generateLoader.startBefore()
-        },
+        }}:{},
         renderInput:{source,plan:compilation.plan,sourceCatalog,macros,
           definitionFor:(pointer,entryId)=>entryId?definitions.definitionFor(pointer,entryId):definitions.finalMessageDefinition,
           ejs:{identity:runtime.identity,macros:ejs.macros,
@@ -520,7 +566,7 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
             turnId:attemptId,attemptId,packageSha256:source.original.documentSha256,
             sourceSnapshotSha256:source.sourceSha256,stateSnapshotSha256:scopeData.stateSnapshotSha256,
             clockEpochMs,randomSeed:seed},assertCurrent,signal},
-        loreProducer:(render,bindings)=>({...render.loreProducer,async consumeScan() {
+        ...!update?{loreProducer:(render,bindings)=>({...render.loreProducer,async consumeScan() {
           const consumed=await injections.consume('scan',render.snapshot),
             selected=explicitScanConsumed?[]:await consumeRequestInjections('scan'),
             explicit=selected.map((row,index)=>({
@@ -534,8 +580,18 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
               if(!entry||proposal.sourceSnapshotSha256!==source.sourceSha256)fail('AUTHOR_GENERATION_ACTIVATION_CHANGED')
               return tavernSourceTemplateActivationV1(sourceCatalog,proposal)
             })}
-        }})})
+        }})}:{}})
       assertCurrent()
+      if(update) {
+        const updateLore={sourceSha256:source.sourceSha256,evaluationInputSha256:recordSha256(prepared.evaluated.input),
+          evaluationPlanSha256:recordSha256(prepared.evaluated.plan),finalLore:prepared.finalLore,
+          ...update.playerInput?{playerInput:update.playerInput.text}:{}}
+        collector.retire();contentExecution?.release();read.release()
+        releaseTavernNativeInjectionConsumptionV1(consumption,history)
+        return {updateLore}
+      }
+      if(!('binding' in target)||!preset)fail('AUTHOR_GENERATION_CONTENT_TARGET_CHANGED')
+      const {binding}=target
       const finalById=new Map(prepared.finalLore.map(row=>[row.entryId,row])),
         fields:Partial<Record<Builtin,string>>={char_description:currentCardFields.description,
           char_personality:currentCardFields.personality,scenario:currentCardFields.scenario,
@@ -732,7 +788,7 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
     }catch(error) {
       collector?.retire();read.data.contentExecution?.release();read.release()
       if(error===TAVERN_NATIVE_FILTER_RECAPTURE||error===TAVERN_NATIVE_FILTER_SOURCE_SUCCESSOR)
-        return preparePrompt(sid,target,request,operationId,current,signal,consumption,selection)
+        return preparePrompt(sid,target,options,operationId,current,signal,consumption,selection)
       releaseTavernNativeInjectionConsumptionV1(consumption,read.data.history)
       throw error
     }
@@ -770,5 +826,5 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
       if(result.outcome==='retired')fail('AUTHOR_GENERATION_CONTRIBUTION_RETIRED')
     },release:read.release}
   }
-  return {capturePrompt,restorePrompt}
+  return {capturePrompt,captureMvuUpdateLore,restorePrompt}
 }

@@ -12,7 +12,7 @@ import type {AuthorWorldbookHelperCaptureV1,AuthorWorldbookBindingCaptureV1,
   AuthorWorldbookReadErrorV1} from './roleplay-author-worldbook-types.js'
 import type {WorldbookEntryWireV1} from './tavern-named-worldbook-data.js'
 import type {NativePersonaMutationV1,NativePersonaMutationResultV1} from './roleplay-native-persona-types.js'
-import type {BrowserCallbackRegistration,BrowserAuthorInvocation,BrowserGenerationResult,BrowserPromptCleanupRequestV3,
+import type {BrowserCallbackRegistration,BrowserAuthorInvocation,BrowserGenerationInvocation,BrowserGenerationResult,BrowserPromptCleanupRequestV3,
   BrowserMvuHookCompletion}
   from './roleplay-author-browser-generation-types.js'
 import type {MvuJsonValue} from './tavern-mvu-initvar.js'
@@ -40,7 +40,9 @@ export interface AuthorNativeCharacterLibraryTargetV1 extends AuthorNativeCaller
 }
 export interface AuthorNativeCharacterRegexRequestV1 extends AuthorNativeCharacterLibraryTargetV1 {
   readonly epoch?:string
-  readonly expectedSourceSha256:string
+  /** The current-character path carries a full Source basis. A named entry
+   * carries its original identity and journal revision from the directory. */
+  readonly expectedSourceSha256?:string
   readonly expectedRevision:number
   readonly identitySha256:string
   readonly rules:readonly Readonly<Record<string,MvuJsonValue>>[]
@@ -67,9 +69,37 @@ export interface AuthorBrowserAttachmentV3 {
   readonly sceneTopOffsets?:Readonly<Record<number,readonly number[]>>
   readonly presetLibrary?:CommunityAuthorPresetCatalogV1
   readonly characterLibrary?:AuthorCharacterLibraryPacketV1
+  readonly retainedCharacterEpoch?:string
+  readonly characterLibraryCatalog?:Omit<AuthorCharacterLibraryPacketV1,'entries'>
 }
 export type AuthorBrowserAttachment=AuthorBrowserAttachmentV3
 export type AuthorBrowserSnapshot=AuthorNativeHelperSnapshotV1
+export const AUTHOR_BROWSER_ATTACH_FORMAT_HEADER='x-nexttavern-attach-format'
+export const AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1='avatar-paths-v1'
+type AvatarPaths=NonNullable<AuthorBrowserSnapshot['avatarPaths']>
+type Formatter=NonNullable<AuthorBrowserSnapshot['formatter']>
+type MacroSnapshot=Formatter['macros']
+type MacroBinding=MacroSnapshot['dynamic'][number]
+type AvatarMacroReference=Omit<MacroBinding,'value'>&{readonly valueFromAvatarPath:keyof AvatarPaths}
+export type AuthorBrowserSnapshotWithAvatarRefsV1=Omit<AuthorBrowserSnapshot,'avatarPaths'|'formatter'>&{
+  readonly avatarPaths:Pick<AvatarPaths,'user'>&Partial<Pick<AvatarPaths,'character'>>
+  readonly formatter:Omit<Formatter,'macros'>&{
+    readonly macros:Omit<MacroSnapshot,'dynamic'>&{readonly dynamic:readonly (MacroBinding|AvatarMacroReference)[]}
+  }
+}
+/** HTTP projection requested by clients that can restore avatar macro values. */
+export type AuthorBrowserAttachWithAvatarRefsV1=Omit<Extract<AuthorBrowserReply,{kind:'attached'}>,'attachment'>&{
+  readonly attachFormat:typeof AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1
+  readonly attachment:Omit<AuthorBrowserAttachment,'snapshot'>&{
+    readonly snapshot:AuthorBrowserSnapshotWithAvatarRefsV1
+  }
+}
+export type AuthorBrowserGenerationWithSnapshotRefsV1=Omit<Extract<AuthorBrowserReply,{kind:'generation-invocation'}>,'invocation'>&{
+  readonly snapshotRefsV1:{readonly worldbook?:true}
+  readonly invocation:Omit<BrowserGenerationInvocation,'snapshot'>&{
+    readonly snapshot:AuthorBrowserSnapshot|AuthorBrowserSnapshotWithAvatarRefsV1
+  }
+}
 export type AuthorBrowserWriteProgram=AuthorNativeProgramV1
 /** Core selects the retained program and live realm. This address does not
  * claim which of that realm's mutually callable scripts made an async call. */
@@ -154,6 +184,8 @@ export type AuthorBrowserRequest=
   |{action:'retry-character-library';sessionId:string;operation:AuthorNativeCharacterLibraryMutationV1}
   |{action:'mutate-script-buttons';binding:AuthorNativeBindingV1;
     request:import('./author-native-helper-types.js').AuthorNativeScriptButtonsRequestV1}
+  |{action:'mutate-script-info';binding:AuthorNativeBindingV1;
+    request:import('./author-native-helper-types.js').AuthorNativeScriptInfoRequestV1}
   |{action:'mutate-message-body';binding:AuthorNativeBindingV1;realmId:string;
     read:AuthorNativeNamespaceRequestV1['read'];request:AuthorMessageBodyRequestV1}
   |{action:'confirm-message-body';sessionId:string;operationId:string}
@@ -161,7 +193,8 @@ export type AuthorBrowserRequest=
     sourceProgramSha256:string;request:AuthorMessageBodyRequestV1}
   |{action:'mutate-prompts';binding:AuthorNativeBindingV1;request:import('./author-native-helper-types.js').AuthorNativePromptMutationRequestV1}
   |{action:'filter-complete';binding:AuthorNativeBindingV1;result:import('./roleplay-author-browser-generation-types.js').BrowserFilterCompletion}
-  |{action:'attach';sessionId:string;binding?:AuthorNativeBindingV1;characterEpoch?:string;presetRevision?:number;openingIndex?:number}
+  |{action:'attach';sessionId:string;binding?:AuthorNativeBindingV1;characterEpoch?:string;characterEntriesEpoch?:string;
+    presetRevision?:number;openingIndex?:number;snapshotRefsV1?:{readonly characterAvatarSha256?:string}}
   |{action:'capture';binding:AuthorNativeBindingV1}
   |{action:'save';binding:AuthorNativeBindingV1;
     request:AuthorNativeSaveRequestV1;operation:MvuPlayerEditRequest}
@@ -170,8 +203,11 @@ export type AuthorBrowserRequest=
   |{action:'confirm';operation:MvuPlayerEditRequest}
   |{action:'retry';operation:MvuPlayerEditRequest}
   |{action:'dispose';binding:AuthorNativeBindingV1}
+  |{action:'generation-requirement';sessionId:string}
+  |{action:'generation-readiness';binding:AuthorNativeBindingV1}
   |{action:'generation-wait';binding:AuthorNativeBindingV1;registrations:readonly BrowserCallbackRegistration[];
-    registrationRevision?:number;sourceCursor?:string}
+    registrationRevision?:number;sourceCursor?:string;
+    snapshotRefsV1?:{readonly worldbookDataSha256?:string;readonly characterAvatarSha256?:string}}
   |{action:'generation-registrations';binding:AuthorNativeBindingV1;registrations:readonly BrowserCallbackRegistration[];
     registrationRevision:number}
   |{action:'generation-complete';binding:AuthorNativeBindingV1;result:BrowserGenerationResult}
@@ -199,11 +235,14 @@ export type AuthorBrowserRequest=
   |{action:'mutate-author-namespace';binding:AuthorNativeBindingV1;request:AuthorNativeNamespaceRequestV1}
   |{action:'confirm-author-namespace';sessionId:string;operation:AuthorOrdinaryNamespaceOperationV1}
   |{action:'retry-author-namespace';binding:AuthorNativeBindingV1;realmId:string;operation:AuthorOrdinaryNamespaceOperationV1}
+type ScriptButtonMutationReply=Pick<import('./roleplay-author-script-buttons-core.js').AuthorScriptButtonResultV1,
+  'schemaVersion'|'kind'|'receipt'>
+
 export type AuthorBrowserReply=(
   |{ok:true;kind:'mvu-trial';result:import('./roleplay-author-mvu-trial.js').AuthorMvuTrialReplyV1}
   |{ok:true;kind:'library-reads-acknowledged'}
   |{ok:true;kind:'character-library-mutated';value:AuthorNativeCharacterLibraryMutationResultV1;snapshot?:AuthorBrowserSnapshot}
-  |{ok:true;kind:'script-buttons-mutated';result:import('./roleplay-tavern-lore-edits-types.js').TavernAuthorMetadataMutationResultV1;
+  |{ok:true;kind:'script-buttons-mutated'|'script-info-mutated';result:ScriptButtonMutationReply;
     snapshot?:AuthorBrowserSnapshot}
   |{ok:true;kind:'message-body-mutated';result:AuthorMessageEditResultV1;snapshot?:AuthorBrowserSnapshot}
   |{ok:true;kind:'message-body-confirmed';result:AuthorMessageEditResultV1}
@@ -216,11 +255,13 @@ export type AuthorBrowserReply=(
   |{ok:true;kind:'opening-variants-mutated';result:OpeningVariantMutationResult;snapshot?:AuthorBrowserSnapshot}
   |{ok:true;kind:'confirmed';result:MvuPlayerEditResponse}
   |{ok:true;kind:'disposed'}
+  |{ok:true;kind:'generation-requirement';requiresReader:boolean}
+  |{ok:true;kind:'generation-ready'}
   |{ok:true;kind:'generation-invocation';invocation:BrowserAuthorInvocation}
   |{ok:true;kind:'generation-acknowledged'}
-  |{ok:true;kind:'generated';result:AuthorNativeGeneratedTaskV1}
+  |{ok:true;kind:'generated';result:AuthorNativeGeneratedTaskV1;snapshot?:AuthorBrowserSnapshot}
   |{ok:true;kind:'generation-started';operationId:string;generationId:string}
-  |{ok:true;kind:'generation-update';update:AuthorNativeGenerationUpdateV1}
+  |{ok:true;kind:'generation-update';update:AuthorNativeGenerationUpdateV1;snapshot?:AuthorBrowserSnapshot}
   |{ok:true;kind:'generation-stopped';stopped:boolean}
   |{ok:true;kind:'generation-filter-acknowledged'}
   |{ok:true;kind:'commands-executed';result:AuthorNativeCommandResultV1;snapshot?:AuthorBrowserSnapshot}

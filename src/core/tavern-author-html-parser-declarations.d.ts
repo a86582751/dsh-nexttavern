@@ -5,9 +5,10 @@ declare namespace NextTavernCssParserV1 {
   interface Node {type:string;loc:Location|null;name?:string;value?:string}
   interface ParseOptions {
     context:'stylesheet'|'declarationList'
-    positions:true
-    parseCustomProperty:true
+    positions:boolean
+    parseCustomProperty:boolean
     onParseError:(error:Error)=>void
+    onComment?:(text:string,loc:Location)=>void
   }
   interface WalkContext {atrule:Node|null}
 }

@@ -1,6 +1,30 @@
 import type {AuthorNativeRealmV1} from './author-native-program.mjs'
 import type {ReaderRegexDocumentOriginV1} from './reader-regex-document-types.mjs'
 import type {ReaderMessageEditOriginV1} from './roleplay-author-message-edit-types.js'
+import type {NativeBrowserCharacterV1} from './roleplay-native-persona-types.js'
+import type {MvuAnalysisMode} from './roleplay-mvu-analysis.js'
+import type {TaskSelection} from './tavern-task-types.js'
+
+// The pinned upstream manifest is 4.11.2. The suffix identifies this SDK
+// adapter when an author reads the version from an isolated realm.
+export const AUTHOR_NATIVE_HELPER_COMPAT_VERSION='4.11.2-nexttavern.1'
+
+/** SillyTavern's browser context nests public card metadata in `.data`. */
+export function authorNativeContextMetadata(character:NativeBrowserCharacterV1|undefined,
+  card:Readonly<Record<string,unknown>>|undefined,mvuMode:MvuAnalysisMode|undefined,
+  selection?:Pick<TaskSelection,'actualRoute'|'main'>) {
+  const version=typeof card?.character_version==='string'?card.character_version:''
+  const route=mvuMode==='extra'?selection?.actualRoute:undefined,main=selection?.main
+  // This legacy source means the same live connection AND the same chat model.
+  // A distinct Host route can be queried through the read-only NextTavern SDK.
+  const shared=route&&main&&route.provider===main.provider&&route.model===main.model
+    &&route.reasoningEffort===main.reasoningEffort
+  return {
+    ...character?{characters:[{...character,data:{name:character.name,character_version:version}}]}:{},
+    extensionSettings:mvuMode?{mvu_settings:{更新方式:mvuMode==='extra'?'额外模型解析':'随AI输出',
+      ...shared?{额外模型解析配置:{模型来源:'与插头相同',模型名称:route.model}}:{}}}:{},
+  }
+}
 
 export const AUTHOR_NATIVE_EVENTS_V1=Object.freeze({MESSAGE_UPDATED:'message_updated',MESSAGE_SWIPED:'message_swiped',
   MESSAGE_SENT:'message_sent',MESSAGE_RECEIVED:'message_received',MESSAGE_EDITED:'message_edited',

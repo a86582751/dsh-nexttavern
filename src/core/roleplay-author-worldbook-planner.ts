@@ -1,5 +1,6 @@
 /** Same UID allocation, entry conversion and membership mutations as the
  * embedded-book owner, addressed here by an actual profile library book. */
+import {isDeepStrictEqual} from 'node:util'
 import {allocateAuthorWorldbookUidV1,authorWorldbookHelperEntryV1} from './roleplay-author-worldbook-data.js'
 import {worldbookWireToNativeEntryV1} from './tavern-named-worldbook-data.js'
 import type {AuthorWorldbookMutationV1} from './roleplay-author-worldbook-types.js'
@@ -63,8 +64,24 @@ export function planAuthorCatalogWorldbookMutationV1(basis:TavernLoreMembershipD
       return {uid,displayIndex,...previous?{identity:previous.identity}:{},
         rawEntry:worldbookWireToNativeEntryV1(entry,{uid,displayIndex},previous?.rawEntry)}
     })
-    result={kind:'replace',entries}
-    finalEntries=entries
+    const sameMembership=entries.length===basis.members.length&&entries.every((entry,index)=>{
+      const original=basis.members[index]!
+      return entry.identity===original.identity&&entry.uid===original.uid&&entry.displayIndex===original.displayIndex
+    })
+    if(sameMembership) {
+      const changed:TavernLoreMemberV1[]=[]
+      finalEntries=entries.map(({rawEntry},index)=>{
+        const original=basis.members[index]!
+        if(isDeepStrictEqual(rawEntry,original.rawEntry))return original
+        const updated={...original,rawEntry}
+        changed.push(updated)
+        return updated
+      })
+      result={kind:'update-entries',entries:changed}
+    }else {
+      result={kind:'replace',entries}
+      finalEntries=entries
+    }
   }
   // Required Helper replies are constructed before any event can be written.
   // This view needs raw fields and UIDs, without inventing introduced identities.

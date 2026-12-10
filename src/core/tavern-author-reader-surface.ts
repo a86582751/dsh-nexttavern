@@ -202,8 +202,19 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
       outer.style.height=height+'px';options.layout({height,renderRevision,rows:positions})
     })
   }
+  function updateDocumentSlotVisibility(node:HTMLElement,hasSlot:boolean):void {
+    // The Main surface mounts independent frames here. A shared scene mounts its frame elsewhere.
+    const visible=hasSlot&&(!sourceScene||node.firstElementChild?.localName==='iframe')
+    const visibility=visible?'visible':'hidden'
+    if(node.style.visibility!==visibility)node.style.visibility=visibility
+  }
   function publishBeautySlots():void {
-    const heights=Object.fromEntries([...containers].map(([key,node])=>[key,Math.ceil(node.getBoundingClientRect().height)]))
+    const layout=sourceScene&&lastBeautyLayout?.revision===renderRevision?lastBeautyLayout:undefined
+    const heights=Object.fromEntries([...containers].map(([key,node])=>{
+      // An independent frame can mount after this layout was accepted.
+      if(layout)updateDocumentSlotVisibility(node,!!layout.documents[key])
+      return [key,Math.ceil(node.getBoundingClientRect().height)]
+    }))
     const changed=Object.keys(heights).length!==Object.keys(lastDocumentHeights).length
       ||Object.entries(heights).some(([key,value])=>lastDocumentHeights[key]!==value)
     if(!changed)return
@@ -214,7 +225,7 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     lastBeautyLayout=value
     for(const [plan,node] of containers){
       const slot=value.documents[plan]
-      node.style.visibility=slot&&!sourceScene?'visible':'hidden'
+      updateDocumentSlotVisibility(node,!!slot)
       if(slot){node.style.top=slot.top+'px';node.style.left=slot.left+'px';node.style.width=slot.width+'px'}
       failureFallback(plan,!!slot)
     }
@@ -259,6 +270,7 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     if(outer.getBoundingClientRect().height===0)outer.style.height='1px'
     const identity=(execution?.source.sessionId??'')+'\0'+(execution?.source.rulesRecordSha256??'')+'\0'+(sourceScene?.identity??'')
     if(identity!==beautyIdentity||!beauty){
+      lastBeautyLayout=undefined
       releaseBeautyFailure?.();releaseBeautyFailure=undefined
       beauty?.dispose();beautyHost?.remove();beautyIdentity=identity
       beautyHost=document.createElement('div');beautyHost.style.cssText='position:relative;width:100%'

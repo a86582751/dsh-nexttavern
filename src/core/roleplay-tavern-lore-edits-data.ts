@@ -13,6 +13,7 @@ import {compileTavernLoreBookV1,validateTavernLoreAbsentSourceReferenceV1,
 import type {TavernLoreCompilationInputV1,TavernLoreCurrentNativeOverlayV1,
   TavernLoreCurrentNativeFieldsV1} from './tavern-lore-plan-types.mjs'
 import type {TavernLoreSourceDataV1} from './roleplay-tavern-lore-source-types.js'
+import type {TavernSourcePreparedParent} from './roleplay-tavern-source-inheritance-types.js'
 import type {TavernLoreMembershipDataV1,TavernLoreMemberIdentityV1} from './roleplay-tavern-lore-membership.js'
 import type {TavernLoreEditIdentityV1,TavernLoreEditHeadV1,TavernLoreEditEventV1,
   TavernLoreEditRequestV1,TavernSourceJournalRequestV1,TavernLoreEditRefV1,TavernLoreEditHeadRefV1,
@@ -228,20 +229,29 @@ export function authorMetadataRequestData(raw:unknown):TavernAuthorMetadataMutat
       ||!mutation.remove.every(field=>typeof field==='string')))fail('REQUEST_INVALID')
   return value as unknown as TavernAuthorMetadataMutationRequestV1
 }
-export function identityOf(source:TavernLoreSourceDataV1):TavernLoreEditIdentityV1 {
+export function identityOf(source:TavernLoreSourceDataV1,owner?:{ownsCapture?(value:TavernLoreSourceDataV1):boolean}):TavernLoreEditIdentityV1 {
+  const identity=identityOfAcceptedSource(source)
+  // The Source owner computed both digests before publishing this frozen object.
+  // Detached recovery records still establish their identity from their own data.
+  if(owner?.ownsCapture?.(source))return identity
+  const {sourceSha256,...body}=source
+  if(recordSha256(body)!==sourceSha256||recordSha256(source.original.primary.value)!==identity.bookSha256)
+    fail('SOURCE_IDENTITY_INVALID')
+  return identity
+}
+
+/** Inheritance has already checked the Source and its original book bytes. */
+export function identityOfAcceptedSource(source:TavernSourcePreparedParent):TavernLoreEditIdentityV1 {
   if(!object(source)||source.schemaVersion!==1||source.encoding!=='tavern-lore-current-source-data-v1'
+    &&source.encoding!=='native-tavern-source-parent-projection-v1'
     ||source.authority!=='consumer-data-only'||!hash(source.sourceSha256))fail('SOURCE_IDENTITY_INVALID')
-  const {sourceSha256,...sourceBody}=source
-  if(recordSha256(sourceBody)!==sourceSha256)fail('SOURCE_IDENTITY_INVALID')
   const original=source.original,primary=original.primary
   if(!hash(original.rawSha256)||!hash(original.documentSha256)||!hash(primary.bookSha256)
-    ||primary.bookSha256!==recordSha256(primary.value)
     ||!['primary','proven-absence'].includes(primary.binding))fail('SOURCE_IDENTITY_INVALID')
   if(primary.binding==='proven-absence') {
     const proof=primary.absenceProof
     const ancestor=source.inheritance?.originalBinding
-    validateTavernLoreAbsentSourceReferenceV1(compilerInput(source,{schemaVersion:1,
-      encoding:'st-character-book-current-native-overlay-v1',entries:[]}).source)
+    validateTavernLoreAbsentSourceReferenceV1(compilerSourceReference(source))
     if(proof.dataSha256!==original.dataSha256||proof.decodedFormat!==original.decodedFormat
       ||proof.normalizedSha256!==original.normalizedSha256||proof.coverageSha256!==original.coverageSha256
       ||proof.transactionId!==original.transactionId||!same(proof.activePointer,ancestor?.originalPointer??original.activePointer)
@@ -250,17 +260,21 @@ export function identityOf(source:TavernLoreSourceDataV1):TavernLoreEditIdentity
       fail('SOURCE_IDENTITY_INVALID')
     }
   }
-  const value={schemaVersion:1 as const,encoding:'tavern-lore-edit-original-identity-v1' as const,
+  return tavernLoreEditIdentityV1({
     sessionId:source.sessionId,sourceRecordSessionId:source.sourceRecordSessionId,
     importId:original.activePointer.importId,rawSha256:original.rawSha256,transactionId:original.transactionId,
-    documentSha256:original.documentSha256,bookPointer:primary.bookPointer,bookSha256:primary.bookSha256}
+    documentSha256:original.documentSha256,bookPointer:primary.bookPointer,bookSha256:primary.bookSha256})
+}
+export function tavernLoreEditIdentityV1(value:Omit<TavernLoreEditIdentityV1,'schemaVersion'|'encoding'>)
+  :TavernLoreEditIdentityV1 {
   sessionId(value.sessionId);sessionId(value.sourceRecordSessionId)
   if(typeof value.importId!=='string'||!ID.test(value.importId)||typeof value.transactionId!=='string'
     ||!value.transactionId.length||Buffer.byteLength(value.transactionId,'utf8')>256
     ||value.bookPointer!=='/data/character_book')fail('SOURCE_IDENTITY_INVALID')
-  return freeze(value)
+  return freeze({schemaVersion:1 as const,encoding:'tavern-lore-edit-original-identity-v1' as const,...value})
 }
-export const namespace=(identitySha256:string)=>`tavern_loreedit_v1__${identitySha256}__`
+export const TAVERN_LORE_EDIT_PREFIX='tavern_loreedit_v1__'
+export const namespace=(identitySha256:string)=>`${TAVERN_LORE_EDIT_PREFIX}${identitySha256}__`
 export const headKey=(identitySha256:string)=>`${namespace(identitySha256)}head`
 export const eventKey=(identitySha256:string,operationId:string)=>`${namespace(identitySha256)}event__${sha256(operationId)}`
 
@@ -366,11 +380,9 @@ export function nextHead(event:TavernLoreJournalEventV2):TavernLoreEditHeadV1 {
     chainSha256:recordSha256({schemaVersion:1,encoding:'tavern-lore-edit-chain-link-v1',
       identitySha256:event.identitySha256,previousChainSha256:event.baseHead.chainSha256,eventRef})})
 }
-export function compilerInput(source:TavernLoreSourceDataV1,overlay:TavernLoreCurrentNativeOverlayV1,
-  membership?:TavernLoreMembershipDataV1):TavernLoreCompilationInputV1 {
+function compilerSourceReference(source:TavernSourcePreparedParent):TavernLoreCompilationInputV1['source'] {
   const original=source.original
-  return {schemaVersion:1,encoding:'st-character-book-compilation-input-v1',book:original.primary.value as TavernLoreCompilationInputV1['book'],
-    source:{schemaVersion:1,encoding:'st-character-book-source-reference-v1',ownerSessionId:source.sessionId,
+  return {schemaVersion:1,encoding:'st-character-book-source-reference-v1',ownerSessionId:source.sessionId,
       sourceRecordSessionId:source.sourceRecordSessionId,importId:original.activePointer.importId,
       rawSourceSha256:original.rawSha256,importRecordSha256:original.importRecordRef.sha256,
       sourceSnapshotSha256:source.sourceSha256,documentSha256:original.documentSha256,
@@ -380,7 +392,13 @@ export function compilerInput(source:TavernLoreSourceDataV1,overlay:TavernLoreCu
       ...(source.inheritance?{inheritance:source.inheritance}:{}),
       ...(source.legacyInheritance?{legacyInheritance:source.legacyInheritance}:{}),
       ...(original.primary.binding==='proven-absence'
-        ?{bookPresence:'proven-absence' as const,absenceProof:original.primary.absenceProof}:{})},currentNativeOverlay:overlay,
+        ?{bookPresence:'proven-absence' as const,absenceProof:original.primary.absenceProof}:{})}
+}
+export function compilerInput(source:TavernLoreSourceDataV1,overlay:TavernLoreCurrentNativeOverlayV1,
+  membership?:TavernLoreMembershipDataV1):TavernLoreCompilationInputV1 {
+  return {schemaVersion:1,encoding:'st-character-book-compilation-input-v1',
+    book:source.original.primary.value as TavernLoreCompilationInputV1['book'],source:compilerSourceReference(source),
+    currentNativeOverlay:overlay,
     ...(membership?{currentNativeMembership:membership}:{})}
 }
 export function validateFields(source:TavernLoreSourceDataV1,request:TavernLoreEditRequestV1):void {

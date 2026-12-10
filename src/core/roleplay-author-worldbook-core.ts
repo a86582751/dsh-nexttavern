@@ -3,7 +3,8 @@
 import {captureAuthorNamedWorldbookDataV3,authorWorldbookMutationReplyV1,authorNamedCharacterWorldbookNamesV1,
   authorWorldbookHelperCaptureV1}
   from './roleplay-author-worldbook-data.js'
-import {sameAuthorWorldbookRefV1,freezeAuthorWorldbookDataV1} from './roleplay-author-worldbook-journal.js'
+import {sameAuthorWorldbookRefV1,freezeAuthorWorldbookDataV1,AuthorWorldbookHeadChangedBeforeWriteV1}
+  from './roleplay-author-worldbook-journal.js'
 import {recordSha256} from './roleplay-data.js'
 import type {AuthorNamedWorldbookData,AuthorWorldbookRetryLocatorV1,AuthorWorldbookPublicationObserverV1,
   AuthorWorldbookResultV1,AuthorNamedCharacterWorldbookBindingTokenV1,AuthorNamedCharacterWorldbookBindingReadV1,
@@ -36,7 +37,14 @@ interface Dependencies {
   }|undefined
 }
 export function createRoleplayAuthorWorldbookCoreV1(deps:Dependencies) {
-  const capturedBases=new WeakMap<AuthorNamedWorldbookData,{books:Map<string,AuthorWorldbookCaptureV1>}>()
+  const capturedBases=new WeakMap<AuthorNamedWorldbookData,ReadonlyMap<string,AuthorWorldbookCaptureV1>>()
+  // Unbound books are absent from the catalog DATA identity. Pin their lazy
+  // reads to the owning Browser attachment or material capture, not that DATA.
+  const namedReads=new WeakMap<object,{dataSha256:string;books:Map<string,AuthorWorldbookCaptureV1>}>()
+  function scopedBooks(scope:object,basis:AuthorNamedWorldbookData) {
+    const named=namedReads.get(scope)
+    return named?.dataSha256===basis.dataSha256?named.books:undefined
+  }
   const namedBindings=new WeakMap<AuthorNamedCharacterWorldbookBindingTokenV1,{
     callerSid:string
     read:AuthorNamedCharacterWorldbookBindingReadV1
@@ -49,7 +57,7 @@ export function createRoleplayAuthorWorldbookCoreV1(deps:Dependencies) {
       if(source.kind!=='captured-data')throw Error('AUTHOR_WORLDBOOK_SOURCE_UNAVAILABLE')
       const context=deps.context.capture(source.source),catalog=deps.catalog.captureCatalog(),
         basis=captureAuthorNamedWorldbookDataV3(sid,source.source.sourceSha256,context,catalog)
-      capturedBases.set(basis,{books:new Map(basis.books.map(book=>[book.address.bookId,book]))})
+      capturedBases.set(basis,new Map(basis.books.map(book=>[book.address.bookId,book])))
       return basis
     }))
   }
@@ -187,29 +195,33 @@ export function createRoleplayAuthorWorldbookCoreV1(deps:Dependencies) {
     })
   }
   async function read(sid:string,name:string,basis:AuthorNamedWorldbookData,
-    originalOwnerCurrent:()=>boolean,signal:AbortSignal):Promise<AuthorWorldbookCaptureV1> {
+    originalOwnerCurrent:()=>boolean,signal:AbortSignal,scope:object=basis):Promise<AuthorWorldbookCaptureV1> {
     assertCaller(originalOwnerCurrent,signal)
     const captured=retained(sid,basis),descriptor=basis.catalog.books.find(book=>book.name===name)
     if(!descriptor)throw Error('AUTHOR_WORLDBOOK_NOT_FOUND')
-    const frozen=captured.books.get(descriptor.address.bookId)
+    const bookId=descriptor.address.bookId,frozen=captured.get(bookId)??scopedBooks(scope,basis)?.get(bookId)
     if(frozen)return frozen
     return deps.withSourceLock(sid,()=>{
       assertCaller(originalOwnerCurrent,signal)
-      const previous=captured.books.get(descriptor.address.bookId)
+      let books=scopedBooks(scope,basis)
+      const previous=books?.get(bookId)
       if(previous)return previous
       // An explicit unbound read starts its own current book capture. It does
       // not modify the books already frozen into the preparation/WI cut.
-      const current=deps.catalog.captureBook(descriptor.address.bookId)
+      const current=deps.catalog.captureBook(bookId)
       if(!sameAuthorWorldbookRefV1(current.metadata,descriptor.metadata))throw Error('AUTHOR_WORLDBOOK_STALE_BASE')
-      captured.books.set(current.address.bookId,current)
+      if(!books)namedReads.set(scope,{dataSha256:basis.dataSha256,books:books=new Map()})
+      books.set(bookId,current)
       return current
     })
   }
   async function mutate(sid:string,request:AuthorNativeWorldbookRequestV1,basis:AuthorNamedWorldbookData,
-    originalOwnerCurrent:()=>boolean,signal:AbortSignal,observePublication?:AuthorWorldbookPublicationObserverV1)
+    originalOwnerCurrent:()=>boolean,signal:AbortSignal,observePublication?:AuthorWorldbookPublicationObserverV1,
+    scope:object=basis)
     :Promise<AuthorNativeWorldbookReplyV1> {
     assertCaller(originalOwnerCurrent,signal)
-    const captured=retained(sid,basis),book=captured.books.get(request.target.bookId),
+    const captured=retained(sid,basis),named=scopedBooks(scope,basis),bookId=request.target.bookId,
+      book=captured.get(bookId)??named?.get(bookId),
       descriptor=basis.catalog.books.find(candidate=>candidate.name===request.name)
     if(request.expectedDataSha256!==basis.dataSha256||!book||descriptor?.address.bookId!==book.address.bookId
       ||!sameAuthorWorldbookRefV1(book.content,request.target.contentRef)
@@ -229,9 +241,16 @@ export function createRoleplayAuthorWorldbookCoreV1(deps:Dependencies) {
         }}
       let result:Awaited<ReturnType<Dependencies['catalog']['mutateBook']>>
       try {result=await deps.catalog.mutateBook(book,request.mutation,request.operationId,writer)}
-      catch(error) {return {result:refused(error,{kind:'book',address:book.address})}}
+      catch(error) {
+        if(error instanceof AuthorWorldbookHeadChangedBeforeWriteV1) {
+          if(request.read.kind==='snapshot')named?.delete(bookId)
+          return {result:refused(Error('AUTHOR_WORLDBOOK_STALE_BASE'))}
+        }
+        return {result:refused(error,{kind:'book',address:book.address})}
+      }
       // Receipt publication is independent of encoding the later current read.
       try {(published as ReturnType<AuthorWorldbookPublicationObserverV1>)?.(result.receipt)}catch {}
+      if(request.read.kind==='snapshot')named?.delete(bookId)
       return {result:{kind:'committed',receipt:result.receipt},...authorWorldbookMutationReplyV1(result)}
     })
   }
@@ -266,7 +285,8 @@ export function createRoleplayAuthorWorldbookCoreV1(deps:Dependencies) {
     })
   }
   async function manage(sid:string,request:AuthorNativeWorldbookManagementRequestV1,basis:AuthorNamedWorldbookData,
-    originalOwnerCurrent:()=>boolean,signal:AbortSignal,observePublication?:AuthorWorldbookPublicationObserverV1)
+    originalOwnerCurrent:()=>boolean,signal:AbortSignal,observePublication?:AuthorWorldbookPublicationObserverV1,
+    scope:object=basis)
     :Promise<AuthorNativeWorldbookReplyV1> {
     assertCaller(originalOwnerCurrent,signal)
     const captured=retained(sid,basis),mutation=request.mutation
@@ -274,7 +294,8 @@ export function createRoleplayAuthorWorldbookCoreV1(deps:Dependencies) {
     const ownerSha256=mutation.kind==='bind-books'?recordSha256(mutation.target.owner):undefined,
       binding=mutation.kind==='bind-books'?basis.bindings.find(candidate=>
         recordSha256(candidate.owner)===ownerSha256):undefined,
-      book=mutation.kind==='delete-book'?captured.books.get(mutation.target.bookId):undefined
+      book=mutation.kind==='delete-book'
+        ?captured.get(mutation.target.bookId)??scopedBooks(scope,basis)?.get(mutation.target.bookId):undefined
     if(mutation.kind==='delete-book'&&(!book||book.name!==mutation.name
       ||!sameAuthorWorldbookRefV1(book.content,mutation.target.contentRef)
       ||!sameAuthorWorldbookRefV1(book.metadata,mutation.target.metadataRef)))throw Error('AUTHOR_WORLDBOOK_STALE_BASE')

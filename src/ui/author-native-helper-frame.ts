@@ -1,8 +1,10 @@
 import {AUTHOR_NATIVE_MVU_HOOK_EVENTS} from '../core/author-native-mvu-hook-types.js'
+import {AUTHOR_NATIVE_HELPER_COMPAT_VERSION} from '../core/author-native-origin.js'
 import type {AuthorDomScene} from './author-dom-scene.js'
 import type {RoleplayExtensionFailureV1} from '../core/roleplay-extension-types.js'
-import {READER_NATIVE_RESOURCE_CSP} from '../core/reader-native-parent-realm.js'
+import {READER_NATIVE_RESOURCE_CSP,READER_SCENE_BOOTSTRAP_SLOT} from '../core/reader-native-parent-realm.js'
 import {createReaderDocumentLayoutRealm,type ReaderDocumentLayoutConfig} from '../core/tavern-author-reader-document-layout.js'
+import {legacyLorebookEntriesV1} from '../core/tavern-named-worldbook-data.js'
 import {createAuthorNativeMvuApi} from './author-native-mvu-sdk.js'
 import {createAuthorNativeMvuTrialEvents} from './author-native-mvu-trial.js'
 import {createAuthorNativeEventOwner} from './author-native-events.js'
@@ -22,7 +24,8 @@ import type {AuthorNativeProgramV1} from '../core/author-native-program.mjs'
 import type {AuthorNativeHelperSnapshotV1,AuthorNativeHelperRealmBindingV1,AuthorNativeHelperHostV1,
   AuthorNativeHelperFrameOptionsV1,AuthorNativeHelperFrameControllerV1,AuthorNativeHelperResourceV1,
   AuthorNativeHelperGenerationCallbackV1,AuthorNativeHelperGenerationInvocationV1,
-  AuthorNativeHelperGenerationResultV1,AuthorNativeHelperMvuHookResultV1} from '../core/author-native-helper-types.js'
+  AuthorNativeHelperGenerationResultV1,AuthorNativeHelperMvuHookResultV1,
+  AuthorNativeSelfScriptV1} from '../core/author-native-helper-types.js'
 import type {AuthorNativeMvuHookRequest,AuthorNativeMvuHookDiagnostic} from '../core/author-native-mvu-hook-types.js'
 
 /** Serialized into the child before unmodified Source scripts. All asynchronous
@@ -41,11 +44,17 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
   initialCharacterLibrary?:AuthorCharacterLibraryPacketV1,createGeneration?:typeof createAuthorNativeGenerationApi,
   createCommands?:typeof createAuthorNativeCommandLanguageV1,
   createTrialEvents?:typeof createAuthorNativeMvuTrialEvents,
-  hookEvents:typeof AUTHOR_NATIVE_MVU_HOOK_EVENTS=AUTHOR_NATIVE_MVU_HOOK_EVENTS):void {
+  hookEvents:typeof AUTHOR_NATIVE_MVU_HOOK_EVENTS=AUTHOR_NATIVE_MVU_HOOK_EVENTS,
+  helperVersion?:string,legacyLorebookEntries?:typeof legacyLorebookEntriesV1,initialPort?:MessagePort):void {
   parent.dispatchEvent(new CustomEvent('nexttavern-author-realm-ready',{detail:window.frameElement}))
   const realm=window as any,clone=(value:any)=>value===undefined?undefined:structuredClone(value)
   let snapshot=initial,scope=initialReadScope,explicitScope=initialReadScope,active=true,sequence=0,sourceLoaded=false
-  let presetLibrary=initialPresetLibrary,pendingLoadedName:string|undefined,presetBarrier=Promise.resolve()
+  const idlePresetBarrier=Promise.resolve()
+  let presetLibrary=initialPresetLibrary,pendingLoadedName:string|undefined,presetBarrier=idlePresetBarrier
+  const trackPresetBarrier=(barrier:Promise<void>)=>{
+    presetBarrier=barrier
+    void barrier.then(()=>{if(presetBarrier===barrier)presetBarrier=idlePresetBarrier},()=>{})
+  }
   let characterLibrary=initialCharacterLibrary
   const libraryReads=new Map<string,AuthorNativeLibraryReadV1>()
   const recordLibraryRead=(read:AuthorNativeLibraryReadV1)=>libraryReads.set(JSON.stringify(read),read)
@@ -96,7 +105,7 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
   const reads=new WeakMap<object,string>()
   // A committed value can survive loss of the parent's current read scope.
   // Track the snapshot actually adopted with that reply, rather than its value's optional snapshot.
-  const repliesWithSnapshot=new WeakSet<object>()
+  const repliesWithSnapshot=new WeakMap<object,{readScope:string;numerical:typeof snapshot.numerical}|undefined>()
   let invocation:{id:string;effects:any[];callbackId:string}|undefined
   let mutableHook:{diagnostics:AuthorNativeMvuHookDiagnostic[];callbackId:string}|undefined
   const send=(message:object)=>{if(port)port.postMessage(message);else queued.push(message)}
@@ -143,7 +152,8 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       return clone(address.variables)
     }
     if(type==='message'){
-      return clone(messageData().resolve(options).values)
+      const {message,values}=messageData().resolve(options)
+      return clone(projectMessageVariables(message,values))
     }
     throw Error('AUTHOR_NATIVE_VARIABLE_SCOPE_UNAVAILABLE')
   }
@@ -174,15 +184,24 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       return result
     })
   }
+  const createChatMessages=async(rows:unknown,options:unknown={})=>{
+    await awaitMessageVariableWrites()
+    const step=messageData().planCreateChatMessages(rows,options,snapshot.readRevision)
+    const result=await request('execute-commands',{command:'',step,pipe:''})
+    if(result.kind!=='executed')throw Object.assign(Error(result.code),{result})
+  }
   const variableWriters=createVariableWriters((options:any)=>{
     const type=options.type??'chat',readScope=scope
     if(!['chat','message','script','global','character','preset','extension'].includes(type))throw Error('AUTHOR_NATIVE_VARIABLE_SCOPE_UNAVAILABLE')
-    const selector=type==='message'?{type:'message' as const,message_id:options.message_id??'latest'}
-      :type==='script'?{type:'script' as const}:type==='extension'?{type:'extension' as const,extension_id:options.extension_id}
-        :type==='chat'?undefined:{type}
-    const current=type==='message'?clone(messageData().resolve({type:'message',message_id:options.message_id??'latest'},true).values)
+    const messageSelector=type==='message'?{type:'message' as const,message_id:options.message_id??'latest'}:undefined
+    const selector=messageSelector??(type==='script'?{type:'script' as const}
+      :type==='extension'?{type:'extension' as const,extension_id:options.extension_id}:type==='chat'?undefined:{type})
+    const message=messageSelector?messageData().resolve(messageSelector,true):undefined
+    const previous=message&&projectMessageVariables(message.message,message.values)
+    const current=previous?clone(previous)
       :['global','character','preset','extension'].includes(type)?clone(sharedCapture(options).values):variables(options)
-    const replaceNumerical=type==='chat'?captureChatVariableReplacement():undefined
+    const replaceNumerical=type==='chat'?captureChatVariableReplacement()
+      :previous?captureMessageVariableReplacement(message?.message,previous):undefined
     return {variables:current,commit:(nextVariables:any)=>replaceNumerical?.(nextVariables)
       ||request('mutate-author-namespace',{nextVariables,...selector?{selector}:{}},readScope)}
   },()=>realm._)
@@ -210,7 +229,7 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     return invoked.map(registration=>registration.callbackId)
   }
   const books=()=>snapshot.worldbook as any
-  const generation=createGeneration!({realmId,current:()=>active,
+  const generation=createGeneration!({realmId,current:()=>active,beforeStart:()=>awaitMessageVariableWrites(),
     request:(operation,payload,operationId)=>['stop-author-generation','stop-all-author-generations','generation-release',
       'author-generation-next','invoke-author-generation-filter','author-generation-filter-result'].includes(operation)
       ?dispatchRequest(operation,payload,scope,operationId):request(operation,payload,scope,operationId),filters,
@@ -224,13 +243,13 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
   const invalidateBook=(name:string)=>{
     syncBookScope();loadedBooks.delete(name);staleBookSnapshots.add(name)
   }
-  const book=async(name:string)=>{
+  const book=async(name:string,requireMembership=false)=>{
     await presetBarrier
     syncBookScope()
     const data=books(),stale=staleBookSnapshots.has(name)
     if(!stale&&!data?.names.includes(name))throw Error('AUTHOR_NATIVE_WORLDBOOK_UNAVAILABLE')
     const frozen=stale?undefined:loadedBooks.get(name)??data?.books.find((value:any)=>value.name===name)
-    if(frozen?.entries)return frozen
+    if(frozen?.entries&&(!requireMembership||frozen.membership))return frozen
     const originalScope=scope,value=await request('worldbook-read',{name,expectedDataSha256:data.dataSha256},originalScope)
     if(scope!==originalScope)throw Error('AUTHOR_NATIVE_READ_BASIS_CHANGED')
     loadedBooks.set(name,value);staleBookSnapshots.delete(name)
@@ -254,7 +273,11 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
   const mutateBook=async(name:string,mutation:any,basis:ReturnType<typeof bookBasis>)=>{
     const reply=await request('worldbook-mutate',{
       name,mutation,expectedDataSha256:basis.dataSha256,target:basis.target},basis.readScope)
-    if(reply.result.kind==='refused')throw Error(reply.result.diagnostics[0]?.code??'AUTHOR_WORLDBOOK_MUTATION_REFUSED')
+    if(reply.result.kind==='refused') {
+      const code=reply.result.diagnostics[0]?.code??'AUTHOR_WORLDBOOK_MUTATION_REFUSED'
+      if(code==='AUTHOR_WORLDBOOK_STALE_BASE')invalidateBook(name)
+      throw Error(code)
+    }
     if(reply.readError||!reply.worldbookReadCurrent&&!repliesWithSnapshot.has(reply))invalidateBook(name)
     if(reply.readError)throw Error(reply.readError.code,{cause:{result:reply.result,readError:reply.readError}})
     let currentBasis:ReturnType<typeof bookBasis>|null=null
@@ -335,31 +358,66 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
   const buttonCatalog=createButtons(buttonScripts)
   let buttonBasis=initial.scriptButtons
   let pendingButtonWrites=0,lastButtonOperationId:string|undefined
+  const pendingInfos=new Map<string,string>()
+  const getScriptInfo=():string=>{
+    const address=snapshot.context?.script as AuthorNativeSelfScriptV1|undefined
+    if(!active||!address)return ''
+    const script=buttonBasis?.scripts.find(script=>script.identity===undefined
+      ?script.scriptId===address.id:script.identity===address.identity)
+    return [...pendingInfos.values()].at(-1)??script?.info??''
+  }
+  const replaceScriptInfo=(info:string):void=>{
+    if(!active||!snapshot.context?.script)return
+    if(typeof info!=='string')throw Error('AUTHOR_SCRIPT_INFO_INVALID')
+    const prior=getScriptInfo()
+    if(prior===info)return
+    const basis=buttonBasis
+    if(!basis)throw Error('AUTHOR_SCRIPT_INFO_WRITE_UNAVAILABLE')
+    const operationId=crypto.randomUUID(),previousOperationId=lastButtonOperationId
+    pendingInfos.set(operationId,info)
+    lastButtonOperationId=operationId
+    void request('replace-script-info',{info,expectedSourceSha256:basis.sourceSha256,
+      expectedRevision:basis.revision,previousOperationId,
+      ...basis.identitySha256?{basis:{identitySha256:basis.identitySha256,info:prior}}:{}},scope,operationId).then(result=>{
+      if(result.kind!=='edited-data')throw Error(result.diagnostics?.[0]?.code??'AUTHOR_SCRIPT_INFO_SAVE_FAILED')
+    }).catch(report).finally(()=>{pendingInfos.delete(operationId)})
+  }
   const acceptButtons=(value?:AuthorNativeHelperSnapshotV1['scriptButtons'])=>{
     if(value)buttonBasis=value
     if(!pendingButtonWrites&&buttonBasis)buttonCatalog.acceptSnapshot(buttonBasis)
   }
   acceptButtons()
-  const replaceButtons=(buttons:readonly {name:string;visible:boolean}[]):void=>{
+  type ScriptButtons=readonly {name:string;visible:boolean}[]
+  const scriptButtonsArgument=(input:ScriptButtons|string,buttons?:ScriptButtons)=>{
+    if(typeof input!=='string')return input
+    // Match the same identity checked by the Source metadata writer.
+    if(input!==selfScript().id)throw Error('AUTHOR_NATIVE_SCRIPT_ADDRESS_UNAVAILABLE')
+    return buttons!
+  }
+  const replaceButtons=(buttons:ScriptButtons,captured?:{before:ScriptButtons,basis:typeof buttonBasis,
+    previousOperationId:string|undefined}):void=>{
     if(!active)return
-    const before=buttonCatalog.getScriptButtons(selfScript().id)
-    if(before.length===buttons.length&&before.every((button,index)=>button.name===buttons[index]!.name
+    const current=buttonCatalog.getScriptButtons(selfScript().id)
+    if(current.length===buttons.length&&current.every((button,index)=>button.name===buttons[index]!.name
       &&button.visible===buttons[index]!.visible))return
-    const basis=buttonBasis
+    const basis=captured?captured.basis:buttonBasis
     if(!basis)throw Error('AUTHOR_SCRIPT_BUTTON_WRITE_UNAVAILABLE')
     const next=buttons.map(button=>({name:button.name,visible:button.visible})),operationId=crypto.randomUUID(),
-      previousOperationId=lastButtonOperationId
+      previousOperationId=captured?captured.previousOperationId:lastButtonOperationId
     buttonCatalog.replaceScriptButtons(selfScript().id,next)
     pendingButtonWrites++;lastButtonOperationId=operationId
     void request('replace-script-buttons',{buttons:next,expectedSourceSha256:basis.sourceSha256,
-      expectedRevision:basis.revision,previousOperationId},scope,operationId).then(result=>{
+      expectedRevision:basis.revision,previousOperationId,
+      ...basis.identitySha256?{basis:{identitySha256:basis.identitySha256,buttons:captured?.before??current}}:{}},scope,operationId).then(result=>{
       if(result.kind!=='edited-data')throw Error(result.diagnostics?.[0]?.code??'AUTHOR_SCRIPT_BUTTON_SAVE_FAILED')
     }).catch(report).finally(()=>{pendingButtonWrites--;acceptButtons()})
   }
   const updateButtons=(updater:Function):any=>{
-    const result=updater(buttonCatalog.getScriptButtons(selfScript().id))
-    if(result&&typeof result.then==='function')return result.then((buttons:any)=>{replaceButtons(buttons);return buttons})
-    replaceButtons(result);return result
+    const before=buttonCatalog.getScriptButtons(selfScript().id),
+      captured={before,basis:buttonBasis,previousOperationId:lastButtonOperationId}
+    const result=updater(before.map(button=>({...button})))
+    if(result&&typeof result.then==='function')return result.then((buttons:any)=>{replaceButtons(buttons,captured);return buttons})
+    replaceButtons(result,captured);return result
   }
   const currentPreset=()=>{
     const value=snapshot.readonlyPreset
@@ -397,8 +455,7 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
   const managePreset=(command:any,expectedRevision:number)=>{
     const payload=clone({command,expectedRevision}),operationId=crypto.randomUUID()
     const work=presetBarrier.then(()=>submitPreset(payload,operationId))
-    presetBarrier=work.then(()=>{})
-    void presetBarrier.catch(()=>{})
+    trackPresetBarrier(work.then(()=>{}))
     return work
   }
   const presetCommand=async(build:()=>any)=>{
@@ -462,7 +519,7 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     const entry=namedCharacter(name)
     return {epoch:characterLibrary!.epoch,target:entry.registration,ownerSessionId:entry.registration.locator.ownerSessionId,
       identitySha256:entry.regex.identitySha256,
-      expectedSourceSha256:entry.regex.sourceSha256,expectedRevision:entry.regex.revision,rules:clone(entry.regex.rules)}
+      expectedRevision:entry.regex.revision,rules:clone(entry.regex.rules)}
   }
   const acceptCharacterWrite=(value:any)=>{
     if(value?.kind==='refused')throw Error(value.diagnostics?.[0]?.code??value.code??'AUTHOR_NATIVE_CHARACTER_WRITE_REFUSED')
@@ -505,17 +562,35 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     for(const row of update.rows)reads.set(row,scope)
     return setChatMessages(update.rows,{refresh:update.refresh})
   }
+  const POPUP_TYPE=Object.freeze({TEXT:1,CONFIRM:2,INPUT:3,DISPLAY:4,CROP:5})
+  const POPUP_RESULT=Object.freeze({AFFIRMATIVE:1,NEGATIVE:0,CANCELLED:null,
+    CUSTOM1:1001,CUSTOM2:1002,CUSTOM3:1003,CUSTOM4:1004,CUSTOM5:1005,CUSTOM6:1006,CUSTOM7:1007,CUSTOM8:1008,CUSTOM9:1009})
+  const callGenericPopup=async(content:unknown,type:number,_inputValue='',options:any={})=>{
+    if(type!==POPUP_TYPE.CONFIRM)throw Error('AUTHOR_NATIVE_POPUP_TYPE_UNSUPPORTED')
+    if(typeof content!=='string'||!options||typeof options!=='object')throw Error('AUTHOR_NATIVE_POPUP_INPUT_UNSUPPORTED')
+    if(options.customInputs||options.onClosing||options.onClose||options.onOpen)
+      throw Error('AUTHOR_NATIVE_POPUP_INPUT_UNSUPPORTED')
+    const {leftAlign,okButton,cancelButton,allowEscapeClose,defaultResult}=options
+    const customButtons=(options.customButtons??[]).map((button:any,index:number)=>{
+      if(typeof button==='string')return {text:button,result:index+2}
+      if(!button||typeof button.text!=='string'||button.action
+        ||button.result!==null&&!Number.isFinite(button.result))throw Error('AUTHOR_NATIVE_POPUP_INPUT_UNSUPPORTED')
+      return {text:button.text,result:button.result,appendAtEnd:button.appendAtEnd===true}
+    })
+    return request('confirm-popup',{content,leftAlign,okButton,cancelButton,allowEscapeClose,defaultResult,customButtons})
+  }
+  const popup={POPUP_TYPE,POPUP_RESULT,callGenericPopup}
   const getContext=()=>{
     const captured=scope
     const draft=messageData().contextChatDraft(rows=>{
       for(const row of rows)reads.set(row,captured)
       return setChatMessages(rows)
     })
-    return {...clone(snapshot.context),...draft,setChatMessage}
+    return {...clone(snapshot.context),...draft,setChatMessage,...popup}
   }
   const api:any={getVariables:variables,getAllVariables:()=>Object.assign({},variables({type:'global'}),
-    variables({type:'character'}),variables({type:'script'}),variables()),getChatMessages,setChatMessages,setChatMessage,
-    getContext,
+    variables({type:'character'}),variables({type:'script'}),variables()),getChatMessages,setChatMessages,setChatMessage,createChatMessages,
+    getContext,getTavernHelperVersion:()=>helperVersion,
     getPresetNames:()=>{presetRead('','names');return clone(library().names)},
     getLoadedPresetName:()=>{presetRead(pendingLoadedName??'in_use','loaded')
       return pendingLoadedName??(presetLibrary?library().loaded?.name??'':currentPreset().loadedName)},
@@ -532,8 +607,8 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       const previous=presetBarrier,operationId=crypto.randomUUID()
       const work=previous.then(()=>submitPreset({
         command:{kind:'load',presetId:saved.presetId,name},expectedRevision:library().revision},operationId))
-      presetBarrier=work.then(()=>{if(pendingLoadedName===name)pendingLoadedName=undefined},error=>{
-        pendingLoadedName=undefined;throw error})
+      trackPresetBarrier(work.then(()=>{if(pendingLoadedName===name)pendingLoadedName=undefined},error=>{
+        pendingLoadedName=undefined;throw error}))
       void presetBarrier.catch(report)
       return true
     },
@@ -566,10 +641,8 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     },
     formatAsTavernRegexedString:format,
     getLastMessageId:()=>snapshot.messages.length-1,
-    ...Object.fromEntries(Object.entries(variableWriters).map(([name,write])=>[name,async(...args:any[])=>{
-      await presetBarrier
-      return (write as Function)(...args)
-    }])),
+    ...Object.fromEntries(Object.entries(variableWriters).map(([name,write])=>[name,(...args:any[])=>
+      presetBarrier===idlePresetBarrier?(write as Function)(...args):presetBarrier.then(()=>(write as Function)(...args))])),
     eventOn:events.on,eventOnce:events.once,eventMakeFirst:events.makeFirst,eventMakeLast:events.makeLast,
     eventRemoveListener:events.remove,eventClearEvent:events.clearEvent,eventClearListener:events.clearListener,
     eventClearAll:events.clearAll,eventEmit:async(event:string,...args:any[])=>{
@@ -610,14 +683,15 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       return result.pipe
     },
     getResource:(address:string)=>request('resource-read',{resource:address}),
-    getScriptId:()=>selfScript().id,
+    getScriptId:()=>selfScript().id,getScriptInfo,replaceScriptInfo,
     getButtonEvent:(name:string)=>buttonCatalog.getButtonEvent(selfScript().id,name),
+    eventOnButton:(name:string,listener:Function)=>{events.on(api.getButtonEvent(name),listener)},
     getScriptButtons:()=>buttonCatalog.getScriptButtons(selfScript().id),
-    replaceScriptButtons:replaceButtons,
+    replaceScriptButtons:(input:ScriptButtons|string,buttons?:ScriptButtons)=>replaceButtons(scriptButtonsArgument(input,buttons)),
     updateScriptButtonsWith:updateButtons,
-    appendInexistentScriptButtons:(buttons:readonly {name:string;visible:boolean}[])=>{
-      updateButtons((existing:{name:string;visible:boolean}[])=>[...existing,
-        ...buttons.filter(button=>!existing.some(row=>row.name===button.name))])
+    appendInexistentScriptButtons:(input:ScriptButtons|string,buttons?:ScriptButtons)=>{
+      updateButtons((existing:ScriptButtons)=>[...existing,
+        ...scriptButtonsArgument(input,buttons).filter(button=>!existing.some(row=>row.name===button.name))])
     },
     getAllEnabledScriptButtons:buttonCatalog.getAllEnabledScriptButtons,
     getScriptData:(identity?:string)=>{
@@ -662,6 +736,8 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     rebindChatWorldbook:async(selector:string,name:string)=>{currentChat(selector);await bindBooks('chat',name)},
     getCurrentCharPrimaryLorebook:()=>books()?.primaryName??null,
     getWorldbook:async(name:string)=>readBook(name),
+    getLorebookEntries:async(name:string,options?:Parameters<typeof legacyLorebookEntriesV1>[1])=>
+      legacyLorebookEntries!(await book(name,true),options),
     createWorldbook:async(name:string,entries:unknown[]=[])=>{
       await presetBarrier
       if(books()?.names.includes(name))return false
@@ -697,8 +773,11 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       return {worldbook:reply.worldbook,new_entries:reply.new_entries}
     },
     deleteWorldbookEntries:async(name:string,predicate:Function)=>{
-      const current=await readBook(name),basis=dataReads.get(current)!,reply=await mutateBook(name,{kind:'delete-entries',
-        uids:current.filter(predicate).map((row:any)=>row.uid)},basis)
+      const current=await readBook(name),uids=current.filter(predicate).map((row:any)=>row.uid)
+      // No membership change to publish. Keep the live read available to
+      // author sequences that immediately create a replacement entry.
+      if(!uids.length)return {worldbook:current,deleted_entries:[]}
+      const reply=await mutateBook(name,{kind:'delete-entries',uids},dataReads.get(current)!)
       return {worldbook:reply.worldbook,deleted_entries:reply.deleted_entries}
     },
     getPersonaIds:()=>personas()?.profiles.map((row:any)=>row.avatar_id)??[],
@@ -744,13 +823,19 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       mutatePrompts({kind:'remove-ids',ids:clone(ids)})
     },
   }
-  api.SillyTavern={getContext:api.getContext}
-  api.nextTavern={flushPresetWrites:()=>presetBarrier,getNumericalState:()=>clone(snapshot.numerical),
+  api.SillyTavern={getContext:api.getContext,...popup}
+  api.nextTavern={get templateEjsAvailable(){return snapshot.templateEjs===true},
+    getMvuAnalysis:()=>clone(snapshot.context?.nextTavernMvuAnalysis),
+    flushPresetWrites:()=>presetBarrier,getNumericalState:()=>clone(snapshot.numerical),
     replaceNumericalValues:(values:unknown,expected:unknown)=>request('numerical-replace',{values,expected}),
     getComposer:()=>request('composer',{action:'get'}),setComposer:(value:string)=>request('composer',{action:'set',value})}
-  const {captureChatVariableReplacement,...mvu}=createMvu({snapshot:()=>snapshot,readScope:()=>scope,variables,
+  const {captureChatVariableReplacement,captureMessageVariableReplacement,projectMessageVariables,awaitMessageVariableWrites,
+    ...mvu}=createMvu({snapshot:()=>snapshot,readScope:()=>scope,variables,
     parse:(message,oldData)=>request('parse-mvu-message',{message,oldData,trialId:crypto.randomUUID()}),
-    replace:(value,readScope)=>request('numerical-replace',value,readScope)},hookEvents)
+    replace:async(value,readScope)=>{
+      const result=await request('numerical-replace',value,readScope),readBasis=repliesWithSnapshot.get(result)
+      return readBasis?{...result,readBasis}:result
+    }},hookEvents)
   api.Mvu=mvu
   api.waitGlobalInitialized=async(name:string)=>{
     if(!Object.hasOwn(realm,name))throw Error('AUTHOR_NATIVE_GLOBAL_UNAVAILABLE')
@@ -769,13 +854,12 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     // Helper Source is a module in TavernHelper. Each descriptor therefore has
     // its own lexical scope even when this permission group shares a window.
     // Blob payloads preserve raw strings and HTML closing delimiters verbatim.
+    // The packaged classic libraries are already present. Install them in
+    // order in this realm before starting the author's module graph.
     for(const library of libraries){
-      const url=URL.createObjectURL(new Blob([library.javascript],{type:'text/javascript'}));sourceUrls.push(url)
-      await new Promise<void>((resolve,reject)=>{
-        const element=document.createElement('script');element.src=url
-        element.onload=()=>resolve();element.onerror=()=>reject(Error('AUTHOR_NATIVE_LIBRARY_LOAD_FAILED'))
-        document.head.appendChild(element)
-      })
+      const element=document.createElement('script')
+      element.textContent=library.javascript
+      document.head.appendChild(element)
     }
     for(const source of scripts){
       if(!active)return
@@ -799,7 +883,8 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       else {if(data.reply.presetLibrary)presetLibrary=data.reply.presetLibrary
         if(data.reply.characterLibrary)characterLibrary=data.reply.characterLibrary
         if(data.reply.snapshot){snapshot=data.reply.snapshot;scope=data.reply.readScope??scope;updateAvatarStyles()
-          if(data.reply.value&&typeof data.reply.value==='object')repliesWithSnapshot.add(data.reply.value)
+          if(data.reply.value&&typeof data.reply.value==='object')repliesWithSnapshot.set(data.reply.value,
+            data.reply.readScope===undefined?undefined:{readScope:data.reply.readScope,numerical:snapshot.numerical})
           acceptButtons(data.reply.snapshot.scriptButtons)}
         entry?.resolve(data.reply.value);send({op:'ack-observed',id:data.id})}
     }else if(data.op==='preset-library'){presetLibrary=data.catalog}
@@ -1006,9 +1091,8 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       }finally{mutableHook=undefined}
     }
   }
-  const connect=(event:MessageEvent)=>{
-    if(port||event.data?.op!=='connect'||event.data.channel!==channel||!event.ports[0])return
-    port=event.ports[0];removeEventListener('message',connect)
+  const connectPort=(connection:MessagePort)=>{
+    port=connection
     port.onmessage=event=>void receive(event.data).catch(error=>{
       if(event.data.id)send({op:'control-reply',id:event.data.id,error:error instanceof Error?error.message:String(error)})
       else report(error)
@@ -1017,7 +1101,12 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     queued.length=0;send({op:'bridge-ready'})
     void loadSource().catch(error=>send({op:'source-error',code:error instanceof Error?error.message:String(error)}))
   }
-  addEventListener('message',connect)
+  const connect=(event:MessageEvent)=>{
+    if(port||event.data?.op!=='connect'||event.data.channel!==channel||!event.ports[0])return
+    removeEventListener('message',connect)
+    connectPort(event.ports[0])
+  }
+  if(!initialPort)addEventListener('message',connect)
   addEventListener('error',(event:ErrorEvent)=>{
     if(active&&sourceLoaded&&event.error)send({op:'diagnostic',code:event.message,line:event.lineno,column:event.colno})
   })
@@ -1029,14 +1118,48 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     pending.clear();events.dispose();filters.clear();queued.length=0
     for(const url of sourceUrls)URL.revokeObjectURL(url)
     sourceUrls.length=0},{once:true})
+  if(initialPort)connectPort(initialPort)
+}
+
+type HelperInitialData={
+  snapshot:AuthorNativeHelperSnapshotV1
+  presetLibrary?:CommunityAuthorPresetCatalogV1
+  characterLibrary?:AuthorCharacterLibraryPacketV1
+}
+
+/** The private DATA port is transferred alongside the live bridge. Its queued
+ * message is cloned by the browser directly into this realm before Source runs. */
+function receiveHelperInitialData(channel:string,start:(data:HelperInitialData,port:MessagePort)=>void):void {
+  const connect=(event:MessageEvent)=>{
+    if(event.source!==parent||event.data?.op!=='connect'||event.data.channel!==channel)return
+    const [bridge,initial]=event.ports
+    if(!bridge||!initial)return
+    removeEventListener('message',connect)
+    initial.onmessage=({data})=>{
+      initial.close()
+      start(data,bridge)
+    }
+  }
+  addEventListener('message',connect)
 }
 
 const json=(value:unknown)=>JSON.stringify(value).replaceAll('<','\\u003c')
+// Each realm parses its own packet. Share only the escaped HTML argument for
+// the immutable packet the attachment delivers to all its Helper realms.
+const characterLibraryHtml=new WeakMap<AuthorCharacterLibraryPacketV1,string>()
+function characterLibraryArgument(packet:AuthorCharacterLibraryPacketV1|undefined):string {
+  if(!packet)return 'undefined'
+  const retained=characterLibraryHtml.get(packet)
+  if(retained!==undefined)return retained
+  const argument=json(packet)
+  characterLibraryHtml.set(packet,argument)
+  return argument
+}
 export function authorNativeHelperHtml(program:AuthorNativeProgramV1,binding:AuthorNativeHelperRealmBindingV1,
   snapshot:AuthorNativeHelperSnapshotV1,readScope:string,channel:string,resource:AuthorNativeHelperResourceV1,
-  libraries:readonly {readonly javascript:string}[]=[],layoutConfig:ReaderDocumentLayoutConfig={mode:'auto',viewportHeight:600},
+  libraries:readonly {readonly javascript:string}[]|null=[],layoutConfig:ReaderDocumentLayoutConfig={mode:'auto',viewportHeight:600},
   routeEvents=false,presetLibrary?:CommunityAuthorPresetCatalogV1,characterLibrary?:AuthorCharacterLibraryPacketV1,
-  sceneTopOffsets?:Readonly<Record<number,readonly number[]>>):string {
+  sceneTopOffsets?:Readonly<Record<number,readonly number[]>>,useInitialDataPort=false):string {
   const scripts=program.scripts.filter(row=>row.enabled&&row.realmId===binding.realmId).map(row=>{
     const offsets=sceneTopOffsets?.[row.originalOrdinal]
     if(!offsets)return {javascript:row.javascript}
@@ -1046,11 +1169,26 @@ export function authorNativeHelperHtml(program:AuthorNativeProgramV1,binding:Aut
     parts.push(row.javascript.slice(cursor))
     return {javascript:parts.join('')}
   })
+  const bootstrapSlot='window.frameElement['+json(READER_SCENE_BOOTSTRAP_SLOT)+']'
+  const libraryArgument=libraries===null
+    ?'(()=>{const sources='+bootstrapSlot+';delete '+bootstrapSlot+';return sources.map(javascript=>({javascript}))})()'
+    :json(libraries)
+  const snapshotArgument=useInitialDataPort?'data.snapshot':json(snapshot)
+  const presetArgument=useInitialDataPort?'data.presetLibrary':presetLibrary?json(presetLibrary):'undefined'
+  const characterArgument=useInitialDataPort?'data.characterLibrary':characterLibraryArgument(characterLibrary)
+  // Read the fixed libraries before the parent clears its temporary slot on load.
+  const bootstrapStart=useInitialDataPort
+    ?'(()=>{const helperLibraries='+libraryArgument+';('+receiveHelperInitialData.toString()+')('+json(channel)+',(data,bridge)=>{'
+    :''
+  const bootstrapEnd=useInitialDataPort?',bridge)})})()':')'
   return '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'
     +READER_NATIVE_RESOURCE_CSP+'"><meta name="referrer" content="no-referrer"><style>body{margin:0}</style>'
-    +'<script>('+authorNativeHelperBootstrap.toString()+')('
-    +[snapshot,readScope,channel,binding.realmId,resource,scripts,libraries]
-      .map(json).join(',')+',('+createReaderDocumentLayoutRealm.toString()+'),'+json(layoutConfig)
+    // The editor already uses the author display order. Expose its SillyTavern
+    // control in this Helper document for scripts that select that order.
+    +'<select id="world_info_sort_order" hidden><option value="13" data-rule="custom">Custom</option></select>'
+    +'<script>'+bootstrapStart+'('+authorNativeHelperBootstrap.toString()+')('+snapshotArgument+','
+    +[readScope,channel,binding.realmId,resource,scripts].map(json).join(',')
+    +','+(useInitialDataPort?'helperLibraries':libraryArgument)+',('+createReaderDocumentLayoutRealm.toString()+'),'+json(layoutConfig)
     // Keep this native JS import expression at the HTML serialization boundary.
     // TypeScript rewrites variable imports using a module-scoped helper; that
     // helper is absent from the independently serialized child bootstrap.
@@ -1059,10 +1197,12 @@ export function authorNativeHelperHtml(program:AuthorNativeProgramV1,binding:Aut
       ({scriptId,identity,realmId,enabled,button,name})=>({scriptId,identity,realmId,enabled,button,name})))
     +',('+createAuthorNativeMessageVariables.toString()+'),('+createAuthorNativeCurrentRegex.toString()+'),('
     +createAuthorNativeVariableWriters.toString()+'),'+json(routeEvents)+',('+createAuthorNativeMvuHookGraph.toString()+'),'
-    +(presetLibrary?json(presetLibrary):'undefined')+','+json(communityDefaultPresetDataV1())+',('
+    +presetArgument+','+json(communityDefaultPresetDataV1())+',('
     +createAuthorNativeFormatterV1.toString()+'),'+json(TAVERN_PROMPT_TRANSFORM_LIMITS_V1)+','
-    +(characterLibrary?json(characterLibrary):'undefined')+',('+createAuthorNativeGenerationApi.toString()+'),('
-    +createAuthorNativeCommandLanguageV1.toString()+'),('+createAuthorNativeMvuTrialEvents.toString()+'),'+json(AUTHOR_NATIVE_MVU_HOOK_EVENTS)+')</script>'
+    +characterArgument+',('+createAuthorNativeGenerationApi.toString()+'),('
+    +createAuthorNativeCommandLanguageV1.toString()+'),('+createAuthorNativeMvuTrialEvents.toString()+'),'
+    +json(AUTHOR_NATIVE_MVU_HOOK_EVENTS)+','+json(AUTHOR_NATIVE_HELPER_COMPAT_VERSION)
+    +',('+legacyLorebookEntriesV1.toString()+')'+bootstrapEnd+'</script>'
 }
 
 export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNativeProgramV1,
@@ -1075,6 +1215,7 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
   let active=true,ready=false,sequence=0,lostAcknowledgement=false
   let resolveStarted!:()=>void,rejectStarted!:(error:Error)=>void,resolveDisposed!:()=>void
   let snapshot=initial.snapshot,readScope=initial.readScope,layoutRevision=0,presetLibrary=options.presetLibrary
+  let mounted:typeof initial|undefined
   let characterLibrary=options.characterLibrary
   const layoutConfig=()=>options.documentLayout?.get()??{mode:'auto' as const,viewportHeight:view.innerHeight}
   const started=new Promise<void>((yes,no)=>{resolveStarted=yes;rejectStarted=no});void started.catch(()=>{})
@@ -1102,25 +1243,38 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
   ports.port1.onmessage=event=>{
     if(!current())return
     const data=event.data
-    if(data.op==='parent-ready')send({op:'mount',html:authorNativeHelperHtml(program,binding,snapshot,readScope,channel,
-      options.resource,options.libraries,layoutConfig(),!!options.eventRoute,presetLibrary,characterLibrary,
-      options.scene?options.sceneTopOffsets:undefined),
+    if(data.op==='parent-ready'){
+      mounted={snapshot,readScope}
+      const helperLibraryBootstrap=data.helperLibraryBootstrap===true
+      const initialData=data.helperDataBootstrap===true?new view.MessageChannel():undefined
+      initialData?.port1.postMessage({snapshot:mounted.snapshot,presetLibrary,characterLibrary} satisfies HelperInitialData)
+      const mount={op:'mount',html:authorNativeHelperHtml(program,binding,mounted.snapshot,mounted.readScope,channel,
+      options.resource,helperLibraryBootstrap?null:options.libraries,layoutConfig(),!!options.eventRoute,presetLibrary,characterLibrary,
+      options.scene?options.sceneTopOffsets:undefined,!!initialData),
+      ...(helperLibraryBootstrap?{helperLibraryBootstrap}:{}),
       libraries:options.libraries?.map(row=>row.javascript)??[],messageIndex:0,
-      sdkGlobals:['getVariables','getAllVariables','getContext','getLastMessageId','getChatMessages','setChatMessages','updateVariablesWith','triggerSlash',
+      sdkGlobals:['getVariables','getAllVariables','getContext','getLastMessageId','getChatMessages','setChatMessages','createChatMessages',
+        'updateVariablesWith','triggerSlash',
         'replaceVariables','insertOrAssignVariables','insertVariables','deleteVariable','eventOn','eventOnce','eventMakeFirst','eventMakeLast','eventRemoveListener',
         'eventEmit','eventEmitAndWait','eventClearEvent','eventClearListener','eventClearAll',
         'generate','generateRaw','stopGenerationById','stopAllGeneration','placeholder_prompt_default_order','builtin_prompt_default_order',
-        'getResource','getScriptId','getScriptData','getButtonEvent','getScriptButtons','getAllEnabledScriptButtons',
+        'getResource','getScriptId','getScriptInfo','replaceScriptInfo','getScriptData','getButtonEvent','eventOnButton',
+        'getScriptButtons','getAllEnabledScriptButtons',
         'replaceScriptButtons','updateScriptButtonsWith','appendInexistentScriptButtons',
         'getPresetNames','getLoadedPresetName','getPreset','loadPreset','createPreset','createOrReplacePreset','deletePreset',
         'renamePreset','replacePreset','updatePresetWith','setPreset','default_preset','isPresetNormalPrompt',
         'isPresetSystemPrompt','isPresetPlaceholderPrompt','replaceTavernRegexes','updateTavernRegexesWith','formatAsTavernRegexedString',
-        'getWorldbookNames','getGlobalWorldbookNames','getCharWorldbookNames','getChatWorldbookName',
+        'getTavernHelperVersion','getWorldbookNames','getGlobalWorldbookNames','getCharWorldbookNames','getChatWorldbookName',
         'rebindGlobalWorldbooks','rebindCharWorldbooks','rebindChatWorldbook','createWorldbook',
-        'createOrReplaceWorldbook','deleteWorldbook','getWorldbook','replaceWorldbook','updateWorldbookWith','getTavernRegexes',
+        'createOrReplaceWorldbook','deleteWorldbook','getWorldbook','getLorebookEntries','replaceWorldbook','updateWorldbookWith','getTavernRegexes',
         'createWorldbookEntries','deleteWorldbookEntries','getCurrentCharPrimaryLorebook','getPersonaIds','getPersonaNames',
         'getCurrentPersonaId','getPersona','createPersona','replacePersona','injectPrompts','uninjectPrompts','SillyTavern',
-        'nextTavern','Mvu','waitGlobalInitialized','event_types','tavern_events','iframe_events','errorCatched','TavernHelper']})
+        'nextTavern','Mvu','waitGlobalInitialized','event_types','tavern_events','iframe_events','errorCatched','TavernHelper']}
+      if(initialData){
+        ports.port1.postMessage({...mount,helperInitialPort:initialData.port2},[initialData.port2])
+        initialData.port1.close()
+      }else send(mount)
+    }
     else if(data.op==='parent-error'){reportFailure(data.code,'story-paused');rejectStarted(Error(data.code));options.failed?.(data.code)}
     else if(data.op==='bridge-ready'){
       eventEndpoint=options.eventRoute?.register((event,args,requested,operationId)=>new Promise<readonly unknown[]>((resolve,reject)=>{
@@ -1139,7 +1293,10 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
       },retireFilters:(operationId,ids)=>send({op:'generation-release-filters',operationId,ids}),
       cancel:operationId=>send({op:'generation-cancel',operationId})})
     }
-    else if(data.op==='source-ready'){ready=true;resolveStarted();send({op:'snapshot',snapshot,readScope})
+    else if(data.op==='source-ready'){
+      ready=true;resolveStarted()
+      if(mounted?.snapshot!==snapshot||mounted.readScope!==readScope)send({op:'snapshot',snapshot,readScope})
+      mounted=undefined
       send({op:'layout-config',revision:layoutRevision,config:layoutConfig()})}
     else if(data.op==='source-error'){reportFailure(data.code,'story-paused');rejectStarted(Error(data.code));options.failed?.(data.code)}
     else if(data.op==='layout-height'){

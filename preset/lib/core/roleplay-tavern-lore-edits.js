@@ -73,7 +73,7 @@ export function createRoleplayTavernLoreEditsV1(deps) {
             const source = result.source;
             if (source.sessionId !== sid)
                 fail('SOURCE_IDENTITY_INVALID');
-            identityOf(source);
+            identityOf(source, deps.source);
             if (!deps.source.current(source))
                 fail('SOURCE_CHANGED');
             return result;
@@ -393,8 +393,6 @@ export function createRoleplayTavernLoreEditsV1(deps) {
                 nextHeadRef: publication.headRef };
             checkpoint(source, journal, callerCurrent);
             const published = !existing ? observePublication?.() : undefined;
-            if (event.schemaVersion === 4)
-                deps.authorMetadataChanging?.(source);
             if (!existing) {
                 if (deps.branch.get(key) !== undefined)
                     fail('HEAD_CHANGED');
@@ -404,7 +402,9 @@ export function createRoleplayTavernLoreEditsV1(deps) {
                 checkpoint(source, prepared, callerCurrent);
             }
             recovery = { ...recovery, phase: 'head-publication' };
-            checkpoint(source, prepared, callerCurrent);
+            // An existing orphan has not crossed the post-intent checkpoint above.
+            if (existing)
+                checkpoint(source, prepared, callerCurrent);
             await put(publication.headRef.key, publication.head, source, recovery);
             recovery = { ...recovery, phase: 'readback' };
             // Publication is already durable. Deliver its actual receipt even if the

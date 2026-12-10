@@ -79,6 +79,8 @@ export interface AuthorNativeCurrentTavernRegexesV1 {
 }
 export interface AuthorNativeSnapshotDataV1 {
   readonly context?:Readonly<Record<string,unknown>>
+  /** Browser hint supplied by the active native template runtime owner. */
+  readonly templateEjs?:true
   readonly formatter?:{
     readonly macros:import('./tavern-prompt-transform-types.mjs').TavernPromptMacroSnapshotV1
     readonly rules:readonly import('./tavern-prompt-transform-types.mjs').TavernPromptRegexRuleV1[]
@@ -113,8 +115,9 @@ export interface AuthorNativeSnapshotDataV1 {
 }
 export interface AuthorNativeScriptButtonsSnapshotV1 {
   readonly sourceSha256:string
+  readonly identitySha256?:string
   readonly revision:number
-  readonly scripts:readonly {readonly scriptId:string;readonly enabled:boolean;
+  readonly scripts:readonly {readonly scriptId:string;readonly identity?:string;readonly enabled:boolean;readonly info?:string;
     readonly buttons:readonly {readonly name:string;readonly visible:boolean}[]}[]
 }
 export interface AuthorNativeScriptButtonsRequestV1 {
@@ -123,8 +126,15 @@ export interface AuthorNativeScriptButtonsRequestV1 {
   readonly expectedSourceSha256:string
   readonly expectedRevision:number
   readonly previousOperationId?:string
+  readonly basis?:{readonly identitySha256:string;
+    readonly buttons:readonly {readonly name:string;readonly visible:boolean}[]}
   readonly buttons:readonly {readonly name:string;readonly visible:boolean}[]
 }
+export interface AuthorNativeScriptInfoRequestV1 extends Omit<AuthorNativeScriptButtonsRequestV1,'buttons'|'basis'> {
+  readonly info:string
+  readonly basis?:{readonly identitySha256:string;readonly info:string}
+}
+export type AuthorNativeScriptPresentationRequestV1=AuthorNativeScriptButtonsRequestV1|AuthorNativeScriptInfoRequestV1
 export interface AuthorNativeComposerAccessV1 {
   read():string
   replace(text:string,expectedText:string):void

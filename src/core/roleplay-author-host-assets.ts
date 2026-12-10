@@ -14,6 +14,7 @@ import {EJS_RUNTIME_PACKAGE} from './tavern-template-ejs-runtime-types.mjs'
 import type {TavernEjsRuntime} from './tavern-template-ejs-runtime-types.mjs'
 import type {TavernEjsReplayEngine} from './tavern-template-ejs-replay.mjs'
 import type {ReleasedRuntimeComponent,ReleasedRuntimeRoles,ReleasedRuntimeRole} from '../operations/released-component-types.mjs'
+import type {BundledRuntimeActivation} from '../operations/bundled-package-bootstrap.mjs'
 
 const hostName='dsh-nexttavern-author-host-runtime-v5-update-batch-v1'
 interface AdmittedPackage {
@@ -51,7 +52,7 @@ function packageVerifier(admitted:AdmittedPackage) {
   }
 }
 
-export function createRoleplayAuthorHostAssetOwner(deps:{serverAssets:AuthorHostServerAssetsV5}) {
+export function createRoleplayAuthorHostAssetOwner(deps:{serverAssets:AuthorHostServerAssetsV5;profileContext?:object}) {
   let closed=false,disposal:Promise<void>|undefined
   const runtimes=new Map<string,Promise<ProtectedAuthorHostRuntimeV5>>()
   const ejsRuntimes=new Map<string,{pending:Promise<TavernEjsRuntime>;runtime?:TavernEjsRuntime}>()
@@ -59,6 +60,7 @@ export function createRoleplayAuthorHostAssetOwner(deps:{serverAssets:AuthorHost
   const runtimesByIdentity=new Map<string,ProtectedAuthorHostRuntimeV5>()
   type ProductAssets={root:string;require:ReturnType<typeof createRequire>;
     identity:ReturnType<typeof import('../operations/bundled-package-bootstrap.mjs').readBundleIdentity>;
+    admission?:BundledRuntimeActivation;
     protection:typeof import('../operations/protected-packages.mjs')}
   let product:Promise<ProductAssets>|undefined
   const current=()=>{if(closed)throw Error('AUTHOR_HOST_RUNTIME_DISPOSED')}
@@ -71,7 +73,7 @@ export function createRoleplayAuthorHostAssetOwner(deps:{serverAssets:AuthorHost
     current()
     const identity=bootstrap.readBundleIdentity(root)
     if(identity.productRoot!==root)throw Error('AUTHOR_HOST_INVENTORY_OWNER_CHANGED')
-    return {root,require,identity,protection}
+    return {root,require,identity,protection,admission:bootstrap.bundledRuntimeActivation(deps.profileContext,root)}
   }
   function productAssets():Promise<ProductAssets> {
     // Installed product identity is fixed until this owner is disposed.
@@ -79,7 +81,7 @@ export function createRoleplayAuthorHostAssetOwner(deps:{serverAssets:AuthorHost
   }
   function admit(assets:ProductAssets,roles:ReleasedRuntimeRoles|undefined,
     role:ReleasedRuntimeRole,fallback:string):AdmittedPackage {
-    const {root,require,identity,protection}=assets
+    const {root,require,identity,protection,admission}=assets
     const ref=roles?.[role],binding=ref?identity.runtimeComponents.get(ref.name+'\0'+ref.generation+'\0'+(ref.context??'')):undefined
     const name=binding?.name??fallback,historical=binding?.path!==undefined
     const specs=roles?binding?[binding]:[]:identity.packages.filter(spec=>spec.name===name)
@@ -90,7 +92,7 @@ export function createRoleplayAuthorHostAssetOwner(deps:{serverAssets:AuthorHost
     const entry=fs.realpathSync(historical?path.join(owned,'dist','index.mjs'):require.resolve(name))
     if(metadata!==path.join(owned,'package.json')
       ||entry!==path.join(owned,'dist','index.mjs'))throw Error('AUTHOR_HOST_PACKAGE_OWNER_CHANGED')
-    protection.verifyProtectedPackage(owned,spec)
+    if(!binding||!admission?.owns(binding,owned))protection.verifyProtectedPackage(owned,spec)
     return {entry,owned,binding,inventory:{name,version:spec.version,files:structuredClone(spec.files),generation:spec.generation}}
   }
   async function load(roles?:ReleasedRuntimeRoles,selectedServer?:OwnedMvuSchemaExecutor):Promise<ProtectedAuthorHostRuntimeV5> {

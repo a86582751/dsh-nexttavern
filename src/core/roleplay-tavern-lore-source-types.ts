@@ -9,8 +9,14 @@ import type {TavernSourceInheritanceDescriptorV1,TavernSourceInheritanceReadV1,T
 
 /** Core supplies its actual synchronous tables under the existing import lock.
  * No Helper/opening producer, Native lease or user-selected source reader is used. */
+export type TavernLoreSourceRecordObserverV1<Row=unknown>=(table:'cards'|'worldbook'|'branch'|'rules',
+  key:string,value:Row,sha256:string,publication?:object)=>void
 export type TavernLoreSourceDepsV1 = Pick<MvuSourceDeps,
-  'readActivePointer' | 'readImportRecord' | 'readRow' | 'recordVersionsFor' | 'readOpeningContext'> & {
+  'readActivePointer' | 'readImportRecord' | 'readRow' | 'readOpeningContext'> & {
+    /** The table's publication identity for this exact current import row. */
+    readOriginalVersion?(owner:string,importId:string,value:unknown):object|undefined
+    readOriginalData?<T>(sessionId:string,owner:string,importId:string,read:()=>T):T
+    recordVersionsFor(sessionId:string,observe?:TavernLoreSourceRecordObserverV1):ReturnType<MvuSourceDeps['recordVersionsFor']>
     readonly readSourceInheritance?:(sessionId:string)=>TavernSourceInheritanceReadV1
   }
 export type TavernLoreContributionInputV1 = Omit<LegacyContributionDataRequestV1,

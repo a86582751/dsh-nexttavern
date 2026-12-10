@@ -2,8 +2,13 @@
  * after an import's immutable membership cut has been adopted. */
 import {randomUUID} from 'node:crypto'
 import {recordSha256} from './roleplay-data.js'
-import {createAuthorWorldbookJournalV1,freezeAuthorWorldbookDataV1,sameAuthorWorldbookRefV1}
+import {authorWorldbookCatalogDirectoryKeyV1,createAuthorWorldbookJournalV1,freezeAuthorWorldbookDataV1,sameAuthorWorldbookRefV1}
   from './roleplay-author-worldbook-journal.js'
+import type {AuthorWorldbookEventV1} from './roleplay-author-worldbook-journal.js'
+import {authorWorldbookBindingBookIdsV1} from './roleplay-author-worldbook-bindings.js'
+import {AUTHOR_WORLDBOOK_EVENT_PREFIX,AUTHOR_WORLDBOOK_HEAD_PREFIX,tavernSourcePreparedKeyV1} from './roleplay-storage.js'
+import type {ArchivedWorldbookScope} from './roleplay-storage.js'
+import type {TavernSourcePreparedV1} from './roleplay-tavern-source-inheritance-types.js'
 import {planAuthorCatalogWorldbookMutationV1,createdAuthorCatalogWorldbookEntriesV1} from './roleplay-author-worldbook-planner.js'
 import {allocateAuthorWorldbookUidV1,authorWorldbookHelperEntriesV1,authorWorldbookHelperCaptureV1}
   from './roleplay-author-worldbook-data.js'
@@ -22,7 +27,7 @@ import type {AuthorWorldbookCatalogDependenciesV1,AuthorWorldbookDescriptorV1,Au
   AuthorWorldbookMutationV1,AuthorWorldbookWriterV1,AuthorWorldbookMutationResultV1,
   AuthorWorldbookOriginV1,AuthorWorldbookAdoptionInputV1,AuthorWorldbookImportLocatorV1,
   AuthorWorldbookImportSeedV1,AuthorWorldbookImportFileInputV1,AuthorWorldbookReadResultV1,
-  AuthorWorldbookReceiptV1} from './roleplay-author-worldbook-types.js'
+  AuthorWorldbookBindingSelectionV1,AuthorWorldbookReceiptV1,AuthorWorldbookWriteAddressV1} from './roleplay-author-worldbook-types.js'
 
 type ContentPayload=ReturnType<typeof planAuthorCatalogWorldbookMutationV1>&{
     expectedMetadata?:AuthorWorldbookRefV1}
@@ -35,6 +40,10 @@ type CatalogPayload=
   |{kind:'reuse-imported';bookId:string}
   |{kind:'rename';bookId:string;name:string}
   |{kind:'delete';bookId:string;expectedContent:AuthorWorldbookRefV1}
+  |{kind:'retire-adopted';bookIds:readonly string[];contentKeys:readonly string[]}
+type SeedPublication='create'|'import-file'|'adopt-imported'
+type CatalogDirectoryPayload=Exclude<CatalogPayload,{kind:SeedPublication}>
+  |{kind:SeedPublication;bookId:string;name:string;origin:AuthorWorldbookOriginV1}
 interface CatalogState {
   readonly books:ReadonlyMap<string,AuthorWorldbookDescriptorV1>
   readonly names:ReadonlyMap<string,string>
@@ -53,6 +62,7 @@ function contentState(membership:TavernLoreMembershipDataV1,bookData:ContentStat
 }
 function applyContent(state:TavernLoreMembershipDataV1,payload:ContentPayload,ref:AuthorWorldbookRefV1) {
   if(payload.mutation.kind!=='update-entries')return applyTavernLoreMembershipMutationV1(state,payload.mutation,ref)
+  if(!payload.mutation.entries.length)return state
   const replacements=new Map(payload.mutation.entries.map(member=>[tavernLoreMemberIdentitySha256V1(member.identity),member]))
   return {...state,members:state.members.map(member=>replacements.get(tavernLoreMemberIdentitySha256V1(member.identity))??member)}
 }
@@ -78,9 +88,9 @@ function importedName(name:string,bookId:string,names:ReadonlyMap<string,string>
 export function createRoleplayAuthorWorldbookCatalogV1(deps:AuthorWorldbookCatalogDependenciesV1) {
   if(!deps.completionWriter)throw Error('AUTHOR_WORLDBOOK_DOMAIN_OWNER_REQUIRED')
   const profileId=deps.profile.profileId,catalogOwner={kind:'catalog' as const,profileId}
-  const catalog=createAuthorWorldbookJournalV1<CatalogState,CatalogPayload>(deps,catalogOwner,
+  const catalog=createAuthorWorldbookJournalV1<CatalogState,CatalogDirectoryPayload,CatalogPayload>(deps,catalogOwner,
     ()=>({books:new Map(),names:new Map(),deleted:new Map(),origins:new Map()}),(state,payload,ref)=>{
-      if(payload.kind==='reuse-imported')return state
+      if(payload.kind==='reuse-imported'||payload.kind==='retire-adopted')return state
       const books=new Map(state.books),names=new Map(state.names),existing=books.get(payload.bookId)
       if(payload.kind==='delete') {
         if(!existing)throw Error('AUTHOR_WORLDBOOK_NOT_FOUND')
@@ -108,7 +118,13 @@ export function createRoleplayAuthorWorldbookCatalogV1(deps:AuthorWorldbookCatal
       }
       names.set(payload.name,payload.bookId)
       return {books,names,deleted:state.deleted,origins}
-    },undefined,deps.completionWriter)
+    },undefined,deps.completionWriter,payload=>payload.kind==='retire-adopted'?undefined:payload.bookId,payload=>{
+      const {kind}=payload
+      if(kind==='create'||kind==='import-file'||kind==='adopt-imported') {
+        const {bookId,name,origin}=payload
+        return {kind,bookId,name,origin}
+      }
+    })
   const contents=new Map<string,ReturnType<typeof makeContent>>()
   const captured=new Map<string,AuthorWorldbookCaptureV1>()
   const descriptorReaders=new Map<string,()=>AuthorWorldbookDescriptorV1|undefined>()
@@ -327,6 +343,7 @@ export function createRoleplayAuthorWorldbookCatalogV1(deps:AuthorWorldbookCatal
   }
   async function retryCatalog(operationId:string,writer:AuthorWorldbookWriterV1) {
     const event=catalog.operation(operationId)
+    if(event.payload.kind==='retire-adopted')throw Error('AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED')
     if(event.payload.kind==='delete') {
       const payload=event.payload,bookJournal=content(descriptor(payload.bookId,true))
       return bookJournal.withLock(async()=>{
@@ -338,9 +355,11 @@ export function createRoleplayAuthorWorldbookCatalogV1(deps:AuthorWorldbookCatal
       })
     }
     const result=await catalog.retry(operationId,writer)
-    if(result.event.payload.kind==='delete')return {receipt:result.receipt,deletedBookId:result.event.payload.bookId}
+    const payload=result.event.payload
+    if(payload.kind==='delete')return {receipt:result.receipt,deletedBookId:payload.bookId}
+    if(payload.kind==='retire-adopted')throw Error('AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED')
     return {receipt:result.receipt,...readAfterCommit(()=>{
-      const book=descriptor(result.event.payload.bookId,true)
+      const book=descriptor(payload.bookId,true)
       return catalog.capture().state.books.has(book.address.bookId)
         ?captureBook(book.address.bookId):resolveBook(book,content(book).capture().head??book.initialContent)
     })}
@@ -392,6 +411,106 @@ export function createRoleplayAuthorWorldbookCatalogV1(deps:AuthorWorldbookCatal
       throw Error('AUTHOR_WORLDBOOK_METADATA_REF_INVALID')
     return resolveBook({...registered,name:payload.name,metadata:metadataRef},contentRef)
   }
+  function retiredKeys(event:ReturnType<typeof catalog.operation>) {
+    if(event.payload.kind!=='retire-adopted'||!event.retirement)throw Error('AUTHOR_WORLDBOOK_OPERATION_CONFLICT')
+    for(const id of event.payload.bookIds) {
+      contents.delete(id)
+      captured.delete(id)
+      descriptorReaders.delete('current:'+id)
+      descriptorReaders.delete('retained:'+id)
+    }
+    return {bookIds:event.payload.bookIds,
+      keys:[...event.retirement.links.flatMap(({ref})=>[ref.key,authorWorldbookCatalogDirectoryKeyV1(ref.key)]),
+        ...event.payload.contentKeys]}
+  }
+  /** Publish a recoverable cleanup plan while book writers and new bindings are excluded. */
+  async function retireArchivedAdoptions(input:{operationId:string;sessionIds:ReadonlySet<string>;
+    retainedBooks(candidates:ReadonlySet<string>):ReadonlySet<string>;
+    contentKeys(books:ReadonlySet<string>):readonly string[]}) {
+    const operationId=input.operationId
+    try {
+      catalog.operation(operationId)
+      const repeated=await catalog.retry(operationId,deps.completionWriter)
+      return retiredKeys(repeated.event)
+    }catch(error) {
+      if(!(error instanceof Error)||error.message!=='AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED')throw error
+    }
+    await catalog.finishPending()
+    const current=catalog.capture()
+    const books=new Map([...current.state.books,...current.state.deleted]),candidates=new Set<string>()
+    for(const [id,book] of books)if(book.origin.kind==='adopted-import'&&
+      input.sessionIds.has(book.origin.locator.ownerSessionId))candidates.add(id)
+    if(!candidates.size)return {bookIds:[],keys:[]}
+    const retained=(explicit:ReadonlySet<string>)=>{
+      const reachable=new Set([...books.keys()].filter(id=>!candidates.has(id)||explicit.has(id)))
+      for(const id of reachable) {
+        const origin=books.get(id)?.origin
+        if(origin?.kind==='adopted-import'&&origin.originBookId)reachable.add(origin.originBookId)
+      }
+      return reachable
+    }
+    const referenced=retained(input.retainedBooks(candidates)),bookIds=[...candidates].filter(id=>!referenced.has(id)).sort()
+    if(!bookIds.length)return {bookIds:[],keys:[]}
+    const selected=new Set(bookIds),links=catalog.publishedLinks(selected)
+    const publish=()=>catalog.commit({expectedHead:current.head,operationId,input:{kind:'retire-adopted',bookIds},
+      retire:links,plan:()=>{
+        // This runs under the catalog head lock, after any competing binding published.
+        const currentReferences=retained(input.retainedBooks(candidates))
+        if(bookIds.some(id=>currentReferences.has(id)))throw Error('AUTHOR_WORLDBOOK_ARCHIVE_REFERENCE_CHANGED')
+        return {kind:'retire-adopted',bookIds,contentKeys:input.contentKeys(selected)}
+      }},deps.completionWriter)
+    // Content always precedes the catalog. Sort to give simultaneous purges the same lock order.
+    const withContentLocks=(index:number):ReturnType<typeof publish>=>index===bookIds.length?publish():
+      content(books.get(bookIds[index]!)!).withLock(()=>withContentLocks(index+1))
+    return retiredKeys((await withContentLocks(0)).event)
+  }
   return {captureCatalog,captureBook,resolveName,resolveOrigin,adoptImportedBook,createBook,importBook,mutateBook,mutateMemberFields,renameBook,
-    deleteBook,retryCatalog,retryBook,resolveBook,resolveBookRefs,finishPending:catalog.finishPending}
+    deleteBook,retryCatalog,retryBook,resolveBook,resolveBookRefs,retireArchivedAdoptions,finishPending:catalog.finishPending}
+}
+
+/** Only explicit archive maintenance walks the shared worldbook journals. */
+export function retireRoleplayArchiveWorldbooks(table:{keys():Iterable<string>;get(key:string):unknown},
+  catalog:ReturnType<typeof createRoleplayAuthorWorldbookCatalogV1>,scope:ArchivedWorldbookScope) {
+  const profileId=catalog.captureCatalog().profileId
+  const preparedSuffix=tavernSourcePreparedKeyV1('')
+  return catalog.retireArchivedAdoptions({
+    operationId:'archive-adopted-worldbooks-'+recordSha256(scope.root),sessionIds:scope.sessionIds,
+    retainedBooks(candidates) {
+      const retained=new Set<string>(),visited=new Set<string>()
+      const protect=(bookId:string|null|undefined)=>{if(bookId&&candidates.has(bookId))retained.add(bookId)}
+      for(const key of table.keys()) {
+        if(key.startsWith(AUTHOR_WORLDBOOK_HEAD_PREFIX)) {
+          const head=table.get(key) as {owner?:AuthorWorldbookWriteAddressV1;event?:AuthorWorldbookRefV1}|undefined
+          const owner=head?.owner
+          if(owner?.kind!=='bindings'||owner.profileId!==profileId||scope.discardsBinding(owner))continue
+          // Older selections are possible frozen inputs of this surviving owner.
+          // Ignore orphan operations that never acquired a published binding head.
+          for(let ref=head?.event;ref&&!visited.has(ref.key);) {
+            const event=table.get(ref.key) as AuthorWorldbookEventV1<AuthorWorldbookBindingSelectionV1>|undefined
+            if(event?.encoding!=='author-worldbook-event-v1'||event.sha256!==ref.sha256)
+              throw Error('AUTHOR_WORLDBOOK_BINDING_HISTORY_UNAVAILABLE')
+            visited.add(ref.key)
+            for(const bookId of authorWorldbookBindingBookIdsV1(event.payload))protect(bookId)
+            ref=event.previous??undefined
+          }
+        }else if(key.endsWith(preparedSuffix)&&!scope.sessionIds.has(key.slice(0,-preparedSuffix.length))) {
+          const packet=table.get(key) as TavernSourcePreparedV1|undefined
+          if(packet?.encoding!=='native-tavern-source-inheritance-prepared-v1')continue
+          const frozen=packet.authorContextForkV1
+          protect(frozen?.primary?.descriptor.address.bookId)
+          for(const bookId of frozen?.additional??[])protect(bookId)
+          protect(frozen?.chatBookId)
+        }
+      }
+      return retained
+    },contentKeys(books) {
+      const keys:string[]=[]
+      for(const key of table.keys()) {
+        if(!key.startsWith(AUTHOR_WORLDBOOK_HEAD_PREFIX)&&!key.startsWith(AUTHOR_WORLDBOOK_EVENT_PREFIX))continue
+        const owner=(table.get(key) as {owner?:AuthorWorldbookWriteAddressV1}|undefined)?.owner
+        if(owner?.kind==='book'&&owner.address.profileId===profileId&&books.has(owner.address.bookId))keys.push(key)
+      }
+      return keys
+    },
+  })
 }

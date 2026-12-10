@@ -2,7 +2,20 @@ import type {AuthorNativeSceneV1} from '../core/author-native-helper-types.js'
 
 export interface AuthorSceneControl {readonly id:string;readonly label:string;readonly disabled:boolean}
 
+interface ReaderSceneMount {
+  readonly html:string
+  readonly messageIndex?:number
+  readonly initialHeight:string
+  readonly libraries:readonly string[]
+  readonly bootstrap:{
+    readonly owner:string
+    readonly keys:readonly (number|null)[]
+    readonly additions:readonly (readonly [number,string])[]
+  }
+}
+
 export interface AuthorDomSceneChild {
+  mountReader(value:ReaderSceneMount):void
   resize(height:number):Promise<void>
   box(value:{top:number;left:number;width:number;height:number}):void
   dispose():void
@@ -15,6 +28,7 @@ export interface AuthorDomScene {
   subscribeControls(listener:()=>void):()=>void
   activateControl(id:string):Promise<void>
   mount(value:{id:string;kind:'reader'|'helper'|'background';channel:string;port:MessagePort;url?:string}):AuthorDomSceneChild
+  releaseReaderBootstrap(owner:string):void
   height(value:number):void
   position(id:string,value?:{top:number;left:number;width:number;height:number}):void
   error(id:string,code:string):void
@@ -104,7 +118,8 @@ export function createAuthorDomScene(container:HTMLElement,source:AuthorNativeSc
       if(failureCode){port.postMessage({op:'parent-error',code:failureCode});port.close()}
       else {pending.set(value.id,{message:{...data,op:value.url?'scene-external':'scene-attach'},port});attach(value.id)}
       let live=true
-      return {resize(height){return new Promise<void>((resolve,reject)=>{
+      return {mountReader(payload){if(live)send({op:'scene-reader-mount',id:value.id,payload})},
+        resize(height){return new Promise<void>((resolve,reject)=>{
         const id=++sequence;sizes.set(id,{childId:value.id,resolve,reject});send({op:'scene-size',childId:value.id,id,height})
       })},box(box){if(live){boxes.set(value.id,box);send({op:'scene-box',id:value.id,box})}},
         dispose(){if(!live)return;live=false
@@ -112,6 +127,7 @@ export function createAuthorDomScene(container:HTMLElement,source:AuthorNativeSc
           pending.get(value.id)?.port.close();pending.delete(value.id)
           send({op:'scene-remove',id:value.id})}}
     },
+    releaseReaderBootstrap(owner){send({op:'scene-reader-bootstrap-release',owner})},
     height(value){if(height===value)return;height=value;frame.style.height=Math.max(1,value)+'px';send({op:'scene-height',height:value})},
     position(id,box){boxes.set(id,box);send({op:'scene-box',id,box})},
     error(id,code){send({op:'scene-error',id,code})},

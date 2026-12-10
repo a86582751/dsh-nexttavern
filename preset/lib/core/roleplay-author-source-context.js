@@ -7,6 +7,7 @@ import { withTavernLock } from './tavern-task-support.js';
 import { readAuthorProfileIdentityV1 } from './roleplay-author-profile.js';
 import { resolveAuthorWorldbookBindingsV1 } from './roleplay-author-worldbook-bindings.js';
 import { freezeAuthorWorldbookDataV1 } from './roleplay-author-worldbook-journal.js';
+import { tavernLoreEditIdentityV1 } from './roleplay-tavern-lore-edits-data.js';
 import { compileAuthorWorldbookV1, composeAuthorWorldbooksV1 } from './tavern-lore-compiler.mjs';
 const sourceLocator = (source) => ({
     ownerSessionId: source.sessionId, sourceRecordSessionId: source.sourceRecordSessionId,
@@ -16,8 +17,39 @@ const sourceLocator = (source) => ({
 const registrationKey = (profileId, locator) => 'author-source-context-v1-' + recordSha256({ profileId, locator });
 const characterOrigin = (locator) => ({ sourceRecordSessionId: locator.sourceRecordSessionId,
     importId: locator.importId, transactionId: locator.transactionId });
-const characterKey = (profileId, locator) => 'author-character-v1-' + recordSha256({ profileId, ...characterOrigin(locator) });
+function sameCharacterLocator(left, right) {
+    return left.ownerSessionId === right.ownerSessionId && left.sourceRecordSessionId === right.sourceRecordSessionId
+        && left.importId === right.importId && left.transactionId === right.transactionId && left.bookPointer === right.bookPointer;
+}
+function matchesCharacterRegistration(entry, registration) {
+    return entry?.characterId === registration.characterId && sameCharacterLocator(entry.locator, registration.locator);
+}
+function characterAliases(captured) {
+    const data = captured.contributionInput.rawDecoded.data;
+    return { name: String(data.name), ...typeof data.avatar === 'string' ? { avatar: data.avatar } : {} };
+}
+const characterIdentityPrefix = 'author-character-v1-';
+const characterKey = (profileId, locator) => characterIdentityPrefix + recordSha256({ profileId, ...characterOrigin(locator) });
+const characterMetadataKey = (locator) => `${locator.ownerSessionId}__author-character-source-metadata-v1-${locator.importId}`;
 const registrationRef = (key, row) => ({ key, sha256: row.sha256 });
+function regexBaseExtensions(value) {
+    if (value === undefined)
+        return undefined;
+    const isRecord = (input) => !!input && typeof input === 'object' && !Array.isArray(input);
+    if (!isRecord(value))
+        return null;
+    // The real overlay accepts fields on an absent or object extension. Keep
+    // those distinctions without retaining unrelated extension contents.
+    return Object.fromEntries(Object.entries(value).flatMap(([key, entry]) => key === 'regex_scripts' ? [[key, entry]] : isRecord(entry) ? [] : [[key, null]]));
+}
+export function createAuthorCharacterSourceMetadataV1(locator, normalizedSha256, original, extensions) {
+    const identity = tavernLoreEditIdentityV1({ sessionId: locator.ownerSessionId, sourceRecordSessionId: locator.sourceRecordSessionId,
+        importId: locator.importId, transactionId: locator.transactionId, bookPointer: locator.bookPointer,
+        rawSha256: original.rawSha256, documentSha256: original.documentSha256, bookSha256: original.bookSha256 });
+    const base = regexBaseExtensions(extensions);
+    return freezeAuthorWorldbookDataV1({ schemaVersion: 1, encoding: 'author-character-source-metadata-v1', normalizedSha256, identity,
+        ...base === undefined ? {} : { regexBaseExtensions: base } });
+}
 const materializedBooks = new WeakMap();
 /** Owner DATA is already immutable. Reuse unchanged entry objects in each
  * required complete book output without a second wire-format round trip. */
@@ -44,8 +76,8 @@ export function createRoleplayAuthorContextV1(deps) {
     const mvuBookData = new WeakMap();
     const extensionKey = 'author-extension-namespaces-v1-' + profile.profileId;
     const characterDirectoryKey = 'author-character-directory-v1-' + profile.profileId;
-    const characterIndexes = new WeakMap();
-    let characterDirectoryReady;
+    const characterOwners = new WeakMap();
+    let characterDirectoryReady, characterDirectoryWriting;
     const profileCurrent = () => readAuthorProfileIdentityV1(table)?.profileId === profile.profileId;
     function readRegistration(locator) {
         const key = registrationKey(profile.profileId, locator), raw = table.get(key);
@@ -96,29 +128,57 @@ export function createRoleplayAuthorContextV1(deps) {
         }
         return row;
     }
-    async function readyCharacters(current) {
+    async function initializeCharacterDirectory(current) {
         if (!profileCurrent() || !current())
             throw Error('AUTHOR_SOURCE_CONTEXT_CHANGED');
+        // A dirty named reader can arrive before the directory write is visible.
+        // Wait for the same FIFO to settle before reusing its initialization.
+        if (characterDirectoryWriting) {
+            do {
+                await characterDirectoryWriting;
+            } while (characterDirectoryWriting);
+            if (!profileCurrent() || !current())
+                throw Error('AUTHOR_SOURCE_CONTEXT_CHANGED');
+        }
         if (characterDirectoryReady)
             return characterDirectoryReady;
         const ready = withTavernLock(table, characterDirectoryKey, async () => {
-            const previous = readCharacterDirectory(), byOwner = new Map(previous?.entries.map(entry => [entry.locator.ownerSessionId, entry])), registered = deps.registeredSources?.() ?? previous?.entries.flatMap(entry => {
-                const stored = readRegistration(entry.locator);
-                return stored ? [stored.registration] : [];
-            }) ?? [], entries = [];
+            if (!profileCurrent() || !current())
+                throw Error('AUTHOR_SOURCE_CONTEXT_CHANGED');
+            const previous = readCharacterDirectory(), knownIdentities = new Set(), byOwner = new Map(previous?.entries.map(entry => [entry.locator.ownerSessionId, entry]));
             let nextOrdinal = previous?.nextOrdinal ?? 0;
-            for (const registration of registered) {
-                const locator = registration.locator;
-                if (registration.profileId !== profile.profileId || locator.ownerSessionId !== locator.sourceRecordSessionId)
+            for (const entry of byOwner.values())
+                knownIdentities.add(characterKey(profile.profileId, entry.locator));
+            // A crash can leave a registration without its directory entry. One identity
+            // covers the original import and every fork that shares its character.
+            // An existing candidate keeps its ordinal even while its Source is unavailable.
+            for (const key of deps.characterIdentityKeys?.(characterIdentityPrefix) ?? []) {
+                if (knownIdentities.has(key))
                     continue;
-                const saved = byOwner.get(locator.ownerSessionId), data = deps.readCharacterSource?.(locator);
+                const identity = table.get(key);
+                if (identity?.encoding !== 'author-character-identity-v1' || identity.profileId !== profile.profileId)
+                    continue;
+                const locator = { ...identity.origin, ownerSessionId: identity.origin.sourceRecordSessionId, bookPointer: '/data/character_book' };
+                const registration = readRegistration(locator)?.registration;
+                if (!registration || identity.characterId !== registration.characterId)
+                    continue;
+                const data = deps.readCharacterSource?.(locator);
                 if (!data)
                     continue;
-                entries.push({ characterId: registration.characterId, name: data.name,
+                if (data.metadata) {
+                    const live = () => current() && deps.characterSourceCurrent?.(locator) !== false;
+                    await recoverCharacterMetadata(registration, data.metadata, live);
+                    // A reimport can win while compact metadata is being published.
+                    if (!live())
+                        continue;
+                }
+                byOwner.set(locator.ownerSessionId, { characterId: registration.characterId, name: data.name,
                     ...data.avatar !== undefined ? { avatar: data.avatar } : {}, locator, origin: characterOrigin(locator),
-                    ordinal: saved?.ordinal ?? nextOrdinal++ });
+                    ordinal: byOwner.get(locator.ownerSessionId)?.ordinal ?? nextOrdinal++ });
             }
-            entries.sort((left, right) => left.ordinal - right.ordinal);
+            const entries = [...byOwner.values()].sort((left, right) => left.ordinal - right.ordinal);
+            if (previous && entries.length === previous.entries.length && entries.every((entry, i) => entry === previous.entries[i]))
+                return;
             const directory = freezeAuthorWorldbookDataV1({ schemaVersion: 1, encoding: 'author-character-directory-v1',
                 profileId: profile.profileId, nextOrdinal, entries });
             // The same profile lock owns cold replacement and incremental upserts.
@@ -135,38 +195,81 @@ export function createRoleplayAuthorContextV1(deps) {
             throw error;
         }
     }
-    function characters() {
+    function characterCandidates() {
         return readCharacterDirectory()?.entries ?? [];
     }
-    function directoryIndex() {
+    const characterCurrent = (entry) => deps.characterSourceCurrent?.(entry.locator) !== false;
+    function characters() {
+        return characterCandidates().filter(characterCurrent);
+    }
+    function directoryOwners() {
         const directory = readCharacterDirectory();
         if (!directory)
             return undefined;
-        let result = characterIndexes.get(directory);
+        let result = characterOwners.get(directory);
         if (result)
             return result;
-        const owners = new Map(), names = new Map();
-        for (const entry of directory.entries) {
-            owners.set(entry.locator.ownerSessionId, entry);
-            for (const name of [entry.name, entry.avatar])
-                if (name !== undefined && !names.has(name.toLowerCase()))
-                    names.set(name.toLowerCase(), entry);
-        }
-        result = { owners, names };
-        characterIndexes.set(directory, result);
+        result = new Map(directory.entries.map(entry => [entry.locator.ownerSessionId, entry]));
+        characterOwners.set(directory, result);
         return result;
     }
     function hasCharacterRegistration(registration) {
         const locator = registration.locator;
         if (locator.ownerSessionId !== locator.sourceRecordSessionId)
             return true;
-        const entry = directoryIndex()?.owners.get(locator.ownerSessionId), actual = entry?.locator;
-        return entry?.characterId === registration.characterId && actual?.sourceRecordSessionId === locator.sourceRecordSessionId
-            && actual?.importId === locator.importId && actual?.transactionId === locator.transactionId
-            && actual?.bookPointer === locator.bookPointer;
+        return matchesCharacterRegistration(directoryOwners()?.get(locator.ownerSessionId), registration);
+    }
+    function readCharacterMetadata(locator, normalizedSha256) {
+        if (locator.ownerSessionId !== locator.sourceRecordSessionId)
+            return;
+        const row = table.get(characterMetadataKey(locator));
+        if (row?.schemaVersion !== 1 || row.encoding !== 'author-character-source-metadata-v1'
+            || row.normalizedSha256 !== normalizedSha256)
+            return;
+        const { identity } = row;
+        if (identity?.sessionId !== locator.ownerSessionId || identity.sourceRecordSessionId !== locator.sourceRecordSessionId
+            || identity.importId !== locator.importId || identity.transactionId !== locator.transactionId
+            || identity.bookPointer !== locator.bookPointer)
+            return;
+        return row;
+    }
+    async function writeCharacterMetadata(locator, metadata, current) {
+        const key = characterMetadataKey(locator);
+        await withTavernLock(table, key, async () => {
+            if (readCharacterMetadata(locator, metadata.normalizedSha256))
+                return;
+            await putExact(key, metadata, current);
+        });
+    }
+    async function recoverCharacterMetadata(registration, metadata, current) {
+        const { locator } = registration;
+        // Compatibility reads already have their result. Until this optional
+        // publication succeeds, another cold reader can use the original Source.
+        try {
+            await deps.withLegacyCharacterSource?.(locator.ownerSessionId, () => writeCharacterMetadata(locator, metadata, () => current() && readRegistration(locator)?.registration.sha256 === registration.sha256));
+        }
+        catch { }
+    }
+    async function captureCharacterMetadata(registration, normalizedSha256, current, readLegacy) {
+        const saved = readCharacterMetadata(registration.locator, normalizedSha256);
+        if (saved)
+            return saved;
+        const restored = readLegacy();
+        if (restored)
+            await recoverCharacterMetadata(registration, restored, current);
+        return restored;
+    }
+    async function publishCharacterMetadata(captured, current) {
+        const { source } = captured, { original } = source, locator = sourceLocator(source);
+        if (locator.ownerSessionId !== locator.sourceRecordSessionId || source.inheritance || source.legacyInheritance
+            || readCharacterMetadata(locator, original.normalizedSha256))
+            return;
+        const metadata = createAuthorCharacterSourceMetadataV1(locator, original.normalizedSha256, { rawSha256: original.rawSha256, documentSha256: original.documentSha256, bookSha256: original.primary.bookSha256 }, captured.contributionInput.rawDecoded.data.extensions);
+        await writeCharacterMetadata(locator, metadata, current);
     }
     function resolveCharacter(name) {
-        return directoryIndex()?.names.get(name.toLowerCase());
+        const key = name.toLowerCase();
+        return characterCandidates().find(entry => (entry.name.toLowerCase() === key || entry.avatar?.toLowerCase() === key) && characterCurrent(entry));
     }
     /** The caller owns this captured Source and its registration. The directory
      * only indexes the canonical import owner; a fork keeps its own Source. */
@@ -174,27 +277,42 @@ export function createRoleplayAuthorContextV1(deps) {
         const locator = registration.locator;
         if (locator.ownerSessionId !== locator.sourceRecordSessionId)
             return;
-        await readyCharacters(current);
-        await withTavernLock(table, characterDirectoryKey, async () => {
-            const previous = readCharacterDirectory(), data = captured.contributionInput.rawDecoded.data, name = String(data.name), avatar = typeof data.avatar === 'string' ? data.avatar : undefined, index = previous.entries.findIndex(entry => entry.locator.ownerSessionId === locator.ownerSessionId), existing = previous.entries[index], before = existing?.locator;
-            // Source recapture and metadata edits commonly keep these aliases. Only
-            // the changed descriptor should rewrite the profile's complete index.
-            if (existing && existing.characterId === registration.characterId && existing.name === name && existing.avatar === avatar
-                && before.sourceRecordSessionId === locator.sourceRecordSessionId && before.importId === locator.importId
-                && before.transactionId === locator.transactionId && before.bookPointer === locator.bookPointer)
-                return;
-            const entries = [...previous.entries], entry = { characterId: registration.characterId, name,
-                ...avatar !== undefined ? { avatar } : {}, locator, origin: characterOrigin(locator),
-                ordinal: existing?.ordinal ?? previous.nextOrdinal };
-            if (index < 0)
-                entries.push(entry);
-            else
-                entries[index] = entry;
-            const directory = freezeAuthorWorldbookDataV1({ ...previous, entries,
-                nextOrdinal: previous.nextOrdinal + (index < 0 ? 1 : 0) });
-            deps.characterDirectoryChanging?.();
-            await putExact(characterDirectoryKey, directory, current, true);
+        const data = characterAliases(captured);
+        const upsert = withTavernLock(table, characterDirectoryKey, async () => {
+            try {
+                if (!profileCurrent() || !current())
+                    throw Error('AUTHOR_SOURCE_CONTEXT_CHANGED');
+                const previous = readCharacterDirectory(), { name, avatar } = data, stored = previous?.entries ?? [], nextOrdinal = previous?.nextOrdinal ?? 0, index = stored.findIndex(entry => entry.locator.ownerSessionId === locator.ownerSessionId), existing = stored[index];
+                // Source recapture and metadata edits commonly keep these aliases. Only
+                // the changed descriptor should rewrite the profile's complete index.
+                if (matchesCharacterRegistration(existing, registration) && existing.name === name && existing.avatar === avatar)
+                    return;
+                const entries = [...stored], entry = { characterId: registration.characterId, name,
+                    ...avatar !== undefined ? { avatar } : {}, locator, origin: characterOrigin(locator),
+                    ordinal: existing?.ordinal ?? nextOrdinal };
+                if (index < 0)
+                    entries.push(entry);
+                else
+                    entries[index] = entry;
+                const directory = freezeAuthorWorldbookDataV1({ schemaVersion: 1, encoding: 'author-character-directory-v1',
+                    profileId: profile.profileId, entries, nextOrdinal: nextOrdinal + (index < 0 ? 1 : 0) });
+                deps.characterDirectoryChanging?.();
+                await putExact(characterDirectoryKey, directory, current, true);
+            }
+            catch (error) {
+                // Registration was published first. Let the next reader recover it
+                // from the canonical records even if this Source is never reopened.
+                characterDirectoryReady = undefined;
+                deps.characterDirectoryChanging?.();
+                throw error;
+            }
         });
+        const settled = upsert.catch(() => { }).finally(() => {
+            if (characterDirectoryWriting === settled)
+                characterDirectoryWriting = undefined;
+        });
+        characterDirectoryWriting = settled;
+        await upsert;
     }
     async function characterIdentity(locator, current) {
         const key = characterKey(profile.profileId, locator);
@@ -286,9 +404,10 @@ export function createRoleplayAuthorContextV1(deps) {
     }
     /** Core holds the real Source FIFO. An unfinished adoption must finish this
      * registration before any old editor or current material can proceed. */
-    async function ensureSource(captured, current) {
+    async function ensureSource(captured, current, sourceCurrent = () => deps.current(captured.source)) {
         const source = captured.source, locator = sourceLocator(source), existing = readRegistration(locator);
-        const live = () => current() && deps.current(source);
+        const live = () => current() && sourceCurrent();
+        await publishCharacterMetadata(captured, live);
         if (existing) {
             await refreshCharacter(captured, existing.registration, live);
             return existing;
@@ -417,7 +536,10 @@ export function createRoleplayAuthorContextV1(deps) {
         return publishRegistration(locator, frozen.characterId, characterBinding, primary, adopted?.registration ?? null, frozen.additional, operationId, current);
     }
     return { ensureSource, capture, captureBindings, captureCompilation, captureAuthorData, resolveFrozenBook, forkBookId, freezeFork, installFork,
-        readyCharacters, characters, resolveCharacter, refreshCharacter, hasCharacterRegistration,
+        releaseSession: (sessionId) => { currentCaptures.delete(sessionId); },
+        readyCharacters: (current) => initializeCharacterDirectory(current),
+        characterCandidates, characters, resolveCharacter, refreshCharacter, hasCharacterRegistration,
+        readCharacterMetadata, captureCharacterMetadata,
         registeredExtensions, registerExtensions, registerMetadataExtension,
         readRegisteredOrigin: readRegistration,
         readRegistration: (source) => readRegistration(sourceLocator(source)) };

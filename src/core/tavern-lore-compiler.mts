@@ -654,7 +654,8 @@ function compileAbsentBook(input:TavernLoreCompilationInputV1,profile:CompilerPr
   const plan={...body,planSha256:recordSha256(body)}
   return compiledOutput({kind:'compiled',plan,diagnostics},profile)
 }
-function compile(input:TavernLoreCompilationInputV1,profile:CompilerProfile):Extract<TavernLoreCompilationV1,{kind:'compiled'}> {
+function compile(input:TavernLoreCompilationInputV1,profile:CompilerProfile,
+  bindCatalogSource=false):Extract<TavernLoreCompilationV1,{kind:'compiled'}> {
   const {book,source}=input,budget=profile.outputCap?new OutputBudget():undefined,diagnostics:TavernLoreDiagnosticV1[]=[]
   if(book===null)return compileAbsentBook(input,profile)
   const overlay=input.currentNativeOverlay,membership=input.currentNativeMembership,
@@ -885,6 +886,9 @@ function compile(input:TavernLoreCompilationInputV1,profile:CompilerProfile):Ext
       'bounded-regex-and-macro-template-evaluators','deterministic-probability-and-group-selector',
       'branch-scoped-timed-effects-and-recursion-frontier','real-tokenizer-budget-and-placement-adapter'],
     diagnosticsSha256:recordSha256(diagnostics)}
+  // Catalog consumers publish the content and its source binding separately.
+  // Only the standalone compiler publishes a digest of the whole plan body.
+  if(bindCatalogSource&&catalog)return catalogCompilation(body,source,diagnostics)
   const plan={...body,planSha256:recordSha256(body)}
   return compiledOutput({kind:'compiled',plan,diagnostics},profile)
 }
@@ -900,15 +904,16 @@ export function compileTavernLoreBookV1(input:unknown):TavernLoreCompilationV1 {
 }
 const catalogCompilations=new WeakMap<AuthorWorldbookCaptureV1['membership'],
   Map<string,Extract<TavernLoreCompilationV1,{kind:'compiled'}>>>()
-function catalogCompilation(result:Extract<TavernLoreCompilationV1,{kind:'compiled'}>,
-  source:TavernLoreCatalogBookSourceReferenceV1) {
+function catalogCompilation(plan:Omit<TavernLorePlanV1,'planSha256'>&{readonly planSha256?:string},
+  source:TavernLoreCatalogBookSourceReferenceV1,diagnostics:readonly TavernLoreDiagnosticV1[]) {
   const {planSha256:_planHash,source:_oldSource,sourceReferenceSha256:_oldSourceHash,
-    catalogContentPlanSha256:previousContentHash,...content}=result.plan,
-    catalogContentPlanSha256=previousContentHash??recordSha256(content),sourceReferenceSha256=recordSha256(source),
+    catalogContentPlanSha256:previousContentHash,...content}=plan,
+    catalogContentPlanSha256=previousContentHash??recordSha256(content),
+    sourceReferenceSha256=plan.source===source?plan.sourceReferenceSha256:recordSha256(source),
     planSha256=recordSha256({encoding:'author-worldbook-semantic-plan-binding-v1',
       sourceReferenceSha256,catalogContentPlanSha256})
   return compiledOutput({kind:'compiled',plan:{...content,source,sourceReferenceSha256,
-    catalogContentPlanSha256,planSha256},diagnostics:result.diagnostics},compilerProfiles.O3)
+    catalogContentPlanSha256,planSha256},diagnostics},compilerProfiles.O3)
 }
 /** Catalog already admitted the membership and immutable content refs. Compile
  * that book once, independently of the chat which later binds it. */
@@ -923,9 +928,9 @@ export function compileAuthorWorldbookV1(book:AuthorWorldbookCaptureV1):Extract<
       profileId,bookId,name:book.name,contentRef,metadataRef,
       sourceSnapshotSha256:recordSha256({profileId,bookId,contentRef,metadataRef}),
       bookPointer:`/books/${token(bookId)}`,sourceFormat:'author-worldbook'},
-    compiled=previous??compile({schemaVersion:1,encoding:'st-character-book-compilation-input-v1',source,
-      book:{...book.bookData,entries:[]},currentNativeMembership:book.membership},compilerProfiles.O3),
-    result=catalogCompilation(compiled,source)
+    result=previous?catalogCompilation(previous.plan,source,previous.diagnostics)
+      :compile({schemaVersion:1,encoding:'st-character-book-compilation-input-v1',source,
+        book:{...book.bookData,entries:[]},currentNativeMembership:book.membership},compilerProfiles.O3,true)
   byBook.set(bookId,result)
   return result
 }
@@ -952,6 +957,11 @@ export function composeAuthorWorldbooksV1(consumerSource:TavernLoreImportSourceR
       diagnostics.push(...book.diagnostics.map(row=>({...row,
         entryOrdinal:row.entryOrdinal===null?null:row.entryOrdinal+entryOffset})))
       for(const entry of book.plan.entries) {
+        if(entry.bookId===book.plan.bookId&&entry.localOrdinal===entry.ordinal&&entry.ordinal===entries.length
+          &&(diagnosticOffset===0||entry.diagnosticIndexes.length===0)){
+          entries.push(entry)
+          continue
+        }
         const {entryPlanSha256:_hash,...original}=entry,
           body={...original,bookId:book.plan.bookId,localOrdinal:entry.ordinal,ordinal:entries.length,
             diagnosticIndexes:entry.diagnosticIndexes.map(index=>index+diagnosticOffset)}
@@ -1068,12 +1078,10 @@ export function validateTavernLoreCompilationV1(input:unknown):Extract<TavernLor
     if(!matchesCompilationData(input,rebuilt))fail('LORE_PLAN_RECOMPUTATION_MISMATCH')
     return rebuilt
   }
-  const compiled=compile(validateInput({schemaVersion:1,encoding:'st-character-book-compilation-input-v1',
+  const rebuilt=compile(validateInput({schemaVersion:1,encoding:'st-character-book-compilation-input-v1',
     source:plan.source?.value,book:plan.rawBook?.value,
     ...(plan.currentNativeOverlay?{currentNativeOverlay:plan.currentNativeOverlay.value}:{}),
-    ...(plan.currentNativeMembership?{currentNativeMembership:plan.currentNativeMembership.value}:{})},profile),profile)
-  const rebuilt=sourceEncoding==='author-worldbook-source-reference-v1'
-    ?catalogCompilation(compiled,compiled.plan.source as TavernLoreCatalogBookSourceReferenceV1):compiled
+    ...(plan.currentNativeMembership?{currentNativeMembership:plan.currentNativeMembership.value}:{})},profile),profile,true)
   if(!matchesCompilationData(input,rebuilt))fail('LORE_PLAN_RECOMPUTATION_MISMATCH')
   return rebuilt
 }
