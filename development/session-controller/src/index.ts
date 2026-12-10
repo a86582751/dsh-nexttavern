@@ -52,6 +52,9 @@ import type {
   SessionPageRequest,
   SessionPromptRequest,
   SessionPromptValue,
+  SessionPurgeArchivedConversationRequest,
+  SessionPurgeArchivedConversationValue,
+  TavernArchivePurgeService,
   SessionRenameRequest,
   SessionRenameValue,
   SessionSearchRequest,
@@ -72,6 +75,13 @@ export type {BeforeForkPublish,ForkReservation,BeforeFirstForkPublish,ForkBefore
   ForkBeforeFirstReservation,OrdinaryForkPreparation} from './fork-reservation.js'
 export { ApiSessionNotFound } from './agent.js'
 export { SessionFileReferences, SessionSkillCatalog } from '@deepseek-ai/dsh-api-session-controller'
+
+const archivePurgeRefusals = new Set([
+  'ARCHIVE_PURGE_NOT_ARCHIVED',
+  'ARCHIVE_PURGE_UNAVAILABLE',
+  'ARCHIVE_PURGE_EXTERNAL_SOURCE',
+  'ARCHIVE_PURGE_BUSY',
+])
 
 // Session Remotes use the same request resource rule as the official controller.
 function resolveSessionResource({ args, parameters }: TypertResourceResolveInput): SessionId | undefined {
@@ -232,6 +242,15 @@ export class SessionController extends TypertRemoteService {
    */
   resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult> {
     return this.agents.resolveAgent(sessionId)
+  }
+
+  withBorrowedAgent<Result>(sessionId: SessionId,
+    work: (result: ApiSessionAgentResult) => Promise<Result>): Promise<Result> {
+    return this.agents.withBorrowedAgent(sessionId, work)
+  }
+
+  retainBorrowedAgent(sessionId: SessionId): Promise<void> | undefined {
+    return this.agents.retainBorrowedAgent(sessionId)
   }
 
   /**
@@ -425,6 +444,41 @@ export class SessionController extends TypertRemoteService {
     return this.commands.rename(request)
   }
 
+  /** Permanently delete the archived conversation selected by its member ID. */
+  @Remote('purgeArchivedConversation')
+  async purgeArchivedConversation(
+    request: SessionPurgeArchivedConversationRequest,
+  ): Promise<SessionPurgeArchivedConversationValue> {
+    if (this.ctx.invocation?.peer.principal.kind !== 'owner') {
+      throw new RemoteError('remote-access/denied', 'Only the Host owner can permanently delete a conversation.', {
+        action: 'session/purgeArchivedConversation',
+        reason: 'no-allow',
+      })
+    }
+    const purge = this.ctx.get('tavernArchivePurge') as TavernArchivePurgeService | undefined
+    if (!purge) throw new RemoteError('session/purge-unavailable', 'Permanent conversation deletion is unavailable.', {})
+    try {
+      await purge.purge(request.sessionId)
+    } catch (error) {
+      const reason = error instanceof Error && archivePurgeRefusals.has(error.message)
+        ? error.message : undefined
+      throw new RemoteError('session/purge-failed', 'Permanent conversation deletion did not finish.',
+        reason === undefined ? {} : {reason}, {cause: error})
+    }
+    return {ok: true}
+  }
+
+  /** Release this controller's exact Agent before the backend takes the write lease. */
+  closeForArchivedPurge(sessionId: SessionId): Promise<void> {
+    return this.agents.closeForArchivedPurge(sessionId)
+  }
+
+  /** Cold Sessions never emit session/disposed. The next list is read from
+   * the persisted corpus, while this notification removes the current row. */
+  publishArchivedPurgeRemoval(sessionId: SessionId): void {
+    this.ctx.emit('api-session/removed', sessionId)
+  }
+
   /**
    * Fork one cold-readable exact event prefix into a new Session. An omitted
    * boundary selects the latest completed-turn prefix; an open cut receives
@@ -434,7 +488,7 @@ export class SessionController extends TypertRemoteService {
    */
   @Remote('fork')
   fork(request: SessionForkRequest): Promise<SessionForkValue> {
-    return this.commands.fork(request)
+    return this.agents.withForkSource(request.sessionId, () => this.commands.fork(request))
   }
 
   /** Local product preparation, retaining the ordinary Native event cut. */
@@ -445,13 +499,13 @@ export class SessionController extends TypertRemoteService {
   /** Reserve lineage before native publication; deliberately not a Remote endpoint. */
   forkPrepared(request: SessionForkRequest, beforePublish: BeforeForkPublish): Promise<SessionForkValue> {
     if (typeof beforePublish !== 'function') throw new TypeError('forkPrepared requires a reservation callback')
-    return this.commands.fork(request, beforePublish)
+    return this.agents.withForkSource(request.sessionId, () => this.commands.fork(request, beforePublish))
   }
 
   /** Reserve a genuine zero-inherited fork and retain its identity on Host retry. */
   forkBeforeFirstPrepared(request: ForkBeforeFirstRequest, beforePublish: BeforeFirstForkPublish): Promise<SessionForkValue> {
     if (typeof beforePublish !== 'function') throw new TypeError('forkBeforeFirstPrepared requires a reservation callback')
-    return this.commands.forkBeforeFirstPrepared(request, beforePublish)
+    return this.agents.withForkSource(request.sessionId, () => this.commands.forkBeforeFirstPrepared(request, beforePublish))
   }
 
   /**

@@ -10,8 +10,8 @@ import { Context } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
 import { createSessionFormatCatalogWithChildren, SessionFormatUnsupportedMigrationError, sessionFormatCatalog, } from 'dsh-nexttavern-session-format/catalog';
 import { readdirSync } from 'node:fs';
-import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { open, mkdir, readdir, realpath, link, lstat, readFile, rm, stat, truncate } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { scheduler } from 'node:timers/promises';
 import { createHash, randomBytes } from 'node:crypto';
@@ -33,6 +33,7 @@ import { JsonlGenerationSourceChangedError, JsonlGenerationUnsupportedMigrationE
  */
 const COLD_LOG_MEMO_MAX_ENTRIES = 2;
 const DEFAULT_COMPRESSION = 'zstd';
+const PURGED_CONVERSATION_MARKER = 'session.purged-v1';
 /**
  * Internal scheduling constant, not deployment configuration: balance
  * frame-boundary event-loop yields against `setImmediate` overhead. One frame
@@ -111,6 +112,12 @@ function ownedStoredCut(stored) {
         materialize: () => stored.events };
     returnedStoredCuts.set(result, stored);
     return result;
+}
+function isSessionGenerationArtifact(name) {
+    const generation = name.replace(/\.[a-f0-9]{12}\.tmp$/, '');
+    return parseGenerationLogFilename(generation, 'none') !== undefined
+        || parseGenerationLogFilename(generation, 'zstd') !== undefined
+        || /^session\.migration\.[a-f0-9]{16}\.jsonl(?:\.zstd)?\.tmp$/.test(name);
 }
 /** Build the stat-derived best-effort change token shared by full and lightweight reads. */
 function fileRevision(identity) {
@@ -195,6 +202,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     coldLogMemo = new Map();
     /** One joinable decode/migration operation per selected historical Session file revision. */
     migrationPreparations = new Map();
+    purges = new Map();
     constructor(ctx, config) {
         super(ctx);
         this.config = config;
@@ -242,7 +250,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         const inheritedEventCount = SessionLogOffset(options?.inheritedEventCount ?? 0);
         await this.ensureRootEncoding();
         options?.signal?.throwIfAborted();
-        if (this.tracker.hasPending(snapshot.id) || await this.findLog(snapshot.id, options?.signal) !== undefined) {
+        if (this.tracker.hasPending(snapshot.id) || await this.findSessionDirectory(snapshot.id, options?.signal)) {
             throw new SessionAlreadyExistsError(snapshot.id);
         }
         options?.signal?.throwIfAborted();
@@ -264,6 +272,8 @@ class JsonlSessionPersistence extends SessionPersistence {
         options?.signal?.throwIfAborted();
         await this.ensureRootEncoding();
         options?.signal?.throwIfAborted();
+        if (this.purges.has(id))
+            throw new SessionPersistenceNotFoundError(id);
         const pending = this.tracker.pendingOf(id);
         if (access === 'read') {
             if (pending !== undefined) {
@@ -278,6 +288,8 @@ class JsonlSessionPersistence extends SessionPersistence {
                     throw error;
                 stored = await this.requireStoredLog(id, options?.signal);
             }
+            if (this.purges.has(id))
+                throw new SessionPersistenceNotFoundError(id);
             let state;
             if (stored.status === 'prepared') {
                 state = {
@@ -343,6 +355,79 @@ class JsonlSessionPersistence extends SessionPersistence {
                 throw new AggregateError([failure, releaseFailure], `session "${id}": write open failed and its lock release failed`);
             }
             throw failure;
+        }
+    }
+    /** Internal capability. The caller owns the irreversible archive action and
+     * has already proved that no retained conversation depends on this member. */
+    purgeArchivedConversation(id) {
+        const pending = this.purges.get(id);
+        if (pending)
+            return pending;
+        const operation = this.purgeSessionData(id).finally(() => this.purges.delete(id));
+        this.purges.set(id, operation);
+        return operation;
+    }
+    async purgeSessionData(id) {
+        this.tracker.claimWrite(id);
+        let lease;
+        try {
+            await this.ensureRootEncoding();
+            const found = await this.findSessionDirectory(id);
+            if (!found)
+                return;
+            const { dir } = found;
+            const expected = join(await realpath(this.root), basename(dirname(dir)), basename(dir));
+            if (await realpath(dir) !== expected)
+                throw new Error('SESSION_PURGE_UNSAFE_DIRECTORY');
+            lease = await this.acquireLease(id, undefined, dir);
+            const current = await this.resolveGenerationInDirectory(dir);
+            if (current === undefined)
+                return;
+            const marker = join(dir, PURGED_CONVERSATION_MARKER);
+            const identity = id + '\n';
+            if (current === 'purged') {
+                const stored = await lstat(marker);
+                if (!stored.isFile() || stored.size !== Buffer.byteLength(identity)
+                    || await readFile(marker, 'utf8') !== identity)
+                    throw new Error('SESSION_PURGE_MARKER_INVALID');
+            }
+            else if (!await this.readGenerationHeader(current, id)) {
+                throw new Error('SESSION_PURGE_SOURCE_UNAVAILABLE');
+            }
+            const artifacts = (await readdir(dir, { withFileTypes: true }))
+                .filter(entry => isSessionGenerationArtifact(entry.name));
+            if (artifacts.some(entry => !entry.isFile()))
+                throw new Error('SESSION_PURGE_UNSAFE_ARTIFACT');
+            // Publish an irreversible marker before deleting any generation. The
+            // same lease covers retries, and the directory/lock remain in place.
+            if (current !== 'purged') {
+                const stage = await this.writeSyncedTempFile(marker, identity);
+                try {
+                    if (process.platform === 'win32')
+                        await publishNewFileWin32(stage, marker);
+                    else
+                        await link(stage, marker);
+                }
+                finally {
+                    await rm(stage, { force: true });
+                }
+            }
+            if (process.platform !== 'win32')
+                await this.syncDirPosix(dir);
+            this.coldLogMemo.delete(id);
+            this.migrationPreparations.delete(id);
+            for (const entry of artifacts)
+                await rm(join(dir, entry.name), { force: true });
+            if (process.platform !== 'win32')
+                await this.syncDirPosix(dir);
+        }
+        finally {
+            try {
+                await lease?.release();
+            }
+            finally {
+                this.tracker.releaseClaim(id);
+            }
         }
     }
     /**
@@ -944,7 +1029,7 @@ class JsonlSessionPersistence extends SessionPersistence {
             for (const dir of await this.listSessionDirs(project, signal)) {
                 signal?.throwIfAborted();
                 const selected = await this.resolveGenerationInDirectory(dir, signal);
-                if (selected !== undefined)
+                if (selected !== undefined && selected !== 'purged')
                     sources.push(selected);
             }
         }
@@ -1335,6 +1420,12 @@ class JsonlSessionPersistence extends SessionPersistence {
             throw error;
         }
         signal?.throwIfAborted();
+        const marker = entries.find(entry => entry.name === PURGED_CONVERSATION_MARKER);
+        if (marker) {
+            if (!marker.isFile())
+                throw new Error('SESSION_PURGE_MARKER_INVALID');
+            return 'purged';
+        }
         const generations = [];
         const opposite = [];
         for (const entry of entries) {
@@ -1360,6 +1451,10 @@ class JsonlSessionPersistence extends SessionPersistence {
     }
     /** Find the unique authoritative generation for an id across project directories. */
     async findLog(id, signal) {
+        const found = await this.findSessionDirectory(id, signal);
+        return found?.selected === 'purged' ? undefined : found?.selected;
+    }
+    async findSessionDirectory(id, signal) {
         const matches = [];
         for (const project of await this.listProjectDirs(signal)) {
             signal?.throwIfAborted();
@@ -1368,7 +1463,7 @@ class JsonlSessionPersistence extends SessionPersistence {
             const dir = join(project, encodeSegment(id));
             const selected = await this.resolveGenerationInDirectory(dir, signal);
             if (selected !== undefined)
-                matches.push(selected);
+                matches.push({ dir, selected });
         }
         if (matches.length > 1) {
             throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`);

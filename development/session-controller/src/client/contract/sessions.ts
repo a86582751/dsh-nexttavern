@@ -18,6 +18,13 @@ import type { SessionReferenceSource } from '../index.js'
 
 export type { AgentContext } from '../scope.js'
 
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /** The Client already knows the durable ordinary child. Title changes follow separately. */
+    'session-controller/client-forked'(sessionId: SessionId): void
+  }
+}
+
 /** Known Session identity or durable direct-parent subagent address; an address owns no lifetime. */
 export type SessionTarget = SessionId | SubagentAddress
 

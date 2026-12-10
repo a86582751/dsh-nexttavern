@@ -2,6 +2,7 @@
 import { typertOwnedValue } from '@deepseek-ai/dsh-typert-protocol';
 import { createSessionControlStream } from './transport.js';
 import { ClientSessions } from './sessions/service.js';
+import { archivedConversationPurgeRemote } from '../purge-remote.js';
 export { createSessionControlStream, SessionEventStream, SESSION_SEARCH_RESULT_LIMIT, SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS, } from './transport.js';
 export { createScope, scopeOf } from './scope.js';
 export { SessionCreateError, SessionForkError } from './sessions/service.js';
@@ -21,7 +22,8 @@ export const inject = [
  * Install Client Session state and its reconnecting control stream.
  * @param ctx - Client Cordis context.
  */
-export function apply(ctx) {
+export async function apply(ctx) {
+    await ctx.remote.$mount(archivedConversationPurgeRemote);
     const remotes = ctx.remote;
     const connection = ctx.get('connection');
     const sessions = new ClientSessions(ctx, remotes);

@@ -106,6 +106,12 @@ import { SessionMediaReferences } from './media-references.js';
 import { ArchivedSessionGate } from './archived-session-gate.js';
 export { ApiSessionNotFound } from './agent.js';
 export { SessionFileReferences, SessionSkillCatalog } from '@deepseek-ai/dsh-api-session-controller';
+const archivePurgeRefusals = new Set([
+    'ARCHIVE_PURGE_NOT_ARCHIVED',
+    'ARCHIVE_PURGE_UNAVAILABLE',
+    'ARCHIVE_PURGE_EXTERNAL_SOURCE',
+    'ARCHIVE_PURGE_BUSY',
+]);
 // Session Remotes use the same request resource rule as the official controller.
 function resolveSessionResource({ args, parameters }) {
     const direct = parameters.find(parameter => parameter.name === 'sessionId' || parameter.wire === 'sessionId');
@@ -140,6 +146,7 @@ let SessionController = (() => {
     let _openWorkspacePath_decorators;
     let _workspacePathApplications_decorators;
     let _rename_decorators;
+    let _purgeArchivedConversation_decorators;
     let _fork_decorators;
     let _prompt_decorators;
     let _attachment_decorators;
@@ -162,6 +169,7 @@ let SessionController = (() => {
             _openWorkspacePath_decorators = [Remote('openWorkspacePath')];
             _workspacePathApplications_decorators = [Remote('workspacePathApplications')];
             _rename_decorators = [Remote('rename')];
+            _purgeArchivedConversation_decorators = [Remote('purgeArchivedConversation')];
             _fork_decorators = [Remote('fork')];
             _prompt_decorators = [Remote('prompt')];
             _attachment_decorators = [Remote('attachment')];
@@ -181,6 +189,7 @@ let SessionController = (() => {
             __esDecorate(this, null, _openWorkspacePath_decorators, { kind: "method", name: "openWorkspacePath", static: false, private: false, access: { has: obj => "openWorkspacePath" in obj, get: obj => obj.openWorkspacePath }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _workspacePathApplications_decorators, { kind: "method", name: "workspacePathApplications", static: false, private: false, access: { has: obj => "workspacePathApplications" in obj, get: obj => obj.workspacePathApplications }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _rename_decorators, { kind: "method", name: "rename", static: false, private: false, access: { has: obj => "rename" in obj, get: obj => obj.rename }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _purgeArchivedConversation_decorators, { kind: "method", name: "purgeArchivedConversation", static: false, private: false, access: { has: obj => "purgeArchivedConversation" in obj, get: obj => obj.purgeArchivedConversation }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _fork_decorators, { kind: "method", name: "fork", static: false, private: false, access: { has: obj => "fork" in obj, get: obj => obj.fork }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _prompt_decorators, { kind: "method", name: "prompt", static: false, private: false, access: { has: obj => "prompt" in obj, get: obj => obj.prompt }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _attachment_decorators, { kind: "method", name: "attachment", static: false, private: false, access: { has: obj => "attachment" in obj, get: obj => obj.attachment }, metadata: _metadata }, null, _instanceExtraInitializers);
@@ -320,6 +329,12 @@ let SessionController = (() => {
          */
         resolveAgent(sessionId) {
             return this.agents.resolveAgent(sessionId);
+        }
+        withBorrowedAgent(sessionId, work) {
+            return this.agents.withBorrowedAgent(sessionId, work);
+        }
+        retainBorrowedAgent(sessionId) {
+            return this.agents.retainBorrowedAgent(sessionId);
         }
         /**
          * Inspect one attached or persisted Session without activating its Agent.
@@ -487,6 +502,36 @@ let SessionController = (() => {
         rename(request) {
             return this.commands.rename(request);
         }
+        /** Permanently delete the archived conversation selected by its member ID. */
+        async purgeArchivedConversation(request) {
+            if (this.ctx.invocation?.peer.principal.kind !== 'owner') {
+                throw new RemoteError('remote-access/denied', 'Only the Host owner can permanently delete a conversation.', {
+                    action: 'session/purgeArchivedConversation',
+                    reason: 'no-allow',
+                });
+            }
+            const purge = this.ctx.get('tavernArchivePurge');
+            if (!purge)
+                throw new RemoteError('session/purge-unavailable', 'Permanent conversation deletion is unavailable.', {});
+            try {
+                await purge.purge(request.sessionId);
+            }
+            catch (error) {
+                const reason = error instanceof Error && archivePurgeRefusals.has(error.message)
+                    ? error.message : undefined;
+                throw new RemoteError('session/purge-failed', 'Permanent conversation deletion did not finish.', reason === undefined ? {} : { reason }, { cause: error });
+            }
+            return { ok: true };
+        }
+        /** Release this controller's exact Agent before the backend takes the write lease. */
+        closeForArchivedPurge(sessionId) {
+            return this.agents.closeForArchivedPurge(sessionId);
+        }
+        /** Cold Sessions never emit session/disposed. The next list is read from
+         * the persisted corpus, while this notification removes the current row. */
+        publishArchivedPurgeRemoval(sessionId) {
+            this.ctx.emit('api-session/removed', sessionId);
+        }
         /**
          * Fork one cold-readable exact event prefix into a new Session. An omitted
          * boundary selects the latest completed-turn prefix; an open cut receives
@@ -495,7 +540,7 @@ let SessionController = (() => {
          * @returns the new Session identity.
          */
         fork(request) {
-            return this.commands.fork(request);
+            return this.agents.withForkSource(request.sessionId, () => this.commands.fork(request));
         }
         /** Local product preparation, retaining the ordinary Native event cut. */
         registerOrdinaryForkPreparation(prepare) {
@@ -505,13 +550,13 @@ let SessionController = (() => {
         forkPrepared(request, beforePublish) {
             if (typeof beforePublish !== 'function')
                 throw new TypeError('forkPrepared requires a reservation callback');
-            return this.commands.fork(request, beforePublish);
+            return this.agents.withForkSource(request.sessionId, () => this.commands.fork(request, beforePublish));
         }
         /** Reserve a genuine zero-inherited fork and retain its identity on Host retry. */
         forkBeforeFirstPrepared(request, beforePublish) {
             if (typeof beforePublish !== 'function')
                 throw new TypeError('forkBeforeFirstPrepared requires a reservation callback');
-            return this.commands.forkBeforeFirstPrepared(request, beforePublish);
+            return this.agents.withForkSource(request.sessionId, () => this.commands.forkBeforeFirstPrepared(request, beforePublish));
         }
         /**
          * Admit one prompt after explicitly resuming its Session.

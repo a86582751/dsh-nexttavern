@@ -26,7 +26,8 @@
  * legacy file is never changed or deleted.
  * @module @deepseek-ai/dsh-storage-json/src/per-record-unit
  */
-import { mkdir, readFile, readdir, rename, rm } from 'node:fs/promises';
+import { link, lstat, mkdir, readFile, readdir, rename, rm, unlink } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { StorageError } from '@deepseek-ai/dsh-storage';
 import { fsyncDirectory, writeAtomic } from './atomic.js';
@@ -58,43 +59,49 @@ export async function openPerRecordUnit(descriptor, root, onClose) {
  */
 async function loadPerRecordState(descriptor, dir) {
     const versions = acceptedStamps(descriptor);
-    const state = {
-        version: descriptor.version,
-        global: null,
-        tables: new Map(descriptor.tables.map(table => [table, new Map()])),
-    };
-    let entries;
+    // Tavern snapshots repeat the same long card, lore and prompt text across
+    // rows. Share equal strings while loading this domain. Record objects, their
+    // JSON values and the on-disk format keep their existing ownership.
+    const sharedText = descriptor.name === 'roleplay' ? new Map() : undefined;
+    const state = emptyPerRecordState(descriptor);
+    const layout = await discoverPerRecordLayout(descriptor, dir);
+    if (!layout.tables.length && !layout.global) {
+        await bootstrapLegacyUnit(descriptor, dir, state);
+        return state;
+    }
+    // Serialize tables too, so one loadAll does not overlap record read/parse
+    // buffers across the domain. The returned snapshot still retains every row.
+    for (const table of layout.tables) {
+        await loadTableRecords(state.tables.get(table), versions, join(dir, table), sharedText);
+    }
+    if (layout.global)
+        state.global = (await readRecord(join(dir, 'global.json'), versions)) ?? null;
+    return state;
+}
+function emptyPerRecordState(descriptor) {
+    return { version: descriptor.version, global: null,
+        tables: new Map(descriptor.tables.map(table => [table, new Map()])) };
+}
+async function readDirectory(dir) {
     try {
-        entries = await readdir(dir, { withFileTypes: true });
+        return await readdir(dir, { withFileTypes: true });
     }
     catch (error) {
         if (error.code !== 'ENOENT')
             throw error;
-        // Missing directory = empty unit; the legacy bootstrap below still runs
-        // (the fresh-upgrade shape is exactly an absent new tree).
+        return [];
     }
-    let hasNewState = false;
-    // Serialize tables too, so one loadAll does not overlap record read/parse
-    // buffers across the domain. The returned snapshot still retains every row.
-    for (const entry of entries ?? []) {
-        if (entry.isDirectory()) {
-            const records = state.tables.get(entry.name);
-            if (records !== undefined) {
-                await loadTableRecords(records, versions, join(dir, entry.name));
-                hasNewState = true;
-                continue;
-            }
-        }
-        if (entry.name === 'global.json' && descriptor.hasGlobal) {
-            const global = await readRecord(join(dir, entry.name), versions);
-            if (global !== undefined)
-                state.global = global;
-            hasNewState = true;
-        }
+}
+async function discoverPerRecordLayout(descriptor, dir) {
+    const tables = [];
+    let global = false;
+    for (const entry of await readDirectory(dir)) {
+        if (entry.isDirectory() && descriptor.tables.includes(entry.name))
+            tables.push(entry.name);
+        else if (entry.name === 'global.json' && descriptor.hasGlobal)
+            global = true;
     }
-    if (!hasNewState)
-        await bootstrapLegacyUnit(descriptor, dir, state);
-    return state;
+    return { tables, global };
 }
 /** The version stamps this unit reads as its own: current plus declared compatible versions. */
 function acceptedStamps(descriptor) {
@@ -159,18 +166,51 @@ async function bootstrapLegacyUnit(descriptor, dir, state) {
 /**
  * Read one declared table's record documents into `records`.
  */
-async function loadTableRecords(records, versions, dir) {
-    const files = await readdir(dir, { withFileTypes: true });
-    for (const file of files) {
+async function loadTableRecords(records, versions, dir, sharedText) {
+    for (const key of await candidateRecordKeys(dir)) {
+        const record = await readRecord(join(dir, `${key}.json`), versions);
+        if (record !== undefined)
+            records.set(key, sharedText ? shareRecordText(record, sharedText) : record);
+    }
+}
+async function candidateRecordKeys(dir) {
+    const keys = [];
+    for (const file of await readDirectory(dir)) {
         if (!file.name.endsWith('.json'))
             continue;
         const key = file.name.slice(0, -'.json'.length);
-        if (!SAFE_KEY_RE.test(key))
-            continue;
-        const record = await readRecord(join(dir, file.name), versions);
-        if (record !== undefined)
-            records.set(key, record);
+        if (SAFE_KEY_RE.test(key))
+            keys.push(key);
     }
+    return keys;
+}
+function shareRecordText(record, shared) {
+    function reuse(text) {
+        // Short values do little for resident memory relative to the index size.
+        if (text.length < 256)
+            return text;
+        const previous = shared.get(text);
+        if (previous !== undefined)
+            return previous;
+        shared.set(text, text);
+        return text;
+    }
+    if (typeof record === 'string')
+        return reuse(record);
+    if (record === null || typeof record !== 'object')
+        return record;
+    const pending = [record];
+    while (pending.length) {
+        const row = pending.pop();
+        for (const key of Object.keys(row)) {
+            const value = row[key];
+            if (typeof value === 'string')
+                row[key] = reuse(value);
+            else if (value !== null && typeof value === 'object')
+                pending.push(value);
+        }
+    }
+    return record;
 }
 /** Read one record document; a foreign (unreadable or stale) one reads as absent. */
 async function readRecord(path, versions) {
@@ -210,11 +250,137 @@ export class PerRecordJsonUnit {
         }
         return { tables, global: state.global };
     }
+    /** Discover existing record addresses without opening their document bodies.
+     * Stale or malformed candidate records still read as absent by exact key. */
+    async indexRecords() {
+        this.assertOpen();
+        const { tables, global } = await discoverPerRecordLayout(this.descriptor, this.dir);
+        if (!tables.length && !global) {
+            const state = emptyPerRecordState(this.descriptor);
+            await bootstrapLegacyUnit(this.descriptor, this.dir, state);
+            return { tables: new Map([...state.tables].map(([name, rows]) => [name, [...rows.keys()]])), global: state.global };
+        }
+        const keys = new Map(this.descriptor.tables.map(table => [table, []]));
+        for (const table of tables)
+            keys.set(table, await candidateRecordKeys(this.tableDir(table)));
+        const value = global ? await readRecord(join(this.dir, 'global.json'), acceptedStamps(this.descriptor)) : undefined;
+        return { tables: keys, global: value ?? null };
+    }
+    /** Open an existing document only after its consumer has selected the key. */
+    async readRecord(table, key) {
+        this.assertOpen();
+        assertSafeKey(this.descriptor.name, key);
+        return readRecord(join(this.tableDir(table), `${key}.json`), acceptedStamps(this.descriptor));
+    }
+    readRecordSync(table, key, deleting = false) {
+        this.assertOpen();
+        assertSafeKey(this.descriptor.name, key);
+        const path = join(this.tableDir(table), `${key}.json`);
+        const versions = acceptedStamps(this.descriptor);
+        try {
+            return parseRecord(readFileSync(path, 'utf8'), versions);
+        }
+        catch (error) {
+            if (!deleting || error.code !== 'ENOENT')
+                return undefined;
+            try {
+                return parseRecord(readFileSync(`${path}.deleting`, 'utf8'), versions);
+            }
+            catch {
+                return undefined;
+            }
+        }
+    }
     /** Durably replace one record: its own document, atomically. */
     async putRecord(table, key, value) {
         this.assertOpen();
         assertSafeKey(this.descriptor.name, key);
         await this.tracked(this.writeDocument(join(this.tableDir(table), `${key}.json`), value));
+    }
+    /** Only the unit's ordered writer can publish here. Check physical presence
+     * as well as its in-memory index before the atomic replacement writer. */
+    putRecordIfAbsent(table, key, value) {
+        this.assertOpen();
+        assertSafeKey(this.descriptor.name, key);
+        const path = join(this.tableDir(table), `${key}.json`);
+        return this.tracked((async () => {
+            try {
+                await lstat(path);
+                return false;
+            }
+            catch (error) {
+                if (error.code !== 'ENOENT')
+                    throw error;
+            }
+            try {
+                await this.writeDocument(path, value);
+            }
+            catch (error) {
+                await this.rollbackInsertedDocument(path, error);
+            }
+            return true;
+        })());
+    }
+    /** Publish a second name for an existing document. All later puts replace the inode. */
+    retainRecord(table, sourceKey, targetKey) {
+        this.assertOpen();
+        assertSafeKey(this.descriptor.name, sourceKey);
+        assertSafeKey(this.descriptor.name, targetKey);
+        const dir = this.tableDir(table);
+        return this.tracked(this.linkDocument(dir, sourceKey, targetKey));
+    }
+    async sameRetainedRecord(table, sourceKey, targetKey) {
+        this.assertOpen();
+        assertSafeKey(this.descriptor.name, sourceKey);
+        assertSafeKey(this.descriptor.name, targetKey);
+        const dir = this.tableDir(table);
+        try {
+            const [source, target] = await Promise.all([
+                lstat(join(dir, sourceKey + '.json'), { bigint: true }),
+                lstat(join(dir, targetKey + '.json'), { bigint: true }),
+            ]);
+            return source.isFile() && target.isFile() && source.dev === target.dev && source.ino === target.ino;
+        }
+        catch (error) {
+            if (error.code !== 'ENOENT')
+                throw error;
+            return false;
+        }
+    }
+    async linkDocument(dir, sourceKey, targetKey) {
+        const target = join(dir, targetKey + '.json');
+        try {
+            await link(join(dir, sourceKey + '.json'), target);
+        }
+        catch (error) {
+            // Unsupported volumes and files at their link-count limit use the ordinary writer.
+            const code = error.code;
+            if (code === 'EEXIST')
+                return 'occupied';
+            if (code && ['ENOENT', 'EXDEV', 'EMLINK', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes(code))
+                return 'unavailable';
+            throw error;
+        }
+        try {
+            await fsyncDirectory(dir);
+        }
+        catch (error) {
+            await this.rollbackInsertedDocument(target, error);
+        }
+        return 'linked';
+    }
+    async rollbackInsertedDocument(path, cause) {
+        try {
+            await unlinkIfPresent(path);
+            await fsyncDirectory(dirname(path));
+        }
+        catch (rollbackError) {
+            if (rollbackError.code !== 'ENOENT') {
+                this.unusable = new StorageError('unknown-state', `unit '${this.descriptor.name}' could not restore a failed record insertion; its state is unknown`, { cause: new AggregateError([cause, rollbackError], 'record insertion and rollback failed') });
+                throw this.unusable;
+            }
+        }
+        throw cause;
     }
     /** Durably delete one record. Idempotent: a missing key is a no-op. */
     deleteRecord(table, key) {
@@ -239,6 +405,26 @@ export class PerRecordJsonUnit {
             assertSafeKey(this.descriptor.name, key);
         // Track staging, restoration, and cleanup together so close() drains them.
         await this.tracked(this.removeDocuments(dir, unique));
+    }
+    /** Purge an exact address once its caller has committed a durable purge intent. */
+    async purgeRecord(table, key, removed) {
+        this.assertOpen();
+        assertSafeKey(this.descriptor.name, key);
+        const dir = this.tableDir(table);
+        const path = join(dir, `${key}.json`);
+        await this.tracked((async () => {
+            // Remove any old staging residue first. If that fails, the readable
+            // document is still available to locate the record on retry.
+            await unlinkIfPresent(`${path}.deleting`);
+            await unlinkIfPresent(path);
+            removed();
+            await syncPurgedDirectory(dir);
+        })());
+    }
+    /** Finish a purge when a prior unlink has already removed its discoverable address. */
+    async syncPurgeDirectory(table) {
+        this.assertOpen();
+        await this.tracked(syncPurgedDirectory(this.tableDir(table)));
     }
     /**
      * Remove one batch's documents under a single tracked promise.
@@ -365,5 +551,23 @@ function backupStamp(now) {
 function assertSafeKey(unit, key) {
     if (!SAFE_KEY_RE.test(key)) {
         throw new Error(`unit '${unit}': per-record key '${key}' is not path-safe (must match ${SAFE_KEY_RE})`);
+    }
+}
+async function syncPurgedDirectory(dir) {
+    try {
+        await fsyncDirectory(dir);
+    }
+    catch (error) {
+        if (error.code !== 'ENOENT')
+            throw error;
+    }
+}
+async function unlinkIfPresent(path) {
+    try {
+        await unlink(path);
+    }
+    catch (error) {
+        if (error.code !== 'ENOENT')
+            throw error;
     }
 }

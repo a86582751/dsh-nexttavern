@@ -5,7 +5,7 @@ import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from "./sh
 import { UiWorkspaceService } from "./navigation.js";
 import { createWorkspaceViewStore } from "./stores.js";
 import { WorkspaceBrowser } from "./rows/WorkspaceBrowser.js";
-import { ArchiveSessionMenuItem, ArchiveSessionRowButton, SessionArchiveConfirmDialog } from "./session-actions/ArchiveSession.js";
+import { ArchivedSessionDeleteDialog, ArchivedSessionDeleteMenuItem, ArchiveSessionMenuItem, ArchiveSessionRowButton, SessionArchiveConfirmDialog, } from "./session-actions/ArchiveSession.js";
 import { derive } from "./session-actions/derived.js";
 import { ForkSessionMenuItem } from "./session-actions/ForkSession.js";
 import { PinSessionMenuItem, PinSessionRowButton } from "./session-actions/PinSession.js";
@@ -15,6 +15,19 @@ import { WorkspacePicker, WorkspacePickerFactory } from "./WorkspacePicker.js";
 import { en, zh } from "./locales.js";
 /** Dictionary namespace owned by this plugin. */
 const NS = 'workspace';
+async function deleteArchivedSession(remote, sessionId) {
+    try {
+        const result = await remote.session.purgeArchivedConversation({ sessionId });
+        if (!result.ok)
+            return { ok: false, error: result.error.message };
+        if (result.value.ok === true)
+            return { ok: true };
+    }
+    catch {
+        // Network or response failures use the localized dialog message.
+    }
+    return { ok: false };
+}
 /**
  * Required services (cordis fiber inject). The target slots are declared by
  * the ui-sidebar / ui-conversation applies, whose activation order relative
@@ -24,7 +37,7 @@ const NS = 'workspace';
  * declaration through `slots.inject()` instead of assuming order.
  */
 export const inject = [
-    'slots', 'sessions', 'workspaces', 'locale', 'remote', 'remote.directoryPicker', 'layout', 'shortcuts',
+    'slots', 'sessions', 'workspaces', 'locale', 'remote', 'remote.directoryPicker', 'remote.session', 'layout', 'shortcuts',
 ];
 /**
  * Register the browser and picker once their slot declarations are on the
@@ -80,6 +93,7 @@ export function apply(ctx) {
     // its bound hook.
     const renameRequest = derive(shortcutControls.state, state => state.renameTarget);
     const archiveRequest = createSnapshotStore(null);
+    const archivedSessionDeleteRequest = createSnapshotStore(null);
     const requestSessionRename = shortcutControls.rename;
     const unarchiveSession = (sessionId) => {
         uiWorkspace.unarchiveSession(sessionId).catch((reason) => {
@@ -130,6 +144,30 @@ export function apply(ctx) {
         stopAndArchiveSession: async (sessionId) => {
             await uiWorkspace.archiveSession(sessionId, { stopActivity: true });
             notify({ kind: 'stoppedAndArchived', sessionId });
+        },
+    });
+    const archivedSessionDeleteMenuInjected = () => ({
+        hooks: { archived: archivedSet },
+        requestArchivedSessionDelete: (target) => {
+            if (archivedSessionDeleteRequest.getSnapshot() === null) {
+                archivedSessionDeleteRequest.set({ ...target, status: 'confirm' });
+            }
+        },
+    });
+    const archivedSessionDeleteDialogInjected = () => ({
+        hooks: { archivedSessionDeleteRequest },
+        cancelArchivedSessionDelete: () => {
+            if (archivedSessionDeleteRequest.getSnapshot()?.status !== 'deleting')
+                archivedSessionDeleteRequest.set(null);
+        },
+        confirmArchivedSessionDelete: async () => {
+            const request = archivedSessionDeleteRequest.getSnapshot();
+            if (request === null || request.status === 'deleting')
+                return;
+            const { sessionId, displayTitle } = request;
+            archivedSessionDeleteRequest.set({ sessionId, displayTitle, status: 'deleting' });
+            const result = await deleteArchivedSession(ctx.remote, sessionId);
+            archivedSessionDeleteRequest.set(result.ok ? null : { sessionId, displayTitle, status: 'error', error: result.error });
         },
     });
     const forkInjected = () => ({
@@ -216,6 +254,10 @@ export function apply(ctx) {
         yield ctx.slots.register({ name: 'sidebar.workspaces.session.menu.item', id: 'rename', order: 200, locale: NS, inject: renameInjected }, RenameSessionMenuItem);
         yield ctx.slots.register({ name: 'sidebar.workspaces.session.menu.item', id: 'fork', order: 300, locale: NS, inject: forkInjected }, ForkSessionMenuItem);
         yield ctx.slots.register({ name: 'sidebar.workspaces.session.menu.item', id: 'archive', order: 400, locale: NS, inject: archiveInjected }, ArchiveSessionMenuItem);
+        yield ctx.slots.register({
+            name: 'sidebar.workspaces.session.menu.item', id: 'workspace.delete-archived-session', order: 500, locale: NS,
+            inject: archivedSessionDeleteMenuInjected,
+        }, ArchivedSessionDeleteMenuItem);
     });
     ctx.slots.inject('sidebar.workspaces.session.row.action', function* () {
         yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'archive', order: 100, locale: NS, inject: archiveInjected }, ArchiveSessionRowButton);
@@ -230,6 +272,9 @@ export function apply(ctx) {
         yield ctx.slots.register({
             name: 'shell.overlay', id: 'workspace.session-archive', locale: NS, inject: archiveConfirmInjected,
         }, SessionArchiveConfirmDialog);
+        yield ctx.slots.register({
+            name: 'shell.overlay', id: 'workspace.delete-archived-session', locale: NS, inject: archivedSessionDeleteDialogInjected,
+        }, ArchivedSessionDeleteDialog);
         // The toast shares the browser's viewing store: it reads the archived
         // filter to drop the archived notice's filter action once rows are visible.
         yield ctx.slots.register({

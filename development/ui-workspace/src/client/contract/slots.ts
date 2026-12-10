@@ -25,8 +25,8 @@
  * row of a Session's "..." menu is an entry of
  * `sidebar.workspaces.session.menu.item`, and every hover button at the row's
  * end is an entry of `sidebar.workspaces.session.row.action`. The shipped
- * actions — pin, rename, fork, archive — are ordinary entries this package
- * registers from `apply`, each carrying its own behavior in its own inject
+ * actions — pin, rename, fork, archive, permanent deletion — are ordinary
+ * entries this package registers from `apply`, each carrying its own behavior in its own inject
  * face and reading its own Host state through hooks that face injects, so a
  * client plugin's action lands beside them by `order` and needs nothing from
  * the browser beyond the row identity.
@@ -50,6 +50,7 @@ import type { SessionSearchResultItem } from '@deepseek-ai/dsh-api-session-contr
 import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
 import type { SessionActivity, WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type { SessionId } from 'dsh-nexttavern-native-session/types'
+import type { PresentationGroup } from '../tree.ts'
 import type { ShortcutCatalogEntry } from '@deepseek-ai/dsh-client-shortcuts/client'
 import type { WorkspaceShortcutState } from '../shortcuts.ts'
 import type { createWorkspaceViewStore } from '../stores.ts'
@@ -109,7 +110,7 @@ export interface WorkspaceSlotProps {
 /** Owner share for the optional whole-browser presentation wrapper. */
 export interface WorkspacePresentationProps {
   browserProps: WorkspaceBrowserProps
-  renderDefault: (overrides: Partial<WorkspaceBrowserProps>) => ReactNode
+  renderDefault: (overrides: Partial<WorkspaceBrowserProps> & { presentationGroups?: readonly PresentationGroup[] }) => ReactNode
 }
 
 /**
@@ -162,7 +163,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     /**
      * The rows of one Session's "..." menu, in ascending `order`. ui-workspace
      * registers the shipped rows here — `pin` (100), `rename` (200), `fork`
-     * (300), `archive` (400) — so a plugin row is placed by its own `order`
+     * (300), `archive` (400), and `workspace.delete-archived-session` (500) —
+     * so a plugin row is placed by its own `order`
      * among them. Use a package-namespaced `id`; reusing a shipped id at
      * another `priority` shadows that row. Each entry renders one
      * `role="menuitem"` `<button>` (the shipped rows use ui-primitives'
@@ -408,6 +410,23 @@ export interface SessionArchiveConfirmInjected {
   stopAndArchiveSession: (sessionId: SessionId) => Promise<void>
 }
 
+export type ArchivedSessionDeleteRequest = SessionRowOwnerProps & (
+  | { status: 'confirm' }
+  | { status: 'deleting' }
+  | { status: 'error'; error: string | undefined }
+)
+
+export interface ArchivedSessionDeleteMenuInjected {
+  hooks: { archived: HostObservable<ReadonlySet<SessionId>> }
+  requestArchivedSessionDelete: (target: SessionRowOwnerProps) => void
+}
+
+export interface ArchivedSessionDeleteDialogInjected {
+  hooks: { archivedSessionDeleteRequest: HostObservable<ArchivedSessionDeleteRequest | null> }
+  cancelArchivedSessionDelete: () => void
+  confirmArchivedSessionDelete: () => Promise<void>
+}
+
 /** Fork action share. */
 export interface ForkSessionInjected {
   /** Fork a Session at its last completed turn; the child arrives through the Host list. */
@@ -467,6 +486,11 @@ export type SessionArchiveConfirmProps =
   & PropsLocale<'workspace'>
   & Omit<SessionArchiveConfirmInjected, 'hooks'>
   & PropsHooks<SessionArchiveConfirmInjected['hooks']>
+
+export type ArchivedSessionDeleteDialogProps =
+  PropsRuntime<'shell.overlay'>
+  & PropsLocale<'workspace'>
+  & InjectFace<ArchivedSessionDeleteDialogInjected>
 
 /**
  * Props of the row toast entry in `shell.overlay`. The declared viewing store

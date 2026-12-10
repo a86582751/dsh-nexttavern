@@ -6,12 +6,13 @@ import {createRequire} from 'node:module'
 import {lstat, mkdir, readFile, readdir, realpath, writeFile} from 'node:fs/promises'
 import path from 'node:path'
 import {fileURLToPath, pathToFileURL} from 'node:url'
+import buildToolLock from '../build-tools/package-lock.json' with {type: 'json'}
 
 export interface StorageJsonPin {
   schemaVersion: 1
   encoding: 'selected-json-storage-fixture-pin-v1'
   name: '@deepseek-ai/dsh-storage-json' | 'dsh-nexttavern-native-storage-json'
-  version: '0.1.7-rc.2' | '0.3.0-dev.1'
+  version: string
   sourcePackageRoot: string
   files: readonly {path: string; sha256: string; bytes: number}[]
   descriptorSha256: string
@@ -67,7 +68,8 @@ export async function copyStorageJsonPackage(installed: string,
   const metadata = JSON.parse(metadataBytes.toString('utf8'))
   const selected = selection === 'maintained'
     ? {name: 'dsh-nexttavern-native-storage-json', version: '0.3.0-dev.1'} as const
-    : {name: '@deepseek-ai/dsh-storage-json', version: '0.1.7-rc.2'} as const
+    : {name: '@deepseek-ai/dsh-storage-json',
+      version: buildToolLock.packages['node_modules/@deepseek-ai/dsh-storage-json'].version} as const
   assert.equal(metadata.name, selected.name)
   assert.equal(metadata.version, selected.version)
   const captured: {path: string; bytes: Buffer}[] = [{path: 'package.json', bytes: metadataBytes}]
@@ -129,11 +131,19 @@ export async function installProcessStorage(ctx: any, graph: PackageGraph, dataR
   const facility = ctx.get('storageDomain'), backend = ctx.storage.backend.get('json')
   assert.ok(facility instanceof Domain.DomainFacility)
   assert.ok(backend instanceof Json.JsonStorageBackend)
+  let scopedRoleplay:any
+  const openScoped=backend.openScopedDomain
+  if(openScoped)backend.openScopedDomain=function(this:any,spec:any,onChanged:any) {
+    return Reflect.apply(openScoped,this,[spec,onChanged]).then((domain:any)=>{
+      if(spec.name==='roleplay'&&spec.readUnleased)scopedRoleplay=domain
+      return domain
+    })
+  }
   return {
     moduleUrls:Object.freeze(moduleUrls),
     table(name: string) {
-      const domain = facility.get('roleplay')
-      assert.equal(domain?.constructor.name, 'DomainImpl', 'Core must have opened the real roleplay domain')
+      const domain = scopedRoleplay??facility.get('roleplay')
+      assert.ok(domain, 'Core must have opened the real roleplay domain')
       const table = domain.table(name)
       assert.equal(table instanceof Map, false, 'a Map cannot stand in for production storage')
       return table

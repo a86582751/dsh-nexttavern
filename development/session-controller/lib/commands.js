@@ -55,16 +55,18 @@ var __disposeResources = (this && this.__disposeResources) || (function (Suppres
 import { modelAvailable } from './catalog.js';
 import { CardPngIntakeError, prepareCardPngIntake } from './card-png-intake.js';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { brandString } from '@deepseek-ai/dsh-brand';
 import { AttachmentError } from '@deepseek-ai/dsh-attachment';
 import { ReasoningEffortId, assistantStreamChunks, createUserMessage, freezeMessage, MessageId, } from 'dsh-nexttavern-native-llm';
 import { buildForkSeed } from 'dsh-nexttavern-native-session/fork';
 import { SessionLogOffset, SessionSeq } from 'dsh-nexttavern-native-session';
+import { readNativeAuthorPublicationV1 } from 'dsh-nexttavern-native-session/types';
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query';
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title';
 import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time';
-import { assertNever } from '@deepseek-ai/dsh-util-values';
-import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol';
+import { assertNever, snapshotJsonValue } from '@deepseek-ai/dsh-util-values';
+import { RemoteError, principalOf, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol';
 import { ApiSessionAgentController, ApiSessionCwdConflict, ApiSessionNotFound, ApiSessionPresetConflict, ApiSessionSubagentOwnership, apiSessionSubagentOwnershipError, hasApiSessionSubagentOwner, inspectApiSession, } from './agent.js';
 function hasPromptContent(content) {
     return content.some(part => part.type !== 'text' || part.text.trim().length > 0);
@@ -166,6 +168,9 @@ export class SessionCommandController {
         if (!native || this.ctx.agents.get(agent.id) !== agent || !registration)
             return { kind: 'blocked', code: 'USER_SOURCE_OWNER_UNAVAILABLE' };
         const content = [{ type: 'text', text: input.text }], id = MessageId(`author-user:${input.operationId}`);
+        const messageData = input.messageData === undefined ? undefined : snapshotJsonValue(input.messageData);
+        if (input.messageData !== undefined && !messageData)
+            return { kind: 'blocked', code: 'PUBLISHED_INPUT_MESSAGE_DATA_INVALID' };
         let accepted, result;
         const assertCurrent = () => {
             signal?.throwIfAborted();
@@ -182,6 +187,8 @@ export class SessionCommandController {
             const message = previous[0], raw = message?.sourceMaterial?.rawSource ?? message?.content;
             if (previous.length !== 1 || !message || message.id !== id || raw?.length !== 1 || raw[0]?.type !== 'text' || raw[0].text !== input.text)
                 throw Error('PUBLISHED_INPUT_OPERATION_CONFLICT');
+            if (!isDeepStrictEqual(readNativeAuthorPublicationV1(message.source)?.messageData, messageData))
+                throw Error('PUBLISHED_INPUT_OPERATION_CONFLICT');
             accepted = message;
             return true;
         };
@@ -191,7 +198,7 @@ export class SessionCommandController {
             const message = accepted ? { ...accepted, source: { kind: 'user' } } :
                 { id, role: 'user', source: { kind: 'user' }, content: prepared.content, ...prepared.material ? { sourceMaterial: prepared.material } : {} };
             result = await native.appendPublishedUserInput({ operationId: input.operationId, producer: input.producer, origin: input.origin,
-                messages: [message], assertCurrent });
+                messages: [message], ...messageData ? { messageData } : {}, assertCurrent });
         }, alreadyAccepted);
         return result;
     }
@@ -432,8 +439,9 @@ export class SessionCommandController {
         }
     }
     async publishFork(source, seed, cut, childId, composition, workspace, afterCreate) {
+        this.agents.assertAvailable(childId);
         try {
-            await this.ctx.agents.create({
+            this.agents.retainOwnedHandle(await this.ctx.agents.create({
                 sessionId: childId,
                 seed,
                 inheritedEventCount: cut,
@@ -447,7 +455,7 @@ export class SessionCommandController {
                 },
                 agentOptions: this.agents.agentOptions(),
                 setup: composition.setup,
-            });
+            }));
         }
         catch (error) {
             throw new RemoteError('gateway/internal', `failed to fork session "${source.id}": ${String(error)}`, {});
@@ -485,10 +493,12 @@ export class SessionCommandController {
         const agent = await this.resolveAgent(request.sessionId);
         if (hasPromptRequest(agent, request.requestId))
             return { accepted: true };
+        const principal = principalOf(this.ctx.invocation);
         const source = {
             kind: 'user',
             rpcId: request.requestId,
             ...(clientTimeZone === undefined ? {} : { clientTimeZone }),
+            ...(principal === undefined ? {} : { principal }),
         };
         const admission = resolvePromptFileReceipts(request.content, receiptId => this.ctx.fileUploads.resolve(agent, receiptId));
         const hasImage = admission.content.some(part => part.type === 'image');
@@ -633,13 +643,16 @@ export class SessionCommandController {
         }
         switch (request.action.kind) {
             case 'edit':
-                await this.admitUserSource(agent, request.action.content, message.source, true, signal, result => {
+                const principal = principalOf(this.ctx.invocation);
+                const source = principal !== undefined && message.source.kind === 'user' && 'rpcId' in message.source
+                    ? { ...message.source, principal } : message.source;
+                await this.admitUserSource(agent, request.action.content, source, true, signal, result => {
                     const current = target === 'next-turn' ? agent.inbox.nextTurn : agent.inbox.nextStep;
                     if (this.ctx.agents.get(agent.id) !== agent || current.find(row => row.id === request.itemId) !== message) {
                         throw new RemoteError('session/queue-item-not-found', 'queued item changed during source preparation', { itemId: request.itemId });
                     }
                     const { sourceMaterial: _previousMaterial, ...original } = message;
-                    if (!agent.inbox.replace(request.itemId, freezeMessage({ ...original, content: [...result.content],
+                    if (!agent.inbox.replace(request.itemId, freezeMessage({ ...original, source, content: [...result.content],
                         ...result.material ? { sourceMaterial: result.material } : {} }))) {
                         throw new RemoteError('session/queue-item-not-found', 'queued item is no longer pending', { itemId: request.itemId });
                     }

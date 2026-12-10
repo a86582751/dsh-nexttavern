@@ -7,8 +7,8 @@
  * own `single` directory-flow child hole for the composed picker package's
  * client half. WorkspaceBrowser additionally declares the two Session row
  * action lists, and this apply registers the shipped actions — pin, rename,
- * fork, archive — into them the way any client plugin would, each with its
- * own behavior, plus the rename dialog and the row-action notice into
+ * fork, archive, permanent deletion — into them the way any client plugin
+ * would, each with its own behavior, plus the dialogs and the row-action notice into
  * `shell.overlay` (see the contract module doc). It also declares two
  * Session-row seats: the leading decoration a row renders only while its own
  * primary state is idle, and the section the row's hover card renders between
@@ -16,7 +16,7 @@
  * packages/client/AGENTS.md.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import type { RemoteHostFacts } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ClientRemote, RemoteHostFacts, RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {
   IWorkspaces, SessionActivity, WorkspaceArchiveError, WorkspaceSnapshot,
@@ -35,6 +35,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 // Type-only: pulls the Session root standard-hook merge.
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import {
+  type ArchivedSessionDeleteDialogInjected, type ArchivedSessionDeleteMenuInjected, type ArchivedSessionDeleteRequest,
   type ArchiveSessionInjected, type DirectoryFlowSlotName, type ForkSessionInjected, menuOpenStateFactory, type PinSessionInjected,
   type SessionArchiveConfirmInjected, type SessionArchiveConfirmRequest,
   type RenameSessionInjected, type RowToast, type RowToastInjected, type RowToastState, type SessionRenameDialogInjected,
@@ -44,7 +45,10 @@ import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './sh
 import { UiWorkspaceService } from './navigation.ts'
 import { createWorkspaceViewStore } from './stores.ts'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
-import { ArchiveSessionMenuItem, ArchiveSessionRowButton, SessionArchiveConfirmDialog } from './session-actions/ArchiveSession.tsx'
+import {
+  ArchivedSessionDeleteDialog, ArchivedSessionDeleteMenuItem,
+  ArchiveSessionMenuItem, ArchiveSessionRowButton, SessionArchiveConfirmDialog,
+} from './session-actions/ArchiveSession.tsx'
 import { derive } from './session-actions/derived.ts'
 import { ForkSessionMenuItem } from './session-actions/ForkSession.tsx'
 import { PinSessionMenuItem, PinSessionRowButton } from './session-actions/PinSession.tsx'
@@ -81,8 +85,28 @@ declare module '@deepseek-ai/dsh-api-session-controller/client' {
   }
 }
 
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface TypertRemoteNamespace$73657373696f6e {
+    purgeArchivedConversation(request: { sessionId: SessionId }): Promise<RemoteResult<{ ok: true }>>
+  }
+}
+
 /** Dictionary namespace owned by this plugin. */
 const NS = 'workspace'
+
+async function deleteArchivedSession(
+  remote: ClientRemote,
+  sessionId: SessionId,
+): Promise<{ ok: true } | { ok: false; error?: string }> {
+  try {
+    const result = await remote.session.purgeArchivedConversation({ sessionId })
+    if (!result.ok) return { ok: false, error: result.error.message }
+    if (result.value.ok === true) return { ok: true }
+  } catch {
+    // Network or response failures use the localized dialog message.
+  }
+  return { ok: false }
+}
 
 /**
  * Required services (cordis fiber inject). The target slots are declared by
@@ -93,7 +117,7 @@ const NS = 'workspace'
  * declaration through `slots.inject()` instead of assuming order.
  */
 export const inject = [
-  'slots', 'sessions', 'workspaces', 'locale', 'remote', 'remote.directoryPicker', 'layout', 'shortcuts',
+  'slots', 'sessions', 'workspaces', 'locale', 'remote', 'remote.directoryPicker', 'remote.session', 'layout', 'shortcuts',
 ]
 
 /**
@@ -153,6 +177,7 @@ export function apply(ctx: Context): void {
   // its bound hook.
   const renameRequest = derive(shortcutControls.state, state => state.renameTarget)
   const archiveRequest = createSnapshotStore<SessionArchiveConfirmRequest | null>(null)
+  const archivedSessionDeleteRequest = createSnapshotStore<ArchivedSessionDeleteRequest | null>(null)
   const requestSessionRename = shortcutControls.rename
   const unarchiveSession = (sessionId: SessionId): void => {
     uiWorkspace.unarchiveSession(sessionId).catch((reason: unknown) => {
@@ -206,6 +231,28 @@ export function apply(ctx: Context): void {
     stopAndArchiveSession: async (sessionId) => {
       await uiWorkspace.archiveSession(sessionId, { stopActivity: true })
       notify({ kind: 'stoppedAndArchived', sessionId })
+    },
+  })
+  const archivedSessionDeleteMenuInjected = (): ArchivedSessionDeleteMenuInjected => ({
+    hooks: { archived: archivedSet },
+    requestArchivedSessionDelete: (target) => {
+      if (archivedSessionDeleteRequest.getSnapshot() === null) {
+        archivedSessionDeleteRequest.set({ ...target, status: 'confirm' })
+      }
+    },
+  })
+  const archivedSessionDeleteDialogInjected = (): ArchivedSessionDeleteDialogInjected => ({
+    hooks: { archivedSessionDeleteRequest },
+    cancelArchivedSessionDelete: () => {
+      if (archivedSessionDeleteRequest.getSnapshot()?.status !== 'deleting') archivedSessionDeleteRequest.set(null)
+    },
+    confirmArchivedSessionDelete: async () => {
+      const request = archivedSessionDeleteRequest.getSnapshot()
+      if (request === null || request.status === 'deleting') return
+      const { sessionId, displayTitle } = request
+      archivedSessionDeleteRequest.set({ sessionId, displayTitle, status: 'deleting' })
+      const result = await deleteArchivedSession(ctx.remote, sessionId)
+      archivedSessionDeleteRequest.set(result.ok ? null : { sessionId, displayTitle, status: 'error', error: result.error })
     },
   })
   const forkInjected = (): ForkSessionInjected => ({
@@ -295,6 +342,10 @@ export function apply(ctx: Context): void {
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.menu.item', id: 'rename', order: 200, locale: NS, inject: renameInjected }, RenameSessionMenuItem)
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.menu.item', id: 'fork', order: 300, locale: NS, inject: forkInjected }, ForkSessionMenuItem)
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.menu.item', id: 'archive', order: 400, locale: NS, inject: archiveInjected }, ArchiveSessionMenuItem)
+    yield ctx.slots.register({
+      name: 'sidebar.workspaces.session.menu.item', id: 'workspace.delete-archived-session', order: 500, locale: NS,
+      inject: archivedSessionDeleteMenuInjected,
+    }, ArchivedSessionDeleteMenuItem)
   })
   ctx.slots.inject('sidebar.workspaces.session.row.action', function* () {
     yield ctx.slots.register({ name: 'sidebar.workspaces.session.row.action', id: 'archive', order: 100, locale: NS, inject: archiveInjected }, ArchiveSessionRowButton)
@@ -309,6 +360,9 @@ export function apply(ctx: Context): void {
     yield ctx.slots.register({
       name: 'shell.overlay', id: 'workspace.session-archive', locale: NS, inject: archiveConfirmInjected,
     }, SessionArchiveConfirmDialog)
+    yield ctx.slots.register({
+      name: 'shell.overlay', id: 'workspace.delete-archived-session', locale: NS, inject: archivedSessionDeleteDialogInjected,
+    }, ArchivedSessionDeleteDialog)
     // The toast shares the browser's viewing store: it reads the archived
     // filter to drop the archived notice's filter action once rows are visible.
     yield ctx.slots.register({

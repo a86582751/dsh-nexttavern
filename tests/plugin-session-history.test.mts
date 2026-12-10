@@ -31,6 +31,8 @@ const encoderBuild=await require('esbuild').build({entryPoints:[fileURLToPath(ne
   plugins:[{name:'session-history-native-peers',setup(build){
     build.onResolve({filter:/^dsh-nexttavern-native-session(?:\/|$)/},args=>({
       path:pathToFileURL(nativePeers.require.resolve(args.path)).href,external:true}))
+    build.onResolve({filter:/^@deepseek-ai\/dsh-util-values(?:\/|$)/},args=>({
+      path:pathToFileURL(require.resolve(args.path)).href,external:true}))
   }}]})
 const encoderFile=path.join(encoderDirectory,'input-admission.mjs')
 fs.writeFileSync(encoderFile,encoderBuild.outputFiles[0].contents)

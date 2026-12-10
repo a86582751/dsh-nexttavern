@@ -349,6 +349,7 @@ export class ClientSessions {
             throw new SessionForkError(result.error, opts.sessionId);
         this.projectList();
         const childId = result.value.sessionId;
+        this.rootCtx.emit('session-controller/client-forked', childId);
         if (sourceTitle !== undefined) {
             const renamed = await this.manager.rename(childId, increasedForkTitle(sourceTitle));
             if (!renamed.ok)

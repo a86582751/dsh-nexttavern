@@ -10,6 +10,7 @@ import { createSessionControlStream } from './transport.js'
 import { ClientSessions } from './sessions/service.js'
 import type { SessionRemotes } from './sessions/remotes.js'
 import type {} from '@deepseek-ai/dsh-api-session-controller/remote-events'
+import {archivedConversationPurgeRemote} from '../purge-remote.js'
 
 export {
   createSessionControlStream,
@@ -110,7 +111,8 @@ export const inject = [
  * Install Client Session state and its reconnecting control stream.
  * @param ctx - Client Cordis context.
  */
-export function apply(ctx: Context): void {
+export async function apply(ctx: Context): Promise<void> {
+  await ctx.remote.$mount(archivedConversationPurgeRemote)
   const remotes = ctx.remote as unknown as SessionRemotes
   const connection = ctx.get('connection') as ConnectionHandle
   const sessions = new ClientSessions(ctx, remotes)

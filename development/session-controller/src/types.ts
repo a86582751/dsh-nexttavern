@@ -2,13 +2,36 @@
 export * from '@deepseek-ai/dsh-api-session-controller/types'
 
 import type {ContentBlock,MessageSource} from 'dsh-nexttavern-native-llm'
+import type {NativeAuthorMessageDataV1, SessionId} from 'dsh-nexttavern-native-session/types'
 import type {MessageSourceMaterialV1} from '../../llm/src/types.js'
+
+export interface SessionPurgeArchivedConversationRequest {
+  readonly sessionId: SessionId
+}
+
+export interface SessionPurgeArchivedConversationValue {
+  readonly ok: true
+}
+
+export interface TavernArchivePurgeService {
+  purge(sessionId: string): Promise<void>
+  assertAvailable(sessionId: string): void
+  withForkSource?<Result>(sessionId: string, work: () => Promise<Result>): Promise<Result>
+}
+
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface RemoteErrorDetailsMap {
+    'session/purge-unavailable': Record<string, never>
+    'session/purge-failed': { readonly reason?: string }
+  }
+}
 
 export interface AuthorUserInput {
   readonly operationId:string
   readonly producer:string
   readonly origin:string
   readonly text:string
+  readonly messageData?:NativeAuthorMessageDataV1
   assertCurrent():void
 }
 

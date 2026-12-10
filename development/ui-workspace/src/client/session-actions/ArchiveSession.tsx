@@ -14,9 +14,10 @@ import type {} from '@deepseek-ai/dsh-jobs/view'
 import type {} from '@deepseek-ai/dsh-schedule/client'
 import type {} from '@deepseek-ai/dsh-subagent/client'
 import {
-  Button, IconArchiveOutlineRegular, IconUnarchiveOutlineRegular, MenuItemButton, Modal, Tooltip,
+  Button, IconArchiveOutlineRegular, IconTrashOutlineRegular, IconUnarchiveOutlineRegular, MenuItemButton, Modal, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {
+  ArchivedSessionDeleteDialogProps, ArchivedSessionDeleteMenuInjected,
   ArchiveSessionInjected, SessionArchiveConfirmInjected, SessionArchiveConfirmProps, SessionArchiveConfirmRequest,
   SessionMenuItemProps, SessionRowActionProps,
 } from '../contract/slots.ts'
@@ -44,6 +45,27 @@ export function ArchiveSessionMenuItem({
       }}
     >
       {t(archived ? 'menu.unarchiveSession' : 'menu.archiveSession')}
+    </MenuItemButton>
+  )
+}
+
+export function ArchivedSessionDeleteMenuItem({
+  sessionId, displayTitle, useArchived, useMenuOpenState, requestArchivedSessionDelete, t,
+}: SessionMenuItemProps<ArchivedSessionDeleteMenuInjected>) {
+  const [, setMenuOpen] = useMenuOpenState()
+  const archived = useArchived(set => set.has(sessionId))
+  if (!archived) return null
+  return (
+    <MenuItemButton
+      icon={<IconTrashOutlineRegular size={14} />}
+      danger
+      separatorBefore
+      onSelect={() => {
+        setMenuOpen(false)
+        requestArchivedSessionDelete({ sessionId, displayTitle })
+      }}
+    >
+      {t('menu.deleteArchivedSession')}
     </MenuItemButton>
   )
 }
@@ -147,6 +169,43 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
       </ul>
       {archiving && <div className={browserCss.deleteStatus} role="status">{t('archive.confirm.pending')}</div>}
       {error !== null && <div className={browserCss.renameError} role="alert">{error}</div>}
+    </Modal>
+  )
+}
+
+export function ArchivedSessionDeleteDialog({
+  useArchivedSessionDeleteRequest, cancelArchivedSessionDelete, confirmArchivedSessionDelete, t,
+}: ArchivedSessionDeleteDialogProps) {
+  const request = useArchivedSessionDeleteRequest(pending => pending)
+  if (request === null) return null
+  const deleting = request.status === 'deleting'
+  return (
+    <Modal
+      open
+      onClose={cancelArchivedSessionDelete}
+      closeLabel={t('close')}
+      title={t('archivedSessionDelete.title')}
+      description={t('archivedSessionDelete.desc', { title: request.displayTitle })}
+      footer={(
+        <>
+          <Button variant="outline" disabled={deleting} onClick={cancelArchivedSessionDelete}>{t('cancel')}</Button>
+          <Button
+            variant="outline"
+            className={browserCss.deleteAction}
+            disabled={deleting}
+            onClick={() => { void confirmArchivedSessionDelete() }}
+          >
+            {t(request.status === 'error' ? 'archivedSessionDelete.retry' : 'menu.deleteArchivedSession')}
+          </Button>
+        </>
+      )}
+    >
+      {deleting && <div className={browserCss.deleteStatus} role="status">{t('archivedSessionDelete.pending')}</div>}
+      {request.status === 'error' && (
+        <div className={browserCss.renameError} role="alert">
+          {request.error || t('archivedSessionDelete.failed')}
+        </div>
+      )}
     </Modal>
   )
 }
