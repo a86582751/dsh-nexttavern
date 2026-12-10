@@ -759,9 +759,11 @@ console.log('decision-turn-publication=ok (later turn replaces superseded decisi
   const releaseNativeDataDependencies = await installMvuNativeDataTestDependencies()
   try {
   const { createRoleplayStatus } = await import('../lib/core/roleplay-status.js')
+  const { createRoleplayMvuSchemaMaintenance } = await import('../lib/core/roleplay-mvu-schema-maintenance.js')
+  const { mvuSchemaMaintenanceBasisKey } = await import('../lib/core/roleplay-mvu-schema-maintenance-types.js')
   const { taskCancellation } = await import('../lib/core/roleplay-decision.js')
   const { InlinePending } = await import('../lib/core/tavern-tasks.js')
-  function statusBench({ tables, session, result = () => panel, resolveSelection } = {}) {
+  function statusBench({ tables, session, result = () => panel, resolveSelection, schemaMaintenance } = {}) {
     const T = tables ?? Object.fromEntries(['status','branch','scene','cards','worldbook','rules'].map(name => [name,new Table()]))
     const currentSession = session ?? {id:'status-recovery',header:{agentPreset:'roleplay'},events:[],surface:{nodes:[]},seq:0}
     if (!T.status.has(`${currentSession.id}__spec`)) T.status.set(`${currentSession.id}__spec`,structuredClone(spec))
@@ -770,7 +772,7 @@ console.log('decision-turn-publication=ok (later turn replaces superseded decisi
     const owner=createRoleplayStatus({
       ctx:{get(){},effect(fn){cleanups.push(fn())}},T,
       cfg:{statusRetryMs:60000},DEFAULT_CONFIG:{statusWorkerTimeoutMs:60000},STATUS_SYSTEM:'fixture status',
-      cloneBranchRecord:structuredClone,storyBranchIsActive:()=>true,taskCancellation,
+      cloneBranchRecord:structuredClone,storyBranchIsActive:()=>true,taskCancellation,schemaMaintenance,
       ensureBranch:async()=>{},modelPolicy:{resolve:()=>resolveSelection?resolveSelection(selection):selection},
       sameModelRoute:(a,b)=>a?.provider===b.provider&&a?.model===b.model,
       retrieveWorldbook:async()=>({text:''}),resolveRoute:session=>({session}),
@@ -797,8 +799,46 @@ console.log('decision-turn-publication=ok (later turn replaces superseded decisi
     return {T,session:currentSession,owner,calls,begin,finish,
       panel:()=>owner.selectedStatusRecord(currentSession),
       records:()=>[...T.status.values()].filter(value=>value.trigger?.kind==='turn-end'),
-      recover:()=>Promise.all(owner.recoverStatusObligations(currentSession,'agent/idle')),
+      recover:(admitRecovery,via='agent/idle')=>Promise.all(owner.recoverStatusObligations(currentSession,via,undefined,admitRecovery)),
       dispose:()=>cleanups.reverse().forEach(fn=>fn?.())}
+  }
+  // A reopened schema story is already owned by numerical maintenance. A
+  // missing legacy row at the same address must never start legacy recovery.
+  {
+    const schemaRows=new Table()
+    const schema=createRoleplayMvuSchemaMaintenance({table:schemaRows,work:()=>undefined})
+    const b=statusBench({schemaMaintenance:schema.handles})
+    try {
+      const routeReads=[]
+      for(const turn of [1,2]) {
+        b.begin(turn)
+        const event=b.finish(turn)
+        schemaRows.set(mvuSchemaMaintenanceBasisKey(b.session.id,event.seq),{turn,canonical:{seq:event.seq}})
+      }
+      await b.recover(()=>{routeReads.push('source');return true},'session-resume')
+      assert.deepEqual(routeReads,[],'a settled schema story must not require legacy source admission')
+      assert.equal(b.calls.length,0)
+      assert.deepEqual(b.records(),[])
+    } finally {b.dispose()}
+  }
+  // A genuinely missing legacy row still needs current Source permission.
+  {
+    const b=statusBench()
+    try {
+      b.begin(1);b.finish(1)
+      let checks=0
+      await b.recover(()=>{checks++;return false},'session-resume')
+      assert.equal(checks,1)
+      assert.equal(b.calls.length,0,'management-only input cannot start recovery over old prose')
+      assert.equal(b.panel(),null)
+      await b.recover(()=>{checks++;return true},'session-resume')
+      assert.equal(checks,2)
+      assert.equal(b.calls.length,1)
+      assert.equal(b.panel().turnId,1)
+      await b.recover(()=>{checks++;return true},'session-resume')
+      assert.equal(checks,2,'a matching published result needs no new source admission')
+      assert.equal(b.calls.length,1)
+    } finally {b.dispose()}
   }
   // An earlier pending task must stay untouched once a newer panel settles
   // the prefix. Both durable results come from the real transaction.
@@ -908,7 +948,10 @@ console.log('decision-turn-publication=ok (later turn replaces superseded decisi
       b.begin(1);await b.owner.runStatusObligation(b.session,b.finish(1),'session/event')
       assert.equal(b.records()[0].state,'completed');assert.equal(b.panel(),null)
       b.T.status.fail=null;b.dispose()
-      restored=statusBench({tables:b.T,session:b.session});await restored.recover()
+      restored=statusBench({tables:b.T,session:b.session})
+      let admissions=0
+      await restored.recover(()=>{admissions++;return true},'session-resume')
+      assert.equal(admissions,1,'a completed result still needs its missing panel pointer published')
       assert.equal(restored.calls.length,0);assert.equal(restored.panel().turnId,1)
     } finally {if(restored)restored.dispose();else b.dispose()}
   }
@@ -928,7 +971,7 @@ console.log('decision-turn-publication=ok (later turn replaces superseded decisi
       assert.equal(restored.records()[0].state,'completed');assert.equal(restored.panel().turnId,1)
     } finally {if(restored)restored.dispose();else b.dispose()}
   }
-  console.log('status-recovery=ok (10 cases: historical pending, cold latest, current pending, latest/earlier edit completed/pending, multi-turn idle, pointer restart, pre-admission restart)')
+  console.log('status-recovery=ok (12 cases: schema-owned and missing legacy, historical pending, cold latest, current pending, latest/earlier edit completed/pending, multi-turn idle, pointer restart, pre-admission restart)')
   } finally {
     releaseNativeDataDependencies()
     releaseSchemaDependencies()

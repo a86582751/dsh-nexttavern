@@ -1,10 +1,14 @@
+export class RoleplayResponseTimeout extends Error {
+  constructor() {super('酒馆状态请求超时，正在重试')}
+}
+
 // Bound the whole response, including a stalled body. A hung connection must
 // release activity busy/stateInflight so the next poll can recover.
 export async function fetchRoleplayText(url: RequestInfo | URL, timeoutMs = 15000): Promise<{response: Response; raw: string}> {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => { controller.abort(); reject(new Error('酒馆状态请求超时，正在重试')) }, timeoutMs)
+    timer = setTimeout(() => { controller.abort(); reject(new RoleplayResponseTimeout()) }, timeoutMs)
   })
   try {
     return await Promise.race([(async () => {

@@ -84,6 +84,18 @@ interface ResourcePreview {
         text?: string;
     };
 }
+interface ResourceImportJob {
+    id?: string;
+    status?: string;
+    requestId?: string;
+    error?: unknown;
+}
+interface ResourceImportFeedback {
+    resourceId: string;
+    phase: 'importing' | 'waiting' | 'opening' | 'complete' | 'error' | 'opening-error';
+    message: string;
+    retry?: {jobId: string; requestId: string};
+}
 interface ExportJob {
     id: string;
     kind: string;
@@ -106,6 +118,7 @@ interface ExportJob {
 interface ManagementDependencies {
     prepareSource?:PrepareOpeningSource;
     selectMainModel?(sessionId: string, route: {provider: string; model: string}): Promise<void>;
+    modelPolicyChanged?(sessionId: string): void;
     importRequestStorage?: CardImportRequestStorage;
     uploadFile?(sessionId: string, file: Blob, name: string): Promise<{receiptId: string}>;
     React: typeof ReactAPI;
@@ -121,7 +134,8 @@ interface ManagementDependencies {
          extra?: ReactAPI.ButtonHTMLAttributes<HTMLButtonElement>): ReactAPI.ReactElement;
 }
 export function createManagementPanels({
-    React, sessionDrafts, jsonFetch, toast, confirmWithDialog, btn, importRequestStorage, uploadFile, selectMainModel,prepareSource,
+    React, sessionDrafts, jsonFetch, toast, confirmWithDialog, btn, importRequestStorage, uploadFile, selectMainModel,
+    prepareSource, modelPolicyChanged,
 }: ManagementDependencies) {
 
     const importRequestJournal = createCardImportRequestJournal({storage: importRequestStorage});
@@ -224,6 +238,7 @@ export function createManagementPanels({
                     sessionDrafts.delete(draftKey);
                 setData(updated);
                 modelsChanged();
+                if(!purpose||purpose==='mvu-analysis')modelPolicyChanged?.(sessionId);
                 toast('模型设置已保存');
             }
             catch (e) {
@@ -253,6 +268,7 @@ export function createManagementPanels({
                     sessionDrafts.delete(`${sessionId}:models-session`);
                 setData(updated);
                 modelsChanged();
+                modelPolicyChanged?.(sessionId);
                 toast('已恢复全局模型设置');
             }
             catch (e) {
@@ -281,9 +297,18 @@ export function createManagementPanels({
             };
         };
         const mainRoute = data.main ?? data.effective?.main ?? {};
-        const effectivePurposeRoute=purpose&&!data.effective?.allMain?data.effective?.routes?.[purpose]??mainRoute:mainRoute;
-        const purposeUsesMain=effectivePurposeRoute.provider===mainRoute.provider&&effectivePurposeRoute.model===mainRoute.model;
+        const mvuAnalysisPurpose = purpose === 'mvu-analysis';
+        const purposeLocked = !!purpose && !mvuAnalysisPurpose && data.effective?.allMain === true;
+        const configuredPurposeRoute = purpose && !purposeLocked ? data.effective?.routes?.[purpose] : null;
+        const effectivePurposeRoute = configuredPurposeRoute ?? mainRoute;
+        const purposeUsesMain = mvuAnalysisPurpose ? !configuredPurposeRoute
+            : effectivePurposeRoute.provider === mainRoute.provider && effectivePurposeRoute.model === mainRoute.model;
         const purposeEffort=(purposeUsesMain?mainRoute:effectivePurposeRoute).reasoningEffort??'模型默认';
+        const routeScope = data.session && !data.session.inherit ? '当前会话覆盖'
+            : data.inheritedFrom ? '继承父对话设置，保存将建立当前会话覆盖' : '继承全局设置，保存将建立当前会话覆盖';
+        const purposeStatus = mvuAnalysisPurpose
+            ? `${purposeUsesMain ? '跟随主模型' : '使用指定解析模型'}，仍发起独立请求。${routeScope}`
+            : purposeLocked ? '统一跟随主模型' : routeScope;
         const currentMain=catalog.find(route=>route.provider===mainRoute.provider&&route.model===mainRoute.model);
         const selectedMainValue=mainChoice||routeValue(mainRoute);
         const changeMain=async()=>{
@@ -315,7 +340,7 @@ export function createManagementPanels({
             className: 'dsh-rp-panel', disabled: saving, style: {
                 border: 0, margin: 0, minWidth: 0
             }
-        }, React.createElement('h4', null, '模型路由'),
+        }, React.createElement('h4', null, mvuAnalysisPurpose ? '额外模型' : '模型路由'),
         !purpose?React.createElement('section',{className:'dsh-rp-item','aria-label':'剧情主模型与协议兼容性'},
             React.createElement('h4',null,'剧情主模型'),
             React.createElement('p',{className:'dsh-rp-muted'},
@@ -332,7 +357,7 @@ export function createManagementPanels({
             mainStatus?React.createElement('p',{className:'dsh-rp-muted',role:'status'},mainStatus):null,
             React.createElement('p',{className:'dsh-rp-muted'},'切换仅影响当前对话，不会自动重发。发生协议拒绝时，请按聊天中的失败提示恢复后再发送。'),
             !selectMainModel?React.createElement('p',{className:'dsh-rp-muted'},'当前宿主未提供模型切换接口，请使用聊天输入区的模型选择器。'):null):null,
-        data.capability&&(data.capability.reason||data.capability.state!=='ready')
+        !mvuAnalysisPurpose&&data.capability&&(data.capability.reason||data.capability.state!=='ready')
             ?React.createElement('p',{className:'dsh-rp-muted'},data.capability.reason
                 ??'当前卡尚未提供高级功能所需的原生分类。可保存模型偏好；角色集群及专用状态、决策生成将在转换并应用后启用。'):null,
         showConversion?React.createElement(NativeCardConversionPanel,{sessionId,onApplied:()=>{
@@ -353,18 +378,20 @@ export function createManagementPanels({
             type: 'checkbox',
             checked: allMain,
             onChange: (e: ReactAPI.ChangeEvent<HTMLInputElement>) => rememberModel(e.target.checked, routes)
-        }), '全部使用主模型（保留用途配置）'):null, React.createElement('div', {
+        }), '全部使用主模型（保留用途配置）',
+          React.createElement('span',{className:'dsh-rp-muted'},'MVU 额外解析可单独设置。')):null, React.createElement('div', {
             className: 'dsh-rp-muted'
         }, `当前主模型：${data.main?.model ?? data.effective?.main?.model ?? '未设置'}`),
         purpose?React.createElement('p',{className:'dsh-rp-muted',role:'status'},
-            `${data.effective?.allMain?'统一跟随主模型':data.session&&!data.session.inherit?'当前会话覆盖':data.inheritedFrom?'继承父对话设置，保存将建立当前会话覆盖':'继承全局设置，保存将建立当前会话覆盖'}。当前生效模型 ${
+            `${purposeStatus}。当前生效模型 ${
                 effectivePurposeRoute.model??'未设置'}，渠道 ${effectivePurposeRoute.provider??'未设置'}，思考等级 ${purposeEffort}。保存仅用于后续新任务；已有任务和重试继续使用原模型。`):null,
         (data.purposes ?? []).filter(item=>!purpose||item.id===purpose).map(item => {
             const id = item.id;
             const current = routes[id] ?? null;
             const model = catalog.find(route => route.provider === current?.provider && route.model === current?.model);
             const effortOptions = buildReasoningEffortOptions(model, current?.reasoningEffort);
-            const followsMain = (purpose?data.effective?.allMain:allMain) || !current || (current.provider === mainRoute.provider && current.model === mainRoute.model);
+            const followsMain = !current || id !== 'mvu-analysis' && (
+                (purpose ? data.effective?.allMain : allMain) || current.provider === mainRoute.provider && current.model === mainRoute.model);
             const updateEffort = (effort: string) => rememberModel(allMain, {
                 ...routes, [id]: {
                     ...current, reasoningEffort: effort || undefined
@@ -380,7 +407,7 @@ export function createManagementPanels({
                 className: 'dsh-rp-input',
                 value: routeValue(current),
                 'aria-label':`${item.label??id}模型`,
-                disabled:!!purpose&&data.effective?.allMain===true,
+                disabled:purposeLocked,
                 onChange: async (e: ReactAPI.ChangeEvent<HTMLSelectElement>) => {
                     const route=parseRoute(e.target.value);
                     rememberModel(allMain,{...routes,[id]:route});
@@ -416,8 +443,9 @@ export function createManagementPanels({
         }), React.createElement('div', {
             className: 'dsh-rp-row'
         }, React.createElement('button', {
-            className: 'dsh-rp-btn', disabled: saving||!!purpose&&data.effective?.allMain===true, onClick: () => save()
-        }, saving ? '保存中…' : purpose?'保存 RUBY 模型':'保存模型路由'), !purpose&&scope === 'session' ? React.createElement('button', {
+            className: 'dsh-rp-btn', disabled: saving || purposeLocked, onClick: () => save()
+        }, saving ? '保存中…' : mvuAnalysisPurpose ? '保存 MVU 模型' : purpose === 'ruby-analysis' ? '保存 RUBY 模型' : '保存模型路由'),
+        !purpose&&scope === 'session' ? React.createElement('button', {
             className: 'dsh-rp-btn', disabled: saving, onClick: clearSession
         }, '清除会话覆盖') : null));
     }
@@ -434,15 +462,17 @@ export function createManagementPanels({
         text: '文本'
     };
     const resourceTypeLabel = (type: unknown) => resourceTypeLabels[String(type ?? '').toLowerCase()] ?? String(type ?? '其他');
-    function ResourcesPanel({ sessionId }: {
-        sessionId: string;
+    function ResourcesPanel({ sessionId,prepareImportedOpening,onImported }: {
+        sessionId: string;prepareImportedOpening?():Promise<void>;onImported?():void;
     }) {
         const [data, setData] = React.useState<ResourcesReply | null>(null),
             [query, setQuery] = React.useState(''),
             [type, setType] = React.useState('all'),
             [preview, setPreview] = React.useState<ResourcePreview | null>(null),
             [order, setOrder] = React.useState('time-desc'),
-            [loading, setLoading] = React.useState(false);
+            [loading, setLoading] = React.useState(false),
+            [importFeedback, setImportFeedback] = React.useState<ResourceImportFeedback | null>(null);
+        const importOperation = React.useRef<AbortController | null>(null);
         // Tickets invalidate late list/preview responses after cleanup or a newer request.
         const listSequence = React.useRef(0), previewSequence = React.useRef(0);
         const load = React.useCallback(async () => {
@@ -473,10 +503,13 @@ export function createManagementPanels({
         React.useEffect(() => {
             setData(null);
             setPreview(null);
+            setImportFeedback(null);
             void load();
             return () => {
                 listSequence.current++;
                 previewSequence.current++;
+                importOperation.current?.abort();
+                importOperation.current = null;
             };
         }, [load]);
         const allResources = data?.resources ?? [];
@@ -496,50 +529,98 @@ export function createManagementPanels({
                     toast('资源读取失败：' + String(errorMessage(e)));
             }
         };
-        const importResource = async (resource: Resource) => {
-            if (!isCardReadableResource(resource)) {
-                toast('该资源不是可读角色卡，不能载入当前人设');
-                return;
-            }
-            if (!await confirmWithDialog(document, '载入会替换当前人设，确定继续？', {
-                title: '载入当前人设', confirmLabel: '确认载入'
-            }))
-                return;
+        const importResource = async (resource: Resource, feedback: ResourceImportFeedback | null) => {
+            if (importOperation.current) return;
+            const controller = new AbortController();
+            importOperation.current = controller;
+            const {signal} = controller;
+            const report = (phase: ResourceImportFeedback['phase'], message: string, retry?: ResourceImportFeedback['retry']) => {
+                setImportFeedback({resourceId: resource.id, phase, message, retry});
+            };
+            const showOpening = async () => {
+                report('opening', '角色卡已载入，正在准备开场…');
+                try {
+                    await prepareImportedOpening?.();
+                    if (signal.aborted) return;
+                    report('complete', '角色卡已载入。');
+                    onImported?.();
+                } catch (error) {
+                    if (!signal.aborted) report('opening-error', '角色卡已载入，开场读取失败：' + String(errorMessage(error)));
+                }
+            };
             try {
+                if (feedback?.phase === 'opening-error') {await showOpening();return;}
+                if (!await confirmWithDialog(document, '载入会替换当前人设，确定继续？', {
+                    title: '载入当前人设', confirmLabel: feedback?.retry ? '重试载入' : '确认载入'
+                }) || signal.aborted) return;
+                report('importing', '正在载入角色卡…');
                 // Persist before admission, so a lost response and full reload
                 // both replay the original server job instead of importing twice.
                 const {index, reused} = importRequestJournal.prepare(sessionId, resource.id);
                 const requestId = index.requestId;
-                const reply = await jsonFetch<{job?: {status?: string; requestId?: string; error?: unknown}}>('/api/roleplay/jobs', {
+                const retry = feedback?.retry;
+                if (retry && retry.requestId !== requestId) {
+                    throw new Error('原导入任务的恢复标识已变化，请重新核对当前角色卡');
+                }
+                const reply = await jsonFetch<{job?: ResourceImportJob}>('/api/roleplay/jobs', {
                     method: 'POST',
                     headers: {
                         'content-type': 'application/json'
                     },
-                    body: JSON.stringify({
-                        sessionId, kind: 'card-import', resourceId: resource.id, requestId
-                    })
+                    body: JSON.stringify(retry ? {sessionId, action: 'retry', jobId: retry.jobId}
+                        : {sessionId, kind: 'card-import', resourceId: resource.id, requestId})
                 });
-                if (reply.job?.status === 'completed') {
-                    if (reply.job.requestId !== requestId) {
+                if (signal.aborted) return;
+                let job = reply.job;
+                const inProgress = ['queued', 'running', 'waiting-main'];
+                if (job?.id && job.requestId === requestId && inProgress.includes(job.status ?? '')) {
+                    const jobId = job.id;
+                    while (job && inProgress.includes(job.status ?? '')) {
+                        report('waiting', job.status === 'queued' ? '角色卡载入任务排队中…'
+                            : job.status === 'waiting-main' ? '等待主模型读取角色卡…' : '角色卡载入任务处理中…');
+                        await new Promise(resolve => setTimeout(resolve, 3000));
+                        if (signal.aborted) return;
+                        const status = await jsonFetch<{jobs?: ResourceImportJob[]}>(
+                            `/api/roleplay/jobs?sessionId=${encodeURIComponent(sessionId)}`, {signal});
+                        if (signal.aborted) return;
+                        job = status.jobs?.find(row => row.id === jobId && row.requestId === requestId);
+                    }
+                }
+                if (job?.status === 'completed') {
+                    if (job.requestId !== requestId) {
                         throw new Error('导入完成回执与原请求标识不一致；已保留恢复标识，请核对原导入任务后重试');
                     }
                     if (!importRequestJournal.complete(index)) {
                         throw new Error('导入完成回执对应旧请求，当前恢复标识已变化；请核对当前角色卡和开场');
                     }
                     toast(reused ? '原导入任务已完成，请核对当前角色卡和开场' : '角色卡已导入，请选择开场');
-                } else if (reply.job?.status === 'failed') {
-                    toast(`导入任务失败，请在任务列表重试：${String(reply.job.error ?? '原因未返回')}`);
-                } else if (['queued', 'running', 'waiting-main'].includes(reply.job?.status ?? '')) {
-                    toast('角色卡导入任务处理中；再次点击会确认同一任务');
+                    if (onImported) {await showOpening();return;}
+                    report('complete', '角色卡已载入。');
+                } else if (job?.status === 'failed' || job?.status === 'cancelled') {
+                    const message = job.status === 'failed' ? `载入角色卡失败：${String(job.error ?? '原因未返回')}`
+                        : '角色卡载入任务已取消。';
+                    report('error', message, job.id && job.requestId === requestId ? {jobId: job.id, requestId} : undefined);
+                    toast(message);
                 } else {
-                    toast('导入任务状态无法确认；已保留恢复标识，请稍后再次点击确认同一任务');
+                    const message = inProgress.includes(job?.status ?? '') ? '角色卡导入任务处理中；再次点击会确认同一任务'
+                        : '导入任务状态无法确认；已保留恢复标识，请稍后再次点击确认同一任务';
+                    report('error', message);
+                    toast(message);
                 }
                 void load();
             }
             catch (e) {
-                toast('角色卡导入：' + String(errorMessage(e)));
+                if (signal.aborted) return;
+                const message = '角色卡导入：' + String(errorMessage(e));
+                report('error', message);
+                toast(message);
+            }
+            finally {
+                if (importOperation.current === controller) importOperation.current = null;
             }
         };
+        const importBusy = importFeedback?.phase === 'importing' || importFeedback?.phase === 'waiting'
+            || importFeedback?.phase === 'opening';
         const pendingItems = Array.isArray(data?.pending) ? data.pending : [];
         return React.createElement('div', {
             className: 'dsh-rp-panel'
@@ -592,6 +673,9 @@ export function createManagementPanels({
             className: 'dsh-rp-muted'
         }, '没有找到资源，可调整筛选或点击刷新。') : null, resources.map(resource => {
             const timestamp = resource.modifiedAt ?? resource.updatedAt ?? resource.createdAt;
+            const feedback = importFeedback?.resourceId === resource.id ? importFeedback : null;
+            const failed = feedback?.phase === 'error' || feedback?.phase === 'opening-error';
+            const rowBusy = !!feedback && importBusy;
             return React.createElement('div', {
                 className: 'dsh-rp-item', key: resource.id
             }, React.createElement('div', {
@@ -601,7 +685,7 @@ export function createManagementPanels({
             }, `${resourceTypeLabel(resource.type)} · ${resource.bytes} bytes`)), React.createElement('div', {
                 className: 'dsh-rp-muted'
             }, '修改时间：', timestamp && Number.isFinite(Date.parse(timestamp)) ? new Date(timestamp).toLocaleString() : '未知'), React.createElement('div', {
-                className: 'dsh-rp-row'
+                className: 'dsh-rp-row', 'aria-busy': rowBusy || undefined
             }, React.createElement('button', {
                 className: 'dsh-rp-btn', onClick: () => view(resource)
             }, '查看'), React.createElement('button', {
@@ -611,8 +695,15 @@ export function createManagementPanels({
                 className: 'dsh-rp-btn',
                 href: `/api/roleplay/download?sessionId=${encodeURIComponent(sessionId)}&resourceId=${encodeURIComponent(resource.id)}`
             }, '下载'), isCardReadableResource(resource) ? React.createElement('button', {
-                className: 'dsh-rp-btn', onClick: () => importResource(resource)
-            }, '载入当前') : null),isCardReadableResource(resource)?React.createElement('details',null,
+                className: 'dsh-rp-btn', type: 'button', 'aria-disabled': importBusy || undefined,
+                onClick: () => importResource(resource, feedback)
+            }, feedback?.phase === 'opening-error' ? '重试读取开场' : feedback?.retry ? '重试载入' : '载入当前') : null),
+            feedback ? React.createElement('div', {className: 'dsh-rp-import-feedback'},
+                React.createElement('span', {role: failed ? 'alert' : 'status',
+                    className: failed ? 'dsh-rp-error' : undefined}, feedback.message),
+                rowBusy ? React.createElement('progress', {className: 'dsh-rp-import-progress',
+                    'aria-label': '角色卡载入进度'}) : null) : null,
+            isCardReadableResource(resource)?React.createElement('details',null,
                 React.createElement('summary',null,'转化为原生卡'),
                 React.createElement(NativeCardConversionPanel,{sessionId,resourceId:resource.id})):null);
         }));

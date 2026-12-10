@@ -95,9 +95,9 @@ const memoryStorage=()=>{const records=new Map();return {records,
   getItem:key=>records.get(key)??null,setItem:(key,value)=>records.set(key,value),removeItem:key=>records.delete(key)}}
 const importKey=(sessionId,resourceId)=>`dsh.nexttavern.card-import.v1.${encodeURIComponent(JSON.stringify([sessionId,resourceId]))}`
 const listResponse=resources=>({ok:true,text:async()=>JSON.stringify({resources})})
-async function resourcePanel(jsonFetch,storage,sessionId='story',messages=[]){
+async function resourcePanel(jsonFetch,storage,sessionId='story',messages=[],handoff={}){
   const r=hooks(),p=panels(r,jsonFetch,new Map(),{importRequestStorage:storage,toast:message=>messages.push(message)})
-  r.mount(p.ResourcesPanel,{sessionId});await r.flush();return r
+  r.mount(p.ResourcesPanel,{sessionId,...handoff});await r.flush();return r
 }
 const clickImport=async r=>{await button(r,'载入当前').props.onClick();await r.flush()}
 const importFetch=onPost=>async(url,init)=>url==='/api/roleplay/jobs'
@@ -307,20 +307,57 @@ try{
   }
   {
     globalThis.fetch=async()=>listResponse([importResource])
-    const storage=memoryStorage(),requests=[],first=deferred(),second=deferred(),messages=[]
-    const jsonFetch=importFetch(request=>{requests.push(request);return requests.length===1?first.promise:second.promise})
-    const r=await resourcePanel(jsonFetch,storage,'story',messages),click=button(r,'载入当前').props.onClick
+    const storage=memoryStorage(),requests=[],first=deferred(),opening=deferred(),messages=[]
+    let handedOff=0,checks=0
+    const jsonFetch=importFetch(request=>{requests.push(request);return first.promise})
+    const r=await resourcePanel(jsonFetch,storage,'story',messages,{
+      prepareImportedOpening:()=>++checks===1?opening.promise:Promise.resolve(),onImported:()=>handedOff++})
+    const click=button(r,'载入当前').props.onClick
     const firstPost=click(),secondPost=click();await r.flush()
-    assert.equal(requests.length,2);assert.equal(requests[0].requestId,requests[1].requestId,
-      'two in-flight panel submissions must share the persisted request identity')
-    first.resolve({job:{status:'completed',requestId:requests[0].requestId}});await firstPost;await r.flush()
+    await secondPost
+    assert.equal(requests.length,1,'double click submits once while the progress control remains focusable')
+    assert.equal(button(r,'载入当前').props['aria-disabled'],true)
+    assert.equal(button(r,'载入当前').props.disabled,undefined)
+    assert(nodes(r.seat).some(node=>node?.type==='progress'&&node.props.value===undefined))
+    assert(text(r.seat).includes('正在载入角色卡…'))
+    first.resolve({job:{status:'completed',requestId:requests[0].requestId}});await r.flush()
     assert.equal(storage.records.size,0)
-    assert.equal(messages.at(-1),'角色卡已导入，请选择开场')
-    second.resolve({job:{status:'completed',requestId:requests[1].requestId}});await secondPost;await r.flush()
-    assert.equal(storage.records.size,0,'a repeated completed receipt remains an idempotent success')
-    assert.deepEqual(messages,['角色卡已导入，请选择开场','原导入任务已完成，请核对当前角色卡和开场'],
-      'both matching completion receipts succeed without an identity-replacement error')
+    assert.equal(handedOff,0,'the resource panel remains while the opening handoff is pending')
+    assert(text(r.seat).includes('正在准备开场…'))
+    opening.reject(Error('controlled session refresh failure'));await firstPost;await r.flush()
+    assert(nodes(r.seat).some(node=>node?.props?.role==='alert'&&text(node).includes('controlled session refresh failure')))
+    assert.equal(handedOff,0)
+    await button(r,'重试读取开场').props.onClick();await r.flush()
+    assert.equal(checks,2)
+    assert.equal(requests.length,1,'opening retry must not submit the completed import again')
+    assert.equal(handedOff,1)
+    assert(!nodes(r.seat).some(node=>node?.type==='progress'))
     r.unmount()
+  }
+  {
+    const storage=memoryStorage(),requests=[],status=deferred(),savedSetTimeout=globalThis.setTimeout
+    let handedOff=0,polls=0
+    const jsonFetch=async(url,init)=>{
+      if(url.startsWith('/api/roleplay/jobs?')){polls++;return status.promise}
+      const request=JSON.parse(init.body);requests.push(request)
+      return requests.length===1?{job:{id:'library-job',status:'queued',requestId:request.requestId}}
+        :{job:{id:'library-job',status:'completed',requestId:requests[0].requestId}}
+    }
+    const r=await resourcePanel(jsonFetch,storage,'story',[],{onImported:()=>handedOff++})
+    globalThis.setTimeout=(fn,ms,...args)=>ms===3000?queueMicrotask(fn):savedSetTimeout(fn,ms,...args)
+    try {
+      const pending=button(r,'载入当前').props.onClick();await r.flush()
+      assert(text(r.seat).includes('角色卡载入任务排队中…'))
+      assert.equal(polls,1)
+      status.resolve({jobs:[{id:'library-job',status:'failed',requestId:requests[0].requestId,error:'controlled job failure'}]})
+      await pending;await r.flush()
+      assert(nodes(r.seat).some(node=>node?.props?.role==='alert'&&text(node).includes('controlled job failure')))
+      assert.equal(handedOff,0)
+      await button(r,'重试载入').props.onClick();await r.flush()
+      assert.deepEqual(requests[1],{sessionId:'story',action:'retry',jobId:'library-job'})
+      assert.equal(handedOff,1)
+      assert.equal(storage.records.size,0)
+    }finally{globalThis.setTimeout=savedSetTimeout;r.unmount()}
   }
   {
     const r=hooks(),report={schemaVersion:2,total:4,omitted:0,
@@ -388,10 +425,11 @@ try{
     second.resolve({job:{status:'completed',requestId:requests[1].requestId}});await freshPost;await fresh.flush()
     await clickImport(fresh)
     assert.notEqual(requests[2].requestId,requests[0].requestId)
+    const messagesBeforeOldReply=messages.slice()
     first.resolve({job:{status:'completed',requestId:requests[0].requestId}});await oldPost
     assert.equal(JSON.parse(storage.getItem(importKey('story',importResource.id))).requestId,requests[2].requestId,
       'late completed reply must not clear the newer import identity')
-    assert(messages.at(-1).includes('当前恢复标识已变化'));fresh.unmount()
+    assert.deepEqual(messages,messagesBeforeOldReply,'a closed panel must not surface a stale import result');fresh.unmount()
   }
   {
     const storage=memoryStorage(),requests=[],messages=[];let refuseClear=true

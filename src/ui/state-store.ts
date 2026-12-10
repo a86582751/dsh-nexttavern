@@ -1,30 +1,57 @@
-import {fetchRoleplayText as readRoleplayText} from './panel-state.js'
+import {fetchRoleplayText as readRoleplayText,RoleplayResponseTimeout} from './panel-state.js'
+import type {OpeningSourceView} from './opening-panel.js'
+import type {ActivityState} from './activity-view.js'
 
 export interface StateReply extends Record<string, unknown> {
   ok?: boolean
   sessionId?: string
   preset?: string
   error?: unknown
+  openingSource?:OpeningSourceView | null
+  activity?:ActivityState
 }
+export type StateInvalidationScope = 'full' | 'display'
+export type StateChangeListener = (scope?: StateInvalidationScope) => void
 export interface StateSessionService {
   using<T>(sessionId: string, options: {source: 'nexttavernState'}, operation: () => T | Promise<T>): Promise<T>
 }
 interface StateStoreDependencies {
   sessionsService?: StateSessionService | null
   isRoleplaySession(sessionId: string): boolean
+  beforeProjection?(sessionId: string): Promise<void> | undefined
   fetchRoleplayText?: typeof readRoleplayText
   fetch?: typeof globalThis.fetch
   now?(): number
   wait?(ms: number): Promise<void>
 }
 
-export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetchRoleplayText=readRoleplayText,fetch=globalThis.fetch,now=Date.now,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}: StateStoreDependencies) {
+export function createRoleplayStateStore({sessionsService,isRoleplaySession,beforeProjection,
+  fetchRoleplayText=readRoleplayText,fetch=globalThis.fetch,now=Date.now,
+  wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}: StateStoreDependencies) {
   const STATE_TTL_MS = 8000
   const stateCache = new Map<string, {at: number; data: StateReply}>()
   const stateInflight = new Map<string, {epoch: number; pending: Promise<StateReply>}>()
   const stateEpoch = new Map<string, number>()
-  const stateListeners = new Map<string, Set<() => void>>()
-  const subscribeState = (sessionId: string, listener: () => void) => {
+  const stateListeners = new Map<string, Set<StateChangeListener>>()
+  const peekState = (sessionId: string) => {
+    const entry = stateCache.get(sessionId)
+    if (!entry) return undefined
+    if (now() - entry.at < STATE_TTL_MS) return entry.data
+    stateCache.delete(sessionId)
+    return undefined
+  }
+  const rememberState = (sessionId: string, data: StateReply) => {
+    const at = now()
+    // Keep insertion order equal to refresh order. Switching through old
+    // sessions can then release their expired Reader snapshots in one pass.
+    for (const [id, entry] of stateCache) {
+      if (at - entry.at < STATE_TTL_MS) break
+      stateCache.delete(id)
+    }
+    stateCache.delete(sessionId)
+    stateCache.set(sessionId, {at, data})
+  }
+  const subscribeState = (sessionId: string, listener: StateChangeListener) => {
     if (!sessionId || typeof listener !== 'function') return () => {}
     let listeners = stateListeners.get(sessionId)
     if (!listeners) {
@@ -37,7 +64,7 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetc
       if (!listeners.size) stateListeners.delete(sessionId)
     }
   }
-  const invalidateState = (sessionId: string) => {
+  const invalidateState = (sessionId: string, scope: StateInvalidationScope = 'full') => {
     stateCache.delete(sessionId)
     stateEpoch.set(sessionId, (stateEpoch.get(sessionId) ?? 0) + 1)
     // Message action rows are long-lived slot instances.  They used to retain
@@ -45,7 +72,7 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetc
     // settled 3/3 branch pager appear intermittently.  Wake every mounted row
     // so it fetches the same authoritative branch index immediately.
     for (const listener of [...(stateListeners.get(sessionId) ?? [])]) {
-      try { listener() } catch {}
+      try { listener(scope) } catch {}
     }
   }
   const wakeSessionForState = async (sessionId: string) => {
@@ -72,8 +99,10 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetc
   }
   const fetchState = async (sessionId: string, force = false): Promise<StateReply> => {
     if (!isRoleplaySession(sessionId)) return { ok: true, sessionId, preset: 'other' }
-    const hit = stateCache.get(sessionId)
-    if (!force && hit && now() - hit.at < STATE_TTL_MS) return hit.data
+    const hit = force ? undefined : peekState(sessionId)
+    if (hit) return hit
+    const childSubmission = beforeProjection?.(sessionId)
+    if (childSubmission) await childSubmission
     // `force` bypasses only the short-lived cache.  All callers still share the
     // same in-flight request so Reader, status bar and per-message controls do
     // not stampede the connection after a reconnect.
@@ -88,8 +117,16 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetc
       return fetchState(sessionId, force)
     }
     const pending = (async () => {
+      const url='/api/roleplay/state?sessionId='+encodeURIComponent(sessionId)
+      let retriedTimeout=false
       for (let attempt = 0; attempt < 4; attempt += 1) {
-        const {response:res,raw} = await fetchRoleplayText('/api/roleplay/state?sessionId=' + encodeURIComponent(sessionId))
+        const {response:res,raw} = await fetchRoleplayText(url).catch(error=>{
+          if(!(error instanceof RoleplayResponseTimeout)||retriedTimeout||(stateEpoch.get(sessionId)??0)!==epoch)throw error
+          // Reader and the status panel share this read. Let the current
+          // session try once immediately instead of waiting for their polls.
+          retriedTimeout=true
+          return fetchRoleplayText(url)
+        })
         let data: StateReply | null = null
         let parseError = false
         try {
@@ -118,7 +155,7 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetc
           error.status = res.status
           throw error
         }
-        if ((stateEpoch.get(sessionId) ?? 0) === epoch) stateCache.set(sessionId, { at: now(), data })
+        if ((stateEpoch.get(sessionId) ?? 0) === epoch) rememberState(sessionId, data)
         return data
       }
       throw new Error('状态接口在唤醒会话后仍不可用')
@@ -131,5 +168,5 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetc
     }
   }
 
-  return {fetchState,subscribeState,invalidateState,wakeSessionForState,peekState:(id: string)=>stateCache.get(id)?.data,stateVersion:(id: string)=>stateEpoch.get(id)??0}
+  return {fetchState,subscribeState,invalidateState,wakeSessionForState,peekState,stateVersion:(id: string)=>stateEpoch.get(id)??0}
 }

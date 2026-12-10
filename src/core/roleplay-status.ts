@@ -9,6 +9,7 @@ textAlias,
 import { randomUUID } from 'node:crypto';
 import { maintenancePrompt } from './tavern-task-context.js';
 import { keyOf, sha256, recordSha256, textOf, provenanceSeq, estimateTokens } from './roleplay-data.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 import { eventsOf, surfaceEntries, canonicalAssistantForTurn } from './roleplay-context.js';
 import { importedStoryProjection } from '../memory/memory-provenance.js';
 import { fenceCardContent } from './tavern-card.js';
@@ -191,7 +192,7 @@ export function createRoleplayStatus(deps: StatusDependencies) {
         const projected=deps.fixedAuthorContext?.(session);
         if(projected)return projected;
         const prefix = `${session.id}__`;
-        const entries = (table: StatusTable) => [...table.entries()].filter(([key, value]) => key.startsWith(prefix) && value)
+        const entries = (table: StatusTable) => [...recordsAtPrefix(table,prefix)].filter(([,value]) => value)
             .sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => ({
             key, record: cloneBranchRecord(value)
         }));
@@ -269,9 +270,7 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                 assistantIndexBySeq.set(entry.seq, index);
         }
         let eventBySeq: Map<number, StatusEvent> | undefined;
-        for (const [key, stored] of T.status.entries()) {
-            if (!key.startsWith(`${session.id}__`))
-                continue;
+        for (const [, stored] of recordsAtPrefix(T.status,`${session.id}__`)) {
             const candidate = stored?.state === 'completed' ? stored.result : stored;
             if (!candidate?.panel || !candidate.provenance || candidate.stale || candidate.sessionId !== session.id)
                 continue;
@@ -327,13 +326,15 @@ export function createRoleplayStatus(deps: StatusDependencies) {
     function runStatusObligation(session: StatusSession,
          event: StatusEvent | null | undefined,
          via = 'turn-end',
-         { force = false,
-         agent,
-         signal }: StatusRunOptions = {},
+         options: StatusRunOptions = {},
          purpose: 'settlement' | 'recovery' = 'settlement'): Promise<StatusRecord | null | undefined> & {
         admission?: Promise<unknown>;
     } {
         if(event&&deps.schemaMaintenance?.(session,event))return Promise.resolve(null);
+        return runLegacyStatusObligation(session,event,via,options,purpose);
+    }
+    function runLegacyStatusObligation(session: StatusSession, event: StatusEvent | null | undefined, via:string,
+        {force=false,agent,signal}:StatusRunOptions, purpose:'settlement'|'recovery'):ReturnType<typeof runStatusObligation> {
         const source = statusSource(session, event);
         if (!event || !source || statusDisposed)
             return Promise.resolve(null);
@@ -711,7 +712,11 @@ export function createRoleplayStatus(deps: StatusDependencies) {
             catch { /* Reporting cannot replace an ended or rejected job. */ }
         };
         let job: ReturnType<typeof runStatusObligation>;
-        try {job = runStatusObligation(session, event, via, {agent, signal}, purpose);}
+        try {
+            // The recovery scheduler already checked schema ownership.
+            const run = purpose === 'recovery' ? runLegacyStatusObligation : runStatusObligation;
+            job = run(session, event, via, {agent, signal}, purpose);
+        }
         catch {
             report();
             return Promise.resolve(null);
@@ -721,7 +726,7 @@ export function createRoleplayStatus(deps: StatusDependencies) {
         void job.catch(report);
         return job;
     }
-    function recoverStatusObligations(session: StatusSession, via: string, agent?: TaskAgent) {
+    function recoverStatusObligations(session: StatusSession, via: string, agent?: TaskAgent, admitRecovery?:()=>boolean) {
         const jobs: ReturnType<typeof queueStatusObligation>[] = [];
         const latest = latestStatusEvent(session);
         const lastBoundary = eventsOf(session).findLast(event => event.type === 'turn/start' || event.type === 'turn/end');
@@ -732,6 +737,7 @@ export function createRoleplayStatus(deps: StatusDependencies) {
         if (session.header?.parentSession && Number(latest?.seq) < Number(session.inheritedEventCount))
             return jobs;
         const runStart = statusRunStartSeq.get(session.id) ?? Infinity;
+        let admitted: boolean | undefined;
         // Recover the latest turn and this run's completed turns. A newer
         // status settles the prefix without restarting older pending work.
         for (const entry of surfaceEntries(session)) {
@@ -739,8 +745,27 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                 continue;
             if (entry.seq === latest?.seq || entry.seq > runStart) {
                 const event = canonicalAssistantForTurn(session, entry.turn);
-                if (event)
-                    jobs.push(queueStatusObligation(session, event, via, agent, undefined, 'recovery'));
+                if (!event || deps.schemaMaintenance?.(session,event))
+                    continue;
+                const taskKey = statusTaskKey(session,event);
+                if (!statusJobs.has(taskKey)) {
+                    const stored = T.status.get(taskKey);
+                    if (stored?.state === 'failed')
+                        continue;
+                    if (stored?.state === 'completed' && stored.inputBasis && stored.result
+                        && stored.publicationState === 'published' && !stored.publicationError) {
+                        const spec = T.status.get(keyOf(session.id, 'spec'));
+                        // A missing template can still be restored from the import.
+                        // A missing or changed panel still needs publication recovery.
+                        if (spec?.text && spec.templateHtml
+                            && recordSha256(T.status.get(keyOf(session.id, 'panel'))) === recordSha256(stored.result))
+                            continue;
+                    }
+                }
+                // Only a candidate owned by the legacy runner can need Source admission.
+                if (!(admitted ??= admitRecovery?.() ?? true))
+                    break;
+                jobs.push(queueStatusObligation(session, event, via, agent, undefined, 'recovery'));
             }
         }
         return jobs;

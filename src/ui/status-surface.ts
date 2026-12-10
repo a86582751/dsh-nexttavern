@@ -1,8 +1,8 @@
 import { createDecisionSeat, type SurfaceRoot } from './decision-seat.js';
 import {createChatOpeningCard} from './chat-opening-card.js'
 import type * as ReactAPI from 'react';
-import type { StateReply } from './state-store.js';
-import type { ActivityComponents } from './activity-view.js';
+import type { StateInvalidationScope, StateReply } from './state-store.js';
+import {roleplayActivityInvalidation,type ActivityComponents,type ActivityState} from './activity-view.js';
 import { createRefreshScheduler } from './panel-state.js';
 import { normalizeDecision, normalizePanel, normalizeOption, normalizeField, renderUserVars, userValuesFromState } from './reader-model.js';
 import {runReaderRegex} from './reader-regex.js';
@@ -17,6 +17,8 @@ interface Position {left: number;top: number;}
 interface Size {w: number;h: number;}
 interface WindowPrefs extends Record<string, unknown> {pos?: Position | null;badgePos?: Position | null;size?: Size;}
 export interface StatusSurfaceState extends StateReply {
+    programmaticOpeningActionAnchor?: {seq:number} | null;
+    assistantActionAnchorsByTurn?: Record<string,{seq:number}>;
     numericalState?: MvuStateObservation;
     statusGeneration?: {kind?: string};
     decision?: {seq?: unknown;};
@@ -34,7 +36,7 @@ interface SurfaceDependencies {
     fetchState(id: string, force?: boolean): Promise<StatusSurfaceState>;
     stateVersion(id: string): number;
     subscribeState(id: string, listener: () => void): () => void;
-    invalidateState(id: string): void;
+    invalidateState(id: string, scope?: StateInvalidationScope): void;
     applyImmersive(on: boolean): void;
     readImmersive(): boolean;
     runMaintenance(id: string, action: string): Promise<unknown>;
@@ -105,6 +107,7 @@ React,
         const loadFailureRef = React.useRef({ at: 0, message: '' });
         const activeSessionId = sessionId || resolveActiveSessionId();
         const backgroundActivity = useTavernActivity(activeSessionId);
+        const observedActivity = React.useRef<ActivityState | null>(null);
         const initialSessionLoading = Boolean(activeSessionId && isRoleplaySession(activeSessionId) && state?.sessionId !== activeSessionId);
         // 状态栏显示模式：float（悬浮窗，默认）⇄ side（左侧停靠面板）；持久化
         const [statusMode, setStatusModeRaw] = React.useState(() => {
@@ -291,7 +294,9 @@ React,
         React.useEffect(
         () => {
             setDismissedSeq(-1);
-            const restore = () => { setDismissedSeq(-1); if (activeSessionId) invalidateState(activeSessionId); };
+            // Changing views restores a dismissed card. Session changes already
+            // refresh the panel through its own subscription.
+            const restore = () => setDismissedSeq(-1);
             const toggle = () => setDismissedSeq(previous => previous >= 0 ? -1 : Number(state?.decision?.seq ?? -1));
             window.addEventListener('dsh-roleplay-view-activated', restore);
             window.addEventListener('dsh-roleplay-decision-toggle', toggle);
@@ -403,12 +408,13 @@ React,
         },
             [activeSessionId]
         );
-        React.useEffect(
-        () => {
-            if (activeSessionId && backgroundActivity?.sessionId === activeSessionId) invalidateState(activeSessionId);
-        },
-            [activeSessionId, backgroundActivity?.storySeq, backgroundActivity?.stage, backgroundActivity?.running]
-        );
+        React.useEffect(() => {
+            if (observedActivity.current?.sessionId !== activeSessionId) observedActivity.current = null;
+            if (!activeSessionId || backgroundActivity?.sessionId !== activeSessionId) return;
+            const scope = roleplayActivityInvalidation(observedActivity.current, backgroundActivity);
+            observedActivity.current = backgroundActivity;
+            if (scope) invalidateState(activeSessionId, scope);
+        }, [activeSessionId, backgroundActivity]);
         const currentState = state?.sessionId === activeSessionId && state?.preset === 'roleplay' ? state : null;
         const userValues = userValuesFromState(currentState);
         const prepared = React.useMemo(() => {
@@ -739,13 +745,17 @@ React,
 
             );
         }
+        const completedOpening=currentState.programmaticOpeningActionAnchor
+        const storyAfterOpening=completedOpening&&Object.values(currentState.assistantActionAnchorsByTurn??{})
+            .some(message=>message.seq>completedOpening.seq)
         return React.createElement(
         React.Fragment,
             null,
             main,
             numericalWindow,
             React.createElement(ChatOpeningCard,{sessionId:activeSessionId,
-              cardImport:state?.sessionId === activeSessionId ? state.cardImport : null,
+              openingSource:storyAfterOpening || currentState.activity?.incompleteTurnRecovery || backgroundActivity?.incompleteTurnRecovery
+                ? null : currentState.openingSource??null,
               refreshToken:activeSessionId ? stateVersion(activeSessionId) : 0}),
             React.createElement(BackgroundNotesBanner, { activity: backgroundActivity, sessionId: activeSessionId })
         );

@@ -9,12 +9,24 @@ import type { ConversationCatalog, SessionList, WorkspaceSnapshot, SearchResult 
 interface Catalog extends ConversationCatalog {
   revision?: number;
   ok?: boolean;
+  sideChatSessionIds?: readonly string[];
 }
+type SessionGroup = { key: string; label: string; sessionIds: readonly string[] };
+const NO_SESSION_GROUPS: readonly SessionGroup[] = [];
+const NO_SESSION_IDS: readonly string[] = [];
+const sideChatGroup = (sessionIds: readonly string[]): readonly SessionGroup[] => sessionIds.length === 0
+  ? NO_SESSION_GROUPS
+  : [{ key: 'nexttavern:side-chat', label: '酒馆侧聊', sessionIds }];
 interface CatalogState {
   status: string;
   value: Catalog | null;
   knownIds: readonly string[];
+  sideChatSessionIds: readonly string[];
   error: string | null;
+}
+interface CatalogLoad {
+  request: Promise<Catalog>;
+  forkedIds?: Set<string>;
 }
 export type SessionSelector = <T>(selector: (value: SessionList) => T) => T;
 type WorkspaceSelector = <T>(selector: (value: WorkspaceSnapshot) => T) => T;
@@ -27,7 +39,7 @@ interface BrowserProps {
 }
 interface WorkspaceProps {
   browserProps: BrowserProps;
-  renderDefault(props: BrowserProps): ReactAPI.ReactNode;
+  renderDefault(props: BrowserProps & { presentationGroups: readonly SessionGroup[] }): ReactAPI.ReactNode;
 }
 // One catalog/cache per plugin application. Keep requests, projection and
 // subscription cleanup together; the entry owns native slot registration.
@@ -43,46 +55,82 @@ export function createConversationPresentation(
     errorMessage(error: unknown): string;
   }) {
   let conversationCatalog: CatalogState = {
-    status: 'loading', value: null, knownIds: [], error: null
+    status: 'loading', value: null, knownIds: NO_SESSION_IDS, sideChatSessionIds: [], error: null
   };
+  const sideChatIds = new Set<string>();
   const conversationListeners = new Set<() => void>();
-  let conversationLoad: Promise<Catalog> | null = null;
+  let conversationLoad: CatalogLoad | null = null;
+  let pendingForks: Set<string> | undefined;
   const notifyConversations = () => {
     for (const listener of conversationListeners)
       listener();
   };
+  const recordSideChatSession = (id: string) => {
+    if (sideChatIds.has(id)) return;
+    sideChatIds.add(id);
+    conversationCatalog = { ...conversationCatalog, sideChatSessionIds: [...sideChatIds] };
+    notifyConversations();
+  };
+  const includeForks = (ids: readonly string[], forks: ReadonlySet<string> | undefined) => {
+    if (!forks) return ids;
+    const missing = [...forks].filter(id => !ids.includes(id));
+    return missing.length ? [...ids, ...missing] : ids;
+  };
+  const recordOrdinaryFork = (childId: string) => {
+    // Preserve ACKs in a catalog read that began before Native published the child.
+    if (conversationLoad) (conversationLoad.forkedIds ??= new Set()).add(childId);
+    if (pendingForks) {
+      pendingForks.add(childId);
+      return;
+    }
+    const batch = pendingForks = new Set([childId]);
+    queueMicrotask(() => {
+      pendingForks = undefined;
+      const knownIds = includeForks(conversationCatalog.knownIds, batch);
+      if (knownIds === conversationCatalog.knownIds) return;
+      conversationCatalog = { ...conversationCatalog, knownIds };
+      notifyConversations();
+    });
+  };
   const acceptConversations = (value: Catalog, knownIds = conversationCatalog.knownIds) => {
     if (value?.schemaVersion !== 1 || !value.worldlines || !value.conversations)
       return;
+    const previousSize = sideChatIds.size;
+    for (const id of value.sideChatSessionIds ?? []) sideChatIds.add(id);
+    const newSideChats = sideChatIds.size !== previousSize;
+    const sideChatSessionIds = newSideChats ? [...sideChatIds] : conversationCatalog.sideChatSessionIds;
     if (conversationCatalog.value && value.revision !== undefined && conversationCatalog.value.revision !== undefined
-
-
-
-      && value.revision < conversationCatalog.value.revision)
+      && value.revision < conversationCatalog.value.revision) {
+      // Binding membership is committed independently of the worldline catalog revision.
+      if (newSideChats) {
+        conversationCatalog = { ...conversationCatalog, sideChatSessionIds };
+        notifyConversations();
+      }
       return;
-    const sorted = [...knownIds].sort();
-    if (conversationCatalog.status === 'ready' && conversationCatalog.value?.revision === value.revision
-
-
-
-      && JSON.stringify(sorted) === JSON.stringify(conversationCatalog.knownIds))
+    }
+    const previousIds = conversationCatalog.knownIds;
+    const sameIds = knownIds === previousIds ||
+      (knownIds.length === previousIds.length && knownIds.every((id, index) => id === previousIds[index]));
+    if (!newSideChats && conversationCatalog.status === 'ready' && conversationCatalog.value?.revision === value.revision
+      && sameIds)
       return;
     conversationCatalog = {
-      status: 'ready', value, knownIds: sorted, error: null
+      status: 'ready', value, knownIds: sameIds ? previousIds : knownIds, sideChatSessionIds, error: null
     };
     notifyConversations();
   };
   const loadConversations = async (): Promise<Catalog> => {
     if (conversationLoad)
-      return conversationLoad;
-    const knownIds = sessionsService?.list?.getSnapshot?.()?.ids ?? [];
-    conversationLoad = (async () => {
+      return conversationLoad.request;
+    const knownIds = sessionsService?.list?.getSnapshot?.()?.ids ?? NO_SESSION_IDS;
+    const fetchCatalog = async () => {
       const response = await fetch('/api/roleplay/conversations'), data = await response.json();
       if (!response.ok || !data?.ok || !data.worldlines || !data.conversations)
         throw new Error('酒馆会话目录暂时不可用');
-      acceptConversations(data, knownIds);
+      acceptConversations(data, includeForks(knownIds, load.forkedIds));
       return data;
-    })().catch(
+    };
+    const request = fetchCatalog().catch(
       error => {
         conversationCatalog = {
           ...conversationCatalog, status: 'error', error: String(errorMessage(error))
@@ -94,7 +142,9 @@ export function createConversationPresentation(
         () => {
           conversationLoad = null;
         });
-    return conversationLoad;
+    const load: CatalogLoad = { request };
+    conversationLoad = load;
+    return request;
   };
   function TavernWorkspacePresentation({ browserProps, renderDefault }: WorkspaceProps) {
     const native = browserProps.useSessions(s => s);
@@ -106,6 +156,7 @@ export function createConversationPresentation(
         },
         []),
       React.useCallback(() => conversationCatalog, []));
+    const presentationGroups = React.useMemo(() => sideChatGroup(catalog.sideChatSessionIds), [catalog.sideChatSessionIds]);
     const idsKey = [...(native?.ids ?? [])].sort().join('\0');
     const catalogReadAt = React.useRef(0);
     const catalogTrailing = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -167,16 +218,10 @@ export function createConversationPresentation(
         browserProps.open(active);
       },
       [native.current, catalog.value?.revision]);
-    const projections = React.useRef<{
-      catalog: CatalogState;
-      lists: WeakMap<SessionList, SessionList>;
-      workspaces: WeakMap<WorkspaceSnapshot, WorkspaceSnapshot>;
-    } | null>(
-      null);
-    if (projections.current?.catalog !== catalog)
-      projections.current = {
-        catalog, lists: new WeakMap(), workspaces: new WeakMap()
-      };
+    const known = React.useMemo(() => new Set([...catalog.knownIds, ...catalog.sideChatSessionIds]),
+      [catalog.knownIds, catalog.sideChatSessionIds]);
+    const listProjections = React.useMemo(() => new WeakMap<SessionList, SessionList>(), [catalog.value, known]);
+    const workspaceProjections = React.useMemo(() => new WeakMap<WorkspaceSnapshot, WorkspaceSnapshot>(), [catalog.value]);
     if (!catalog.value)
       return React.createElement(
         'div',
@@ -205,22 +250,22 @@ export function createConversationPresentation(
       }
       return result;
     };
-    const known = new Set(catalog.knownIds);
     const usePresentedSessions: SessionSelector = selector => browserProps.useSessions(
       value => selector(
         cached(
-          projections.current!.lists,
+          listProjections,
           value,
           snapshot => projectConversationList({
             ...snapshot, ids: (snapshot.ids ?? []).filter(id => known.has(id))
           }, catalog.value))));
     const usePresentedWorkspaces: WorkspaceSelector = selector => browserProps.useWorkspaces(
-      value => selector(cached(projections.current!.workspaces, value, snapshot => projectConversationWorkspaces(snapshot, catalog.value))));
+      value => selector(cached(workspaceProjections, value, snapshot => projectConversationWorkspaces(snapshot, catalog.value))));
     const executionId = (id: string) => resolveConversationExecution(id, catalog.value);
     return renderDefault(
       {
         useSessions: usePresentedSessions,
         useWorkspaces: usePresentedWorkspaces,
+        presentationGroups,
         open: id => {
           void loadConversations().then(latest => browserProps.open(resolveConversationExecution(id, latest))).catch(error => toast(errorMessage(error)));
         },
@@ -229,6 +274,6 @@ export function createConversationPresentation(
       });
   }
   return {
-    acceptConversations, loadConversations, TavernWorkspacePresentation
+    acceptConversations, loadConversations, recordOrdinaryFork, recordSideChatSession, TavernWorkspacePresentation
   };
 }

@@ -2,6 +2,7 @@ import type * as ReactAPI from 'react'
 import { fetchRoleplayText, startActivityPolling } from './panel-state.js'
 import { readerMessageId } from './reader-model.js'
 import type {RoleplayExtensionFailureV1} from '../core/roleplay-extension-types.js'
+import type {StateInvalidationScope} from './state-store.js'
 
 export const ACTIVITY_CSS = `
 .rp-activity{display:flex;align-items:center;gap:12px;margin:20px auto;padding:14px 18px;max-width:var(--dsh-chat-content-width,900px);box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2,#ddd);border-radius:14px;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#333);font:inherit;box-shadow:var(--dsw-shadow-lv1,0 2px 8px #00000006)}
@@ -34,7 +35,20 @@ export interface ActivityState extends Record<string, unknown> {
   pendingPlayer?: unknown
   readerRequired?: boolean
   protocolFailure?: {code:string;requestDispatched:boolean;recovery:string;reason?:string;attemptId?:string}
+  incompleteTurnRecovery?: {code:string;attemptId:string}
   extensionFailures?:readonly RoleplayExtensionFailureV1[]
+}
+
+/** The first observation accompanies the mounted view's initial state read.
+ * Within a running turn, a stage label can change before any new Story body. */
+export function roleplayActivityInvalidation(previous:ActivityState|null,current:ActivityState)
+  :StateInvalidationScope|undefined {
+  if(!previous||previous.sessionId!==current.sessionId)return undefined
+  if(previous.storySeq!==current.storySeq||previous.running!==current.running
+    ||previous.turnStartSeq!==current.turnStartSeq||previous.ending!==current.ending)return 'full'
+  if(previous.stage===current.stage)return undefined
+  return current.running===true&&previous.phaseSeq===current.phaseSeq
+    &&previous.stage!=='paused'&&current.stage!=='paused'?'display':'full'
 }
 
 export interface ActivityPresentation {
@@ -207,11 +221,11 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
       catch {setCopyResult('复制失败，请手动复制上方保留的输入')}
     }
     const copyButton=pending?.text?React.createElement('button',{type:'button',className:'dsh-rp-btn',onClick:copy},'复制保留的文字输入'):null
-    const failure=activity?.protocolFailure
-    const recoverySession=activity&&typeof activity.sessionId==='string'&&!activity.running
-      &&failure?.requestDispatched&&failure.recovery==='clean-worldline'
-      ?activity.sessionId:null
-    const key=`${recoverySession}:${failure?.attemptId??pending?.messageId??''}`
+    const protocolFailure=activity?.protocolFailure
+    const failure=protocolFailure?.requestDispatched&&protocolFailure.recovery==='clean-worldline'?protocolFailure:null
+    const recovery=failure??activity?.incompleteTurnRecovery
+    const recoverySession=recovery&&typeof activity?.sessionId==='string'&&!activity.running?activity.sessionId:null
+    const key=`${recoverySession}:${recovery?.attemptId??pending?.messageId??''}`
     React.useEffect(()=>{
       if(!recoverySession||!readCleanWorldline)return
       let cancelled=false
@@ -232,12 +246,15 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
           copyButton),
         copyResult?React.createElement('small',{role:'status'},copyResult):null)
     }
-    if(recoverySession&&failure&&!awaitingActivity) {
+    if(recoverySession&&recovery&&!awaitingActivity) {
       const configure=(action:string)=>window.dispatchEvent(new CustomEvent('dsh-roleplay-needs-config',{
         detail:{sessionId:recoverySession,action},
       }))
       const sessionId=recoverySession,current=preparation?.key===key?preparation:null
       const prepared=Boolean(current?.childSessionId)
+      const protocolNextStep=prepared
+        ?'切换后可粘贴保留的文字并发送，附件需重新添加。'
+        :'请在模型面板为当前对话选择其他渠道，再准备干净世界线。'
       const open=async()=>{
         if(!openPreparedWorldline||!current?.childSessionId||current.status!=='ready')return
         setPreparation({...current,status:'opening',error:undefined})
@@ -250,14 +267,19 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
         }
       }
       return React.createElement('div',{className:'rp-activity rp-protocol-failure',role:'alert'},
-        React.createElement('strong',null,'上次使用的渠道拒绝了剧情所需的消息角色或插入位置。'),
-        failure.reason?React.createElement('p',null,failure.reason):null,
-        React.createElement('p',null,'输入和原世界线已保留。切换渠道后可以手动继续。'),
-        React.createElement('p',null,prepared
-          ?'切换后可粘贴保留的文字并发送，附件需重新添加。'
-          :'请在模型面板为当前对话选择其他渠道，再准备干净世界线。'),
+        React.createElement('strong',null,failure
+          ?'上次使用的渠道拒绝了剧情所需的消息角色或插入位置。'
+          :'上一回合未完整结束'),
+        failure?.reason?React.createElement('p',null,failure.reason):null,
+        React.createElement('p',null,failure
+          ?'输入和原世界线已保留。切换渠道后可以手动继续。'
+          :'可以从上次完成的回合开一条新世界线。原世界线和输入已保留。'),
+        React.createElement('p',null,failure
+          ?protocolNextStep
+          :'切换到新世界线后，请粘贴保留的文字，重新添加所需附件，再手动发送。'),
         React.createElement('div',{className:'rp-protocol-failure-actions'},
-          React.createElement('button',{type:'button',className:'dsh-rp-btn',onClick:()=>configure('configure-story-model')},'切换主模型渠道'),
+          failure?React.createElement('button',{type:'button',className:'dsh-rp-btn',
+            onClick:()=>configure('configure-story-model')},'切换主模型渠道'):null,
           prepareCleanWorldline?React.createElement('button',{type:'button',className:'dsh-rp-btn',
             disabled:current?.status==='preparing'||prepared,onClick:async()=>{
               if(current?.status==='preparing'||prepared)return
@@ -280,7 +302,7 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
         current?.status==='failed'?React.createElement('p',{role:'alert'},'准备未完成，原输入仍保留：'+current.error):null,
         current?.status==='unknown'?React.createElement('p',{role:'alert'},current.error):null,
         copyResult?React.createElement('small',{role:'status'},copyResult):null,
-        React.createElement('small',null,failure.code))
+        React.createElement('small',null,recovery.code))
     }
     const waiting = awaitingActivity && !activity?.running
     const value = waiting ? { text: '正在准备剧情…', label: '已提交输入', seconds: null }
@@ -327,7 +349,7 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
       : []
     return React.createElement(React.Fragment, null, React.createElement('style', null, ACTIVITY_CSS),
       pendingPlayerBubble(activity, nodes, props.hasNativePending),
-      activity?.protocolFailure||activity?.readerRequired?React.createElement(ActivityBanner,{activity,
+      activity?.protocolFailure||activity?.incompleteTurnRecovery||activity?.readerRequired?React.createElement(ActivityBanner,{activity,
         openReader:props.openView?()=>props.openView?.('roleplay-reader','author-source'):undefined}):null)
   }
 

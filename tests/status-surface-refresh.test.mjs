@@ -5,6 +5,25 @@ import {installSchemaTestDependencies} from './mvu-schema-test-dependencies-fixt
 after(installSchemaTestDependencies())
 const {createStatusSurface}=await import('../lib/ui/status-surface.js')
 const {createRoleplayStateStore}=await import('../lib/ui/state-store.js')
+const {fetchRoleplayText}=await import('../lib/ui/panel-state.js')
+
+{
+  const saved=globalThis.fetch
+  let reads=0
+  try {
+    globalThis.fetch=async url=>{
+      assert.equal(url,'/api/roleplay/state?sessionId=child')
+      if(++reads===1)return {ok:true,status:200,text:()=>new Promise(()=>{})}
+      return {ok:true,status:200,text:async()=>'{"ok":true,"sessionId":"child","preset":"roleplay"}'}
+    }
+    const store=createRoleplayStateStore({isRoleplaySession:()=>true,
+      fetchRoleplayText:url=>fetchRoleplayText(url,20)})
+    const [reader,panel]=await Promise.all([store.fetchState('child',true),store.fetchState('child',true)])
+    assert.equal(reader.sessionId,'child')
+    assert.equal(panel,reader)
+    assert.equal(reads,2,'the Reader and the panel share one immediate recovery of a stalled state body')
+  }finally{globalThis.fetch=saved}
+}
 
 // Run the actual overlay hooks and seat against a minimal browser surface.
 const windowEvents=new EventTarget(),documentEvents=new EventTarget(),storage=new Map()

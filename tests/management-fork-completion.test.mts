@@ -33,6 +33,77 @@ const [{registerSettingTool,savePanelSetting},{createTavernTasks},{createRolepla
 ])
 
 const flush=()=>new Promise(resolve=>setImmediate(resolve))
+test('cold fork lookup recovers published groups before ACK from compact operations and exact scoped pointers',async()=>{
+  const source:ContextSession={id:'scoped-source',events:[
+    {seq:0,type:'assistant/message',data:{message:{id:'shared-reply'}}},
+  ],surface:{nodes:[0]}}
+  const child:ContextSession={id:'scoped-child',events:[],surface:{nodes:[]}}
+  const retry:ContextSession={id:'scoped-retry',events:[],surface:{nodes:[]}}
+  const legacyRetry:ContextSession={id:'legacy-retry',events:[],surface:{nodes:[]}}
+  const catalog=createConversationCatalog({read:()=>null,write:()=>{}}),sessions=new Map([[child.id,child],[retry.id,retry]])
+  const rootAnchor={sourceSessionId:source.id,sourceAssistantMessageId:'shared-reply',sourceAssistantSeq:0}
+  const ordinaryId='g-'+sha256(source.id+'\0shared-reply').slice(0,32),
+    openingId='g-'+sha256(source.id+'\0shared-reply\0opening').slice(0,32),
+    recoveryId='g-recovery-'+sha256(source.id+'\0'+3).slice(0,32)
+  const rows=new Map<string,unknown>(),physical:string[]=[]
+  const group=(id:string,anchor:{sourceSessionId:string;[key:string]:unknown},members:object[])=>rows.set('fork-group-'+id,{
+    groupId:id,rootSessionId:anchor.sourceSessionId,anchor,members,
+  })
+  const sourceMember={sessionId:source.id,ordinal:1,assistantMessageId:'shared-reply',deleted:false}
+  group(openingId,{...rootAnchor,openingOnly:true},[sourceMember])
+  group('outside',{sourceSessionId:'different',sourceAssistantMessageId:'remote'},[{sessionId:'different'}])
+  group(ordinaryId,rootAnchor,[sourceMember])
+  group(recoveryId,{sourceSessionId:source.id,sourceUserSeq:3,recoveryOnly:true},[
+    {sessionId:source.id,ordinal:1,failed:true},{sessionId:child.id,ordinal:2,pending:false,failed:true,operationId:'initial-recovery'},
+    {sessionId:retry.id,ordinal:3,pending:true,operationId:'followup'},
+    {sessionId:'legacy-failed',ordinal:4,pending:false,failed:true,operationId:'legacy-failed-op'},
+    {sessionId:legacyRetry.id,ordinal:5,pending:true,operationId:'legacy-retry-op'},
+  ])
+  rows.set('fork-op-original',{operationId:'original',anchor:rootAnchor})
+  rows.set('fork-op-opening',{operationId:'opening',anchor:{...rootAnchor,openingOnly:true}})
+  rows.set('fork-op-initial-recovery',{operationId:'initial-recovery',anchor:{sourceSessionId:source.id,
+    sourceUserSeq:3,recoveryOnly:true},groupId:recoveryId})
+  rows.set('fork-op-followup',{operationId:'followup',anchor:{sourceSessionId:child.id,sourceUserSeq:4,recoveryOnly:true}})
+  const legacyFailed={operationId:'legacy-failed-op',anchor:{sourceSessionId:source.id,sourceUserSeq:3,recoveryOnly:true},
+      childSessionId:'legacy-failed',groupId:recoveryId,state:'failed'},
+    legacyRetryOp={operationId:'legacy-retry-op',anchor:{sourceSessionId:'legacy-failed',sourceUserSeq:4,recoveryOnly:true},
+      childSessionId:legacyRetry.id,state:'registering'}
+  rows.set('fork-op-legacy-failed-op',legacyFailed)
+  rows.set('fork-op-legacy-retry-op',legacyRetryOp)
+  for(const [operationId,sourceSessionId,childSessionId] of [
+    ['opening',source.id,'opening-before-pointer'],['initial-recovery',source.id,child.id],['followup',child.id,retry.id],
+  ])await catalog.reserve({operationId,sourceSessionId,childSessionId,kind:'regenerate'})
+  // An old direct registration may have written a group before the catalog
+  // existed or a UI ACK was saved. The Host has already read its operation.
+  await catalog.migrate([{operationId:'original',anchor:{sourceSessionId:source.id},childSessionId:'old-unacked'},
+    legacyFailed,legacyRetryOp])
+  assert.equal(catalog.operationOf('old-unacked'),undefined)
+  const branch={get:(key:string)=>{if(rows.has(key)&&key.startsWith('fork-group-'))physical.push(key);return rows.get(key)},
+    keys:()=>rows.keys(),*keysPrefix(prefix:string){for(const key of rows.keys())if(key.startsWith(prefix))yield key},
+    entries:()=>rows.entries(),
+  }
+  const common={ctx:{sessions},T:{branch},keyOf:(id:string,key:string)=>`${id}__${key}`,safeId:String,
+    sha256,eventsOf,surfaceEvents,cloneBranchRecord:structuredClone}
+  const {createRoleplayInputStateOwner}=await import('../lib/core/roleplay-input-state.js')
+  const createOwner=()=>createRoleplayInputStateOwner({domainName:'roleplay',session:id=>sessions.get(id),
+    agent:()=>undefined,active:()=>true})
+  const peer=createOwner(),candidate=createOwner()
+  const baseline=createRoleplayWorldlines({...common,forkGroupKeys:peer.forkGroupKeys} as unknown as WorldlineDependencies)
+  const scoped=createRoleplayWorldlines({...common,forkGroupOperations:catalog.forkOperationsForSubjects,
+    forkGroupKeys:candidate.forkGroupKeys} as unknown as WorldlineDependencies)
+  for(const target of [source,child,retry,legacyRetry]){
+    const before=baseline.buildForkLookupIndex(target).groups.map(row=>row.groupId)
+    physical.length=0
+    assert.deepEqual(scoped.buildForkLookupIndex(target).groups.map(row=>row.groupId),before)
+    assert.ok(physical.length)
+    assert.ok(!physical.includes('fork-group-outside'))
+  }
+  assert.equal(scoped.forkPointerFor(source,'shared-reply').groupId,openingId)
+  assert.equal(scoped.forkPointerFor(source,'shared-reply',null,false).groupId,ordinaryId)
+  assert.equal(scoped.buildForkLookupIndex(retry).groups[0]!.members[2]!.pending,true)
+  peer.dispose();candidate.dispose()
+})
+
 test('branch activity preserves recovered anchors, descendant tombstones and ordinary messages',()=>{
   const events:ContextEvent[]=Array.from({length:64},(_,seq)=>({seq,type:'assistant/message',
     data:{turn:seq+1,message:{id:`story-${seq}`,content:[{type:'text',text:'Story reply'}]}}}))
@@ -373,7 +444,7 @@ await test('worldline terminal transitions release prepared inheritance resource
       },delete:async(key:string)=>{records.delete(key)}}
     const catalog=createConversationCatalog({read:()=>null,write:async()=>{}})
     if(transition!=='create-worldline')await catalog.reserve({sourceSessionId:parentId,childSessionId:childId,
-      operationId,kind:'player-edit',sourceHash:'f'.repeat(64)})
+      operationId,kind:'player-edit'})
     let route!:{fetch(request:Request):Promise<Response>}
     registerBranchRoutes({T:{branch},cloneBranchRecord:structuredClone,
       forkOperationKey:(id:string)=>`fork-op-${id}`,
@@ -448,11 +519,11 @@ await test('clean branch owner retains frozen preparation across lost acknowledg
       readInputRecoveryDiagnostic:()=>structuredClone(diagnostic),readMainModelSelection:(session:{id:string})=>models.get(session.id),
       captureCleanBranchSource:()=>{const revision=controls.sourceRevision;return {revision,assertCurrent(){
         if(revision!==controls.sourceRevision)throw Error('SOURCE_CHANGED')
-      }}},sourceInheritance:{assertPreparedParentCurrent(){}},
+      }}},
       prepareWorldlineInheritance:async(_operation:any,reservation:any)=>{
         controls.sourceStarted()
         await controls.sourceWait;frozen.set(reservation.childSessionId,controls.source)
-        return {kind:'prepared-data',disposition:'created'}
+        return {kind:'prepared-data',disposition:'created',assertCanPublish(){}}
       },releaseWorldlineInheritance:(id:string)=>{frozen.delete(id)},
       bootstrapChildBranch:async(operation:any,child:any)=>{
         assert.equal(operation.kind,'prepare-clean-branch');assert.equal(operation.anchor.sourceUserSeq,undefined)
@@ -479,6 +550,25 @@ await test('clean branch owner retains frozen preparation across lost acknowledg
     } as unknown as BranchRoutesDependencies)
     return {api,route,parentId,childId,parent,records,sessions,diagnostic,models,controls,calls,catalog,applied,
       guard:()=>{if(!controls.current)throw Error('side caller revoked')}}
+  }
+  {
+    const f=fixture()
+    f.diagnostic.status='completed'
+    f.parent.events[5]!.data.reason={kind:'completed'}
+    const inspected=await f.api.inspectMainRecovery(f.parent)
+    assert.equal(inspected.canPrepare,false)
+    assert.equal(inspected.reason,'CLEAN_BRANCH_FAILED_INPUT_REQUIRED')
+    assert.equal(inspected.operationId,null)
+    assert.deepEqual(inspected.completedBoundary,{turn:2,turnEndSeq:5})
+    assert.equal(inspected.model?.model,'current-compatible')
+    await assert.rejects(f.api.inspectCleanBranch(f.parentId),/CLEAN_BRANCH_FAILED_INPUT_REQUIRED/)
+    f.diagnostic.status='stopped'
+    f.diagnostic.stop={status:'terminal',code:'INPUT_PROVIDER_FAILED'}
+    const retired=await f.api.inspectMainRecovery(f.parent)
+    assert.equal(retired.canPrepare,false)
+    assert.equal(retired.diagnostic?.stop?.code,'INPUT_PROVIDER_FAILED')
+    await assert.rejects(f.api.inspectCleanBranch(f.parentId),/CLEAN_BRANCH_FAILED_INPUT_REQUIRED/)
+    assert.equal(f.records.size,1,'observation grants no recovery operation and leaves the input record intact')
   }
   for(const failure of ['native','bootstrap','model','flush']) {
     const f=fixture(failure),before=recordSha256(f.records.get(f.parentId+'__native-input-v2-work-original'))
@@ -625,7 +715,7 @@ const s={id:'s',header:{cwd:'.'},events:[{seq:1,type:'turn/start',data:{turn:1}}
 let selected='s',starts=0
 const catalog=createConversationCatalog({read:()=>null,write:async()=>{}})
 await catalog.activate('s')
-await catalog.reserve({sourceSessionId:'s',childSessionId:'fork-s',operationId:'test-op',kind:'regenerate',sourceHash:'f'.repeat(64)})
+await catalog.reserve({sourceSessionId:'s',childSessionId:'fork-s',operationId:'test-op',kind:'regenerate'})
 await catalog.markReady('fork-s')
 const spawned:{spec:any;resolve:Function}[]=[]
 const selection={execution:'inline' as const,main:{provider:'test',model:'same'},actualRoute:{provider:'test',model:'same'}}
