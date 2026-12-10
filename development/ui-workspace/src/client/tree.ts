@@ -1,7 +1,7 @@
 /**
  * Derives the workspace browser tree from caller-projected Workspace and
- * Session order. Unassigned Sessions trail under Ungrouped; only the selected
- * blank Session remains visible.
+ * Session order. Slot-owned groups and Workspaces account for existing rows;
+ * unassigned Sessions trail under Ungrouped. Only the selected blank is visible.
  */
 import {
   type SessionListState, type SessionSearchResultItem, type SessionSummary,
@@ -17,17 +17,27 @@ import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
 /** Group key for Sessions outside every Workspace. */
 export const UNGROUPED_KEY = ''
 
+/** A slot can group existing rows without creating or changing a Host Workspace. */
+export interface PresentationGroup {
+  key: string
+  label: string
+  sessionIds: readonly SessionId[]
+}
+
 /**
  * Resolve the Workspace browser group that owns one Session.
  * @param workspaces - authoritative Workspace membership.
  * @param sessionId - Session whose browser group is required.
- * @returns owning Workspace id, or {@link UNGROUPED_KEY} when no Workspace accounts for it.
+ * @param presentationGroups - optional slot-owned display membership.
+ * @returns the row's rendered group or {@link UNGROUPED_KEY}.
  */
 export function owningGroupKey(
   workspaces: readonly WorkspaceView[],
   sessionId: SessionId,
+  presentationGroups?: readonly PresentationGroup[],
 ): string {
-  return (workspaces.find(workspace => workspace.sessionIds.includes(sessionId))
+  return presentationGroups?.find(group => group.sessionIds.includes(sessionId))?.key
+    ?? (workspaces.find(workspace => workspace.sessionIds.includes(sessionId))
     ?.workspaceId as string | undefined) ?? UNGROUPED_KEY
 }
 
@@ -66,12 +76,12 @@ export type SessionOrderBy = 'manual' | 'updated'
 
 /** One workspace group section: header row facts + visible top-level session rows. */
 export interface GroupNode {
-  /** Group key: the workspace id or {@link UNGROUPED_KEY}. */
+  /** The Workspace id, presentation-group key, or {@link UNGROUPED_KEY}. */
   key: string
-  /** Backing Workspace id; absent only for the ungrouped bucket. */
+  /** Present only for groups backed by a Workspace. */
   workspaceId: WorkspaceId | undefined
   cwd: string | undefined
-  /** Workspace creation time (epoch ms); absent only for the ungrouped bucket. */
+  /** Workspace creation time (epoch ms). */
   createdAt: number | undefined
   label: string
   /** Total visible sessions in the group. */
@@ -109,6 +119,7 @@ export interface SearchResultSet {
 /** Viewing state consumed by the derivation. */
 export interface TreeView {
   expandedGroups: readonly string[]
+  presentationGroups?: readonly PresentationGroup[] | undefined
   /** Browser-local order for Sessions without a backing Workspace account. */
   ungroupedOrder?: readonly string[]
 }
@@ -336,16 +347,29 @@ function groupByWorkspace(
   archived: ReadonlySet<SessionId>,
   archivedFilter: ArchivedFilter,
   ungroupedOrder: readonly string[] | undefined,
+  presentationGroups: readonly PresentationGroup[] | undefined,
 ): Group[] {
   const current = mainSessionId(list)
   const groups: Group[] = []
-  const accounted = new Set<SessionId>()
+  const accounted = new Map<SessionId, 'presentation' | 'workspace'>()
+  const presented: Group[] = []
+  for (const group of presentationGroups ?? []) {
+    const members: SessionSummary[] = []
+    for (const id of group.sessionIds) {
+      if (accounted.has(id)) continue
+      accounted.set(id, 'presentation')
+      const summary = list.byId[id]
+      if (summary !== undefined && sessionVisible(summary, current, archived, archivedFilter)) members.push(summary)
+    }
+    if (members.length > 0) presented.push(buildGroup(group.key, undefined, undefined, undefined, group.label, members))
+  }
   for (const workspace of workspaces) {
     const members: SessionSummary[] = []
     for (const id of workspace.sessionIds) {
+      if (accounted.get(id) === 'presentation') continue
       const summary = list.byId[id]
       if (summary === undefined) continue // account may lead the list pull; the row appears when the summary lands
-      accounted.add(id)
+      accounted.set(id, 'workspace')
       if (!sessionVisible(summary, current, archived, archivedFilter)) continue
       members.push(summary)
     }
@@ -357,6 +381,7 @@ function groupByWorkspace(
       Date.parse(workspace.createdAt), workspace.title, members,
     ))
   }
+  groups.push(...presented)
   const stray = list.ids
     .map(id => list.byId[id])
     .filter((s): s is SessionSummary =>
@@ -445,9 +470,9 @@ export function deriveGroups(
   const current = mainSessionId(list)
   const currentGroup = current === undefined
     ? undefined
-    : owningGroupKey(workspaces, current)
+    : owningGroupKey(workspaces, current, view.presentationGroups)
   const groups: GroupNode[] = []
-  for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder)) {
+  for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder, view.presentationGroups)) {
     const expanded = expandedGroups.has(g.key)
     groups.push({
       key: g.key,
@@ -536,6 +561,7 @@ export function deriveFlat(
  * @param statuses - unified UI status by Session.
  * @param content - ranked Host content-search page.
  * @param limit - protocol-owned maximum merged row count.
+ * @param presentationGroups - optional slot-owned display membership and labels.
  * @returns bounded deduplicated flat rows and a refine-query hint bit.
  */
 export function deriveSearchResults(
@@ -547,6 +573,7 @@ export function deriveSearchResults(
   statuses: SessionStatuses,
   content: { items: readonly SessionSearchResultItem[]; hasMore: boolean },
   limit: number,
+  presentationGroups?: readonly PresentationGroup[],
 ): SearchResultSet {
   const q = query.trim().toLowerCase()
   if (q === '') return { items: [], hasMore: false }
@@ -554,6 +581,11 @@ export function deriveSearchResults(
   const current = mainSessionId(list)
 
   const workspaceBySession = new Map<SessionId, string>()
+  for (const group of presentationGroups ?? []) {
+    for (const id of group.sessionIds) {
+      if (!workspaceBySession.has(id)) workspaceBySession.set(id, group.label)
+    }
+  }
   for (const workspace of workspaces) {
     for (const sessionId of workspace.sessionIds) {
       if (!workspaceBySession.has(sessionId)) workspaceBySession.set(sessionId, workspace.title)

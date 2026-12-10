@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import {existsSync} from 'node:fs'
+import {createRequire} from 'node:module'
+import {fileURLToPath} from 'node:url'
 import { projectConversationList, projectConversationWorkspaces,projectConversationSearch,resolveConversationExecution } from '../lib/ui/conversation-projection.js'
 
 const catalog = {
@@ -200,5 +203,50 @@ const catalog = {
   assert.deepEqual(first.items[1].sessionIds, ['rootW'], 'child worldlines are folded into their root')
   assert.deepEqual(snapshot.items[1].sessionIds, ['rootW','childX'], 'workspace projection does not mutate native items')
   assert.deepEqual(first.archivedSessionIds, ['plainArchived'], 'archiving a child must not archive its whole book')
+}
+{
+  // The maintained native browser uses this real tree and search derivation.
+  const require = createRequire(new URL('../build-tools/package.json', import.meta.url))
+  const {build} = require('esbuild')
+  const candidates = ['../development/ui-workspace/', '../development/ui-workspace/']
+    .map(root => new URL(root + 'src/client/tree.ts', import.meta.url))
+  const entry = candidates.find(file => existsSync(file))
+  assert.ok(entry, 'find the maintained Workspace tree in the maintenance or public source layout')
+  const {outputFiles} = await build({
+    entryPoints: [fileURLToPath(entry)],
+    nodePaths: [fileURLToPath(new URL('../build-tools/node_modules', import.meta.url))],
+    bundle: true, write: false, format: 'esm', platform: 'node',
+  })
+  const {deriveGroups, deriveSearchResults, owningGroupKey, UNGROUPED_KEY} = await import(
+    `data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`)
+  const sideGroup = {key:'nexttavern:side-chat',label:'酒馆侧聊',sessionIds:['from-workspace','current-side','archived-side']}
+  const ids = ['current-side','ordinary','from-workspace','normal-workspace','archived-side']
+  const list = {ids, byId:Object.fromEntries(ids.map((id,index) => [id, {
+    id, displayTitle: id, origin:'standard', blank:false, updatedAt:index, retainedBy:{mainView:Number(id==='current-side')},
+  }])), projectionsBySession:{}}
+  const workspaces = [{workspaceId:'actual-workspace',path:'/game',title:'Game',createdAt:'2026-11-01',
+    sessionIds:['normal-workspace','from-workspace']}]
+  const rowState = {pinnedSessionIds:['current-side'],archivedSessionIds:['archived-side'],archivedFilter:'default'}
+  const view = {expandedGroups:['actual-workspace',sideGroup.key,UNGROUPED_KEY],presentationGroups:[sideGroup]}
+  const status = new Map()
+  const groups = deriveGroups(list,workspaces,rowState,status,view)
+  assert.deepEqual(groups.map(group => [group.key,group.sessionCount,group.sessions.map(row => row.id)]), [
+    ['actual-workspace',1,['normal-workspace']],
+    [sideGroup.key,2,['current-side','from-workspace']],
+    [UNGROUPED_KEY,1,['ordinary']],
+  ])
+  assert.equal(groups[1].containsCurrent,true)
+  assert.equal(groups[1].workspaceId,undefined,'the sidebar group carries no Host Workspace identity')
+  assert.deepEqual(workspaces[0].sessionIds,['normal-workspace','from-workspace'])
+  assert.equal(owningGroupKey(workspaces,'from-workspace',view.presentationGroups),sideGroup.key)
+  const archived = deriveGroups(list,workspaces,{...rowState,archivedFilter:'only'},status,view)
+  assert.deepEqual(archived.map(group => group.sessions.map(row => row.id)),[['archived-side']])
+  const noVisibleSide = deriveGroups(list,workspaces,rowState,status,{...view,presentationGroups:[{...sideGroup,sessionIds:['archived-side']}]})
+  assert.equal(noVisibleSide.some(group => group.key === sideGroup.key),false)
+  const search = deriveSearchResults(list,workspaces,sideGroup.label,rowState.archivedSessionIds,'default',status,
+    {items:[],hasMore:false},10,view.presentationGroups)
+  assert.deepEqual(search.items.map(({id,workspace}) => [id,workspace]), [
+    ['from-workspace',sideGroup.label],['current-side',sideGroup.label],
+  ])
 }
 console.log('conversation-projection=ok')

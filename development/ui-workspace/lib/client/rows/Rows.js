@@ -16,6 +16,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { HoverCard, IconArchiveOutlineRegular, IconEditOutlineRegular, IconEllipsisOutlineRegular, IconFolderCloseRegular, IconFolderOpenRegular, IconNewChatOutlineRegular, IconPinFillRegular, IconTrashOutlineRegular, IconTriangleRightFillRegular, IconUnarchiveOutlineRegular, Menu, relativeTime, StateDot, Tooltip, } from '@deepseek-ai/dsh-client-ui-primitives';
 import { abbreviateHomePath } from '@deepseek-ai/dsh-util-workspace-path';
+import { UNGROUPED_KEY } from "../tree.js";
 import css from './Rows.module.css';
 /** Row display title: blank rows show the localized New Session label. */
 function displayTitle(node, t) {
@@ -158,8 +159,7 @@ function rowHalf(e) {
  */
 export function ProjectRowItem({ group, containsCurrentDescendant = false, onToggle, onCreate, actions, drag, home, newShortcut, t }) {
     const row = group;
-    // The ungrouped bucket has no workspace title: its label is dictionary copy.
-    const label = row.workspaceId === undefined ? t('group.ungrouped') : row.label;
+    const label = row.key === UNGROUPED_KEY ? t('group.ungrouped') : row.label;
     const active = containsCurrentDescendant || (group.expanded && group.containsCurrent);
     const [menuOpen, setMenuOpen] = useState(false);
     const workspaceMenuItems = [
@@ -183,8 +183,8 @@ export function ProjectRowItem({ group, containsCurrentDescendant = false, onTog
                                 actions.rename();
                             else
                                 actions.delete();
-                        }, portal: true, closeOnPointerLeave: true, anchor: (_jsx("button", { type: "button", className: css.iconButton, "aria-label": t('actions.workspace.aria', { name: label }), onClick: (e) => { e.stopPropagation(); setMenuOpen(v => !v); }, children: _jsx(IconEllipsisOutlineRegular, {}) })) })), _jsx(Tooltip, { label: t('actions.newSession'), shortcutKeys: newShortcut?.keys, side: "bottom", align: "end", delayMs: 500, children: _jsx("button", { type: "button", className: css.iconButton, "aria-keyshortcuts": newShortcut?.aria, "aria-label": t('actions.newSession.aria', { name: label }), onClick: (e) => { e.stopPropagation(); onCreate(); }, children: _jsx(IconNewChatOutlineRegular, {}) }) })] })] }));
-    // The ungrouped bucket has no backing Workspace: no card to show.
+                        }, portal: true, closeOnPointerLeave: true, anchor: (_jsx("button", { type: "button", className: css.iconButton, "aria-label": t('actions.workspace.aria', { name: label }), onClick: (e) => { e.stopPropagation(); setMenuOpen(v => !v); }, children: _jsx(IconEllipsisOutlineRegular, {}) })) })), onCreate !== undefined && _jsx(Tooltip, { label: t('actions.newSession'), shortcutKeys: newShortcut?.keys, side: "bottom", align: "end", delayMs: 500, children: _jsx("button", { type: "button", className: css.iconButton, "aria-keyshortcuts": newShortcut?.aria, "aria-label": t('actions.newSession.aria', { name: label }), onClick: (e) => { e.stopPropagation(); onCreate(); }, children: _jsx(IconNewChatOutlineRegular, {}) }) })] })] }));
+    // Only groups backed by a Workspace show its details.
     if (row.createdAt === undefined)
         return ownRow;
     return (_jsx(HoverCard, { anchor: ownRow, content: _jsx(WorkspaceHoverContent, { label: row.label, cwd: row.cwd === undefined ? undefined : abbreviateHomePath(row.cwd, home), createdAt: row.createdAt, t: t }), openDelayMs: 800, disabled: menuOpen, copyText: row.cwd, copyLabel: t('copy'), copiedLabel: t('hover.copied') }));

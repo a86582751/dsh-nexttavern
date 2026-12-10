@@ -1,8 +1,8 @@
 // Generated from runtime/alpha3/compat/ui-workspace/src/client/tree.ts; edit the TypeScript source.
 /**
  * Derives the workspace browser tree from caller-projected Workspace and
- * Session order. Unassigned Sessions trail under Ungrouped; only the selected
- * blank Session remains visible.
+ * Session order. Slot-owned groups and Workspaces account for existing rows;
+ * unassigned Sessions trail under Ungrouped. Only the selected blank is visible.
  */
 import {} from '@deepseek-ai/dsh-api-session-controller/client';
 import { assertNever } from '@deepseek-ai/dsh-util-values';
@@ -13,11 +13,13 @@ export const UNGROUPED_KEY = '';
  * Resolve the Workspace browser group that owns one Session.
  * @param workspaces - authoritative Workspace membership.
  * @param sessionId - Session whose browser group is required.
- * @returns owning Workspace id, or {@link UNGROUPED_KEY} when no Workspace accounts for it.
+ * @param presentationGroups - optional slot-owned display membership.
+ * @returns the row's rendered group or {@link UNGROUPED_KEY}.
  */
-export function owningGroupKey(workspaces, sessionId) {
-    return workspaces.find(workspace => workspace.sessionIds.includes(sessionId))
-        ?.workspaceId ?? UNGROUPED_KEY;
+export function owningGroupKey(workspaces, sessionId, presentationGroups) {
+    return presentationGroups?.find(group => group.sessionIds.includes(sessionId))?.key
+        ?? workspaces.find(workspace => workspace.sessionIds.includes(sessionId))
+            ?.workspaceId ?? UNGROUPED_KEY;
 }
 function mainSessionId(list) {
     return Object.values(list.byId)
@@ -190,17 +192,33 @@ function orderedUngrouped(members, stored, summaries) {
  * Workspace trail in the browser-local Ungrouped order, which falls back to
  * recency before that order is initialized.
  */
-function groupByWorkspace(list, workspaces, archived, archivedFilter, ungroupedOrder) {
+function groupByWorkspace(list, workspaces, archived, archivedFilter, ungroupedOrder, presentationGroups) {
     const current = mainSessionId(list);
     const groups = [];
-    const accounted = new Set();
+    const accounted = new Map();
+    const presented = [];
+    for (const group of presentationGroups ?? []) {
+        const members = [];
+        for (const id of group.sessionIds) {
+            if (accounted.has(id))
+                continue;
+            accounted.set(id, 'presentation');
+            const summary = list.byId[id];
+            if (summary !== undefined && sessionVisible(summary, current, archived, archivedFilter))
+                members.push(summary);
+        }
+        if (members.length > 0)
+            presented.push(buildGroup(group.key, undefined, undefined, undefined, group.label, members));
+    }
     for (const workspace of workspaces) {
         const members = [];
         for (const id of workspace.sessionIds) {
+            if (accounted.get(id) === 'presentation')
+                continue;
             const summary = list.byId[id];
             if (summary === undefined)
                 continue; // account may lead the list pull; the row appears when the summary lands
-            accounted.add(id);
+            accounted.set(id, 'workspace');
             if (!sessionVisible(summary, current, archived, archivedFilter))
                 continue;
             members.push(summary);
@@ -211,6 +229,7 @@ function groupByWorkspace(list, workspaces, archived, archivedFilter, ungroupedO
             continue;
         groups.push(buildGroup(workspace.workspaceId, workspace.workspaceId, workspace.path, Date.parse(workspace.createdAt), workspace.title, members));
     }
+    groups.push(...presented);
     const stray = list.ids
         .map(id => list.byId[id])
         .filter((s) => s !== undefined && !accounted.has(s.id) && sessionVisible(s, current, archived, archivedFilter));
@@ -272,9 +291,9 @@ export function deriveGroups(list, workspaces, rowState, statuses, view) {
     const current = mainSessionId(list);
     const currentGroup = current === undefined
         ? undefined
-        : owningGroupKey(workspaces, current);
+        : owningGroupKey(workspaces, current, view.presentationGroups);
     const groups = [];
-    for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder)) {
+    for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder, view.presentationGroups)) {
         const expanded = expandedGroups.has(g.key);
         groups.push({
             key: g.key,
@@ -350,15 +369,22 @@ export function deriveFlat(list, sessionIds, rowState, statuses) {
  * @param statuses - unified UI status by Session.
  * @param content - ranked Host content-search page.
  * @param limit - protocol-owned maximum merged row count.
+ * @param presentationGroups - optional slot-owned display membership and labels.
  * @returns bounded deduplicated flat rows and a refine-query hint bit.
  */
-export function deriveSearchResults(list, workspaces, query, archivedSessionIds, archivedFilter, statuses, content, limit) {
+export function deriveSearchResults(list, workspaces, query, archivedSessionIds, archivedFilter, statuses, content, limit, presentationGroups) {
     const q = query.trim().toLowerCase();
     if (q === '')
         return { items: [], hasMore: false };
     const archived = new Set(archivedSessionIds);
     const current = mainSessionId(list);
     const workspaceBySession = new Map();
+    for (const group of presentationGroups ?? []) {
+        for (const id of group.sessionIds) {
+            if (!workspaceBySession.has(id))
+                workspaceBySession.set(id, group.label);
+        }
+    }
     for (const workspace of workspaces) {
         for (const sessionId of workspace.sessionIds) {
             if (!workspaceBySession.has(sessionId))

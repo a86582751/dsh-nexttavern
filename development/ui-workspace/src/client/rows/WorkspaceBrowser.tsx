@@ -14,7 +14,7 @@
  * are slot entries with their own behavior, so this component threads no
  * action callbacks and hosts no action surface.
  */
-import { createElement, type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { createElement, type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
   Button, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular,
@@ -31,7 +31,7 @@ import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { WorkspaceBrowserProps } from '../contract/slots.ts'
-import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
+import type { ArchivedFilter, GroupNode, PresentationGroup, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
   deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, owningGroupKey, owningParentFolder,
   pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
@@ -53,6 +53,7 @@ const SEARCH_DEBOUNCE_MS = 250
 const SEARCH_QUERY_MAX_CODE_UNITS = 500
 /** Idle Session rows visible per Workspace before the local overflow control. */
 const COLLAPSED_SESSION_LIMIT = 5
+const NO_PRESENTATION_GROUPS: readonly PresentationGroup[] = []
 
 /** Keep provisional and running rows outside the idle-session quota, including parents with running children. */
 function collapsedSessionRows(sessions: readonly SessionNode[], limit = COLLAPSED_SESSION_LIMIT): {
@@ -231,6 +232,8 @@ type SessionTreeProps = Pick<
   home?: string | undefined
   /** Workspaces in Host group order with browser-projected Session order. */
   workspaces: readonly WorkspaceView[]
+  /** Slot-owned row groups with browser-projected Session order. */
+  presentationGroups: readonly PresentationGroup[]
   /** Browser-projected order for Sessions outside every Workspace. */
   ungroupedSessionIds: readonly SessionId[]
   /** Whether the current Workspace stream has a complete Host baseline. */
@@ -279,7 +282,7 @@ function EmptySessions({ rowState, onLeaveArchivedOnly, t }: Pick<SessionTreePro
 
 /** The scrolling session tree; unmounting drops the sessions subscription and local row limits. */
 function SessionTree({
-  list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds,
+  list, useSessionStatus, startSession, open, workspaces, presentationGroups, ungroupedSessionIds,
   rowState, onLeaveArchivedOnly,
   workspaceReady, animationResetKey, usePanelInfo,
   onRenameRequest, onDeleteRequest, onSessionRenameRequest,
@@ -296,7 +299,7 @@ function SessionTree({
     : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
   const revealGroup = revealSessionId === undefined || !workspaceReady
     ? undefined
-    : owningGroupKey(workspaces, revealSessionId)
+    : owningGroupKey(workspaces, revealSessionId, presentationGroups)
   const [sessionLimits, setSessionLimits] = useState<Readonly<Record<string, number>>>({})
   // Transient drag marker state; the selected mode owns the resulting order.
   const [drag, setDrag] = useState<DragState | null>(null)
@@ -307,7 +310,7 @@ function SessionTree({
   useNativeDragAcceptance(nativeDragActive)
   const currentGroup = current === undefined || !workspaceReady
     ? undefined
-    : owningGroupKey(workspaces, current)
+    : owningGroupKey(workspaces, current, presentationGroups)
   useEffect(() => {
     if (current === undefined || currentGroup === undefined || Object.hasOwn(groupExpansion, currentGroup)) return
     setGroupExpanded(currentGroup, true)
@@ -330,15 +333,19 @@ function SessionTree({
   }, [currentGroup, parents])
   const expandedGroups = useMemo(() => {
     const ancestorKeys = new Set<string | undefined>(parents.values())
-    return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
-      .filter(key => groupExpansion[key] ?? ancestorKeys.has(key))
-  }, [groupExpansion, parents, workspaces])
+    const workspaceKeys = [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
+    return [
+      ...workspaceKeys.filter(key => groupExpansion[key] ?? ancestorKeys.has(key)),
+      ...presentationGroups.filter(group => groupExpansion[group.key] ?? true).map(group => group.key),
+    ]
+  }, [groupExpansion, parents, presentationGroups, workspaces])
   const groups = useMemo(
     () => deriveGroups(list, workspaces, rowState, statuses, {
       expandedGroups,
       ungroupedOrder: ungroupedSessionIds,
+      presentationGroups,
     }),
-    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds],
+    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, presentationGroups],
   )
   useEffect(() => {
     for (let key = revealGroup; key !== undefined; key = parents.get(key)) {
@@ -414,6 +421,7 @@ function SessionTree({
   const rowKeys: string[] = groups.length === 0 ? ['empty'] : []
   const renderGroup = (group: GroupNode, depth: number): ReactNode => {
     const workspaceId = group.workspaceId
+    const hasNativeAccount = workspaceId !== undefined || group.key === UNGROUPED_KEY
     const children = childrenByParent.get(group.key) ?? []
     const compatibleDrag = workspaceDrag !== null && parents.get(workspaceDrag.workspaceId) === parents.get(group.key)
     const collapsed = collapsedSessionRows(group.sessions)
@@ -505,7 +513,7 @@ function SessionTree({
             }
             setGroupExpanded(group.key, !group.expanded)
           }}
-          onCreate={() => {
+          onCreate={!hasNativeAccount ? undefined : () => {
             if (group.workspaceId !== undefined) {
               setGroupExpanded(group.key, true)
               startSession(group.workspaceId)
@@ -573,7 +581,7 @@ function SessionTree({
               onReveal={node.id === revealSessionId && group.key === revealGroup
                 ? () => { onSessionRevealed(node.id) }
                 : undefined}
-              drag={dragProps}
+              drag={hasNativeAccount ? dragProps : undefined}
               t={t}
             />
           )
@@ -742,6 +750,7 @@ function SearchResults({
   open,
   onUnarchive,
   workspaces,
+  presentationGroups,
   archivedSessionIds,
   archivedFilter,
   query,
@@ -751,6 +760,7 @@ function SearchResults({
   t,
 }: Pick<WorkspaceBrowserProps, 'useSessions' | 'useSessionStatus' | 'open' | 't' | 'usePanelInfo'> & {
   workspaces: readonly WorkspaceView[]
+  presentationGroups: readonly PresentationGroup[]
   archivedSessionIds: readonly SessionNode['id'][]
   /** Search matches follow the archived filter selected for the list. */
   archivedFilter: ArchivedFilter
@@ -766,6 +776,13 @@ function SearchResults({
   const currentRemote = remote.query === query
     ? remote
     : { query, status: 'loading' as const, items: [], hasMore: false }
+  const searchableGroups = useMemo(() => {
+    if (presentationGroups.length === 0) return NO_PRESENTATION_GROUPS
+    return presentationGroups.map(group => ({
+      ...group,
+      sessionIds: group.sessionIds.filter(id => list.byId[id] !== undefined),
+    }))
+  }, [list.byId, presentationGroups])
   const results = useMemo(
     () => deriveSearchResults(
       list,
@@ -776,8 +793,9 @@ function SearchResults({
       statuses,
       currentRemote,
       resultLimit,
+      searchableGroups,
     ),
-    [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit],
+    [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, searchableGroups],
   )
   const pending = currentRemote.status === 'loading'
   const currentId = panelActive
@@ -871,8 +889,9 @@ function WorkspaceBrowserContent({
   setDirectoryBusy,
   dismissForkError,
   renderSlot,
+  presentationGroups = NO_PRESENTATION_GROUPS,
   t,
-}: WorkspaceBrowserProps) {
+}: WorkspaceBrowserProps & { presentationGroups?: readonly PresentationGroup[] }) {
   const home = useHostInfo(info => info.home)
   const shortcuts = useShortcuts(rows => rows)
   const searchShortcut = shortcuts.find(row => row.id === 'session.search')
@@ -903,8 +922,22 @@ function WorkspaceBrowserContent({
   // Persisted view blobs written before the archived filter existed rehydrate
   // without the field; they read as the default hide-archived view.
   const archivedFilter = useStore(s => s.archivedFilter ?? 'default')
-  const groupExpansion = useStore(s => s.groupExpansion)
+  const workspaceExpansion = useStore(s => s.groupExpansion)
+  const [presentationExpansion, setPresentationExpansion] = useState<Readonly<Record<string, boolean>>>({})
+  const groupExpansion = useMemo(() => ({ ...workspaceExpansion, ...presentationExpansion }),
+    [workspaceExpansion, presentationExpansion])
+  const setGroupExpanded = useCallback((key: string, expanded: boolean) => {
+    if (presentationGroups.some(group => group.key === key)) {
+      setPresentationExpansion(previous => ({ ...previous, [key]: expanded }))
+    } else {
+      actions.setGroupExpanded(key, expanded)
+    }
+  }, [actions.setGroupExpanded, presentationGroups])
   const sessionOrderByAccount = useStore(s => s.sessionOrderByAccount)
+  // Search state outlives the wide list body and its input while the sidebar is collapsed.
+  const [query, setQuery] = useState('')
+  const normalizedQuery = sanitizeSearchQuery(query).trim()
+  const searching = normalizedQuery !== ''
   // Archived sessions are not openable: the row stays visible under the
   // filter but a click explains instead of navigating.
   const guardedOpen = (sessionId: SessionId): void => {
@@ -921,10 +954,18 @@ function WorkspaceBrowserContent({
   const currentBlank = mainSessionId !== undefined && list.byId[mainSessionId]?.blank === true
     ? mainSessionId
     : undefined
-  const ungroupedMemberIds = useMemo(() => {
+  const presentationMembership = useMemo(() => presentationGroups
+    .filter(group => group.sessionIds.length > 0)
+    .map(group => ({ group, members: new Set(group.sessionIds) })), [presentationGroups])
+  const accountedSessionIds = useMemo(() => {
     const accounted = new Set(workspaces.flatMap(workspace => workspace.sessionIds))
-    return list.ids.filter(id => list.byId[id] !== undefined && !accounted.has(id))
-  }, [list, workspaces])
+    for (const { members } of presentationMembership) {
+      for (const id of members) accounted.add(id)
+    }
+    return accounted
+  }, [presentationMembership, workspaces])
+  const ungroupedMemberIds = useMemo(() => list.ids.filter(id => list.byId[id] !== undefined && !accountedSessionIds.has(id)),
+    [list.ids, list.byId, accountedSessionIds])
   const orderState = useMemo(
     () => ({ pinnedSessionIds, archivedSessionIds }),
     [archivedSessionIds, pinnedSessionIds],
@@ -965,6 +1006,18 @@ function WorkspaceBrowserContent({
       currentBlank !== undefined && flatMemberIds.includes(currentBlank) ? currentBlank : undefined,
     )
   }, [currentBlank, flatMemberIds, list.byId, orderBy, orderState, sessionOrderByAccount])
+  const groupedTreeVisible = wide && !searching && groupBy !== 'flat'
+  const orderedPresentationGroups = useMemo(() => {
+    if (!groupedTreeVisible || presentationMembership.length === 0) return NO_PRESENTATION_GROUPS
+    const visibleGroups = presentationMembership.filter(({ group }) =>
+      group.sessionIds.some(id => list.byId[id] !== undefined))
+    if (visibleGroups.length === 0) return NO_PRESENTATION_GROUPS
+    // View-only groups reuse the flat order the native Pin action owns.
+    return visibleGroups.map(({ group, members }) => ({
+      ...group,
+      sessionIds: orderedFlatSessionIds.filter(id => members.has(id)),
+    }))
+  }, [groupedTreeVisible, list.byId, orderedFlatSessionIds, presentationMembership])
   const activeSessionOrders = useMemo<Readonly<Record<string, readonly SessionId[]>>>(() => Object.fromEntries([
     ...orderedWorkspaces.map(workspace => [workspace.workspaceId, workspace.sessionIds] as const),
     [UNGROUPED_KEY, orderedUngroupedSessionIds] as const,
@@ -1017,12 +1070,8 @@ function WorkspaceBrowserContent({
   const saveSessionOrder = (accountKey: string, order: readonly string[]): void => {
     actions.setSessionOrder(accountKey, order, activeSessionOrders)
   }
-  // The query outlives the tree and the input (both wide-only) so collapsing
-  // does not silently drop an in-progress filter.
-  const [query, setQuery] = useState('')
   const [searchExpanded, setSearchExpanded] = useState(false)
   const [revealSessionId, setRevealSessionId] = useState<SessionId | undefined>(undefined)
-  const normalizedQuery = sanitizeSearchQuery(query).trim()
   const [remoteSearch, setRemoteSearch] = useState<RemoteSearchState>({
     query: '',
     status: 'idle',
@@ -1351,7 +1400,7 @@ function WorkspaceBrowserContent({
       {/* Always-mounted seat keeps the region's flex slot while the list
           itself is wide-only. */}
       <div className={css.listArea}>
-        {wide && (normalizedQuery !== ''
+        {wide && (searching
           ? (
             <SearchResults
               usePanelInfo={usePanelInfo}
@@ -1360,6 +1409,7 @@ function WorkspaceBrowserContent({
               open={openSearchResult}
               onUnarchive={onSessionUnarchive}
               workspaces={workspaces}
+              presentationGroups={presentationGroups}
               archivedSessionIds={archivedSessionIds}
               archivedFilter={archivedFilter}
               query={normalizedQuery}
@@ -1397,12 +1447,13 @@ function WorkspaceBrowserContent({
                 onSessionRenameRequest={requestSessionRename}
                 renderSlot={renderSlot}
                 workspaces={orderedWorkspaces}
+                presentationGroups={orderedPresentationGroups}
                 ungroupedSessionIds={orderedUngroupedSessionIds}
                 workspaceReady={workspaceReady}
                 nestWorkspaces={groupBy === 'workspace-tree'}
                 animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}
                 groupExpansion={groupExpansion}
-                setGroupExpanded={actions.setGroupExpanded}
+                setGroupExpanded={setGroupExpanded}
                 setSessionOrder={saveSessionOrder}
                 rowState={rowState}
                 onLeaveArchivedOnly={leaveArchivedOnly}

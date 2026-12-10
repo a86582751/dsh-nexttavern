@@ -58,13 +58,14 @@ interface Dependencies {
   sessions: SideChatSessions
   jsonFetch<T>(url: string, init?: RequestInit): Promise<T>
   confirm(message: string): Promise<boolean>
+  recordSideChatSession?(id: string): void
 }
 const failure = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 export type SideChatMenu = typeof NativeMenu
 
 /** A retained native Session owns transport and history; this surface owns only its presentation. */
-export function createSideChat({React, Menu, sessions, jsonFetch, confirm}: Dependencies) {
+export function createSideChat({React, Menu, sessions, jsonFetch, confirm, recordSideChatSession}: Dependencies) {
   const h = React.createElement
   let opened = false
   let position: {left: number; top: number} | null = null
@@ -106,6 +107,9 @@ export function createSideChat({React, Menu, sessions, jsonFetch, confirm}: Depe
     jsonFetch<SideChatBinding>('/api/roleplay/side-chat', {
       method: 'POST', headers: {'content-type': 'application/json'},
       body: JSON.stringify({sessionId, action, ...body}),
+    }).then(binding => {
+      if (binding.sideSessionId) recordSideChatSession?.(binding.sideSessionId)
+      return binding
     })
 
   function Selector({label, title, value, name, items, selectedId, disabled, onSelect, className = ''}: {
@@ -392,7 +396,8 @@ export function createSideChat({React, Menu, sessions, jsonFetch, confirm}: Depe
       void (async () => {
         let value = await jsonFetch<SideChatBinding>('/api/roleplay/side-chat?sessionId=' + encodeURIComponent(sessionId))
         if (!active) return
-        if (!value.sideSessionId) value = await request(sessionId, 'ensure', {expectedRevision: value.revision})
+        if (value.sideSessionId) recordSideChatSession?.(value.sideSessionId)
+        else value = await request(sessionId, 'ensure', {expectedRevision: value.revision})
         if (active) setBinding(value)
       })().catch(error => {if (active) setError(failure(error))})
       void jsonFetch<{catalog?: CatalogModel[]}>('/api/roleplay/models?sessionId=' + encodeURIComponent(sessionId))
