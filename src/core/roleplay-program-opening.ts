@@ -7,8 +7,10 @@ import type {NativeProgrammaticOpeningAgentV1,NativeOpeningIdentityV1,NativeOpen
   NativeOpeningOwnerIdentityV1} from 'dsh-nexttavern-native-agent-loop'
 import type {Session} from 'dsh-nexttavern-native-session'
 import {recordSha256,sha256} from './roleplay-data.js'
+import {recordsAtPrefix} from './roleplay-storage.js'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
-import {assertProgramOpeningRowDataDescriptorsV1} from './roleplay-program-opening-row-facts.js'
+import {assertProgramOpeningRowDataDescriptorsV1,readProgramOpeningIntentRowV7}
+  from './roleplay-program-opening-row-facts.js'
 import type {MvuJsonObject} from './tavern-mvu-initvar.js'
 import {openingIntentKey} from './roleplay-opening-selection.js'
 import type {OpeningCatalog} from './roleplay-opening-selection.js'
@@ -44,7 +46,8 @@ import type {ProgramOpeningRecordContextV1,ProgramOpeningNativeFactsV1,OpeningIn
 
 interface TableV1 {
   get(key:string):unknown
-  entries(prefix?:string):Iterable<[string,unknown]>
+  entries():Iterable<[string,unknown]>
+  entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>
   put(key:string,value:Record<string,unknown>):Promise<unknown>
 }
 interface ActualNativeFactsV1 {
@@ -266,8 +269,8 @@ export function createRoleplayProgramOpeningV1(deps:ProgramOpeningDependenciesV1
       disposal.signal.throwIfAborted()
       const pointer=readRowData('branch',deps.importActiveKey(id))
       if(!object(pointer)||typeof pointer.importId!=='string')return {kind:'outside-domain'}
-      const key=openingIntentKey(id,pointer.importId),raw=readRowData('branch',key)
-      if(!object(raw)||raw.schemaVersion!==7)return {kind:'outside-domain'}
+      const key=openingIntentKey(id,pointer.importId),raw=readProgramOpeningIntentRowV7(deps.branch.get(key))
+      if(!raw)return {kind:'outside-domain'}
       // A Source child can carry only an inherited archive before activation.
       // No local opening exists to require current execution in that case.
       const session=actualSession(id)
@@ -837,11 +840,11 @@ return deps.branch.put(key,value)
   function historicalSchemaOpening(id:string,selection:{realmEpoch?:string;importId?:string}):ProgramOpeningReadV1 {
     try {
       const session=actualSession(id),candidates:{key:string;raw:Record<string,unknown>}[]=[],
-        prefix=`${id}__opening-choice-`,rows=selection.importId
-          ?[[openingIntentKey(id,selection.importId),readRowData('branch',openingIntentKey(id,selection.importId))]] as const
-          :deps.branch.entries(prefix)
+        exactKey=selection.importId?openingIntentKey(id,selection.importId):undefined,
+        rows=exactKey===undefined?recordsAtPrefix(deps.branch,`${id}__opening-choice-`)
+          :[[exactKey,readRowData('branch',exactKey)]] as const
       for(const [key,raw] of rows) {
-        if(!key.startsWith(prefix)||!object(raw)||raw.schemaVersion!==7||raw.mode!=='prompt-program')continue
+        if(!object(raw)||raw.schemaVersion!==7||raw.mode!=='prompt-program')continue
         const section=raw.schemaOpening
         if(selection.realmEpoch&&(!object(section)||!object(section.preparation)
           ||section.preparation.realmEpoch!==selection.realmEpoch))continue
