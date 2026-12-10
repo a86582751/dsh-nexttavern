@@ -2,7 +2,11 @@
 
 [返回首页](README.md) · [0.3 开发日志](DEVELOPMENT-0.3.md) · [反馈问题](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
-**目标是独立 Android APK，目前仍在开发，尚未向普通玩家发布可下载即玩的安装包。** 本页介绍期望的使用体验、技术选择与验收边界，不是安装教程，也不是发布日期承诺。开发进展见 [`android/mobile-terminal` 分支](https://github.com/a86582751/dsh-nexttavern/tree/android/mobile-terminal)。
+**Android 已提供 v0.3.0-rc.2 实验性 APK，适用于运行 Android 11 或以上的 ARM64 手机。** 开发仍在进行。本页记录目标体验、技术路线和已验证的范围。
+
+[下载 ARM64 APK](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk) · [SHA-256 校验](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk.sha256) · [RC2 发布说明](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2#android) · [本包源码](https://github.com/a86582751/dsh-nexttavern/tree/92149cb7fd450104effe1fa171fa664552b63225)
+
+该包沿用官方 RC1 的应用 ID 和签名，内部版本号为 4。已安装官方 RC1 可以直接覆盖升级。使用其他签名的测试包与此 APK 无法相互覆盖。后续源码见 [`android/mobile-terminal` 分支](https://github.com/a86582751/dsh-nexttavern/tree/android/mobile-terminal)。
 
 ## 想让手机玩家获得什么
 
@@ -85,9 +89,9 @@ API Key 由玩家自己配置，不写入公开安装包、角色卡示例或诊
 - 在标准 GitHub 托管环境的硬件加速 Android 模拟器中，最小 WebView 验证通过，确认基础页面显示链路可用。
 - 从公开源码重新构建的完整、非调试版 x64 应用，已在模拟器中启动本地引擎，进入就绪状态，并实际显示应用提示页。
 
-这些结果证明路线已从构建设想推进到应用内启动验证，**不代表完整酒馆界面、卡片玩法或连续对话已经验收通过**。页面滚动等交互、卡片附件的持久保存，以及完整故事链路仍在修复和验证中。
+- RC2 ARM64 APK 已完成构建与签名校验。[x86_64 模拟器](https://github.com/a86582751/dsh-nexttavern/actions/runs/45573847368)使用模拟模型服务验证了诊断包升级、会话与索引保留、语义召回及标准模式工具调用。
 
-手机目标优先为 **ARM64**。当前 **x64 模拟器** 结果用于验证相应构建和启动路径，不等于 ARM64 真机通过；不同机型、Android 版本与 WebView 版本的适配也不能互相替代。
+**RC2 ARM64 真机验证仍待完成。** 完整界面、卡片附件的持久保存、原卡玩法与连续对话也仍需逐项验收。
 
 Android 应用适配与 [0.3 社区卡兼容开发](DEVELOPMENT-0.3.md)有关联，但不是同一条完成线。某张卡在桌面通过，不代表它在 Android 上已经通过；Android 引擎能启动，也不代表 0.3 的全部能力已经发布。
 
@@ -101,13 +105,13 @@ Android 应用适配与 [0.3 社区卡兼容开发](DEVELOPMENT-0.3.md)有关联
 | 手机基础操作 | 阅读滚动、输入法、返回、页面切换和文件选择可用 | 仍在适配和验证，不能用提示页显示替代完整界面验收 |
 | 一张卡完整游玩 | 导入卡片，显示开场，配置模型，进行连续对话并核对结果 | 尚未完成 Android 端完整验收 |
 | 保存与恢复 | 卡片、附件、剧情和设置在重开后仍可用；中断状态清楚 | 持久保存边界仍在补齐，正常重开与异常恢复分别验证 |
-| 真机与发行准备 | ARM64 真机、目标系统范围、更新保留资料与玩家安装说明 | 尚未形成面向普通玩家的正式发行结论 |
+| 真机与发行准备 | ARM64 真机、目标系统范围、更新保留资料与玩家安装说明 | 已提供 RC2 实验包，升级保留资料的验证范围是 x86_64 诊断包，RC2 ARM64 真机待验 |
 
-接下来优先接稳完整界面和文件保存路径，再用实际卡片核对对话与重开体验，并继续推进 ARM64 真机验证。只有这些关键体验有各自证据，才会评估适合普通玩家使用的安装包；**目前没有确定的发布日期。**
+接下来优先完善完整界面和文件保存路径，用实际卡片核对对话与重开体验，并继续推进 ARM64 真机验证。面向普通玩家的正式版目前没有确定的发布日期。
 
 ## 继续关注
 
-- [Android 开发分支](https://github.com/a86582751/dsh-nexttavern/tree/android/mobile-terminal)：查看开发源码与后续进展，不是正式 APK 下载入口。
+- 到 [Android 开发分支](https://github.com/a86582751/dsh-nexttavern/tree/android/mobile-terminal)查看源码与后续进展。
 - [0.3 开发日志](DEVELOPMENT-0.3.md)：了解社区卡与酒馆功能本身的进展。
 - [手机／电脑公网访问指南](PUBLIC-ACCESS.md)：已有远程访问方案，与本页“引擎直接运行在 Android 上”的目标不同。
 
