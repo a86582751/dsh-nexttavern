@@ -21,7 +21,9 @@ export interface StateRecord extends Record<string, unknown> {
 }
 export interface StateTable {
   get(key: string): StateRecord | null | undefined
+  versionOf?(key: string, value: unknown): object | undefined
   entries(): Iterable<[string, StateRecord]>
+  entriesPrefix?(prefix:string):Iterable<[string, StateRecord]>
 }
 export interface StateContext {
   effect(work: () => unknown, label: string): unknown

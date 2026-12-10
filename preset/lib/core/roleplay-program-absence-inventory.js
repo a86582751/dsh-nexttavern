@@ -2,11 +2,20 @@
 /** Today's complete namespace classification. Actual record owners supply
  * exact row facts; this reader does not enter Source/admission/current again. */
 import { recordSha256 } from './roleplay-data.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 import { types } from 'node:util';
 import { cloneRoleplayTavernLoreDataV1 } from './roleplay-tavern-lore-data.js';
 import { assertImportRecordIntegrity } from './roleplay-import-record.js';
+import { isAuthorChatRowSuffixV3 } from './roleplay-author-chat-state.js';
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hash = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+function* inventoryRows(table, prefix) {
+    if (table.keysPrefix)
+        for (const key of table.keysPrefix(prefix))
+            yield [key, undefined];
+    else
+        yield* recordsAtPrefix(table, prefix);
+}
 function fail(code) { throw Error(code); }
 function freeze(value) {
     if (value && typeof value === 'object') {
@@ -101,7 +110,7 @@ function assertFamily(table, suffix, family) {
                 : family === 'input' ? /^native-input-v2-/.test(suffix)
                     : family === 'phase-a' ? /^(?:task-(?:snapshot-|input-snapshot-|preparation$)|context-window$)/.test(suffix)
                         : family === 'native-material' ? /^(?:tavern-prompt-v1-|program-opening-material-)/.test(suffix)
-                            : family === 'ordinary-chat' ? /^author-chat-(?:root-v3|key-event-v3|publication-v3|fork-base-v3)-/.test(suffix)
+                            : family === 'ordinary-chat' ? isAuthorChatRowSuffixV3(suffix)
                                 : family === 'branch-control' ?
                                     /^(?:(?:phaseb|task-steering|maintenance-timing)-[1-9][0-9]*|task-preparation|context-window)$/.test(suffix)
                                         || /^edit-applied-(?:assistant|user)-(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))?$/.test(suffix)
@@ -135,9 +144,7 @@ export function createRoleplayProgramAbsenceInventoryV1(deps) {
             facts.set(address, fact);
         }
         for (const table of ['branch', 'status'])
-            for (const [key, raw] of deps.tables[table].entries()) {
-                if (typeof key !== 'string' || !key.startsWith(prefix))
-                    continue;
+            for (const [key, observed] of inventoryRows(deps.tables[table], prefix)) {
                 const address = table + ':' + key;
                 if (seen.has(address) || seen.size >= 16_384)
                     fail('PROGRAM_ABSENCE_INVENTORY_BUDGET_OR_DUPLICATE');
@@ -156,6 +163,7 @@ export function createRoleplayProgramAbsenceInventoryV1(deps) {
                     rows.push({ table, key, sha256: fact.sha256, classification: fact.family });
                     continue;
                 }
+                const raw = deps.tables[table].keysPrefix ? deps.tables[table].get(key) : observed;
                 const value = cloneRoleplayTavernLoreDataV1(raw, 16_777_216, { nodes: 131072, depth: 66 }, budget);
                 if (!object(value) || !sameRowData(raw, value))
                     fail('PROGRAM_ABSENCE_ROW_INVALID');

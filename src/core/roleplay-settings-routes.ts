@@ -3,9 +3,34 @@ import { selectedMainRoute, withTavernLock } from './tavern-tasks.js'
 import { clusterSettings } from './character-cluster.js'
 import type { ReasoningInfo, SettingsRouteBody, SettingsRoutesDependencies } from './roleplay-settings-routes-types.js'
 
-export function registerSettingsRoutes({ctx, T, resolveRoleplaySession, modelPolicy, ensureBranch, taskAgents, characterCluster, characterRoster,characterSettingsChanged, nativeCardCapability, memorySettingFields, memorySettingsPolicy, svc, narrativePresets, mutateSource}: SettingsRoutesDependencies) {
+export function registerSettingsRoutes({ctx, T, resolveRoleplaySession, worldbookBudgetStats, modelPolicy, mvuAnalysis,
+  ensureBranch, taskAgents, characterCluster, characterRoster,characterSettingsChanged, nativeCardCapability,
+  memorySettingFields, memorySettingsPolicy, svc, narrativePresets, mutateSource}: SettingsRoutesDependencies) {
   const writeSource: NonNullable<SettingsRoutesDependencies['mutateSource']> =
     mutateSource ?? (async (_session, work) => work())
+  ctx.effect(()=>ctx.connection.fetch.register({requestBody:'buffered',path:'/api/roleplay/worldbook-budget',
+    methods:['GET','POST'],fetch:async request=>{
+      const {branch}=T
+      const {readTavernWorldbookBudget,saveTavernWorldbookBudget,tavernWorldbookBudgetPolicy}=await import('./roleplay-tavern-content.js')
+      if(request.method==='GET') {
+        const id=new URL(request.url).searchParams.get('sessionId')
+        const policy=()=>({ok:true,...tavernWorldbookBudgetPolicy(readTavernWorldbookBudget(branch))})
+        if(!id||!worldbookBudgetStats)return jsonResponse(200,policy())
+        try {
+          const session=await resolveRoleplaySession(id)
+          if(!session)return jsonResponse(200,{...policy(),statsError:'当前对话不可用，无法读取世界书用量。'})
+          const stats=worldbookBudgetStats(session)
+          return jsonResponse(200,{...policy(),stats})
+        }catch {
+          return jsonResponse(200,{...policy(),statsError:'暂时无法读取世界书用量，请刷新重试。'})
+        }
+      }
+      let body:{budgetTokens?:unknown;expectedRevision?:unknown}|null
+      try {body=await request.json() as typeof body}
+      catch {return jsonResponse(400,{ok:false,error:'世界书预算格式无效'})}
+      const result=await saveTavernWorldbookBudget(branch,body?.budgetTokens,body?.expectedRevision)
+      return result.ok?jsonResponse(200,result):jsonResponse(result.status,{ok:false,error:result.error})
+    }}),'roleplay: global worldbook budget')
   ctx.effect(()=>ctx.connection.fetch.register({requestBody:'buffered',path:'/api/roleplay/model-selection',methods:['POST'],fetch:async request=>{
     try {
       const body=await request.json() as {sessionId?:unknown;selection?:{provider?:unknown;model?:unknown;reasoningEffort?:unknown}}
@@ -75,6 +100,20 @@ export function registerSettingsRoutes({ctx, T, resolveRoleplaySession, modelPol
       return jsonResponse(200,{ok:true,...data,catalog,capability:nativeCardCapability?.(session)})
     }catch(error){return jsonResponse(String((error as Error).message).includes('已更新')?409:400,{ok:false,error:String((error as Error).message)})}
   }}),'roleplay: model policy route')
+  if(mvuAnalysis)ctx.effect(()=>ctx.connection.fetch.register({requestBody:'buffered',path:'/api/roleplay/mvu-analysis',
+    methods:['GET','POST'],fetch:async request=>{
+      try {
+        const body=request.method==='POST'?await request.json() as {sessionId?:string;mode?:unknown;expectedRevision?:unknown}:null
+        const session=await resolveRoleplaySession(body?.sessionId??new URL(request.url).searchParams.get('sessionId'))
+        if(!session)return jsonResponse(404,{ok:false,error:'角色扮演会话不存在'})
+        await ctx.get('tavernConversations')?.ready
+        if(body)await mvuAnalysis.save(session.id,body.mode,body.expectedRevision)
+        return jsonResponse(200,await mvuAnalysis.read(session.id))
+      }catch(error) {
+        const message=String((error as Error).message)
+        return jsonResponse(message.includes('已更新')?409:400,{ok:false,error:message})
+      }
+    }}),'roleplay: MVU analysis mode')
   ctx.effect(()=>ctx.connection.fetch.register({requestBody: 'buffered',path:'/api/roleplay/character-cluster',methods:['GET','POST'],fetch:async request=>{
     try{
       const url=new URL(request.url),body=request.method==='POST'?await request.json() as SettingsRouteBody:null

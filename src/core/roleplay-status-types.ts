@@ -64,6 +64,7 @@ export type StatusGeneration = StatusRecord | {kind:'schema-maintenance'} | null
 export interface StatusTable<T = Record<string, unknown>> {
   get(key: string): T | undefined
   entries(): Iterable<[string, T]>
+  entriesPrefix?(prefix: string): Iterable<[string, T]>
   put(key: string, value: unknown): Promise<unknown>
 }
 export interface StatusTables {

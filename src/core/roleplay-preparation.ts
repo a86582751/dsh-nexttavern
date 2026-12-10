@@ -18,7 +18,8 @@ import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
 /** Check the exact row written by Phase A, including its original input basis.
  * A valid input credential alone cannot prove that a referenced snapshot still
  * contains the bytes used by an already running task. */
-export function inputSnapshotReferenceCurrent(table:{get(key:string):unknown},sessionId:string,currency:InputPreparationCurrency):boolean {
+export function inputSnapshotReferenceCurrent(table:{get(key:string):unknown},sessionId:string,currency:InputPreparationCurrency):
+  currency is InputPreparationCurrency&{snapshot:NonNullable<InputPreparationCurrency['snapshot']>} {
   const reference=currency.snapshot
   if (!reference || reference.key!==keyOf(sessionId,`task-input-snapshot-${currency.preparationId}-${currency.attemptGeneration}`)
     || !/^[a-f0-9]{64}$/.test(reference.sha256)) return false

@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
 import {compileTavernOpeningCandidates} from './tavern-card.js'
-import {readStructuredImportDataV1,spanText,textImportFormat} from './roleplay-import-record.js'
+import {readPublishedStructuredImportDataV1,spanText,textImportFormat} from './roleplay-import-record.js'
 import type {TavernOpeningCandidate, TavernOpeningContext} from './tavern-card.js'
 import type {ImportPointer, ImportRecord} from './roleplay-import-types.js'
 import {recordSha256} from './roleplay-data.js'
@@ -418,7 +418,7 @@ export function createRoleplayOpeningSelection(deps: OpeningSelectionDeps) {
     const snapshot = intent.mode === 'plain' ? intent.absenceScopeProof!.sourceSnapshot : intent.initialization!.sourceSnapshot
     try { return deps.isSourceSnapshotCurrent!(snapshot) === true } catch { return false }
   }
-  const readCatalog = (sessionId: string, context: TavernOpeningContext = {}): OpeningCatalog => {
+  const readActiveImport = (sessionId:string) => {
     const pointer = deps.table.get(deps.importActiveKey(sessionId)) as ImportPointer | undefined
     if (!pointer?.importId || !validHash(pointer.normalizedSha256) || !validHash(pointer.coverageSha256)
       || !pointer.transactionId) throw new Error('没有完整的 active import pointer')
@@ -431,6 +431,10 @@ export function createRoleplayOpeningSelection(deps: OpeningSelectionDeps) {
     const source: OpeningSource = {sessionId, importId:pointer.importId, sourceRecordSessionId,
       rawSha256:record.rawSha256, normalizedSha256:record.normalizedSha256,
       transactionId:pointer.transactionId, coverageSha256:pointer.coverageSha256, pointer:{...pointer}}
+    return {source,record}
+  }
+  const readCatalog = (sessionId: string, context: TavernOpeningContext = {}): OpeningCatalog => {
+    const {source,record}=readActiveImport(sessionId)
     const envelope=record.sourceEnvelope
     if(!envelope) {
       if(!textImportFormat(record))throw Error('结构化角色卡缺少原件')
@@ -444,10 +448,11 @@ export function createRoleplayOpeningSelection(deps: OpeningSelectionDeps) {
         rawText:text,renderedText:text,materialization:'materialized',macros:[],
       }]:[]}
     }
-    const {decoded,provenance}=readStructuredImportDataV1(record)
-    if(envelope.schemaVersion===1?decoded.sourceSha256!==record.rawSha256||envelope.sourceSha256!==record.rawSha256
-      :decoded.sourceSha256!==envelope.executionSha256||provenance.transportSha256!==envelope.transportSha256)
+    if(record.rawSha256!==(envelope.schemaVersion===1?envelope.sourceSha256:envelope.transportSha256))
       throw new Error('sourceEnvelope 来源校验失败')
+    // Activation has already checked this persisted document against the upload.
+    // Choosing an opening only consumes its author fields.
+    const decoded=readPublishedStructuredImportDataV1(record.rawSource,envelope)
     return {source, candidates:compileTavernOpeningCandidates(decoded, context)}
   }
   const current = (source: OpeningSource) => {
@@ -915,5 +920,6 @@ export function createRoleplayOpeningSelection(deps: OpeningSelectionDeps) {
     return retained?.schemaVersion===5?freezeMvuSchemaOpeningData({...retained,
       initializationCode:schemaOpeningCode(ready.code)}):retained
   }
-  return {readCatalog, readIntent, readIntentForObservation, readIntentVerified, select, recover}
+  return {readCatalog,readSource:(id:string)=>readActiveImport(id).source,
+    readIntent,readIntentForObservation,readIntentVerified,select,recover}
 }

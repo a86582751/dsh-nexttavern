@@ -43,6 +43,7 @@ export interface AuthorOpeningVariantCaptureV1 {
   readonly openingMessage:{readonly seq:number;readonly messageId:string;readonly messageVersionSha256:string}
   current():boolean
   sourceCurrent():boolean
+  bindingRetained?():boolean
 }
 export interface OpeningVariantMessageMutationV1 {
   readonly message_id:number

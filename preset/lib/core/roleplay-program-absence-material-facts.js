@@ -9,7 +9,7 @@ import { captureRoleplayTavernMaterialHistoryV1 } from './roleplay-tavern-materi
 import { validateRoleplayPhaseABranchRowDataV1 } from './roleplay-phase-a-row-facts.js';
 import { inputSnapshotReferenceCurrent } from './roleplay-preparation.js';
 import { roleplayOpeningMaterialKeysV1 } from './roleplay-opening-material.js';
-import { roleplayMaterialPreparationJournalOwnerV1, readRoleplayMaterialPreparationJournalRowV1 } from './roleplay-input-material.js';
+import { roleplayMaterialPreparationJournalOwnerV1, readRoleplayMaterialPreparationJournalRowV1, readRoleplayStorySnapshotBodyV1, restoreRoleplayStorySnapshotV1, roleplayStorySnapshotBodyRefV1, roleplayStorySnapshotBodyKeyV1 } from './roleplay-input-material.js';
 import { validateProgramOpeningSeedV1, validateProgramOpeningInputV1 } from './roleplay-program-opening-records.js';
 const hash = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const id = (value) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
@@ -225,7 +225,7 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps) {
             return row.value;
         }
         function add(ref, value, kind, binding) {
-            const family = kind === 'material-snapshot' || kind === 'material-plan' || kind === 'material-journal'
+            const family = kind.startsWith('material-')
                 ? 'native-material' : 'phase-a', prior = facts.get(ref.key);
             if (prior && (prior.sha256 !== ref.sha256 || prior.kind !== kind || prior.family !== family || !sameRowData(prior.value, value))) {
                 fail('PROGRAM_ABSENCE_MATERIAL_FACT_CURRENT_REF_CONFLICT');
@@ -261,9 +261,14 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps) {
             const snapshotRef = dataRef(coordinates.snapshot), planRef = dataRef(coordinates.plan), publication = { seq: Number(event.seq), sha256: nativeInputSha256(event) }, materialBinding = { publication, snapshotRef, relation: 'material-row' };
             const checkMaterial = (row, ref, kind) => {
                 const value = exactRow(ref);
-                if (!sameRowData(row, value))
+                const hydrated = restoreRoleplayStorySnapshotV1(table, ref.key, value);
+                if (!sameRowData(row, hydrated))
                     fail('PROGRAM_ABSENCE_MATERIAL_FACT_MATERIAL_INVALID');
-                return materialEnvelope(value, kind);
+                add(ref, value, kind === 'snapshot' ? 'material-snapshot' : 'material-plan', materialBinding);
+                const body = roleplayStorySnapshotBodyRefV1(ref.key, value);
+                if (body)
+                    add(body, exactRow(body), 'material-snapshot-body', materialBinding);
+                return materialEnvelope(hydrated, kind);
             };
             const material = checkMaterial(snapshot, snapshotRef, 'snapshot'), planned = checkMaterial(plan, planRef, 'plan'), payload = material['payload'];
             if (!object(payload) || !promptCaptureEncoding(payload)
@@ -352,8 +357,6 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps) {
                 if (!seen.has(boundRef.key))
                     fail('PROGRAM_ABSENCE_MATERIAL_FACT_OWNED_REFS_INVALID');
             }
-            add(snapshotRef, material, 'material-snapshot', materialBinding);
-            add(planRef, planned, 'material-plan', materialBinding);
             const journalRefs = payload['materialPreparationJournalRefs'];
             if (journalRefs !== undefined) {
                 if (!Array.isArray(journalRefs))
@@ -394,7 +397,7 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps) {
                 if (facts.has(ref.key))
                     return;
                 prepared.set(ref.key, { table: 'branch', key: ref.key, value, sha256: ref.sha256,
-                    family: kind === 'material-snapshot' || kind === 'material-plan' || kind === 'material-journal' ? 'native-material' : 'phase-a', kind,
+                    family: kind.startsWith('material-') ? 'native-material' : 'phase-a', kind,
                     evidenceKind: 'typed-local-preparation-data', executionAuthority: 'none', bindings: [] });
             };
             for (const fact of inputFacts) {
@@ -428,13 +431,20 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps) {
                     }
                 }
                 const prefix = `${sid}__tavern-prompt-v1-${work['preparationId']}-${work['attemptGeneration']}-${attempt['step']}`, expectedCurrency = { ...base, snapshot: ref };
+                const snapshotBodyKey = roleplayStorySnapshotBodyKeyV1(prefix + '-snapshot'), snapshotBody = materialRow(snapshotBodyKey);
+                if (snapshotBody && !facts.has(snapshotBodyKey)) {
+                    const owner = roleplayMaterialPreparationJournalOwnerV1({ encoding: 'core-input-material-record-v1',
+                        sessionId: sid, branchId: sid, preparation: work['preparation'], currency: expectedCurrency,
+                        originalInputRefs: work['refs'], turn: attempt['turn'], step: attempt['step'] }), body = readRoleplayStorySnapshotBodyV1(table, snapshotBodyKey, owner);
+                    local(body, body.value, 'material-snapshot-body');
+                }
                 for (const kind of ['snapshot', 'plan']) {
                     const current = materialRow(prefix + '-' + kind);
                     if (!current)
                         continue;
                     if (!object(current.value))
                         fail('PROGRAM_ABSENCE_MATERIAL_FACT_MATERIAL_INVALID');
-                    const value = materialEnvelope(current.value, kind);
+                    const value = materialEnvelope(restoreRoleplayStorySnapshotV1(table, current.key, current.value), kind);
                     if (value['encoding'] !== 'core-input-material-record-v1' || value['branchId'] !== sid
                         || value['turn'] !== attempt['turn'] || value['step'] !== attempt['step']
                         || !sameRowData(value['currency'], expectedCurrency) || !sameRowData(value['preparation'], work['preparation'])
@@ -447,7 +457,7 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps) {
                             fail('PROGRAM_ABSENCE_MATERIAL_FACT_PAYLOAD_INVALID');
                         }
                     }
-                    local(current, value, kind === 'snapshot' ? 'material-snapshot' : 'material-plan');
+                    local(current, current.value, kind === 'snapshot' ? 'material-snapshot' : 'material-plan');
                 }
             }
             assertCurrent();

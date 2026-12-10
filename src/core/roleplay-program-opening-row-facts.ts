@@ -2,6 +2,19 @@
 import {types} from 'node:util'
 const MAX_BYTES=16_777_216,MAX_NODES=131_072,MAX_DEPTH=66
 function unsafe():never {throw Error('PROGRAM_OPENING_ROW_DATA_UNSAFE')}
+
+/** Route a shared opening address before visiting the owning record's body. */
+export function readProgramOpeningIntentRowV7(raw:unknown):Record<string,unknown>|undefined {
+  if(!raw||typeof raw!=='object')return
+  if(types.isProxy(raw))unsafe()
+  if(Array.isArray(raw))return
+  const version=Object.getOwnPropertyDescriptor(raw,'schemaVersion')
+  if(version&&!Object.hasOwn(version,'value'))unsafe()
+  if(version?.value!==7)return
+  assertProgramOpeningRowDataDescriptorsV1(raw)
+  return raw as Record<string,unknown>
+}
+
 /** Keep the original spelling for the record parser. This admission never
  * returns detached rows or retains a current-use permission. */
 export function assertProgramOpeningRowDataDescriptorsV1(raw:unknown):void {

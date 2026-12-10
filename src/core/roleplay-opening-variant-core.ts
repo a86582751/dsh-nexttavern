@@ -10,7 +10,7 @@ import {evaluateOpeningVariantContinuation} from './roleplay-opening-variant-con
 import {createOpeningVariantContinuationReader,openingVariantActivationPacketKey,openingVariantActivationSeedKey,
   openingVariantActivationEventKey,validateOpeningVariantActivationPacket,validateOpeningVariantActivationSeed}
   from './roleplay-opening-variant-activation.js'
-import type {OpeningVariantActivationPacketV1,OpeningVariantActivationSeedV1}
+import type {OpeningVariantActivationPacketV1,OpeningVariantActivationSeedV1,OpeningVariantParentAuthorization}
   from './roleplay-opening-variant-activation.js'
 import {createOpeningVariantDataReader,openingVariantArchiveKey} from './roleplay-opening-variant-activation.js'
 import {validateOpeningVariantSet,validateOpeningVariantReplacementPlan,openingVariantReplacementSelector,
@@ -39,7 +39,8 @@ import type {ProtectedAuthorHostRuntimeV5} from './roleplay-author-host-assets.j
 import type {AuthorHostIdentityV5} from './roleplay-author-host-types-v5.js'
 import type {RoleplayInputStateOwner} from './roleplay-input-state.js'
 import type {RoleplayMvuScopeStoreV2} from './roleplay-mvu-scope-store-v2.js'
-import type {OpeningCatalog} from './roleplay-opening-selection.js'
+import type {OpeningCatalog,OpeningSource} from './roleplay-opening-selection.js'
+import type {MvuSourceSnapshot} from './roleplay-mvu-source.js'
 import type {AuthorOpeningVariantCaptureV1} from './roleplay-opening-variant-types.js'
 import type {MvuJsonObject} from './tavern-mvu-initvar.js'
 import type {Session,SessionEvent} from 'dsh-nexttavern-native-session'
@@ -65,14 +66,15 @@ interface Dependencies {
   withSourceLock<T>(sid:string,work:()=>Promise<T>):Promise<T>
   flush(session:Session):Promise<boolean>
   markers:typeof mvuSchemaMarkers
-  activatePrepared?(handoff:OpeningVariantActivationHandoff,authorizeParent:()=>Promise<void>,signal?:AbortSignal,
+  activatePrepared?(handoff:OpeningVariantActivationHandoff,authorizeParent:OpeningVariantParentAuthorization,signal?:AbortSignal,
     resumeSource?:boolean):Promise<import('./roleplay-opening-variants.js').OpeningVariantActivationResult>
   readPreparedActivation?:import('./roleplay-opening-variants.js').OpeningVariantsDeps['readPreparedActivation']
   modelSelection?(sid:string):OpeningVariantActivationPacketV1['model']
   readInheritedOpeningVariantFact?(sid:string,key:string):unknown
 }
 type Basis=ReturnType<Dependencies['story']['captureOpeningVariantBasis']>
-type Permission={kind:'reader';capture:AuthorOpeningVariantCaptureV1;signal?:AbortSignal}
+type SourceBasis=Pick<Basis,'original'|'frame'>
+type Permission={kind:'reader';capture:AuthorOpeningVariantCaptureV1;signal?:AbortSignal;reservedSource?:SourceBasis}
   |{kind:'retry';signal?:AbortSignal;resumeSource:boolean}
 type JournalRead=SchemaJournalReady|SchemaJournalLiveReady
 interface Owner {
@@ -89,6 +91,8 @@ interface Owner {
     scopeObjects:ReadonlySet<string>}>
 }
 const same=(left:unknown,right:unknown)=>left===right||recordSha256(left)===recordSha256(right)
+const sameSource=(left:SourceBasis,right:SourceBasis)=>left.original.originalSha256===right.original.originalSha256
+  &&left.frame.snapshotSha256===right.frame.snapshotSha256&&left.frame.materialSha256===right.frame.materialSha256
 const scopeObjectKey=(ref:{ownerSessionId:string;key:string;sha256:string})=>
   JSON.stringify([ref.ownerSessionId,ref.key,ref.sha256])
 function fail(code:string):never {throw Error(code)}
@@ -131,10 +135,13 @@ export function createRoleplayOpeningVariantCore(deps:Dependencies) {
   }
   function check(owner:Owner):void {
     owner.signal.throwIfAborted()
+    const permission=owner.permission
     if(disposed||!owner.inSource||owners.get(owner.session.id)!==owner||!deps.active(owner.session)
       ||deps.session(owner.session.id)!==owner.session||deps.agent(owner.session)!==owner.agent
       ||recordSha256(owner.agent.lookupInputStop())!==owner.stopSha256
-      ||owner.permission.kind==='reader'&&!owner.permission.capture.sourceCurrent())fail('OPENING_VARIANT_PERMISSION_REVOKED')
+      ||permission.kind==='reader'&&!(permission.reservedSource
+        ?permission.capture.bindingRetained?.()&&sameSource(owner.basis,permission.reservedSource)
+        :permission.capture.sourceCurrent()))fail('OPENING_VARIANT_PERMISSION_REVOKED')
     owner.basis.current()
   }
   function captureJournal(owner:Owner) {
@@ -488,10 +495,12 @@ export function createRoleplayOpeningVariantCore(deps:Dependencies) {
       if(!permission)fail('OPENING_VARIANT_PERMISSION_REVOKED')
       const resumingSource=permission.kind==='retry'&&permission.resumeSource
       let parentBasis:Basis|undefined,parentStopSha256:string|undefined,refreshedParent=false
-      const authorizeParent=()=>deps.withSourceLock(sid,async()=>{
+      const authorizeParent:OpeningVariantParentAuthorization=phase=>deps.withSourceLock(sid,async()=>{
         const session=deps.session(sid),agent=session&&deps.agent(session)
+        const reservedReader=phase==='reserved'&&permission.kind==='reader'?permission.capture.bindingRetained:undefined
         if(disposed||!session||!deps.active(session)||!agent
-          ||permission.kind==='reader'&&!permission.capture.sourceCurrent())fail('OPENING_VARIANT_PERMISSION_REVOKED')
+          ||permission.kind==='reader'&&!(reservedReader?reservedReader():permission.capture.sourceCurrent()))
+          fail('OPENING_VARIANT_PERMISSION_REVOKED')
         permission.signal?.throwIfAborted()
         if(resumingSource) {
           const stopSha256=recordSha256(agent.lookupInputStop())
@@ -501,12 +510,13 @@ export function createRoleplayOpeningVariantCore(deps:Dependencies) {
         const {nativeCut}=handoff.operation
         if(!parentBasis)parentBasis=deps.story.captureOpeningVariantBasis(sid,nativeCut)
         else try {parentBasis.current()}catch(error) {
-          if(!resumingSource||refreshedParent||parentBasis.session!==session||parentBasis.agent!==agent
+          if((!reservedReader&&(!resumingSource||refreshedParent))||parentBasis.session!==session||parentBasis.agent!==agent
             ||!(error instanceof Error)||error.message!=='OPENING_VARIANT_SOURCE_CHANGED')throw error
-          // A prepared child owns its execution. A concurrent book publication
-          // can replace the parent's Source material without changing this cut.
+          // Publishing the reserved child can retire the parent's cached read.
+          // Only explicit resume can admit a different current material frame.
           const refreshed=deps.story.captureOpeningVariantBasis(sid,nativeCut)
-          if(refreshed.original.originalSha256!==parentBasis.original.originalSha256)fail('OPENING_VARIANT_BASIS_CHANGED')
+          if(reservedReader?!sameSource(refreshed,parentBasis)
+            :refreshed.original.originalSha256!==parentBasis.original.originalSha256)fail('OPENING_VARIANT_BASIS_CHANGED')
           parentBasis=refreshed
           refreshedParent=true
         }
@@ -519,6 +529,7 @@ export function createRoleplayOpeningVariantCore(deps:Dependencies) {
         if(!unchanged
           ||parentBasis.base.stateSnapshotSha256!==handoff.operation.base.stateSnapshotSha256
           ||!same(deps.status.get(handoff.operation.publicationKey),expected))fail('OPENING_VARIANT_BASIS_CHANGED')
+        if(reservedReader&&permission.kind==='reader')permission.reservedSource=parentBasis
       })
       return deps.activatePrepared!(handoff,authorizeParent,permission.signal,permission.kind==='retry'&&permission.resumeSource)
     }}:{}),
@@ -583,13 +594,14 @@ export function createRoleplayOpeningVariantCore(deps:Dependencies) {
       swipes_data:initial.swipes.map((_text,index)=>set.entries.find(entry=>entry.index===index)?.pack??null),
       swipe_id:set.entries.find(entry=>entry.id===selected.activeVariantId)!.index}
   }
-  function readAddresses(sid:string,message:OpeningVariantMessageV1,selectedIndex:number) {
-    const catalog=deps.catalog(sid),selected=publication.read(sid).openingVariants,
-      set=selected?readSet(sid,selected.setRef):undefined,
-      variant_ids=catalog.candidates.map((candidate,index)=>set?.entries.find(entry=>entry.index===index)?.id
-        ??openingVariantId(catalog.source,message,index,sha256(candidate.renderedText)))
+  function readAddresses(source:OpeningSource,message:OpeningVariantMessageV1,selectedPosition:number,
+    swipes:MvuSourceSnapshot['swipes']) {
+    const selected=publication.read(source.sessionId).openingVariants,
+      set=selected?readSet(source.sessionId,selected.setRef):undefined,
+      variant_ids=swipes.map((candidate,index)=>set?.entries.find(entry=>entry.index===index)?.id
+        ??openingVariantId(source,message,index,candidate.renderedSha256))
     const activeIndex=selected?set!.entries.find(entry=>entry.id===selected.activeVariantId)!.index
-      :catalog.candidates.findIndex(candidate=>candidate.index===selectedIndex)
+      :selectedPosition
     return {variant_ids,activeVariantId:selected?.activeVariantId??variant_ids[activeIndex]!,swipe_id:activeIndex}
   }
   return {mutate,retry,confirm:bank.confirm,pendingCode:bank.pendingCode,readPacks,readAddresses,publishActivation,

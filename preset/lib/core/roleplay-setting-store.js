@@ -10,6 +10,8 @@ import { INDEPENDENT_AUTHOR_CORE_V1, authorRuleEditV1 } from './roleplay-import-
 export async function savePanelSetting({ ctx, T, recordVersionsFor, svc, RULE_TEXT_FIELDS, checkLegacyWorldbookWriteTarget }, session, body, validate, source = 'user-edit') {
     const atSeq = lastSeq(session);
     const kind = body?.kind;
+    if (kind === 'settings' && body.worldbookBudgetTokens !== undefined)
+        return jsonResponse(409, { ok: false, error: '请在「酒馆管理 → 世界书 → 世界书预算」设置全局预算。' });
     return await withTavernLock(T.branch, `panel-save:${session.id}`, async () => {
         validate?.();
         if (kind === 'worldbook' || kind === 'worldbook-delete') {
@@ -21,9 +23,10 @@ export async function savePanelSetting({ ctx, T, recordVersionsFor, svc, RULE_TE
                 return jsonResponse(409, SOURCE_WORLDBOOK_EDITOR_REQUIRED_V1);
         }
         if (body.expectedRevision !== undefined) {
-            const versions = recordVersionsFor(session);
-            const expected = kind === 'card' ? versions.cards[body.card_id] ?? 'missing'
-                : kind === 'worldbook' || kind === 'worldbook-delete' ? versions.worldbook[body.id] ?? 'missing' : versions[kind];
+            const expected = kind === 'card' ? recordSha256(T.cards.get(keyOf(session.id, body.card_id)))
+                : kind === 'worldbook' || kind === 'worldbook-delete'
+                    ? recordSha256(T.worldbook.get(keyOf(session.id, body.id)))
+                    : recordVersionsFor(session)[kind];
             if (expected !== body.expectedRevision)
                 return jsonResponse(409, {
                     ok: false, error: '设定已在其他操作中更新。已保留草稿，请重新载入后合并。'
@@ -128,12 +131,6 @@ export async function savePanelSetting({ ctx, T, recordVersionsFor, svc, RULE_TE
                         throw new Error(`${field} 必须为至少 1000 的整数；0 或 null 表示继承全局值`);
                     patch[field] = value || null;
                 }
-            if (body.worldbookBudgetTokens !== undefined) {
-                const value = body.worldbookBudgetTokens === null ? 0 : Number(body.worldbookBudgetTokens);
-                if (!Number.isSafeInteger(value) || value < 0 || value > 10_000_000)
-                    throw new Error('worldbookBudgetTokens 必须为 0 到 10000000 的整数；0 或 null 表示使用默认值');
-                patch.worldbookBudgetTokens = value || null;
-            }
             await svc.setSettings(session.id, patch);
         }
         else if (kind === 'status') {

@@ -24,7 +24,7 @@ export function registerOpeningRoutes(deps) {
                 if (!session)
                     return jsonResponse(404, { ok: false, error: '角色扮演会话不存在' });
                 const context = openingContext(session.id);
-                const catalog = selection.readCatalog(session.id, context);
+                const catalog = deps.readCatalog?.(session.id) ?? selection.readCatalog(session.id, context);
                 const authorIndex = url.searchParams.get('authorIndex');
                 if (!body && authorIndex !== null) {
                     const index = Number(authorIndex);

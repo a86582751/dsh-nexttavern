@@ -1,14 +1,19 @@
 import { keyOf, recordSha256, textOf } from './roleplay-data.js'
-import { eventsOf, canonicalAssistantByTurn, readRoleplayActivity, surfaceEntries } from './roleplay-context.js'
+import {publishedRecordSha256} from './roleplay-input-state.js'
+import { eventsOf, canonicalAssistantByTurn, finalAssistantProse, isCompletedTurnEnd,
+  readRoleplayActivity, surfaceEntries } from './roleplay-context.js'
 import { internalTaskSeqs } from './tavern-tasks.js'
 import { importActiveKey, activeOpeningSource } from './roleplay-import.js'
 import { provenImportPreludeAssistants } from './tavern-task-retirement.js'
 import type { StoryEvent } from './roleplay-worldline-types.js'
 import type { ImportRecord } from './roleplay-import-types.js'
-import type { StateSession, StateDependencies, StatePreparation, FailedTurnGroup } from './roleplay-state-types.js'
+import type { StateSession, StateDependencies, StatePreparation, StateRecord, FailedTurnGroup } from './roleplay-state-types.js'
 import type {ReaderDisplayMessageRef} from './roleplay-reader-display.js'
-import type {ContextMessage} from './roleplay-context.js'
+import type {ContextEvent,ContextMessage} from './roleplay-context.js'
 import type {NativeInputLinkV1} from 'dsh-nexttavern-native-session'
+import type {TavernLoreSourceRecordObserverV1} from './roleplay-tavern-lore-source-types.js'
+
+type StateSourceObserver=TavernLoreSourceRecordObserverV1<StateRecord|null|undefined>
 
 export const jsonResponse = (status: number, value: unknown) =>
     new Response(JSON.stringify(value), {
@@ -20,26 +25,66 @@ export const jsonResponse = (status: number, value: unknown) =>
  * panel state have different owners and are not part of Source membership. */
 export function captureRoleplaySourceRecordVersionsV1(
   T:Pick<StateDependencies['T'],'cards'|'worldbook'|'branch'|'rules'>,sessionId:string,
+  observe?:StateSourceObserver,
 ) {
-  return {
-    cards:Object.fromEntries([...T.cards.entries()].filter(([k])=>k.startsWith(`${sessionId}__`))
-      .map(([k,v])=>[k.slice(sessionId.length+2),recordSha256(v)])),
-    worldbook:Object.fromEntries([...T.worldbook.entries()].filter(([k])=>k.startsWith(`${sessionId}__`))
-      .map(([k,v])=>[k.slice(sessionId.length+2),recordSha256(v)])),
-    settings:recordSha256(T.branch.get(keyOf(sessionId,'settings'))),
-    rules:recordSha256(T.rules.get(keyOf(sessionId,'spec'))),
+  const prefix=`${sessionId}__`
+  const version=(table:Parameters<StateSourceObserver>[0],key:string,value:StateRecord|null|undefined)=>{
+    const publication=T[table].versionOf?.(key,value)
+    const sha256=publishedRecordSha256(value,publication)
+    observe?.(table,key,value,sha256,publication)
+    return sha256
   }
+  const versionsForRows=(table:'cards'|'worldbook')=>Object.fromEntries(
+    sessionRows(T[table],prefix).map(([key,value])=>[key.slice(prefix.length),version(table,key,value)]))
+  const settingsKey=keyOf(sessionId,'settings'),rulesKey=keyOf(sessionId,'spec')
+  return {
+    cards:versionsForRows('cards'),
+    worldbook:versionsForRows('worldbook'),
+    settings:version('branch',settingsKey,T.branch.get(settingsKey)),
+    rules:version('rules',rulesKey,T.rules.get(rulesKey)),
+  }
+}
+
+function sessionRows(table:StateDependencies['T']['cards'],prefix:string) {
+  return table.entriesPrefix?[...table.entriesPrefix(prefix)]:[...table.entries()].filter(([key])=>key.startsWith(prefix))
 }
 
 /** Actual table versions are available as soon as Core opens its domain.
  * Readers during cold Agent attachment must not wait for state-route wiring. */
-export function captureRoleplayRecordVersionsV1(T:StateDependencies['T'],sessionId:string) {
+export function captureRoleplayRecordVersionsV1(T:StateDependencies['T'],sessionId:string,
+  observe?:StateSourceObserver) {
   return {
-    ...captureRoleplaySourceRecordVersionsV1(T,sessionId),
+    ...captureRoleplaySourceRecordVersionsV1(T,sessionId,observe),
     memory:recordSha256(T.memory.get(keyOf(sessionId,'head'))),
     status:recordSha256(T.status.get(keyOf(sessionId,'spec'))),
     opening:recordSha256(T.opening.get(keyOf(sessionId,'scene'))),
   }
+}
+
+/** A display-only view of direct player requests in a room without story material.
+ * Use Host's selected surface and completion so tools, hidden edits and worker
+ * messages cannot acquire a Reader row. */
+function createReaderTranscript(session:StateSession,internal:ReadonlySet<number>) {
+  const visible=new Set(session.surface?.nodes)
+  const replies:{seq:number;messageId:string}[]=[]
+  let turn:number|undefined,player=false,management=false,reply:typeof replies[number]|undefined
+  return {replies,observe(event:ContextEvent) {
+    const data=event.data
+    if(event.type==='turn/start'){
+      turn=data?.turn;player=false;management=false;reply=undefined
+    }else if(event.type==='user/message'&&turn!==undefined){
+      const source=data?.source
+      if(source?.kind==='roleplay-tasks')
+        management=source.form==='phase'&&source.stage==='management'&&!source.jobKind&&!source.jobId
+      else if(source?.kind==='user'&&visible.has(event.seq)&&!internal.has(event.seq))player=true
+    }else if(event.type==='assistant/message'&&turn!==undefined&&data?.turn===turn){
+      const message=player&&management&&visible.has(event.seq)?finalAssistantProse(session,event):undefined
+      reply=message?{seq:event.seq,messageId:String(message.id)}:undefined
+    }else if(event.type==='turn/end'&&turn!==undefined&&data?.turn===turn){
+      if(reply&&management&&isCompletedTurnEnd(event))replies.push(reply)
+      turn=undefined
+    }
+  }}
 }
 
 export function createRoleplayState({ctx,T,awaitImportBarrier,ensureBranch,carryTruncationBoundary,
@@ -53,16 +98,19 @@ export function createRoleplayState({ctx,T,awaitImportBarrier,ensureBranch,carry
   deletedBranchMessageIdsFor,inheritedAssistantMessageIdsFor,
   normalizeDecisionRecord,userValues,svc,resolveRoleplaySession}:StateDependencies) {
   const collectBranchRecords = (session: StateSession) => {
-    const prefix = `${session.id}__`
-    const cards = []
-    for (const [k, v] of T.cards.entries()) if (k.startsWith(prefix) && v) cards.push(v)
-    const worldbookRows = []
-    for (const [k, v] of T.worldbook.entries()) if (k.startsWith(prefix) && v) worldbookRows.push([k, v] as const)
+    const cards:StateRecord[]=[],worldbookRows:[string,StateRecord][]=[]
+    // Return the records used for the editor's revisions. Numerical recovery may
+    // yield before this read, allowing another editor to publish a new row.
+    const recordVersions=captureRoleplayRecordVersionsV1(T,session.id,(table,key,value)=>{
+      if(!value)return
+      if(table==='cards')cards.push(value)
+      else if(table==='worldbook')worldbookRows.push([key,value])
+    })
     // JSON cold loading can change Map insertion order; public lists use stable table-key order.
     const worldbook = worldbookRows
       .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
       .map(([, value]) => value)
-    return { cards, worldbook }
+    return { cards, worldbook, recordVersions }
   }
 
   const recordVersionsFor=(session:Pick<StateSession,'id'>)=>captureRoleplayRecordVersionsV1(T,session.id)
@@ -90,7 +138,9 @@ export function createRoleplayState({ctx,T,awaitImportBarrier,ensureBranch,carry
     }
     // Only a captured provider rejection offers the channel-switch card.
     const providerFailure=activity.providerRoleRejection
-    if(!readerRequired&&!providerFailure)return activity
+    const incompleteTurn=activity.ending==='error'&&diagnostic.completedWorkRequired
+      &&diagnostic.status==='unknown'&&code==='INPUT_COMPLETION_TURN_NOT_COMPLETED'
+    if(!readerRequired&&!providerFailure&&!incompleteTurn)return activity
     // These refs already belong to the current refused work. Read only their
     // exact inbox insertions: a before-first-step refusal has no user/message.
     const messages=link.refs.flatMap(ref=>{
@@ -99,12 +149,14 @@ export function createRoleplayState({ctx,T,awaitImportBarrier,ensureBranch,carry
     })
     const pendingPlayer=messages.length?{messageId:messages.map(message=>message.id).join(':'),
       text:messages.map(message=>textOf(message.content)).filter(Boolean).join('\n\n'),
-      attachmentCount:messages.reduce((total,message)=>total+(message.content??[]).filter(block=>block.type==='image').length,0),
+      attachmentCount:messages.reduce((total,message)=>total+(message.content??[])
+        .filter(block=>block.type==='image'||block.type==='file').length,0),
       time:events[link.refs[0]!.insertSeq]?.time}:activity.pendingPlayer
     if(readerRequired)return {...activity,stage:'paused',pendingPlayer,readerRequired:true}
-    return {...activity,stage:'paused',pendingPlayer,
-      protocolFailure:{...providerFailure,requestDispatched:true,recovery:'clean-worldline',
-        attemptId:`${diagnostic.preparationId}:${diagnostic.attemptGeneration}`}}
+    const attemptId=`${diagnostic.preparationId}:${diagnostic.attemptGeneration}`
+    if(providerFailure)return {...activity,stage:'paused',pendingPlayer,
+      protocolFailure:{...providerFailure,requestDispatched:true,recovery:'clean-worldline',attemptId}}
+    return {...activity,stage:'paused',pendingPlayer,incompleteTurnRecovery:{code,attemptId}}
   }
   const readRoleplayState = async (session: StateSession) => {
     await awaitImportBarrier(session.id)
@@ -116,7 +168,7 @@ export function createRoleplayState({ctx,T,awaitImportBarrier,ensureBranch,carry
     } catch (error) {
       ctx.logger?.warn?.(`roleplay: failed to carry the truncation boundary for ${session.id}: ${String(error instanceof Error ? error.message : error)}`)
     }
-    let forkLookup = buildForkLookupIndex(session)
+    let forkLookup:ReturnType<typeof buildForkLookupIndex> = { groups: [] }
     await reconcileCanonicalPlayerVariants(session, forkLookup)
     if (!statusRecoveredSessions.has(session.id)) {
       statusRecoveredSessions.add(session.id)
@@ -130,7 +182,11 @@ export function createRoleplayState({ctx,T,awaitImportBarrier,ensureBranch,carry
     const internalAssistantMessageIds: string[] = []
     const endedTurns = new Set<number>()
     let canonicalByTurn: ReturnType<typeof canonicalAssistantByTurn> | undefined = canonicalAssistantByTurn(session)
+    const activeImport = T.branch.get(importActiveKey(session.id)) ?? null
+    const readerTranscript=internalMessages.size&&!activeImport&&!canonicalByTurn.size
+      &&session.header?.origin!=='subagent'?createReaderTranscript(session,internalMessages):undefined
     for (const event of eventsOf(session)) {
+      readerTranscript?.observe(event)
       if (event.type === 'assistant/message' && internalMessages.has(event.seq)) {
         const id = assistantMessageId(event as StoryEvent)
         if (id) internalAssistantMessageIds.push(id)
@@ -142,8 +198,8 @@ export function createRoleplayState({ctx,T,awaitImportBarrier,ensureBranch,carry
       const messageId = canonical && assistantMessageId(canonical as StoryEvent)
       if (messageId) assistantActionAnchorsByTurn[String(turn)] = { seq:Number(canonical.seq), messageId }
     }
-    const importPrelude = provenImportPreludeAssistants(session,
-      activeOpeningSource(T.branch, session.id))
+    const activeOpening = activeOpeningSource(T.branch, session.id)
+    const importPrelude = provenImportPreludeAssistants(session,activeOpening)
     const firstStoryAssistant = surfaceEntries(session).find(entry => entry.kind === 'assistant'
       && !importPrelude.has(entry.seq))
     const openingEvent = firstStoryAssistant
@@ -166,7 +222,6 @@ export function createRoleplayState({ctx,T,awaitImportBarrier,ensureBranch,carry
       && openingSource.producer === 'dsh-nexttavern' && typeof openingSource.origin === 'string'
       && /^card-opening:[a-zA-Z0-9_-]{1,64}$/.test(openingSource.origin)
       && typeof openingSource.operationId === 'string' && !!openingSource.operationId
-    const activeOpening = activeOpeningSource(T.branch, session.id)
     const inheritedOpening = generatedOpening ? openingGroup?.anchor?.openingSource : undefined
     const openingSourceValid = !!activeOpening && (originalOpening
       ? openingSource?.origin === `card-opening:${activeOpening.importId}`
@@ -236,8 +291,6 @@ export function createRoleplayState({ctx,T,awaitImportBarrier,ensureBranch,carry
         } catch {}
       }
     }
-    const { cards, worldbook } = collectBranchRecords(session)
-    const activeImport = T.branch.get(importActiveKey(session.id)) ?? null
     const importSourceSessionId = activeImport?.sourceRecordSessionId ?? session.id
     const activeImportRecord = activeImport?.importId
       ? T.branch.get(importRecordKey(importSourceSessionId, activeImport.importId))
@@ -264,7 +317,7 @@ export function createRoleplayState({ctx,T,awaitImportBarrier,ensureBranch,carry
     // Read the rules and their existing owner digest in one synchronous cut.
     // Origin admission may yield; its response still carries this exact Source.
     const currentRules=T.rules.get(keyOf(session.id,'spec')) as import('./roleplay-import-types.js').RulesRecord|undefined,
-      recordVersions=recordVersionsFor(session),
+      {cards,worldbook,recordVersions}=collectBranchRecords(session),
       summary=activeImportRecord?importSummary(activeImportRecord as unknown as ImportRecord,currentRules??undefined):null,
       {authorCoreData,...cardSummary}=summary??{},beautyJavascript=String(currentRules?.beauty?.js??''),
       nativeBeauty=readerBeauty&&beautyJavascript.trim()?await readerBeauty({schemaVersion:1,
@@ -303,11 +356,14 @@ export function createRoleplayState({ctx,T,awaitImportBarrier,ensureBranch,carry
       rules:currentRules?{...currentRules,...authorCoreData
         ?{core:authorCoreData.text,coreOrigin:authorCoreData.kind}:{}}:null,
       opening: T.opening.get(keyOf(session.id, 'scene')) ?? null,
+      openingSource:activeOpening&&activeSourceRecord ? {importId:activeOpening.importId,
+        rawSha256:activeSourceRecord.rawSha256,transactionId:activeOpening.transactionId} : null,
       cardImport: activeImportRecord
         ? { ...cardSummary, sourceRecordSessionId: importSourceSessionId,
           ...chatImportProjection?.(session,activeImportRecord as unknown as ImportRecord) }
         : activeImport??{originalSourceKind:'authored-document'},
-      drafts: [...T.drafts.entries()].filter(([k]) => k.startsWith(`${session.id}__draft__`)).map(([, v]) => ({ draft_id: v?.id, idea: String(v?.idea ?? '').slice(0, 80), modules: Object.keys(v?.modules ?? {}), updatedAt: v?.updatedAt })),
+      drafts: sessionRows(T.drafts,`${session.id}__draft__`).map(([, v]) => ({ draft_id: v?.id,
+        idea: String(v?.idea ?? '').slice(0, 80), modules: Object.keys(v?.modules ?? {}), updatedAt: v?.updatedAt })),
       versions: flatVersions,
       branchGroupsByMessageId,
       userActionsBySeq,
@@ -335,6 +391,7 @@ export function createRoleplayState({ctx,T,awaitImportBarrier,ensureBranch,carry
         step: entry.step,
         time: entry.time,
       })),
+      ...(!cards.length&&!worldbook.length&&readerTranscript?.replies.length?{readerTranscript:readerTranscript.replies}:{}),
        decision: normalizeDecisionRecord(T.decision.get(keyOf(session.id, 'current'))),
        userinfo,
       lineage: svc.branchLineage(session),

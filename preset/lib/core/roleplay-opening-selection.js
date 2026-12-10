@@ -1,7 +1,7 @@
 // Generated from runtime/alpha3/src/core/roleplay-opening-selection.ts; edit the TypeScript source.
 import { createHash } from 'node:crypto';
 import { compileTavernOpeningCandidates } from './tavern-card.js';
-import { readStructuredImportDataV1, spanText, textImportFormat } from './roleplay-import-record.js';
+import { readPublishedStructuredImportDataV1, spanText, textImportFormat } from './roleplay-import-record.js';
 import { recordSha256 } from './roleplay-data.js';
 import { validateMvuSchemaOpeningIntent, freezeMvuSchemaOpeningData, schemaOpeningCode } from './roleplay-mvu-schema-opening-types.js';
 import { PROMPT_TEMPLATE_ONLY_CODES_V1, validatePromptTemplateOnlyOpeningIntentV6 } from './roleplay-prompt-template-only-data.js';
@@ -307,7 +307,7 @@ export function createRoleplayOpeningSelection(deps) {
             return false;
         }
     };
-    const readCatalog = (sessionId, context = {}) => {
+    const readActiveImport = (sessionId) => {
         const pointer = deps.table.get(deps.importActiveKey(sessionId));
         if (!pointer?.importId || !validHash(pointer.normalizedSha256) || !validHash(pointer.coverageSha256)
             || !pointer.transactionId)
@@ -321,6 +321,10 @@ export function createRoleplayOpeningSelection(deps) {
         const source = { sessionId, importId: pointer.importId, sourceRecordSessionId,
             rawSha256: record.rawSha256, normalizedSha256: record.normalizedSha256,
             transactionId: pointer.transactionId, coverageSha256: pointer.coverageSha256, pointer: { ...pointer } };
+        return { source, record };
+    };
+    const readCatalog = (sessionId, context = {}) => {
+        const { source, record } = readActiveImport(sessionId);
         const envelope = record.sourceEnvelope;
         if (!envelope) {
             if (!textImportFormat(record))
@@ -335,10 +339,11 @@ export function createRoleplayOpeningSelection(deps) {
                         rawText: text, renderedText: text, materialization: 'materialized', macros: [],
                     }] : [] };
         }
-        const { decoded, provenance } = readStructuredImportDataV1(record);
-        if (envelope.schemaVersion === 1 ? decoded.sourceSha256 !== record.rawSha256 || envelope.sourceSha256 !== record.rawSha256
-            : decoded.sourceSha256 !== envelope.executionSha256 || provenance.transportSha256 !== envelope.transportSha256)
+        if (record.rawSha256 !== (envelope.schemaVersion === 1 ? envelope.sourceSha256 : envelope.transportSha256))
             throw new Error('sourceEnvelope 来源校验失败');
+        // Activation has already checked this persisted document against the upload.
+        // Choosing an opening only consumes its author fields.
+        const decoded = readPublishedStructuredImportDataV1(record.rawSource, envelope);
         return { source, candidates: compileTavernOpeningCandidates(decoded, context) };
     };
     const current = (source) => {
@@ -931,5 +936,6 @@ export function createRoleplayOpeningSelection(deps) {
         return retained?.schemaVersion === 5 ? freezeMvuSchemaOpeningData({ ...retained,
             initializationCode: schemaOpeningCode(ready.code) }) : retained;
     };
-    return { readCatalog, readIntent, readIntentForObservation, readIntentVerified, select, recover };
+    return { readCatalog, readSource: (id) => readActiveImport(id).source,
+        readIntent, readIntentForObservation, readIntentVerified, select, recover };
 }

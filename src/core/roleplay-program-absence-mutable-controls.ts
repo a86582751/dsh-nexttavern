@@ -7,6 +7,7 @@ import {recordSha256,textOf} from './roleplay-data.js'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
 import {validateRoleplayPhaseABranchRowDataV1} from './roleplay-phase-a-row-facts.js'
 import {inputSnapshotReferenceCurrent} from './roleplay-preparation.js'
+import {restoreRoleplayStorySnapshotV1} from './roleplay-input-material.js'
 import type {InputPreparationCurrency} from './roleplay-input-preparation.js'
 import type {captureRoleplayTavernMaterialHistoryV1} from './roleplay-tavern-material-history.js'
 import {internalTaskSeqs} from './tavern-task-context.js'
@@ -168,7 +169,8 @@ export function createRoleplayProgramAbsenceMutableControlsV1(deps:ProgramAbsenc
         snapshotRef=ref(event.data.snapshot),planRef=ref(event.data.plan)
       if(!actual||event.type!=='request/material'||event.seq<inherited||nativeInputSha256(actual)!==nativeInputSha256(event)
         ||snapshot.sessionId!==sid||plan.sessionId!==sid||snapshot.turn!==plan.turn||snapshot.step!==plan.step)fail()
-      if(!sameData(snapshot,exactRow(snapshotRef))||!sameData(plan,exactRow(planRef)))fail()
+      if(!sameData(snapshot,restoreRoleplayStorySnapshotV1(view,snapshotRef.key,exactRow(snapshotRef)))
+        ||!sameData(plan,exactRow(planRef)))fail()
       const start=events.filter(item=>item.type==='turn/start'&&Number(item.data.turn)===turn&&item.seq<event.seq).at(-1),
         end=events.find(item=>item.type==='turn/end'&&Number(item.data.turn)===turn&&item.seq>event.seq)
       // A publication can explain typed local data after a failed request;

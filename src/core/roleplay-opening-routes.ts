@@ -23,6 +23,7 @@ interface OpeningRoutesDependencies {
   ctx: {effect(work: () => unknown, label?: string): unknown; connection: {fetch: {register(route: unknown): unknown}}}
   resolveRoleplaySession(id: unknown): Promise<ContextSession | null | undefined>
   selection: OpeningSelection
+  readCatalog?(sessionId:string):ReturnType<OpeningSelection['readCatalog']>
   program?:ReturnType<typeof createRoleplayProgramOpeningV1>
   canCommit(sessionId: string): Promise<boolean>
   openingContext(sessionId: string): TavernOpeningContext
@@ -44,7 +45,7 @@ export function registerOpeningRoutes(deps: OpeningRoutesDependencies): void {
         const session = await resolveRoleplaySession(body?.sessionId ?? url.searchParams.get('sessionId'))
         if (!session) return jsonResponse(404,{ok:false,error:'角色扮演会话不存在'})
         const context = openingContext(session.id)
-        const catalog = selection.readCatalog(session.id,context)
+        const catalog = deps.readCatalog?.(session.id)??selection.readCatalog(session.id,context)
         const authorIndex=url.searchParams.get('authorIndex')
         if(!body&&authorIndex!==null) {
           const index=Number(authorIndex)

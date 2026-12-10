@@ -13,13 +13,14 @@ import {inputSnapshotReferenceCurrent} from './roleplay-preparation.js'
 import type {InputPreparationCurrency} from './roleplay-input-preparation.js'
 import type {ColdNonNumericalInputBranchRowFactV1} from './roleplay-input-cold-row-facts.js'
 import {roleplayOpeningMaterialKeysV1} from './roleplay-opening-material.js'
-import {roleplayMaterialPreparationJournalOwnerV1,readRoleplayMaterialPreparationJournalRowV1}
+import {roleplayMaterialPreparationJournalOwnerV1,readRoleplayMaterialPreparationJournalRowV1,
+  readRoleplayStorySnapshotBodyV1,restoreRoleplayStorySnapshotV1,roleplayStorySnapshotBodyRefV1,roleplayStorySnapshotBodyKeyV1}
   from './roleplay-input-material.js'
 import {validateProgramOpeningSeedV1,validateProgramOpeningInputV1} from './roleplay-program-opening-records.js'
 
 interface TableV1 {get(key:string):unknown;entries():Iterable<[string,unknown]>}
 interface DataRefV1 {readonly key:string;readonly sha256:string}
-type FactKindV1='material-snapshot'|'material-plan'|'material-journal'|PhaseABranchRowKindV1
+type FactKindV1='material-snapshot'|'material-snapshot-body'|'material-plan'|'material-journal'|PhaseABranchRowKindV1
 export interface ProgramAbsenceMaterialRowFactV1 {
   readonly table:'branch'
   readonly key:string
@@ -239,7 +240,7 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
     }
     type Binding=ProgramAbsenceMaterialRowFactV1['bindings'][number]
     function add(ref:DataRefV1,value:Readonly<Record<string,unknown>>,kind:FactKindV1,binding:Binding):void {
-      const family=kind==='material-snapshot'||kind==='material-plan'||kind==='material-journal'
+      const family=kind.startsWith('material-')
         ?'native-material' as const:'phase-a' as const,
         prior=facts.get(ref.key)
       if(prior&&(prior.sha256!==ref.sha256||prior.kind!==kind||prior.family!==family||!sameRowData(prior.value,value))) {
@@ -275,8 +276,12 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
         materialBinding:Binding={publication,snapshotRef,relation:'material-row'}
       const checkMaterial=(row:TavernBoundCoreMaterialRowV1,ref:DataRefV1,kind:'snapshot'|'plan')=>{
         const value=exactRow(ref)
-        if(!sameRowData(row,value))fail('PROGRAM_ABSENCE_MATERIAL_FACT_MATERIAL_INVALID')
-        return materialEnvelope(value,kind)
+        const hydrated=restoreRoleplayStorySnapshotV1(table,ref.key,value)
+        if(!sameRowData(row,hydrated))fail('PROGRAM_ABSENCE_MATERIAL_FACT_MATERIAL_INVALID')
+        add(ref,value,kind==='snapshot'?'material-snapshot':'material-plan',materialBinding)
+        const body=roleplayStorySnapshotBodyRefV1(ref.key,value)
+        if(body)add(body,exactRow(body),'material-snapshot-body',materialBinding)
+        return materialEnvelope(hydrated,kind)
       }
       const material=checkMaterial(snapshot,snapshotRef,'snapshot'),planned=checkMaterial(plan,planRef,'plan'),payload=material['payload']
       if(!object(payload)||!promptCaptureEncoding(payload)
@@ -354,7 +359,6 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
         }
         if(!seen.has(boundRef.key))fail('PROGRAM_ABSENCE_MATERIAL_FACT_OWNED_REFS_INVALID')
       }
-      add(snapshotRef,material,'material-snapshot',materialBinding);add(planRef,planned,'material-plan',materialBinding)
       const journalRefs=payload['materialPreparationJournalRefs']
       if(journalRefs!==undefined) {
         if(!Array.isArray(journalRefs))fail('PROGRAM_ABSENCE_MATERIAL_FACT_JOURNAL_REFS_INVALID')
@@ -395,7 +399,7 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
       const local=(ref:DataRefV1,value:Readonly<Record<string,unknown>>,kind:FactKindV1)=>{
         if(facts.has(ref.key))return
         prepared.set(ref.key,{table:'branch',key:ref.key,value,sha256:ref.sha256,
-          family:kind==='material-snapshot'||kind==='material-plan'||kind==='material-journal'?'native-material':'phase-a',kind,
+          family:kind.startsWith('material-')?'native-material':'phase-a',kind,
           evidenceKind:'typed-local-preparation-data',executionAuthority:'none',bindings:[]})
       }
       for(const fact of inputFacts) {
@@ -429,11 +433,18 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
         }
         const prefix=`${sid}__tavern-prompt-v1-${work['preparationId']}-${work['attemptGeneration']}-${attempt['step']}`,
           expectedCurrency={...base,snapshot:ref}
+        const snapshotBodyKey=roleplayStorySnapshotBodyKeyV1(prefix+'-snapshot'),snapshotBody=materialRow(snapshotBodyKey)
+        if(snapshotBody&&!facts.has(snapshotBodyKey)) {
+          const owner=roleplayMaterialPreparationJournalOwnerV1({encoding:'core-input-material-record-v1',
+            sessionId:sid,branchId:sid,preparation:work['preparation'],currency:expectedCurrency,
+            originalInputRefs:work['refs'],turn:attempt['turn'],step:attempt['step']}),body=readRoleplayStorySnapshotBodyV1(table,snapshotBodyKey,owner)
+          local(body,body.value,'material-snapshot-body')
+        }
         for(const kind of ['snapshot','plan'] as const) {
           const current=materialRow(prefix+'-'+kind)
           if(!current)continue
           if(!object(current.value))fail('PROGRAM_ABSENCE_MATERIAL_FACT_MATERIAL_INVALID')
-          const value=materialEnvelope(current.value,kind)
+          const value=materialEnvelope(restoreRoleplayStorySnapshotV1(table,current.key,current.value),kind)
           if(value['encoding']!=='core-input-material-record-v1'||value['branchId']!==sid
             ||value['turn']!==attempt['turn']||value['step']!==attempt['step']
             ||!sameRowData(value['currency'],expectedCurrency)||!sameRowData(value['preparation'],work['preparation'])
@@ -445,7 +456,7 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
               fail('PROGRAM_ABSENCE_MATERIAL_FACT_PAYLOAD_INVALID')
             }
           }
-          local(current,value,kind==='snapshot'?'material-snapshot':'material-plan')
+          local(current,current.value,kind==='snapshot'?'material-snapshot':'material-plan')
         }
       }
       assertCurrent()
