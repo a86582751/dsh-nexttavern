@@ -69,7 +69,7 @@
     }
   },
   "dependencies": {
-    "dsh-nexttavern-anydoc": "0.1.0-nexttavern.4",
+    "dsh-nexttavern-anydoc": "0.1.0-nexttavern.5",
     "dsh-nexttavern-llm-pi-ai": "0.3.0-dev.1",
     "dsh-nexttavern-pi-ai": "0.3.0-dev.1",
     "dsh-nexttavern-presets": "0.3.0-dev.1",
@@ -79,7 +79,7 @@
     "dsh-nexttavern-token-meter": "0.3.0-dev.1",
     "dsh-nexttavern-ui-chat": "0.1.7-rc.2-nexttavern.1",
     "dsh-nexttavern-ui-workspace": "0.1.7-rc.2-nexttavern.1",
-    "yaml": "2.8.1",
+    "yaml": "2.9.1",
     "dsh-nexttavern-mvu-schema-runtime-v4-update-batch-v1": "0.4.0",
     "dsh-nexttavern-author-host-runtime-v5-update-batch-v1": "0.6.0",
     "dsh-nexttavern-typescript-runtime": "0.1.0",
