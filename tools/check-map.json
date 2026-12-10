@@ -1291,6 +1291,14 @@
       "source": "development/session-controller/package.json"
     },
     {
+      "id": "compat-session-controller-purge-remote-js",
+      "source": "development/session-controller/lib/purge-remote.js"
+    },
+    {
+      "id": "compat-session-controller-purge-remote-ts",
+      "source": "development/session-controller/src/purge-remote.ts"
+    },
+    {
       "id": "compat-session-controller-typert-js",
       "source": "development/session-controller/lib/typert.js"
     },
@@ -3054,6 +3062,11 @@
       "sha256": "8d48ddbb4bbc62585ce5a4d3a7f53b39f55581b5320c1cae681766edd15ff8af"
     },
     {
+      "id": "controller-browser-vendor-dsh-typert-protocol-remote-info-js",
+      "source": "build-tools/node_modules/@deepseek-ai/dsh-typert-protocol/lib/types/remote-info.js",
+      "sha256": "b09ccf25e7e8e625bebb42daa3cea5a407bc2db966ade815f0b2888413d48f76"
+    },
+    {
       "id": "controller-browser-vendor-dsh-util-crypto-lib-index-js",
       "source": "build-tools/node_modules/@deepseek-ai/dsh-util-crypto/lib/index.js",
       "sha256": "640b26c8e5a1156c6c8e8749a22f805c9c0e34444778eb4ee9529be3e88ec862"
@@ -4661,10 +4674,23 @@
       "source": "src/core/roleplay-core-types.ts"
     },
     {
+      "id": "roleplay-storage",
+      "source": "lib/core/roleplay-storage.js",
+      "aliases": [
+        "preset/lib/core/roleplay-storage.js",
+        "lib/roleplay-storage.js"
+      ]
+    },
+    {
+      "id": "roleplay-storage-typescript",
+      "source": "src/core/roleplay-storage.ts"
+    },
+    {
       "id": "roleplay-data",
       "source": "lib/core/roleplay-data.js",
       "aliases": [
-        "preset/lib/core/roleplay-data.js"
+        "preset/lib/core/roleplay-data.js",
+        "lib/roleplay-data.js"
       ]
     },
     {
@@ -8111,6 +8137,14 @@
       "source": "development/storage-json/lib/per-record-unit.js"
     },
     {
+      "id": "compat-storage-json-scoped-domain-ts",
+      "source": "development/storage-json/src/scoped-domain.ts"
+    },
+    {
+      "id": "compat-storage-json-scoped-domain-js",
+      "source": "development/storage-json/lib/scoped-domain.js"
+    },
+    {
       "id": "compat-storage-json-single-unit-ts",
       "source": "development/storage-json/src/single-unit.ts"
     },
@@ -8656,8 +8690,16 @@
       "source": "lib/ui/ruby-analysis-panel.js"
     },
     {
+      "id": "mvu-analysis-panel-js",
+      "source": "lib/ui/mvu-analysis-panel.js"
+    },
+    {
       "id": "ruby-analysis-panel-typescript",
       "source": "src/ui/ruby-analysis-panel.ts"
+    },
+    {
+      "id": "mvu-analysis-panel-typescript",
+      "source": "src/ui/mvu-analysis-panel.ts"
     },
     {
       "id": "tavern-lore-derived-mjs",
@@ -9106,8 +9148,19 @@
       ]
     },
     {
+      "id": "roleplay-mvu-analysis-js",
+      "source": "lib/core/roleplay-mvu-analysis.js",
+      "aliases": [
+        "preset/lib/core/roleplay-mvu-analysis.js"
+      ]
+    },
+    {
       "id": "roleplay-mvu-schema-maintenance-typescript",
       "source": "src/core/roleplay-mvu-schema-maintenance.ts"
+    },
+    {
+      "id": "roleplay-mvu-analysis-typescript",
+      "source": "src/core/roleplay-mvu-analysis.ts"
     },
     {
       "id": "roleplay-mvu-schema-maintenance-types-js",
@@ -9146,6 +9199,7 @@
       "id": "roleplay-worldline-player-save-js",
       "source": "lib/core/roleplay-worldline-player-save.js",
       "aliases": [
+        "lib/roleplay-worldline-player-save.js",
         "preset/lib/core/roleplay-worldline-player-save.js"
       ]
     },
@@ -10393,7 +10447,7 @@
     {
       "id": "reader-native-author-globals-asset",
       "source": "preset/reader-native/author-globals-v1.js",
-      "sha256": "0215e306af0450a0aba76eef225b84d33ee750a4034f6b17958841b3172c182f"
+      "sha256": "ce1ec8eb3e53007586f0ec9db768e016deda257d4c53be71b32dde753c49bb0a"
     },
     {
       "id": "reader-native-yaml-license",
@@ -10453,7 +10507,7 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-nodes-Alias-js",
       "source": "build-tools/node_modules/yaml/browser/dist/nodes/Alias.js",
-      "sha256": "b8f6150fafa4dbe027de210416d4626361c26ff92132cb41b5fd50ff356c4651"
+      "sha256": "0aaa9956d9f965e29f391c268baca1e7f9c50649b900128a9e5e669450d76411"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-nodes-Scalar-js",
@@ -10488,12 +10542,12 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-stringify-stringify-js",
       "source": "build-tools/node_modules/yaml/browser/dist/stringify/stringify.js",
-      "sha256": "ba8200412930a490b36f9e78985bca4ce3c64ae05217e79a503aaab9cd40062b"
+      "sha256": "af3ccd112cba318ff9b4686ed9afd0b33fc238da51954fd431dc4c7a9db0b455"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-stringify-stringifyPair-js",
       "source": "build-tools/node_modules/yaml/browser/dist/stringify/stringifyPair.js",
-      "sha256": "61048b0b30f6af0a1aba14c3dbfc41c980168f26e209507da255ac7818a02e20"
+      "sha256": "4074dc125fdad4ef2ec8bab4fbf7ece4b399ecd2fbd1813c4a316e88243f1179"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-log-js",
@@ -10503,7 +10557,7 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-schema-yaml-1-1-merge-js",
       "source": "build-tools/node_modules/yaml/browser/dist/schema/yaml-1.1/merge.js",
-      "sha256": "ccaa0bb00528a3f483e48b93dd2ebc5f094a3e9b8bbeca083f8a96c182f2020a"
+      "sha256": "f3ac8d7fb4701053e97d5399bdacde15cdc662420cd7e85de349eb20330dab5e"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-nodes-addPairToJSMap-js",
@@ -10518,7 +10572,7 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-stringify-stringifyCollection-js",
       "source": "build-tools/node_modules/yaml/browser/dist/stringify/stringifyCollection.js",
-      "sha256": "93cc12c3acb6f1b86dfc54b314b572d4429789c589435d753b5135affb76db68"
+      "sha256": "0d2babd8428322fe6a9f5cd10fde361a1d8dedae662fd4245c6d151e4a5ae013"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-nodes-YAMLMap-js",
@@ -10558,7 +10612,7 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-stringify-stringifyNumber-js",
       "source": "build-tools/node_modules/yaml/browser/dist/stringify/stringifyNumber.js",
-      "sha256": "d59926ae5c3764a283ec0ee3de848157eb38cff84a69266a9425f661dee30619"
+      "sha256": "e0d02220e66fedc267b435e5d13d2383e24c8460562d815f670a169dadc2859f"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-schema-core-float-js",
@@ -10648,7 +10702,7 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-errors-js",
       "source": "build-tools/node_modules/yaml/browser/dist/errors.js",
-      "sha256": "7f38e60d89217129a59e27e91021e9697cd42f9e873d442cf2e9dc44c0b5ebba"
+      "sha256": "410bb3397beb0d3a8c649d048b6e087bddf1f7114832eaf94be0fcbb4a8af29b"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-compose-resolve-props-js",
@@ -10678,7 +10732,7 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-compose-resolve-block-seq-js",
       "source": "build-tools/node_modules/yaml/browser/dist/compose/resolve-block-seq.js",
-      "sha256": "44f4de8986a6f998307cf715967b96e370bb39733fa77b05866543e9a9cae91d"
+      "sha256": "7905b607f90dc9078463fd40e3fbb22537e45e0ef2514fc6c662526b4cdc2ec6"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-compose-resolve-end-js",
@@ -10688,12 +10742,12 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-compose-resolve-flow-collection-js",
       "source": "build-tools/node_modules/yaml/browser/dist/compose/resolve-flow-collection.js",
-      "sha256": "224d470a80da6e43b3690ca2828cd5f29c63e847d814b68e4a7a5e9bb515cb13"
+      "sha256": "957722ee22cb72b48e9d78ed6dabdca97fcbff188cad1f362864a959b184925f"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-compose-compose-collection-js",
       "source": "build-tools/node_modules/yaml/browser/dist/compose/compose-collection.js",
-      "sha256": "00e84d0fa424252964170702cbd7b86f2c1b075cca210ea1844bd51a5bc0a028"
+      "sha256": "7fa2b7a37902d99bf924c3e4db7b003202837597a7815d9917736dbd1861b7f6"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-compose-resolve-block-scalar-js",
@@ -10703,7 +10757,7 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-compose-resolve-flow-scalar-js",
       "source": "build-tools/node_modules/yaml/browser/dist/compose/resolve-flow-scalar.js",
-      "sha256": "7c6dc446c9ff5b5fcaeb937fbf05554907dc0a2a1be1dfc4836b1379542c343d"
+      "sha256": "5516b92d61fedb6dbfb4523a7aa6c44c12b627e18da5178eafa28324aef4ff7d"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-compose-compose-scalar-js",
@@ -10718,7 +10772,7 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-compose-compose-node-js",
       "source": "build-tools/node_modules/yaml/browser/dist/compose/compose-node.js",
-      "sha256": "0f23fa5bb4fee2a37abc8f0f29c4ce358cbc7f628318947e314c638155ca1a59"
+      "sha256": "c6ddd844d89a2086cc1c4cc643cae6361e7fae0728dc0f71066ded02bb7b5d12"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-compose-compose-doc-js",
@@ -10728,7 +10782,7 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-compose-composer-js",
       "source": "build-tools/node_modules/yaml/browser/dist/compose/composer.js",
-      "sha256": "c4de206eba103c62eb36063be964a1c3de527433c656b112b139066bf853d822"
+      "sha256": "214e221c39346468e4b7713d775bfa9dca87695463ac795399e66b91a06540cc"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-parse-cst-scalar-js",
@@ -10753,7 +10807,7 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-parse-lexer-js",
       "source": "build-tools/node_modules/yaml/browser/dist/parse/lexer.js",
-      "sha256": "6b22cb8703264a7ef83792aa36af15b2449a4c8ee7b40744b53695c5cce08ee3"
+      "sha256": "14d3a6e0f1bf7945a92dfa0366f61bcd122aa3c62addb6fbfdaadd796c634036"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-parse-line-counter-js",
@@ -10763,7 +10817,7 @@
     {
       "id": "reader-native-library-input-yaml-browser-dist-parse-parser-js",
       "source": "build-tools/node_modules/yaml/browser/dist/parse/parser.js",
-      "sha256": "35b9ea943631f1c77f4d201309a61f938684184b4854b36edd00ef951338d403"
+      "sha256": "761580b1ad5b36b6fd5e2ffb411798cb5603f8fc46ff11ad8e68ca2ba32a405f"
     },
     {
       "id": "reader-native-library-input-yaml-browser-dist-public-api-js",
@@ -11889,6 +11943,7 @@
       "id": "roleplay-record-json-js",
       "source": "lib/core/roleplay-record-json.js",
       "aliases": [
+        "lib/roleplay-record-json.js",
         "preset/lib/core/roleplay-record-json.js"
       ]
     },
@@ -19719,6 +19774,8 @@
         "development/session-controller/LICENSE.upstream",
         "development/session-controller/src/typert.ts",
         "development/session-controller/lib/typert.js",
+        "development/session-controller/src/purge-remote.ts",
+        "development/session-controller/lib/purge-remote.js",
         "development/session-controller/src/client/contract/events.ts",
         "development/session-controller/lib/client/contract/events.js",
         "development/session-controller/src/client/contract/session.ts",
@@ -19757,6 +19814,7 @@
         "build-tools/package.json",
         "build-tools/package-lock.json",
         "build-tools/node_modules/@deepseek-ai/dsh-typert-protocol/lib/index.js",
+        "build-tools/node_modules/@deepseek-ai/dsh-typert-protocol/lib/types/remote-info.js",
         "build-tools/node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/types.js",
         "build-tools/node_modules/@deepseek-ai/dsh-util-workspace-path/lib/index.js",
         "build-tools/node_modules/@deepseek-ai/dsh-util-crypto/lib/index.js",
@@ -20938,6 +20996,21 @@
       ]
     },
     {
+      "id": "compat-session-controller-purge-remote-build",
+      "kind": "typescript-module",
+      "artifact": "compat-session-controller-purge-remote-js",
+      "entry": "development/session-controller/src/purge-remote.ts",
+      "builder": "tools/build-modules.mjs",
+      "inputs": [
+        "development/session-controller/src/purge-remote.ts",
+        "build-tools/tsconfig.json",
+        "lib/operations/build-typescript.mjs",
+        "build-tools/package.json",
+        "build-tools/package-lock.json",
+        "src/operations/build-typescript.mts"
+      ]
+    },
+    {
       "id": "compat-session-controller-typert-build",
       "kind": "typescript-module",
       "artifact": "compat-session-controller-typert-js",
@@ -20945,6 +21018,7 @@
       "builder": "tools/build-modules.mjs",
       "inputs": [
         "development/session-controller/src/typert.ts",
+        "development/session-controller/src/purge-remote.ts",
         "build-tools/tsconfig.json",
         "lib/operations/build-typescript.mjs",
         "build-tools/package.json",
@@ -31118,7 +31192,195 @@
         "src/core/tavern-task-retirement-history.ts",
         "src/core/tavern-telemetry-ingest.ts",
         "src/core/roleplay-story-evidence.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-contributions.ts",
+        "src/core/roleplay-input-source-data.ts",
+        "src/core/roleplay-mvu-update-v2.ts",
+        "src/core/roleplay-prompt-template-only-data.ts",
+        "src/core/roleplay-prompt-template-only-types.ts",
+        "src/core/roleplay-source-lock.ts",
+        "src/core/roleplay-tavern-lore-contributions.ts",
+        "src/core/roleplay-tavern-lore-data.ts",
+        "src/core/roleplay-tavern-lore-edits-data.ts",
+        "src/core/roleplay-tavern-lore-edits-journal.ts",
+        "src/core/roleplay-tavern-lore-edits-types.ts",
+        "src/core/roleplay-tavern-lore-source-types.ts",
+        "src/core/roleplay-tavern-prompt-source.ts",
+        "src/core/roleplay-tavern-source-edit-baseline.ts",
+        "src/core/roleplay-tavern-source-inheritance-data.ts",
+        "src/core/roleplay-tavern-source-inheritance-types.ts",
+        "src/core/tavern-lore-compiler.mts",
+        "src/core/tavern-lore-fixed-profile.mts",
+        "src/core/tavern-lore-plan-types.mts",
+        "src/core/tavern-template-data.mts",
+        "src/core/tavern-template-types.mts",
+        "src/core/roleplay-tavern-lore-edits.ts",
+        "src/core/roleplay-tavern-lore-source.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/roleplay-input-cold-row-facts.ts",
+        "src/core/roleplay-input-material.ts",
+        "src/core/roleplay-mvu-frozen-lineage.ts",
+        "src/core/roleplay-mvu-prompt-numerical-facts.ts",
+        "src/core/roleplay-mvu-schema-derived-types.ts",
+        "src/core/roleplay-mvu-schema-frozen-prefix-input.ts",
+        "src/core/roleplay-mvu-schema-player-types.ts",
+        "src/core/roleplay-mvu-schema-prefix-facts.ts",
+        "src/core/roleplay-opening-material.ts",
+        "src/core/roleplay-phase-a-row-facts.ts",
+        "src/core/roleplay-program-absence-inheritance-data.ts",
+        "src/core/roleplay-program-opening-basis-types.ts",
+        "src/core/roleplay-program-opening-records.ts",
+        "src/core/roleplay-prompt-opening-source-data.ts",
+        "src/core/roleplay-prompt-opening-source-types.ts",
+        "src/core/roleplay-prompt-opening-source.ts",
+        "src/core/roleplay-prompt-program-source-types.ts",
+        "src/core/roleplay-prompt-program-source.ts",
+        "src/core/roleplay-prompt-template-only-origins.ts",
+        "src/core/roleplay-tavern-layout.ts",
+        "src/core/roleplay-tavern-material-history.ts",
+        "src/core/tavern-lore-evaluator-types.mts",
+        "src/core/tavern-prompt-transform-types.mts",
+        "src/core/tavern-prompt-transform-worker.mts",
+        "src/core/tavern-prompt-transform-output.mts",
+        "src/core/roleplay-tavern-current-overlay.ts",
+        "src/core/roleplay-tavern-legacy-write-target-types.ts",
+        "src/core/roleplay-input-state.ts",
+        "src/core/roleplay-card-export-opening.ts",
+        "development/agent-loop/src/index.ts",
+        "development/agent-loop/src/input-admission.ts",
+        "development/agent-loop/src/request-material-owner.ts",
+        "development/agent-loop/src/request-material.ts",
+        "development/session/src/index.ts",
+        "development/session/src/seq-ranges.ts",
+        "development/session/src/types.ts",
+        "development/session/src/request-material-types.ts",
+        "development/llm/src/index.ts",
+        "development/llm/src/call-config.ts",
+        "development/llm/src/brand.ts",
+        "development/llm/src/types.ts",
+        "development/llm/src/message.ts",
+        "development/llm/src/assembler.ts",
+        "development/llm/src/retry-policy.ts",
+        "development/llm/src/error.ts",
+        "development/llm/src/assistant-stream.ts",
+        "development/llm/src/content.ts",
+        "development/llm/src/api-key.ts",
+        "development/llm/src/attribution.ts",
+        "development/llm/src/adapter-failure.ts",
+        "development/session/src/request-preview.ts",
+        "development/session/src/surface.ts",
+        "development/session/src/opening-records.ts",
+        "development/session/src/known-event-types.ts",
+        "development/session/src/request-header.ts",
+        "development/session/src/repair.ts",
+        "development/session/src/preparation.ts",
+        "development/session/src/fork.ts",
+        "development/session/src/tool-history.ts",
+        "development/agent-loop/src/opening-record-hashes.ts",
+        "development/agent-loop/src/opening-generation.ts",
+        "development/agent-loop/src/agent.ts",
+        "development/agent-loop/src/programmatic-commit.ts",
+        "development/agent-loop/src/request-material-sidecar.ts",
+        "development/agent-loop/src/request-envelope.ts",
+        "development/agent-loop/src/tool-calls.ts",
+        "development/agent-loop/src/runtime-context.ts",
+        "development/agent-loop/src/assistant-stream.ts",
+        "development/agent-loop/src/input-completion.ts",
+        "development/agent-loop/src/inbox.ts",
+        "development/agent-loop/src/constants.ts",
+        "development/session-format/src/mvu-schema-marker.ts",
+        "development/session-format/src/projection.ts",
+        "development/session-format/src/mvu-player-marker.ts",
+        "src/core/roleplay-program-copy-span.ts",
+        "src/core/reader-regex-document-types.mts",
+        "src/core/roleplay-reader-display.ts",
+        "src/core/roleplay-reader-style-parser.mts",
+        "src/core/roleplay-reader-narrative-display.ts",
+        "development/agent-loop/src/request-budget.ts",
+        "development/token-meter/src/types.ts",
+        "src/core/roleplay-mvu-schema-maintenance-types.ts",
+        "src/core/roleplay-mvu-schema-task-edit-types.ts",
+        "src/core/roleplay-worldline-player-save.ts",
+        "development/agent-loop/src/story-request.ts",
+        "development/anydoc/src/document-reader.ts",
+        "development/anydoc/src/normalize-markdown.ts",
+        "development/mvu-schema-runtime-v4-update-batch-v1/src/index.ts",
+        "development/session-format/src/author-injection-cleanup.ts",
+        "development/session/src/response-material.ts",
+        "development/subagent/src/assistant-output.ts",
+        "development/subagent/src/author-dialog-activation.ts",
+        "development/subagent/src/catalog.ts",
+        "development/subagent/src/child-agent.ts",
+        "development/subagent/src/depth.ts",
+        "development/subagent/src/error.ts",
+        "development/subagent/src/index.ts",
+        "development/subagent/src/lifecycle.ts",
+        "development/subagent/src/out-of-process.ts",
+        "development/subagent/src/owned-ruby-task.ts",
+        "development/subagent/src/run-settlement.ts",
+        "development/subagent/src/types.ts",
+        "development/typescript-runtime/src/index.ts",
+        "src/core/community-preset-controls.ts",
+        "src/core/community-preset-display.ts",
+        "src/core/community-preset-execution.ts",
+        "src/core/community-preset-import.ts",
+        "src/core/community-preset-macros.ts",
+        "src/core/community-preset-plans.ts",
+        "src/core/community-preset-profiles.ts",
+        "src/core/community-preset-response.ts",
+        "src/core/community-preset-types.ts",
+        "src/core/community-preset-variables.ts",
+        "src/core/community-presets.ts",
+        "src/core/community-regex.ts",
+        "src/core/native-card-advanced.ts",
+        "src/core/native-card-conversion.ts",
+        "src/core/nexttavern-card.ts",
+        "src/core/roleplay-author-browser-generation-types.ts",
+        "src/core/roleplay-author-browser-generation.ts",
+        "src/core/roleplay-author-browser-types.ts",
+        "src/core/roleplay-author-browser.ts",
+        "src/core/roleplay-author-chat-state-types.ts",
+        "src/core/roleplay-author-chat-state.ts",
+        "src/core/roleplay-author-dialog.ts",
+        "src/core/roleplay-author-host-assets.ts",
+        "src/core/roleplay-author-host-types-v5.ts",
+        "src/core/roleplay-author-prompt-capture.ts",
+        "src/core/roleplay-author-script-resources.ts",
+        "src/core/roleplay-author-worldbook-data.ts",
+        "src/core/roleplay-mvu-schema-derived.ts",
+        "src/core/roleplay-native-persona-types.ts",
+        "src/core/roleplay-program-absence-inventory.ts",
+        "src/core/roleplay-ruby-task-types.ts",
+        "src/core/roleplay-status-control-facts.ts",
+        "src/core/roleplay-tavern-chat-clock.ts",
+        "src/core/roleplay-tavern-lore-membership.ts",
+        "src/core/roleplay-tavern-prompt-macros.ts",
+        "src/core/roleplay-tavern-prompt-types.ts",
+        "src/core/roleplay-typescript-assets.ts",
+        "src/core/tavern-author-combined-compiler-v8.mts",
+        "src/core/tavern-author-combined-data-v8.mts",
+        "src/core/tavern-author-combined-data.mts",
+        "src/core/tavern-author-combined-types-v8.mts",
+        "src/core/tavern-author-combined-types.mts",
+        "src/core/tavern-author-external-addons.mts",
+        "src/core/tavern-author-host-provider.mts",
+        "src/core/tavern-author-prompt-types.mts",
+        "src/core/tavern-display-html.ts",
+        "src/core/tavern-lore-derived.mts",
+        "src/core/tavern-lore-match.mts",
+        "src/core/tavern-lore-snapshot.mts",
+        "src/core/tavern-mvu-owned-state-types-v1.mts",
+        "src/core/tavern-named-worldbook-data.ts",
+        "src/core/tavern-prompt-transform-execution.mts",
+        "src/core/tavern-prompt-transform.mts",
+        "src/operations/bundled-package-bootstrap.mts",
+        "src/operations/protected-packages.mts",
+        "src/operations/public-transaction.mts",
+        "development/llm/src/host-abi.ts",
+        "development/agent-loop/src/published-input.ts",
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -41013,7 +41275,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -43450,6 +43715,8 @@
         "src/core/narrative-styles/classical.ts",
         "lib/core/narrative-styles/classical.js",
         "src/core/roleplay-author-tools-types.ts",
+        "lib/core/roleplay-author-browser-types.js",
+        "lib/core/tavern-named-worldbook-data.js",
         "lib/core/roleplay-author-tools-types.js",
         "src/core/roleplay-context.ts",
         "lib/core/roleplay-context.js",
@@ -43770,7 +44037,9 @@
         "build-tools/node_modules/parse5/dist/parser/index.js",
         "build-tools/node_modules/entities/dist/escape.js",
         "build-tools/node_modules/parse5/dist/serializer/index.js",
-        "build-tools/node_modules/parse5/dist/index.js"
+        "build-tools/node_modules/parse5/dist/index.js",
+        "src/ui/mvu-analysis-panel.ts",
+        "lib/ui/mvu-analysis-panel.js"
       ],
       "browser": {
         "moduleId": "dsh-nexttavern",
@@ -47223,7 +47492,17 @@
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
         "src/core/roleplay-ruby-commands.ts",
-        "src/core/roleplay-author-character-library.ts"
+        "src/core/roleplay-author-character-library.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/tavern-mvu-schema-worker-v4.mts",
+        "src/operations/build-typescript.mts",
+        "src/core/tavern-prompt-transform-worker.mts",
+        "src/core/tavern-source-render-catalog.mts",
+        "src/core/tavern-mvu-author-execution-classifier-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-v4.ts",
+        "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
+        "src/core/tavern-mvu-schema-fresh-selector.ts"
       ]
     },
     {
@@ -47646,7 +47925,25 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
+      ]
+    },
+    {
+      "id": "roleplay-storage-js-build",
+      "kind": "typescript-module",
+      "artifact": "roleplay-storage",
+      "entry": "src/core/roleplay-storage.ts",
+      "builder": "tools/build-modules.mjs",
+      "inputs": [
+        "src/core/roleplay-storage.ts",
+        "build-tools/tsconfig.json",
+        "build-tools/package.json",
+        "build-tools/package-lock.json",
+        "lib/operations/build-typescript.mjs",
+        "src/operations/build-typescript.mts"
       ]
     },
     {
@@ -54753,7 +55050,10 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -55092,7 +55392,10 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -61473,7 +61776,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -61951,7 +62257,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -62429,7 +62738,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -62907,7 +63219,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -64715,7 +65030,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -65193,7 +65511,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -65669,7 +65990,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -66146,7 +66470,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -66949,7 +67276,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -67426,7 +67756,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -67902,7 +68235,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -68713,7 +69049,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -69190,7 +69529,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -69995,7 +70337,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -72738,7 +73083,10 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -77792,7 +78140,16 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts",
+        "lib/operations/build-typescript.mjs",
+        "src/core/tavern-mvu-author-execution-classifier-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-v4.ts",
+        "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
+        "src/core/tavern-mvu-schema-fresh-selector.ts"
       ]
     },
     {
@@ -78208,7 +78565,16 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts",
+        "lib/operations/build-typescript.mjs",
+        "src/core/tavern-mvu-author-execution-classifier-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-v4.ts",
+        "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
+        "src/core/tavern-mvu-schema-fresh-selector.ts"
       ]
     },
     {
@@ -85144,7 +85510,10 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -96060,7 +96429,15 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "lib/operations/build-typescript.mjs",
+        "src/core/tavern-mvu-author-execution-classifier-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-v4.ts",
+        "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
+        "src/core/tavern-mvu-schema-fresh-selector.ts"
       ]
     },
     {
@@ -102709,7 +103086,8 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/ui/mvu-analysis-panel.ts"
       ]
     },
     {
@@ -113708,7 +114086,10 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "src/core/roleplay-ruby-commands.ts"
+        "src/core/roleplay-ruby-commands.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts"
       ]
     },
     {
@@ -125518,7 +125899,16 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-source-render-catalog.mts",
+        "lib/operations/build-typescript.mjs",
+        "src/core/tavern-mvu-author-execution-classifier-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-v4.ts",
+        "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
+        "src/core/tavern-mvu-schema-fresh-selector.ts"
       ]
     },
     {
@@ -126200,6 +126590,7 @@
         "development/storage-json/src/atomic.ts",
         "development/storage-json/src/format.ts",
         "development/storage-json/src/per-record-unit.ts",
+        "development/storage-json/src/scoped-domain.ts",
         "development/storage-json/src/single-unit.ts",
         "build-tools/tsconfig.json",
         "build-tools/package.json",
@@ -126258,6 +126649,24 @@
         "development/storage-json/src/format.ts",
         "development/storage-json/src/per-record-unit.ts",
         "development/storage-json/src/single-unit.ts",
+        "build-tools/tsconfig.json",
+        "build-tools/package.json",
+        "build-tools/package-lock.json",
+        "lib/operations/build-typescript.mjs",
+        "src/operations/build-typescript.mts"
+      ]
+    },
+    {
+      "id": "compat-storage-json-scoped-domain-build",
+      "kind": "typescript-module",
+      "artifact": "compat-storage-json-scoped-domain-js",
+      "entry": "development/storage-json/src/scoped-domain.ts",
+      "builder": "tools/build-modules.mjs",
+      "inputs": [
+        "development/storage-json/src/scoped-domain.ts",
+        "development/storage-json/src/per-record-unit.ts",
+        "development/storage-json/src/atomic.ts",
+        "development/storage-json/src/format.ts",
         "build-tools/tsconfig.json",
         "build-tools/package.json",
         "build-tools/package-lock.json",
@@ -132024,6 +132433,20 @@
       ]
     },
     {
+      "id": "mvu-analysis-panel-build",
+      "kind": "typescript-module",
+      "artifact": "mvu-analysis-panel-js",
+      "entry": "src/ui/mvu-analysis-panel.ts",
+      "builder": "tools/build-modules.mjs",
+      "inputs": [
+        "src/ui/mvu-analysis-panel.ts",
+        "src/operations/build-typescript.mts",
+        "build-tools/tsconfig.json",
+        "build-tools/package.json",
+        "build-tools/package-lock.json"
+      ]
+    },
+    {
       "id": "roleplay-tavern-derived-content-execution-build",
       "kind": "typescript-module",
       "artifact": "roleplay-tavern-derived-content-execution-js",
@@ -135916,6 +136339,342 @@
       ]
     },
     {
+      "id": "roleplay-mvu-analysis-build",
+      "kind": "typescript-module",
+      "artifact": "roleplay-mvu-analysis-js",
+      "entry": "src/core/roleplay-mvu-analysis.ts",
+      "builder": "tools/build-modules.mjs",
+      "typeContext": "default",
+      "inputs": [
+        "src/core/roleplay-mvu-analysis.ts",
+        "build-tools/package-lock.json",
+        "build-tools/package.json",
+        "build-tools/tsconfig.json",
+        "src/core/card-adaptation-context.ts",
+        "src/core/card-export-projection.ts",
+        "src/core/card-export.ts",
+        "src/core/narrative-preset-catalog.ts",
+        "src/core/narrative-preset-default.ts",
+        "src/core/narrative-presets.ts",
+        "src/core/narrative-styles/annalistic.ts",
+        "src/core/narrative-styles/cinematic.ts",
+        "src/core/narrative-styles/classical.ts",
+        "src/core/narrative-styles/comedy.ts",
+        "src/core/narrative-styles/cosmic-romance.ts",
+        "src/core/narrative-styles/delicate.ts",
+        "src/core/narrative-styles/fantasy.ts",
+        "src/core/narrative-styles/horror.ts",
+        "src/core/narrative-styles/jrpg.ts",
+        "src/core/narrative-styles/light-novel.ts",
+        "src/core/narrative-styles/luxun.ts",
+        "src/core/narrative-styles/lyrical.ts",
+        "src/core/narrative-styles/minimal.ts",
+        "src/core/narrative-styles/otome.ts",
+        "src/core/roleplay-author-context-types.ts",
+        "src/core/roleplay-author-contributions.ts",
+        "src/core/roleplay-author-tools-types.ts",
+        "src/core/roleplay-branch-routes-types.ts",
+        "src/core/roleplay-card-attachment.ts",
+        "src/core/roleplay-card-workflow-types.ts",
+        "src/core/roleplay-chat-card-source.ts",
+        "src/core/roleplay-context.ts",
+        "src/core/roleplay-data.ts",
+        "src/core/roleplay-import-record.ts",
+        "src/core/roleplay-import-types.ts",
+        "src/core/roleplay-import.ts",
+        "src/core/roleplay-input-source-data.ts",
+        "src/core/roleplay-message-view.ts",
+        "src/core/roleplay-mvu-initialization.ts",
+        "src/core/roleplay-mvu-prefix-facts.ts",
+        "src/core/roleplay-mvu-schema-executor-types.ts",
+        "src/core/roleplay-mvu-schema-journal.ts",
+        "src/core/roleplay-mvu-schema-opening-types.ts",
+        "src/core/roleplay-mvu-schema-replay.ts",
+        "src/core/roleplay-mvu-source-policy.ts",
+        "src/core/roleplay-mvu-source.ts",
+        "src/core/roleplay-mvu-update-v2.ts",
+        "src/core/roleplay-mvu-update.ts",
+        "src/core/roleplay-opening-selection.ts",
+        "src/core/roleplay-prompt-template-only-data.ts",
+        "src/core/roleplay-prompt-template-only-types.ts",
+        "src/core/roleplay-resource-bridge-types.ts",
+        "src/core/roleplay-source-lock.ts",
+        "src/core/roleplay-tavern-lore-contributions.ts",
+        "src/core/roleplay-tavern-lore-data.ts",
+        "src/core/roleplay-tavern-lore-edits-data.ts",
+        "src/core/roleplay-tavern-lore-edits-journal.ts",
+        "src/core/roleplay-tavern-lore-edits-types.ts",
+        "src/core/roleplay-tavern-lore-source-types.ts",
+        "src/core/roleplay-tavern-prompt-source.ts",
+        "src/core/roleplay-tavern-source-edit-baseline.ts",
+        "src/core/roleplay-tavern-source-inheritance-data.ts",
+        "src/core/roleplay-tavern-source-inheritance-types.ts",
+        "src/core/roleplay-userinfo.ts",
+        "src/core/roleplay-worldline-surface.ts",
+        "src/core/roleplay-worldline-types.ts",
+        "src/core/roleplay-worldlines.ts",
+        "src/core/session-history.ts",
+        "src/core/tavern-card-crc.ts",
+        "src/core/tavern-card.ts",
+        "src/core/tavern-conversations.ts",
+        "src/core/tavern-library-input.ts",
+        "src/core/tavern-library-record.ts",
+        "src/core/tavern-library.ts",
+        "src/core/tavern-lore-compiler.mts",
+        "src/core/tavern-lore-fixed-profile.mts",
+        "src/core/tavern-lore-plan-types.mts",
+        "src/core/tavern-model-policy.ts",
+        "src/core/tavern-mvu-author-execution-types-v4.mts",
+        "src/core/tavern-mvu-initvar.ts",
+        "src/core/tavern-mvu-schema-data.ts",
+        "src/core/tavern-mvu-schema-import-policy.ts",
+        "src/core/tavern-mvu-schema-program-v4.ts",
+        "src/core/tavern-mvu-schema-runner-v4.ts",
+        "src/core/tavern-mvu-schema-types-v2.ts",
+        "src/core/tavern-mvu-schema-types-v4.ts",
+        "src/core/tavern-mvu-schema-types.ts",
+        "src/core/tavern-mvu-schema-update-effects-v2.ts",
+        "src/core/tavern-mvu-schema-worker-v4.mts",
+        "src/core/tavern-mvu-scope-read-types.ts",
+        "src/core/tavern-mvu-scope-read.ts",
+        "src/core/tavern-mvu-state-loader-policy-v4.mts",
+        "src/core/tavern-mvu-yaml.ts",
+        "src/core/tavern-task-context.ts",
+        "src/core/tavern-task-primitives.ts",
+        "src/core/tavern-task-retirement.ts",
+        "src/core/tavern-task-support.ts",
+        "src/core/tavern-task-types.ts",
+        "src/core/tavern-tasks.ts",
+        "src/core/tavern-template-data.mts",
+        "src/core/tavern-template-types.mts",
+        "src/memory/memory-provenance.ts",
+        "src/status-template.ts",
+        "src/operations/build-typescript.mts",
+        "src/core/roleplay-tavern-lore-edits.ts",
+        "src/core/roleplay-tavern-lore-source.ts",
+        "src/core/bounded-regex.ts",
+        "src/core/character-cluster-projection.ts",
+        "src/core/character-cluster-settings.ts",
+        "src/core/character-cluster.ts",
+        "src/core/novel-export-projection.ts",
+        "src/core/roleplay-author-context.ts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/roleplay-input-cold-row-facts.ts",
+        "src/core/roleplay-input-completion.ts",
+        "src/core/roleplay-input-continuation.ts",
+        "src/core/roleplay-input-material.ts",
+        "src/core/roleplay-input-preparation.ts",
+        "src/core/roleplay-input-terminal.ts",
+        "src/core/roleplay-mvu-ancestry.ts",
+        "src/core/roleplay-mvu-edit-facts.ts",
+        "src/core/roleplay-mvu-frozen-lineage.ts",
+        "src/core/roleplay-mvu-lineage.ts",
+        "src/core/roleplay-mvu-player-facts.ts",
+        "src/core/roleplay-mvu-player-records.ts",
+        "src/core/roleplay-mvu-player-types.ts",
+        "src/core/roleplay-mvu-prefix-ledger.ts",
+        "src/core/roleplay-mvu-prompt-numerical-facts.ts",
+        "src/core/roleplay-mvu-schema-derived-types.ts",
+        "src/core/roleplay-mvu-schema-descriptor-data.ts",
+        "src/core/roleplay-mvu-schema-frozen-prefix-input.ts",
+        "src/core/roleplay-mvu-schema-history-tail.ts",
+        "src/core/roleplay-mvu-schema-player-types.ts",
+        "src/core/roleplay-mvu-schema-prefix-facts.ts",
+        "src/core/roleplay-mvu-schema-scope-facts.ts",
+        "src/core/roleplay-mvu-schema-source.ts",
+        "src/core/roleplay-mvu-schema-story-core.ts",
+        "src/core/roleplay-mvu-schema-story-types.ts",
+        "src/core/roleplay-mvu-schema-story.ts",
+        "src/core/roleplay-mvu-state.ts",
+        "src/core/roleplay-mvu-story.ts",
+        "src/core/roleplay-opening-material.ts",
+        "src/core/roleplay-phase-a-row-facts.ts",
+        "src/core/roleplay-preparation-types.ts",
+        "src/core/roleplay-preparation.ts",
+        "src/core/roleplay-program-absence-inheritance-data.ts",
+        "src/core/roleplay-program-opening-basis-types.ts",
+        "src/core/roleplay-program-opening-records.ts",
+        "src/core/roleplay-prompt-opening-source-data.ts",
+        "src/core/roleplay-prompt-opening-source-types.ts",
+        "src/core/roleplay-prompt-opening-source.ts",
+        "src/core/roleplay-prompt-program-source-types.ts",
+        "src/core/roleplay-prompt-program-source.ts",
+        "src/core/roleplay-prompt-template-only-origins.ts",
+        "src/core/roleplay-status-types.ts",
+        "src/core/roleplay-task-host-types.ts",
+        "src/core/roleplay-tavern-layout.ts",
+        "src/core/roleplay-tavern-material-history.ts",
+        "src/core/tavern-lore-evaluator-types.mts",
+        "src/core/tavern-prompt-transform-types.mts",
+        "src/core/tavern-prompt-transform-worker.mts",
+        "src/memory/memory-history.ts",
+        "src/core/tavern-prompt-transform-output.mts",
+        "src/core/roleplay-tavern-current-overlay.ts",
+        "src/core/roleplay-tavern-legacy-write-target-types.ts",
+        "src/core/roleplay-mvu-display-facts.ts",
+        "src/core/roleplay-input-state.ts",
+        "src/core/roleplay-card-export-opening.ts",
+        "development/agent-loop/src/index.ts",
+        "development/agent-loop/src/input-admission.ts",
+        "development/agent-loop/src/request-material-owner.ts",
+        "development/agent-loop/src/request-material.ts",
+        "development/session/src/index.ts",
+        "development/session/src/seq-ranges.ts",
+        "development/session/src/types.ts",
+        "development/session/src/request-material-types.ts",
+        "development/llm/src/index.ts",
+        "development/llm/src/call-config.ts",
+        "development/llm/src/brand.ts",
+        "development/llm/src/types.ts",
+        "development/llm/src/message.ts",
+        "development/llm/src/assembler.ts",
+        "development/llm/src/retry-policy.ts",
+        "development/llm/src/error.ts",
+        "development/llm/src/assistant-stream.ts",
+        "development/llm/src/content.ts",
+        "development/llm/src/api-key.ts",
+        "development/llm/src/attribution.ts",
+        "development/llm/src/adapter-failure.ts",
+        "development/session/src/request-preview.ts",
+        "development/session/src/surface.ts",
+        "development/session/src/opening-records.ts",
+        "development/session/src/known-event-types.ts",
+        "development/session/src/request-header.ts",
+        "development/session/src/repair.ts",
+        "development/session/src/preparation.ts",
+        "development/session/src/fork.ts",
+        "development/session/src/tool-history.ts",
+        "development/agent-loop/src/opening-record-hashes.ts",
+        "development/agent-loop/src/opening-generation.ts",
+        "development/agent-loop/src/agent.ts",
+        "development/agent-loop/src/programmatic-commit.ts",
+        "development/agent-loop/src/request-material-sidecar.ts",
+        "development/agent-loop/src/request-envelope.ts",
+        "development/agent-loop/src/tool-calls.ts",
+        "development/agent-loop/src/runtime-context.ts",
+        "development/agent-loop/src/assistant-stream.ts",
+        "development/agent-loop/src/input-completion.ts",
+        "development/agent-loop/src/inbox.ts",
+        "development/agent-loop/src/constants.ts",
+        "development/session-format/src/mvu-schema-marker.ts",
+        "development/session-format/src/projection.ts",
+        "development/session-format/src/mvu-player-marker.ts",
+        "src/core/roleplay-program-copy-span.ts",
+        "src/core/roleplay-tavern-lore-export.ts",
+        "src/core/reader-regex-document-types.mts",
+        "src/core/roleplay-reader-display.ts",
+        "src/core/roleplay-reader-style-parser.mts",
+        "src/core/roleplay-reader-narrative-display.ts",
+        "development/agent-loop/src/request-budget.ts",
+        "development/token-meter/src/types.ts",
+        "src/core/roleplay-mvu-schema-maintenance-types.ts",
+        "src/core/roleplay-mvu-schema-task-edit-types.ts",
+        "src/core/roleplay-worldline-player-save.ts",
+        "development/agent-loop/src/story-request.ts",
+        "development/anydoc/src/document-reader.ts",
+        "development/anydoc/src/normalize-markdown.ts",
+        "development/mvu-schema-runtime-v4-update-batch-v1/src/descriptor.ts",
+        "development/mvu-schema-runtime-v4-update-batch-v1/src/index.ts",
+        "development/session-format/src/author-injection-cleanup.ts",
+        "development/session/src/response-material.ts",
+        "development/subagent/src/assistant-output.ts",
+        "development/subagent/src/author-dialog-activation.ts",
+        "development/subagent/src/catalog.ts",
+        "development/subagent/src/child-agent.ts",
+        "development/subagent/src/depth.ts",
+        "development/subagent/src/error.ts",
+        "development/subagent/src/index.ts",
+        "development/subagent/src/lifecycle.ts",
+        "development/subagent/src/out-of-process.ts",
+        "development/subagent/src/owned-ruby-task.ts",
+        "development/subagent/src/run-settlement.ts",
+        "development/subagent/src/types.ts",
+        "development/typescript-runtime/src/index.ts",
+        "src/core/community-preset-controls.ts",
+        "src/core/community-preset-display.ts",
+        "src/core/community-preset-execution.ts",
+        "src/core/community-preset-import.ts",
+        "src/core/community-preset-macros.ts",
+        "src/core/community-preset-plans.ts",
+        "src/core/community-preset-profiles.ts",
+        "src/core/community-preset-response.ts",
+        "src/core/community-preset-types.ts",
+        "src/core/community-preset-variables.ts",
+        "src/core/community-presets.ts",
+        "src/core/community-regex.ts",
+        "src/core/native-card-advanced.ts",
+        "src/core/native-card-conversion.ts",
+        "src/core/nexttavern-card.ts",
+        "src/core/roleplay-author-browser-generation-types.ts",
+        "src/core/roleplay-author-browser-generation.ts",
+        "src/core/roleplay-author-browser-types.ts",
+        "src/core/roleplay-author-browser.ts",
+        "src/core/roleplay-author-chat-state-types.ts",
+        "src/core/roleplay-author-chat-state.ts",
+        "src/core/roleplay-author-dialog.ts",
+        "src/core/roleplay-author-host-assets.ts",
+        "src/core/roleplay-author-host-types-v5.ts",
+        "src/core/roleplay-author-prompt-capture.ts",
+        "src/core/roleplay-author-script-resources.ts",
+        "src/core/roleplay-author-worldbook-data.ts",
+        "src/core/roleplay-completion-types.ts",
+        "src/core/roleplay-decision-types.ts",
+        "src/core/roleplay-inheritance-types.ts",
+        "src/core/roleplay-mvu-schema-assets.ts",
+        "src/core/roleplay-mvu-schema-derived.ts",
+        "src/core/roleplay-native-persona-types.ts",
+        "src/core/roleplay-program-absence-inventory.ts",
+        "src/core/roleplay-ruby-task-types.ts",
+        "src/core/roleplay-state-types.ts",
+        "src/core/roleplay-state.ts",
+        "src/core/roleplay-status-control-facts.ts",
+        "src/core/roleplay-status-presentation.ts",
+        "src/core/roleplay-status.ts",
+        "src/core/roleplay-task-host.ts",
+        "src/core/roleplay-tavern-chat-clock.ts",
+        "src/core/roleplay-tavern-lore-membership.ts",
+        "src/core/roleplay-tavern-prompt-macros.ts",
+        "src/core/roleplay-tavern-prompt-types.ts",
+        "src/core/roleplay-typescript-assets.ts",
+        "src/core/tavern-author-combined-compiler-v8.mts",
+        "src/core/tavern-author-combined-data-v8.mts",
+        "src/core/tavern-author-combined-data.mts",
+        "src/core/tavern-author-combined-types-v8.mts",
+        "src/core/tavern-author-combined-types.mts",
+        "src/core/tavern-author-external-addons.mts",
+        "src/core/tavern-author-host-provider.mts",
+        "src/core/tavern-author-prompt-types.mts",
+        "src/core/tavern-display-html.ts",
+        "src/core/tavern-lore-derived.mts",
+        "src/core/tavern-lore-match.mts",
+        "src/core/tavern-lore-snapshot.mts",
+        "src/core/tavern-mvu-owned-state-types-v1.mts",
+        "src/core/tavern-named-worldbook-data.ts",
+        "src/core/tavern-prompt-transform-execution.mts",
+        "src/core/tavern-prompt-transform.mts",
+        "src/core/tavern-typescript-runtime-descriptor.mts",
+        "src/operations/bundled-package-bootstrap.mts",
+        "src/operations/protected-packages.mts",
+        "src/operations/public-transaction.mts",
+        "src/operations/released-component-types.mts",
+        "src/core/tavern-mvu-scope-view-v2.ts",
+        "src/core/roleplay-mvu-scope-store-v2.ts",
+        "src/core/roleplay-mvu-scope-projection-v2.ts",
+        "src/core/tavern-task-retirement-history.ts",
+        "src/core/roleplay-story-evidence.ts",
+        "development/llm/src/host-abi.ts",
+        "development/agent-loop/src/published-input.ts",
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/tavern-source-render-catalog.mts",
+        "lib/operations/build-typescript.mjs",
+        "src/core/tavern-mvu-author-execution-classifier-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-v4.ts",
+        "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
+        "src/core/tavern-mvu-schema-fresh-selector.ts"
+      ]
+    },
+    {
       "id": "roleplay-mvu-schema-maintenance-types-build",
       "kind": "typescript-module",
       "artifact": "roleplay-mvu-schema-maintenance-types-js",
@@ -136239,7 +136998,20 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/tavern-mvu-schema-worker-v4.mts",
+        "src/operations/build-typescript.mts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-prompt-transform-worker.mts",
+        "development/token-meter/src/types.ts",
+        "src/core/roleplay-mvu-schema-maintenance-types.ts",
+        "src/core/tavern-source-render-catalog.mts",
+        "src/core/tavern-mvu-author-execution-classifier-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-v4.ts",
+        "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
+        "src/core/tavern-mvu-schema-fresh-selector.ts"
       ]
     },
     {
@@ -136566,7 +137338,19 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/tavern-mvu-schema-worker-v4.mts",
+        "src/operations/build-typescript.mts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-prompt-transform-worker.mts",
+        "development/token-meter/src/types.ts",
+        "src/core/tavern-source-render-catalog.mts",
+        "src/core/tavern-mvu-author-execution-classifier-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-v4.ts",
+        "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
+        "src/core/tavern-mvu-schema-fresh-selector.ts"
       ]
     },
     {
@@ -136893,7 +137677,20 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/tavern-mvu-schema-worker-v4.mts",
+        "src/operations/build-typescript.mts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-prompt-transform-worker.mts",
+        "development/token-meter/src/types.ts",
+        "src/core/roleplay-mvu-schema-task-edit-types.ts",
+        "src/core/tavern-source-render-catalog.mts",
+        "src/core/tavern-mvu-author-execution-classifier-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-v4.ts",
+        "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
+        "src/core/tavern-mvu-schema-fresh-selector.ts"
       ]
     },
     {
@@ -137220,7 +138017,20 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "src/core/roleplay-tavern-source-author-metadata.ts"
+        "src/core/roleplay-tavern-source-author-metadata.ts",
+        "src/core/roleplay-mvu-analysis.ts",
+        "src/core/tavern-mvu-schema-worker-v4.mts",
+        "src/operations/build-typescript.mts",
+        "src/core/roleplay-author-source-context.ts",
+        "src/core/tavern-prompt-transform-worker.mts",
+        "development/token-meter/src/types.ts",
+        "src/core/roleplay-worldline-player-save.ts",
+        "src/core/tavern-source-render-catalog.mts",
+        "src/core/tavern-mvu-author-execution-classifier-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-v4.ts",
+        "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
+        "src/core/tavern-mvu-schema-fresh-selector.ts"
       ]
     },
     {
