@@ -1,6 +1,7 @@
 /** Fixed ST/Helper field conversion only. Callers own Source admission, UID
  * allocation, ordering and persistence; this DATA never supplies those owners. */
 import type {MvuJsonObject,MvuJsonValue} from './tavern-mvu-initvar.js'
+import type {AuthorWorldbookHelperCaptureV1} from './roleplay-author-worldbook-types.js'
 
 export type NamedWorldbookPositionV1='before_character_definition'|'after_character_definition'
   |'before_example_messages'|'after_example_messages'|'before_author_note'|'after_author_note'|'at_depth'|'outlet'
@@ -59,6 +60,40 @@ export interface NamedWorldbookEntryIdentityV1 {uid:number;displayIndex:number}
  * An owner handles retained/ineligible raw DATA before requesting a full DTO. */
 export type NativeNamedWorldbookEntryDataV1=MvuJsonObject & {
   keys:string[];content:string;insertion_order:number
+}
+
+/** Legacy JS-Slash-Runner lorebook DTO, read from the same captured book as
+ * getWorldbook. Raw keys and editor indices were part of the legacy API. */
+export function legacyLorebookEntriesV1(book:AuthorWorldbookHelperCaptureV1,
+  {filter='none'}:{filter?:'none'|Record<string,unknown>}={}) {
+  const entries=new Map(book.entries.map(entry=>[entry.uid,entry]))
+  // The upstream reads an object by UID. Its array-index keys enumerate first,
+  // followed by signed or large keys in their original membership order.
+  const rows=Object.values(Object.fromEntries(book.membership.members.map(member=>{
+    const entry=entries.get(member.uid)!,raw=member.rawEntry
+    const ext=(raw.extensions??{}) as MvuJsonObject
+    const keys=raw.keys as string[],filters=(raw.secondary_keys??[]) as string[]
+    const {position,strategy,recursion,effect}=entry
+    return [member.uid,{uid:entry.uid,display_index:member.displayIndex,comment:entry.name,enabled:entry.enabled,type:strategy.type,
+      position:position.type==='at_depth'||position.type==='outlet'?`at_depth_as_${position.role}` as const:position.type,
+      depth:position.type==='at_depth'?position.depth:null,order:position.order,
+      probability:ext.probability??100,key:[...keys],keys:[...keys],logic:strategy.keys_secondary.logic,
+      filter:[...filters],filters:[...filters],
+      scan_depth:strategy.scan_depth,case_sensitive:entry.caseSensitive??'same_as_global',
+      match_whole_words:entry.matchWholeWords??'same_as_global',use_group_scoring:entry.useGroupScoring??'same_as_global',
+      automation_id:entry.automationId||null,exclude_recursion:recursion.prevent_incoming,
+      prevent_recursion:recursion.prevent_outgoing,delay_until_recursion:ext.delay_until_recursion??0,
+      content:entry.content,group:entry.group,group_prioritized:entry.groupOverride,group_weight:entry.groupWeight,
+      sticky:effect.sticky,cooldown:effect.cooldown,delay:effect.delay}] as const
+  })))
+  if(filter==='none')return rows
+  const criteria=Object.entries(filter)
+  return rows.filter(row=>criteria.every(([key,value])=>{
+    const actual=row[key as keyof typeof row]
+    if(Array.isArray(actual))return (value as string[]).every(item=>actual.includes(item))
+    if(typeof actual==='string')return actual.includes(value as string)
+    return actual===value
+  }))
 }
 
 const positions:readonly NamedWorldbookPositionV1[]=['before_character_definition','after_character_definition',

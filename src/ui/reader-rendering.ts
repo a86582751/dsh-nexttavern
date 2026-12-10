@@ -32,7 +32,7 @@ export const READER_BASE_CSS = `
   padding: clamp(26px, 3.5vw, 54px) clamp(22px, 4.8vw, 72px);
   font-size: 17px; line-height: 1.92;
 }
-.rp-para { margin: 0 0 22px; text-align: justify; text-indent: 0; overflow-wrap: anywhere; }
+.rp-para { margin: 0 0 22px; text-align: start; text-indent: 0; overflow-wrap: anywhere; }
 .rp-page-title {
   display: block; margin: 2px 0 32px; text-align: center;
   font: 600 22px/1.45 Georgia, "Noto Serif SC", "Songti SC", serif; letter-spacing: 4px;
@@ -103,7 +103,7 @@ export const READER_BASE_CSS = `
 @media (max-width: 760px) {
   .rp-reader-view { padding: 10px 4px 38px; }
   .rp-reader { border-color: transparent; border-radius: 8px; padding: 22px 16px 30px; font-size: 16px; line-height: 1.88; box-shadow: none; }
-  .rp-para { margin-bottom: 19px; text-align: left; }
+  .rp-para { margin-bottom: 19px; }
   .rp-page-title { font-size: 20px; letter-spacing: 3px; margin-bottom: 24px; }
   .rp-dialogue { letter-spacing: .035em; padding-inline: 7px; }
 }

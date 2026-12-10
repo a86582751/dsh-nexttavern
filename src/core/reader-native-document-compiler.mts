@@ -12,16 +12,15 @@ import type {ReaderNativeDocumentPlanV1,ReaderNativeDocumentCompilationV1,Reader
 /** Only DATA slots need script offsets. Replace that script's browser-cooked
  * body, then its original HTML body span: parse5 normalizes CRLF, so cooked JS
  * offsets must never be applied directly to raw HTML bytes. */
-function materializeSourceStrings(source:ReaderSourceDocument,html:string):string {
-  if(!source.strings.size)return html
+function materializeSourceScriptData(source:ReaderSourceDocument,html:string):string {
+  if(!source.scriptData.size)return html
   const replacements:{start:number;end:number;text:string}[]=[]
   for(const script of source.scripts){
-    const slots=source.strings.get(script.inlineOrdinal)
+    const slots=source.scriptData.get(script.inlineOrdinal)
     if(!slots?.length)continue
     let javascript=script.javascript
     for(const slot of [...slots].sort((left,right)=>right.start-left.start)){
-      const data=JSON.stringify(slot.value).replaceAll('<','\\u003c')
-      javascript=javascript.slice(0,slot.start)+data+javascript.slice(slot.end)
+      javascript=javascript.slice(0,slot.start)+slot.text+javascript.slice(slot.end)
     }
     replacements.push({...script.bodySpan,text:javascript})
   }
@@ -70,7 +69,7 @@ export function compileReaderNativeDocumentsV1(input:ReaderDocumentInputV1):Read
           replacementSha256:original.replacementSha256,htmlSpan:original.htmlSpan},message,replacementSpan:document.replacementSpan,
         htmlSha256:original.htmlSha256,htmlUtf8Bytes:original.htmlUtf8Bytes,htmlUtf16Length:original.htmlUtf16Length}
       const source=captureReaderSourceDocumentV1(document.parts,original.source),displaySpan=source.displaySpan
-      const html=materializeSourceStrings(source,source.html.slice(displaySpan.start,displaySpan.end))
+      const html=materializeSourceScriptData(source,source.html.slice(displaySpan.start,displaySpan.end))
       documents.push(sealDocument(origin,html,'source-regex',source.attributeData));documentInputIndices.push(index)
     }catch(error){
       const {ordinal,id,pointer,descriptorSha256}=regex

@@ -16,6 +16,15 @@ export type ReaderMvuDisplayScope = {
 
 export const MVU196_STATUS_PLACEHOLDER = '<StatusPlaceHolderImpl/>';
 
+/** Some Chinese opening prose uses a bare "user" between narrative words.
+ * The compatibility alias is confined to plain authored openings. */
+export function projectReaderOpeningPlayerName(text:string,player:string|null):string {
+    if(!player||!text.includes('user')||/(?:`|^\s{0,3}~~~|<(?![\w-]+\s*\/>)[!/?\w])/m.test(text))return text;
+    const han=/\p{Script=Han}/u;
+    return text.replace(/(?<![\w./:<{'’\-])user(?![\w./:>}'’\-])/g,(token,index:number)=>
+        han.test(text[index-1]??'')||han.test(text[index+token.length]??'')?player:token);
+}
+
 const MVU_DISPLAY_TEXT_LIMIT = 1_048_576;
 const MVU_DISPLAY_BLOCK_LIMIT = 65_536;
 const MVU_DISPLAY_MARKERS = new Set(['updatevariable', 'jsonpatch', 'json_patch', 'analyze', 'analysis']);

@@ -7,18 +7,17 @@ import { captureReaderSourceTemplateV1 } from './reader-source-document-data.mjs
 /** Only DATA slots need script offsets. Replace that script's browser-cooked
  * body, then its original HTML body span: parse5 normalizes CRLF, so cooked JS
  * offsets must never be applied directly to raw HTML bytes. */
-function materializeSourceStrings(source, html) {
-    if (!source.strings.size)
+function materializeSourceScriptData(source, html) {
+    if (!source.scriptData.size)
         return html;
     const replacements = [];
     for (const script of source.scripts) {
-        const slots = source.strings.get(script.inlineOrdinal);
+        const slots = source.scriptData.get(script.inlineOrdinal);
         if (!slots?.length)
             continue;
         let javascript = script.javascript;
         for (const slot of [...slots].sort((left, right) => right.start - left.start)) {
-            const data = JSON.stringify(slot.value).replaceAll('<', '\\u003c');
-            javascript = javascript.slice(0, slot.start) + data + javascript.slice(slot.end);
+            javascript = javascript.slice(0, slot.start) + slot.text + javascript.slice(slot.end);
         }
         replacements.push({ ...script.bodySpan, text: javascript });
     }
@@ -62,7 +61,7 @@ export function compileReaderNativeDocumentsV1(input) {
                     replacementSha256: original.replacementSha256, htmlSpan: original.htmlSpan }, message, replacementSpan: document.replacementSpan,
                 htmlSha256: original.htmlSha256, htmlUtf8Bytes: original.htmlUtf8Bytes, htmlUtf16Length: original.htmlUtf16Length };
             const source = captureReaderSourceDocumentV1(document.parts, original.source), displaySpan = source.displaySpan;
-            const html = materializeSourceStrings(source, source.html.slice(displaySpan.start, displaySpan.end));
+            const html = materializeSourceScriptData(source, source.html.slice(displaySpan.start, displaySpan.end));
             documents.push(sealDocument(origin, html, 'source-regex', source.attributeData));
             documentInputIndices.push(index);
         }
