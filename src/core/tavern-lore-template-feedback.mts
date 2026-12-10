@@ -38,7 +38,8 @@ export class TavernLoreTemplateFeedbackStateV1 {
     private readonly checkpoint:()=>void,private readonly producer?:TavernLoreTemplateProducerV1,
     private readonly defaultSignal?:AbortSignal,
     private readonly compilation?:Extract<TavernLoreCompilationV1,{kind:'compiled'}>,
-    private readonly changed?:(entryId:string)=>void) {
+    private readonly changed?:(entryId:string)=>void,
+    private readonly mvuExclusions?:ReadonlySet<string>) {
     this.snapshot=snapshot
     if(producer&&(snapshot.renderedTexts.length||(snapshot.activationFeedback?.length??0)
       ||(snapshot.injectionFeedback?.length??0))) {
@@ -149,6 +150,7 @@ export class TavernLoreTemplateFeedbackStateV1 {
   activation(proposal:TavernLoreTemplateActivationV1):void {
     const target=this.activationTargets.get(proposal.entryId),entry=target?.entry
     if(!entry||entry.rawEntrySha256!==proposal.rawEntrySha256)refuse('LORE_FEEDBACK_ENTRY_UNKNOWN',proposal.entryId)
+    if(this.mvuExclusions?.has(entry.entryId))return
     if(!proposal.mode) {
       if(!target!.semantic.enabled)refuse('LORE_FEEDBACK_ENTRY_DISABLED',entry.entryId)
       if(!target!.eligible)refuse('LORE_FEEDBACK_ENTRY_INELIGIBLE',entry.entryId)

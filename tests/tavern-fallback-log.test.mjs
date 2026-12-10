@@ -62,4 +62,28 @@ for (const [expectedCategory, failure] of cases) {
   assert.match(publicText, expectedCategory === 'unknown' ? /失败（原因未提供）/ : new RegExp(row.fallback.failure.label), 'public text reports the classified reason without guessing unknown')
 }
 
+{
+  const table = new Table()
+  const selection = {execution:'spawn', actualRoute:alternate, main}
+  let started=0, disposed=false, childSignal
+  const tasks=createTavernTasks({table, policy:{resolve:async()=>selection}, subagents:{
+    async start(_mode, request) {
+      started++
+      childSignal=request.signal
+      return {id:'mvu-auxiliary-child',result:new Promise(()=>{}),async dispose(){disposed=true}}
+    },
+  }})
+  await assert.rejects(tasks.request({session,agent,kind:'schema-maintenance',source:{fixture:'mvu-extra-timeout'},
+    input:{system:'fixture',user:'fixture'},selection,format:'json',fallbackToMain:false,timeoutMs:1000,
+    signal:AbortSignal.timeout(4000)}),error=>error.code==='TASK_TIMEOUT')
+  const [job]=tasks.list(session)
+  assert.equal(started,1)
+  assert.equal(childSignal.aborted,true)
+  assert.equal(disposed,true)
+  assert.deepEqual(job.actualRoute,alternate)
+  assert.equal(job.status,'failed')
+  assert.equal(job.failure.code,'TASK_TIMEOUT')
+  assert.equal(job.fallback,undefined)
+}
+
 console.log('tavern-fallback-log=ok (classified fallback provenance and public redaction)')

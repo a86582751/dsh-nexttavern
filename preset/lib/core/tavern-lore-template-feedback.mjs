@@ -16,6 +16,7 @@ export class TavernLoreTemplateFeedbackStateV1 {
     defaultSignal;
     compilation;
     changed;
+    mvuExclusions;
     snapshot;
     receipts = new Map();
     pendingKeyReceipts = [];
@@ -27,7 +28,7 @@ export class TavernLoreTemplateFeedbackStateV1 {
     injectedTextBytes = 0;
     activationModes = new Map();
     activatedSources = new Map();
-    constructor(composition, snapshot, activationTargets, checkpoint, producer, defaultSignal, compilation, changed) {
+    constructor(composition, snapshot, activationTargets, checkpoint, producer, defaultSignal, compilation, changed, mvuExclusions) {
         this.composition = composition;
         this.activationTargets = activationTargets;
         this.checkpoint = checkpoint;
@@ -35,6 +36,7 @@ export class TavernLoreTemplateFeedbackStateV1 {
         this.defaultSignal = defaultSignal;
         this.compilation = compilation;
         this.changed = changed;
+        this.mvuExclusions = mvuExclusions;
         this.snapshot = snapshot;
         if (producer && (snapshot.renderedTexts.length || (snapshot.activationFeedback?.length ?? 0)
             || (snapshot.injectionFeedback?.length ?? 0))) {
@@ -169,6 +171,8 @@ export class TavernLoreTemplateFeedbackStateV1 {
         const target = this.activationTargets.get(proposal.entryId), entry = target?.entry;
         if (!entry || entry.rawEntrySha256 !== proposal.rawEntrySha256)
             refuse('LORE_FEEDBACK_ENTRY_UNKNOWN', proposal.entryId);
+        if (this.mvuExclusions?.has(entry.entryId))
+            return;
         if (!proposal.mode) {
             if (!target.semantic.enabled)
                 refuse('LORE_FEEDBACK_ENTRY_DISABLED', entry.entryId);
