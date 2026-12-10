@@ -3,11 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { keyOf, cloneRecord, sha256, recordSha256 } from './roleplay-data.js';
 import { resolveImportSource } from './roleplay-import-record.js';
 import { isInlinePending } from './tavern-tasks.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 import { assertWorkspaceSession } from './roleplay-context.js';
 import { nativeCardConversionIsDeterministicV1 } from './native-card-conversion.js';
 export function createCardWorkflows(deps) {
     const { T, storyBranchIsActive, modelPolicy, statusFixedContext, nativeTask, driveStructuredImport, CARD_CLASSIFICATION_GUIDE, archiveImported, libraryFor, resourceName, tavernTasks } = deps;
     const cardWorkflowKey = (id) => `tavern_cardjob__${id}`;
+    const workflowDocuments = (sessionId) => recordsAtPrefix(T.branch, [keyOf(sessionId, 'import-'), keyOf(sessionId, 'export-')]);
     // UI requests and the main loop can resume the same durable job at once.
     // Keep one in-process driver per generation; a restart still resumes from storage.
     const running = new Map();
@@ -45,16 +47,22 @@ export function createCardWorkflows(deps) {
                 starting.delete(sessionId);
         }
     }
-    const cardWorkflows = (session) => [...(T.branch.entriesPrefix?.('tavern_cardjob__') ?? T.branch.entries())]
-        .filter(([k, j]) => k.startsWith('tavern_cardjob__') && j.sessionId === session.id)
+    const cardWorkflows = (session) => [...(tavernTasks.cardWorkflowRows?.(session.id)
+            ?? recordsAtPrefix(T.branch, 'tavern_cardjob__'))]
+        .filter(([, job]) => job?.sessionId === session.id)
         .map(([, j]) => cloneRecord(j));
-    function activeCardWorkflow(session) {
-        for (const [key, value] of T.branch.entriesPrefix?.('tavern_cardjob__') ?? T.branch.entries()) {
+    function* activeCardWorkflows(session) {
+        const candidates = tavernTasks.activeCardWorkflowRows?.(session.id) ?? recordsAtPrefix(T.branch, 'tavern_cardjob__');
+        for (const [, value] of candidates) {
             const job = value;
-            if (key.startsWith('tavern_cardjob__') && job.sessionId === session.id
-                && ['queued', 'running', 'waiting-main'].includes(job.status))
-                return cloneRecord(job);
+            if (job?.sessionId === session.id && ['queued', 'running', 'waiting-main'].includes(job.status))
+                yield job;
         }
+    }
+    function activeCardWorkflow(session) {
+        const active = activeCardWorkflows(session).next().value;
+        if (active)
+            return cloneRecord(active);
     }
     function assertCardWorkflow(session, record) {
         if (!record?.workflowId)
@@ -235,7 +243,7 @@ export function createCardWorkflows(deps) {
                 error: null, failedAt: null, updatedAt: Date.now() };
             await T.branch.put(cardWorkflowKey(id), next);
             if (action === 'retry')
-                for (const [key, raw] of T.branch.entries()) {
+                for (const [key, raw] of workflowDocuments(session.id)) {
                     const record = raw;
                     if (record?.workflowId === job.id)
                         await T.branch.put(key, { ...record, workflowGeneration: next.generation });
@@ -262,7 +270,7 @@ export function createCardWorkflows(deps) {
                         user: JSON.stringify({ jobId: job.id, ...job.source }),
                         validate: async () => {
                             let completed;
-                            for (const [, raw] of T.branch.entries()) {
+                            for (const [, raw] of workflowDocuments(session.id)) {
                                 const record = raw;
                                 if (record?.workflowId !== job.id)
                                     continue;
@@ -326,6 +334,6 @@ export function createCardWorkflows(deps) {
         }
         await T.branch.put(cardWorkflowKey(job.id), { ...job, status: 'completed', result, resourceId: result.resourceId, progress: { done: 1, total: 1 }, completedAt: Date.now() });
     }
-    return { cardWorkflowKey, cardWorkflows, activeCardWorkflow, assertCardWorkflow, beginCardWorkflow,
+    return { cardWorkflowKey, cardWorkflows, activeCardWorkflow, activeCardWorkflows, assertCardWorkflow, beginCardWorkflow,
         resumeCardWorkflows, controlCardWorkflow, completeCardWorkflow };
 }

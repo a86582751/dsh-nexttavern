@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { keyOf, cloneRecord, sha256, recordSha256 } from './roleplay-data.js'
 import {resolveImportSource} from './roleplay-import-record.js'
 import { isInlinePending } from './tavern-tasks.js'
+import { recordsAtPrefix } from './roleplay-storage.js'
 import { assertWorkspaceSession, type ContextSession } from './roleplay-context.js'
 import {nativeCardConversionIsDeterministicV1} from './native-card-conversion.js'
 import type { CardWorkflowDependencies, CardWorkflowSession, CardWorkflowAgent, CardWorkflowRecord, CardWorkflowJob, CardWorkflowResult } from './roleplay-card-workflow-types.js'
@@ -11,6 +12,8 @@ export function createCardWorkflows(deps: CardWorkflowDependencies) {
   const { T, storyBranchIsActive, modelPolicy, statusFixedContext, nativeTask, driveStructuredImport,
     CARD_CLASSIFICATION_GUIDE, archiveImported, libraryFor, resourceName, tavernTasks } = deps
   const cardWorkflowKey=(id: string)=>`tavern_cardjob__${id}`
+  const workflowDocuments=(sessionId:string)=>recordsAtPrefix(T.branch,
+    [keyOf(sessionId,'import-'),keyOf(sessionId,'export-')])
   // UI requests and the main loop can resume the same durable job at once.
   // Keep one in-process driver per generation; a restart still resumes from storage.
   const running=new Map<string,Promise<void>>()
@@ -40,15 +43,20 @@ export function createCardWorkflows(deps: CardWorkflowDependencies) {
       if(starting.get(sessionId)===queued)starting.delete(sessionId)
     }
   }
-  const cardWorkflows=(session:{id:string})=>[...(T.branch.entriesPrefix?.('tavern_cardjob__')??T.branch.entries())]
-    .filter(([k,j])=>k.startsWith('tavern_cardjob__')&&(j as CardWorkflowJob).sessionId===session.id)
+  const cardWorkflows=(session:{id:string})=>[...(tavernTasks.cardWorkflowRows?.(session.id)
+    ??recordsAtPrefix(T.branch,'tavern_cardjob__'))]
+    .filter(([,job])=>(job as CardWorkflowJob|undefined)?.sessionId===session.id)
     .map(([,j])=>cloneRecord(j as CardWorkflowJob))
-  function activeCardWorkflow(session:{id:string}) {
-    for(const [key,value] of T.branch.entriesPrefix?.('tavern_cardjob__')??T.branch.entries()) {
-      const job=value as CardWorkflowJob
-      if(key.startsWith('tavern_cardjob__')&&job.sessionId===session.id
-        &&['queued','running','waiting-main'].includes(job.status))return cloneRecord(job)
+  function* activeCardWorkflows(session:{id:string}) {
+    const candidates=tavernTasks.activeCardWorkflowRows?.(session.id)??recordsAtPrefix(T.branch,'tavern_cardjob__')
+    for(const [,value] of candidates) {
+      const job=value as CardWorkflowJob|undefined
+      if(job?.sessionId===session.id&&['queued','running','waiting-main'].includes(job.status))yield job
     }
+  }
+  function activeCardWorkflow(session:{id:string}) {
+    const active=activeCardWorkflows(session).next().value
+    if(active)return cloneRecord(active)
   }
   function assertCardWorkflow(session: CardWorkflowSession,record: CardWorkflowRecord | null | undefined) {
     if(!record?.workflowId)return
@@ -199,7 +207,7 @@ export function createCardWorkflows(deps: CardWorkflowDependencies) {
       const next={...job,generation:randomUUID(),status:action==='cancel'?'cancelled':'queued',
         error:null,failedAt:null,updatedAt:Date.now()}
       await T.branch.put(cardWorkflowKey(id),next)
-      if(action==='retry')for(const [key,raw] of T.branch.entries()) {
+      if(action==='retry')for(const [key,raw] of workflowDocuments(session.id)) {
         const record=raw as CardWorkflowRecord|null|undefined
         if(record?.workflowId===job.id)await T.branch.put(key,{...record,workflowGeneration:next.generation})
       }
@@ -225,7 +233,7 @@ export function createCardWorkflows(deps: CardWorkflowDependencies) {
         user:JSON.stringify({jobId:job.id,...job.source}),
         validate:async()=>{
           let completed: CardWorkflowRecord | undefined
-          for (const [,raw] of T.branch.entries()) {
+          for (const [,raw] of workflowDocuments(session.id)) {
             const record = raw as CardWorkflowRecord | null | undefined
             if(record?.workflowId!==job.id)continue
             if(job.kind==='card-import'?record.status==='active'&&record.rawSha256===job.source.sha256:record.status==='completed'&&record.exportId) {
@@ -272,6 +280,6 @@ export function createCardWorkflows(deps: CardWorkflowDependencies) {
     }
     await T.branch.put(cardWorkflowKey(job.id),{...job,status:'completed',result,resourceId:result.resourceId,progress:{done:1,total:1},completedAt:Date.now()})
   }
-  return { cardWorkflowKey, cardWorkflows, activeCardWorkflow, assertCardWorkflow, beginCardWorkflow,
+  return { cardWorkflowKey, cardWorkflows, activeCardWorkflow, activeCardWorkflows, assertCardWorkflow, beginCardWorkflow,
     resumeCardWorkflows,controlCardWorkflow,completeCardWorkflow }
 }

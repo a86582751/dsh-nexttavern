@@ -2,13 +2,16 @@
 import {keyOf,cloneRecord,recordSha256} from './roleplay-data.js'
 import {compileTavernOpeningCandidates} from './tavern-card.js'
 import type {DecodedTavernCard} from './tavern-card.js'
-import {readStructuredImportDataV1,textImportFormat} from './roleplay-import-record.js'
+import {findArchivedImportRecord,readStructuredImportDataV1,textImportFormat} from './roleplay-import-record.js'
+import {recordsAtPrefix} from './roleplay-storage.js'
 import {portableNextTavernAuthorFields,isNextTavernCardDocument,nextTavernCardSourceIdV1,
   NEXTTAVERN_ST_MACRO_FIELDS,isNativeTavernCardDocument,readNativeNextTavernAuthorExtensionV1,
   readTavernCardArchiveV1,mergeNativeTavernCardExportV1} from './nexttavern-card.js'
 import {materializeTavernEffectiveBookV1} from './roleplay-tavern-lore-edits-data.js'
 import {materializeAuthorWorldbookCaptureV1} from './roleplay-author-source-context.js'
 import {materializeAuthorMetadataExtensionsV1} from './roleplay-tavern-source-author-metadata.js'
+import {projectAuthorScriptButtonExtensions} from './roleplay-author-script-buttons-core.js'
+import type {AuthorScriptButtonProjection} from './roleplay-author-script-buttons-core.js'
 import type {NextTavernCardDocument,NextTavernCardData,NextTavernAuthorRow,
   NextTavernCardExportDocument} from './nexttavern-card.js'
 import type {TavernLoreSourceCaptureV1} from './roleplay-tavern-lore-source-types.js'
@@ -18,11 +21,17 @@ import type {NativeCardOpeningExportReadV1} from './roleplay-card-export-opening
 import type {ImportRecord,ImportPointer} from './roleplay-import-types.js'
 import {projectCapturedStRuleTextV1,projectCapturedStOpeningTextV1} from './community-preset-card-material.js'
 
-interface Table {get(key:string):unknown;entries():Iterable<[string,unknown]>}
+interface Table {
+  get(key:string):unknown
+  entries():Iterable<[string,unknown]>
+  keys?():Iterable<string>
+  entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>
+}
 interface AuthorDataDependencies {
   readonly tables:Record<'cards'|'worldbook'|'rules'|'status'|'opening'|'branch',Table>
   readonly source:{capture(id:string):TavernLoreSourceCaptureV1}
   readonly edits:Pick<ReturnType<typeof createRoleplayTavernLoreEditsV1>,'observeJournalDataWithLegacyData'>
+  readonly scriptButtons?:AuthorScriptButtonProjection
   readonly books?:{capture(source:import('./roleplay-tavern-lore-source-types.js').TavernLoreSourceDataV1):
     Pick<import('./roleplay-author-source-context.js').AuthorSourceContextCaptureV1,'primary'>}
 }
@@ -113,6 +122,8 @@ export function captureNextTavernAuthorDataV1(deps:AuthorDataDependencies,id:str
       extra.extensions=cloneRecord(materializeAuthorMetadataExtensionsV1(decoded?.data.extensions,
         observed.data.authorMetadataOverlay))
     }
+    const scriptButtons=deps.scriptButtons?.(captured.source)
+    if(scriptButtons)extra.extensions=cloneRecord(projectAuthorScriptButtonExtensions(extra.extensions,scriptButtons))
     rules.core=legacy!.contributions.coreData.text
     if(legacy!.contributions.coreData.kind==='legacy-edited-unsplit')rules.coreOrigin='legacy-edited-unsplit'
     if(!native&&decoded&&original) {
@@ -140,7 +151,7 @@ export function captureNextTavernAuthorDataV1(deps:AuthorDataDependencies,id:str
     const originalRows=native?native.data[target==='card'?'cards':'worldbook']:[]
     const ranks=new Map(originalRows.map((row,index)=>[
       keyOf(id,target==='card'&&row.kind==='user'?'user':`${cardId}-${target}-${index}`),index]))
-    return [...table.entries()].filter(([key,value])=>key.startsWith(prefix)&&object(value)&&!skip.has(key))
+    return [...recordsAtPrefix(table,prefix)].filter(([key,value])=>object(value)&&!skip.has(key))
       .sort(([left],[right])=>{
         const a=ranks.get(left),b=ranks.get(right)
         if(a!==undefined&&b!==undefined)return a-b
@@ -245,16 +256,16 @@ function captureCurrentDocument(deps:Dependencies,id:string) {
     if(Array.isArray(value)){for(const item of value)collectSources(item);return}
     if(!object(value))return
     if(typeof value.importId==='string'&&typeof value.normalizedSourceSha256==='string') {
-      const record=records.get(value.importId)??[...T.branch.entries()]
-        .find(([key,record])=>key.endsWith('__import-'+value.importId)
-          &&(record as ImportRecord)?.normalizedSha256===value.normalizedSourceSha256)?.[1] as ImportRecord|undefined
+      const record=records.get(value.importId)
+        ??findArchivedImportRecord(T.branch,value.importId,value.normalizedSourceSha256)
       if(!record)throw Error('CARD_EXPORT_ARCHIVE_SOURCE_MISSING')
       records.set(record.importId,record)
     }
     for(const item of Object.values(value))collectSources(item)
   }
-  for(const table of [T.cards,T.worldbook,T.rules,T.status,T.opening])for(const [key,value] of table.entries())
-    if(key.startsWith(prefix)&&object(value))collectSources(value.sources)
+  for(const table of [T.cards,T.worldbook,T.rules,T.status,T.opening])
+    for(const [,value] of recordsAtPrefix(table,prefix))
+      if(object(value))collectSources(value.sources)
   for(const record of records.values()) {
     if(record.sourceEnvelope) {
       const document=record===original&&transport?transport:record.sourceEnvelope.schemaVersion===2

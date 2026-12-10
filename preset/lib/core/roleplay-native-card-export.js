@@ -2,11 +2,13 @@
 /** Freeze portable author DATA, never old import/job/Native execution rights. */
 import { keyOf, cloneRecord, recordSha256 } from './roleplay-data.js';
 import { compileTavernOpeningCandidates } from './tavern-card.js';
-import { readStructuredImportDataV1, textImportFormat } from './roleplay-import-record.js';
+import { findArchivedImportRecord, readStructuredImportDataV1, textImportFormat } from './roleplay-import-record.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 import { portableNextTavernAuthorFields, isNextTavernCardDocument, nextTavernCardSourceIdV1, NEXTTAVERN_ST_MACRO_FIELDS, isNativeTavernCardDocument, readNativeNextTavernAuthorExtensionV1, readTavernCardArchiveV1, mergeNativeTavernCardExportV1 } from './nexttavern-card.js';
 import { materializeTavernEffectiveBookV1 } from './roleplay-tavern-lore-edits-data.js';
 import { materializeAuthorWorldbookCaptureV1 } from './roleplay-author-source-context.js';
 import { materializeAuthorMetadataExtensionsV1 } from './roleplay-tavern-source-author-metadata.js';
+import { projectAuthorScriptButtonExtensions } from './roleplay-author-script-buttons-core.js';
 import { readCapturedTavernCoverV1 } from './roleplay-tavern-lore-source.js';
 import { projectCapturedStRuleTextV1, projectCapturedStOpeningTextV1 } from './community-preset-card-material.js';
 const object = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -91,6 +93,9 @@ export function captureNextTavernAuthorDataV1(deps, id) {
         if (observed.data.authorMetadataOverlay) {
             extra.extensions = cloneRecord(materializeAuthorMetadataExtensionsV1(decoded?.data.extensions, observed.data.authorMetadataOverlay));
         }
+        const scriptButtons = deps.scriptButtons?.(captured.source);
+        if (scriptButtons)
+            extra.extensions = cloneRecord(projectAuthorScriptButtonExtensions(extra.extensions, scriptButtons));
         rules.core = legacy.contributions.coreData.text;
         if (legacy.contributions.coreData.kind === 'legacy-edited-unsplit')
             rules.coreOrigin = 'legacy-edited-unsplit';
@@ -124,7 +129,7 @@ export function captureNextTavernAuthorDataV1(deps, id) {
         const ranks = new Map(originalRows.map((row, index) => [
             keyOf(id, target === 'card' && row.kind === 'user' ? 'user' : `${cardId}-${target}-${index}`), index
         ]));
-        return [...table.entries()].filter(([key, value]) => key.startsWith(prefix) && object(value) && !skip.has(key))
+        return [...recordsAtPrefix(table, prefix)].filter(([key, value]) => object(value) && !skip.has(key))
             .sort(([left], [right]) => {
             const a = ranks.get(left), b = ranks.get(right);
             if (a !== undefined && b !== undefined)
@@ -242,9 +247,8 @@ function captureCurrentDocument(deps, id) {
         if (!object(value))
             return;
         if (typeof value.importId === 'string' && typeof value.normalizedSourceSha256 === 'string') {
-            const record = records.get(value.importId) ?? [...T.branch.entries()]
-                .find(([key, record]) => key.endsWith('__import-' + value.importId)
-                && record?.normalizedSha256 === value.normalizedSourceSha256)?.[1];
+            const record = records.get(value.importId)
+                ?? findArchivedImportRecord(T.branch, value.importId, value.normalizedSourceSha256);
             if (!record)
                 throw Error('CARD_EXPORT_ARCHIVE_SOURCE_MISSING');
             records.set(record.importId, record);
@@ -253,8 +257,8 @@ function captureCurrentDocument(deps, id) {
             collectSources(item);
     };
     for (const table of [T.cards, T.worldbook, T.rules, T.status, T.opening])
-        for (const [key, value] of table.entries())
-            if (key.startsWith(prefix) && object(value))
+        for (const [, value] of recordsAtPrefix(table, prefix))
+            if (object(value))
                 collectSources(value.sources);
     for (const record of records.values()) {
         if (record.sourceEnvelope) {

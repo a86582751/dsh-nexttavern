@@ -1,4 +1,4 @@
-import {extname} from 'node:path'
+import {extname,isAbsolute,relative} from 'node:path'
 import {recordSha256} from './roleplay-data.js'
 import {CARD_LIMITS} from './tavern-card.js'
 import type {ImportExec, ImportSession} from './roleplay-import-types.js'
@@ -6,6 +6,8 @@ import type {NativeFileRef, createCardAttachmentSources} from './roleplay-card-a
 
 /** Natural filename selection only; native references never come from tool arguments. */
 export interface ChatCardSelector {name?: string}
+interface ChatCardOccurrence {sourceSeq:number;attachmentIndex:number}
+export interface ChatCardPathAlias extends ChatCardOccurrence {name:string}
 export interface ChatCardNativeMessage {
   seq: number
   /** Actual native turn owning this user event, derived by Core from its event range. */
@@ -99,6 +101,25 @@ function file(value: unknown): NativeFileRef {
   if (!Number.isSafeInteger(ref.bytes) || Number(ref.bytes) < 1 || Number(ref.bytes) > CARD_LIMITS.bytes) fail('原件大小超限')
   return {attachmentId:ref.attachmentId,name:ref.name,bytes:Number(ref.bytes)}
 }
+/** A model may echo the Host's attachment path. It can only identify an
+ * original file on the current player's message, never grant filesystem access. */
+export function chatCardPathAlias(intent:ChatCardNativeMessage,path:string,
+  fileHostPath:(ref:NativeFileRef)=>string|undefined):ChatCardPathAlias|undefined {
+  if(!isAbsolute(path))return
+  const content=object(intent.originalMessage).content
+  if(!Array.isArray(content))return
+  for(const [attachmentIndex,value] of content.entries()) {
+    const part=object(value)
+    if(part.type!=='file')continue
+    const ref=object(part.attachment)
+    if(typeof ref.name!=='string'||!fileTypes.has(extname(ref.name).toLowerCase()))continue
+    let original:NativeFileRef
+    try {original=file(ref)}catch {continue}
+    const hostPath=fileHostPath(original)
+    if(hostPath&&isAbsolute(hostPath)&&relative(path,hostPath)==='')
+      return {name:original.name,sourceSeq:intent.seq,attachmentIndex}
+  }
+}
 function messageIdentity(value: unknown): ChatCardMessageIdentity {
   const identity = object(value)
   exact(identity,['seq','turn','messageId','messageSha256'])
@@ -137,7 +158,7 @@ function nativeMessage(row: ChatCardNativeMessage, inherited: number) {
   return {identity:{seq:row.seq,turn:row.turn,messageId:id(current.id),messageSha256:recordSha256(current)},content:current.content}
 }
 function capture(session: ImportSession, exec: ImportExec, context: ChatCardNativeContext,
-  selector: ChatCardSelector, frozenSourceSeq?:number): ChatCardProof {
+  selector: ChatCardSelector, occurrence?:ChatCardOccurrence): ChatCardProof {
   if (!exec.agent || exec.agent.session !== session || session.header.origin === 'subagent'
     || Number(exec.agent.options?.subagentDepth) > 0) fail('附件不属于当前主会话')
   if (context.sessionId !== session.id || !Number.isSafeInteger(context.inheritedEventCount)
@@ -163,11 +184,12 @@ function capture(session: ImportSession, exec: ImportExec, context: ChatCardNati
   // "This card" stays bound to the latest attachment message, including an
   // ordinary image. An explicit natural filename can select an older owned,
   // visible original; duplicate occurrences remain ambiguous.
-  const candidates = frozenSourceSeq !== undefined ? attachments.filter(item => item.row.seq === frozenSourceSeq)
+  const candidates = occurrence ? attachments.filter(item => item.row.seq === occurrence.sourceSeq)
     : selector.name === undefined ? attachments.slice(0,1) : attachments
   const files = candidates.flatMap(source => (source.content as unknown[]).flatMap((block,index) => {
     const part = object(block)
-    return part.type === 'file' ? [{source,index,file:object(part.attachment)}] : []
+    return part.type === 'file'&&(!occurrence||index===occurrence.attachmentIndex)
+      ? [{source,index,file:object(part.attachment)}] : []
   }))
   const selected = selector.name === undefined ? files : files.filter(item => item.file.name === selector.name)
   if (selected.length !== 1) fail(selected.length ? '存在多个附件，请说明要导入的文件名' : '没有匹配的原件，不能读取图片预览')
@@ -183,7 +205,8 @@ export function createChatCardSources({sources,readNativeContext,readNativeMessa
     exec.signal?.throwIfAborted()
     // Select the same immutable source occurrence, never a path or a newer upload.
     let actual:ChatCardProof
-    try {actual = capture(session,exec,readNativeContext(session,exec),{name:expected.file.name},expected.source.seq)}
+    try {actual = capture(session,exec,readNativeContext(session,exec),{name:expected.file.name},
+      {sourceSeq:expected.source.seq,attachmentIndex:expected.attachmentIndex})}
     catch (cause) {
       throw new Error('聊天角色卡：原导入请求或附件已隐藏、编辑或失效',{cause})
     }
@@ -206,8 +229,8 @@ export function createChatCardSources({sources,readNativeContext,readNativeMessa
     const selected = object(source.content[proof.attachmentIndex])
     if (selected.type !== 'file' || recordSha256(file(selected.attachment)) !== recordSha256(proof.file)) fail('原件引用已变化')
   }
-  async function resolve(session: ImportSession, exec: ImportExec, selected: unknown): Promise<ChatCardSourceResult> {
-    const proof = capture(session,exec,readNativeContext(session,exec),chatCardSelector(selected))
+  async function resolve(session: ImportSession, exec: ImportExec, selected: unknown,occurrence?:ChatCardOccurrence): Promise<ChatCardSourceResult> {
+    const proof = capture(session,exec,readNativeContext(session,exec),chatCardSelector(selected),occurrence)
     const result = await sources.materializeChat(session,exec.agent,proof,() => current(session,exec,proof))
     current(session,exec,proof)
     return {...result,requestId:proof.requestId,cardImport:chatCardProjection(proof)}

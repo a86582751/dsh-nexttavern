@@ -50,7 +50,7 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies) {
   const Upload = createCardUploadPanel(deps)
   const Opening = createOpeningPanel({React,jsonFetch,toast,prepareSource})
   const Conversion=createNativeCardConversionPanel({React,jsonFetch,toast})
-  return function CardImportPanel({sessionId}:{sessionId:string}) {
+  return function CardImportPanel({sessionId,onImported}:{sessionId:string;onImported?():void}) {
     const [refresh,setRefresh] = React.useState(0)
     const [report,setReport] = React.useState<CapabilityReport | null>(null)
     const [unavailableAddons,setUnavailableAddons] = React.useState<readonly UnavailableAddon[]>([])
@@ -83,7 +83,10 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies) {
       h('header',{className:'dsh-rp-card-import-intro'},h('span',{className:'dsh-rp-card-import-mark','aria-hidden':true},'卡'),
         h('div',null,h('h3',null,'让角色卡进入这段故事'),
           h('p',null,'在聊天中上传角色卡，再说“导入这张卡”；也可以在这里选择文件并确认导入。'))),
-      h(Upload,{sessionId,onImported:() => setRefresh(value => value + 1)}),
+      h(Upload,{sessionId,onImported:() => {
+        if(onImported)onImported()
+        else setRefresh(value => value + 1)
+      }}),
       h(Conversion,{sessionId}),
       h('section',{className:'dsh-rp-card-import-section','aria-label':'选择开场'},
         h('div',{className:'dsh-rp-card-import-heading'},h('span',null,'选择开场'),h('small',null,'导入后，从作者提供的开场中选一个')),

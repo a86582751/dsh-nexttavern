@@ -42,7 +42,7 @@ export function createCommunityMacroEvaluator(input) {
             values[key] = value;
         writes.push({ scope, key, operation, value });
     }
-    function evaluate(body, rawText, offset, renderedPrefix) {
+    function evaluate(body, rawText, offset, renderedPrefix, outletRead) {
         const divider = body.indexOf('::'), name = (divider < 0 ? body : body.slice(0, divider)).trim(), lower = name.toLowerCase();
         const argumentsText = divider < 0 ? '' : body.slice(divider + 2);
         const next = argumentsText.indexOf('::'), key = (next < 0 ? argumentsText : argumentsText.slice(0, next)).trim();
@@ -82,8 +82,10 @@ export function createCommunityMacroEvaluator(input) {
         if (lower === 'reverse')
             return [...argumentsText].reverse().join('');
         if (lower === 'outlet' || name === '压缩相邻消息') {
-            if (Object.hasOwn(input.outlets ?? {}, key))
+            if (Object.hasOwn(input.outlets ?? {}, key)) {
+                outletRead?.(key);
                 return input.outlets[key];
+            }
             if (name === '压缩相邻消息')
                 return '';
             throw Error(`未绑定提示词出口：${key}`);
@@ -103,7 +105,7 @@ export function createCommunityMacroEvaluator(input) {
             throw Error(`此提示条目依赖尚未接入的外部记忆插件：${name}`);
         throw Error(`尚未支持的社区宏：${name}`);
     }
-    function render(text, depth = 0) {
+    function render(text, depth = 0, outletRead) {
         if (depth > 128)
             throw Error('社区宏嵌套过深');
         let result = '', cursor = 0, trimNext = false, renderedPrefix = '';
@@ -147,7 +149,7 @@ export function createCommunityMacroEvaluator(input) {
                     trimNext = true;
                 }
                 else {
-                    const replacement = evaluate(body, text, start, renderedPrefix);
+                    const replacement = evaluate(body, text, start, renderedPrefix, outletRead);
                     result += replacement;
                     renderedPrefix += replacement;
                 }

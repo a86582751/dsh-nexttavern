@@ -195,7 +195,7 @@ try {
   })
   const {JsonStorageBackend} = await import('data:text/javascript;base64,' + Buffer.from(backendBundle.outputFiles[0].text).toString('base64'))
   const home = createTestDirectory('card-export-domain-'), backend = new JsonStorageBackend(`${home}/storage`)
-  let facility, domain, table, tools, granted = true
+  let facility, domain, table, tools, granted = true, workflowId = 'organized-workflow'
   const context = {storage: {backend: {get: () => backend}}, logger: {warn() {}, error() {}},
     emit(name, change) {
       assert.equal(name, 'domain/changed')
@@ -210,6 +210,7 @@ try {
     registerCardExport({effect: work => work(), tools: {register: tool => {tools.set(tool.name, tool); return () => tools.delete(tool.name)}}}, {
       simpleTool: (name, description, parameters, execute) => ({name, description, parameters, execute}),
       sessionOf: () => session, table, collect: () => current, lock: async (_id, _scope, work) => await work(),
+      workflowOf: () => workflowId,
       assertWorkflow: () => {if (!granted) throw Error('角色卡任务授权已取消')},
     })
   }
@@ -267,6 +268,25 @@ try {
     current = structuredClone(valid.material)
     const done = await run('finalize', submit); assert.equal(done.ok, true)
     assert.equal(readFileSync(done.file, 'utf8'), renderOrganizedExport(valid, submit.title, submit.sections))
+    await domain.close()
+    writeFileSync(`${home}/storage/roleplay/branch/other-session__export-unreadable.json`,
+      JSON.stringify({version: 1, record: []}), 'utf8')
+    const recordSchema = z.object({}).passthrough()
+    domain = await backend.openScopedDomain({...spec, readUnleased: true,
+      tables: {branch: {valueSchema: recordSchema}}}, () => {})
+    table = domain.table('branch'); mount()
+    workflowId = 'next-organized-workflow'
+    const separate = await run('begin', {})
+    assert.equal(separate.ok, true, separate.error)
+    assert.notEqual(separate.exportId, id)
+    workflowId = 'organized-workflow'
+    const resumed = await run('begin', {})
+    assert.equal(resumed.ok, true, resumed.error)
+    assert.equal(resumed.exportId, id)
+    assert.equal(resumed.resumed, true)
+    assert.equal(resumed.reviewComplete, true)
+    granted = false
+    assert.match((await run('begin', {})).error, /角色卡任务授权已取消/)
     console.log('card-export-domain=ok (shared DATA identity, cold cursor resume, authoritative static body, replacement/cold damage, workflow and current-source gates)')
   } finally {
     await domain?.close(); await backend.close(); cleanupTestDirectory(home)

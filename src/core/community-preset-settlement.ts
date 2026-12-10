@@ -48,7 +48,7 @@ const preparationId=(record:AcceptedPreparationRecord)=>`${record.ordinaryChat.c
 interface SettlementSession {
   id:string
   snapshotEvents():readonly SessionEvent[]
-  isOwnSeq?:unknown
+  isOwnSeq?(seq:SessionEvent['seq']):boolean
 }
 type Material=Extract<SessionEvent,{type:'request/material'}>
 interface AttemptGroup {
@@ -166,7 +166,8 @@ class AcceptedPreparationHistory {
   through=0
   constructor(private readonly table:CommunityPresetTable,
     private readonly onPlan:(key:string)=>void=()=>{},private readonly onVariable:(key:string)=>void=()=>{},
-    private readonly receiptFacts?:(record:AcceptedPreparationRecord)=>ReceiptFacts) {}
+    private readonly receiptFacts?:(record:AcceptedPreparationRecord)=>ReceiptFacts,
+    private readonly ownsMaterial:(position:number)=>boolean=()=>true) {}
   private add<K>(index:Map<K,Set<number>>,key:K,position:number) {
     let positions=index.get(key)
     if(!positions){positions=new Set();index.set(key,positions)}
@@ -229,7 +230,7 @@ class AcceptedPreparationHistory {
   }
   private watchReceipt(group:AttemptGroup) {
     if(!this.receiptFacts)return
-    const facts=this.receiptFacts(group.record),keys=new Set(facts.keys)
+    const keys=new Set(this.ownsMaterial(group.last)?this.receiptFacts(group.record).keys:[])
     for(const key of group.dependencies)if(!keys.has(key)) {
       const related=this.variableGroups.get(key)!
       related.delete(group);if(!related.size)this.variableGroups.delete(key)
@@ -241,19 +242,19 @@ class AcceptedPreparationHistory {
       related.add(group);group.dependencies.add(key)
     }
   }
-  private useRecord(group:AttemptGroup,record:AcceptedPreparationRecord) {
-    const previous=group.record.acceptedMaterialRef,next=record.acceptedMaterialRef
-    if(previous.key!==next.key||previous.sha256!==next.sha256) {
-      group.notice={};this.order=setPending(this.order,group.first,true)
+  private useRecord(group:AttemptGroup,position:number,record:AcceptedPreparationRecord) {
+    const previous=group.record.acceptedMaterialRef,next=record.acceptedMaterialRef,owns=this.ownsMaterial(position)
+    if(previous.key!==next.key||previous.sha256!==next.sha256||owns!==this.ownsMaterial(group.last)) {
+      group.notice={};this.order=setPending(this.order,group.first,owns)
     }
-    group.record=record
+    group.last=position;group.record=record
     this.dirtyReceipts.add(group)
   }
   private updateCompleted(position:number,record:AcceptedPreparationRecord|undefined) {
     const previous=this.committable.get(position),previousGroup=previous?this.groups.get(preparationId(previous)):undefined
     if(previousGroup&&record&&previousGroup.id===preparationId(record)) {
       this.committable.set(position,record);previousGroup.records.set(position,record)
-      if(position===previousGroup.last)this.useRecord(previousGroup,record)
+      if(position===previousGroup.last)this.useRecord(previousGroup,position,record)
       return
     }
     if(previousGroup) {
@@ -261,15 +262,16 @@ class AcceptedPreparationHistory {
       previousGroup.records.delete(position)
       if(!previousGroup.records.size)this.forget(previousGroup)
       else {
-        previousGroup.first=Infinity;previousGroup.last=-Infinity
+        previousGroup.first=Infinity
+        let last=-Infinity
         for(const ordinal of previousGroup.records.keys()) {
-          previousGroup.first=Math.min(previousGroup.first,ordinal);previousGroup.last=Math.max(previousGroup.last,ordinal)
+          previousGroup.first=Math.min(previousGroup.first,ordinal);last=Math.max(last,ordinal)
         }
         if(first!==previousGroup.first) {
           const pending=pendingAt(this.order,first)
           this.order=remove(this.order,first);this.order=insert(this.order,previousGroup.first,previousGroup.id,pending)
         }
-        this.useRecord(previousGroup,previousGroup.records.get(previousGroup.last)!)
+        this.useRecord(previousGroup,last,previousGroup.records.get(last)!)
       }
     }
     if(!record){this.committable.delete(position);return}
@@ -278,12 +280,12 @@ class AcceptedPreparationHistory {
     let group=this.groups.get(id)
     if(!group) {
       group={id,records:new Map(),first:position,last:position,record,notice:{},dependencies:new Set()}
-      this.groups.set(id,group);this.order=insert(this.order,position,id)
+      this.groups.set(id,group);this.order=insert(this.order,position,id,this.ownsMaterial(position))
     }
     const first=group.first
     group.records.set(position,record)
     if(position<group.first)group.first=position
-    if(position>=group.last){group.last=position;this.useRecord(group,record)}
+    if(position>=group.last)this.useRecord(group,position,record)
     if(first!==group.first) {
       const pending=pendingAt(this.order,first)
       this.order=remove(this.order,first);this.order=insert(this.order,group.first,id,pending)
@@ -397,9 +399,11 @@ export function createCommunityPresetSettlement(table:CommunityPresetTable,varia
     if(cut.source!=='native')return
     let history=owners.get(cut.owner)
     if(!history) {
+      const owns=session.isOwnSeq.bind(session)
       let ref:WeakRef<AcceptedPreparationHistory>
+      // Inherited material remains readable. The Session that issued it owns its settlement.
       history=new AcceptedPreparationHistory(table,key=>watch(planReaders,key,ref),key=>watch(variableReaders,key,ref),
-        record=>variables.receiptFacts(record))
+        record=>variables.receiptFacts(record),position=>owns(position as SessionEvent['seq']))
       ref=new WeakRef(history);owners.set(cut.owner,history)
     }
     for(const event of cut.range(history.through)){history.advance(event);history.through=Number(event.seq)+1}

@@ -127,6 +127,7 @@ export async function prepareCommunityPresetMaterial(deps:CommunityMaterialDepen
       const projection:NativeRequestMaterialTransformV1['messageProjection']=promptHistoryTextEdits.length
         ?{schemaVersion:1,encoding:'native-request-message-projection-v1',groups:[],textEdits:promptHistoryTextEdits}:undefined
       const result=transformed??{...finish.layout,...projection?{messageProjection:projection}:{},record:undefined,
+        systemLore:undefined,loreMessages:undefined,
         responseHooks:undefined as NativeStoryMaterialHooksV1|undefined,story:undefined}
       return {...result,responseHooks:sourceMessageHooks(result.responseHooks,sourceMessage)}
     }}

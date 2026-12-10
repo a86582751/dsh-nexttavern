@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdirSync, lstatSync, realpathSync, openSync, writeFileSync, closeSync, readFileSync, constants, fsyncSync, linkSync, unlinkSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fenceCardContent } from './tavern-card.js'
+import { recordsAtPrefix } from './roleplay-storage.js'
 import {
   exportSnapshot, renderOrganizedExport, stableJson, safeHeading, sourceLines,
   type ExportMaterial, type ExportSnapshot, type ExportSection,
@@ -10,7 +11,12 @@ import {
 export { exportSnapshot, renderOrganizedExport, stableJson }
 
 type Session = { id: string; header: { cwd: string } }
-type Table = { get: (key: string) => unknown; entries: () => Iterable<[string, unknown]>; put: (key: string, value: unknown) => unknown | PromiseLike<unknown> }
+type Table = {
+  get(key: string): unknown
+  entries(): Iterable<[string, unknown]>
+  entriesPrefix?(prefix: string | readonly string[]): Iterable<[string, unknown]>
+  put(key: string, value: unknown): unknown | PromiseLike<unknown>
+}
 type ExportRecord = ExportSnapshot & { exportId: string; workflowId?: string; workflowGeneration?: unknown; material: ExportMaterial[]; snapshotKey?: string; nextCursor: number | null; lastCursor?: number; reviewComplete: boolean; status: 'reviewing' | 'committing' | 'completed'; createdAt: number; resultHash?: string; sections?: unknown; title?: unknown; preparedAt?: number; file?: string; completedAt?: number }
 type ExportControl = Omit<ExportRecord, 'schemaVersion' | 'material' | 'units' | 'text' | 'snapshotKey'> & { schemaVersion: 2; snapshotKey: string }
 type ExportStatic = ExportSnapshot & { encoding: 'card-export-static-v1'; material: ExportMaterial[] }
@@ -109,7 +115,7 @@ export function registerCardExport(ctx: Context, options: Options): void {
   tool('rp_card_export_begin', '仅在玩家明确要求重新按语义编排角色卡时开始逆向组卡：冻结当前分支已编辑设定，分页审阅后组织 Markdown。普通导出请用 rp_card_export，由程序生成保真 JSON。', {}, [], async session => {
     const workflowId = workflowOf?.(session)
     let prior: ExportRecord | undefined
-    if (workflowId) for (const [, value] of table.entries()) {
+    if (workflowId) for (const [, value] of recordsAtPrefix(table, key(session, ''))) {
       const candidate = value as ExportRecord | null | undefined
       if (candidate?.workflowId === workflowId && candidate.exportId) { prior = get(session, candidate.exportId); break }
     }

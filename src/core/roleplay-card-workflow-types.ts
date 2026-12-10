@@ -82,6 +82,8 @@ export interface CardWorkflowDependencies {
   libraryFor(session: CardWorkflowSession): ReturnType<typeof createTavernLibrary>
   resourceName(name: unknown, extension?: string): string
   tavernTasks: {
+    activeCardWorkflowRows?(sessionId:string):Iterable<[string,unknown]>
+    cardWorkflowRows?(sessionId:string):Iterable<[string,unknown]>
     pending(session: CardWorkflowSession): Pick<StoredTask, 'id' | 'generation' | 'source'>[]
     submit(options: {session: CardWorkflowSession; id: string; generation: string; value: {finished: boolean}}): Promise<unknown>
   }

@@ -21,8 +21,9 @@ type Row=NativeMaterialSelectedBaseV1['messages'][number]
 type Insertion=NativeRequestMaterialTransformV1['insertions'][number]
 type Layout=Pick<ReturnType<typeof produceRoleplayTavernLayoutV1>,
   'requiredSections'|'sections'|'insertions'|'anchoredInsertions'>
+  &Partial<Pick<ReturnType<typeof produceRoleplayTavernLayoutV1>,'loreSections'|'loreOutlets'>>
   &{layout:{readonly outlets:readonly {name:string;text:string}[]}}
-type TextPart={role:CommunityPromptRole;text:string;prompt?:CommunityPresetPrompt;rank:number}
+type TextPart={role:CommunityPromptRole;text:string;prompt?:CommunityPresetPrompt;rank:number;loreEntryIds?:string[]}
 const object=(value:unknown):Data=>value&&typeof value==='object'&&!Array.isArray(value)?value as Data:{}
 const text=(value:unknown)=>typeof value==='string'?value:''
 const sha=(value:string)=>createHash('sha256').update(value).digest('hex')
@@ -198,6 +199,9 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
     const {layout,native}=finish
     const adaptations:CommunityExecutionRecord['adaptations']=[],consumedMarkers:string[]=[]
     const results:CommunityExecutionRecord['prompts']=[]
+    const loreSections=new Map(layout.loreSections?.map(row=>[row.name,row.entryIds])),
+      loreOutlets=new Map(layout.loreOutlets?.map(row=>[row.name,row.entryIds])),
+      loreMessages=new Map<string,readonly string[]>()
     const sections=layout.sections.map(section=>({...section}))
     const requiredSections=[...layout.requiredSections]
     let insertions:Insertion[]=[...layout.insertions]
@@ -230,16 +234,18 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
       const entries=neededIds.size?(typeof input.loreEntries==='function'
         ?input.loreEntries(neededIds):input.loreEntries??[]):[]
       const metadata=new Map(entries.map(entry=>[entry.entryId,entry]))
-      const staticTexts:string[]=[],dynamicTexts:string[]=[]
+      const staticLore:TavernNativeFinalLoreTextV1[]=[],dynamicLore:TavernNativeFinalLoreTextV1[]=[]
       const movedIds=new Set<string>()
       for(const row of finish.finalLore){
         const placement=placementById.get(row.entryId)
         if(!placement||placement.position==='named-outlet')continue
         const entry=metadata.get(row.entryId)
-        ;(entry?.constant&&!entry.dynamic?staticTexts:dynamicTexts).push(row.text);movedIds.add(row.entryId)
+        ;(entry?.constant&&!entry.dynamic?staticLore:dynamicLore).push(row);movedIds.add(row.entryId)
       }
-      outlets.lora_constant=staticTexts.filter(Boolean).join('\n\n')
-      outlets.lora_key=dynamicTexts.filter(Boolean).join('\n\n')
+      for(const [name,rows] of [['lora_constant',staticLore],['lora_key',dynamicLore]] as const){
+        outlets[name]=rows.map(row=>row.text).filter(Boolean).join('\n\n')
+        loreOutlets.set(name,rows.map(row=>row.entryId))
+      }
       for(const name of ['roleplay:lore-before-character','roleplay:lore-after-character',
         'roleplay:lore-before-examples','roleplay:lore-after-examples'])consumeSection(name)
       const movedRefs=new Set([...movedIds].map(id=>`lore-${id}`))
@@ -253,20 +259,28 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
     for(const [rank,prompt] of prompts.entries()){
       if(!toolEnabled&&rebornMode&&prompt.identifier===transport.promptIdentifier)continue
       let value=''
+      const loreEntryIds:string[]=[]
+      const markerSection=(name:string)=>{
+        const section=consumeSection(name)
+        if(section)loreEntryIds.push(...loreSections.get(name)??[])
+        return section
+      }
       if(prompt.marker){
         consumedMarkers.push(prompt.marker)
         if(prompt.marker==='chatHistory'){afterHistory=true;continue}
         if(cardMarkers.has(prompt.marker)||prompt.marker==='personaDescription'){
           if(!finish.renderedMarkers)throw Error('COMMUNITY_RENDERED_CARD_MARKERS_REQUIRED')
           value=finish.renderedMarkers[prompt.marker]??''
-        }else if(prompt.marker==='worldInfoBefore')value=consumeSection('roleplay:lore-before-character')
-        else if(prompt.marker==='worldInfoAfter')value=consumeSection('roleplay:lore-after-character')
+        }else if(prompt.marker==='worldInfoBefore')value=markerSection('roleplay:lore-before-character')
+        else if(prompt.marker==='worldInfoAfter')value=markerSection('roleplay:lore-after-character')
         else if(prompt.marker==='dialogueExamples'&&!examplesConsumed){
-          value=[consumeSection('roleplay:lore-before-examples'),finish.renderedAuthor.examplesText,
-            consumeSection('roleplay:lore-after-examples')].filter(Boolean).join('\n')
+          value=[markerSection('roleplay:lore-before-examples'),finish.renderedAuthor.examplesText,
+            markerSection('roleplay:lore-after-examples')].filter(Boolean).join('\n')
           consumeSection('roleplay:examples');examplesConsumed=true
         }
-      }else value=rendered.get(prompt.identifier)??macros.render(prompt.content)
+      }else value=rendered.get(prompt.identifier)??macros.render(prompt.content,0,name=>{
+        loreEntryIds.push(...loreOutlets.get(name)??[])
+      })
       if(controlPrompt&&!controlPlaced&&value.includes(String(transport.controlAnchor??'<format>'))){
         const anchor=String(transport.controlAnchor??'<format>'),index=value.indexOf(anchor)
         value=value.slice(0,index)+controlPrompt+'\n'+value.slice(index);controlPlaced=true
@@ -275,7 +289,7 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
       results.push({identifier:prompt.identifier,role:prompt.role,chars:value.length,sha256:sha(value),
         disposition:prompt.marker?'marker':prompt.injectionPosition===1?'in-chat':afterHistory?'tail':'head'})
       if(!value)continue
-      const part={role:prompt.role,text:value,prompt,rank}
+      const part={role:prompt.role,text:value,prompt,rank,loreEntryIds}
       if(prompt.injectionPosition===1)chat.push(part)
       else (afterHistory?tail:head).push(part)
     }
@@ -286,6 +300,7 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
     let systemText=head.filter(part=>part.role==='system').map(part=>part.text).join('\n\n')
     const normal=[...head.filter(part=>part.role!=='system'),...tail,...chat]
     const systemTail=normal.filter(part=>part.role==='system')
+    let systemLore=[...head.filter(part=>part.role==='system'),...systemTail].flatMap(part=>part.loreEntryIds??[])
     if(systemTail.length){
       systemText+=[systemText?'\n\n':'',systemTail.map(part=>part.text).join('\n\n')].join('')
       adaptations.push({code:'native-system-material-owned-section',identifiers:systemTail.flatMap(part=>part.prompt?[part.prompt.identifier]:[])})
@@ -310,7 +325,9 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
     })){
       const depth=part.prompt?.injectionPosition===1?part.prompt.injectionDepth:
         markerIndex<0||part.rank<markerIndex?input.selected.messages.length:0
-      add(`community-${part.prompt?.identifier??part.rank}`,part.text,part.role,depth,part.prompt?.content??part.text)
+      const ref=`community-${part.prompt?.identifier??part.rank}`
+      add(ref,part.text,part.role,depth,part.prompt?.content??part.text)
+      if(part.loreEntryIds?.length)loreMessages.set(ref,part.loreEntryIds)
     }
     const projection:NativeMessageProjectionV1={schemaVersion:1,encoding:'native-request-message-projection-v1',groups:[],textEdits:[]}
     const groups:NativeMessageProjectionV1['groups'][number][]=[]
@@ -420,8 +437,10 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
         // Reborn tail rules participate in its pseudo conversation even when
         // ChatSquash is off; they must not also survive in the system section.
         const tailSystem=tail.filter(part=>part.role==='system')
-        const headOnly=head.filter(part=>part.role==='system').map(part=>part.text).join('\n\n')
-        community.replacementText=hasBoundary?clean(headOnly):`<clear>\n[${fake('system',clean(headOnly))},{"role":"fake_system","content":"`
+        const headParts=head.filter(part=>part.role==='system'),headOnly=headParts.map(part=>part.text).join('\n\n'),
+          cleanedHead=clean(headOnly)
+        systemLore=cleanedHead===headOnly?headParts.flatMap(part=>part.loreEntryIds??[]):[]
+        community.replacementText=hasBoundary?cleanedHead:`<clear>\n[${fake('system',cleanedHead)},{"role":"fake_system","content":"`
         let isAssistantOpen=false
         for(const run of historyRuns(input.historyRows,input.selected,insertions,anchoredInsertions)){
           let pending:Row[]=[]
@@ -452,8 +471,14 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
           flush(true)
         }
         if(tailSystem.length){
-          const tails=tailSystem.map(part=>fake('system',clean(part.text))).join(',')
+          const tailLore:string[]=[]
+          const tails=tailSystem.map(part=>{
+            const cleaned=clean(part.text)
+            if(cleaned===part.text)tailLore.push(...part.loreEntryIds??[])
+            return fake('system',cleaned)
+          }).join(',')
           add('community-reborn-tail',`"},${tails},${modelOpen}`,'assistant',0)
+          if(tailLore.length)loreMessages.set('community-reborn-tail',tailLore)
           add('community-reborn-final-guide',`"},${assistantOpen('reasoning')}${thoughts.length?thoughts.join('\n')+'","content":"':''}`,'user',0)
         }else {
           const guides=[...insertions,...anchoredInsertions].filter(row=>row.contributionRef.startsWith('community-reborn-guide-'))
@@ -490,7 +515,7 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
     const record:CommunityExecutionRecord={schemaVersion:1,presetId:preset.id,fingerprint:input.policy.fingerprint,
       attempt:clone(input.variableAttempt),writes:clone(macros.writes),randomDraws:macros.randomDraws,
       adaptations,consumedMarkers,prompts:results}
-    return {...layout,requiredSections,sections,insertions,anchoredInsertions,
+    return {...layout,requiredSections,sections,insertions,anchoredInsertions,systemLore,loreMessages,
       ...(groups.length||textEdits.length?{messageProjection:{...projection,groups,...textEdits.length?{textEdits}:{}}}:{}),
       story,responseHooks,record}
   }}
