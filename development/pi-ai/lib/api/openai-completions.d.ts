@@ -1,8 +1,9 @@
 // Generated from runtime/alpha3/compat/pi-ai/src/api/openai-completions.ts; edit the TypeScript source.
 import OpenAI from "openai";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions.js";
-import type { Context, Model, OpenAICompletionsCompat, SimpleStreamOptions, StreamFunction, StreamOptions, ThinkingBudgets } from "../types.js";
+import type { Model, OpenAICompletionsCompat, SimpleStreamOptions, StreamFunction, StreamOptions, ThinkingBudgets } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
+import { type TranscriptContext } from "../utils/transcript.js";
 import { type OrderedCompletionsInputV1, type OrderedCompletionsInputV2, type OrderedCompletionsTraceReceiptV1, type OrderedCompletionsTraceReceiptV2 } from "./openai-ordered-input.js";
 export interface OpenAICompletionsOptions extends StreamOptions {
     toolChoice?: OpenAI.Chat.Completions.ChatCompletionToolChoiceOption;
@@ -51,11 +52,12 @@ export declare function supportsOrderedCompletionsModelV2(model: Model<"openai-c
 export interface ConvertCompletionsMessagesOptions {
     grammarToolInputProperties?: ReadonlyMap<string, string>;
 }
-type ResolvedOpenAICompletionsCompat = Omit<Required<OpenAICompletionsCompat>, "cacheControlFormat" | "deferredToolsMode" | "supportsThinkingTokenBudget" | "thinkingTokenBudgetField" | "vllmPriority"> & {
+type ResolvedOpenAICompletionsCompat = Omit<Required<OpenAICompletionsCompat>, "cacheControlFormat" | "supportsThinkingTokenBudget" | "thinkingTokenBudgetField" | "supportsMidConvoSystemMessages" | "supportsMidConvoToolAdditions" | "vllmPriority"> & {
     cacheControlFormat?: OpenAICompletionsCompat["cacheControlFormat"];
-    deferredToolsMode?: OpenAICompletionsCompat["deferredToolsMode"];
     supportsThinkingTokenBudget?: OpenAICompletionsCompat["supportsThinkingTokenBudget"];
     thinkingTokenBudgetField?: OpenAICompletionsCompat["thinkingTokenBudgetField"];
+    supportsMidConvoSystemMessages?: OpenAICompletionsCompat["supportsMidConvoSystemMessages"];
+    supportsMidConvoToolAdditions?: OpenAICompletionsCompat["supportsMidConvoToolAdditions"];
     vllmPriority?: OpenAICompletionsCompat["vllmPriority"];
 };
 export declare const stream: StreamFunction<"openai-completions", OpenAICompletionsOptions>;
@@ -64,5 +66,5 @@ export declare const stream: StreamFunction<"openai-completions", OpenAICompleti
 export declare function streamOrderedCompletions(model: Model<"openai-completions">, input: OrderedCompletionsInputV1, options: OrderedCompletionsOptionsV1): AssistantMessageEventStream;
 export declare function streamOrderedCompletionsV2(model: Model<"openai-completions">, input: OrderedCompletionsInputV2, options: OrderedCompletionsOptionsV2): AssistantMessageEventStream;
 export declare const streamSimple: StreamFunction<"openai-completions", OpenAICompletionsSimpleOptions>;
-export declare function convertMessages(model: Model<"openai-completions">, context: Context, compat: ResolvedOpenAICompletionsCompat, options?: ConvertCompletionsMessagesOptions): ChatCompletionMessageParam[];
+export declare function convertMessages(model: Model<"openai-completions">, context: TranscriptContext, compat: ResolvedOpenAICompletionsCompat, options?: ConvertCompletionsMessagesOptions): ChatCompletionMessageParam[];
 export {};

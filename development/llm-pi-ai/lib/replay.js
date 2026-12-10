@@ -270,9 +270,7 @@ function replayedAssistant(message, source, rawState) {
         content,
         api: state.response.api,
         provider: state.response.provider,
-        // Anthropic reports aliases and fallbacks as model, unlike Completions' informational responseModel.
-        model: state.response.api === 'anthropic-messages'
-            ? state.response.responseModel ?? state.response.model : state.response.model,
+        model: state.response.model,
         ...state.response.responseModel === undefined ? {} : { responseModel: state.response.responseModel },
         ...state.response.responseId === undefined ? {} : { responseId: state.response.responseId },
         ...state.response.providerThinkingLevel === undefined ? {} : { providerThinkingLevel: state.response.providerThinkingLevel },

@@ -11,7 +11,7 @@
 import { LlmError } from 'dsh-nexttavern-native-llm'
 import type { AssistantMessage as HarnessAssistantMessage, ContentBlock, ModelMessageSource, ReplayEnvelope, RequestMaterialMessageV1,
   RequestMessageTextProjectionV2, RequestMessage, RequestOnlyMessageV1 } from 'dsh-nexttavern-native-llm'
-import type { Api, AssistantMessage, Usage as PiUsage } from 'dsh-nexttavern-pi-ai'
+import type { Api, AssistantMessage, JsonObject, Usage as PiUsage } from 'dsh-nexttavern-pi-ai'
 
 /** Per-block half of the pi-ai replay envelope, one entry per content block. */
 export type PiAiReplayBlock =
@@ -27,7 +27,7 @@ export interface PiAiReplayResponse {
   provider: string
   /** Requested model identity, matching the durable assistant source. */
   model: string
-  /** Provider-reported model; only Anthropic replays it as the native model (reported in `message.model`, not `message.responseModel`). */
+  /** Provider-reported model when it differs from the configured request model. */
   responseModel?: string
   responseId?: string
   /** Provider-native effort for historical replay; absence is preserved. */
@@ -42,11 +42,11 @@ interface PiAiReplayState {
 }
 
 /** Parse tool-call argument JSON; tolerate model malformations with {}. */
-function parseArguments(raw: string): Record<string, unknown> {
+function parseArguments(raw: string): JsonObject {
   try {
     const parsed: unknown = JSON.parse(raw)
     if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>
+      return parsed as JsonObject
     }
   } catch {
     // fall through
@@ -277,9 +277,7 @@ function replayedAssistant(message: HarnessAssistantMessage, source: ModelMessag
     content,
     api: state.response.api,
     provider: state.response.provider,
-    // Anthropic reports aliases and fallbacks as model, unlike Completions' informational responseModel.
-    model: state.response.api === 'anthropic-messages'
-      ? state.response.responseModel ?? state.response.model : state.response.model,
+    model: state.response.model,
     ...state.response.responseModel === undefined ? {} : { responseModel: state.response.responseModel },
     ...state.response.responseId === undefined ? {} : { responseId: state.response.responseId },
     ...state.response.providerThinkingLevel === undefined ? {} : { providerThinkingLevel: state.response.providerThinkingLevel },

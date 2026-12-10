@@ -20,7 +20,7 @@
     "LICENSE"
   ],
   "dependencies": {
-    "undici": "8.11.0"
+    "undici": "8.11.2"
   },
   "bundleDependencies": [
     "undici"

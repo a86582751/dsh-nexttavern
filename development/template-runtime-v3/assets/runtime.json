@@ -11,7 +11,7 @@
     "quickjs-emscripten-core": "0.32.0",
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@jitl/quickjs-ffi-types": "0.32.0",
-    "yaml": "2.8.1",
+    "yaml": "2.9.1",
     "nexttavern-mvu-lodash": "4.18.1"
   },
   "policySha256": "86c464df827366d1120686663cbb035df5283fb064fdf3003324130c56ff38b3"

@@ -5,15 +5,17 @@ import { formatProviderError, normalizeProviderError } from "../utils/error-body
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { shortHash } from "../utils/hash.js";
 import { headersToRecord } from "../utils/headers.js";
-import { parseStreamingJson } from "../utils/json-parse.js";
+import { parseToolCallArguments } from "../utils/json-parse.js";
 import { getPiUserAgent } from "../utils/pi-user-agent.js";
 import { getProviderEnvValue } from "../utils/provider-env.js";
 import { retryProviderRequest } from "../utils/provider-retry.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
+import { getSystemMessageText, renderSystemMessageUpdate } from "../utils/text.js";
+import { getDeclaredTools, resolveTranscript, resolveTranscriptTools, } from "../utils/transcript.js";
 import { appendGrammarToolInputJsonDelta, createGrammarToolInputProperties, getGrammarToolInput, getJsonSchemaToolParameters, resolveGrammarConstrainedSampling, resolveJsonSchemaStrictSampling, } from "./constrained-sampling.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.js";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.js";
-import { buildBaseOptions, clampThinkingBudgetToAnswerRoom, thinkingBudgetForLevel } from "./simple-options.js";
+import { buildBaseOptions, clampThinkingBudgetToAnswerRoom, resolveSamplingParams, thinkingBudgetForLevel, } from "./simple-options.js";
 import { transformMessages } from "./transform-messages.js";
 import { OrderedCompletionsInputError, serializeOrderedCompletionsV1, serializeOrderedCompletionsV2, } from "./openai-ordered-input.js";
 /**
@@ -50,25 +52,6 @@ function hasToolHistory(messages) {
         }
     }
     return false;
-}
-function getDeferredToolNames(messages) {
-    const names = new Set();
-    for (const message of messages) {
-        if (message.role === "toolResult") {
-            for (const name of message.addedToolNames ?? []) {
-                names.add(name);
-            }
-        }
-    }
-    return names;
-}
-function getToolsByName(tools, names) {
-    if (!tools)
-        return [];
-    const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
-    return Array.from(names)
-        .map((name) => toolsByName.get(name))
-        .filter((tool) => tool !== undefined);
 }
 function isTextContentBlock(block) {
     return block.type === "text";
@@ -142,11 +125,12 @@ function assertOrderedModelDomain(model, compat, version = 1) {
             reject("$/model/compat", "ordered v2 requires DeepSeek reasoning without role/bridge transformations");
         }
     }
-    if (compat.deferredToolsMode !== undefined || compat.cacheControlFormat !== undefined
+    if (compat.supportsMidConvoSystemMessages === true || compat.supportsMidConvoToolAdditions === true
+        || compat.cacheControlFormat !== undefined
         || compat.supportsOpenAIGrammarTools || compat.zaiToolStream || compat.requiresToolResultName) {
         reject("$/model/compat", "unsupported deferred/cache/grammar/tool dialect");
     }
-    if (model.samplingParams !== undefined) {
+    if (model.samplingParams !== undefined || model.samplingParamsByThinkingLevel !== undefined) {
         reject("$/model/samplingParams", `ordered v${version} disallows model body overrides`);
     }
 }
@@ -207,10 +191,12 @@ function assertOrderedDomain(model, options, compat, version) {
     }
 }
 function preparePiContextInput(model, context, compat) {
-    const grammarToolInputProperties = createGrammarToolInputProperties(context.tools, compat.supportsOpenAIGrammarTools);
-    return { kind: "pi-context", context, tools: context.tools,
-        messages: convertMessages(model, context, compat, { grammarToolInputProperties }),
-        hasToolHistory: hasToolHistory(context.messages), grammarToolInputProperties };
+    const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
+    const grammarToolInputProperties = createGrammarToolInputProperties(getDeclaredTools(normalizedContext.messages), compat.supportsOpenAIGrammarTools);
+    const { requestTools } = resolveTranscriptTools(normalizedContext.messages, compat.supportsMidConvoSystemMessages === true && compat.supportsMidConvoToolAdditions === true);
+    return { kind: "pi-context", context: normalizedContext, tools: requestTools,
+        messages: convertMessages(model, normalizedContext, compat, { grammarToolInputProperties }),
+        hasToolHistory: hasToolHistory(normalizedContext.messages), grammarToolInputProperties };
 }
 async function prepareOrderedInput(model, input, options, compat, version) {
     assertOrderedDomain(model, options, compat, version);
@@ -426,7 +412,7 @@ function executeCompletions(model, input, options) {
                         }
                     }
                     else {
-                        block.arguments = parseStreamingJson(block.partialArgs);
+                        Object.assign(block, parseToolCallArguments(block.partialArgs));
                     }
                     // Finalize in-place and strip the scratch buffers so replay only
                     // carries parsed arguments.
@@ -519,6 +505,7 @@ function executeCompletions(model, input, options) {
                 return block;
             };
             for await (const chunk of openaiStream) {
+                await options?.onProviderStreamEvent?.(chunk, model);
                 if (!chunk || typeof chunk !== "object")
                     continue;
                 // OpenAI documents ChatCompletionChunk.id as the unique chat completion identifier,
@@ -555,18 +542,8 @@ function executeCompletions(model, input, options) {
                     continue;
                 }
                 if (choice.delta) {
-                    if (choice.delta.content !== null &&
-                        choice.delta.content !== undefined &&
-                        choice.delta.content.length > 0) {
-                        const block = ensureTextBlock();
-                        block.text += choice.delta.content;
-                        stream.push({
-                            type: "text_delta",
-                            contentIndex: getContentIndex(block),
-                            delta: choice.delta.content,
-                            partial: output,
-                        });
-                    }
+                    // Handle reasoning before content: some proxies (e.g. LiteLLM) aggregate reasoning and
+                    // answer into one delta, and the thinking block must precede the text block.
                     // Some endpoints return reasoning in reasoning_content (llama.cpp),
                     // or reasoning (other openai compatible endpoints)
                     // Use the first non-empty reasoning field to avoid duplication
@@ -597,6 +574,31 @@ function executeCompletions(model, input, options) {
                             });
                         }
                     }
+                    const reasoningDetails = choice.delta.reasoning_details;
+                    if (Array.isArray(reasoningDetails)) {
+                        for (const detail of reasoningDetails) {
+                            if (!isOpenAIReasoningDetail(detail))
+                                continue;
+                            ensureThinkingBlock("");
+                            streamedReasoningDetails ??= [];
+                            // Keep provider replay data in the existing signature slot. OpenRouter streams
+                            // reasoning_details as deltas: consecutive text/summary deltas are merged into
+                            // logical entries, while encrypted entries remain opaque and discrete.
+                            appendOpenAIReasoningDetail(streamedReasoningDetails, detail);
+                        }
+                    }
+                    if (choice.delta.content !== null &&
+                        choice.delta.content !== undefined &&
+                        choice.delta.content.length > 0) {
+                        const block = ensureTextBlock();
+                        block.text += choice.delta.content;
+                        stream.push({
+                            type: "text_delta",
+                            contentIndex: getContentIndex(block),
+                            delta: choice.delta.content,
+                            partial: output,
+                        });
+                    }
                     if (choice?.delta?.tool_calls) {
                         for (const toolCall of choice.delta.tool_calls) {
                             const block = ensureToolCallBlock(toolCall);
@@ -608,6 +610,11 @@ function executeCompletions(model, input, options) {
                             if (!block.name && name) {
                                 block.name = name;
                             }
+                            // Gemini OpenAI-compatible endpoints require this signature on replay.
+                            const signature = toolCall
+                                .extra_content?.google?.thought_signature;
+                            if (typeof signature === "string" && signature)
+                                block.thoughtSignature = signature;
                             let delta = "";
                             if (toolCall.function?.arguments) {
                                 delta = toolCall.function.arguments;
@@ -623,19 +630,6 @@ function executeCompletions(model, input, options) {
                                 delta,
                                 partial: output,
                             });
-                        }
-                    }
-                    const reasoningDetails = choice.delta.reasoning_details;
-                    if (Array.isArray(reasoningDetails)) {
-                        for (const detail of reasoningDetails) {
-                            if (!isOpenAIReasoningDetail(detail))
-                                continue;
-                            ensureThinkingBlock("");
-                            streamedReasoningDetails ??= [];
-                            // Keep provider replay data in the existing signature slot. OpenRouter streams
-                            // reasoning_details as deltas: consecutive text/summary deltas are merged into
-                            // logical entries, while encrypted entries remain opaque and discrete.
-                            appendOpenAIReasoningDetail(streamedReasoningDetails, detail);
                         }
                     }
                 }
@@ -780,6 +774,7 @@ function buildParams(model, input, options, compat = getCompat(model), cacheRete
     }
     if (options?.maxTokens) {
         if (compat.maxTokensField === "max_tokens") {
+            // Deprecated by OpenAI, but some OpenAI-compatible providers only accept max_tokens.
             params.max_tokens = options.maxTokens;
         }
         else {
@@ -789,11 +784,8 @@ function buildParams(model, input, options, compat = getCompat(model), cacheRete
     if (options?.temperature !== undefined) {
         params.temperature = options.temperature;
     }
-    const deferredToolNames = input.kind === "pi-context" && compat.deferredToolsMode === "kimi"
-        ? getDeferredToolNames(input.context.messages) : new Set();
-    const activeTools = input.tools?.filter((tool) => !deferredToolNames.has(tool.name));
-    if (activeTools && activeTools.length > 0) {
-        params.tools = convertTools(activeTools, compat);
+    if (input.tools && input.tools.length > 0) {
+        params.tools = convertTools(input.tools, compat);
         if (compat.zaiToolStream) {
             params.tool_stream = true;
         }
@@ -936,9 +928,11 @@ function buildParams(model, input, options, compat = getCompat(model), cacheRete
             params.providerOptions = { gateway: gatewayOptions };
         }
     }
-    // Existing provider defaults remain available to ordinary Context callers.
-    if (options?.samplingParams) {
-        Object.assign(params, options.samplingParams);
+    const samplingParams = input.kind === "pi-context"
+        ? resolveSamplingParams(model, options?.reasoningEffort ?? "off", options?.samplingParams)
+        : undefined;
+    if (samplingParams) {
+        Object.assign(params, samplingParams);
     }
     // Explicit typed controls retain the call/header values even when a catalog
     // model carries a sampling default for the same provider field.
@@ -1078,6 +1072,7 @@ function addCacheControlToTextContent(message, cacheControl) {
     return false;
 }
 export function convertMessages(model, context, compat, options) {
+    const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
     const params = [];
     const normalizeToolCallId = (id) => {
         // Handle pipe-separated IDs from OpenAI Responses API
@@ -1104,12 +1099,9 @@ export function convertMessages(model, context, compat, options) {
             return id.length > 40 ? id.slice(0, 40) : id;
         return id;
     };
-    const transformedMessages = transformMessages(context.messages, model, (id) => normalizeToolCallId(id));
-    if (context.systemPrompt) {
-        const useDeveloperRole = model.reasoning && compat.supportsDeveloperRole;
-        const role = useDeveloperRole ? "developer" : "system";
-        params.push({ role: role, content: sanitizeSurrogates(context.systemPrompt) });
-    }
+    const transformedMessages = transformMessages(normalizedContext.messages, model, (id) => normalizeToolCallId(id));
+    const transcriptTools = resolveTranscriptTools(normalizedContext.messages, compat.supportsMidConvoSystemMessages === true && compat.supportsMidConvoToolAdditions === true);
+    const instructionRole = model.reasoning && compat.supportsDeveloperRole ? "developer" : "system";
     let lastRole = null;
     for (let i = 0; i < transformedMessages.length; i++) {
         const msg = transformedMessages[i]; // Loop bounds prove the element exists.
@@ -1121,7 +1113,21 @@ export function convertMessages(model, context, compat, options) {
                 content: "I have processed the tool results.",
             });
         }
-        if (msg.role === "user") {
+        if (msg.role === "system") {
+            const addedTools = i > 0 && transcriptTools.anchorsAdditions ? (msg.toolsAdded ?? []) : [];
+            if (addedTools.length > 0) {
+                const kimiToolMessage = {
+                    role: "system",
+                    tools: convertTools(addedTools, compat),
+                };
+                params.push(kimiToolMessage);
+            }
+            const text = i === 0 ? getSystemMessageText(msg) : renderSystemMessageUpdate(msg);
+            if (text.length > 0) {
+                params.push({ role: instructionRole, content: sanitizeSurrogates(text) });
+            }
+        }
+        else if (msg.role === "user") {
             if (typeof msg.content === "string") {
                 params.push({
                     role: "user",
@@ -1129,7 +1135,9 @@ export function convertMessages(model, context, compat, options) {
                 });
             }
             else {
-                const content = msg.content.map((item) => {
+                const content = msg.content
+                    .filter((item) => item.type !== "text" || item.text.length > 0)
+                    .map((item) => {
                     if (item.type === "text") {
                         return {
                             type: "text",
@@ -1228,9 +1236,12 @@ export function convertMessages(model, context, compat, options) {
                             },
                         };
                     }
+                    const signature = tc.thoughtSignature && !parseLegacyEncryptedReasoningDetail(tc.thoughtSignature)
+                        ? tc.thoughtSignature : undefined;
                     return {
                         id: tc.id,
                         type: "function",
+                        ...(signature && { extra_content: { google: { thought_signature: signature } } }),
                         function: {
                             name: tc.name,
                             arguments: JSON.stringify(tc.arguments),
@@ -1261,7 +1272,6 @@ export function convertMessages(model, context, compat, options) {
         }
         else if (msg.role === "toolResult") {
             const imageBlocks = [];
-            const deferredToolNames = new Set();
             let j = i;
             for (; j < transformedMessages.length && transformedMessages[j].role === "toolResult"; j++) {
                 const toolMsg = transformedMessages[j];
@@ -1284,11 +1294,6 @@ export function convertMessages(model, context, compat, options) {
                     toolResultMsg.name = toolMsg.toolName;
                 }
                 params.push(toolResultMsg);
-                if (compat.deferredToolsMode === "kimi") {
-                    for (const name of toolMsg.addedToolNames ?? []) {
-                        deferredToolNames.add(name);
-                    }
-                }
                 if (hasImages && model.input.includes("image")) {
                     for (const block of toolMsg.content) {
                         if (isImageContentBlock(block)) {
@@ -1324,17 +1329,6 @@ export function convertMessages(model, context, compat, options) {
             }
             else {
                 lastRole = "toolResult";
-            }
-            if (deferredToolNames.size > 0) {
-                const deferredTools = getToolsByName(context.tools, deferredToolNames);
-                if (deferredTools.length > 0) {
-                    const kimiToolMessage = {
-                        role: "system",
-                        tools: convertTools(deferredTools, compat),
-                    };
-                    // Kimi accepts a system message with tools but omits the standard content field.
-                    params.push(kimiToolMessage);
-                }
             }
             continue;
         }
@@ -1446,10 +1440,10 @@ function detectCompat(model) {
     const isCloudflareAiGateway = provider === "cloudflare-ai-gateway" || baseUrl.includes("gateway.ai.cloudflare.com");
     const isNvidia = provider === "nvidia" || baseUrl.includes("integrate.api.nvidia.com");
     const isAntLing = provider === "ant-ling" || baseUrl.includes("api.ant-ling.com");
+    const isCerebras = provider === "cerebras" || baseUrl.includes("cerebras.ai");
     const isDeepSeek = provider === "deepseek" || baseUrl.toLowerCase().includes("deepseek.com");
     const isNonStandard = isNvidia ||
-        provider === "cerebras" ||
-        baseUrl.includes("cerebras.ai") ||
+        isCerebras ||
         provider === "xai" ||
         baseUrl.includes("api.x.ai") ||
         isTogether ||
@@ -1502,11 +1496,13 @@ function detectCompat(model) {
         zaiToolStream: false,
         supportsThinkingTokenBudget: false,
         thinkingTokenBudgetField: undefined,
-        supportsStrictMode: !isMoonshot && !isTogether && !isCloudflareAiGateway && !isNvidia,
+        // OpenAI compatibility alone does not imply strict JSON-schema tool support.
+        supportsStrictMode: false,
         supportsOpenAIGrammarTools: false,
+        supportsMidConvoSystemMessages: false,
+        supportsMidConvoToolAdditions: false,
         cacheControlFormat,
-        sendSessionAffinityHeaders: false,
-        deferredToolsMode: undefined,
+        sendSessionAffinityHeaders: isOpenRouter,
         sessionAffinityFormat: isOpenRouter ? "openrouter" : "openai",
         supportsLongCacheRetention: !(isTogether ||
             isCloudflareWorkersAI ||
@@ -1545,9 +1541,10 @@ function getCompat(model) {
         thinkingTokenBudgetField: model.compat.thinkingTokenBudgetField ?? detected.thinkingTokenBudgetField,
         supportsStrictMode: model.compat.supportsStrictMode ?? detected.supportsStrictMode,
         supportsOpenAIGrammarTools: model.compat.supportsOpenAIGrammarTools ?? detected.supportsOpenAIGrammarTools,
+        supportsMidConvoSystemMessages: model.compat.supportsMidConvoSystemMessages ?? detected.supportsMidConvoSystemMessages,
+        supportsMidConvoToolAdditions: model.compat.supportsMidConvoToolAdditions ?? detected.supportsMidConvoToolAdditions,
         cacheControlFormat: model.compat.cacheControlFormat ?? detected.cacheControlFormat,
         sendSessionAffinityHeaders: model.compat.sendSessionAffinityHeaders ?? detected.sendSessionAffinityHeaders,
-        deferredToolsMode: model.compat.deferredToolsMode ?? detected.deferredToolsMode,
         sessionAffinityFormat: model.compat.sessionAffinityFormat ?? detected.sessionAffinityFormat,
         supportsLongCacheRetention: model.compat.supportsLongCacheRetention ?? detected.supportsLongCacheRetention,
         vllmPriority: model.compat.vllmPriority,

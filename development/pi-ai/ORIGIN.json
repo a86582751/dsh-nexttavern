@@ -2,59 +2,59 @@
   "schemaVersion": 1,
   "package": "dsh-nexttavern-pi-ai",
   "upstreamPackage": "@earendil-works/pi-ai",
-  "upstreamVersion": "0.85.1",
+  "upstreamVersion": "1.3.0",
   "repository": "https://github.com/earendil-works/pi",
   "license": "MIT",
-  "archiveIntegrity": "sha512-+VgVIJDkDO2efYJKEEqvPTH4zmnIaXdAppGbO+vKFA9qy5PdhFiAenuFAkU+oiCSfOC4dMHDyrjdQeL4ZoC5CQ==",
-  "sourceRecovery": "Eight maintained source files are tracked: four were compared byte-for-byte with the official v0.85.1 tag; three additional alpha.7 performance modules and openai-responses.ts were recovered from sourcesContent in the integrity-pinned npm archive, with their original source hashes recorded below.",
+  "archiveIntegrity": "sha512-KaBI8x7q7sPoFUXICNGD9efHzDG+oRNwVvkA9jdIsSQWH1RjFssOlEGsbLtewUPPgCrvmz0l2KTgSLXTyj3acw==",
+  "sourceRecovery": "Maintained upstream sources recovered from sourcesContent in the integrity-pinned Pi AI npm archive.",
   "files": [
     {
       "source": "src/api/google-generative-ai.ts",
       "upstream": "src/api/google-generative-ai.ts",
-      "upstreamSha256": "1395c3f2a90bf701b8b5fc1b6f7de8d323193ed339e07a60630900099a543757"
+      "upstreamSha256": "8383f2ae70dc808c00284d430babd281668bd979ac09ac0369adcff5aa373f0e"
     },
     {
       "source": "src/api/openai-completions.ts",
       "upstream": "src/api/openai-completions.ts",
-      "upstreamSha256": "7c1002a6a17cd081f36a44defea533ea03f65e07477e4ddec49b402760e97df8"
+      "upstreamSha256": "bddb09f395df6d5d29fbab4dd8039f89dea0c58f892dc4c15c73be74fe6e0b7d"
     },
     {
       "source": "src/api/openai-responses.ts",
       "upstream": "src/api/openai-responses.ts",
-      "upstreamSha256": "dea6113f21ab782bac450fc32ac8b8c99d8fd14f41cfe4c124fc6091c03910ed"
+      "upstreamSha256": "63e0662468c5df8f2165d105fbe72625cfdf36fdc0960e48fc2c7f512aaa0386"
     },
     {
       "source": "src/api/openai-responses-shared.ts",
       "upstream": "src/api/openai-responses-shared.ts",
-      "upstreamSha256": "2562ad7497bfe9cf71533b7584400751746b6a563229a615f6e23848780d2bee"
+      "upstreamSha256": "f940a1539a3ca03fbee79b2c848999e0b51c74f7cceb45484d3d52bc2303de3c"
     },
     {
       "source": "src/api/anthropic-messages.ts",
       "upstream": "src/api/anthropic-messages.ts",
-      "upstreamSha256": "9abf35ebe5dbe3a9d7a621c420aa0cbf474eb2ec7c79e1bea8e28966c564b7ab"
+      "upstreamSha256": "a506637463cffd681f50f208e308dac4c979097ff1492df2dd1c73fe28d0f963"
     },
     {
       "source": "src/api/bedrock-converse-stream.ts",
       "upstream": "src/api/bedrock-converse-stream.ts",
-      "upstreamSha256": "b8cff28740f8a549fc5fd2d466980f8900688c01fcad3df96ba68f7eaf4fbaf3"
+      "upstreamSha256": "476ed6f426f50532c922d1dcaa4b01f8aeca43b618483c061e764f3330c2b672"
     },
     {
       "source": "src/api/mistral-conversations.ts",
       "upstream": "src/api/mistral-conversations.ts",
-      "upstreamSha256": "042e8886f68da48b4218726bcbc20ff440510b23dbdbffe5ea9c7fb8a876b762"
+      "upstreamSha256": "c3dc9b9b183817731868d091bcaf2ffc7f13ae2aea127db688a7359341954260"
     },
     {
       "source": "src/api/pi-messages.ts",
       "upstream": "src/api/pi-messages.ts",
-      "upstreamSha256": "c8bbdcaaa30064db24afa8e9b2fbc66f9d4be89149c170e2de94b8705e5830b4"
+      "upstreamSha256": "8808e3f3d4e19fc0e3c292ce0f4bc45dbdf7d1daa6b023eb4f392c5c6040cfe0"
     }
   ],
   "changes": [
     "Relative runtime imports use generated .js paths; strict index safety retains proven bounds",
     "Four terminal protocol conditions stop reading once the final usage/event is received",
-    "Anthropic releases its SSE reader after terminal iteration; cancellation policy remains owned by official alpha.7 adapter",
+    "Anthropic releases its SSE reader after the terminal event, while the adapter owns caller cancellation",
     "Provider overlays project typed controls and use the adapter-configured fetch for Google",
-    "OpenAI Responses projects typed topP, toolChoice, JSON Schema options and response metadata",
+    "OpenAI Responses preserves explicit topP, toolChoice and JSON Schema precedence over model sampling defaults",
     "OpenAI Completions serializes request-scoped ordered input through the NextTavern-owned openai-ordered-input module"
   ],
   "nextTavernFiles": [
@@ -64,7 +64,7 @@
     "repository": "https://github.com/a86582751/pi",
     "baseCommit": "d981de1229ef899957bbe968bc8dcda02a21f477",
     "currentChangesSynced": false,
-    "currentChangesSyncedNote": "The verified fork snapshot predates the maintained Google, OpenAI Completions and Anthropic updates, the OpenAI Responses and ordered-input overlays, and the current package metadata. The NextTavern public source projects these files under development/pi-ai.",
+    "currentChangesSyncedNote": "The listed fork commits record the earlier 0.85.1 history. Current 1.3.0 overlays are tracked in the NextTavern source tree.",
     "previousCompatibilityCommit": "0b1dd4fe31baf343f4a592551056215ca6a12629",
     "branch": "codex/nexttavern-alpha7",
     "compatibilityCommit": "24b38138940509de66e26a511d35db2c2e4d2277",
@@ -108,8 +108,9 @@
     ]
   },
   "hostPatch": {
-    "commit": "c36a83ff6bb95e3f82cf79f9be7c724270a8aa61",
-    "path": "patches/@earendil-works__pi-ai@0.85.1.patch",
-    "changes": "Retain terminal parsing; omit repeated per-delta tool argument JSON parsing across all six official patched providers."
+    "tag": "dsh-v0.2.2-rc.5",
+    "path": "patches/@earendil-works__pi-ai@1.3.0.patch",
+    "sha256": "4e1c90fd00aea42989664504668633033c1962e53c07860901edb4f72d843765",
+    "changes": "Six providers defer parsing tool argument deltas. OpenAI-compatible Gemini also preserves tool-call thought signatures."
   }
 }

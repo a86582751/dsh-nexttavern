@@ -169,7 +169,7 @@ test('product author libraries parse YAML anchors and validate data with real Zo
     const failed=schema.safeParse({hp:-1,tags:['mage']})
     assert.equal(failed.success,false)
     assert.equal(failed.error.issues[0].path[0],'hp')
-    assert.deepEqual({...window.z.core.version},{major:4,minor:6,patch:5})
+    assert.deepEqual({...window.z.core.version},{major:4,minor:6,patch:6})
     assert.equal(window.$.fn.jquery,'3.7.1')
     assert.equal(window._.VERSION,'4.18.1')
   }finally{dom.window.close()}

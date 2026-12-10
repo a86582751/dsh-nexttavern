@@ -8,6 +8,6 @@ import type {ReaderNativeLibraryV1} from '../core/reader-native-document-types.j
 export const READER_NATIVE_DOCUMENT_LIBRARIES:readonly ReaderNativeLibraryV1[]=Object.freeze([
   {name:'jquery@3.7.1',javascript:jquery},
   {name:'lodash@4.18.1',javascript:lodash},
-  {name:'yaml@2.8.1+zod@4.6.5',javascript:authorGlobals},
+  {name:'yaml@2.9.1+zod@4.6.6',javascript:authorGlobals},
   {name:'vue@3.5.45',javascript:vue},
 ])

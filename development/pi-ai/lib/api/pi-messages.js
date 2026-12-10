@@ -12,7 +12,6 @@
 import { appendAssistantMessageDiagnostic, createAssistantMessageDiagnostic } from "../utils/diagnostics.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { headersToRecord, providerHeadersToRecord } from "../utils/headers.js";
-import { parseStreamingJson } from "../utils/json-parse.js";
 import { getProviderEnvValue } from "../utils/provider-env.js";
 export class PiMessagesResponseError extends Error {
     code;
@@ -55,8 +54,8 @@ function createPiMessagesResponseError(model, url, response, body) {
         url: url.toString(),
         status: response.status,
         statusText: response.statusText,
-        error: errorBody?.error,
-        body: errorBody ? undefined : truncateDiagnosticString(body),
+        ...(errorBody?.error === undefined ? {} : { error: errorBody.error }),
+        ...(errorBody ? {} : { body: truncateDiagnosticString(body) }),
         timestampMs: Date.now(),
     });
 }
@@ -286,6 +285,7 @@ export const stream = (model, context, options) => {
                 throw new Error(`${model.provider} response has no body`);
             }
             for await (const piEvent of readPiMessagesEvents(response.body)) {
+                await options?.onProviderStreamEvent?.(piEvent, model);
                 const event = convertEvent(piEvent);
                 eventStream.push(event);
                 if (event.type === "done" || event.type === "error") {

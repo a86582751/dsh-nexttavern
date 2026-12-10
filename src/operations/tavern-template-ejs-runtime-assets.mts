@@ -12,7 +12,7 @@ import {recordSha256} from '../core/roleplay-data.js'
 
 const MODULES=Object.freeze({provider:'dist/index.mjs',worker:'dist/tavern-template-ejs-runtime-worker.mjs'})
 const PINS=Object.freeze({ejs:'3.1.10','quickjs-emscripten-core':'0.32.0',
-  '@jitl/quickjs-wasmfile-release-sync':'0.32.0','@jitl/quickjs-ffi-types':'0.32.0',yaml:'2.8.1',
+  '@jitl/quickjs-wasmfile-release-sync':'0.32.0','@jitl/quickjs-ffi-types':'0.32.0',yaml:'2.9.1',
   'nexttavern-mvu-lodash':'4.18.1'})
 const PACKAGE_DEPENDENCIES={...PINS,'nexttavern-mvu-lodash':'npm:lodash@'+PINS['nexttavern-mvu-lodash']}
 type Role=keyof typeof MODULES

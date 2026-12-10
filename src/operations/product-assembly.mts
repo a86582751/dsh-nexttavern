@@ -9,7 +9,7 @@ import {assembleOwnedDependency,planOwnedDependencyOverlays,regularPackageFiles,
 import {contained as inside} from './public-transaction.mjs'
 import {materializeBundledLibraries,createBundledLibraryAssemblyContext,
   bundledLibraryLockFingerprint,topLevelBundledLibraryVersions,normalizeBundledLibraryMetadata,
-  type BundledLibraryAssemblyContext,type BundledLibraryLock} from './bundled-library-assembly.mjs'
+  type BundledLibraryAssemblyContext,type BundledLibraryLock,type BundledLibraryRuntimeFiles} from './bundled-library-assembly.mjs'
 import {templateEjsRuntimeRecipeV1,materializeTavernTemplateEjsRuntimeDependenciesV1,
   type TavernTemplateEjsRuntimeAssetRecipeV1} from './tavern-template-ejs-runtime-assets.mjs'
 import type {AuthorHostRuntimeAssetRecipeV5} from './author-host-runtime-assets.mjs'
@@ -22,6 +22,7 @@ import type {ReleasedComponentFactory} from './released-component-types.mjs'
 interface ProductPackageRecipe {
   packageArtifact:string
   assembly?:string
+  vendorRuntimeFiles?:BundledLibraryRuntimeFiles
   immutableGeneration?:string
   resources?:{artifact:string;path:string}[]
 }
@@ -138,7 +139,8 @@ export function planDevelopmentAssembly(options:{repo:string;plan:ProductAssembl
     ].find(item=>item.recipe?.packageArtifact===row.packageArtifact)
     const dependencies=ordered(metadata.dependencies??{}).filter(([name])=>!name.startsWith('dsh-nexttavern-'))
     const hasLibraries=dependencies.length>0||Object.keys(rootOwned).length>0
-    const dependencyKey=key({dependencies,rootOwned:ordered(rootOwned),platforms:hasLibraries?plan.product.bundlePlatforms:undefined,
+    const dependencyKey=key({dependencies,rootOwned:ordered(rootOwned),vendorRuntimeFiles:row.vendorRuntimeFiles,
+      platforms:hasLibraries?plan.product.bundlePlatforms:undefined,
       pins:hasLibraries?dependencies.map(([name])=>[name,plan.product.bundleLibraries?.[name]]):undefined,
       lock:hasLibraries&&sdkRecipe?lock(sdkRecipe.lockArtifact,Object.fromEntries(dependencies)):undefined,
       special:special?{dependencies:ordered(special.recipe!.dependencies),lock:lock(special.recipe!.lockArtifact,special.recipe!.dependencies),
@@ -538,6 +540,7 @@ export function assembleProductPackage(options: ProductPackageAssemblyOptions) {
     // taken, so a later relink cannot borrow an ancestor or run SDK hooks.
     const closure=materializeBundledLibraries({libraryRoot: options.libraryRoot ?? '', moduleRoot: inside(output, 'node_modules'),
       context: options.libraryContext,
+      runtimeFiles: row.vendorRuntimeFiles,
       lockFile: inside(repo, artifact(rootRecipe!.lockArtifact).source), libraries: ownedRootLibraries,
       admit: options.admitVendoredFile ?? (() => {throw Error('Owned SDKs require public vendor admission')})})
     save(path.join(output,'package.json'),normalizeBundledLibraryMetadata(pkg,topLevelBundledLibraryVersions(closure.packages)))

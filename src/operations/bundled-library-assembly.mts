@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url'
 type Versions = Record<string, string>
 interface Metadata {
   name: string; version: string
+  type?: string
   main?: string; module?: string; types?: string; typings?: string; exports?: unknown; bin?: unknown
   dependencies?: Versions; optionalDependencies?: Versions; peerDependencies?: Versions
   peerDependenciesMeta?: Record<string, {optional?: boolean}>
@@ -20,6 +21,12 @@ interface LockEntry extends Partial<Metadata> {
 export interface BundledLibraryLock {
   lockfileVersion?:number
   packages?:Record<string,LockEntry>
+}
+export interface BundledLibraryRuntimeFiles {
+  omitSourceMaps: true
+  omitSourceTrees: readonly string[]
+  bundleEsModules?: readonly string[]
+  omitOptionalPeers?: readonly {package: string; peer: string}[]
 }
 interface PackageReceipt {
   name: string; version: string
@@ -215,6 +222,72 @@ function declaredEntry(metadata: Metadata, file: string): boolean {
     && new RegExp('^' + target.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$').test(file)))
 }
 
+/** Only the direct ESM import/default export map is packed. One graph is
+ * required for package-level state shared by different public entries. */
+function bundlePublishedEsModules(
+  item: PlannedPackage, lockFile: string, lock: BundledLibraryLock, admit: Admission,
+): readonly AdmittedFile[] {
+  const metadata = item.metadata
+  const unsupported = () => Error('Unsupported bundled ESM exports: ' + item.relative)
+  if (metadata.type !== 'module' || !metadata.exports || typeof metadata.exports !== 'object'
+    || Array.isArray(metadata.exports) || metadata.bin !== undefined || !Object.hasOwn(metadata.exports, '.')) {
+    throw unsupported()
+  }
+  const entries = new Set<string>()
+  for (const [name, conditions] of Object.entries(metadata.exports)) {
+    if ((name !== '.' && !name.startsWith('./')) || name.includes('*') || !conditions
+      || typeof conditions !== 'object' || Object.keys(conditions).length !== 2
+      || !('import' in conditions) || !('default' in conditions)
+      || typeof conditions.import !== 'string' || conditions.default !== conditions.import
+      || !conditions.import.startsWith('./') || !conditions.import.endsWith('.mjs') || conditions.import.includes('*')) {
+      throw unsupported()
+    }
+    entries.add(relativeFile(conditions.import.slice(2)))
+  }
+  if ([metadata.main, metadata.module].some(file => file && !entries.has(file.replace(/^\.\//, '')))) {
+    throw unsupported()
+  }
+
+  const original = new Map(item.files.map(file => [file.path, file]))
+  for (const entry of entries) {
+    if (!original.has(entry)) throw Error('Bundled ESM entry was not admitted: ' + item.relative + '/' + entry)
+  }
+  const esbuild = createRequire(lockFile)('esbuild') as typeof import('esbuild')
+  if (esbuild.version !== '0.24.2' || lock.packages?.['node_modules/esbuild']?.version !== esbuild.version) {
+    throw Error('Bundled ESM compiler differs from its pinned lock')
+  }
+  const outdir = path.join(item.source, '_nexttavern_esm_output')
+  const bundle = esbuild.buildSync({
+    absWorkingDir: item.source, entryPoints: [...entries].map(file => './' + file), outbase: item.source, outdir,
+    bundle: true, splitting: true, format: 'esm', platform: 'neutral', packages: 'external',
+    write: false, metafile: true, tsconfigRaw: {compilerOptions: {}},
+    minifyWhitespace: true, legalComments: 'none',
+    outExtension: {'.js': '.mjs'}, chunkNames: '_chunks/[name]-[hash]',
+    logOverride: {'unsupported-dynamic-import': 'error', 'unsupported-require-call': 'error'},
+  })
+  if (Object.values(bundle.metafile.outputs).some(output => output.imports.some(edge => edge.external))) {
+    throw Error('Bundled ESM graph has an external import: ' + item.relative)
+  }
+  for (const source of Object.keys(bundle.metafile.inputs)) {
+    const file = relativeFile(slash(source))
+    if (!file.endsWith('.mjs') || !original.delete(file)) {
+      throw Error('Bundled ESM input was not admitted: ' + item.relative + '/' + file)
+    }
+  }
+  for (const output of bundle.outputFiles) {
+    const file = relativeFile(slash(path.relative(outdir, output.path)))
+    const bytes = Buffer.from(output.contents)
+    if (original.has(file) || !admit(file, bytes)) {
+      throw Error('Bundled ESM output was not admitted: ' + item.relative + '/' + file)
+    }
+    original.set(file, {path: file, bytes, sha256: digest(bytes)})
+  }
+  for (const entry of entries) {
+    if (!original.has(entry)) throw Error('Bundled ESM output lost its entry path: ' + item.relative + '/' + entry)
+  }
+  return [...original.values()].sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0)
+}
+
 /**
  * All graph/file/target checks finish before copying. The caller owns candidate
  * cleanup if a filesystem write fails; source and lock are never modified.
@@ -224,6 +297,7 @@ export function materializeBundledLibraries(options: {
   libraryRoot: string; moduleRoot: string; lockFile: string; libraries: Versions
   admit: Admission
   context?: BundledLibraryAssemblyContext
+  runtimeFiles?: BundledLibraryRuntimeFiles
 }): {packages: PackageReceipt[]} {
   const libraryRoot = fs.realpathSync(options.libraryRoot)
   const moduleRoot = outputRoot(options.moduleRoot)
@@ -300,6 +374,9 @@ export function materializeBundledLibraries(options: {
       if (typeof requirement !== 'string' || !semver.validRange(requirement)) {
         throw Error('Unsupported bundled library requirement: ' + name + ' -> ' + dependency)
       }
+      if (kind === 'optional-peer' && options.runtimeFiles?.omitOptionalPeers?.some(
+        edge => edge.package === metadata.name && edge.peer === dependency,
+      )) return
       const candidates = locations(source, dependency)
       for (const candidate of candidates) {
         const directory = contained(libraryRoot, candidate)
@@ -392,7 +469,16 @@ export function materializeBundledLibraries(options: {
       admitted = files
       input.admitted.set(options.admit, admitted)
     }
-    item.files = admitted
+    const runtimeFiles = options.runtimeFiles
+    item.files = runtimeFiles ? admitted.filter(({path: file}) => {
+      const isSourceMap = /\.(?:[cm]?js|[cm]?ts)\.map$/.test(file)
+      const isSourceTree = file.startsWith('src/') && runtimeFiles.omitSourceTrees.includes(item.metadata.name)
+      if (!isSourceMap && !isSourceTree) return true
+      return LICENSE.test(path.posix.basename(file)) || declaredEntry(item.metadata, file)
+    }) : admitted
+    if (runtimeFiles?.bundleEsModules?.includes(item.metadata.name)) {
+      item.files = bundlePublishedEsModules(item, lockFile, lock, options.admit)
+    }
     if (!item.files.some(file => file.path === 'package.json')) throw Error('Bundled package metadata was not published: ' + item.relative)
     const target = contained(moduleRoot, item.relative)
     for (const file of item.files) {

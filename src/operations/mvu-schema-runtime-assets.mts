@@ -154,7 +154,7 @@ export async function buildMvuSchemaRuntimeAssets(options:{
       if(row.packageName!=='nexttavern-mvu-196-core'||row.version!=='0.196.0-d03b7dc8'
         ||row.globalName!=='NextTavernMvu196'||row.output!=='assets/mvu-196.js'
         ||row.licenseOutput!=='assets/LICENSE.mvu-196'||!row.licenseArtifacts.length)throw Error('SCHEMA_ASSET_GUEST_INVALID')
-      for(const [name,version] of Object.entries({json5:'2.2.3',jsonrepair:'3.13.2',klona:'2.0.6',mathjs:'12.4.1',yaml:'2.8.1'})) {
+      for(const [name,version] of Object.entries({json5:'2.2.3',jsonrepair:'3.13.2',klona:'2.0.6',mathjs:'12.4.1',yaml:'2.9.1'})) {
         const metadata=JSON.parse(fs.readFileSync(inside(libraryRoot,name+'/package.json'),'utf8'))
         if(metadata.name!==name||metadata.version!==version||lock.packages?.['node_modules/'+name]?.version!==version)
           throw Error('SCHEMA_ASSET_GUEST_VERSION_INVALID')
