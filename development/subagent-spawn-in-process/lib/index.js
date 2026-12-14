@@ -37,6 +37,11 @@ class SpawnInProcessProvider {
     };
     // Context contract: a spawned child starts fresh — it never sees the parent conversation.
     inheritsParentContext = false;
+    // The host admits a provider that either implements `start` or declares
+    // continuable creation. This one contributes a continuable creation spec, so
+    // the declaration is the truth the registry reads; a Harness before 0.3 read
+    // the same fact from `prepareContinuable` being present.
+    continuable = true;
     constructor(name) {
         this.name = name;
     }

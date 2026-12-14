@@ -1,15 +1,31 @@
 // Generated from runtime/alpha3/compat/llm-deepseek-account/src/index.ts; edit the TypeScript source.
+import { isVolatile } from '@deepseek-ai/cosmokit';
 import { ACCOUNT_QUOTA_EXCEEDED_CODE, LlmError, QUOTA_EXCEEDED_CODE } from 'dsh-nexttavern-native-llm';
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment';
-import { registerDeepSeekProvider, catalogModelInfo } from 'dsh-nexttavern-native-llm-deepseek';
-import { Config, plainAccountOptions, resolveAccountOptions } from '@deepseek-ai/dsh-llm-deepseek-account';
+import { resolveAdapterOptions } from '@deepseek-ai/dsh-llm-deepseek';
+import { registerDeepSeekProvider, catalogModelInfo, } from 'dsh-nexttavern-native-llm-deepseek';
+import { Config } from '@deepseek-ai/dsh-llm-deepseek-account';
 export { Config } from '@deepseek-ai/dsh-llm-deepseek-account';
 export const name = 'llm-deepseek-account';
 export const inject = ['llm'];
 const PROVIDER = 'deepseek-account';
+/**
+ * Read the current value behind every reference of a validated configuration.
+ * Harness 0.3 keeps its account wrapper private and exposes the shared Messages
+ * resolution from @deepseek-ai/dsh-llm-deepseek, so this provider flattens its
+ * own configuration and hands the protocol inputs to that shared surface. The
+ * account route owns no model catalog of its own: discovery follows whatever
+ * the resolved connection declares.
+ */
+function plainAccountOptions(config) {
+    return Object.fromEntries(Object.entries(config).map(([key, value]) => [key, isVolatile(value) ? value.get() : value]));
+}
 export function apply(ctx, config) {
     const environment = launchEnvironmentOf(ctx);
-    const options = () => resolveAccountOptions(plainAccountOptions(config), environment).protocol;
+    const options = () => {
+        const { modelsTimeoutMs: _timeout, modelsMaxAgeMs: _maxAge, ...protocol } = plainAccountOptions(config);
+        return resolveAdapterOptions(protocol, environment);
+    };
     options();
     const resolveAuth = async (connection) => {
         const account = ctx.get('deepseekAccount');

@@ -98,14 +98,21 @@ import { ApiSessionAgentController, inspectApiSession, } from './agent.js';
 import { SessionCommandController } from './commands.js';
 import { SessionControlController } from './control.js';
 import { SessionHistoryController } from './history.js';
-import { SessionFileReferences } from '@deepseek-ai/dsh-api-session-controller';
+import * as sessionControllerHost from '@deepseek-ai/dsh-api-session-controller';
 import { ApiSessionList } from './list.js';
 import { buildModelCatalog, hasProviderApiKey } from './catalog.js';
 import { SessionSkillCatalog } from '@deepseek-ai/dsh-api-session-controller';
 import { SessionMediaReferences } from './media-references.js';
 import { ArchivedSessionGate } from './archived-session-gate.js';
 export { ApiSessionNotFound } from './agent.js';
-export { SessionFileReferences, SessionSkillCatalog } from '@deepseek-ai/dsh-api-session-controller';
+export { SessionSkillCatalog } from '@deepseek-ai/dsh-api-session-controller';
+/**
+ * Harness 0.3 folds authenticated file reads into the controller's own
+ * `/api/file` handler and no longer exports this plugin. This product serves the
+ * media route itself (see ./media-references.js); mount the host plugin only on
+ * releases that still provide it, so a 0.2 host keeps that remote surface.
+ */
+export const SessionFileReferences = sessionControllerHost.SessionFileReferences;
 const archivePurgeRefusals = new Set([
     'ARCHIVE_PURGE_NOT_ARCHIVED',
     'ARCHIVE_PURGE_UNAVAILABLE',
@@ -267,7 +274,8 @@ let SessionController = (() => {
             this.revealPath = internals.revealPath ?? revealNativePath;
             this.canOpenPath = internals.canOpenPath
                 ?? (() => config.nativeOpen ?? (internals.openPath !== undefined || canOpenNativePath()));
-            ctx.plugin(SessionFileReferences);
+            if (SessionFileReferences !== undefined)
+                ctx.plugin(SessionFileReferences);
             ctx.plugin(SessionMediaReferences);
             ctx.plugin(SessionSkillCatalog);
             // An archived Session, or a subagent descendant of one, runs no model step

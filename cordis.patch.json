@@ -57,7 +57,6 @@
   },
   {
     "id": "session",
-    "name": "@deepseek-ai/dsh-session",
     "disabled": {
       "__jsExpr": "(() => {\n  const anchor = process.getBuiltinModule(\"node:path\").join(ctx.profileContext.dir, \"package.json\");\n  const require = process.getBuiltinModule(\"node:module\").createRequire(anchor);\n  return require(\"dsh-nexttavern/entry-policy\").nativeProviderDisabled(ctx);\n})()"
     }
@@ -152,6 +151,9 @@
             {
               "id": "session",
               "original": "@deepseek-ai/dsh-session",
+              "originalAliases": [
+                "@deepseek-ai/dsh-session-store"
+              ],
               "replacement": "dsh-nexttavern-native-session"
             },
             {

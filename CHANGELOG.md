@@ -4,6 +4,21 @@
 
 本页合并重复流水，保留用户可见变化、迁移要求和验证限制。完整清理前记录见 [2026-10-24 历史快照](https://github.com/a86582751/dsh-nexttavern/blob/d84a35c41189846faaca5643a88a1949fcff776d/CHANGELOG.md)，可追溯原始测试数字、失败记录和候选演变。
 
+## 2026-12-14
+
+### 兼容 DeepSeek Harness 0.3.0-rc.1（未发布）
+
+- 修复 Harness 0.3 下插件整体无法激活的问题。Harness 0.3 把 `session` 行从 `@deepseek-ai/dsh-session` 改名为 `@deepseek-ai/dsh-session-store`，且 `@deepseek-ai/cordis-plugin-include` 1.2 会跳过名称不符的补丁。`cordis.patch.json` 改为按行 id 打补丁，并在 provider 声明里增加 `originalAliases`，产品按实际行名做设置映射与原样恢复；两个 Harness 版本共用同一份补丁。
+- 修复子智能体注册被拒的问题。Harness 0.3 的 `registerProvider` 要求 provider 声明 `continuable` 或实现 `start`，进程内 `spawn` provider 补上该声明（0.2 读的是 `prepareContinuable` 是否存在，语义相同）。
+- 修复三个可替换包在 0.3 下无法导入的问题。会话控制器仅在宿主仍导出时挂载 `SessionFileReferences`，媒体引用始终由自身的 `/api/file` 提供；DeepSeek 适配层不再转出 0.3 已收回的 `DEFAULT_REQUEST_IMAGE_MAX_BYTES`、`resolveRequestImageMaxBytes`；API-key 与账号两条路由改用公开的共享 Messages 解析，凭证引用和模型目录各自由该路由持有。
+- 验证范围：在 0.3.0-rc.1 Web profile 上完成真实加载与替换行接管，`/api/roleplay/conversations`、`/userinfo`、`/personas`、`/skin` 返回正常，浏览器端酒馆页面与侧栏入口渲染成功；`npm run check -- types` 与受影响的 33 个产品入口、预设与会话历史用例通过。0.2.2-rc.5 仅做类型与编译检查，未再跑真实 Host；`quality-runner` 用例在 Windows 上为既存失败，与本次改动无关。
+
+### Harness 0.3.0-rc.1 compatibility (unreleased)
+
+- Fixed total activation failure on Harness 0.3. Harness 0.3 renames the `session` row from `@deepseek-ai/dsh-session` to `@deepseek-ai/dsh-session-store`, and `@deepseek-ai/cordis-plugin-include` 1.2 skips a patch whose name disagrees with the row. The bundle now patches by row id and declares `originalAliases`, so settings mapping and native restoration follow the row the composition actually declares.
+- Fixed subagent registration: Harness 0.3 requires a provider to declare `continuable` or implement `start`. The in-process `spawn` provider declares it, matching what 0.2 inferred from `prepareContinuable`.
+- Fixed three replacements that no longer imported: the session controller stops mounting the removed `SessionFileReferences` (it already serves `/api/file`), the DeepSeek adapter stops re-exporting names 0.3 withdrew, and the API-key and account routes use the now-public shared Messages resolution while each route keeps its own credential reference and catalog.
+
 ## 2026-12-10
 
 ### 桌面稳定性开发（未发布）

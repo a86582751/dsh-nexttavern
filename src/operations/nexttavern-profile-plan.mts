@@ -6,7 +6,8 @@ import {NEXTTAVERN_BUNDLE} from './nexttavern-lifecycle.mjs'
 
 type ProfileReader = Pick<typeof import('@deepseek-ai/dsh-app-boot'),
   'loadProfileDirectory' | 'readProfilePatches' | 'composeEntries'>
-export interface ProviderIdentity {id: string; module: string}
+/** A replaced row id plus every official module name a supported Harness may declare for it. */
+export interface ProviderIdentity {id: string; modules: readonly string[]}
 export interface ProviderIntent {
   /** Exact nesting is retained: an inactive parent must not be bypassed. */
   path: readonly string[]
@@ -80,8 +81,9 @@ export function captureNextTavernProfilePlan(context: ProfileContext, api: Profi
     provider(identity: ProviderIdentity): ProviderIntent | undefined {
       const intent = find(originalRows, identity.id)
       if (!intent) return undefined
-      if (intent.row.name !== identity.module) {
-        throw Error(`Provider row ${identity.id} belongs to ${intent.row.name}, expected ${identity.module}`)
+      const declared = String(intent.row.name)
+      if (!identity.modules.includes(declared)) {
+        throw Error(`Provider row ${identity.id} belongs to ${declared}, expected ${identity.modules.join(' or ')}`)
       }
       return freeze(intent)
     },
