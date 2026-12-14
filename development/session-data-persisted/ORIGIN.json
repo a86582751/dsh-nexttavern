@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "package": "dsh-nexttavern-native-session-data-persisted",
+  "upstreamPackage": "@deepseek-ai/dsh-session-data-persisted",
+  "upstreamVersion": "0.3.0-rc.1",
+  "repository": "https://github.com/deepseek-ai/deepseek-harness",
+  "license": "MIT",
+  "changes": [
+    "checkSessionLog validates the official envelope on shaped copies and returns the original events",
+    "validateSessionLog replays the log through dsh-nexttavern-native-session, which accepts programmatic assistant sources"
+  ]
+}
