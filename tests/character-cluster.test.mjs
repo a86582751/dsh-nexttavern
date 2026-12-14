@@ -4,7 +4,7 @@ import {installSchemaTestDependencies} from './mvu-schema-test-dependencies-fixt
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 
-const removeOwnedNativeDependencies=await installOwnedNativeTestDependencies(['session','llm','agent-loop'])
+const removeOwnedNativeDependencies=await installOwnedNativeTestDependencies(['session','session-format','llm','agent-loop'])
 afterNativeDependencies(removeOwnedNativeDependencies)
 afterNativeDependencies(installSchemaTestDependencies())
 const {createCharacterCluster,characterInput,clusterRoute,clusterSettings,CHARACTER_PERSONA}=await import('../lib/core/character-cluster.js')

@@ -141,7 +141,8 @@ export async function installOwnedNativeTestDependencies(units:readonly string[]
   let plan:any
   let textImports:Record<string,string>|undefined
   const hooks=registerHooks({resolve(specifier,context,next) {
-    if(context.parentURL?.startsWith(generated)&&specifier.startsWith('dsh-nexttavern-native-')) {
+    if(context.parentURL?.startsWith(generated)&&(specifier.startsWith('dsh-nexttavern-native-')
+      ||specifier==='dsh-nexttavern-session-format'||specifier.startsWith('dsh-nexttavern-session-format/'))) {
       return {url:pathToFileURL(packages.require.resolve(specifier)).href,shortCircuit:true}
     }
     if(readerLibraries&&context.parentURL===libraryImporter) {
