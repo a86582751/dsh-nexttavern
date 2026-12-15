@@ -192,7 +192,12 @@ export class ClientSessions {
         if (this.closed)
             throw new Error('Session Controller is disposed');
         const id = this.manager.resolveTarget(target);
-        const reference = this.retainScope(id, source);
+        // Older Tavern views predate facet options. A gateway or background
+        // reader may keep the binding alive without owning a conversation.
+        const conversation = options.facets === undefined
+            ? ['mainView', 'nexttavernSideChat', 'sidebarChat', 'sidebarView'].includes(source)
+            : options.facets.conversation === true;
+        const reference = this.retainScope(id, source, conversation);
         try {
             reference.attachOpening(this.manager.get(id).open(), signal);
             return reference;
@@ -412,10 +417,15 @@ export class ClientSessions {
     binding(id) {
         return this.scopes.get(id)?.binding;
     }
-    retainScope(id, source) {
+    retainScope(id, source, conversation = false) {
         const record = this.scopes.get(id) ?? this.materializeScope(id);
+        const facets = (delta) => {
+            const views = (record.retention.retainedFacets?.conversation ?? 0) + (conversation ? delta : 0);
+            return views > 0 ? { retainedFacets: Object.freeze({ conversation: views }) } : {};
+        };
         const previous = record.retention;
         record.retention = Object.freeze({
+            ...facets(1),
             referenceCount: previous.referenceCount + 1,
             retainedBy: freezeRetainedBy({ ...previous.retainedBy, [source]: (previous.retainedBy[source] ?? 0) + 1 }),
         });
@@ -427,7 +437,7 @@ export class ClientSessions {
             const retainedBy = sourceCount > 1 ? { ...otherSources, [source]: sourceCount - 1 } : otherSources;
             record.retention = count === 0
                 ? EMPTY_RETAIN_INFO
-                : Object.freeze({ referenceCount: count, retainedBy: freezeRetainedBy(retainedBy) });
+                : Object.freeze({ ...facets(-1), referenceCount: count, retainedBy: freezeRetainedBy(retainedBy) });
             if (count === 0)
                 this.retireScope(id, record);
             else

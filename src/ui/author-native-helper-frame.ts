@@ -849,6 +849,19 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     REASONING_TOKEN_RECEIVED_FULLY:'js_reasoning_token_received_fully',REASONING_TOKEN_RECEIVED_INCREMENTALLY:'js_reasoning_token_received_incrementally'}
   Object.assign(realm,api)
   realm.TavernHelper=api
+  const installToastr=()=>{
+    if(realm.toastr!=null)return
+    let toastId=0
+    const notify=(level:string)=>(message:unknown,title?:unknown)=>{
+      if(!active)return
+      const id=++toastId
+      send({op:'toast',level,id,message:String(message??'').slice(0,2000),title:String(title??'').slice(0,200)})
+      return id
+    }
+    const remove=(id?:number)=>{if(active)send({op:'toast-remove',id})}
+    realm.toastr={success:notify('success'),info:notify('info'),warning:notify('warning'),
+      error:notify('error'),clear:remove,remove}
+  }
   async function loadSource():Promise<void> {
     layout=createLayout(document,layoutConfig,height)
     // Helper Source is a module in TavernHelper. Each descriptor therefore has
@@ -861,6 +874,7 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       element.textContent=library.javascript
       document.head.appendChild(element)
     }
+    installToastr()
     for(const source of scripts){
       if(!active)return
       const url=URL.createObjectURL(new Blob([source.javascript],{type:'text/javascript'}));sourceUrls.push(url)
@@ -1231,6 +1245,39 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
   }
   const send=(message:object)=>ports.port1.postMessage(message)
   const current=()=>active&&options.current()
+  // Helpers may run in hidden iframes. Render only this binding's notices in
+  // the visible owner, using text and a fixed lifetime.
+  const toasts=new Map<number,{node:HTMLElement;timer:number}>()
+  let toastRegion:HTMLElement|undefined
+  const removeToast=(id:number)=>{
+    const toast=toasts.get(id)
+    if(!toast)return
+    view.clearTimeout(toast.timer);toast.node.remove();toasts.delete(id)
+    if(!toasts.size){toastRegion?.remove();toastRegion=undefined}
+  }
+  const clearToasts=()=>{for(const id of toasts.keys())removeToast(id)}
+  const toastColors=new Map([['success','#17633f'],['info','#23577b'],['warning','#80541d'],['error','#942f3a']])
+  const showToast=(data:{id:number;level:string;message:string;title:string})=>{
+    const color=toastColors.get(data.level)
+    if(!color||!Number.isSafeInteger(data.id)||data.id<1||
+      typeof data.message!=='string'||typeof data.title!=='string')return
+    removeToast(data.id)
+    if(toasts.size>=4)removeToast(toasts.keys().next().value!)
+    const doc=outer.ownerDocument
+    if(!toastRegion){
+      toastRegion=doc.createElement('div')
+      toastRegion.className='nexttavern-author-toasts'
+      toastRegion.style.cssText='position:fixed;inset:1rem 1rem auto auto;z-index:10000;pointer-events:none;display:grid;gap:.5rem;max-width:min(24rem,calc(100vw - 2rem))'
+      outer.appendChild(toastRegion)
+    }
+    const node=doc.createElement('div')
+    node.setAttribute('role',data.level==='error'?'alert':'status')
+    node.style.cssText='padding:.65rem .9rem;border-radius:.4rem;color:white;white-space:pre-wrap;overflow-wrap:anywhere;max-height:20vh;overflow:hidden'
+    node.style.backgroundColor=color
+    node.textContent=[data.title.slice(0,200),data.message.slice(0,2000)].filter(Boolean).join('\n')
+    toastRegion.appendChild(node)
+    toasts.set(data.id,{node,timer:view.setTimeout(()=>removeToast(data.id),5000)})
+  }
   const reportFailure=(code:string,impact:RoleplayExtensionFailureV1['impact'],location?:{line?:number;column?:number})=>{
     if(impact==='partial'&&['AUTHOR_GENERATION_CANCELLED','AUTHOR_NATIVE_INVOCATION_ABORTED','ABORTED'].includes(code))return
     if(code==='AUTHOR_NATIVE_BINDING_REVOKED')impact='story-paused'
@@ -1299,6 +1346,11 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
       mounted=undefined
       send({op:'layout-config',revision:layoutRevision,config:layoutConfig()})}
     else if(data.op==='source-error'){reportFailure(data.code,'story-paused');rejectStarted(Error(data.code));options.failed?.(data.code)}
+    else if(data.op==='toast')showToast(data)
+    else if(data.op==='toast-remove'){
+      if(data.id===undefined)clearToasts()
+      else if(Number.isSafeInteger(data.id))removeToast(data.id)
+    }
     else if(data.op==='layout-height'){
       if(data.revision!==layoutRevision){send({op:'layout-height-ack',id:data.id,error:'AUTHOR_NATIVE_LAYOUT_SUPERSEDED'});return}
       if(frame)frame.style.height=`${Math.ceil(data.height)}px`
@@ -1385,7 +1437,7 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
     retireFilterCallbacks:ids=>{if(current())send({op:'retire-filters',ids})},
     async invokeMvuHook(invocation,signal){await control('flush-preset',{},signal)
       return control('invoke-mvu-hook',{invocation},signal) as Promise<AuthorNativeHelperMvuHookResultV1>},
-    dispose(){if(!active)return;active=false;eventEndpoint?.dispose();abort.abort();unsubscribeLayout?.();ports.port1.close();ports.port2.close();sceneChild?.dispose();frame?.remove()
+    dispose(){if(!active)return;active=false;clearToasts();eventEndpoint?.dispose();abort.abort();unsubscribeLayout?.();ports.port1.close();ports.port2.close();sceneChild?.dispose();frame?.remove()
       rejectStarted(Error('AUTHOR_NATIVE_BINDING_REVOKED'))
       for(const entry of controls.values())entry.reject(Error('AUTHOR_NATIVE_BINDING_REVOKED'))
       controls.clear();lostAcknowledgement ||= writes.size>0
