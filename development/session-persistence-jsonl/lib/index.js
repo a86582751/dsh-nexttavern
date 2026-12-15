@@ -235,10 +235,11 @@ class JsonlSessionPersistence extends SessionPersistence {
     /**
      * Create a new stored session and take its write ownership. The session is
      * visible to this process immediately; the physical artifact appears on the
-     * first append or flush.
+     * first append or flush. A supplied fork history is durable before this
+     * call resolves.
      * @param header - the immutable header to store; must be losslessly
      *   JSON-serializable with a non-negative safe-integer `createdAt`.
-     * @param options - optional cancellation.
+     * @param options - optional cancellation, inherited cut and fork history.
      * @returns the owned write handle.
      */
     async create(header, options) {
@@ -259,7 +260,27 @@ class JsonlSessionPersistence extends SessionPersistence {
         // before its first log bytes publish (ensureLease); an unmaterialized
         // session leaves no filesystem footprint at all.
         this.tracker.registerCreated(snapshot, inheritedEventCount);
-        return this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, 'write', { cursor: 0, materialized: false, inheritedEventCount }));
+        const handle = this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, 'write', { cursor: 0, materialized: false, inheritedEventCount }));
+        const seed = options?.parentSource?.events;
+        if (seed === undefined)
+            return handle;
+        const writeOptions = options?.signal === undefined ? undefined : { signal: options.signal };
+        try {
+            if (seed.length === 0)
+                await handle.flush(writeOptions);
+            else
+                await handle.append(seed, writeOptions);
+            return handle;
+        }
+        catch (error) {
+            try {
+                await handle.close();
+            }
+            catch (closeError) {
+                throw new AggregateError([error, closeError], 'Fork creation and handle cleanup failed');
+            }
+            throw error;
+        }
     }
     /**
      * Open an existing stored session for `read` or single-writer `write`.

@@ -616,7 +616,7 @@ export class JsonlBackendTracker {
     })
     ctx.on('session/flush', (session: Session) => {
       const writer = this.writers.get(session.id)
-      if (writer === null || writer === undefined) return undefined
+      if (writer === null || writer === undefined) return false
       return (async () => {
         await writer.drainLive()
         await writer.flush()

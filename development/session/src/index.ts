@@ -95,7 +95,7 @@ declare module '@deepseek-ai/cordis' {
      * @dshScopeScan unsupported
      * @mode parallel
      */
-    'session/flush'(this: Scoped<Session>, session: Session): Promise<void> | void
+    'session/flush'(this: Scoped<Session>, session: Session): Promise<void | false> | void | false
   }
 }
 
@@ -452,6 +452,7 @@ interface SessionEntry {
   readonly session: Session
   readonly carrier: Scoped<Session>
   readonly emitCtx: Context
+  readonly dataService: () => SessionDataBridge | undefined
   announced: boolean
   announcing: boolean
   appending: boolean
@@ -461,6 +462,57 @@ interface SessionEntry {
 
 /** Store attachment for the append path; module-private to keep Session store-agnostic publicly. */
 const attachments = new WeakMap<Session, SessionEntry>()
+
+interface SessionDataBridge {
+  getState(view: object, key: string): unknown
+  getStates(view: object, keys?: readonly string[]): unknown
+  create(id: SessionId, meta: CreateSessionOptions['meta'], options: CreateSessionOptions): Promise<{
+    flush(): Promise<void>
+    close(): Promise<void>
+  }>
+}
+
+// rc.2 indexes projection cells by view identity. Keep the live log as the
+// sole event owner and expose only reads, even when the log grows.
+function sessionDataView(session: Session) {
+  function service() {
+    const data = attachments.get(session)?.dataService()
+    if (!data) throw new Error('Session data service unavailable')
+    return data
+  }
+  const view = Object.freeze({
+    header: session.header,
+    inheritedEventCount: session.inheritedEventCount,
+    get seq() { return session.seq },
+    get isEmpty() { return session.seq === 0 },
+    eventAt: session.eventAt.bind(session),
+    snapshotEvents: session.snapshotEvents.bind(session),
+    readEvents: session.readEvents.bind(session),
+    getState(key: string): unknown { return service().getState(view, key) },
+    getStates(keys?: readonly string[]): unknown { return service().getStates(view, keys) },
+    async fork(childId: SessionId, { at, meta }: { at: SessionSeq, meta?: CreateSessionOptions['meta'] }) {
+      const events = session.snapshotEvents()
+      if (events[at]?.seq !== at) throw new SessionForkError('Invalid fork boundary', 'INVALID_BOUNDARY')
+      // This store has no persisted cursor. Supply the full prefix instead
+      // of referencing a parent range that may still be waiting to flush.
+      const child = await service().create(childId, {
+        ...(session.header.cwd === undefined ? {} : { cwd: session.header.cwd }),
+        parentSession: session.id, ...meta, isSeeded: true,
+      }, {
+        seed: buildForkSeed(events, at), inheritedEventCount: SessionLogOffset(at + 1),
+      })
+      try {
+        await child.flush()
+      } catch (error: unknown) {
+        try { await child.close() }
+        catch (closeError: unknown) { throw new AggregateError([error, closeError], 'Fork creation and data cleanup failed') }
+        throw error
+      }
+      return child
+    },
+  })
+  return view
+}
 
 /**
  * An event-sourced session: an append-only log of {@link SessionEvent}s.
@@ -657,6 +709,15 @@ export class Session {
 
   /** Cached immutable full snapshot of the private append-only log. */
   private eventsSnapshot: readonly SessionEvent[] | undefined
+
+  private dataView?: ReturnType<typeof sessionDataView>
+  readonlyView() {
+    return this.dataView ??= sessionDataView(this)
+  }
+
+  async readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset) {
+    return this.snapshotEvents(fromSeq, toSeqExclusive)
+  }
 
   /**
    * Return the immutable event stored at one exact sequence number.
@@ -1056,6 +1117,7 @@ export class SessionForkError extends Error {
  */
 export class SessionStore extends Service {
   private store = new Map<SessionId, SessionEntry>()
+  private dataService: SessionDataBridge | undefined
   private counter = 0
   private readonly projections: SessionMessageProjection[] = []
 
@@ -1083,10 +1145,16 @@ export class SessionStore extends Service {
 
   constructor(ctx: Context) {
     super(ctx, 'sessions')
+    ctx.inject(['sessionData'], dataCtx => {
+      const data = (dataCtx as Context & { sessionData: SessionDataBridge }).sessionData
+      this.dataService = data
+      return () => { if (this.dataService === data) this.dataService = undefined }
+    })
     ctx.inject(['typert'], (typeCtx) => {
       typeCtx.typert.lookups.register('session', {
         parameter: 'session',
         wire: 'sessionId',
+        resource: 'session',
         hostTypeSymbol: '@deepseek-ai/dsh-session#Session',
         wireTypeSymbol: '@deepseek-ai/dsh-session/types#SessionId',
         resolve: sessionId => this.get(sessionId),
@@ -1226,6 +1294,7 @@ export class SessionStore extends Service {
       session,
       carrier,
       emitCtx: this.ctx,
+      dataService: () => this.dataService,
       announced: false,
       announcing: false,
       appending: false,
@@ -1320,7 +1389,8 @@ export class SessionStore extends Service {
    * one spelling, and the scoped-dispatch invariant can pin it.
    * @param session - the session whose buffered events must reach durable storage.
    * @returns whether at least one durability listener participated, after every
-   *   listener has settled successfully.
+   *   listener has settled successfully. Listeners that cannot flush this
+   *   session return false to decline the checkpoint.
    * @throws the first registered listener failure after every listener settles.
    */
   async flush(session: Session): Promise<boolean> {
@@ -1339,7 +1409,7 @@ export class SessionStore extends Service {
     }))
     const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failure !== undefined) throw failure.reason
-    return callbacks.length > 0
+    return results.some(result => result.status === 'fulfilled' && result.value !== false)
   }
 
   /** Return the exact live entry; detached/prepared objects reject. */

@@ -607,12 +607,23 @@ const assemblyFacts=new WeakMap<PromptAssembly,{
   sectionSha256:WeakMap<PromptAssembly['sections'][number],string>
 }>()
 
+function materialAssemblyData(source:PromptAssembly):PromptAssembly {
+  // Harness rc.2 attaches a live Session admission callback to its assembly.
+  // Material captures only prompt data and plans its own system-message writes.
+  const {systemUpdates: _systemUpdates,...data}=source as PromptAssembly&{systemUpdates?:unknown}
+  return data
+}
+
+export function nativeMaterialAssemblySha256(source:PromptAssembly):string {
+  return nativeInputSha256(materialAssemblyData(source))
+}
+
 /** Native captures the mutable assembled input once for one planning attempt.
  * Only this private producer association can reuse its immutable preimages. */
 export function captureNativeMaterialAssemblyV1(source:PromptAssembly):{
   readonly assembly:PromptAssembly;readonly sha256:string
 } {
-  const assembly=deepFreeze(structuredClone(source)),sha256=nativeInputSha256(assembly)
+  const assembly=deepFreeze(structuredClone(materialAssemblyData(source))),sha256=nativeInputSha256(assembly)
   const sections=new Map<string,PromptAssembly['sections'][number][]>()
   for(const section of assembly.sections){
     const matches=sections.get(section.name)
@@ -628,7 +639,7 @@ export function captureNativeMaterialAssemblyV1(source:PromptAssembly):{
 export function applyNativeOwnedSectionsV1(assembly:PromptAssembly,decision:NativeRequestMaterialTransform|NativeMaterialTextDraftStructureV1,
   sectionNames:readonly string[]):PromptAssembly {
   const facts=assemblyFacts.get(assembly)
-  if((facts?.sha256??nativeInputSha256(assembly))!==decision.expectedAssemblySha256)throw Error('REQUEST_MATERIAL_ASSEMBLY_CHANGED')
+  if((facts?.sha256??nativeMaterialAssemblySha256(assembly))!==decision.expectedAssemblySha256)throw Error('REQUEST_MATERIAL_ASSEMBLY_CHANGED')
   const required=new Map(decision.requiredSections.map(item=>[item.name,item.sha256]))
   for(const [name,expected] of required){
     const matches=facts?.sections.get(name)??assembly.sections.filter(section=>section.name===name)
