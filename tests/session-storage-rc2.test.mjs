@@ -56,6 +56,11 @@ const { generationLogPath } = await import(pathToFileURL(join(persistenceFolder,
 const Format = await import('dsh-nexttavern-session-format')
 const { default: Persisted } = await import('dsh-nexttavern-native-session-data-persisted')
 const { default: Projections } = await import('@deepseek-ai/dsh-session-projection')
+const { default: ProjectionCache } = await import('@deepseek-ai/dsh-session-projection-cache')
+const { default: SessionTitles } = await import('@deepseek-ai/dsh-session-title')
+const { default: Storage } = await import('@deepseek-ai/dsh-storage')
+const StorageJson = await import('@deepseek-ai/dsh-storage-json')
+const StorageDomain = await import('@deepseek-ai/dsh-storage-domain')
 const { default: Query } = await import('@deepseek-ai/dsh-session-query')
 const { default: Agents } = await import('@deepseek-ai/dsh-agent')
 const { default: Prompt } = await import('@deepseek-ai/dsh-system-prompt')
@@ -69,6 +74,7 @@ const controllerFolder = candidate
   : join(development, 'session-controller')
 const { SessionCommandController } = await import(pathToFileURL(join(controllerFolder, 'lib/commands.js')).href)
 const { ApiSessionAgentController } = await import(pathToFileURL(join(controllerFolder, 'lib/agent.js')).href)
+const { ApiSessionList } = await import(pathToFileURL(join(controllerFolder, 'lib/list.js')).href)
 const conversationsUrl = candidate
   ? pathToFileURL(join(candidate, 'lib/core/tavern-conversations.js'))
   : new URL('../lib/core/tavern-conversations.js', import.meta.url)
@@ -80,6 +86,7 @@ const sourceId = 'source'
 const source = { kind: 'programmatic', schemaVersion: 1, producer: 'dsh-nexttavern',
   origin: 'storage-test', operationId: 'fixture' }
 let ctx
+let sessionList
 
 async function open() {
   const context = new Context()
@@ -88,13 +95,19 @@ async function open() {
   await context.plugin(Jsonl, { root, compression })
   await context.plugin(Persisted)
   await context.plugin(Projections)
+  await context.plugin(Storage)
+  await context.plugin(StorageJson, { root: join(root, 'storages') })
+  await context.plugin(StorageDomain, { backend: 'json' })
+  await context.plugin(ProjectionCache, { writeEveryEvents: 200, writeIntervalMs: 5000 })
   await context.plugin(Query)
   await context.plugin(Prompt, {})
   await context.plugin(Tools, {})
   context.tools.setRoot(new NativeToolRegistry())
   await context.plugin(Agents)
+  await context.plugin(SessionTitles, { fallbackMaxWords: 8, fallbackMaxBytes: 64, maxTitleBytes: 256 })
   await context.plugin(Llm)
   await context.plugin(Loop, {})
+  sessionList = new ApiSessionList(context)
   return context
 }
 
@@ -142,6 +155,26 @@ async function assertStored(id, inspect) {
 
 try {
   ctx = await open()
+  // Distinct saved titles in the same workspace must already be present in the first list.
+  const titled = [['cold-title-a', 'First saved title'], ['cold-title-b', 'Second saved title']]
+  for (const [id, title] of titled) {
+    const { live, detach, handle } = await publish(id, { cwd })
+    ctx.sessionTitle.rename(live, title)
+    await ctx.sessionProjectionCache.write(live)
+    assert.equal(sessionList.summaryFor(live).projections?.values.title, title)
+    detach()
+    await handle.close()
+  }
+  await reopen()
+  const coldRows = await sessionList.list()
+  for (const [id, title] of titled) {
+    const row = coldRows.find(row => row.sessionId === id)
+    assert.equal(row?.projections?.kind, 'cached')
+    assert.equal(row.projections.values.title, title)
+    assert.equal(row.agentAvailable, false)
+    assert.equal(ctx.sessions.get(id), undefined)
+  }
+
   const { live, detach, handle } = await publish(sourceId, { cwd })
   assert.equal(await ctx.sessions.flush(ctx.sessions.create('ephemeral')), false)
   appendStory(live)

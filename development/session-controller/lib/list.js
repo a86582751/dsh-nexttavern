@@ -248,10 +248,23 @@ export class ApiSessionList {
     }
     projectionsFor(header, session) {
         try {
+            const registry = this.ctx.sessionProjections;
+            const reader = registry;
+            if (reader.summaryKeys && reader.getProjections && reader.getProjectionsFromCache) {
+                const keys = reader.summaryKeys();
+                if (session !== undefined) {
+                    const snapshot = reader.getProjections(session, keys);
+                    if ('error' in snapshot)
+                        throw snapshot.error;
+                    return hintsOf('sequenced', snapshot);
+                }
+                return hintsOf('cached', reader.getProjectionsFromCache(header, keys)
+                    ?? reader.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true }));
+            }
             if (session !== undefined) {
                 // The live registry computed the block for this Session: its watermark
                 // shares the sequence space of the Session's baselines and frames.
-                return hintsOf('sequenced', this.ctx.sessionProjections.cachedSnapshot(session));
+                return hintsOf('sequenced', registry.cachedSnapshot(session));
             }
             // A cold row reads the persisted cache by header alone; the cache serves
             // seeded and unseeded lifecycles alike because a listing never seeds a

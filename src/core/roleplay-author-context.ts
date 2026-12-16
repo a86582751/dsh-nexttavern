@@ -4,7 +4,7 @@ import { boundedRegexMatch, worldbookRegex } from './bounded-regex.js'
 import type { WorldbookRegex } from './bounded-regex.js'
 import { createStableRoleplayFence, promptSafeAuthorText } from './roleplay-context.js'
 import {produceAuthorContributionDataV1,produceResidentAuthorPartsV1,renderCards,renderWorldbookEntry,residentAuthorSections} from './roleplay-author-contributions.js'
-import {TAVERN_NATIVE_LAYOUT_SLOTS_V1} from './roleplay-tavern-layout.js'
+import {TAVERN_NATIVE_AUTHOR_SECTION_ORDERS_V1,TAVERN_NATIVE_LAYOUT_SLOTS_V1} from './roleplay-tavern-layout.js'
 import type {AuthorContributionProjectionV1} from './roleplay-author-contributions.js'
 export {renderCards,renderWorldbookEntry} from './roleplay-author-contributions.js'
 import { cardContentText } from './tavern-card.js'
@@ -250,7 +250,7 @@ Markdown/TXT（以及玩家明确要求 merge 的工作区补充包）保留 rp_
     () =>
       ctx.systemPrompt.section({
         name: residentAuthorSections.cards,
-        order: 150,
+        order: TAVERN_NATIVE_AUTHOR_SECTION_ORDERS_V1[residentAuthorSections.cards],
         text: (context) => {
           if (Number(context.agent?.options?.subagentDepth)>0) return ''
           const session = context.agent?.session
@@ -277,7 +277,7 @@ Markdown/TXT（以及玩家明确要求 merge 的工作区补充包）保留 rp_
     () =>
       ctx.systemPrompt.section({
         name: residentAuthorSections.rules,
-        order: 160,
+        order: TAVERN_NATIVE_AUTHOR_SECTION_ORDERS_V1[residentAuthorSections.rules],
         text: (context) => {
           if (Number(context.agent?.options?.subagentDepth)>0) return ''
           const session = context.agent?.session

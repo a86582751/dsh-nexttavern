@@ -281,6 +281,11 @@ React,
         const [dismissedSeq, setDismissedSeq] = React.useState(-1);
         const [decisionDisplay, setDecisionDisplay] = React.useState({ key: '', minimized: true });
         const decisionMinimized = decisionDisplay.key !== minimizeKey || decisionDisplay.minimized;
+        const decision = React.useMemo(() => {
+            const current = state?.sessionId === activeSessionId && state?.preset === 'roleplay'
+                ? normalizeDecision(state.decision) : null;
+            return current?.options.length && !current.answered && !current.superseded ? current : null;
+        }, [activeSessionId, state]);
         React.useEffect(
         () => {
             document.body.classList.toggle(
@@ -297,23 +302,30 @@ React,
             // Changing views restores a dismissed card. Session changes already
             // refresh the panel through its own subscription.
             const restore = () => setDismissedSeq(-1);
-            const toggle = () => setDismissedSeq(previous => previous >= 0 ? -1 : Number(state?.decision?.seq ?? -1));
             window.addEventListener('dsh-roleplay-view-activated', restore);
-            window.addEventListener('dsh-roleplay-decision-toggle', toggle);
-            return () => {
-                window.removeEventListener('dsh-roleplay-view-activated', restore);
-                window.removeEventListener('dsh-roleplay-decision-toggle', toggle);
-            };
+            return () => window.removeEventListener('dsh-roleplay-view-activated', restore);
         },
             [activeSessionId, state?.decision?.seq]
         );
+        React.useEffect(() => {
+            const toggle = () => {
+                if (!decision) {
+                    toast('当前没有可显示的决策选项');
+                    return;
+                }
+                if (decisionMinimized || Number(decision.seq) <= dismissedSeq) {
+                    setDismissedSeq(-1);
+                    setDecisionDisplay({ key: minimizeKey, minimized: false });
+                } else {
+                    setDismissedSeq(Number(decision.seq));
+                }
+            };
+            window.addEventListener('dsh-roleplay-decision-toggle', toggle);
+            return () => window.removeEventListener('dsh-roleplay-decision-toggle', toggle);
+        }, [decision, decisionMinimized, dismissedSeq, minimizeKey]);
         React.useEffect(
         () => {
-            const decision = state?.sessionId === activeSessionId && state?.preset === 'roleplay'
-                ? normalizeDecision(state.decision) : null;
-            if (!activeSessionId || !decision?.options?.length || decision.answered === true || decision.superseded === true
-                ||
-                    Number(decision.seq) <= dismissedSeq) {
+            if (!activeSessionId || !decision || Number(decision.seq) <= dismissedSeq) {
                 decisionSeat.update(null);
                 return;
             }
@@ -333,7 +345,7 @@ React,
                 },
             });
         },
-            [activeSessionId, state, dismissedSeq, decisionMinimized, minimizeKey]
+            [activeSessionId, state, decision, dismissedSeq, decisionMinimized, minimizeKey]
         );
         React.useEffect(() => () => decisionSeat.update(null), [activeSessionId]);
         React.useEffect(

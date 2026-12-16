@@ -9,9 +9,10 @@ import {setTimeout as delay} from 'node:timers/promises'
 // The optional product root is an unpacked package with its owned node_modules.
 const [hostPath, candidatePath] = process.argv.slice(2)
 assert(hostPath, 'Pass an extracted Harness runtime directory containing package.json and node_modules')
-const cardModule = candidatePath
-  ? pathToFileURL(resolve(candidatePath, 'lib/core/tavern-card.js'))
-  : new URL('../lib/core/tavern-card.js', import.meta.url)
+const coreModule = name => candidatePath
+  ? pathToFileURL(resolve(candidatePath, 'lib/core', name))
+  : new URL('../lib/core/' + name, import.meta.url)
+const cardModule = coreModule('tavern-card.js')
 const {decodeTavernCard, projectTavernCard} = await import(cardModule)
 const host = resolve(hostPath)
 const hostPackage = JSON.parse(readFileSync(join(host, 'package.json'), 'utf8'))
@@ -77,8 +78,15 @@ async function run(mode) {
   const {SessionDataService} = await import('@deepseek-ai/dsh-session-data')
   const {default: Sessions} = await import('dsh-nexttavern-native-session')
   const {default: Llm, createUserMessage} = await import('dsh-nexttavern-native-llm')
-  const {default: Loop} = await import('dsh-nexttavern-native-agent-loop')
+  const {default: Loop, nativeInputSha256} = await import('dsh-nexttavern-native-agent-loop')
   const {DeepSeekAdapter, resolveAdapterOptions} = await import('dsh-nexttavern-native-llm-deepseek')
+  const {createStableRoleplayFence} = await import(coreModule('roleplay-context.js'))
+  const {produceRoleplayTavernLayoutV1, TAVERN_NATIVE_LAYOUT_SLOTS_V1,
+    TAVERN_NATIVE_OWNED_SECTION_NAMES_V1} = await import(coreModule('roleplay-tavern-layout.js'))
+  const sessionId = 'offline-tavern-turns'
+  const author = {sessionId, includeCardStyle: false, cardsText: cardProjection.text,
+    rulesText: 'Keep the port open until dusk.', rows: [], dataSha256: 'a'.repeat(64)}
+  const fence = createStableRoleplayFence()
   const ctx = new Context()
   const requests = [], executions = [], captures = [], flushes = []
   const ptcBindings = []
@@ -141,9 +149,13 @@ async function run(mode) {
         return stream([{type: 'text', text}])
       },
     }))
-    ctx.systemPrompt.section({name: 'roleplay:cards', order: 0, text: cardProjection.text})
+    ctx.systemPrompt.section({name: 'roleplay:cards', order: 150, text: fence(author.cardsText, 'card')})
+    ctx.systemPrompt.section({name: 'roleplay:rules', order: 160, text: fence(author.rulesText, 'rules')})
+    for (const slot of TAVERN_NATIVE_LAYOUT_SLOTS_V1) {
+      ctx.systemPrompt.section({...slot, text: '', interpolate: false})
+    }
     ctx.systemPrompt.section({name: 'fixture-player', order: 1, text: playerText})
-    const agent = await ctx.agentLoop.create('offline-tavern-turns', {
+    const agent = await ctx.agentLoop.create(sessionId, {
       provider: 'deepseek-account', model: 'deepseek-flash',
     })
     const opening = {
@@ -171,12 +183,28 @@ async function run(mode) {
       check() { return {kind: 'allow'} },
       async checkpoint() { return {kind: 'allow'} },
       requestMaterial: {
-        schemaVersion: 1, sectionNames: ['fixture-player'],
+        schemaVersion: 1, sectionNames: TAVERN_NATIVE_OWNED_SECTION_NAMES_V1,
         async prepare(input) {
           captures.push({phase: 'prepare', sha: input.assemblySha256})
           assert.equal(Object.hasOwn(input.finalAssembly, 'systemUpdates'), false)
           assert(Object.isFrozen(input.finalAssembly.sections[0]))
           assert.match(JSON.stringify(input.finalAssembly.sections), /amber lantern/)
+          const layoutInput = {native: input, original: author, residual: author,
+            renderedAuthor: {...author, examplesText: ''}, finalLore: [],
+            evaluation: {sessionId, branchId: sessionId, placements: []}}
+          const layout = produceRoleplayTavernLayoutV1(layoutInput)
+          const cardsSection = input.finalAssembly.sections.find(section => section.name === 'roleplay:cards')
+          assert.equal(cardsSection.order, 150)
+          assert.deepEqual(layout.requiredSections.find(row => row.name === 'roleplay:cards'),
+            {name: 'roleplay:cards', sha256: nativeInputSha256(cardsSection)})
+          if (captures.length === 1) {
+            for (const change of [{order: 150.5}, {text: 'Changed author text'}]) {
+              const finalAssembly = {...input.finalAssembly, sections: input.finalAssembly.sections.map(section =>
+                section === cardsSection ? {...section, ...change} : section)}
+              assert.throws(() => produceRoleplayTavernLayoutV1({...layoutInput, native: {...input, finalAssembly,
+                assemblySha256: nativeInputSha256(finalAssembly)}}), /INPUT_MATERIAL_LAYOUT_SECTION_PREIMAGE/)
+            }
+          }
           return {kind: 'unchanged'}
         },
         transform(input) {
