@@ -22,6 +22,22 @@ export interface CompositionState {
 const states = new WeakMap<EntryTree, CompositionState>()
 const FAILED_FIBER_STATE: FiberState.FAILED = 3
 
+/** The official module names one replaced row may carry on a supported Harness. */
+export interface OfficialModuleName {
+  original: string
+  /** Names later Harness releases use for the same row id. */
+  originalAliases?: readonly string[]
+}
+
+/**
+ * Every module name an official provider row may declare.
+ * A Harness release may rename the package behind an unchanged row id; the row
+ * id stays the contract, and each admitted release contributes one name.
+ */
+export function providerModules(provider: OfficialModuleName): string[] {
+  return [provider.original, ...provider.originalAliases ?? []]
+}
+
 export function loaderEntry(ctx: Context): Entry {
   const entry = ctx[Symbol.for('cordis.entry') as keyof Context] as Entry | undefined
   if (!entry) throw Error('NextTavern requires a Loader entry')
@@ -110,7 +126,7 @@ export function nativeProviderDisabled(ctx: Context): boolean {
   }
   if (!entry) throw Error('NextTavern provider policy has no owning entry')
   const state = composition(entry.ctx)
-  const original = state.plan.provider({id: entry.options.id, module: entry.options.name})
+  const original = state.plan.provider({id: entry.options.id, modules: [String(entry.options.name)]})
   if (!original) throw Error(`NextTavern cannot find original provider ${entry.options.id}`)
   if (!state.restoring && productWanted(entry.ctx, state)) {
     if (entry.fiber) state.nativeFibers.add(entry.fiber)

@@ -86,7 +86,10 @@ function clientClaimBlock(names: readonly string[]): string {
     '# such a manager scans for. Removing them brings the second Loader source back',
     '# and breaks this profile the next time the product itself is switched off.',
   ].join('\n')
-  return `${comment}\n- insert:\n` + names.map(name => `    - id: ${name}\n      disabled: true\n`).join('')
+  // Harness 0.3 validates every composed row and refuses one without a `name`,
+  // so the inert claim row names the package it keeps out of the composition.
+  return `${comment}\n- insert:\n`
+    + names.map(name => `    - id: ${name}\n      name: ${name}\n      disabled: true\n`).join('')
 }
 
 /**

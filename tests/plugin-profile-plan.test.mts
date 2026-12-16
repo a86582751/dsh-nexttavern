@@ -11,7 +11,7 @@ import {createTestDirectory, cleanupTestDirectory} from '../src/operations/test-
 const require = createRequire(new URL('../build-tools/package.json', import.meta.url))
 const api = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-app-boot')).href)
 const product = 'dsh-nexttavern'
-const provider = {id: 'meter', module: 'official-meter'}
+const provider = {id: 'meter', modules: ['official-meter']}
 
 function fixture() {
   const root = createTestDirectory('product-profile-plan-')
@@ -111,8 +111,12 @@ test('ownership guards reject substituted and ambiguous providers and tolerate a
   const f = fixture()
   try {
     const plan = captureNextTavernProfilePlan(f.context,api)
-    assert.equal(plan.provider({id:'not-installed',module:'optional'}),undefined)
-    assert.throws(()=>plan.provider({id:'meter',module:'different-module'}),/belongs to official-meter/)
+    assert.equal(plan.provider({id:'not-installed',modules:['optional']}),undefined)
+    assert.throws(()=>plan.provider({id:'meter',modules:['different-module']}),/belongs to official-meter/)
+    // A renamed official module is admitted by the same row id, and an unrelated
+    // name is still rejected beside it.
+    assert.equal(plan.provider({id:'meter',modules:['renamed-meter','official-meter']})!.row.id,'meter')
+    assert.throws(()=>plan.provider({id:'meter',modules:['renamed-meter']}),/belongs to official-meter/)
     f.context.overlays.push({insert:[{id:'meter',name:'other-meter'}]})
     const duplicate = captureNextTavernProfilePlan(f.context,api)
     assert.throws(()=>duplicate.provider(provider),/Ambiguous profile row/)

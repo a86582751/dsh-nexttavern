@@ -8,7 +8,7 @@ import {isAbsolute, relative, sep} from 'node:path'
 import {fileURLToPath, pathToFileURL} from 'node:url'
 import {isDeepStrictEqual} from 'node:util'
 import {capture, composition, loaderEntry, PRODUCT_ENTRY, productWanted, providerDisabledExpression,
-  type CompositionState, type ProfilePlan} from './nexttavern-entry-policy.mjs'
+  providerModules, type CompositionState, type ProfilePlan} from './nexttavern-entry-policy.mjs'
 import {admitBundledRuntimeActivation} from './bundled-package-bootstrap.mjs'
 import {bindPackagePreparation, createOwnedPackagePreparation, relinkPreparedReferences,
   type PackagePreparationScheduler} from './nexttavern-package-preparation.mjs'
@@ -45,7 +45,10 @@ function addonModule(specifier: string): string {
 
 export interface ProviderReplacement {
   id: string
+  /** The official module this row carried when the product was published. */
   original: string
+  /** Official module names later Harness releases declare for the same row id. */
+  originalAliases?: string[]
   replacement: string
 }
 export interface NextTavernEntryConfig {
@@ -64,6 +67,8 @@ export default class NextTavernEntry extends EntryTree {
   private released = false
   private epoch = 0
   private modules = new Map<string,string>()
+  /** Official module name of each replaced row in the current composition. */
+  private officialNames = new Map<string,string>()
   private hostFiber?: Fiber
   private releaseRuntimeAdmission?:()=>void
   private settingsBridge?: SettingsBridge
@@ -86,7 +91,7 @@ export default class NextTavernEntry extends EntryTree {
       // Include starts new rows before removing old rows. Uninstall may remove
       // the conditional patch entirely, so native startup must drain us first.
       if (!this.released && entry.parent.tree === host && this.config.providers.some(provider =>
-        provider.id === entry.options.id && provider.original === entry.options.name)) {
+        provider.id === entry.options.id && providerModules(provider).includes(String(entry.options.name)))) {
         throw Error('NextTavern provider restoration requires a completed product shutdown')
       }
       return next()
@@ -103,7 +108,8 @@ export default class NextTavernEntry extends EntryTree {
       const ownedIntent = (plan: ProfilePlan) => ({
         selected: plan.selected,
         product: plan.rows.find(row => row.id === loaderEntry(owner.ctx).options.id),
-        providers: owner.config.providers.map(provider => plan.provider({id:provider.id,module:provider.original})),
+        providers: owner.config.providers.map(provider =>
+          plan.provider({id:provider.id,modules:providerModules(provider)})),
       })
       const before = ownedIntent(state.plan)
       const after = ownedIntent(proposal)
@@ -217,9 +223,8 @@ export default class NextTavernEntry extends EntryTree {
      * specifier the official editor matches its document row by.
    */
   private rehomedSettingsRows(): RehomedSettingsRow[] {
-    const declared = new Map(this.config.providers.map(provider => [provider.id, provider.original]))
     return [...this.entries()].flatMap(entry => {
-      const original = declared.get(entry.options.id)
+      const original = this.officialNames.get(entry.options.id)
       // The id, not the current module, identifies a replacement: a settings
       // write presents the profile specifier on this very row for the length
       // of the write, and the row must stay addressable throughout.
@@ -230,11 +235,15 @@ export default class NextTavernEntry extends EntryTree {
   private rows(): EntryOptions[] {
     const ids = new Set<string>()
     const modules = new Map<string,string>()
+    const officialNames = new Map<string,string>()
     const rows = this.config.providers.map(provider => {
       if (ids.has(provider.id)) throw Error(`Duplicate NextTavern provider ${provider.id}`)
       ids.add(provider.id)
-      const intent = this.state.plan.provider({id: provider.id, module: provider.original})
+      const intent = this.state.plan.provider({id: provider.id, modules: providerModules(provider)})
       if (!intent) throw Error(`Missing NextTavern provider ${provider.id}`)
+      // A supported Harness may rename the package behind this id; keep the
+      // name the composition actually declares for settings and restoration.
+      officialNames.set(provider.id, String(intent.row.name))
       // Default official providers are all root rows. Rehoming a user-isolated
       // provider would silently change its service identity; fail explicitly.
       if (intent.ancestors.length || Reflect.get(intent.row, 'isolate') || Reflect.get(intent.row, 'intercept')) {
@@ -258,6 +267,7 @@ export default class NextTavernEntry extends EntryTree {
       return row
     })
     this.modules = modules
+    this.officialNames = officialNames
     return [...rows, ...addons]
   }
 
@@ -464,8 +474,12 @@ export default class NextTavernEntry extends EntryTree {
     if (this.host.ctx.fiber.uid === null) return
     for (const provider of this.config.providers) {
       const entry = this.host.store[provider.id]
-      if (entry?.options.name !== provider.original) continue
-      const intent = this.state.plan.provider({id:provider.id,module:provider.original})
+      // Restore only the row this product actually replaced: a row whose
+      // current module is not one of the admitted official names belongs to
+      // someone else by now.
+      const declared = this.officialNames.get(provider.id) ?? provider.original
+      if (entry?.options.name !== declared) continue
+      const intent = this.state.plan.provider({id:provider.id,modules:providerModules(provider)})
       if (!intent) throw Error(`Cannot restore original configuration for ${provider.id}`)
       await entry.update({config:structuredClone(intent.row.config)}, false, true)
     }

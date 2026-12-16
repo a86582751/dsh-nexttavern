@@ -20,10 +20,8 @@ export {
   DEFAULT_LOW_DETAIL_IMAGE_PIXEL_BUDGET,
   DEFAULT_MAX_IMAGES_PER_REQUEST,
   DEFAULT_MAX_REQUEST_FILES_BYTES,
-  DEFAULT_REQUEST_IMAGE_MAX_BYTES,
   REQUEST_IMAGE_MAX_DIMENSION,
   deepSeekImageRequestPricing,
-  resolveRequestImageMaxBytes,
   resolveRequestImageTarget,
 } from '@deepseek-ai/dsh-llm-deepseek'
 export { deepSeekImageTokens, deepSeekRequestImageDimensions } from '@deepseek-ai/dsh-llm-deepseek'

@@ -41,12 +41,14 @@ export interface SessionReference extends Disposable {
 
 /** Consumer identity and optional cancellation of one acquisition waiter. */
 export interface SessionRetainOptions {
+  readonly facets?: { readonly conversation?: boolean }
   readonly source: SessionReferenceSource
   readonly signal?: AbortSignal | undefined
 }
 
 /** Local ownership counts, independent of catalog membership and never persisted. */
 export interface SessionRetainInfo {
+  readonly retainedFacets?: { readonly conversation: number }
   readonly referenceCount: number
   /** Positive source counts only; a source without references is absent. */
   readonly retainedBy: Readonly<Partial<Record<SessionReferenceSource, number>>>

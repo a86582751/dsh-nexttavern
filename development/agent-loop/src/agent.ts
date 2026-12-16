@@ -63,11 +63,11 @@ import {nativeCompletedInputAcknowledgement} from './input-completion.js'
 import { RuntimeContextProjection } from './runtime-context.js'
 import { AssistantStreamAttempt } from './assistant-stream.js'
 import { SystemPromptProjection,renderAttributedSystemPrompt } from './runtime-context.js'
-import { executeToolCalls } from './tool-calls.js'
-import type { ResolvedToolSet, ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { admitStepTools, executeToolCalls, type StepTools } from './tool-calls.js'
 import {nativeRequestMaterialDecisionV1,nativeRequestMaterialOwnerRegistrationV1,
   nativeRequestMaterialOwnerCheckV1,nativeRequestMaterialPrepareDecisionV1,applyNativeOwnedSectionsV1,
-  captureNativeMaterialAssemblyV1,nativeMaterialTextDraftV1,
+  captureNativeMaterialAssemblyV1,nativeMaterialAssemblySha256,nativeMaterialTextDraftV1,
   resolveNativeOwnedMaterialAnchorsV1,nativeOpeningMaterialOwnerRegistrationV1,
   nativeOpeningClosingAcknowledgementV1} from './request-material-owner.js'
 import type {NativeRequestMaterialOwnerV1,NativeRequestMaterialOwnerV2,NativeRequestMaterialInputV1,NativeRequestMaterialTransform,
@@ -163,7 +163,7 @@ type PreparedStep =
     startsRequestSeries?: true
     assembly: PromptAssembly
     selection: Readonly<ModelSelection>
-    toolSet: ResolvedToolSet
+    toolSet: StepTools
     admission?: InputAdmission
     completedWithoutRequest?: boolean
   }
@@ -1700,24 +1700,17 @@ export class ReactLoopAgent implements Agent {
   private async assembleStep(signal: AbortSignal) {
     const selection = this.model.current()
     if (!selection) throw new Error(`agent "${this.id}" has no provider/model selection`)
-    const admitted = await this.loopCtx.tools.resolve({agent: this, modelSelection: selection, signal})
+    const toolSet = await admitStepTools(this.loopCtx, this, selection, signal,
+      initial => this.ctx.waterfall('nexttavern/project-step-tools', this, initial, () => initial))
     try {
-      const initial = admitted.view(this)
-      const selected = this.ctx.waterfall('nexttavern/project-step-tools', this, initial, () => initial)
-      const toolSet: ResolvedToolSet = selected === initial ? admitted : {
-        dispose: () => admitted.dispose(),
-        view: scope => {
-          const current = admitted.view(scope)
-          return new Map([...selected].filter(([name]) => current.has(name)))
-        },
-      }
       const assembly = await this.loopCtx.systemPrompt.assemble({
         ...assembleContextFor(this, signal), modelSelection: selection, toolSet,
+        ...toolSet.step && {toolStep: toolSet.step},
       })
       signal.throwIfAborted()
-      return {assembly, selection, toolSet}
+      return {assembly: toolSet.projectAssembly?.(assembly) ?? assembly, selection, toolSet}
     } catch (error) {
-      admitted.dispose()
+      toolSet.dispose()
       throw error
     }
   }
@@ -1827,7 +1820,7 @@ export class ReactLoopAgent implements Agent {
     this.assertMaterialRequestOwner(owner,decision.messages)
     const selected=this.#captureSelection(undefined,decision.messages),checked=nativeRequestMaterialOwnerCheckV1(owner.owner.check({
       owner:this.openingOwnerIdentity(owner.opening),phase:'prepared-precheckpoint',selected,
-      assemblySha256:nativeInputSha256(decision.assembly)}))
+      assemblySha256:nativeMaterialAssemblySha256(decision.assembly)}))
     if(checked.kind!=='allow')this.abortMaterialRequestOwner(owner,checked.code)
     this.assertMaterialRequestOwner(owner,decision.messages)
     this.#assertSelectionCurrent()
@@ -1857,7 +1850,7 @@ export class ReactLoopAgent implements Agent {
     owner.opening.attempts.set(position.step,attempt)
     const record=validateNativeOpeningRequestAttemptV1(sealNativeOpeningRecordV1({schemaVersion:1 as const,
       encoding:'native-programmatic-opening-request-attempt-v1' as const,invocationRef:openingEventRefV1(owner.opening.invocation),
-      ...position,attempt,assemblySha256:nativeInputSha256(decision.assembly),selectedSha256:selected.sha256},'attemptSha256'))
+      ...position,attempt,assemblySha256:nativeMaterialAssemblySha256(decision.assembly),selectedSha256:selected.sha256},'attemptSha256'))
     this.#recordSelectionAppend(()=>this.session.append('opening/request-attempt',record))
   }
   private abortMaterialRequestOwner(owner:MaterialRequestOwner,code:string):never {
@@ -2196,7 +2189,7 @@ export class ReactLoopAgent implements Agent {
       if(!this.#preparedMaterialSelectionCurrent(basis,candidateContentSha256,pending)
         ||structure&&'expectedSelectedBaseSha256' in structure&&(structure.expectedSelectedBaseSha256!==basis.sha256
           ||structure.expectedAssemblySha256!==assemblySha256)
-        ||nativeInputSha256(decision.assembly)!==assemblySha256)throw Error('REQUEST_MATERIAL_CANDIDATE_CHANGED')
+        ||nativeMaterialAssemblySha256(decision.assembly)!==assemblySha256)throw Error('REQUEST_MATERIAL_CANDIDATE_CHANGED')
       const proposed={...decision,messages:pending}
       const planning={...prepared,...position,signal,firstAttempt:true}
       if(draft) {
@@ -2206,7 +2199,7 @@ export class ReactLoopAgent implements Agent {
         signal.throwIfAborted()
         this.assertMaterialRequestOwner(requestOwner,pending)
         if(!this.#preparedMaterialSelectionCurrent(basis,candidateContentSha256,pending)
-          ||nativeInputSha256(decision.assembly)!==assemblySha256)throw Error('REQUEST_MATERIAL_CANDIDATE_CHANGED')
+          ||nativeMaterialAssemblySha256(decision.assembly)!==assemblySha256)throw Error('REQUEST_MATERIAL_CANDIDATE_CHANGED')
         transform=nativeRequestMaterialDecisionV1({...draft.structure,kind:'transform',
           snapshot:finalized.snapshot,plan:finalized.plan,captureSha256:finalized.captureSha256,
           ...finalized.finalTextProjection?{finalTextProjection:finalized.finalTextProjection}:{}})
@@ -2292,7 +2285,7 @@ export class ReactLoopAgent implements Agent {
     if(!this.#preparedMaterialSelectionCurrent(selected,selectedContentSha256,decision.messages)) {
       this.abortMaterialRequestOwner(requestOwner,'REQUEST_MATERIAL_PREPARATION_BASE_CHANGED')
     }
-    if(nativeInputSha256(decision.assembly)!==assemblySha256) {
+    if(nativeMaterialAssemblySha256(decision.assembly)!==assemblySha256) {
       this.abortMaterialRequestOwner(requestOwner,'REQUEST_MATERIAL_PREPARATION_ASSEMBLY_CHANGED')
     }
     if(result.kind!=='prepared') {
@@ -2349,7 +2342,7 @@ export class ReactLoopAgent implements Agent {
     let target: InboxTarget = 'next-turn'
     let currentAdmission = initialAdmission
     let capturedEnd: SessionEvent | undefined
-    let activeToolSet: ResolvedToolSet | undefined
+    let activeToolSet: StepTools | undefined
     try {
       while (true) {
         signal.throwIfAborted()
@@ -2919,7 +2912,7 @@ export class ReactLoopAgent implements Agent {
     }
     // transform is an external synchronous callback and may change its mutable
     // assembly source. The captured plan remains immutable, but must still match.
-    if(nativeInputSha256(decision.assembly)!==assemblySha256){
+    if(nativeMaterialAssemblySha256(decision.assembly)!==assemblySha256){
       this.abortMaterialRequestOwner(requestOwner,'REQUEST_MATERIAL_SECTION_SUPPRESSED_OR_CHANGED')
     }
     return this.commitMaterialRequest(decision,this.planMaterialRequest(decision,input,plan,selected,false,finalAssembly))

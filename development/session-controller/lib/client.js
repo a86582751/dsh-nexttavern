@@ -4330,7 +4330,8 @@ var ClientSessions = class {
     if (this.closed)
       throw new Error("Session Controller is disposed");
     const id2 = this.manager.resolveTarget(target);
-    const reference = this.retainScope(id2, source);
+    const conversation = options.facets === void 0 ? ["mainView", "nexttavernSideChat", "sidebarChat", "sidebarView"].includes(source) : options.facets.conversation === true;
+    const reference = this.retainScope(id2, source, conversation);
     try {
       reference.attachOpening(this.manager.get(id2).open(), signal);
       return reference;
@@ -4546,10 +4547,15 @@ var ClientSessions = class {
   binding(id2) {
     return this.scopes.get(id2)?.binding;
   }
-  retainScope(id2, source) {
+  retainScope(id2, source, conversation = false) {
     const record3 = this.scopes.get(id2) ?? this.materializeScope(id2);
+    const facets = (delta) => {
+      const views = (record3.retention.retainedFacets?.conversation ?? 0) + (conversation ? delta : 0);
+      return views > 0 ? { retainedFacets: Object.freeze({ conversation: views }) } : {};
+    };
     const previous = record3.retention;
     record3.retention = Object.freeze({
+      ...facets(1),
       referenceCount: previous.referenceCount + 1,
       retainedBy: freezeRetainedBy({ ...previous.retainedBy, [source]: (previous.retainedBy[source] ?? 0) + 1 })
     });
@@ -4559,7 +4565,7 @@ var ClientSessions = class {
       const count2 = record3.retention.referenceCount - 1;
       const { [source]: sourceCount = 0, ...otherSources } = record3.retention.retainedBy;
       const retainedBy = sourceCount > 1 ? { ...otherSources, [source]: sourceCount - 1 } : otherSources;
-      record3.retention = count2 === 0 ? EMPTY_RETAIN_INFO : Object.freeze({ referenceCount: count2, retainedBy: freezeRetainedBy(retainedBy) });
+      record3.retention = count2 === 0 ? EMPTY_RETAIN_INFO : Object.freeze({ ...facets(-1), referenceCount: count2, retainedBy: freezeRetainedBy(retainedBy) });
       if (count2 === 0)
         this.retireScope(id2, record3);
       else

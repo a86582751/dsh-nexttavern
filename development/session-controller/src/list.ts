@@ -22,6 +22,17 @@ const SEARCH_PROVIDER_CALL_LIMIT = 100
 const SESSION_SEARCH_QUERY_MAX_CHARS = 500
 const MESSAGE_TYPES = new Set(['user/message', 'assistant/message'])
 
+/** RC.2 projection read methods; older hosts expose the cache service directly. */
+interface SummaryProjectionReader {
+  summaryKeys(): ReadonlySet<string>
+  getProjections(session: Session, keys: ReadonlySet<string>): ProjectionSnapshot & { error?: unknown }
+  getProjectionsFromCache(
+    header: SessionHeader,
+    keys: Iterable<string>,
+    options?: { acceptLowerFormatVersion: boolean },
+  ): ProjectionSnapshot | undefined
+}
+
 const sessionListMetadataSchema: z.ZodType<SessionListMetadata> = z.object({
   blank: z.boolean(),
   lastPromptAt: z.number().nullable(),
@@ -271,10 +282,22 @@ export class ApiSessionList {
     session: Session | undefined,
   ): SessionProjectionHints | undefined {
     try {
+      const registry = this.ctx.sessionProjections
+      const reader = registry as typeof registry & Partial<SummaryProjectionReader>
+      if (reader.summaryKeys && reader.getProjections && reader.getProjectionsFromCache) {
+        const keys = reader.summaryKeys()
+        if (session !== undefined) {
+          const snapshot = reader.getProjections(session, keys)
+          if ('error' in snapshot) throw snapshot.error
+          return hintsOf('sequenced', snapshot)
+        }
+        return hintsOf('cached', reader.getProjectionsFromCache(header, keys)
+          ?? reader.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true }))
+      }
       if (session !== undefined) {
         // The live registry computed the block for this Session: its watermark
         // shares the sequence space of the Session's baselines and frames.
-        return hintsOf('sequenced', this.ctx.sessionProjections.cachedSnapshot(session))
+        return hintsOf('sequenced', registry.cachedSnapshot(session))
       }
       // A cold row reads the persisted cache by header alone; the cache serves
       // seeded and unseeded lifecycles alike because a listing never seeds a

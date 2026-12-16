@@ -396,10 +396,19 @@ export function resolveNativeOwnedMaterialAnchorsV1(plan, selected, preview, pro
     return { insertions, resolutions };
 }
 const assemblyFacts = new WeakMap();
+function materialAssemblyData(source) {
+    // Harness rc.2 attaches a live Session admission callback to its assembly.
+    // Material captures only prompt data and plans its own system-message writes.
+    const { systemUpdates: _systemUpdates, ...data } = source;
+    return data;
+}
+export function nativeMaterialAssemblySha256(source) {
+    return nativeInputSha256(materialAssemblyData(source));
+}
 /** Native captures the mutable assembled input once for one planning attempt.
  * Only this private producer association can reuse its immutable preimages. */
 export function captureNativeMaterialAssemblyV1(source) {
-    const assembly = deepFreeze(structuredClone(source)), sha256 = nativeInputSha256(assembly);
+    const assembly = deepFreeze(structuredClone(materialAssemblyData(source))), sha256 = nativeInputSha256(assembly);
     const sections = new Map();
     for (const section of assembly.sections) {
         const matches = sections.get(section.name);
@@ -415,7 +424,7 @@ export function captureNativeMaterialAssemblyV1(source) {
  * prose substrings and marker text cannot grant a lost slot permission. */
 export function applyNativeOwnedSectionsV1(assembly, decision, sectionNames) {
     const facts = assemblyFacts.get(assembly);
-    if ((facts?.sha256 ?? nativeInputSha256(assembly)) !== decision.expectedAssemblySha256)
+    if ((facts?.sha256 ?? nativeMaterialAssemblySha256(assembly)) !== decision.expectedAssemblySha256)
         throw Error('REQUEST_MATERIAL_ASSEMBLY_CHANGED');
     const required = new Map(decision.requiredSections.map(item => [item.name, item.sha256]));
     for (const [name, expected] of required) {
