@@ -177,7 +177,10 @@ export function createRoleplayMvuSchemaTaskEdits(deps) {
                 const event = exactEdit(session, intent);
                 if (!event || event.seq !== binding.edit.seq || recordSha256(event) !== binding.edit.sha256)
                     throw Error('SCHEMA_TASK_EDIT_BINDING_UNPROVEN');
-                return event;
+                // The body receipt can precede a failed numerical write. Only the
+                // active intent still owns that work, even for an unchanged message.
+                const active = activeRef(session.id);
+                return { event, numericalPending: active?.key === binding.intent.key && active.sha256 === binding.intent.sha256 };
             }
             let event = exactEdit(session, intent);
             await activate(session, intent);
@@ -203,7 +206,7 @@ export function createRoleplayMvuSchemaTaskEdits(deps) {
             deps.begin(session.id);
             event ??= append();
             await bind(session, intent, event, admit);
-            return event;
+            return { event, numericalPending: true };
         });
     }
     async function recover(session, admit) {

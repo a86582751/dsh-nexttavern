@@ -40,7 +40,12 @@ export interface ProtectedPackageInput {
  * so a stale or different inventory cannot be paired with a verified tree: any
  * other record falls back to verifying here, inside the same writer lock.
  */
-export interface VerifiedProtectedSource {source: string; generation: string}
+export interface VerifiedProtectedSource {
+  source: string
+  generation: string
+  /** Root leaf bytes admitted by this round, keyed by their verified digest. */
+  sharedBytes?: ReadonlyMap<string, Buffer>
+}
 export interface ProtectedPackageRecord {
   name: string
   version: string
@@ -164,17 +169,22 @@ interface ProfileManifest {
   [key: string]: unknown
 }
 
-function inventory(root: string, prefix = ''): string[] {
-  return fs.readdirSync(root).flatMap(name => {
-    const relative = prefix + name
-    // Android shared storage can report DT_LNK for pnpm hardlinked regular
-    // files. lstat owns the type decision for both ordinary files and links.
-    const entry = fs.lstatSync(path.join(root, name))
-    if (entry.isSymbolicLink()) throw Error('Protected package contains a link: ' + relative)
-    if (entry.isDirectory()) return inventory(path.join(root, name), relative + '/')
-    if (!entry.isFile()) throw Error('Protected package contains a special file: ' + relative)
-    return [relative]
-  }).sort()
+function inventory(root: string): string[] {
+  const paths: string[] = []
+  function visit(directory: string, prefix: string) {
+    for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
+      const relative = prefix + entry.name
+      // Android shared storage can label a regular pnpm hard link DT_LNK.
+      // Only that ambiguous result needs a separate, non-following stat.
+      const kind = entry.isSymbolicLink() ? fs.lstatSync(path.join(directory, entry.name)) : entry
+      if (kind.isFile()) paths.push(relative)
+      else if (kind.isDirectory()) visit(path.join(directory, entry.name), relative + '/')
+      else if (kind.isSymbolicLink()) throw Error('Protected package contains a link: ' + relative)
+      else throw Error('Protected package contains a special file: ' + relative)
+    }
+  }
+  visit(root, '')
+  return paths.sort()
 }
 
 function normalizedFiles(files: ProtectedFile[]): ProtectedFile[] {
@@ -209,7 +219,7 @@ const generationOf = (input: Pick<ProtectedPackageInput, 'name' | 'version'>, fi
   digest(JSON.stringify({name: input.name, version: input.version, files}))
 
 function recordFor(home: string, profile: string,
-  input: Pick<ProtectedPackageInput, 'name' | 'version' | 'files' | 'bundle'>, source?: string): ProtectedPackageRecord {
+  input: Pick<ProtectedPackageInput, 'name' | 'version' | 'files' | 'bundle'>, source?: string) {
   if (!/^dsh-nexttavern-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.name)) throw Error('Only independently named NextTavern child packages may be protected')
   if (typeof input.version !== 'string' || !input.version) throw Error('Protected package version is required')
   const files = normalizedFiles(input.files)
@@ -218,9 +228,10 @@ function recordFor(home: string, profile: string,
   const generation = generationOf(input, files)
   const directory = `maintenance/fixed-packages/${input.name}/${generation}`
   const reference = 'file:' + path.relative(path.join(home, 'profiles', profile), path.join(home, directory)).replaceAll('\\', '/')
-  return input.bundle === true
+  const record: ProtectedPackageRecord = input.bundle === true
     ? {name: input.name, version: input.version, files, directory, reference, bundle: true}
     : {name: input.name, version: input.version, files, directory, reference}
+  return {record, generation}
 }
 
 /**
@@ -271,8 +282,16 @@ function setProfileBundles(manifest: ProfileManifest, bundles: string[]): void {
   manifest.dsh = dsh
 }
 
-/** The same inventory gate protects a runtime bundle and its later durable copy. */
-export function verifyProtectedPackage(root: string, record: Pick<ProtectedPackageRecord, 'name' | 'version' | 'files'>): void {
+type PackageIdentity = Pick<ProtectedPackageRecord, 'name' | 'version' | 'files'>
+interface MemberRead {file: ProtectedFile; root: string; name: string}
+function checkMember(member: MemberRead, bytes: Buffer) {
+  if (digest(bytes) !== member.file.sha256) throw Error('Protected package hash differs: ' + member.name + '/' + member.file.path)
+}
+
+/** Both readers admit exactly the same paths. Use the actual verified manifest
+ * for peer and activation checks, without opening it again by name. */
+function readPackageManifest(root: string, record: PackageIdentity, visit: (member: MemberRead) => void,
+  capture?: Map<string, Buffer>) {
   const expected = normalizedFiles(record.files)
   const actual = inventory(root)
   if (actual.length !== expected.length || expected.some((file, i) => file.path !== actual[i])) {
@@ -280,15 +299,55 @@ export function verifyProtectedPackage(root: string, record: Pick<ProtectedPacka
   }
   let metadataBytes: Buffer | undefined
   for (const file of expected) {
-    // Inventory already walked every parent and rejected links. Use the exact
-    // paths it admitted instead of lstat-ing each ancestor again for every file.
-    const bytes = fs.readFileSync(path.join(root, file.path))
-    if (digest(bytes) !== file.sha256) throw Error('Protected package hash differs: ' + record.name + '/' + file.path)
-    if (file.path === 'package.json') metadataBytes = bytes
+    const member = {root, file, name: record.name}
+    if (file.path !== 'package.json') {
+      visit(member)
+      continue
+    }
+    metadataBytes = fs.readFileSync(path.join(root, file.path))
+    checkMember(member, metadataBytes)
+    capture?.set(file.sha256, metadataBytes)
   }
   if (!metadataBytes) throw Error('Protected inventory must include package.json')
-  const metadata = JSON.parse(metadataBytes.toString('utf8'))
+  const metadata = JSON.parse(metadataBytes.toString('utf8')) as {name: string; version: string}
   if (metadata.name !== record.name || metadata.version !== record.version) throw Error('Protected package identity differs from receipt')
+  return metadata
+}
+
+/** Transactions verify and capture the bytes synchronously under their writer lock. */
+export function verifyProtectedPackage(root: string, record: PackageIdentity, capture?: Map<string, Buffer>) {
+  return readPackageManifest(root, record, member => {
+    const bytes = fs.readFileSync(path.join(root, member.file.path))
+    checkMember(member, bytes)
+    capture?.set(member.file.sha256, bytes)
+  }, capture)
+}
+
+/** Loader inspection resolves metadata only. Do not return the bundle to its
+ * caller until all member reads have settled and every digest has matched. */
+export async function verifyProtectedActivation<T>(signal: AbortSignal,
+  inspect: (verify: (root: string, record: PackageIdentity) => {name: string; version: string}) => T): Promise<T> {
+  const members: MemberRead[] = []
+  const result = inspect((root, record) => readPackageManifest(root, record, member => members.push(member)))
+  let next = 0
+  async function readMembers() {
+    // No work survives a failed or cancelled activation. Drain the small
+    // window of already submitted reads without scheduling the remaining tree.
+    try {
+      while (next < members.length && !signal.aborted) {
+        const member = members[next++]!
+        const bytes = await fs.promises.readFile(path.join(member.root, member.file.path))
+        checkMember(member, bytes)
+      }
+    } catch (error) {
+      next = members.length
+      throw error
+    }
+  }
+  const reads = await Promise.allSettled(Array.from({length: Math.min(12, members.length)}, readMembers))
+  signal.throwIfAborted()
+  for (const read of reads) if (read.status === 'rejected') throw read.reason
+  return result
 }
 
 /**
@@ -339,9 +398,9 @@ export function readPreparedProfile(home: string, profile: string): PreparedProf
       || receipt.clientClaims.some(name => typeof name !== 'string')) return null
     const recorded = new Map<string, PreparedReference>()
     for (const item of receipt.packages) {
-      const record = recordFor(root, profile, item)
+      const {record, generation} = recordFor(root, profile, item)
       if (recorded.has(record.name)) return null
-      recorded.set(record.name, {...record, generation: generationOf(record, record.files)})
+      recorded.set(record.name, {...record, generation})
     }
     return {references: recorded, clientClaims: [...receipt.clientClaims]}
   } catch {
@@ -454,7 +513,7 @@ export function planProtectedPackages(options: {home: string; profile: string; p
   // A caller that admitted these exact generations against these exact trees
   // while holding the same writer lock has already paid for the read; asking
   // for it twice per preparation is what a product-sized bundle cannot afford.
-  const admitted = new Map((options.verifiedSources ?? []).map(entry => [entry.generation, entry.source]))
+  const admitted = new Map((options.verifiedSources ?? []).map(entry => [entry.generation, entry]))
   const manifestPath = `profiles/${profile}/package.json`
   const receiptPath = `profiles/${profile}/${receiptName}`
   const manifestBytes = fs.readFileSync(contained(home, manifestPath))
@@ -473,7 +532,7 @@ export function planProtectedPackages(options: {home: string; profile: string; p
     }
     const seen = new Set<string>()
     previous = prior.packages.map(item => {
-      const canonical = recordFor(home, profile, item)
+      const {record: canonical} = recordFor(home, profile, item)
       if (seen.has(item.name) || canonical.directory !== item.directory || canonical.reference !== item.reference) {
         throw Error('Invalid protected package ownership receipt')
       }
@@ -495,7 +554,7 @@ export function planProtectedPackages(options: {home: string; profile: string; p
   const unownedGenerations: ProtectedPackageRecord[] = []
   const emptyGenerations: string[] = []
   const next = options.packages.map(input => {
-    const record = recordFor(home, profile, input, input.source)
+    const {record, generation} = recordFor(home, profile, input, input.source)
     if (nextNames.has(record.name)) throw Error('Duplicate protected package: ' + record.name)
     nextNames.add(record.name)
     if (otherDependencies.some(map => Object.hasOwn(map, record.name))
@@ -503,7 +562,9 @@ export function planProtectedPackages(options: {home: string; profile: string; p
       throw Error('Existing profile dependency is not owned by this installer: ' + record.name)
     }
     const source = fs.realpathSync(input.source)
-    if (admitted.get(generationOf(record, record.files)) !== source) verifyProtectedPackage(source, record)
+    const verified = admitted.get(generation)
+    const sharedBytes = verified?.source === source ? verified.sharedBytes : undefined
+    if (verified?.source !== source) verifyProtectedPackage(source, record)
     // The matching profile reference and canonical receipt admit these bytes.
     // An earlier creating transaction can still roll back this shared directory;
     // its package metadata is the existence anchor, without reopening members.
@@ -520,10 +581,13 @@ export function planProtectedPackages(options: {home: string; profile: string; p
         // File-level rollback deliberately retains directories. An empty failed
         // generation can be retried; any nonempty unknown generation must verify.
         for (const file of record.files) {
-          const bytes = fs.readFileSync(contained(source, file.path))
-          // The input can change between audit and capture. Only the exact
-          // release bytes may enter the transactional write set.
-          if (digest(bytes) !== file.sha256) throw Error('Protected source changed during planning')
+          let bytes = sharedBytes?.get(file.sha256)
+          if (!bytes) {
+            // Reads from disk can race the audit. Captured shared bytes already
+            // belong to this locked transaction and need no second disk read.
+            bytes = fs.readFileSync(contained(source, file.path))
+            if (digest(bytes) !== file.sha256) throw Error('Protected source changed during planning')
+          }
           changes.push({path: record.directory + '/' + file.path, before: null, bytes})
         }
       }

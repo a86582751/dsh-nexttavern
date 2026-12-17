@@ -127,11 +127,11 @@ function absencePhaseData(value) {
     }
 }
 export function createRoleplayProgramAbsenceInventoryV1(deps) {
-    function capture(session, suppliedFacts) {
+    function capture(session, suppliedFacts, closed) {
         if (deps.session(session.id) !== session)
             fail('PROGRAM_ABSENCE_SESSION_CHANGED');
         const prefix = session.id + '__', facts = new Map(), rows = [], seen = new Set(), budget = { bytes: 0, nodes: 0 };
-        for (const fact of suppliedFacts ?? deps.ownedRows(session)) {
+        for (const fact of suppliedFacts ?? deps.ownedRows(session, closed)) {
             const address = fact.table + ':' + fact.key;
             if (!['branch', 'status'].includes(fact.table) || !fact.key.startsWith(prefix) || !hash(fact.sha256)
                 || !object(fact.value))
@@ -161,6 +161,11 @@ export function createRoleplayProgramAbsenceInventoryV1(deps) {
                     if (fact.family === 'phase-a')
                         absencePhaseData(fact.value);
                     rows.push({ table, key, sha256: fact.sha256, classification: fact.family });
+                    continue;
+                }
+                const prior = table === 'branch' && closed?.get(key);
+                if (prior) {
+                    rows.push(prior.row);
                     continue;
                 }
                 const raw = deps.tables[table].keysPrefix ? deps.tables[table].get(key) : observed;

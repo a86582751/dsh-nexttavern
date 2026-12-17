@@ -818,6 +818,30 @@ export function createMvu196Core(env) {
                 content,
             };
         };
+        const invalidNumber = (value, path) => {
+            if (Number.isFinite(value) && Math.abs(value) <= Number.MAX_SAFE_INTEGER)
+                return false;
+            outError(tr('runtime.variableUpdate.invalidNumber', { path }));
+            return true;
+        };
+        // SINGLE transports the parsed command value before Zod sees the batch.
+        // Normalize explicit YAML timestamps during the same walk of the pending
+        // write, including template results. Never walk the destination collection.
+        const prepareWrite = (value, path) => {
+            if (typeof value === 'number')
+                return !invalidNumber(value, path);
+            if (!value || typeof value !== 'object')
+                return true;
+            const fields = value;
+            for (const key of Object.keys(fields)) {
+                const item = fields[key];
+                if (item instanceof Date)
+                    fields[key] = item.toISOString();
+                else if (!prepareWrite(item, path))
+                    return false;
+            }
+            return true;
+        };
         pathFixPass(variables, commands, current_message_content);
         for (; frame.commandIndex < commands.length; frame.commandIndex++) {
             const command = commands[frame.commandIndex];
@@ -845,27 +869,22 @@ export function createMvu196Core(env) {
                     if (newValue instanceof Date) {
                         newValue = newValue.toISOString();
                     }
-                    let isPathVWD = false;
-                    if (!strict_set &&
+                    const isPathVWD = !strict_set &&
                         Array.isArray(oldValue) &&
                         oldValue.length === 2 &&
                         typeof oldValue[1] === 'string' &&
-                        !Array.isArray(oldValue[0])) {
-                        // 处理 ValueWithDescription<T> 类型，更新数组第一个元素
-                        // 仅当旧值为数字且新值不为 null 时，才强制转换为数字
-                        // 这允许将数字字段设置为 null (例如角色死亡后好感度变为 null)
-                        const oldValueCopy = klona(oldValue[0]);
-                        oldValue[0] =
-                            typeof oldValue[0] === 'number' && newValue !== null
-                                ? Number(newValue)
-                                : newValue;
-                        oldValue = oldValueCopy;
-                        isPathVWD = true;
+                        !Array.isArray(oldValue[0]);
+                    // Preserve d03 coercion for ordinary numbers, described values
+                    // and explicit nulls. Decide before mutating either target.
+                    const previous = isPathVWD ? oldValue[0] : oldValue;
+                    if (typeof previous === 'number' && newValue !== null && (isPathVWD || typeof newValue === 'string')) {
+                        newValue = Number(newValue);
                     }
-                    else if (typeof oldValue === 'number' &&
-                        newValue !== null &&
-                        typeof newValue === 'string') {
-                        _.set(variables.stat_data, path, Number(newValue));
+                    if (!prepareWrite(newValue, path))
+                        continue;
+                    if (isPathVWD) {
+                        oldValue[0] = newValue;
+                        oldValue = klona(previous);
                     }
                     else if (path) {
                         _.set(variables.stat_data, path, newValue);
@@ -965,141 +984,75 @@ export function createMvu196Core(env) {
                         }));
                         continue;
                     }
-                    // --- 所有验证通过，现在可以安全执行 ---
-                    // 深拷贝旧值，防止直接修改影响后续比较
-                    const oldValue = klona(existingValue);
-                    let successful = false; // 标记插入是否成功
-                    if (command.args.length === 2) {
-                        // _.assign('path.to.array', value)
-                        // 解析插入值，支持复杂类型
-                        let valueToAssign = parseCommandValue(command.args[1]);
-                        // 在写入前，将 Date 对象（或数组中的Date）序列化
-                        if (valueToAssign instanceof Date) {
-                            valueToAssign = valueToAssign.toISOString();
-                        }
-                        else if (Array.isArray(valueToAssign)) {
-                            valueToAssign = valueToAssign.map(item => item instanceof Date ? item.toISOString() : item);
-                        }
-                        // 获取目标集合，可能为数组或对象
-                        let collection = targetPath === '' ? variables.stat_data : _.get(variables.stat_data, path);
-                        // 如果目标不存在，初始化为空数组或对象
-                        if (!Array.isArray(collection) && !_.isObject(collection)) {
-                            collection = Array.isArray(valueToAssign) ? [] : {};
-                            _.set(variables.stat_data, path, collection);
-                        }
-                        if (Array.isArray(collection)) {
-                            // 目标是数组，追加元素
-                            // 检查是否有模板并应用
-                            const template = targetSchema && isArraySchema(targetSchema)
-                                ? targetSchema.template
-                                : undefined;
-                            valueToAssign = applyTemplate(valueToAssign, template, strict_template, concat_template_array);
-                            collection.push(valueToAssign);
-                            display_str = `ASSIGNED ${JSON.stringify(valueToAssign)} into array '${path}' ${reason_str}`;
-                            successful = true;
-                        }
-                        else if (_.isObject(collection)) {
-                            // 目标是对象，合并属性
-                            // 注意：对象合并时不应用模板，因为无法明确确定增加的元素
-                            // 模板只在明确添加单个新属性时应用（如使用三参数的 assign）
-                            if (_.isObject(valueToAssign) && !Array.isArray(valueToAssign)) {
-                                _.merge(collection, valueToAssign);
-                                display_str = `MERGED object ${JSON.stringify(valueToAssign)} into object '${path}' ${reason_str}`;
-                                successful = true;
-                            }
-                            else {
-                                // 不支持将数组或非对象合并到对象，记录错误
-                                outError(tr(Array.isArray(valueToAssign)
-                                    ? 'runtime.variableUpdate.mergeArrayIntoObject'
-                                    : 'runtime.variableUpdate.mergeNonObjectIntoObject', { path }));
-                                continue;
-                            }
-                        }
-                    }
-                    else if (command.args.length >= 3) {
-                        // _.assign('path', key/index, value)
-                        // 解析插入值和键/索引
-                        let valueToAssign = parseCommandValue(command.args[2]);
-                        const keyOrIndex = parseCommandValue(command.args[1]);
-                        // 在写入前，将 Date 对象（或数组中的Date）序列化
-                        if (valueToAssign instanceof Date) {
-                            valueToAssign = valueToAssign.toISOString();
-                        }
-                        else if (Array.isArray(valueToAssign)) {
-                            valueToAssign = valueToAssign.map(item => item instanceof Date ? item.toISOString() : item);
-                        }
-                        let collection = targetPath === '' ? variables.stat_data : _.get(variables.stat_data, path);
-                        // 获取模板
-                        const template = targetSchema &&
-                            (isArraySchema(targetSchema) || isObjectSchema(targetSchema))
-                            ? targetSchema.template
-                            : undefined;
-                        if (Array.isArray(collection) &&
-                            (typeof keyOrIndex === 'number' || keyOrIndex === '-')) {
-                            // 目标是数组且索引是数字，插入到指定位置
-                            // JSON Patch 中的 "-" 表示追加到数组末尾，而不是字面量键名。
-                            const insertIndex = keyOrIndex === '-' ? collection.length : keyOrIndex;
-                            const positionLabel = keyOrIndex === '-' || keyOrIndex === -1 ? 'tail' : keyOrIndex;
-                            valueToAssign = applyTemplate(valueToAssign, template, strict_template, concat_template_array);
-                            collection.splice(insertIndex, 0, valueToAssign);
-                            display_str = `ASSIGNED ${JSON.stringify(valueToAssign)} into '${path}' at index ${positionLabel} ${reason_str}`;
-                            successful = true;
-                        }
-                        else if (_.isObject(collection)) {
-                            // 目标是对象，设置指定键
-                            // _.set(collection, String(keyOrIndex), valueToAssign);
-                            // 对单个属性值应用模板
-                            valueToAssign = applyTemplate(valueToAssign, template, strict_template, concat_template_array);
-                            collection[String(keyOrIndex)] = valueToAssign;
-                            display_str = `ASSIGNED key '${keyOrIndex}' with value ${JSON.stringify(valueToAssign)} into object '${path}' ${reason_str}`;
-                            successful = true;
-                        }
-                        else {
-                            // 目标不存在，创建新对象并插入
-                            collection = {};
-                            _.set(variables.stat_data, path, collection);
-                            /*
-                            _.set(
-                                collection as Record<string, unknown>,
-                                String(keyOrIndex),
-                                valueToAssign
-                            );
-                            */
-                            // 对新属性值应用模板
-                            valueToAssign = applyTemplate(valueToAssign, template, strict_template, concat_template_array);
-                            collection[String(keyOrIndex)] = valueToAssign;
-                            display_str = `CREATED object at '${path}' and ASSIGNED key '${keyOrIndex}' ${reason_str}`;
-                            successful = true;
-                        }
-                    }
-                    if (successful) {
-                        // 插入成功，获取新值并触发事件
-                        const newValue = isNullOrWhiteSpace(path)
-                            ? variables.stat_data
-                            : _.get(variables.stat_data, path);
-                        console.info(display_str);
-                        yield event(variable_events.SINGLE_VARIABLE_UPDATED, variables.stat_data, path, oldValue, newValue);
-                        if (!zodManaged) {
-                            try {
-                                //对新应用的 template 立刻处理模板。
-                                const currentDataClone = klona(newValue);
-                                const newSchema = generateSchema(currentDataClone, targetSchema);
-                                _.merge(targetSchema, newSchema);
-                                cleanUpMetadata(newValue);
-                            }
-                            catch (error) {
-                                // 应用失败，记录错误并继续处理下一命令
-                                outError(tr('runtime.variableUpdate.templateResolutionFailed', {
-                                    path,
-                                    cause: error instanceof Error ? error.message : String(error),
-                                }));
-                            }
-                        }
-                    }
-                    else {
-                        // 插入失败，记录错误并继续处理下一命令
+                    if (command.args.length < 2) {
                         outError(tr('runtime.variableUpdate.assignInvalidArguments', { path }));
                         continue;
+                    }
+                    const keyed = command.args.length >= 3;
+                    let valueToAssign = parseCommandValue(command.args[keyed ? 2 : 1]);
+                    const keyOrIndex = keyed ? parseCommandValue(command.args[1]) : undefined;
+                    if (valueToAssign instanceof Date) {
+                        valueToAssign = valueToAssign.toISOString();
+                    }
+                    // A missing collection must stay missing if its first write fails.
+                    let collection = existingValue;
+                    if (!_.isObject(collection))
+                        collection = !keyed && Array.isArray(valueToAssign) ? [] : {};
+                    // d03 applies a template to a single entry, never an object merge.
+                    if (keyed || Array.isArray(collection)) {
+                        const template = targetSchema && (isArraySchema(targetSchema) || (keyed && isObjectSchema(targetSchema)))
+                            ? targetSchema.template : undefined;
+                        valueToAssign = applyTemplate(valueToAssign, template, strict_template, concat_template_array);
+                    }
+                    else if (!_.isObject(valueToAssign) || Array.isArray(valueToAssign)) {
+                        outError(tr(Array.isArray(valueToAssign)
+                            ? 'runtime.variableUpdate.mergeArrayIntoObject'
+                            : 'runtime.variableUpdate.mergeNonObjectIntoObject', { path }));
+                        continue;
+                    }
+                    if (!prepareWrite(valueToAssign, path))
+                        continue;
+                    const oldValue = klona(existingValue);
+                    if (collection !== existingValue)
+                        _.set(variables.stat_data, path, collection);
+                    if (!keyed) {
+                        if (Array.isArray(collection)) {
+                            collection.push(valueToAssign);
+                            display_str = `ASSIGNED ${JSON.stringify(valueToAssign)} into array '${path}' ${reason_str}`;
+                        }
+                        else {
+                            _.merge(collection, valueToAssign);
+                            display_str = `MERGED object ${JSON.stringify(valueToAssign)} into object '${path}' ${reason_str}`;
+                        }
+                    }
+                    else if (Array.isArray(collection) && (typeof keyOrIndex === 'number' || keyOrIndex === '-')) {
+                        // JSON Patch uses "-" for the tail, whereas d03 passes numeric indices to splice.
+                        const insertIndex = keyOrIndex === '-' ? collection.length : keyOrIndex;
+                        const positionLabel = keyOrIndex === '-' || keyOrIndex === -1 ? 'tail' : keyOrIndex;
+                        collection.splice(insertIndex, 0, valueToAssign);
+                        display_str = `ASSIGNED ${JSON.stringify(valueToAssign)} into '${path}' at index ${positionLabel} ${reason_str}`;
+                    }
+                    else {
+                        collection[String(keyOrIndex)] = valueToAssign;
+                        display_str = collection === existingValue
+                            ? `ASSIGNED key '${keyOrIndex}' with value ${JSON.stringify(valueToAssign)} into object '${path}' ${reason_str}`
+                            : `CREATED object at '${path}' and ASSIGNED key '${keyOrIndex}' ${reason_str}`;
+                    }
+                    const newValue = isNullOrWhiteSpace(path) ? variables.stat_data : _.get(variables.stat_data, path);
+                    console.info(display_str);
+                    yield event(variable_events.SINGLE_VARIABLE_UPDATED, variables.stat_data, path, oldValue, newValue);
+                    if (!zodManaged) {
+                        try {
+                            const currentDataClone = klona(newValue);
+                            const newSchema = generateSchema(currentDataClone, targetSchema);
+                            _.merge(targetSchema, newSchema);
+                            cleanUpMetadata(newValue);
+                        }
+                        catch (error) {
+                            outError(tr('runtime.variableUpdate.templateResolutionFailed', {
+                                path, cause: error instanceof Error ? error.message : String(error),
+                            }));
+                        }
                     }
                     break;
                 }
@@ -1333,6 +1286,8 @@ export function createMvu196Core(env) {
                             }
                             // delta 是毫秒数，更新时间
                             const newDate = new Date(potentialDate.getTime() + delta);
+                            if (invalidNumber(newDate.getTime(), path))
+                                continue;
                             // 总是将更新后的 Date 对象转换为 ISO 字符串再存回去
                             const finalValueToSet = newDate.toISOString();
                             if (isVWD) {
@@ -1364,6 +1319,8 @@ export function createMvu196Core(env) {
                             }
                             let newValue = valueToAdd + delta;
                             newValue = parseFloat(newValue.toPrecision(12)); // 避免浮点数精度误差
+                            if (invalidNumber(newValue, path))
+                                continue;
                             if (isVWD) {
                                 oldValue[0] = newValue; // Update the first element
                                 _.set(variables.stat_data, path, oldValue);

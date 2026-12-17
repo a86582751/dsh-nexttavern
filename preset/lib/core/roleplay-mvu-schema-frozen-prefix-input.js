@@ -3,7 +3,7 @@
  * The closed reader can replay facts; it cannot publish or create a hot owner. */
 import { recordSha256 } from './roleplay-data.js';
 import { publishedRecordSha256 } from './roleplay-input-state.js';
-import { freezeMvuSchemaInheritanceData, mvuSchemaPrefixClosureKey } from './roleplay-mvu-schema-derived-types.js';
+import { freezeMvuSchemaInheritanceData, mvuSchemaPrefixClosureKey, readMvuSchemaDerivedPublication, mvuSchemaDerivedBasisKey, mvuSchemaPrefixStorageScope } from './roleplay-mvu-schema-derived-types.js';
 import { createImmutableDescriptorValidator, isOwnedImmutableDescriptorData } from './roleplay-mvu-schema-descriptor-data.js';
 import { schemaCompletionKey, schemaDispatchKey, schemaEpochKey, schemaUnavailableKey } from './roleplay-mvu-schema-journal.js';
 import { withTavernLock } from './tavern-task-support.js';
@@ -14,6 +14,11 @@ function readTablePrefix(table, prefix) {
     if (prefix !== undefined && table.entriesPrefix)
         return [...table.entriesPrefix(prefix)];
     return [...table.entries(typeof prefix === 'string' ? prefix : undefined)].filter(([key]) => matchesPrefix(key, prefix));
+}
+export function prefixInputBinding(prefix) {
+    const { sessionId, inheritedEventCount, journal, sourceSha256, prefixSha256 } = prefix;
+    return { sessionId, inheritedEventCount, nativeCut: journal.nativeCut,
+        nativePrefixSha256: journal.nativePrefixSha256, sourceSha256, prefixSha256 };
 }
 const retainedClosureEncoding = 'native-mvu-schema-retained-input-closure-v1';
 // Each token names one physical publication. Only live captures own the full
@@ -248,27 +253,41 @@ export function visitMvuSchemaArchiveClosureFiles(tables, scope, ref, binding, v
     }
     walk(closure);
 }
-export function createRoleplayMvuSchemaPrefixInputs(tables) {
+export function createRoleplayMvuSchemaPrefixInputs(tables, storyStorage) {
     let active;
     let journalRealm;
-    const views = Object.fromEntries(['branch', 'status'].map(name => [name, {
-            get: (key) => (active?.[name] ?? tables[name]).get(key),
-            entries: (prefix, include) => {
-                const realm = name === 'status' ? journalRealm : undefined;
-                const requested = realm && prefix === realm.prefix ? realm.selected : prefix;
-                if (active)
-                    return active[name].entries(requested, include);
-                // A live InputState prefix query owns membership and its subscription.
-                // Closed readers continue to use their finite retained footprint above.
-                const rows = readTablePrefix(tables[name], requested);
-                return include ? rows.filter(([key, value]) => include(key, value)) : rows;
-            },
-            put: (key, value) => {
-                if (active)
-                    fail('SCHEMA_FROZEN_INPUT_WRITE_REFUSED');
-                return tables[name].put(key, value);
-            },
-        }]));
+    const open = (value, status = active?.status ?? tables.status) => storyStorage ? storyStorage(value, status) : value;
+    function* readRows(rows, status, include) {
+        for (const row of rows) {
+            const [key, value] = row;
+            if (include && !include(key, value))
+                continue;
+            const logical = storyStorage ? storyStorage(value, status) : value;
+            yield logical === value ? row : [key, logical];
+        }
+    }
+    const view = (name, fixed) => ({
+        get: (key) => {
+            const selected = fixed ?? active ?? tables;
+            return open(selected[name].get(key), selected.status);
+        },
+        entries: (prefix, include) => {
+            const realm = name === 'status' ? journalRealm : undefined;
+            const requested = realm && prefix === realm.prefix ? realm.selected : prefix;
+            // Membership, cut selection and saved row digests are physical.
+            // Restore only selected plans, using this scope's own epoch.
+            const selected = fixed ?? active;
+            if (selected)
+                return readRows(selected[name].entries(requested, include), selected.status);
+            return readRows(readTablePrefix(tables[name], requested), tables.status, include);
+        },
+        put: (key, value) => {
+            if (fixed || active)
+                fail('SCHEMA_FROZEN_INPUT_WRITE_REFUSED');
+            return tables[name].put(key, storyStorage ? storyStorage(value, tables.status, true) : value);
+        },
+    });
+    const views = { branch: view('branch'), status: view('status') };
     /** Story owns the selected realm. Limit its synchronous Journal inventory
      * to the indexed addresses for that realm, preserving Journal's cut filter. */
     function withJournalRealm(sessionId, realmEpoch, read) {
@@ -533,7 +552,7 @@ export function createRoleplayMvuSchemaPrefixInputs(tables) {
                 } };
         });
         const result = scoped({ branch: recordings[0].view, status: recordings[1].view }, () => action({
-            read: (table, key) => recordings[table === 'branch' ? 0 : 1].read(key),
+            read: (table, key) => open(recordings[table === 'branch' ? 0 : 1].read(key)),
             readRevisionBasis: ref => recordings[1].readRevisionBasis(ref),
             declareMember: (table, key) => recordings[table === 'branch' ? 0 : 1].declareMember(key),
         }));
@@ -677,6 +696,47 @@ export function createRoleplayMvuSchemaPrefixInputs(tables) {
         const captured = record(source.sessionId, inputs, action, bindingFor, context, closure);
         return { ...captured, assertCurrent() { } };
     }
+    // A revision can span several generations. Read each owner's published
+    // cut in its own storage scope even when the subject is itself being frozen.
+    // These synchronous views never borrow an ancestor's live head or enter a
+    // second capture. The selected derived seed already retains its basis chain.
+    function revisionSources(sessionId) {
+        const sources = new Map([[sessionId, views]]);
+        let next = { child: sessionId };
+        function owner(id) {
+            const known = sources.get(id);
+            if (known)
+                return known;
+            while (next) {
+                const { child, digest } = next;
+                const raw = tables.branch.get(mvuSchemaDerivedBasisKey(child));
+                const { basisSha256, prepared } = readMvuSchemaDerivedPublication(raw, tables.branch);
+                if (prepared.childSessionId !== child || digest !== undefined && digest !== basisSha256 || sources.has(prepared.prefix.sessionId))
+                    fail('SCHEMA_DERIVED_HISTORY_UNPROVEN');
+                // Published v1 bases predate retained tables and read their original
+                // addresses. Never fall back to them for a missing frozen publication.
+                if (prepared.schemaVersion === 1)
+                    return views;
+                const { prefix, prefixClosureRef: ref } = prepared, scope = mvuSchemaPrefixStorageScope(child, ref);
+                const publication = readPublishedClosure(scope, ref);
+                if (!publication)
+                    fail('SCHEMA_DERIVED_HISTORY_UNPROVEN');
+                const closure = validateMvuSchemaPrefixInputClosure(publication.closure, prefixInputBinding(prefix));
+                const fixed = closedTables(closure, createReadContext(scope));
+                const selected = { branch: view('branch', fixed), status: view('status', fixed) };
+                sources.set(prefix.sessionId, selected);
+                next = prefix.seed.kind === 'derived' ? { child: prefix.sessionId, digest: prefix.seed.basisSha256 } : undefined;
+                if (prefix.sessionId === id)
+                    return selected;
+            }
+            fail('SCHEMA_REVISION_HISTORY_UNPROVEN');
+        }
+        function readStatus(key) {
+            const id = key.slice(0, key.lastIndexOf('__mvu-state-schema-'));
+            return owner(id).status.get(key);
+        }
+        return { owner, readStatus };
+    }
     function readBranchFact(key, resolve) {
         if (!active)
             return resolve();
@@ -684,7 +744,8 @@ export function createRoleplayMvuSchemaPrefixInputs(tables) {
         // read their selected archive exclusively and never invoke this resolver.
         return active.branch.readFact ? active.branch.readFact(key, resolve) : active.branch.get(key);
     }
-    return { branch: views.branch, status: views.status, withJournalRealm, readBranchFact, createReadContext, readContextAtScope,
-        capture, captureComputed, verify, prepareClosed,
+    return { branch: views.branch, status: views.status, get usingScopedTables() { return active !== undefined; },
+        withJournalRealm, readBranchFact, createReadContext, readContextAtScope,
+        capture, captureComputed, verify, prepareClosed, revisionSources,
         retainClosed, retainPublishedClosure, readPublishedClosure, readRetainedOpening, readOpeningFromClosure, observeRetained, derive };
 }

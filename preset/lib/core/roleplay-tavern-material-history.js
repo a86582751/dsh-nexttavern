@@ -4,6 +4,7 @@
 import { nativeInputSha256, verifyNativeRequestMaterialHistoryV1, verifyNativeSessionRequestMaterialHistoryV1, validateNativeOpeningInvocationV1, validateNativeOpeningRequestAttemptV1 } from 'dsh-nexttavern-native-agent-loop';
 import { publishedRecordSha256 } from './roleplay-input-state.js';
 import { readRoleplayStorySnapshotBodyV1, restoreRoleplayStorySnapshotV1, roleplayStorySnapshotBodyRefV1, roleplayMaterialPreparationJournalOwnerV1 } from './roleplay-input-material.js';
+import { sessionNativeInputPrefixSha256 } from './session-history.js';
 import { createHash } from 'node:crypto';
 import { recordSha256, stableJson } from './roleplay-data.js';
 import { cloneRoleplayTavernLoreDataV1 } from './roleplay-tavern-lore-data.js';
@@ -42,7 +43,8 @@ export function tavernMaterialProjectionIdentityV1(projections) {
 export function tavernMaterialNativePrefixSha256V1(deps, events, cut = events.length) {
     // Only the accepted Native owner can reuse its exact input canonical stream.
     // Detached/loaded views keep the original Native encoder, including undefined.
-    return deps.nativeCut?.nativeInputPrefixSha256(cut) ?? nativeInputSha256(cut === events.length ? events : events.slice(0, cut));
+    return deps.nativeCut?.nativeInputPrefixSha256(cut) ?? sessionNativeInputPrefixSha256(events, cut)
+        ?? nativeInputSha256(cut === events.length ? events : events.slice(0, cut));
 }
 const materialEventArray = (events) => 'materialize' in events ? events.materialize() : events;
 function verifyMaterials(deps, events, projections, materials) {

@@ -60,7 +60,7 @@ interface LibraryInput {
   metadataBytes: Buffer
   published?: PublishedPackageFiles
   files: Map<string, {bytes: Buffer; sha256?: string}>
-  admitted: Map<Admission, readonly AdmittedFile[]>
+  admitted: Map<Admission, Map<string, AdmittedFile | null>>
 }
 interface LibraryInputScope {
   lock: BundledLibraryLock
@@ -211,15 +211,43 @@ function excludesPlatform(entry: LockEntry): boolean {
   return excluded(entry.os, process.platform) || excluded(entry.cpu, process.arch)
 }
 
-function declaredEntry(metadata: Metadata, file: string): boolean {
-  const targets: string[] = []
+function declaredEntries(metadata: Metadata) {
+  const exact = new Set<string>()
+  const patterns: RegExp[] = []
   const collect = (value: unknown): void => {
-    if (typeof value === 'string') targets.push(value.replace(/^\.\//, ''))
-    else if (value !== null && typeof value === 'object') for (const child of Object.values(value)) collect(child)
+    if (typeof value === 'string') {
+      const target = value.replace(/^\.\//, '')
+      if (target.includes('*')) {
+        const parts = target.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        patterns.push(new RegExp('^' + parts.join('.*') + '$'))
+      } else exact.add(target)
+    } else if (value !== null && typeof value === 'object') {
+      for (const child of Object.values(value)) collect(child)
+    }
   }
-  for (const value of [metadata.main, metadata.module, metadata.types, metadata.typings, metadata.exports, metadata.bin]) collect(value)
-  return targets.some(target => target === file || (target.includes('*')
-    && new RegExp('^' + target.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$').test(file)))
+  for (const value of [metadata.main, metadata.module, metadata.types, metadata.typings,
+    metadata.exports, metadata.bin]) collect(value)
+  return (file: string) => exact.has(file) || patterns.some(pattern => pattern.test(file))
+}
+
+// Test suites and editor snapshots can appear alongside compiled outputs.
+// Limit release notes to the package root. Declared entries and notices win.
+const DEVELOPMENT_DIRECTORY = /(?:^|\/)(?:tests?|browser-test|system-test|__tests__|__mocks__|benchmarks|examples?|\.history)\//
+const DEVELOPMENT_FILE = /^(?:CHANGELOG|HISTORY)\.md$|\.(?:test|spec|bench)\.(?:d\.)?[cm]?[jt]sx?$|\.tsbuildinfo$/
+
+export function bundledLibraryFilePolicy(metadata: Metadata, runtimeFiles?: BundledLibraryRuntimeFiles) {
+  let isEntry: ReturnType<typeof declaredEntries> | undefined
+  const omitSource = runtimeFiles?.omitSourceTrees.includes(metadata.name)
+  function mandatory(file: string) {
+    return file === 'package.json' || LICENSE.test(path.posix.basename(file)) || (isEntry ??= declaredEntries(metadata))(file)
+  }
+  function omit(file: string) {
+    const drop = DEVELOPMENT_DIRECTORY.test(file) || DEVELOPMENT_FILE.test(file)
+      || (runtimeFiles?.omitSourceMaps && /\.[cm]?[jt]s\.map$/.test(file))
+      || (omitSource && file.startsWith('src/'))
+    return drop && !mandatory(file)
+  }
+  return {mandatory, omit}
 }
 
 /** Only the direct ESM import/default export map is packed. One graph is
@@ -298,6 +326,8 @@ export function materializeBundledLibraries(options: {
   admit: Admission
   context?: BundledLibraryAssemblyContext
   runtimeFiles?: BundledLibraryRuntimeFiles
+  /** A verified top-level leaf may belong to the product instead of this child. */
+  shared?: (name: string, version: string) => boolean
 }): {packages: PackageReceipt[]} {
   const libraryRoot = fs.realpathSync(options.libraryRoot)
   const moduleRoot = outputRoot(options.moduleRoot)
@@ -431,51 +461,57 @@ export function materializeBundledLibraries(options: {
     // receipt. Never count the same nested bytes in the parent's file list.
   }
 
-  const packages = [...planned.values()]
+  // Nested placements always stay private to their owner. Receipts describe
+  // physical output only, even when an optional peer resolves at the root.
+  const packages = [...planned.values()].filter(item =>
+    item.relative !== item.name || !options.shared?.(item.name, item.metadata.version))
   const unpublished = packages.filter(item => !inputs.packages.get(item.source)!.published)
   const fileLists = publishedFiles(unpublished.map(item => item.source))
   for (const [index, item] of unpublished.entries()) inputs.packages.get(item.source)!.published = fileLists[index]!
   for (const item of packages) {
     const input = inputs.packages.get(item.source)!, published = input.published!
-    // Placement belongs to the requested graph, even when its publisher list
-    // and normalized bytes came from another independent destination.
-    for (const file of published.files) if (file.startsWith('node_modules/')) bundledChild(item, file)
-    let admitted = input.admitted.get(options.admit)
-    if (!admitted) {
-      const files: AdmittedFile[] = []
-      for (const file of published.files) {
-        if (file.startsWith('node_modules/')) continue
-        let original = input.files.get(file)
-        if (!original) {
-          const from = contained(item.source, file)
-          if (!fs.lstatSync(from).isFile()) throw Error('Bundled published file is not regular: ' + item.relative + '/' + file)
-          let bytes = file === 'package.json' ? input.metadataBytes : fs.readFileSync(from)
-          if (file === 'package.json' && typeof item.metadata.bin === 'string') {
-            // Normalize before caching, hashing or admission: pnpm needs npm's
-            // bin map, while lock identity still uses the original metadata.
-            bytes = Buffer.from(JSON.stringify({...input.metadata, bin: published.normalizedBin}, null, 2) + '\n')
-          }
-          original = {bytes}
-          input.files.set(file, original)
-        }
-        if (!options.admit(file, original.bytes)) {
-          if (file === 'package.json' || LICENSE.test(path.posix.basename(file)) || declaredEntry(item.metadata, file)) {
-            throw Error('Bundled mandatory file rejected: ' + item.relative + '/' + file)
-          }
-          continue
-        }
-        files.push({path: file, bytes: original.bytes, sha256: original.sha256 ??= digest(original.bytes)})
-      }
-      admitted = files
-      input.admitted.set(options.admit, admitted)
-    }
     const runtimeFiles = options.runtimeFiles
-    item.files = runtimeFiles ? admitted.filter(({path: file}) => {
-      const isSourceMap = /\.(?:[cm]?js|[cm]?ts)\.map$/.test(file)
-      const isSourceTree = file.startsWith('src/') && runtimeFiles.omitSourceTrees.includes(item.metadata.name)
-      if (!isSourceMap && !isSourceTree) return true
-      return LICENSE.test(path.posix.basename(file)) || declaredEntry(item.metadata, file)
-    }) : admitted
+    const policy = bundledLibraryFilePolicy(item.metadata, runtimeFiles)
+    let admissions = input.admitted.get(options.admit)
+    if (!admissions) input.admitted.set(options.admit, admissions = new Map())
+    const files: AdmittedFile[] = []
+    for (const file of published.files) {
+      // Child placement belongs to this graph even when bytes are shared.
+      if (file.startsWith('node_modules/')) {
+        bundledChild(item, file)
+        continue
+      }
+      // Project before reading bytes. A later full closure can still request
+      // a skipped file, so only actual admission decisions are shared.
+      if (runtimeFiles && policy.omit(file)) continue
+      const previous = admissions.get(file)
+      if (previous !== undefined) {
+        if (previous) files.push(previous)
+        continue
+      }
+      let original = input.files.get(file)
+      if (!original) {
+        const from = contained(item.source, file)
+        if (!fs.lstatSync(from).isFile()) throw Error('Bundled published file is not regular: ' + item.relative + '/' + file)
+        let bytes = file === 'package.json' ? input.metadataBytes : fs.readFileSync(from)
+        if (file === 'package.json' && typeof item.metadata.bin === 'string') {
+          // Normalize before caching, hashing or admission: pnpm needs npm's
+          // bin map, while lock identity still uses the original metadata.
+          bytes = Buffer.from(JSON.stringify({...input.metadata, bin: published.normalizedBin}, null, 2) + '\n')
+        }
+        original = {bytes}
+        input.files.set(file, original)
+      }
+      if (!options.admit(file, original.bytes)) {
+        if (policy.mandatory(file)) throw Error('Bundled mandatory file rejected: ' + item.relative + '/' + file)
+        admissions.set(file, null)
+        continue
+      }
+      const admitted = {path: file, bytes: original.bytes, sha256: original.sha256 ??= digest(original.bytes)}
+      admissions.set(file, admitted)
+      files.push(admitted)
+    }
+    item.files = files
     if (runtimeFiles?.bundleEsModules?.includes(item.metadata.name)) {
       item.files = bundlePublishedEsModules(item, lockFile, lock, options.admit)
     }
@@ -487,7 +523,7 @@ export function materializeBundledLibraries(options: {
         || !fs.readFileSync(destination).equals(file.bytes))) throw Error('Bundled library output conflict: ' + item.relative + '/' + file.path)
     }
   }
-  for (const item of planned.values()) {
+  for (const item of packages) {
     const target = contained(moduleRoot, item.relative)
     for (const file of item.files) {
       const destination = contained(target, file.path)
@@ -495,7 +531,7 @@ export function materializeBundledLibraries(options: {
       fs.writeFileSync(destination, file.bytes)
     }
   }
-  return {packages: [...planned.values()].sort((a, b) => a.relative.localeCompare(b.relative)).map(item => ({
+  return {packages: packages.sort((a, b) => a.relative.localeCompare(b.relative)).map(item => ({
     name: item.metadata.name, version: item.metadata.version, path: item.relative,
     files: item.files.map(({path: file, sha256}) => ({path: file, sha256})),
   }))}

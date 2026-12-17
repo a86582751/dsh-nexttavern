@@ -2,8 +2,7 @@
 /** Capture native-browser Source pages without classifying ordinary JS call
  * shapes. Existing Source/DATA capture remains the sole template boundary. */
 import { recordSha256, sha256 } from './roleplay-data.js';
-import { captureReaderSourceDocumentV1 } from './reader-source-document-data.mjs';
-import { captureReaderSourceTemplateV1 } from './reader-source-document-data.mjs';
+import { createReaderSourceCaptureV1, captureReaderSourceTemplateV1 } from './reader-source-document-data.mjs';
 /** Only DATA slots need script offsets. Replace that script's browser-cooked
  * body, then its original HTML body span: parse5 normalizes CRLF, so cooked JS
  * offsets must never be applied directly to raw HTML bytes. */
@@ -29,7 +28,7 @@ function sealDocument(origin, html, writes, attributeData = []) {
     const body = { schemaVersion: 1, encoding: 'reader-native-document-plan-v1', origin, html, writes, attributeData };
     return { ...body, documentPlanSha256: recordSha256(body) };
 }
-export function compileReaderNativeDocumentsV1(input) {
+export function compileReaderNativeDocumentsV1(input, sourceTemplate = captureReaderSourceTemplateV1) {
     const documents = [], documentInputIndices = [];
     const documentFailures = [];
     if (input.encoding === 'reader-worldbook-document-input-v1') {
@@ -46,11 +45,11 @@ export function compileReaderNativeDocumentsV1(input) {
         try {
             let original = sourceByReplacement.get(regex.replacement);
             if (!original) {
-                const source = captureReaderSourceTemplateV1(regex.replacement), htmlSpan = source.htmlSpan;
+                const source = sourceTemplate(regex.replacement), htmlSpan = source.htmlSpan;
                 if (!htmlSpan)
                     throw Error('READER_REGEX_DOCUMENT_SOURCE_SPAN_UNAVAILABLE');
                 const originalHtml = regex.replacement.slice(htmlSpan.start, htmlSpan.end), replacementSha256 = sha256(regex.replacement);
-                original = { replacementSha256, htmlSpan, source,
+                original = { replacementSha256, htmlSpan, capture: createReaderSourceCaptureV1(source),
                     htmlSha256: htmlSpan.start === 0 && htmlSpan.end === regex.replacement.length ? replacementSha256 : sha256(originalHtml),
                     htmlUtf8Bytes: Buffer.byteLength(originalHtml, 'utf8'), htmlUtf16Length: originalHtml.length };
                 sourceByReplacement.set(regex.replacement, original);
@@ -60,7 +59,7 @@ export function compileReaderNativeDocumentsV1(input) {
                     ...regex.producer ? { producer: regex.producer } : {},
                     replacementSha256: original.replacementSha256, htmlSpan: original.htmlSpan }, message, replacementSpan: document.replacementSpan,
                 htmlSha256: original.htmlSha256, htmlUtf8Bytes: original.htmlUtf8Bytes, htmlUtf16Length: original.htmlUtf16Length };
-            const source = captureReaderSourceDocumentV1(document.parts, original.source), displaySpan = source.displaySpan;
+            const source = original.capture(document.parts), displaySpan = source.displaySpan;
             const html = materializeSourceScriptData(source, source.html.slice(displaySpan.start, displaySpan.end));
             documents.push(sealDocument(origin, html, 'source-regex', source.attributeData));
             documentInputIndices.push(index);

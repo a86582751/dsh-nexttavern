@@ -10,7 +10,6 @@ var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExte
 /** One lazy admission owns the shared compiler for the Core lifecycle. */
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { TYPESCRIPT_RUNTIME_NAME, TYPESCRIPT_RUNTIME_VERSION } from './tavern-typescript-runtime-descriptor.mjs';
 export function createRoleplayTypeScriptAssetOwner(profileContext) {
@@ -35,31 +34,24 @@ export function createRoleplayTypeScriptAssetOwner(profileContext) {
         if (!root)
             throw Error('TYPESCRIPT_RUNTIME_PRODUCT_OWNER_UNAVAILABLE');
         const bootstrap = await import(__rewriteRelativeImportExtension(pathToFileURL(path.join(root, 'lib/operations/bundled-package-bootstrap.mjs')).href));
-        const protection = await import(__rewriteRelativeImportExtension(pathToFileURL(path.join(root, 'lib/operations/protected-packages.mjs')).href));
         current();
-        const identity = bootstrap.readBundleIdentity(root);
-        return { root, require: createRequire(path.join(root, 'package.json')), identity, protection,
-            admission: bootstrap.bundledRuntimeActivation(profileContext, root) };
+        const assets = bootstrap.bundledRuntimeAssets(profileContext, root);
+        if (assets.identity.productRoot !== root)
+            throw Error('TYPESCRIPT_RUNTIME_INVENTORY_OWNER_CHANGED');
+        return assets;
     }
     const productAssets = () => product ??= loadProduct().catch(error => { product = undefined; throw error; });
-    async function load(ref) {
-        const { root, require, identity, protection, admission } = await productAssets();
-        current();
-        const selected = ref ?? identity.currentRuntime?.roles.typescript;
-        const binding = selected ? identity.runtimeComponents.get(selected.name + '\0' + selected.generation + '\0' + (selected.context ?? '')) : undefined;
-        const specs = selected ? binding ? [binding] : [] : identity.packages.filter(spec => spec.name === TYPESCRIPT_RUNTIME_NAME);
-        if (identity.productRoot !== root || specs.length !== 1 || (binding ? binding.factory !== 'typescript-v1' : selected !== undefined)
-            || !binding && specs[0].version !== TYPESCRIPT_RUNTIME_VERSION)
+    async function load({ require, identity, verify }, selected) {
+        const spec = identity.component(selected);
+        if (spec?.factory !== 'typescript-v1')
             throw Error('TYPESCRIPT_RUNTIME_INVENTORY_OWNER_CHANGED');
-        const spec = specs[0], owned = fs.realpathSync(binding?.source ?? path.join(root, 'node_modules', TYPESCRIPT_RUNTIME_NAME));
-        const historical = binding?.path !== undefined;
+        const owned = fs.realpathSync(spec.source), historical = spec.path !== undefined;
         if (!historical && fs.realpathSync(require.resolve(TYPESCRIPT_RUNTIME_NAME + '/package.json')) !== path.join(owned, 'package.json'))
             throw Error('TYPESCRIPT_RUNTIME_PACKAGE_OWNER_CHANGED');
         const entry = fs.realpathSync(historical ? path.join(owned, 'lib/index.js') : require.resolve(TYPESCRIPT_RUNTIME_NAME)), relative = path.relative(owned, entry);
         if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep))
             throw Error('TYPESCRIPT_RUNTIME_ENTRY_OWNER_CHANGED');
-        if (!binding || !admission?.owns(binding, owned))
-            protection.verifyProtectedPackage(owned, spec);
+        verify(spec, owned);
         current();
         const factory = await import(__rewriteRelativeImportExtension(pathToFileURL(entry).href));
         current();
@@ -69,12 +61,15 @@ export function createRoleplayTypeScriptAssetOwner(profileContext) {
     return {
         async get(ref) {
             current();
-            const { identity } = await productAssets();
-            const selected = ref ?? identity.currentRuntime?.roles.typescript;
-            const key = selected ? selected.name + '\0' + selected.generation + '\0' + (selected.context ?? '') : 'default';
+            const assets = await productAssets();
+            current();
+            const selected = ref ?? assets.identity.currentRuntime?.roles.typescript;
+            if (!selected)
+                throw Error('TYPESCRIPT_RUNTIME_INVENTORY_OWNER_CHANGED');
+            const key = selected.name + '\0' + selected.generation + '\0' + (selected.context ?? '');
             let pending = runtimes.get(key);
             if (!pending) {
-                pending = load(selected).catch(error => { runtimes.delete(key); throw error; });
+                pending = load(assets, selected).catch(error => { runtimes.delete(key); throw error; });
                 runtimes.set(key, pending);
             }
             const actual = await pending;

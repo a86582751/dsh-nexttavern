@@ -1,6 +1,7 @@
 // Generated from runtime/alpha3/src/core/roleplay-mvu-scope-store-v2.ts; edit the TypeScript source.
 /** Immutable scope objects are execution inputs, never another numerical head.
  * Source/publication owners call this store inside their existing boundary. */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createMvuScopeValueV2, createMvuScopeBaseV2, createMvuScopeDeltaV2, createMvuScopeReadRefV2, scopeObjectRefV2, createMvuScopeViewResolverV2, validateMvuScopeReadRefV2, validateMvuScopeObjectV2 } from './tavern-mvu-scope-view-v2.js';
 import { validateSchemaScopeProgramViewV2 } from './tavern-mvu-schema-runner-v4.js';
 const objectKey = (sid, sha256) => `${sid}__mvu-scope-object-v2-${sha256}`;
@@ -142,6 +143,10 @@ export function createRoleplayMvuScopeStoreV2(deps) {
     }
     function bindings(table = deps.table) {
         const byBase = new Map();
+        // A shared Host binds readObject once, including in released components.
+        // Each async execution owns its selected ancestor. Concurrent siblings
+        // can request the same key under different frozen cuts.
+        const inherited = new AsyncLocalStorage();
         const result = { readScopeReferences(program, reference, binding, load) {
                 const key = refKey(reference.baseRef);
                 let entry = byBase.get(key);
@@ -149,15 +154,23 @@ export function createRoleplayMvuScopeStoreV2(deps) {
                     byBase.set(key, entry = { sessionId: binding.ownerSessionId, reader: reader(table) });
                 entry.reader.readScopeReferences(program, reference, binding, load);
             }, captureScopeObjects: (references) => captureScopeObjects(references, table),
-            readObject: (ref) => readObject(ref, table),
+            readObject: (ref) => inherited.getStore()?.(ref)?.object ?? readObject(ref, table),
+            replay(scope, execute) {
+                return scope ? inherited.run(scope, execute) : execute();
+            },
             releaseSession(sessionId) {
                 for (const [key, entry] of byBase)
                     if (entry.sessionId === sessionId) {
                         entry.reader.dispose();
                         byBase.delete(key);
                     }
-            }, dispose() { for (const entry of byBase.values())
-                entry.reader.dispose(); byBase.clear(); bindingsOwners.delete(result); } };
+            }, dispose() {
+                inherited.disable();
+                for (const entry of byBase.values())
+                    entry.reader.dispose();
+                byBase.clear();
+                bindingsOwners.delete(result);
+            } };
         bindingsOwners.add(result);
         return result;
     }

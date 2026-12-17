@@ -10,7 +10,7 @@ import { openingVariantActivationSeedKey } from './roleplay-opening-variant-acti
 import { createRoleplayMvuLineage } from './roleplay-mvu-lineage.js';
 import { createRoleplayMvuFrozenLineage } from './roleplay-mvu-frozen-lineage.js';
 import { frozenInheritanceRefV1, tavernSourceReadyKeyV1 } from './roleplay-tavern-source-inheritance-data.js';
-import { createRoleplayMvuSchemaPrefixInputs, validateMvuSchemaPrefixInputClosure, visitMvuSchemaArchiveClosureFiles } from './roleplay-mvu-schema-frozen-prefix-input.js';
+import { prefixInputBinding, createRoleplayMvuSchemaPrefixInputs, validateMvuSchemaPrefixInputClosure, visitMvuSchemaArchiveClosureFiles } from './roleplay-mvu-schema-frozen-prefix-input.js';
 import { createMvuNumericalPublicationOwner } from './roleplay-mvu-numerical-publication.js';
 import { validateMvuSchemaDerivedPrepared, validateMvuSchemaDerivedBasis, resolveMvuSchemaDerivedBasis, createMvuSchemaDerivedPrepared, createMvuSchemaDerivedBasis, mvuSchemaDerivedGenesis, mvuSchemaJournalOwners, readMvuSchemaDerivedPrepared, mvuSchemaDerivedPreparedKey, mvuSchemaDerivedBasisKey, mvuSchemaDerivedEventKey, mvuSchemaDerivedHeadKey, mvuSchemaPrefixClosureKey, mvuSchemaPrefixStorageScope, sealMvuSchemaInheritanceFact, readMvuSchemaDerivedArchivePublication, readMvuSchemaDerivedRootPublication, readMvuSchemaDerivedRootDenialPublication, visitMvuSchemaStoredJournalReferences } from './roleplay-mvu-schema-derived-types.js';
 import { validateMvuSchemaStoryRevisionBasis } from './roleplay-mvu-schema-story-types.js';
@@ -23,9 +23,6 @@ function samePrefixOrigin(selected, prior) {
         && selected.sourceSha256 === prior.sourceSha256 && isDeepStrictEqual(selected.original, prior.original)
         && isDeepStrictEqual(selected.seed, prior.seed) && isDeepStrictEqual(selected.initial, prior.initial);
 }
-const prefixInputBinding = (prefix) => ({ sessionId: prefix.sessionId,
-    inheritedEventCount: prefix.inheritedEventCount, nativeCut: prefix.journal.nativeCut,
-    nativePrefixSha256: prefix.journal.nativePrefixSha256, sourceSha256: prefix.sourceSha256, prefixSha256: prefix.prefixSha256 });
 function fail(code) { throw Error(code); }
 const rootForkReceiptKey = (sid) => `${sid}__mvu-schema-published-root-fork`;
 const ordinaryPrefixDonorKey = (sid, { nativeCut, nativePrefixSha256 }) => `${sid}__mvu-schema-ordinary-prefix-donor-${nativeCut}-${nativePrefixSha256}`;
@@ -528,8 +525,8 @@ export function createRoleplayMvuSchemaDerived(deps) {
         if (!projection)
             return;
         const { nativeCut, nativePrefixSha256 } = prefix.journal;
-        const receipt = { schemaVersion: 1,
-            encoding: 'native-mvu-schema-published-root-fork-v1', ownerSessionId: sid, nativeCut, nativePrefixSha256,
+        const receipt = { schemaVersion: 2,
+            encoding: 'native-mvu-schema-published-root-fork-v2', ownerSessionId: sid, nativeCut, nativePrefixSha256,
             sourceSha256: prefix.sourceSha256, prefixSha256: prefix.prefixSha256,
             basis: { key: mvuSchemaDerivedBasisKey(prepared.childSessionId), sha256: basisSha256 }, projection };
         await deps.branch.put(rootForkReceiptKey(sid), receipt);
@@ -537,7 +534,7 @@ export function createRoleplayMvuSchemaDerived(deps) {
     function readRootForkReceipt(sid, nativeCut) {
         try {
             const row = deps.branch.get(rootForkReceiptKey(sid));
-            if (row?.schemaVersion !== 1 || row.encoding !== 'native-mvu-schema-published-root-fork-v1'
+            if (row?.schemaVersion !== 2 || row.encoding !== 'native-mvu-schema-published-root-fork-v2'
                 || row.ownerSessionId !== sid || row.nativeCut !== nativeCut
                 || deps.readSourceSha256(sid) !== row.sourceSha256)
                 return;

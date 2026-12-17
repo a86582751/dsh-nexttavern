@@ -2,7 +2,7 @@
 // Persisted record hashes use UTF-16 key order, omit undefined object fields and
 // encode undefined array values as null. Do not replace this with export JSON's
 // locale-aware ordering: that would invalidate existing record CAS hashes.
-export function appendStableJson(item, write, objectField = false) {
+export function appendStableJson(item, write, objectField = false, writeEncoded) {
     if (item === undefined) {
         write('null');
         return;
@@ -12,6 +12,8 @@ export function appendStableJson(item, write, objectField = false) {
         write(scalar === undefined ? (objectField ? 'undefined' : '') : scalar);
         return;
     }
+    if (writeEncoded?.(item))
+        return;
     if (Array.isArray(item)) {
         write('[');
         const length = item.length;
@@ -20,21 +22,39 @@ export function appendStableJson(item, write, objectField = false) {
                 write(',');
             // map/join leaves holes empty, but explicit undefined becomes null.
             if (index in item)
-                appendStableJson(item[index], write);
+                appendStableJson(item[index], write, false, writeEncoded);
         }
         write(']');
         return;
     }
     const record = item;
-    const keys = Object.keys(record).filter(key => record[key] !== undefined).sort();
+    const keys = Object.keys(record);
+    // Most persisted rows have only a handful of fields. Order those keys
+    // in place without allocating a sort buffer for every nested object.
+    if (keys.length > 32)
+        keys.sort();
+    else
+        for (let index = 1; index < keys.length; index++) {
+            const key = keys[index];
+            let slot = index;
+            while (slot && keys[slot - 1] > key) {
+                keys[slot] = keys[slot - 1];
+                slot--;
+            }
+            keys[slot] = key;
+        }
     write('{');
-    for (let index = 0; index < keys.length; index++) {
-        if (index)
+    let first = true;
+    for (const key of keys) {
+        const value = record[key];
+        if (value === undefined)
+            continue;
+        if (!first)
             write(',');
-        const key = keys[index];
+        first = false;
         write(JSON.stringify(key));
         write(':');
-        appendStableJson(record[key], write, true);
+        appendStableJson(value, write, true, writeEncoded);
     }
     write('}');
 }

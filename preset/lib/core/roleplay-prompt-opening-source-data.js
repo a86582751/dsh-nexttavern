@@ -249,6 +249,7 @@ export function capturePromptOpeningDeclarationsV1(input) {
         ? { ...common, kind: 'raw-init-data', markerCount }
         : { ...common, kind: 'absent', reason: 'no-actual-initvar-markers', markerCount: 0 }));
 }
+const projectedBookKeys = new Set(['/keywords', '/tavern/keys', '/tavern/secondaryKeys']);
 export function inspectPromptOpeningWholeSourceV1(input) {
     const { source, decoded, record, program, context, bindings } = input, initByPointer = new Map(bindings.rawEntries.filter(entry => entry.isInitVar).map(entry => [entry.sourcePointer, entry]));
     const native = program.importTuple.format === 'json-nexttavern-v1';
@@ -324,7 +325,7 @@ export function inspectPromptOpeningWholeSourceV1(input) {
         if (field.normalized)
             programText(field.normalized, field.originalPointer + '/normalized');
     }
-    const currentSpecial = new Map(), currentResources = new Map();
+    const currentSpecial = new Map(), keyProjections = new Set();
     const allow = (table, key, pointer) => {
         const id = table + ':' + key, set = currentSpecial.get(id) ?? new Set();
         set.add(pointer);
@@ -366,7 +367,7 @@ export function inspectPromptOpeningWholeSourceV1(input) {
             if (!init) {
                 // The same compiler-linked importer row owns its actual key projections.
                 // Keep unrelated row fields under the ordinary literal/state guard.
-                currentResources.set(entry.currentProjection.row.table + ':' + entry.currentProjection.row.key, new Set(['/keywords', '/tavern/keys', '/tavern/secondaryKeys']));
+                keyProjections.add(entry.currentProjection.row.table + ':' + entry.currentProjection.row.key);
             }
             if (init) {
                 const current = source.current.rows.find(row => same(row.ref, entry.currentProjection.row))?.value, original = init.original, assignment = entry.currentProjection.assignment.assignment;
@@ -393,6 +394,10 @@ export function inspectPromptOpeningWholeSourceV1(input) {
             const original = bindings.rawEntries[tavern.sourceIndex];
             if (!original || original.entryId !== null)
                 continue;
+            // Current book membership can replace the compiler projection while
+            // its importer row still carries the same matching and preprocessor keys.
+            if (!original.isInitVar)
+                keyProjections.add('worldbook:' + row.ref.key);
             if (value.content === spanText(record, assignment.sourceSpans))
                 allow('worldbook', row.ref.key, '/content');
             if (value.name === assignment.name)
@@ -414,7 +419,7 @@ export function inspectPromptOpeningWholeSourceV1(input) {
     if (!native)
         for (const row of source.current.rows) {
             const id = row.ref.table + ':' + row.ref.key;
-            walk(row.value, '', currentSpecial.get(id) ?? new Set(), currentResources.get(id));
+            walk(row.value, '', currentSpecial.get(id) ?? new Set(), keyProjections.has(id) ? projectedBookKeys : undefined);
         }
     // InitVar comments in legacy tavern metadata are exact original projections.
     // Other metadata and appended overlay fields are never broadly exempted.

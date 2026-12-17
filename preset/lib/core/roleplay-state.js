@@ -5,10 +5,21 @@ import { eventsOf, canonicalAssistantByTurn, finalAssistantProse, isCompletedTur
 import { internalTaskSeqs } from './tavern-tasks.js';
 import { importActiveKey, activeOpeningSource } from './roleplay-import.js';
 import { provenImportPreludeAssistants } from './tavern-task-retirement.js';
-export const jsonResponse = (status, value) => new Response(JSON.stringify(value), {
-    status,
-    headers: { 'content-type': 'application/json; charset=utf-8' },
-});
+import { sdkWorldbookSnapshot, sdkWorldbookRead } from './roleplay-author-worldbook-data.js';
+import { encodeSnapshotRefs, encodeReaderContent, encodeCharacterLibrary } from './roleplay-author-browser-types.js';
+// Project only after the full current packet is bound to its read/write owner.
+// Calls without an offer keep the complete Reader response.
+function readerPayload(display, offer) {
+    if (!offer || !display.execution)
+        return display;
+    const { characterLibrary, snapshot: full, ...execution } = display.execution;
+    const snapshot = sdkWorldbookSnapshot(full);
+    const { rows, program } = encodeReaderContent(display.rows, display.execution);
+    return { ...display, rows, execution: { ...execution, program, ...encodeCharacterLibrary(characterLibrary, offer),
+            snapshot: encodeSnapshotRefs(snapshot, offer.characterAvatarSha256, characterLibrary) ?? snapshot } };
+}
+const jsonHeaders = { 'content-type': 'application/json; charset=utf-8' };
+export const jsonResponse = (status, value) => new Response(JSON.stringify(value), { status, headers: jsonHeaders });
 /** Source readers consume exactly these author versions. Runtime memory and
  * panel state have different owners and are not part of Source membership. */
 export function captureRoleplaySourceRecordVersionsV1(T, sessionId, observe) {
@@ -34,11 +45,17 @@ function sessionRows(table, prefix) {
 /** Actual table versions are available as soon as Core opens its domain.
  * Readers during cold Agent attachment must not wait for state-route wiring. */
 export function captureRoleplayRecordVersionsV1(T, sessionId, observe) {
+    return { ...captureRoleplaySourceRecordVersionsV1(T, sessionId, observe), ...runtimeVersions(T, sessionId) };
+}
+export function stateRowRevision(table, key) {
+    const value = table.get(key);
+    return publishedRecordSha256(value, table.versionOf?.(key, value));
+}
+function runtimeVersions(T, sessionId) {
     return {
-        ...captureRoleplaySourceRecordVersionsV1(T, sessionId, observe),
-        memory: recordSha256(T.memory.get(keyOf(sessionId, 'head'))),
-        status: recordSha256(T.status.get(keyOf(sessionId, 'spec'))),
-        opening: recordSha256(T.opening.get(keyOf(sessionId, 'scene'))),
+        memory: stateRowRevision(T.memory, keyOf(sessionId, 'head')),
+        status: stateRowRevision(T.status, keyOf(sessionId, 'spec')),
+        opening: stateRowRevision(T.opening, keyOf(sessionId, 'scene')),
     };
 }
 /** A display-only view of direct player requests in a room without story material.
@@ -74,25 +91,45 @@ function createReaderTranscript(session, internal) {
             }
         } };
 }
-export function createRoleplayState({ ctx, T, awaitImportBarrier, ensureBranch, carryTruncationBoundary, buildForkLookupIndex, reconcileCanonicalPlayerVariants, statusRecoveredSessions, recoverStatusObligations, nativeBranchGroupsFor, nativePlayerGroupsFor, assistantMessageId, userForkContext, locatePlayerRecoveryTarget, failedForkMembership, isRecoverySourceMember, backfillRecoverySourceMember, importRecordKey, preparationRecordKey, tavernTasks, contextProjection, cloneContextWindow, contextWindowFor, selectedStatusRecord, selectedStatusGeneration, latestStatusEvent, importSummary, chatImportProjection, numericalState, taskArtifact, readerDisplay, readerDocument, readerBeauty, readerRenderHtml, readerReleasePhase, communityPresets, readInputDiagnostic, extensionFailures, deletedBranchMessageIdsFor, inheritedAssistantMessageIdsFor, normalizeDecisionRecord, userValues, svc, resolveRoleplaySession }) {
-    const collectBranchRecords = (session) => {
+export function createRoleplayState({ ctx, T, inputState, awaitImportBarrier, ensureBranch, carryTruncationBoundary, buildForkLookupIndex, reconcileCanonicalPlayerVariants, statusRecoveredSessions, recoverStatusObligations, nativeBranchGroupsFor, nativePlayerGroupsFor, assistantMessageId, userForkContext, locatePlayerRecoveryTarget, failedForkMembership, isRecoverySourceMember, backfillRecoverySourceMember, importRecordKey, preparationRecordKey, tavernTasks, contextProjection, cloneContextWindow, contextWindowFor, selectedStatusRecord, selectedStatusGeneration, latestStatusEvent, importSummary, chatImportProjection, numericalState, taskArtifact, readerDisplay, readerDocument, readerBeauty, readerRenderHtml, readerReleasePhase, communityPresets, readInputDiagnostic, extensionFailures, deletedBranchMessageIdsFor, inheritedAssistantMessageIdsFor, normalizeDecisionRecord, userValues, svc, resolveRoleplaySession }) {
+    const readAuthorRows = (sessionId) => {
         const cards = [], worldbookRows = [];
-        // Return the records used for the editor's revisions. Numerical recovery may
-        // yield before this read, allowing another editor to publish a new row.
-        const recordVersions = captureRoleplayRecordVersionsV1(T, session.id, (table, key, value) => {
+        let currentRules, settings;
+        const versions = captureRoleplaySourceRecordVersionsV1(T, sessionId, (table, key, value) => {
             if (!value)
                 return;
             if (table === 'cards')
                 cards.push(value);
             else if (table === 'worldbook')
                 worldbookRows.push([key, value]);
+            else if (table === 'rules')
+                currentRules = value;
+            else
+                settings = value;
         });
         // JSON cold loading can change Map insertion order; public lists use stable table-key order.
-        const worldbook = worldbookRows
-            .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
-            .map(([, value]) => value);
-        return { cards, worldbook, recordVersions };
+        const worldbook = worldbookRows.sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([, value]) => value);
+        return { cards, worldbook, versions, currentRules, settings };
     };
+    const collectBranchRecords = (session) => {
+        // Read after numerical recovery. The same prefix subscriptions cover
+        // edits, new members, deletions and inherited book pages. Runtime heads
+        // change independently and must not make every refresh walk the book.
+        const id = session.id;
+        const { versions, ...data } = inputState.captureClosedHistoricalFacts(id, 'state-author-rows', () => readAuthorRows(id)).data;
+        return { ...data, recordVersions: { ...versions, ...runtimeVersions(T, id) } };
+    };
+    function readImportDisplay(key, rules) {
+        const record = T.branch.get(key);
+        if (!record)
+            return;
+        // Retain only the displayed summary and the provenance needed to look up
+        // the current attachment. Workflow state and cancellation remain live.
+        const { sessionId, importId, status, workflowId, workflowGeneration, rawSha256, normalizedSha256, activation } = record;
+        const { authorCoreData, ...summary } = importSummary(record, rules);
+        return { sessionId, importId, status, workflowId, workflowGeneration, rawSha256, normalizedSha256, activation,
+            summary, authorCoreData, hasRegex: record.extensionInventory?.entries.some(entry => entry.key === 'regex_scripts' && entry.valueType === 'array') ?? false };
+    }
     const recordVersionsFor = (session) => captureRoleplayRecordVersionsV1(T, session.id);
     const readActivity = (session) => {
         const activity = { ...readRoleplayActivity(session, T.branch.get(preparationRecordKey(session.id)), tavernTasks.activity(session)),
@@ -144,7 +181,7 @@ export function createRoleplayState({ ctx, T, awaitImportBarrier, ensureBranch, 
                 protocolFailure: { ...providerFailure, requestDispatched: true, recovery: 'clean-worldline', attemptId } };
         return { ...activity, stage: 'paused', pendingPlayer, incompleteTurnRecovery: { code, attemptId } };
     };
-    const readRoleplayState = async (session) => {
+    const readRoleplayState = async (session, view = 'full') => {
         await awaitImportBarrier(session.id);
         await ensureBranch(session);
         // 截断子分支停在删除点：补回边界的决策卡与状态栏（程序完成，0 次模型调用）。
@@ -187,7 +224,7 @@ export function createRoleplayState({ ctx, T, awaitImportBarrier, ensureBranch, 
             if (messageId)
                 assistantActionAnchorsByTurn[String(turn)] = { seq: Number(canonical.seq), messageId };
         }
-        const activeOpening = activeOpeningSource(T.branch, session.id);
+        const activeOpening = inputState.captureClosedHistoricalFacts(session.id, 'state-opening', () => activeOpeningSource(T.branch, session.id)).data;
         const importPrelude = provenImportPreludeAssistants(session, activeOpening);
         const firstStoryAssistant = surfaceEntries(session).find(entry => entry.kind === 'assistant'
             && !importPrelude.has(entry.seq));
@@ -282,10 +319,7 @@ export function createRoleplayState({ ctx, T, awaitImportBarrier, ensureBranch, 
             }
         }
         const importSourceSessionId = activeImport?.sourceRecordSessionId ?? session.id;
-        const activeImportRecord = activeImport?.importId
-            ? T.branch.get(importRecordKey(importSourceSessionId, activeImport.importId))
-            : null;
-        const activeSourceRecord = activeImportRecord;
+        const importKey = activeImport?.importId ? importRecordKey(importSourceSessionId, activeImport.importId) : undefined;
         const versions = T.branch.get(keyOf(session.id, 'versions')) ?? { anchors: {} };
         const flatVersions = [];
         for (const [anchor, group] of Object.entries(versions.anchors ?? {})) {
@@ -305,7 +339,7 @@ export function createRoleplayState({ ctx, T, awaitImportBarrier, ensureBranch, 
         const { memory, directorNotes, displayContext, schemaStory } = contextProjection(session, numericalObservation, !deletedBranchMessageIds.length);
         // Read the rules and their existing owner digest in one synchronous cut.
         // Origin admission may yield; its response still carries this exact Source.
-        const currentRules = T.rules.get(keyOf(session.id, 'spec')), { cards, worldbook, recordVersions } = collectBranchRecords(session), summary = activeImportRecord ? importSummary(activeImportRecord, currentRules ?? undefined) : null, { authorCoreData, ...cardSummary } = summary ?? {}, beautyJavascript = String(currentRules?.beauty?.js ?? ''), nativeBeauty = readerBeauty && beautyJavascript.trim() ? await readerBeauty({ schemaVersion: 1,
+        const { cards, worldbook, recordVersions, currentRules, settings } = collectBranchRecords(session), activeSourceRecord = importKey ? inputState.captureClosedHistoricalFacts(session.id, 'state-import', () => readImportDisplay(importKey, currentRules), undefined, importKey + ':' + recordVersions.rules).data : undefined, authorCoreData = activeSourceRecord?.authorCoreData, beautyJavascript = String(currentRules?.beauty?.js ?? ''), nativeBeauty = readerBeauty && beautyJavascript.trim() ? await readerBeauty({ schemaVersion: 1,
             encoding: 'reader-native-beauty-source-v1', sessionId: session.id, rulesRecordSha256: recordVersions.rules,
             javascript: beautyJavascript }) : undefined;
         for (const anchor of Object.values(assistantActionAnchorsByTurn)) {
@@ -326,15 +360,16 @@ export function createRoleplayState({ ctx, T, awaitImportBarrier, ensureBranch, 
             directorNotes,
             contextWindow: cloneContextWindow(contextWindowFor(session)),
             cards,
-            worldbook,
+            // The Reader uses the same record versions, including edits to the
+            // worldbook. Only its entry bodies are exclusive to the author panels.
+            worldbook: view === 'display' ? undefined : worldbook,
             scene: T.scene.get(keyOf(session.id, 'current')) ?? null,
-            settings: T.branch.get(keyOf(session.id, 'settings')) ?? null,
+            settings: settings ?? null,
             statusSpec: T.status.get(keyOf(session.id, 'spec')) ?? null,
             statusPanel: selectedStatusRecord(session, statusEvent),
             statusGeneration: selectedStatusGeneration(session, statusEvent),
             numericalState: numericalObservation,
-            readerDisplay: { enabled: (activeSourceRecord?.extensionInventory?.entries
-                    .some(entry => entry.key === 'regex_scripts' && entry.valueType === 'array') ?? false)
+            readerDisplay: { enabled: (activeSourceRecord?.hasRegex ?? false)
                     || numericalObservation?.kind === 'schema-ready' && numericalObservation.hasFinalizedMessages === true,
                 ...schemaStory ? { schemaStory: true } : {} },
             ...nativeBeauty ? { readerBeauty: nativeBeauty } : {},
@@ -344,9 +379,9 @@ export function createRoleplayState({ ctx, T, awaitImportBarrier, ensureBranch, 
             opening: T.opening.get(keyOf(session.id, 'scene')) ?? null,
             openingSource: activeOpening && activeSourceRecord ? { importId: activeOpening.importId,
                 rawSha256: activeSourceRecord.rawSha256, transactionId: activeOpening.transactionId } : null,
-            cardImport: activeImportRecord
-                ? { ...cardSummary, sourceRecordSessionId: importSourceSessionId,
-                    ...chatImportProjection?.(session, activeImportRecord) }
+            cardImport: activeSourceRecord
+                ? { ...activeSourceRecord.summary, sourceRecordSessionId: importSourceSessionId,
+                    ...chatImportProjection?.(session, activeSourceRecord) }
                 : activeImport ?? { originalSourceKind: 'authored-document' },
             drafts: sessionRows(T.drafts, `${session.id}__draft__`).map(([, v]) => ({ draft_id: v?.id,
                 idea: String(v?.idea ?? '').slice(0, 80), modules: Object.keys(v?.modules ?? {}), updatedAt: v?.updatedAt })),
@@ -399,7 +434,8 @@ export function createRoleplayState({ ctx, T, awaitImportBarrier, ensureBranch, 
                     if (body?.action === 'reader-render-html') {
                         if (!readerRenderHtml)
                             return jsonResponse(503, { ok: false, code: 'READER_RENDER_HTML_UNAVAILABLE' });
-                        return jsonResponse(200, await readerRenderHtml(body, request.signal));
+                        const result = await readerRenderHtml(body, request.signal);
+                        return jsonResponse(200, { ...result, display: readerPayload(result.display, body.readerRefsV1) });
                     }
                     if (body?.action === 'reader-release-phase') {
                         if (!readerReleasePhase)
@@ -411,6 +447,8 @@ export function createRoleplayState({ ctx, T, awaitImportBarrier, ensureBranch, 
                         if (!readerDocument)
                             return jsonResponse(503, { ok: false, code: 'READER_DOCUMENT_UNAVAILABLE' });
                         const result = await readerDocument(body, request.signal);
+                        if (result.ok && result.kind === 'reader-worldbook-read' && body.readerRefsV1)
+                            return jsonResponse(200, { ...result, book: sdkWorldbookRead(result.book) });
                         return jsonResponse(!result.ok && result.code === 'READER_DOCUMENT_REQUEST_INVALID' ? 400 : 200, result);
                     }
                     if (!Array.isArray(body.messages)
@@ -424,13 +462,15 @@ export function createRoleplayState({ ctx, T, awaitImportBarrier, ensureBranch, 
                         return jsonResponse(503, { ok: false, code: 'READER_DISPLAY_UNAVAILABLE', error: 'Reader 显示接口不可用' });
                     await awaitImportBarrier(session.id);
                     await ensureBranch(session);
-                    return jsonResponse(200, await readerDisplay(session, body.messages, request.signal));
+                    const display = await readerDisplay(session, body.messages, request.signal);
+                    return jsonResponse(200, readerPayload(display, body.readerRefsV1));
                 }
                 const url = new URL(request.url);
                 const session = await resolveRoleplaySession(url.searchParams.get('sessionId'));
                 if (!session)
                     return jsonResponse(404, { ok: false, error: 'roleplay 会话不存在、无法恢复或并非角色扮演会话' });
-                return jsonResponse(200, await readRoleplayState(session));
+                const view = url.searchParams.get('view') === 'display' ? 'display' : 'full';
+                return jsonResponse(200, await readRoleplayState(session, view));
             }
             catch (error) {
                 const code = String(error?.message ?? error);
@@ -443,7 +483,11 @@ export function createRoleplayState({ ctx, T, awaitImportBarrier, ensureBranch, 
             const session = await resolveRoleplaySession(new URL(request.url).searchParams.get('sessionId'));
             if (!session)
                 return jsonResponse(404, { ok: false, error: '角色扮演会话不存在' });
-            return jsonResponse(200, { ok: true, ...readActivity(session) });
+            // The host streams Fetch bodies. Without a length even a small progress
+            // reply queues gzip work behind synchronous cold /state recovery. Let the
+            // host apply its own threshold, including for larger pending player input.
+            const body = JSON.stringify({ ok: true, ...readActivity(session) });
+            return new Response(body, { headers: { ...jsonHeaders, 'content-length': String(Buffer.byteLength(body)) } });
         } }), 'roleplay: lightweight activity and deferred player echo');
     return { collectBranchRecords, recordVersionsFor, readRoleplayState };
 }

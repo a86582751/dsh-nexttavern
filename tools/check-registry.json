@@ -339,6 +339,7 @@
         "roleplay-telemetry-routes*",
         "roleplay-diagnosis*",
         "roleplay-data*",
+        "roleplay-record-json*",
         "roleplay-activity*",
         "tavern-loop*",
         "tavern-tasks*",
@@ -5053,6 +5054,7 @@
         "reader-frontend-settings-generated",
         "reader-frontend-settings-typescript",
         "roleplay-source-images-parser-typescript",
+        "roleplay-source-media-typescript",
         "roleplay-source-images-typescript",
         "session-images-typescript",
         "roleplay-mvu-player-expected-js",
@@ -5817,6 +5819,7 @@
         "reader-frontend-settings-generated",
         "reader-frontend-settings-typescript",
         "roleplay-source-images-parser-typescript",
+        "roleplay-source-media-typescript",
         "roleplay-source-images-typescript",
         "session-images-typescript",
         "roleplay-mvu-player-expected-js",
@@ -6649,6 +6652,7 @@
         "roleplay-character-private-typescript",
         "roleplay-character-routes-typescript",
         "roleplay-source-music-parser-typescript",
+        "roleplay-source-media-typescript",
         "roleplay-source-music-typescript",
         "roleplay-source-music-routes-typescript",
         "roleplay-source-images-parser-typescript",
@@ -9793,6 +9797,7 @@
         "roleplay-character-private-typescript",
         "roleplay-character-routes-typescript",
         "roleplay-source-music-parser-typescript",
+        "roleplay-source-media-typescript",
         "roleplay-source-music-typescript",
         "roleplay-source-music-routes-typescript",
         "roleplay-source-images-parser-typescript",
@@ -10601,7 +10606,7 @@
       }
     },
     {
-      "id": "test:tavern-task-lifecycle.test.mjs",
+      "id": "test:tavern-task-lifecycle.test.mts",
       "action": "test",
       "artifact": "tavern-task-lifecycle-test",
       "modules": [
@@ -12193,7 +12198,7 @@
       }
     },
     {
-      "id": "test:status-surface-refresh.test.mjs",
+      "id": "test:status-surface-refresh.test.mts",
       "action": "test",
       "artifact": "status-surface-refresh-test",
       "modules": [
@@ -14221,7 +14226,7 @@
       }
     },
     {
-      "id": "test:phase-b-memory.test.mjs",
+      "id": "test:phase-b-memory.test.mts",
       "action": "test",
       "artifact": "phase-b-memory-contract",
       "modules": [
@@ -15632,6 +15637,7 @@
         "roleplay-character-private-typescript",
         "roleplay-character-routes-typescript",
         "roleplay-source-music-parser-typescript",
+        "roleplay-source-media-typescript",
         "roleplay-source-music-typescript",
         "roleplay-source-music-routes-typescript",
         "roleplay-source-images-parser-typescript",
@@ -15808,7 +15814,7 @@
       ]
     },
     {
-      "id": "test:conversation-view-state.test.mjs",
+      "id": "test:conversation-view-state.test.mts",
       "action": "test",
       "artifact": "conversation-view-contract",
       "modules": [
@@ -15822,6 +15828,7 @@
       ],
       "inputs": [
         "activity-view",
+        "session-actions",
         "mvu-schema-test-dependencies-fixture-contract"
       ]
     },
@@ -16824,6 +16831,13 @@
       "inputs": [
         "plugin-product-entry-fixture-test",
         "plugin-fork-controller-fixture-test",
+        "plugin-owned-packages-fixture",
+        "compat-session-index-js",
+        "compat-llm-package-json",
+        "compat-llm-index-js",
+        "compat-subagent-package-json",
+        "compat-subagent-index-js",
+        "compat-agent-loop-index-js",
         "nexttavern-entry-policy-typescript",
         "nexttavern-entry-policy",
         "nexttavern-entry-typescript",

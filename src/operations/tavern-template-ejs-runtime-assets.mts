@@ -5,7 +5,8 @@ import path from 'node:path'
 import {createRequire} from 'node:module'
 import {createHash,randomUUID} from 'node:crypto'
 import {pathToFileURL} from 'node:url'
-import {materializeBundledLibraries,type BundledLibraryAssemblyContext} from './bundled-library-assembly.mjs'
+import {materializeBundledLibraries,type BundledLibraryAssemblyContext,type BundledLibraryRuntimeFiles}
+  from './bundled-library-assembly.mjs'
 import {EJS_RUNTIME_PACKAGE,EJS_RUNTIME_VERSION} from '../core/tavern-template-ejs-runtime-types.mjs'
 import type {EJS_RUNTIME_POLICY} from '../core/tavern-template-ejs-runtime-types.mjs'
 import {recordSha256} from '../core/roleplay-data.js'
@@ -36,7 +37,7 @@ export interface TavernTemplateEjsRuntimeAssetRecipeV1 {
 export interface TavernTemplateEjsRuntimeAssetPlanV1 {
   artifacts:readonly Artifact[]
   product:{templateEjsRuntime?:TavernTemplateEjsRuntimeAssetRecipeV1;
-    packages:readonly {packageArtifact:string;resources?:readonly Resource[]}[]}
+    packages:readonly {packageArtifact:string;resources?:readonly Resource[];vendorRuntimeFiles?:BundledLibraryRuntimeFiles}[]}
 }
 const sha=(bytes:string|Uint8Array)=>createHash('sha256').update(bytes).digest('hex')
 const samePins=(value:Record<string,string>,expected:Record<string,string>=PINS)=>JSON.stringify(Object.entries(value).sort())
@@ -148,7 +149,8 @@ export function materializeTavernTemplateEjsRuntimeDependenciesV1(options:{repo:
   packageRoot:string;libraryRoot:string;admit:(file:string,bytes:Buffer)=>boolean;context?:BundledLibraryAssemblyContext}) {
   const repo=fs.realpathSync(options.repo),recipe=templateEjsRuntimeRecipeV1(options.plan)
   if(!recipe)throw Error('TEMPLATE_EJS_ASSET_RECIPE_MISSING')
-  return materializeBundledLibraries({libraryRoot:options.libraryRoot,
+  const row=options.plan.product.packages.find(item=>item.packageArtifact===recipe.packageArtifact)
+  return materializeBundledLibraries({libraryRoot:options.libraryRoot,runtimeFiles:row?.vendorRuntimeFiles,
     moduleRoot:inside(path.resolve(options.packageRoot),'node_modules'),
     lockFile:inside(repo,artifact(options.plan,recipe.lockArtifact).source),libraries:recipe.dependencies,
     admit:options.admit,context:options.context})

@@ -34,6 +34,7 @@ function branchFailure(error) {
         case 'SCHEMA_TASK_EDIT_NOT_APPLIED':
         case 'SCHEMA_TASK_EDIT_PENDING':
         case 'SCHEMA_MAINTENANCE_REVISION_REQUIRED':
+        case 'NUMERICAL_EDIT_BEFORE_BASIS':
         case 'SCHEMA_SUFFIX_EDIT_REFUSED':
         case 'SCHEMA_TASK_EDIT_FANOUT_BASIS_UNAVAILABLE':
         case 'SCHEMA_TASK_EDIT_FANOUT_TARGET_UNPROVEN':
@@ -438,9 +439,21 @@ export function registerBranchRoutes(deps) {
         }
         await reconcileNativeFork(child);
         await settleOpeningFailure(operation, child);
-        const group = hydrateForkGroup(T.branch.get(forkGroupKey(operation.groupId)));
-        const member = group?.members.find(item => item.operationId === operation.operationId
-            && item.sessionId === child.id && Number(item.ordinal) === Number(operation.ordinal));
+        const readMember = () => hydrateForkGroup(T.branch.get(forkGroupKey(operation.groupId)))?.members.find(item => item.operationId === operation.operationId && item.sessionId === child.id && Number(item.ordinal) === Number(operation.ordinal));
+        let member = readMember();
+        if (operation.state === 'generating' && member?.pending && !member.failed && !member.assistantMessageId) {
+            const close = deps.pendingOpeningClosing?.(child.id, operation.operationId);
+            if (close) {
+                // The original route leaves an unacknowledged terminal result pending.
+                // A later reconciliation holds this operation lock and only closes it.
+                if (generationFailure !== undefined)
+                    return { ok: true, status: 'pending', operationState: 'generating',
+                        operationId: operation.operationId, childSessionId: child.id, registered: true, requestAccepted: true, assistantMessageId: null };
+                generationFailure = await close();
+                await reconcileNativeFork(child);
+                member = readMember();
+            }
+        }
         if (member?.assistantMessageId) {
             // A prior request may have committed its reply and lost the markReady
             // acknowledgement. Reconcile the catalog only after exact durable proof.

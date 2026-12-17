@@ -71,12 +71,10 @@ export async function buildReaderNativeLibraryAssetsV1(options:{repo:string;
   outputs.set(artifact(recipe.outputArtifact).source,Buffer.from(result.outputFiles[0]!.contents))
   for(const [source,bytes] of outputs){
     const file=inside(repo,source)
-    if(options.write){
-      fs.mkdirSync(path.dirname(file),{recursive:true})
-      fs.writeFileSync(file,bytes)
-    }else if(!fs.existsSync(file)||!fs.readFileSync(file).equals(bytes)){
-      throw Error('READER_LIBRARY_GENERATED_STALE: '+source)
-    }
+    if(fs.existsSync(file)&&fs.readFileSync(file).equals(bytes))continue
+    if(!options.write)throw Error('READER_LIBRARY_GENERATED_STALE: '+source)
+    fs.mkdirSync(path.dirname(file),{recursive:true})
+    fs.writeFileSync(file,bytes)
   }
   return {inputs,files:[...outputs].map(([source,bytes])=>({path:source,sha256:sha(bytes),bytes:bytes.length}))}
 }

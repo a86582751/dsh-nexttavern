@@ -55,7 +55,8 @@ import { keyOf, sha256, recordSha256 } from './roleplay-data.js';
 import { recordsAtPrefix } from './roleplay-storage.js';
 import { eventsOf, surfaceEvents, surfaceEntries } from './roleplay-context.js';
 import { createCharacterCluster } from './character-cluster.js';
-import { createModelPolicy, createTavernTasks, selectedMainRoute, isInlinePending, taskPhaseMessage, taskHash } from './tavern-tasks.js';
+import { createModelPolicy, createTavernTasks, selectedMainRoute, isInlinePending, taskPhaseMessage, taskHash, taskRequestUser } from './tavern-tasks.js';
+import { taskObject } from './tavern-task-types.js';
 export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranchIsActive, statusFixedContext, taskDependenciesCurrent, taskInstruction, getMaintenanceJob, runStatusObligation, STATUS_SYSTEM, DECISION_SYSTEM, ORGANIZE_WORKER_SYSTEM, inputCurrency, inputCurrencyCurrent, inputHistoricalCurrencyCurrent, inputTaskRecoveryBlockCode, currentTaskClaim, assertCardWorkflow, advancedCard, advancedCardReady, observeRecords, recoverTaskLocator, taskTable = T.branch, storyEntryReader, characterPrivate, auxiliaryInstructions, }) {
     const continuationTimers = new Set();
     const authorDialogOwners = new Map();
@@ -532,7 +533,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
         };
         return { session, job, assertCurrent };
     }
-    async function nativeTask({ session, agent, system, user, promptContext, format = 'json', kind, signal, timeoutMs, maxTokens, validate, source: providedSource, selection, generationKey, tools: allowedTools, taskStage, background = false, executionPolicy, onResult, onAdmission, validationFailurePolicy, fallbackToMain, }) {
+    async function nativeTask({ session, agent, system, user, promptContext, format = 'json', kind, signal, timeoutMs, maxTokens, validate, source: providedSource, selection, generationKey, statusFixedHash, tools: allowedTools, taskStage, background = false, executionPolicy, onResult, onAdmission, validationFailurePolicy, fallbackToMain, }) {
         if (!session)
             throw new Error('酒馆任务缺少所属会话');
         const independent = executionPolicy === 'independent';
@@ -569,14 +570,13 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
         kind = kind ?? (system === STATUS_SYSTEM ? 'status' : system === DECISION_SYSTEM ? 'decision' : system === ORGANIZE_WORKER_SYSTEM ? 'novel-export' : 'memory');
         const compaction = kind === 'memory' && taskStage === 'compaction';
         // Nonces protect prompt boundaries, but are not a changing task input.
-        const requestKey = { system, user: String(user).replace(/(<\/?rp-content:)[0-9a-f]{36}(>)/g, '$1NONCE$2'), generationKey };
+        const requestKey = { system, user: taskRequestUser(user), generationKey };
         // A Status obligation can resume after the next input has replaced hot
         // Work. Reuse its completed task's original association; request still
         // checks the real historical result and publication contracts below.
-        const completed = kind === 'status' && !providedSource ? tavernTasks.list(session)
-            .filter(job => job.kind === kind && job.status === 'completed'
-            && taskHash({ sessionId: session.id, kind, source: job.source, input: requestKey }) === job.id)
-            .sort((a, b) => Number(a.createdAt ?? 0) - Number(b.createdAt ?? 0) || a.id.localeCompare(b.id))[0] : undefined;
+        const fixedHash = kind === 'status' && !providedSource
+            ? statusFixedHash ?? recordSha256(statusFixedContext(session)) : undefined;
+        const completed = fixedHash === undefined ? undefined : tavernTasks.completedStatus(session, requestKey, fixedHash);
         const source = completed ? completed.source : (() => {
             // Notes own completed history; a newer foreground MVU head cannot
             // revoke that history. Explicit status rebuilds own their generation.
@@ -584,7 +584,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
             const preparation = independent || historyNotes ? undefined : T.branch.get(keyOf(session.id, 'task-preparation')), currency = independent || historyNotes || compaction || kind === 'status' && generationKey !== undefined || taskStage === 'native-card-conversion'
                 ? undefined : inputCurrency?.(session);
             return { ...(providedSource ?? { events: taskStory(session).map(e => ({ seq: e.seq, hash: sha256(e.text) })),
-                    ...(kind === 'status' ? { fixedHash: recordSha256(statusFixedContext(session)) } : {}),
+                    ...(fixedHash === undefined ? {} : { fixedHash }),
                     ...(!background && !compaction && preparation?.sessionId === session.id && preparation.status === 'preparing'
                         ? { preparationId: preparation.id } : {}) }), ...(currency ? { inputPreparation: currency } : {}) };
         })();
@@ -644,10 +644,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
                         main.steer(message);
                     }
                     catch (steeringError) {
-                        try {
-                            ctx.logger?.warn?.(`roleplay: task continuation steering failed: ${String(steeringError)}`);
-                        }
-                        catch { /* A reporting failure must not escape an owned timer. */ }
+                        reportSteeringError(steeringError);
                     }
                 }, 0);
                 continuationTimers.add(timer);
@@ -656,30 +653,79 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
             throw error;
         }
     }
-    async function resumeMemoryWork(session, agent, signal) {
+    function reportSteeringError(error) {
+        try {
+            ctx.logger?.warn?.(`roleplay: task continuation steering failed: ${String(error)}`);
+        }
+        catch { /* Reporting failures must not escape a deferred continuation. */ }
+    }
+    async function deferJobWake(session, main, message, isCurrent) {
+        try {
+            // Native compares the proposed inbox again after asynchronous admission.
+            // A second steer in that window would invalidate the first claim as well.
+            do {
+                await main.whenIdle();
+                if (disposed || ctx.sessions.get(session.id) !== session || main.session !== session || taskAgents.get(session.id) !== main)
+                    return;
+            } while (main.status === 'running');
+            if (isCurrent() && !inputTaskRecoveryBlockCode?.(session))
+                main.steer(message);
+        }
+        catch (error) {
+            reportSteeringError(error);
+        }
+    }
+    const workflowNotes = new WeakMap();
+    async function resumeMemoryWork(session, agent, signal, workflowTurn) {
         const key = keyOf(session.id, 'task-memory-resume'), record = T.branch.get(key);
         if (record?.sessionId !== session.id || record.status !== 'pending')
+            return;
+        if (workflowTurn !== undefined && record.taskStage !== 'notes')
             return;
         const engine = ctx.get('compaction');
         if (typeof engine?.resumeTask !== 'function')
             return;
         const taskId = record.source?.taskId;
-        const events = eventsOf(session);
-        const summary = record.taskStage === 'compaction' && taskId
-            ? events.findLast(event => event.type === 'compaction/summary'
-                && event.data?.taskReceipt?.schemaVersion === 1 && event.data.taskReceipt.taskId === taskId)
-            : undefined;
-        const committed = summary && events.some(event => event.type === 'compaction/end'
-            && event.data?.compactionId === summary.data?.compactionId && !event.data?.error);
-        if (!committed)
-            await engine.resumeTask(agent, signal, record.taskStage);
+        // Only a new claim, task or committed notes checkpoint needs the
+        // writer to resolve the source again. Never retain the story or Agent.
+        if (workflowTurn !== undefined && taskId && T.memory) {
+            const generation = taskObject(T.memory.get(keyOf(session.id, 'head'))?.directorNotes)?.generationId;
+            const checked = workflowNotes.get(session);
+            if (checked?.turn === workflowTurn && checked.taskId === taskId && checked.generation === generation)
+                return;
+            workflowNotes.set(session, { turn: workflowTurn, taskId, generation });
+        }
+        let committed = false;
+        if (record.taskStage === 'compaction' && taskId) {
+            const events = eventsOf(session);
+            const summary = events.findLast(event => event.type === 'compaction/summary'
+                && event.data?.taskReceipt?.schemaVersion === 1 && event.data.taskReceipt.taskId === taskId);
+            committed = !!summary && events.some(event => event.type === 'compaction/end'
+                && event.data?.compactionId === summary.data?.compactionId && !event.data?.error);
+        }
+        // Only the notes job that handed this work to the main loop can take
+        // its result. A compaction receipt cannot complete a pending notes request.
+        const maintenance = record.taskStage === 'notes' ? getMaintenanceJob(session.id) : undefined;
+        const result = committed ? undefined : await engine.resumeTask(agent, signal, record.taskStage);
+        // A manual save can cover this exact task while its management wake
+        // waits in the Native inbox. Retire the work before acknowledging it.
+        let retired;
+        if (record.taskStage === 'notes' && taskId && taskObject(result)?.changed === false) {
+            const job = tavernTasks.contextJob(session, taskId);
+            if (job?.kind === 'memory' && job.input?.taskStage === 'notes' && job.execution === 'inline'
+                && (job.status === 'queued' || job.status === 'running')) {
+                await tavernTasks.cancel(session, taskId, 'superseded');
+                retired = taskId;
+            }
+        }
         await T.branch.put(key, { ...T.branch.get(key), status: 'completed', completedAt: Date.now() });
-        const maintenance = getMaintenanceJob(session.id);
-        if (maintenance?.kind === 'notes' && maintenance.state !== 'completed') {
+        if (maintenance?.kind === 'notes' && maintenance.state === 'waiting-main') {
+            maintenance.result = result;
             maintenance.state = 'completed';
             maintenance.error = null;
             maintenance.finishedAt = Date.now();
         }
+        return retired;
     }
     async function resumeStatusMaintenance(session, agent) {
         const job = getMaintenanceJob(session.id);
@@ -700,7 +746,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
         }
     }
     return { sameModelRoute, canonicalModelRoute, executedMainRoute, modelPolicy, taskStory, characterCluster, characterRoster,
-        clusterLoreVisible, clusterPhase, clusterJob, tavernTasks, resolveCurrentCardImport, nativeTask,
+        clusterLoreVisible, clusterPhase, clusterJob, tavernTasks, resolveCurrentCardImport, nativeTask, deferJobWake,
         prepareAuthorDialogRoute, requestAuthorDialog, readAuthorDialogOperation, readCompletedAuthorDialog,
         recordAuthorGenerationEffects: tavernTasks.recordAuthorGenerationEffects,
         requestRubyAnalysis, readCompletedRubyAnalysis, recoverCompletedRubyAnalysis,

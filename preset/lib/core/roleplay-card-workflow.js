@@ -2,6 +2,8 @@
 import { randomUUID } from 'node:crypto';
 import { keyOf, cloneRecord, sha256, recordSha256 } from './roleplay-data.js';
 import { resolveImportSource } from './roleplay-import-record.js';
+import { archiveCardExport, IMPORT_ARCHIVE_WARNING, pendingArchiveImportId } from './roleplay-resource-bridge.js';
+import { resourceErrorMessage } from './tavern-library-input.js';
 import { isInlinePending } from './tavern-tasks.js';
 import { recordsAtPrefix } from './roleplay-storage.js';
 import { assertWorkspaceSession } from './roleplay-context.js';
@@ -47,28 +49,33 @@ export function createCardWorkflows(deps) {
                 starting.delete(sessionId);
         }
     }
-    const cardWorkflows = (session) => [...(tavernTasks.cardWorkflowRows?.(session.id)
-            ?? recordsAtPrefix(T.branch, 'tavern_cardjob__'))]
-        .filter(([, job]) => job?.sessionId === session.id)
-        .map(([, j]) => cloneRecord(j));
-    function* activeCardWorkflows(session) {
-        const candidates = tavernTasks.activeCardWorkflowRows?.(session.id) ?? recordsAtPrefix(T.branch, 'tavern_cardjob__');
-        for (const [, value] of candidates) {
+    // Listing, identity matching and status polling never own the embedded
+    // card documents. Only the selected driver needs a working copy.
+    function findCardWorkflow(session, id) {
+        const job = T.branch.get(cardWorkflowKey(id));
+        if (job?.sessionId === session.id && job.id === id)
+            return job;
+    }
+    function* workflowRows(session, activeOnly) {
+        const rows = activeOnly ? tavernTasks.activeCardWorkflowRows : tavernTasks.cardWorkflowRows;
+        for (const [, value] of rows?.(session.id) ?? recordsAtPrefix(T.branch, 'tavern_cardjob__')) {
             const job = value;
-            if (job?.sessionId === session.id && ['queued', 'running', 'waiting-main'].includes(job.status))
+            if (job?.sessionId !== session.id)
+                continue;
+            if (!activeOnly || ['queued', 'running', 'waiting-main'].includes(job.status))
                 yield job;
         }
     }
+    const cardWorkflows = (session) => [...workflowRows(session, false)];
+    const activeCardWorkflows = (session) => workflowRows(session, true);
     function activeCardWorkflow(session) {
-        const active = activeCardWorkflows(session).next().value;
-        if (active)
-            return cloneRecord(active);
+        return activeCardWorkflows(session).next().value;
     }
     function assertCardWorkflow(session, record) {
         if (!record?.workflowId)
             return;
-        const job = T.branch.get(cardWorkflowKey(record.workflowId));
-        if (!job || job.sessionId !== session.id || ['cancelled', 'stale', 'failed'].includes(job.status) || record.workflowGeneration !== job.generation || !storyBranchIsActive(session))
+        const job = findCardWorkflow(session, record.workflowId);
+        if (!job || ['cancelled', 'stale', 'failed'].includes(job.status) || record.workflowGeneration !== job.generation || !storyBranchIsActive(session))
             throw new Error('角色卡任务授权已取消或来源已失效');
         assertStartPublished(job);
         if (job.kind === 'card-import' && record.rawSha256 !== job.source.sha256)
@@ -122,7 +129,7 @@ export function createCardWorkflows(deps) {
                     if (clientRequestId && previous.clientRequestId && previous.clientRequestId !== clientRequestId)
                         throw new Error('角色卡 requestId 与工具调用身份指向不同任务');
                     const toolCallIds = withToolCallIdentity(previous, toolCallId);
-                    const next = { ...previous,
+                    const next = { ...cloneRecord(previous),
                         ...(clientRequestId ? { clientRequestId } : {}),
                         ...(toolCallIds ? { toolCallIds } : {}) };
                     if ((toolCallIds?.length ?? 0) !== (previous.toolCallIds?.length ?? 0)
@@ -147,7 +154,7 @@ export function createCardWorkflows(deps) {
                 }
                 if (clientRequestId && active.clientRequestId && active.clientRequestId !== clientRequestId)
                     throw new Error('当前会话已有不同 requestId 的导入任务，请查看现有 job');
-                const next = { ...active,
+                const next = { ...cloneRecord(active),
                     ...(clientRequestId ? { clientRequestId } : {}),
                     ...(toolCallId ? { toolCallIds: withToolCallIdentity(active, toolCallId) } : {}) };
                 if ((next.toolCallIds?.length ?? 0) !== (active.toolCallIds?.length ?? 0)
@@ -165,12 +172,14 @@ export function createCardWorkflows(deps) {
             const selection = deterministic ? undefined : await modelPolicy.resolve(session, kind === 'card-convert' ? 'card-export' : kind, agent);
             exportSource?.assertCurrent();
             const id = randomUUID();
-            const job = { schemaVersion: executionPolicy === 'independent' ? 3 : deterministic && kind === 'card-export' ? 2 : 1, id, kind, sessionId: session.id, branchId: session.id, generation: randomUUID(),
+            const job = { schemaVersion: executionPolicy === 'independent' ? 3 : deterministic && kind === 'card-export' ? 2 : 1,
+                id, kind, sessionId: session.id, branchId: session.id, generation: randomUUID(),
                 ...(executionPolicy ? { executionPolicy } : {}),
                 ...(kind === 'card-export' ? { mode, ...(exportSource?.document ? { exportDocument: exportSource.document } : {}) } : {}),
                 ...(exportSource?.conversionSnapshot ? { conversionSnapshot: exportSource.conversionSnapshot,
                     nativeAuthoring: exportSource.nativeAuthoring, conversionClassification: exportSource.conversionClassification } : {}),
-                ...(selection ? { selection, actualRoute: selection.actualRoute } : {}), execution: deterministic ? 'deterministic' : executionPolicy === 'independent' ? 'spawn' : selection.execution,
+                ...(selection ? { selection, actualRoute: selection.actualRoute } : {}),
+                execution: deterministic ? 'deterministic' : executionPolicy === 'independent' ? 'spawn' : selection.execution,
                 ...(authoringOrigin ? { authoringOrigin } : {}),
                 status: 'queued', createdAt: Date.now(), progress: { done: 0, total: 1 },
                 ...(clientRequestId ? { clientRequestId } : {}),
@@ -189,7 +198,7 @@ export function createCardWorkflows(deps) {
                 if (live?.generation === job.generation && live.status === 'queued') {
                     try {
                         await T.branch.put(cardWorkflowKey(id), { ...live, status: 'stale', updatedAt: Date.now(),
-                            error: error instanceof Error ? error.message : String(error) });
+                            error: resourceErrorMessage(error) });
                     }
                     catch (writeError) {
                         failedStartGenerations.add(generationKey(live));
@@ -215,7 +224,7 @@ export function createCardWorkflows(deps) {
         const existing = running.get(runKey);
         if (existing)
             return existing;
-        const work = runCardWorkflow(session, job, agent, signal);
+        const work = runCardWorkflow(session, cloneRecord(job), agent, signal);
         running.set(runKey, work);
         try {
             await work;
@@ -225,21 +234,53 @@ export function createCardWorkflows(deps) {
                 running.delete(runKey);
         }
     }
+    function outcome(job, result) {
+        if (job.kind === 'card-import' && result.importId && !result.resourceId) {
+            return { ...job, status: 'failed', result, error: IMPORT_ARCHIVE_WARNING, failedAt: Date.now() };
+        }
+        return { ...job, status: 'completed', result, resourceId: result.resourceId, error: null, failedAt: null,
+            progress: { done: 1, total: 1 }, completedAt: Date.now() };
+    }
+    // The settings transaction is already committed. Retrying its archive must
+    // never run classification, change the active import or grant input rights.
+    async function retryImportArchive(session, job, importId) {
+        assertWorkspaceSession(session);
+        const current = () => {
+            const pointer = T.branch.get(keyOf(session.id, 'import-active'));
+            const record = T.branch.get(keyOf(session.id, 'import-' + importId));
+            if (!storyBranchIsActive(session) || pointer?.importId !== importId || record?.status !== 'active'
+                || record.sessionId !== session.id || record.importId !== importId || record.workflowId !== job.id
+                || record.workflowGeneration !== job.generation || record.rawSha256 !== job.source.sha256
+                || record.activation?.transactionId !== pointer.transactionId)
+                throw Error('当前角色卡已变化，请重新确认资源');
+            return record;
+        };
+        const resource = await archiveImported(session, current()).catch(() => null);
+        current();
+        const next = outcome(job, { importId, resourceId: resource?.resourceId ?? resource?.id ?? null });
+        await T.branch.put(cardWorkflowKey(job.id), next);
+        return next;
+    }
     /** Start, retry and cancel share the session's one publication queue. A
      * failed job cannot become active beside a different newly started job. */
     async function controlCardWorkflow(session, id, action) {
         return withStartLock(session.id, async () => {
-            const job = T.branch.get(cardWorkflowKey(id));
-            if (!job || job.sessionId !== session.id)
+            const job = findCardWorkflow(session, id);
+            if (!job)
                 throw Error('角色卡任务不存在');
             if (job.status === 'completed')
                 return job;
+            const pendingImportId = pendingArchiveImportId(job);
             if (action === 'retry') {
                 const active = activeCardWorkflow(session);
                 if (active && active.id !== job.id)
                     throw Error('当前会话已有另一项角色卡任务，请先完成或取消');
+                if (pendingImportId)
+                    return retryImportArchive(session, job, pendingImportId);
             }
-            const next = { ...job, generation: randomUUID(), status: action === 'cancel' ? 'cancelled' : 'queued',
+            // No running generation remains after the activation receipt. Even a
+            // later cancellation of the retry must preserve the published identity.
+            const next = { ...job, generation: pendingImportId ? job.generation : randomUUID(), status: action === 'cancel' ? 'cancelled' : 'queued',
                 error: null, failedAt: null, updatedAt: Date.now() };
             await T.branch.put(cardWorkflowKey(id), next);
             if (action === 'retry')
@@ -269,6 +310,12 @@ export function createCardWorkflows(deps) {
                             : '使用原生逆向组卡：rp_card_export_begin冻结当前最新已编辑设定 → rp_card_export_chunk连续全文审阅 → rp_card_export_finalize组织完整MD并落盘。按创作语义重组，用户新增镜头语言归入叙事规则，不照搬来源字段。混合来源全文审阅后用chunk(source_id)取得行号，再用sections.source_parts拆分，每行完整恰好一次。深度组织章节、不精简，不用旧原卡覆盖编辑。已有本任务导出记录时从检查点续做，不重新开始。完成后提交任务结果。\n' + CARD_CLASSIFICATION_GUIDE,
                         user: JSON.stringify({ jobId: job.id, ...job.source }),
                         validate: async () => {
+                            // Finalize owns the archive and the terminal receipt. Native task
+                            // validation may run during submit or later after the driver resumes.
+                            const live = findCardWorkflow(session, job.id);
+                            if (job.kind === 'card-import' && live?.generation === job.generation && live.result?.importId
+                                && (live.status === 'completed' || live.status === 'failed'))
+                                return live.result;
                             let completed;
                             for (const [, raw] of workflowDocuments(session.id)) {
                                 const record = raw;
@@ -281,30 +328,29 @@ export function createCardWorkflows(deps) {
                             }
                             if (!completed)
                                 throw new Error('角色卡任务还没有可核验的完整结果，请继续原生工具流程');
-                            if (job.executionPolicy === 'independent')
+                            if (job.kind === 'card-import' || job.executionPolicy === 'independent')
                                 assertCardWorkflow(session, completed);
                             if (job.kind === 'card-import') {
-                                const resource = await archiveImported(session, completed);
-                                return { importId: completed.importId, resourceId: resource?.id ?? resource?.resourceId };
+                                const resource = await archiveImported(session, completed).catch(() => null);
+                                return { importId: completed.importId, resourceId: resource?.id ?? resource?.resourceId ?? null };
                             }
-                            const lib = libraryFor(session), resource = await lib.migrate({ id: `export-${completed.exportId}`, name: resourceName(completed.title ?? '角色卡'), type: 'text/markdown', path: completed.file, source: { sessionId: session.id, kind: 'card-export', exportId: completed.exportId } });
-                            if (!resource.ok)
+                            const resourceId = await archiveCardExport(libraryFor(session), session.id, completed, resourceName, 'publish');
+                            if (!resourceId)
                                 throw new Error('角色卡导出入库待重试');
-                            return { exportId: completed.exportId, file: completed.file, resourceId: resource.resource.id };
+                            return { exportId: completed.exportId, file: completed.file, resourceId };
                         },
                     });
             const live = T.branch.get(cardWorkflowKey(job.id));
             if (live?.generation === job.generation && !['completed', 'cancelled', 'stale', 'failed'].includes(live.status))
-                await T.branch.put(cardWorkflowKey(job.id), { ...live, status: 'completed', result, resourceId: result.resourceId,
-                    progress: { done: 1, total: 1 }, completedAt: Date.now() });
+                await T.branch.put(cardWorkflowKey(job.id), outcome(live, result));
         }
         catch (error) {
             const pending = job.executionPolicy !== 'independent' && isInlinePending(error);
             const live = T.branch.get(cardWorkflowKey(job.id));
-            if (live?.generation === job.generation && live.status !== 'cancelled')
+            if (live?.generation === job.generation && ['queued', 'running', 'waiting-main'].includes(live.status))
                 await T.branch.put(cardWorkflowKey(job.id), {
                     ...live, status: pending ? 'waiting-main' : 'failed',
-                    error: pending ? null : String(error.message),
+                    error: pending ? null : resourceErrorMessage(error),
                     ...(pending ? {} : { failedAt: Date.now() }),
                 });
             if (pending)
@@ -314,26 +360,25 @@ export function createCardWorkflows(deps) {
     async function completeCardWorkflow(session, record, result) {
         if (!record.workflowId)
             return;
-        const job = T.branch.get(cardWorkflowKey(record.workflowId));
-        if (!job || job.sessionId !== session.id || ['cancelled', 'stale', 'failed'].includes(job.status))
+        const job = findCardWorkflow(session, record.workflowId);
+        if (!job || ['cancelled', 'stale', 'failed'].includes(job.status))
             throw new Error('角色卡任务已失效');
         assertStartPublished(job);
         if (job.executionPolicy === 'independent' && record.workflowGeneration !== job.generation)
             throw Error('角色卡任务授权已取消或来源已失效');
         if (job.kind === 'card-import' ? (!record.importId || record.status !== 'active' || record.rawSha256 !== job.source.sha256) : !record.exportId)
             throw new Error('角色卡任务与完成结果不匹配');
-        if (!result.resourceId) {
-            await T.branch.put(cardWorkflowKey(job.id), { ...job, status: 'failed', error: '设定已保存，资源入库待重试' });
-            return;
-        }
+        if (job.kind === 'card-import')
+            await T.branch.put(cardWorkflowKey(job.id), outcome(job, result));
         for (const task of tavernTasks.pending(session).filter(t => t.source?.workflowId === job.id)) {
             try {
                 await tavernTasks.submit({ session, id: task.id, generation: task.generation, value: { finished: true } });
             }
             catch { }
         }
-        await T.branch.put(cardWorkflowKey(job.id), { ...job, status: 'completed', result, resourceId: result.resourceId, progress: { done: 1, total: 1 }, completedAt: Date.now() });
+        if (job.kind !== 'card-import')
+            await T.branch.put(cardWorkflowKey(job.id), outcome(job, result));
     }
-    return { cardWorkflowKey, cardWorkflows, activeCardWorkflow, activeCardWorkflows, assertCardWorkflow, beginCardWorkflow,
+    return { cardWorkflowKey, findCardWorkflow, cardWorkflows, activeCardWorkflow, activeCardWorkflows, assertCardWorkflow, beginCardWorkflow,
         resumeCardWorkflows, controlCardWorkflow, completeCardWorkflow };
 }

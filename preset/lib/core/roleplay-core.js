@@ -55,11 +55,11 @@ import { produceCommunityPresetCardMaterialV1, produceCommunityNativeCardMateria
 import { produceAuthorContributionDataV1 } from './roleplay-author-contributions.js';
 import { captureRoleplayTavernScopedRegexV1, produceRoleplayTavernMacroSnapshotV1 } from './roleplay-tavern-prompt-macros.js';
 import { selectedMainRoute, MVU_ANALYSIS_PURPOSE } from './tavern-model-policy.js';
-import { decodeTavernCard } from './tavern-card.js';
+import { inspectTavernCardSource } from './tavern-card.js';
 import { readTavernCardMacroFields } from './nexttavern-card.js';
 import { keyOf, textOf, durableSeq, provenanceSeq, sha256, safeId, cloneRecord, recordSha256, readUserInfo, passthroughSchema, rollsSchema, } from './roleplay-data.js';
 import { eventsOf, readSessionClassificationIfReady, surfaceEvents, surfaceEntries, isCompletedTurnEnd, canonicalAssistantForTurn, bindCanonicalAssistantPointReader, recentWindowSince, roleplayWindowCutStartIndex, retainRoleplayWindowContinuity, assertWorkspaceSession, readRoleplayActivity, } from './roleplay-context.js';
-import { decodeTaskSelection } from './tavern-task-primitives.js';
+import { decodeTaskSelection, untilAborted } from './tavern-task-primitives.js';
 import { adaptationIsActive } from '../memory/memory-provenance.js';
 export { createStableRoleplayFence, readRoleplayActivity, retireRoleplayContexts, recentWindowSince, retainRoleplayWindowContinuity, roleplayWindowCutStartIndex, } from './roleplay-context.js';
 // roleplay-core.js — DeepSeek Harness roleplay preset 编排核心。
@@ -77,7 +77,7 @@ export { createStableRoleplayFence, readRoleplayActivity, retireRoleplayContexts
 //     sceneCurrent(branchId)         -> 当前场景快照
 //     branchLineage(session)         -> 分支血缘（父链 + seedLength）
 import { resolve } from 'node:path';
-import { registerRoleplayImports, importActiveKey, activeOpeningSource } from './roleplay-import.js';
+import { registerRoleplayImports, importActiveKey, activeOpeningSource, activatedImportJob } from './roleplay-import.js';
 import { importOriginalSourceKind, readPublishedStructuredImportDataV1, textImportFormat } from './roleplay-import-record.js';
 import { readNativeCardOpeningExportV1 } from './roleplay-card-export-opening.js';
 import { provenImportPreludeAssistants } from './tavern-task-retirement.js';
@@ -92,7 +92,7 @@ import { createRoleplayPreparation, inputSnapshotReferenceCurrent } from './role
 import { createRoleplayCompletion } from './roleplay-completion.js';
 import { createRoleplayDecision, taskCancellation } from './roleplay-decision.js';
 import { createRoleplayInheritance } from './roleplay-inheritance.js';
-import { createResourceBridge } from './roleplay-resource-bridge.js';
+import { createResourceBridge, pendingArchiveImportId } from './roleplay-resource-bridge.js';
 import { createCardWorkflows } from './roleplay-card-workflow.js';
 import { createCardAttachmentSources } from './roleplay-card-attachment.js';
 import { createChatCardSources } from './roleplay-chat-card-source.js';
@@ -162,7 +162,7 @@ import { createRoleplayProgramAbsenceMaterialFactsV1 } from './roleplay-program-
 import { createRoleplayProgramAbsenceBranchControlsV1 } from './roleplay-program-absence-branch-controls.js';
 import { createRoleplayProgramAbsenceMutableControlsV1 } from './roleplay-program-absence-mutable-controls.js';
 import { createRoleplayProgramInheritedAbsenceReaderV1, programInheritedAbsenceDomainSha256V1 } from './roleplay-program-inherited-absence.js';
-import { tavernSourceProgramAbsenceOpeningKeyV1, tavernSourcePreparedKeyV1 } from './roleplay-tavern-source-inheritance-data.js';
+import { TavernSourceInheritanceFailureV1, tavernSourceProgramAbsenceOpeningKeyV1, tavernSourcePreparedKeyV1 } from './roleplay-tavern-source-inheritance-data.js';
 import { programOpeningDomainKeyV1, programOpeningInputKeyV1, programOpeningSeedKeyV1, programOpeningRefV1, programOpeningRecordDataV1 } from './roleplay-program-opening-records.js';
 import { captureRoleplayTavernLegacyReadDataV1, classifyRoleplayTavernLegacyWriteTargetV1, classifyRoleplayTavernLegacyWriteTargetsV1 } from './roleplay-tavern-legacy-reading.js';
 import { registerTavernLoreEditorRoutesV1 } from './roleplay-tavern-lore-editor-routes.js';
@@ -356,7 +356,20 @@ export async function apply(ctx, config = {}) {
         return recordSha256(basis) === recordSha256(snapshot.inputPreparation)
             && inputSnapshotReferenceCurrent(T.branch, session.id, currency);
     }
-    const mvuAncestry = createRoleplayMvuAncestry({ live: id => ctx.sessions.get(id),
+    // Cordis keeps these required services for this activation. Bind their
+    // lookups, never a Session or Agent: either can be replaced under the same
+    // id. The native registry uses the session id as its unique Agent key.
+    const { sessions: sessionRegistry, agents: agentRegistry } = ctx;
+    const liveSession = sessionRegistry.get.bind(sessionRegistry), liveAgent = agentRegistry?.get.bind(agentRegistry);
+    // The Core and native adapters describe the same live session object.
+    const liveNativeSession = liveSession;
+    function agentForSession(session) {
+        if (!session)
+            return;
+        const agent = liveAgent?.(session.id);
+        return agent?.session === session ? agent : undefined;
+    }
+    const mvuAncestry = createRoleplayMvuAncestry({ live: liveSession,
         observe: (id, options) => ctx.sessionQuery.observeSession(id, options),
         events: (session, cut) => {
             if (cut === undefined)
@@ -367,7 +380,7 @@ export async function apply(ctx, config = {}) {
         readArchive: id => T.branch.get(nativeArchiveAncestryKey(id)) });
     ctx.effect(() => mvuAncestry.dispose, 'roleplay: read-only numerical ancestry');
     const history = createSessionHistory({
-        get: id => ctx.sessions.get(id),
+        get: liveSession,
         observe: (id, options) => ctx.sessionQuery.observeSession(id, options),
         nativeInputCanonical,
     });
@@ -404,12 +417,12 @@ export async function apply(ctx, config = {}) {
         const controller = ctx.sessionController;
         for (let closing = controller.retainBorrowedAgent?.(id); closing; closing = controller.retainBorrowedAgent?.(id))
             await closing;
-        let session = ctx.sessions.get(id);
+        let session = liveSession(id);
         if (!session) {
             try {
                 const found = await controller.resolveAgent(id);
                 session = found && !('error' in found)
-                    ? found.agent?.session ?? ctx.sessions.get(id)
+                    ? found.agent?.session ?? liveSession(id)
                     : null;
             }
             catch (error) {
@@ -480,8 +493,8 @@ export async function apply(ctx, config = {}) {
     const inputState = createRoleplayInputStateOwner({ domainName: DOMAIN_NAME,
         nativeHistory: { events: (session) => sessionEvents(session),
             prefixes: sessionNativePrefixSha256, cut: sessionHistoryCut },
-        session: id => ctx.sessions.get(id),
-        agent: session => ctx.agents?.list().find(agent => agent.session === session),
+        session: liveSession,
+        agent: agentForSession,
         active: session => !sourceReadOwnerClosed && isRoleplaySession(session)
             && storyBranchIsActive(session),
         scopeIdentity: session => {
@@ -491,7 +504,7 @@ export async function apply(ctx, config = {}) {
         assertHistoryAvailable: session => { void session.surface.contentGeneration; },
     });
     const schemaMarkers = ctx.nexttavernMvuSchemaMarkers.createHistoryReader?.({
-        session: id => ctx.sessions.get(id),
+        session: liveNativeSession,
         readOwnedCut: session => sessionHistoryCut(session),
     }) ?? ctx.nexttavernMvuSchemaMarkers;
     // Subscribe before the first captured read. Domain mutates its immutable
@@ -522,7 +535,7 @@ export async function apply(ctx, config = {}) {
     const authorPersistentScopes = createRoleplayAuthorPersistentScopesV1({ table: T.branch, profile: authorProfile });
     const authorChatNative = createRoleplayAuthorChatNativeRoots({
         eventType: ctx.nexttavernAuthorChatRootMarkers.eventType,
-        session: id => ctx.sessions.get(id), cut: session => sessionHistoryCut(session),
+        session: liveSession, cut: session => sessionHistoryCut(session),
         append: (session, data) => { ctx.nexttavernAuthorChatRootMarkers.append(session, data); },
         flush: session => ctx.sessions.flush(session), useProof: inputState.useClosedDataProof
     });
@@ -538,11 +551,11 @@ export async function apply(ctx, config = {}) {
         return { state, captured };
     }
     const authorLifecycle = createAuthorNativeLifecyclePublisher({ beforeSubscribe: id => {
-            const session = ctx.sessions.get(id);
+            const session = liveSession(id);
             if (session && !sourceLifecycleStates.has(session))
                 sourceLifecycleCapture(session);
         }, afterUnsubscribe: id => {
-            const session = ctx.sessions.get(id);
+            const session = liveSession(id);
             if (session)
                 sourceLifecycleStates.delete(session);
         } });
@@ -567,7 +580,7 @@ export async function apply(ctx, config = {}) {
     }
     function acceptSourceLifecycle(session, cause) {
         if (sourceReadOwnerClosed || !sourceLifecycleStates.has(session)
-            || ctx.sessions.get(session.id) !== session || !isRoleplaySession(session))
+            || liveSession(session.id) !== session || !isRoleplaySession(session))
             return;
         const { state, captured } = sourceLifecycleCapture(session, Number(cause.seq) + 1), events = [];
         if (captured.cold)
@@ -592,7 +605,7 @@ export async function apply(ctx, config = {}) {
     }
     function releaseSourceLifecycle(session, cause, eligible, read) {
         if (sourceReadOwnerClosed || !sourceLifecycleStates.has(session)
-            || ctx.sessions.get(session.id) !== session || !isRoleplaySession(session))
+            || liveSession(session.id) !== session || !isRoleplaySession(session))
             return;
         // Native publishes append observers synchronously. The real completion
         // callback follows its flush, so all pending deltas already have their cause.
@@ -632,8 +645,7 @@ export async function apply(ctx, config = {}) {
                     }
                     throw Error('AUTHOR_DIALOG_SOURCE_CHANGED');
                 }
-                const data = source.source, record = T.branch.get(importRecordKey(data.sourceRecordSessionId, data.original.activePointer.importId));
-                return promptProgramSourceOrdinaryNamespaceV3(data, record);
+                return promptProgramSourceOrdinaryNamespaceV3(source.source, () => source.contributionInput.activeImport.activation);
             }, []);
             return { namespace: captured.data, current: () => inputState.readDataInventory(captured.current),
                 expectOutput: (row) => {
@@ -652,12 +664,13 @@ export async function apply(ctx, config = {}) {
     const releaseOpeningVariantArchives = inputState.observeSessionRelease(sid => openingVariantArchives.delete(sid));
     ctx.effect(() => () => { releaseOpeningVariantArchives(); openingVariantArchives.clear(); }, 'roleplay: opening archive lifetime');
     let rubyOwner;
-    const phaseARowFacts = createRoleplayPhaseABranchRowFactsV1({ branch: T.branch, session: id => ctx.sessions.get(id) });
+    const phaseARowFacts = createRoleplayPhaseABranchRowFactsV1({ branch: T.branch, session: liveSession });
     ctx.effect(() => () => phaseARowFacts.dispose(), 'roleplay: Phase-A row facts lifetime');
     const programAbsenceNativeReaders = { tables: T,
-        session: (id) => ctx.sessions.get(id),
+        session: liveNativeSession,
+        nativeCut: (session) => sessionHistoryCut(session),
         events: (session) => {
-            if (sourceReadOwnerClosed || ctx.sessions.get(session.id) !== session) {
+            if (sourceReadOwnerClosed || liveSession(session.id) !== session) {
                 throw Error('PROGRAM_ABSENCE_MATERIAL_SESSION_CHANGED');
             }
             const native = mvuAncestry.readNativeObservation(session.id);
@@ -666,15 +679,21 @@ export async function apply(ctx, config = {}) {
             return native.snapshotEvents();
         }, projections: () => ctx.sessions.messageProjections };
     const programAbsenceMaterialFacts = createRoleplayProgramAbsenceMaterialFactsV1(programAbsenceNativeReaders);
+    let materialRead;
+    function readAbsenceMaterial(session) {
+        if (materialRead?.session !== session)
+            return programAbsenceMaterialFacts.capture(session);
+        return materialRead.facts ??= programAbsenceMaterialFacts.capture(session);
+    }
     const programAbsenceBranchControls = createRoleplayProgramAbsenceBranchControlsV1(programAbsenceNativeReaders);
     const programAbsenceMutableControls = createRoleplayProgramAbsenceMutableControlsV1({
         branch: T.branch, ...programAbsenceNativeReaders,
-        readMaterialHistory: session => programAbsenceMaterialFacts.capture(session)
+        readMaterialHistory: readAbsenceMaterial
     });
     const programAbsenceInventory = createRoleplayProgramAbsenceInventoryV1({ tables: T,
-        session: id => ctx.sessions.get(id), ownedRows: session => programAbsenceOwnedRows(session) });
-    function programAbsenceOwnedRows(session, sourceRows) {
-        const actual = ctx.sessions.get(session.id);
+        session: liveSession, ownedRows: programAbsenceOwnedRows });
+    function programAbsenceOwnedRows(session, closed, sourceRows) {
+        const actual = liveSession(session.id);
         if (sourceReadOwnerClosed || actual !== session)
             throw Error('PROGRAM_ABSENCE_SESSION_CHANGED');
         const rows = [];
@@ -708,7 +727,7 @@ export async function apply(ctx, config = {}) {
         for (const row of readOwnedEditCompletionRows(actual)) {
             rows.push({ table: 'branch', ...row, sha256: recordSha256(row.value), family: 'branch-control' });
         }
-        const known = new Set(rows.map(row => row.table + ':' + row.key)), prefix = session.id + '__', missing = [...T.branch.keysPrefix(prefix)].filter(key => !known.has('branch:' + key));
+        const known = new Set(rows.map(row => row.table + ':' + row.key)), prefix = session.id + '__';
         // Hot owner and exact immutable rows explain more than later mutable
         // controls. Keep the strongest existing fact at each actual address.
         // Each cold capture confirms its actual frame before returning frozen
@@ -723,17 +742,25 @@ export async function apply(ctx, config = {}) {
                 known.add(address);
             }
         };
+        if (closed)
+            for (const key of closed.keys())
+                known.add('branch:' + key);
+        const missing = [...T.branch.keysPrefix(prefix)].filter(key => !known.has('branch:' + key));
         const materialOrPhaseAddress = /^(?:tavern-prompt-v1-|program-opening-material-|task-(?:snapshot-|input-snapshot-|preparation$)|context-window$)/;
         let coldMaterial;
         if (missing.some(key => materialOrPhaseAddress.test(key.slice(prefix.length)))) {
-            coldMaterial = programAbsenceMaterialFacts.capture(actual);
+            coldMaterial = readAbsenceMaterial(actual);
             appendMissing(coldMaterial.rows);
         }
         if (missing.some(key => key.startsWith(prefix + 'native-input-v2-'))) {
             const coldInput = inputOwner?.readColdNonNumericalBranchRowFacts(actual) ?? [];
             appendMissing(coldInput.map(row => row.kind === 'input-material-journal' ? { ...row, family: 'native-material' } : row));
-            if (coldMaterial)
-                appendMissing(coldMaterial.preparedInputRows(coldInput));
+            if (coldMaterial) {
+                const prepared = coldMaterial.preparedInputRows(coldInput);
+                appendMissing(prepared);
+                if (materialRead)
+                    materialRead.commit = coldMaterial.retainClosedRows(coldInput, prepared);
+            }
         }
         if (['task-preparation', 'context-window'].some(suffix => T.branch.get(prefix + suffix) !== undefined
             && !known.has('branch:' + prefix + suffix))) {
@@ -745,9 +772,7 @@ export async function apply(ctx, config = {}) {
             appendMissing(controls.rows);
         }
         if ([...T.status.keysPrefix(prefix)].some(key => key !== prefix + 'spec')) {
-            const statusFacts = readOwnedStatusControlFacts(actual);
-            appendMissing(statusFacts.rows);
-            statusFacts.assertCurrent();
+            appendMissing(readOwnedStatusControlFacts(actual).rows);
         }
         if (missing.some(key => isAuthorChatRowSuffixV3(key.slice(prefix.length)))) {
             // Reuse the exact material/Work packets already collected above. A
@@ -770,10 +795,24 @@ export async function apply(ctx, config = {}) {
         return rows;
     }
     function captureProgramAbsenceNamespace(session, sourceRows) {
-        const actual = ctx.sessions.get(session.id);
+        const actual = liveSession(session.id);
         if (sourceReadOwnerClosed || actual !== session || !actual)
             throw Error('PROGRAM_ABSENCE_SESSION_CHANGED');
-        const audit = (frame) => inputState.readProgramAbsenceNamespaceFacts(actual, () => programAbsenceInventory.capture(actual, frame ? programAbsenceOwnedRows(actual, frame) : undefined));
+        const audit = (frame) => {
+            const read = { session: actual };
+            const inventory = inputState.readProgramAbsenceNamespaceFacts(actual, () => {
+                materialRead = read;
+                try {
+                    const closed = programAbsenceMaterialFacts.closedRows(read.session);
+                    return programAbsenceInventory.capture(actual, frame && programAbsenceOwnedRows(actual, closed, frame), closed);
+                }
+                finally {
+                    materialRead = undefined;
+                }
+            });
+            read.commit?.(inventory);
+            return inventory;
+        };
         if (sourceRows)
             return audit(sourceRows);
         // Acquire Source before entering the read-only namespace audit. Source's
@@ -792,7 +831,7 @@ export async function apply(ctx, config = {}) {
             openingContextBindingSha256: pointer ? openingContextBinding(id).bindingSha256 : null };
     }
     function materialReadScope(id, cut) {
-        const actual = mvuAncestry.readNativeObservation(id), live = ctx.sessions.get(id);
+        const actual = mvuAncestry.readNativeObservation(id), live = liveSession(id);
         if (sourceReadOwnerClosed || !actual)
             throw Error('SOURCE_INHERITANCE_NATIVE_UNAVAILABLE');
         const current = live ? sessionHistoryCut(live) : undefined, length = current?.length ?? actual.snapshotEvents().length, count = cut ?? length;
@@ -812,7 +851,7 @@ export async function apply(ctx, config = {}) {
             }
         }
         const assertCurrent = () => {
-            if (sourceReadOwnerClosed || live && ctx.sessions.get(id) !== live
+            if (sourceReadOwnerClosed || live && liveSession(id) !== live
                 || !mvuAncestry.readNativeObservation(id))
                 throw Error('SOURCE_INHERITANCE_NATIVE_CHANGED');
         };
@@ -878,7 +917,7 @@ export async function apply(ctx, config = {}) {
         messageEdits: ctx.nexttavernMessageEdits
     });
     function captureProgramAbsenceOpening(parent, cut) {
-        const session = ctx.sessions.get(parent);
+        const session = liveSession(parent);
         if (!session)
             throw Error('PROGRAM_ABSENCE_OPENING_SESSION_MISSING');
         const own = programOpening?.captureCompletedAbsenceClosure(parent);
@@ -920,7 +959,7 @@ export async function apply(ctx, config = {}) {
             return;
         let inventory;
         if (sourceRows.purpose === 'subject') {
-            const session = ctx.sessions.get(id);
+            const session = liveSession(id);
             if (!session)
                 throw Error('PROGRAM_ABSENCE_SESSION_CHANGED');
             inventory = captureProgramAbsenceNamespace(session, sourceRows);
@@ -928,8 +967,7 @@ export async function apply(ctx, config = {}) {
         return { closure: native.closure, inventory };
     }
     function captureNonNumericalOpening(parent, cut) {
-        const captured = mvuOpening.captureInheritedPromptScopeFacts(parent)
-            ?? mvuOpening.capturePromptTemplateOnlyScopeFacts(parent) ?? mvuOpening.capturePlainPromptScopeFacts(parent);
+        const captured = mvuOpening.captureNonnumericalPromptScopeFacts(parent);
         if (!captured)
             return undefined;
         if (!captured.current())
@@ -977,7 +1015,7 @@ export async function apply(ctx, config = {}) {
     }
     const readInheritedPromptTemplateSource = id => {
         try {
-            const transaction = tavernSourceInheritance.readCommittedStaticSourceInheritance(id), packet = transaction.prepared.frozenNonNumericalOpeningV1, session = ctx.sessions.get(id);
+            const transaction = tavernSourceInheritance.readCommittedStaticSourceInheritance(id), packet = transaction.prepared.frozenNonNumericalOpeningV1, session = liveSession(id);
             if (!packet || packet.kind === 'not-inherited' || !session || typeof session.inheritedEventCount !== 'number')
                 return { kind: 'unavailable', missingEvidence: ['actual positive-cut frozen nonnumerical Source/opening'] };
             const captured = tavernSource.capture(id);
@@ -994,7 +1032,7 @@ export async function apply(ctx, config = {}) {
                 transaction.inheritance.readyRef, transaction.inheritance.originalBinding.importRecordRef,
                 frozen.scopeFactsRef, frozen.intentRef];
             const current = () => {
-                if (sourceReadOwnerClosed || ctx.sessions.get(id) !== session || !tavernSource.current(captured.source))
+                if (sourceReadOwnerClosed || liveSession(id) !== session || !tavernSource.current(captured.source))
                     return false;
                 const actual = mvuAncestry.readNativeObservation(id);
                 return !!actual && actual.inheritedEventCount === cut.seedLength
@@ -1007,21 +1045,24 @@ export async function apply(ctx, config = {}) {
             return { kind: 'unavailable', missingEvidence: ['frozen Source/Native opening or complete inventory unavailable'] };
         }
     };
+    const originalTable = T.branch;
     const tavernSource = createRoleplayTavernLoreSourceV1({
-        readOriginalVersion: (owner, importId, value) => T.branch
-            .versionOf?.(importRecordKey(owner, importId), value),
-        readOriginalData: (id, owner, importId, read) => {
-            // Each live worldline keeps its own observation of the shared original.
-            // A replacement invalidates consumers through the actual row dependency.
-            return ctx.sessions.get(id)
+        readOriginalVersion: (owner, importId, value) => originalTable.versionOf?.(importRecordKey(owner, importId), value),
+        // An unversioned table can expose mutable rows before a put. Only a
+        // published original can be shared until its row dependency changes.
+        readOriginalData: originalTable.versionOf ? (id, owner, importId, read) => {
+            return liveSession(id)
                 ? inputState.captureClosedHistoricalFacts(id, 'lore-original', read, undefined, `${owner}:${importId}`).data : read();
-        },
+        } : undefined,
         readActivePointer: id => T.branch.get(importActiveKey(id)),
         readImportRecord: (ownerId, importId) => T.branch.get(importRecordKey(ownerId, importId)),
         readRow: (table, key) => T[table].get(key), recordVersionsFor: (id, observe) => captureRoleplaySourceRecordVersionsV1(T, id, observe),
         readOpeningContext: openingContextBinding,
         readSourceInheritance: id => tavernSourceInheritance.readCommittedSourceInheritance(id)
     });
+    function ordinaryNamespace(source) {
+        return promptProgramSourceOrdinaryNamespaceV3(source, () => tavernSource.observeOriginal(source.sessionId, source.sourceRecordSessionId, source.original.activePointer.importId).original.record.activation);
+    }
     let authorCharacterLibrary;
     const authorProfileCurrent = () => !sourceReadOwnerClosed
         && readAuthorProfileIdentityV1(T.branch)?.profileId === authorProfile.profileId;
@@ -1082,7 +1123,7 @@ export async function apply(ctx, config = {}) {
             return { name: String(data.name), ...typeof data.avatar === 'string' ? { avatar: data.avatar } : {},
                 ...hasMetadata ? {} : { metadata: releasedCharacterMetadata(locator, original) } };
         },
-        namespace: source => promptProgramSourceOrdinaryNamespaceV3(source, T.branch.get(importRecordKey(source.sourceRecordSessionId, source.original.activePointer.importId))),
+        namespace: ordinaryNamespace,
         captureImportSeed: captured => tavernLoreEdits.captureAdoptionSeed(captured) });
     const tavernLoreEdits = createRoleplayTavernLoreEditsV1({ branch: T.branch, source: tavernSource,
         authorMetadataPublished: event => authorContext.registerMetadataExtension(event, () => !sourceReadOwnerClosed && readAuthorProfileIdentityV1(T.branch)?.profileId === authorProfile.profileId),
@@ -1096,12 +1137,7 @@ export async function apply(ctx, config = {}) {
             const { data } = tavernMaterial.captureAuthorMetadata(sid);
             return data.kind === 'author-data' ? data.captured.edits : undefined;
         },
-        readInherited: source => {
-            const ref = source.inheritance?.preparedRef;
-            if (!ref)
-                return undefined;
-            return rawBranch.get(ref.key)?.authorScriptButtonsV1;
-        },
+        readInherited: source => source.inheritance ? tavernSourceInheritance.readInheritedScriptButtons(source.inheritance) : undefined,
         withSourceLock: (sid, work, signal) => withRawImportLock(sid, 'author-script-buttons', work, signal) });
     function captureNamedCharacterSource(locator) {
         const read = tavernSource.captureCurrent(locator.ownerSessionId), captured = read.captured;
@@ -1195,8 +1231,10 @@ export async function apply(ctx, config = {}) {
                     await authorContext.readyCharacters(authorProfileCurrent);
                     signal.throwIfAborted();
                     input.assertCurrent();
-                    directory = authorContext.characters();
-                    characters = new Map(directory.map(row => [row.characterId, row]));
+                    // Independent Reader rows can finish the same directory wait.
+                    // Freeze the selection once for this captured read scope.
+                    directory ??= authorContext.characters();
+                    characters ??= new Map(directory.map(row => [row.characterId, row]));
                 }
                 if (request.kind === 'character-directory')
                     return { schemaVersion: 1, kind: 'character-directory',
@@ -1319,7 +1357,7 @@ export async function apply(ctx, config = {}) {
         captureCharacterPrivateFork: async (parent, cut, publications) => {
             if (!characterPrivate?.enabled(parent) || cut.kind === 'reserved-fresh-branch')
                 return;
-            const session = ctx.sessions.get(parent);
+            const session = liveSession(parent);
             if (!session)
                 throw Error('CHARACTER_FORK_NATIVE_UNAVAILABLE');
             const history = sessionHistoryCut(session), cursor = createMvuCanonicalAssistantCursor({ read: () => history, projections: ctx.sessions.messageProjections }), turns = new Set(), edits = new Map(), keys = new Set(characterMaterials(parent).flatMap(character => character.authorSourceKeys ?? []));
@@ -1356,8 +1394,7 @@ export async function apply(ctx, config = {}) {
         captureAuthorChatForkBasesV3: (parent, child, operationId, nativeCut, source, scopeForkBases, carryOpeningChat) => {
             if (nativeCut.kind === 'reserved-fresh-branch')
                 return undefined;
-            const record = T.branch.get(importRecordKey(source.sourceRecordSessionId, source.original.activePointer.importId));
-            const namespace = promptProgramSourceOrdinaryNamespaceV3(source, record);
+            const namespace = ordinaryNamespace(source);
             if (carryOpeningChat) {
                 // The author may set chat variables before selecting the original greeting.
                 // Its ordinary configuration is part of this opening's Source, even at zero Native cut.
@@ -1367,7 +1404,7 @@ export async function apply(ctx, config = {}) {
                 return [authorChatState.freezeForkBaseV3({ parentRoot, childNamespace: { ...namespace, sessionId: child },
                         operationId, nativeCutSha256: recordSha256(nativeCut) })];
             }
-            const parentSession = ctx.sessions.get(parent);
+            const parentSession = liveSession(parent);
             if (!parentSession)
                 throw Error('AUTHOR_CHAT_NATIVE_CUT_UNAVAILABLE');
             const inheritedBases = source.inheritance
@@ -1404,7 +1441,7 @@ export async function apply(ctx, config = {}) {
             captureRoleplayTavernInheritedMaterialHistoryV1({ ...scope, publications });
         },
         ensureParentBranch: async (id) => {
-            const actual = ctx.sessions.get(id);
+            const actual = liveSession(id);
             if (!actual)
                 throw Error('SOURCE_INHERITANCE_NATIVE_UNAVAILABLE');
             if (actual.header?.isSeeded)
@@ -1435,9 +1472,9 @@ export async function apply(ctx, config = {}) {
         capture: captureNativeCardAdvancedSource,
         withSourceLock: (id, work) => withImportLock(id, 'native-card-conversion', work) });
     const characterMaterials = createRoleplayCharacterMaterial({ capture: captureNativeCardAdvancedSource,
-        read: id => nativeCardAdvanced.read(id), session: id => ctx.sessions.get(id),
+        read: id => nativeCardAdvanced.read(id), session: liveSession,
         bodySources: id => {
-            const session = ctx.sessions.get(id);
+            const session = liveSession(id);
             if (!session)
                 throw Error('CHARACTER_SOURCE_SESSION_UNAVAILABLE');
             const history = sessionHistoryCut(session), cursor = createMvuCanonicalAssistantCursor({ read: () => history, projections: ctx.sessions.messageProjections }), turns = new Set(), edits = new Map();
@@ -1533,7 +1570,7 @@ export async function apply(ctx, config = {}) {
     });
     const captureStoryText = createRoleplayStoryTextReader((id, selection) => mvuOpening.captureSettledStoryMessages(id, selection), message => readTavernSelectedMessageFactsV1(message).messageVersionSha256);
     const storyEntryReader = createRoleplayStoryEvidenceReader({ projections: () => ctx.sessions.messageProjections });
-    const { sameModelRoute, canonicalModelRoute, executedMainRoute, modelPolicy, taskStory, characterCluster, characterRoster, clusterLoreVisible, clusterPhase, clusterJob, tavernTasks, resolveCurrentCardImport, nativeTask, prepareAuthorDialogRoute, requestAuthorDialog, readAuthorDialogOperation, recordAuthorGenerationEffects, requestRubyAnalysis, requestCharacterBackground, readCompletedCharacterBackground, readCompletedRubyAnalysis, recoverCompletedRubyAnalysis, resumeMemoryWork, resumeStatusMaintenance, } = createRoleplayTaskHost({
+    const { sameModelRoute, canonicalModelRoute, executedMainRoute, modelPolicy, taskStory, characterCluster, characterRoster, clusterLoreVisible, clusterPhase, clusterJob, tavernTasks, resolveCurrentCardImport, nativeTask, prepareAuthorDialogRoute, requestAuthorDialog, readAuthorDialogOperation, recordAuthorGenerationEffects, requestRubyAnalysis, requestCharacterBackground, readCompletedCharacterBackground, readCompletedRubyAnalysis, recoverCompletedRubyAnalysis, resumeMemoryWork, resumeStatusMaintenance, deferJobWake, } = createRoleplayTaskHost({
         taskTable: taskRecords.table, recoverTaskLocator: taskRecords.recoverTaskLocator,
         auxiliaryInstructions: (session, kind) => [
             'status', 'decision', 'schema-maintenance', 'memory', 'character-perception', 'character-offscreen',
@@ -1609,14 +1646,27 @@ export async function apply(ctx, config = {}) {
         taskRecords: tavernTasks.telemetryRecords,
         sessions: ctx.sessions,
         query: ctx.sessionQuery,
-        liveTaskId: id => ctx.agents?.get?.(id)?.options?.tavernTaskId,
-        streamRows: (id, read) => ctx.sessions.get(id)
+        liveTaskId: id => liveAgent?.(id)?.options?.tavernTaskId,
+        streamRows: (id, read) => liveSession(id)
             ? inputState.captureHistoricalFacts(id, 'telemetry-stream-inventory', read).data : read(),
     });
     ctx.effect(() => () => telemetry.dispose(), 'roleplay: telemetry records');
     // Observe every supported native LLM entry, including retries, regeneration,
     // auxiliary calls and child sessions. Never filter by current story surface.
-    ctx.on('llm/stream', (options, next) => telemetry.observe(options, next, () => readNativeRequestMeasurementV1(options)), { global: true });
+    ctx.on('llm/stream', (options, next) => {
+        const stream = telemetry.observe(options, next, () => readNativeRequestMeasurementV1(options));
+        const session = options.purpose === 'session-title' && options.sessionId ? liveSession(options.sessionId) : undefined;
+        if (!session)
+            return stream;
+        // SessionTitle appends as soon as its stream ends. Drain its provider
+        // normally, then allow in-flight Schema markers to finish first.
+        return (async function* () {
+            yield* stream;
+            const publication = inputOwner?.schemaPublication(session);
+            if (publication)
+                await (options.signal ? untilAborted(publication, options.signal) : publication);
+        })();
+    }, { global: true });
     ctx.on('session/event', (session, event) => {
         if (event?.type === 'step/end') {
             const agent = taskAgents.get(session.id);
@@ -1651,26 +1701,26 @@ export async function apply(ctx, config = {}) {
         withSourceLock: (id, work) => withImportLock(id, 'character-private-publication', work),
         characters: characterMaterials,
         settings: id => {
-            const settings = characterCluster.readSettings(ctx.sessions.get(id) ?? { id });
+            const settings = characterCluster.readSettings(liveSession(id) ?? { id });
             return { ...settings, defaultRoute: settings.defaultRoute ?? null };
         },
         active: id => {
-            const session = ctx.sessions.get(id);
+            const session = liveSession(id);
             return !sourceReadOwnerClosed && !!session && storyBranchIsActive(session);
         },
         mainRoute: async (id) => {
-            const session = ctx.sessions.get(id);
+            const session = liveSession(id);
             if (!session)
                 throw Error('CHARACTER_BRANCH_UNAVAILABLE');
             return executedMainRoute(session, taskAgents.get(id));
         },
         readCompleted: (id, reference) => {
-            const session = ctx.sessions.get(id);
+            const session = liveSession(id);
             return session ? readCompletedCharacterBackground(session, reference) : undefined;
         },
         readCompletedInput: readCompletedCharacterInput,
         request: async (input) => {
-            const session = ctx.sessions.get(input.branchId);
+            const session = liveSession(input.branchId);
             if (!session)
                 throw Error('CHARACTER_BRANCH_UNAVAILABLE');
             const main = await executedMainRoute(session, taskAgents.get(session.id));
@@ -1761,7 +1811,9 @@ export async function apply(ctx, config = {}) {
                     sourceHash: job.sourceHash,
                 },
             });
-            return lib.metadata(resource.id);
+            // The archive verified this content before returning its receipt.
+            // Only the library path is needed here. A later download verifies its own bytes.
+            return lib.describe(resource.id);
         },
     });
     async function resumeNovelExports(session, agent, signal) {
@@ -1773,7 +1825,7 @@ export async function apply(ctx, config = {}) {
     // The workflow host is registered before import tools; only the ready hook
     // invokes this driver, after the importer installs it below.
     function captureCardExportSourceData(session) {
-        const actual = ctx.sessions.get(session.id), prefix = session.id + '__';
+        const actual = liveSession(session.id), prefix = session.id + '__';
         if (sourceReadOwnerClosed || !actual || actual !== session || !actual.header
             || !isRoleplaySession(actual) || !storyBranchIsActive(actual))
             throw Error('CARD_EXPORT_START_SESSION_CHANGED');
@@ -1799,7 +1851,7 @@ export async function apply(ctx, config = {}) {
     function captureCardExportStartSource(session, mode, sourceCapture) {
         if (mode === 'original') {
             const assertCurrent = () => {
-                if (sourceReadOwnerClosed || ctx.sessions.get(session.id) !== session || !storyBranchIsActive(session))
+                if (sourceReadOwnerClosed || liveSession(session.id) !== session || !storyBranchIsActive(session))
                     throw Error('CARD_EXPORT_START_SESSION_CHANGED');
             };
             assertCurrent();
@@ -1810,10 +1862,10 @@ export async function apply(ctx, config = {}) {
                     const envelope = record.sourceEnvelope;
                     if (envelope.schemaVersion !== 2)
                         throw Error('CARD_EXPORT_ARCHIVE_VERSION_INVALID');
-                    const resource = libraryFor(session).read(envelope.transportResourceId);
+                    const { record: resource, bytes } = libraryFor(session).readTextBytes(envelope.transportResourceId);
                     if (resource.fullSha256 !== envelope.transportSha256)
                         throw Error('CARD_EXPORT_ARCHIVE_SOURCE_CHANGED');
-                    return decodeTavernCard(Buffer.from(resource.text, 'utf8'), '.json').document;
+                    return inspectTavernCardSource(bytes, '.json').document;
                 } }, session.id);
             // The exported settings are intentionally frozen at startup. Later author
             // edits do not invalidate this portable snapshot; selection still matters.
@@ -1832,7 +1884,7 @@ export async function apply(ctx, config = {}) {
         return { sha256: read.data.sha256, assertCurrent: read.assertCurrent, conversionSnapshot: undefined, nativeAuthoring: false };
     }
     let structuredImportDriver;
-    const { cardWorkflowKey, cardWorkflows, activeCardWorkflow, activeCardWorkflows, assertCardWorkflow: assertCardWorkflowRecord, beginCardWorkflow, controlCardWorkflow, resumeCardWorkflows, completeCardWorkflow, } = createCardWorkflows({
+    const { cardWorkflowKey, findCardWorkflow, cardWorkflows, activeCardWorkflow, activeCardWorkflows, assertCardWorkflow: assertCardWorkflowRecord, beginCardWorkflow, controlCardWorkflow, resumeCardWorkflows, completeCardWorkflow, } = createCardWorkflows({
         T: { ...T, branch: taskRecords.table },
         readOriginalImportFile: (session, requestId) => chatAttachmentSources.readOriginalFile(session, requestId),
         storyBranchIsActive: (...args) => storyBranchIsActive(...args),
@@ -1843,7 +1895,7 @@ export async function apply(ctx, config = {}) {
             const { snapshot, nativeAuthoring } = await captureNativeCardResourceConversionV1({ ...source, path: source.sourcePath, fileSha256 });
             return { sha256: fileSha256, conversionSnapshot: snapshot, nativeAuthoring,
                 assertCurrent: () => {
-                    if (sourceReadOwnerClosed || ctx.sessions.get(session.id) !== session || !storyBranchIsActive(session))
+                    if (sourceReadOwnerClosed || liveSession(session.id) !== session || !storyBranchIsActive(session))
                         throw Error('CARD_CONVERSION_START_SESSION_CHANGED');
                 } };
         },
@@ -1906,7 +1958,7 @@ export async function apply(ctx, config = {}) {
     });
     const chatAttachmentSources = createCardAttachmentSources({ T, libraryFor,
         fileUploads: ctx.fileUploads, attachments: ctx.attachments });
-    const chatNativeContext = createChatCardNativeContext({ session: id => ctx.sessions.get(id),
+    const chatNativeContext = createChatCardNativeContext({ session: liveSession,
         ownedAgent: agent => ctx.get('agentLoop')?.getInputAdmissionAgent(agent),
         deletedMessageIds: session => deletedBranchMessageIdsFor(session) });
     const chatCardSources = createChatCardSources({ sources: chatAttachmentSources, ...chatNativeContext });
@@ -1961,7 +2013,7 @@ export async function apply(ctx, config = {}) {
         schemaMaintenance: (session, event) => schemaMaintenance?.handles(session, event) === true,
         advancedCardReady: session => nativeCardAdvanced.read(session.id).state === 'ready',
         ctx,
-        sessionForRowFacts: id => ctx.sessions.get(id),
+        sessionForRowFacts: liveSession,
         storyBranchIsActive: (...args) => storyBranchIsActive(...args),
         T,
         cloneBranchRecord,
@@ -2013,7 +2065,7 @@ export async function apply(ctx, config = {}) {
         if (!batch)
             return;
         await batch.settled;
-        if (sourceReadOwnerClosed || ctx.sessions.get(id) !== batch.session)
+        if (sourceReadOwnerClosed || liveSession(id) !== batch.session)
             throw Error('STATUS_READ_RECOVERY_OWNER_CHANGED');
     }
     // domain 生命周期归本 fiber：卸载/失败挂载时必须 close，否则域名泄漏、
@@ -2124,7 +2176,7 @@ export async function apply(ctx, config = {}) {
         reconcileNumericalEdit: async (id, editSeq) => {
             const resolved = await mvuOpening.reconcileSchemaStoryEdit(id, editSeq);
             await schemaTaskEdits.complete(id, editSeq, resolved);
-            const session = ctx.sessions.get(id), edit = session && sessionHistoryCut(session).at(editSeq);
+            const session = liveSession(id), edit = session && sessionHistoryCut(session).at(editSeq);
             if (session && edit)
                 releaseSourceLifecycle(session, edit, pending => pending.cause.seq === editSeq && !!pending.change.previous);
             return resolved;
@@ -2164,7 +2216,7 @@ export async function apply(ctx, config = {}) {
         cloneRecord,
         readOpeningIntent: source => openingSelection.readIntent(source),
         readProgramOpeningSettlement: (session, operationId, messageId) => {
-            if (ctx.sessions.get(session.id) !== session)
+            if (liveSession(session.id) !== session)
                 throw Error('PROGRAM_OPENING_SESSION_CHANGED');
             const activation = readCompletedActivatedOpening(session.id);
             if (activation && openingVariantForkOperationId(activation.seed.parentSessionId, activation.seed.operationId) === operationId) {
@@ -2191,7 +2243,7 @@ export async function apply(ctx, config = {}) {
             return { messageId: requested.messageId, seq: requested.eventRef.seq, turn: native.turn };
         },
         readProgramOpeningTarget: (session, event) => {
-            if (ctx.sessions.get(session.id) !== session)
+            if (liveSession(session.id) !== session)
                 throw Error('PROGRAM_OPENING_SESSION_CHANGED');
             const activation = readCompletedActivatedOpening(session.id);
             if (activation) {
@@ -2257,7 +2309,7 @@ export async function apply(ctx, config = {}) {
         ctx,
         T,
         lockedFactsOf: (tables, id) => {
-            const session = ctx.sessions.get(id);
+            const session = liveSession(id);
             if (!session)
                 throw Error('LEGACY_READ_SESSION_CHANGED');
             const read = captureLegacySourceRead(session);
@@ -2287,7 +2339,7 @@ export async function apply(ctx, config = {}) {
         captureStoryText,
         table: T.branch,
         record: call => telemetry.recordEmbedding(call),
-        session: id => ctx.sessions.get(id),
+        session: liveSession,
         scopeOf: session => ctx.get('tavernConversations')?.rootOf(session.id) ?? session.id,
         list: async () => await ctx.sessionQuery?.listSessions?.() ?? [],
         read: async (id) => {
@@ -2318,7 +2370,7 @@ export async function apply(ctx, config = {}) {
     const worldbookVector = {
         configuration: retrieval.worldbookConfiguration,
         query: (sessionId, input) => {
-            const session = ctx.sessions.get(sessionId);
+            const session = liveSession(sessionId);
             if (!session)
                 throw Error('SESSION_NOT_FOUND');
             return retrieval.worldbook(session, input);
@@ -2395,10 +2447,10 @@ export async function apply(ctx, config = {}) {
     const communityVariables = createCommunityPresetVariables(T.branch, { state: authorChatState,
         profile: authorProfile, scopes: authorPersistentScopes,
         captureNamespace: captureOrdinaryChatNamespace,
-        isNamespaceReady: namespace => ctx.sessions.get(namespace.sessionId) !== undefined,
+        isNamespaceReady: namespace => liveSession(namespace.sessionId) !== undefined,
         readyNamespace: async (namespace) => {
             await resolveRoleplaySession(namespace.sessionId);
-            if (!ctx.sessions.get(namespace.sessionId))
+            if (!liveSession(namespace.sessionId))
                 throw Error('AUTHOR_CHAT_NATIVE_SESSION_UNAVAILABLE');
         },
         withSourceLock: (id, work) => withImportLock(id, 'community-variables', work) });
@@ -2431,7 +2483,7 @@ export async function apply(ctx, config = {}) {
         if (userSourceBindings.has(agent))
             return;
         const sid = agent.session.id, assertOwnerCurrent = () => {
-            if (sourceReadOwnerClosed || ctx.sessions.get(sid) !== agent.session
+            if (sourceReadOwnerClosed || liveSession(sid) !== agent.session
                 || ctx.get('agentLoop')?.getInputAdmissionAgent(agent) !== agent
                 || ctx.get('agentPresets')?.serviceFor(agent, 'roleplay') !== svc)
                 throw Error('USER_SOURCE_OWNER_CHANGED');
@@ -2653,7 +2705,7 @@ export async function apply(ctx, config = {}) {
     const ownSourceRecovery = createRoleplayTavernOwnSourceRecoveryV1({ branch: T.branch, source: tavernSourceInheritance,
         ensureBranch, withSourceLock: (id, work) => withImportLock(id, 'own-source-activation-management', work),
         assertActualManagementScope: session => {
-            if (sourceReadOwnerClosed || ctx.sessions.get(session.id) !== session || !isRoleplaySession(session)
+            if (sourceReadOwnerClosed || liveSession(session.id) !== session || !isRoleplaySession(session)
                 || !storyBranchIsActive(session))
                 throw Error('SOURCE_MUTATION_SESSION_CHANGED');
             assertWorkspaceSession(session);
@@ -2811,7 +2863,7 @@ export async function apply(ctx, config = {}) {
     async function mutateSource(original, work, signal) {
         signal?.throwIfAborted();
         const session = original;
-        if (sourceReadOwnerClosed || ctx.sessions.get(session.id) !== original || !isRoleplaySession(session))
+        if (sourceReadOwnerClosed || liveSession(session.id) !== original || !isRoleplaySession(session))
             throw Error('SOURCE_MUTATION_SESSION_CHANGED');
         assertWorkspaceSession(session);
         await ensureBranch(session);
@@ -2819,7 +2871,7 @@ export async function apply(ctx, config = {}) {
         const current = () => {
             signal?.throwIfAborted();
             const actual = ctx.get('tavernConversations');
-            if (sourceReadOwnerClosed || ctx.sessions.get(session.id) !== original || !isRoleplaySession(session)
+            if (sourceReadOwnerClosed || liveSession(session.id) !== original || !isRoleplaySession(session)
                 || !storyBranchIsActive(session) || session.header?.cwd !== cwd || actual !== catalog || actual?.rootOf(session.id) !== root
                 || actual?.selectionOf(session.id).revision !== selection)
                 throw Error('SOURCE_MUTATION_SCOPE_CHANGED');
@@ -2833,14 +2885,14 @@ export async function apply(ctx, config = {}) {
         }, signal);
     }
     function captureLegacySourceOwner(original, kind) {
-        const session = ctx.sessions.get(original.id);
+        const session = liveSession(original.id);
         if (sourceReadOwnerClosed || session !== original || !isRoleplaySession(session))
             throw Error(`${kind}_SESSION_CHANGED`);
         assertWorkspaceSession(session);
         const cwd = session.header.cwd, catalog = ctx.get('tavernConversations'), root = catalog?.rootOf(session.id), selection = catalog?.selectionOf(session.id).revision;
         const assertCurrent = () => {
             const actual = ctx.get('tavernConversations');
-            if (sourceReadOwnerClosed || ctx.sessions.get(session.id) !== session || !isRoleplaySession(session)
+            if (sourceReadOwnerClosed || liveSession(session.id) !== session || !isRoleplaySession(session)
                 || kind === 'LEGACY_WRITE' && !storyBranchIsActive(session)
                 || session.header.cwd !== cwd || actual !== catalog || actual?.rootOf(session.id) !== root
                 || actual?.selectionOf(session.id).revision !== selection)
@@ -2868,7 +2920,7 @@ export async function apply(ctx, config = {}) {
     }
     async function readLegacyWorldbook(...args) {
         return withImportLock(args[1], 'legacy-worldbook-read', async () => {
-            const session = ctx.sessions.get(args[1]);
+            const session = liveSession(args[1]);
             if (!session)
                 throw Error('LEGACY_READ_SESSION_CHANGED');
             const read = captureLegacySourceRead(session);
@@ -2879,7 +2931,7 @@ export async function apply(ctx, config = {}) {
     }
     async function buildLegacyDecisionContext(...args) {
         return withImportLock(args[1], 'legacy-decision-read', async () => {
-            const session = ctx.sessions.get(args[1]);
+            const session = liveSession(args[1]);
             if (!session)
                 throw Error('LEGACY_READ_SESSION_CHANGED');
             const read = captureLegacySourceRead(session);
@@ -2912,7 +2964,7 @@ export async function apply(ctx, config = {}) {
         const expected = args[2]?.flatMap(ref => ref.sourceProjectionSha256 ? [ref.sourceProjectionSha256] : []) ?? [];
         if (!expected.length)
             return true;
-        const session = ctx.sessions.get(args[1]);
+        const session = liveSession(args[1]);
         if (!session)
             return false;
         try {
@@ -2991,7 +3043,7 @@ export async function apply(ctx, config = {}) {
         sessionOf: workspaceImportSessionOf,
         readCurrentLoreExport: session => captureCardExportSourceData(session).data.lore,
         readNativeOpeningExport: readNativeOpeningForExport = (session, sourceCapture) => {
-            const actual = ctx.sessions.get(session.id), none = { kind: 'none' };
+            const actual = liveSession(session.id), none = { kind: 'none' };
             if (sourceReadOwnerClosed || !actual || actual !== session
                 || !actual.header || !isRoleplaySession(actual) || !storyBranchIsActive(actual)) {
                 return { kind: 'blocked', code: 'CARD_EXPORT_OPENING_SESSION_CHANGED' };
@@ -3104,7 +3156,7 @@ export async function apply(ctx, config = {}) {
             transactionId: pointer.transactionId, bookPointer: '/data/character_book' }) : undefined;
         if (registration && authorContext.hasCharacterRegistration(registration.registration))
             return;
-        const session = ctx.sessions.get(sid);
+        const session = liveSession(sid);
         const tracked = session && isRoleplaySession(session) && storyBranchIsActive(session)
             ? inputState.captureSource(sid, 'author-source-registration', () => tavernSource.capture(sid)) : undefined;
         const captured = tracked?.data ?? tavernSource.capture(sid);
@@ -3162,7 +3214,7 @@ export async function apply(ctx, config = {}) {
     }
     let schemaDerived;
     const mvuDerived = createRoleplayMvuDerived({ tables: T, branch: T.branch, status: T.status,
-        session: id => ctx.sessions.get(id), readSession: mvuAncestry.readSession,
+        session: liveSession, readSession: mvuAncestry.readSession,
         projectPrefix: events => ctx.nexttavernMessageEdits.projectPrefix(events),
         editProtocol: ctx.nexttavernMessageEdits,
         readSourceSha256: id => mvuOpening.readSourceSha256(id), readOpeningContext: openingContextBinding,
@@ -3172,7 +3224,7 @@ export async function apply(ctx, config = {}) {
         readGenesis: id => mvuDerived.required(id) ? mvuDerived.readGenesis(id) : readOwnNumericalGenesis(id), state: () => mvuState });
     function readOwnNumericalGenesis(id) { return mvuOpening.readGenesis(id); }
     let authorBrowser;
-    const mvuOpening = createRoleplayMvuOpening({ tables: T, inputState, session: id => ctx.sessions.get(id),
+    const mvuOpening = createRoleplayMvuOpening({ tables: T, inputState, session: liveSession,
         readProgramOpeningRoot: (id, selection) => programOpening?.readSchemaOpening(id, selection),
         prepareMvuHook: (request, signal, nativeProgramSha256) => authorBrowser?.prepareHook(request, signal, nativeProgramSha256) ?? Promise.resolve(undefined),
         awaitBrowserSource: (sid, program, signal) => {
@@ -3191,6 +3243,7 @@ export async function apply(ctx, config = {}) {
         },
         readPreparedOpeningVariant: operation => openingVariantCoordinator?.readPrepared(operation),
         projections: () => ctx.sessions.messageProjections,
+        observeOriginal: tavernSource.observeOriginal,
         readAuthorCapture: id => {
             const captured = tavernSource.capture(id);
             if (captured.kind !== 'captured-data')
@@ -3210,13 +3263,13 @@ export async function apply(ctx, config = {}) {
                 if (request.required.protocol !== PROMPT_TEMPLATE_ONLY_EJS_RUNTIME_V1.protocol
                     || request.required.policySha256 !== PROMPT_TEMPLATE_ONLY_EJS_RUNTIME_V1.policySha256)
                     throw Error('PROMPT_TEMPLATE_PROTOCOL_UNAVAILABLE');
-                const existing = ctx.agents?.list().find(row => row.session === ctx.sessions.get(request.sessionId)), found = existing ? { agent: existing } : await ctx.sessionController.resolveAgent(request.sessionId), agent = found?.agent, owned = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent), protocol = owned;
+                const existing = agentForSession(liveSession(request.sessionId)), found = existing ? { agent: existing } : await ctx.sessionController.resolveAgent(request.sessionId), agent = found?.agent, owned = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent), protocol = owned;
                 if (!agent || owned !== agent || protocol?.nativeRequestMaterialVersion !== 1
                     || protocol.nativeInputAdmissionVersion !== 2 || typeof protocol.registerInputAdmission !== 'function')
                     throw Error('PROMPT_TEMPLATE_PROTOCOL_UNAVAILABLE');
                 await mvuOpening.templateEjsRuntime(undefined, signal);
                 signal?.throwIfAborted();
-                if (ctx.sessions.get(request.sessionId) !== agent.session
+                if (liveSession(request.sessionId) !== agent.session
                     || ctx.get('agentLoop')?.getInputAdmissionAgent(agent) !== agent)
                     throw Error('PROMPT_TEMPLATE_PROTOCOL_UNAVAILABLE');
             },
@@ -3224,7 +3277,7 @@ export async function apply(ctx, config = {}) {
                 if (request.required.protocol !== PROMPT_TEMPLATE_ONLY_EJS_RUNTIME_V1.protocol
                     || request.required.policySha256 !== PROMPT_TEMPLATE_ONLY_EJS_RUNTIME_V1.policySha256)
                     return false;
-                const session = ctx.sessions.get(request.sessionId), agent = ctx.agents?.list().find(row => row.session === session), owned = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent), protocol = owned;
+                const session = liveSession(request.sessionId), agent = agentForSession(session), owned = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent), protocol = owned;
                 try {
                     return !!session && !!agent && owned === agent && protocol?.nativeRequestMaterialVersion === 1
                         && protocol.nativeInputAdmissionVersion === 2 && typeof protocol.registerInputAdmission === 'function'
@@ -3238,7 +3291,7 @@ export async function apply(ctx, config = {}) {
                 if (request.required.protocol !== PROMPT_TEMPLATE_ONLY_EJS_RUNTIME_V1.protocol
                     || request.required.policySha256 !== PROMPT_TEMPLATE_ONLY_EJS_RUNTIME_V1.policySha256)
                     return false;
-                const session = ctx.sessions.get(request.sessionId), agent = ctx.agents?.list().find(row => row.session === session), owned = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent), protocol = owned;
+                const session = liveSession(request.sessionId), agent = agentForSession(session), owned = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent), protocol = owned;
                 try {
                     return !!session && !!agent && owned === agent && protocol?.nativeRequestMaterialVersion === 1
                         && protocol.nativeInputAdmissionVersion === 2 && typeof protocol.registerInputAdmission === 'function'
@@ -3259,17 +3312,11 @@ export async function apply(ctx, config = {}) {
             const candidate = programOpening?.read(id), found = candidate?.kind === 'ready' && candidate.context.input.initialization === 'schema'
                 ? candidate : programOpening?.verified(id);
             if (!found || found.kind === 'outside-domain') {
-                try {
-                    const inherited = readProgramInheritedAbsenceScopes(id);
-                    if (inherited)
-                        return { kind: 'story', sourceSha256, absenceScopeRef: {
-                                kind: 'prompt-program-inherited-domain', sha256: inherited.data.stableDomainSha256
-                            } };
-                }
-                catch (error) {
-                    return { kind: 'management', sourceSha256, reason: error instanceof Error ? error.message :
-                            'PROGRAM_INHERITED_ABSENCE_EVIDENCE_UNAVAILABLE' };
-                }
+                const inherited = readProgramInheritedAbsenceScopes(id);
+                if (inherited)
+                    return { kind: 'story', sourceSha256, absenceScopeRef: {
+                            kind: 'prompt-program-inherited-domain', sha256: inherited.data.stableDomainSha256
+                        } };
                 return;
             }
             if (found.kind === 'blocked')
@@ -3305,17 +3352,21 @@ export async function apply(ctx, config = {}) {
         messageEdits: ctx.nexttavernMessageEdits, deletedMessageIds: deletedBranchMessageIdsFor,
         catalog: id => captureOpeningCatalog(id).data,
         readOpeningIntent: source => openingSelection.readIntent(source),
-        readOpeningIntentForObservation: source => openingSelection.readIntentForObservation(source),
-        legacyImportPending: id => {
-            const session = ctx.sessions.get(id);
+        readOpeningIntentForObservation: id => openingSelection.readIntentForObservation(id),
+        legacyImportPending: (id, activeRecordKey) => {
+            const session = liveSession(id);
             if (session)
                 for (const job of activeCardWorkflows(session)) {
                     if (job.kind === 'card-import' && job.execution !== 'deterministic')
                         return true;
                 }
-            for (const [, value] of T.branch.entriesPrefix(keyOf(id, 'import-'))) {
-                const record = value;
-                if (record.sessionId === id && record.mode === 'merge' && typeof record.importId === 'string'
+            // The current Source already covers its active row. Only a different
+            // import can have an unfinished merge, including after a restart.
+            for (const key of T.branch.keysPrefix(keyOf(id, 'import-'))) {
+                if (key === activeRecordKey)
+                    continue;
+                const record = T.branch.get(key);
+                if (record?.sessionId === id && record.mode === 'merge' && typeof record.importId === 'string'
                     && ['staging', 'committing', 'recovery-required'].includes(String(record.status)))
                     return true;
             }
@@ -3335,7 +3386,7 @@ export async function apply(ctx, config = {}) {
         schema: {
             profileContext: ctx.profileContext,
             agent: session => {
-                const agent = ctx.agents?.list().find(agent => agent.session === session);
+                const agent = agentForSession(session);
                 const owned = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent);
                 return owned === agent ? owned : undefined;
             },
@@ -3367,6 +3418,7 @@ export async function apply(ctx, config = {}) {
     const openingSelectionDeps = {
         ...mvuOpening.callbacks,
         table: openingTable,
+        readCatalogSource: id => captureOpeningCatalog(id).data.source,
         importActiveKey,
         importRecordKey,
         withLock: (key, action) => {
@@ -3388,7 +3440,7 @@ export async function apply(ctx, config = {}) {
                         text: intent.renderedText, source: { kind: 'programmatic', schemaVersion: 1, producer: 'dsh-nexttavern',
                             origin: `card-opening:${intent.source.importId}`, operationId: intent.operationId } });
                 }
-                const session = ctx.sessions.get(intent.sessionId);
+                const session = liveSession(intent.sessionId);
                 if (!session)
                     return { status: 'unknown' };
                 const history = eventsOf(session);
@@ -3440,7 +3492,7 @@ export async function apply(ctx, config = {}) {
             if (basis.kind === 'ready') {
                 const genesis = mvuDerived.required(id) ? mvuDerived.readGenesis(id) : readOwnNumericalGenesis(id);
                 const editFloorSeq = genesis && 'initEvent' in genesis ? genesis.initEvent.native.turnEndSeq + 1
-                    : ctx.sessions.get(id)?.inheritedEventCount;
+                    : liveSession(id)?.inheritedEventCount;
                 if (!Number.isSafeInteger(editFloorSeq) || Number(editFloorSeq) < 0)
                     return { kind: 'unknown' };
                 return { kind: 'verified', sourceSha256: basis.snapshot.sourceSha256, root: basis.snapshot.root, editFloorSeq: editFloorSeq };
@@ -3463,7 +3515,7 @@ export async function apply(ctx, config = {}) {
                 || recordSha256(intent.nativeReceipt) !== recordSha256(event.native) || head.sessionId !== id
                 || event.plan.identity.sessionId !== id || !verifyFrozenMvuInitializationFacts(event, head))
                 return { kind: 'unknown' };
-            const session = ctx.sessions.get(id), history = session && eventsOf(session), native = event.native;
+            const session = liveSession(id), history = session && eventsOf(session), native = event.native;
             if (!session || !history || history.some((entry, index) => entry.seq !== index)
                 || native.turnStartSeq < Number(session.inheritedEventCount ?? 0)
                 || history[native.turnStartSeq]?.type !== 'turn/start' || history[native.turnEndSeq]?.type !== 'turn/end'
@@ -3477,11 +3529,11 @@ export async function apply(ctx, config = {}) {
             return { kind: 'unknown' };
         }
     }
-    const mvuEdits = createRoleplayMvuEditFacts({ table: T.branch, readSession: id => ctx.sessions.get(id), eventsOf,
+    const mvuEdits = createRoleplayMvuEditFacts({ table: T.branch, readSession: liveSession, eventsOf,
         currentEdits: (session, events) => ctx.nexttavernMessageEdits.current(session, events)
             .filter(edit => edit.data?.schemaVersion !== 3 || edit.data.bodyChanged !== false), readNumericalBasisFacts: editBasisFacts,
         captureNumericalBasisFacts: id => {
-            const session = ctx.sessions.get(id);
+            const session = liveSession(id);
             if (!session)
                 return;
             const native = sessionHistoryCut(session);
@@ -3492,7 +3544,7 @@ export async function apply(ctx, config = {}) {
         },
         readPendingVariantFacts: id => inputState.readPendingVariantFacts(id, () => {
             try {
-                const session = ctx.sessions.get(id);
+                const session = liveSession(id);
                 if (!session)
                     return 'unknown';
                 const lookup = buildForkLookupIndex(session);
@@ -3516,7 +3568,8 @@ export async function apply(ctx, config = {}) {
                         continue;
                     const address = playerMemberAddress(id, group, member);
                     const user = typeof address?.userSeq === 'number' ? sessionHistoryCut(session).at(address.userSeq) : undefined;
-                    if (user?.type !== 'user/message' || user.data?.source?.kind !== 'user' || user.data.id !== address?.userMessageId)
+                    if (user?.type !== 'user/message' || user.data?.source?.kind !== 'user' || !user.data.id
+                        || address?.userMessageId && user.data.id !== address.userMessageId)
                         return 'unknown';
                     if (textOf(projectStoryEvent(session, user).data?.content) !== variant.text)
                         return true;
@@ -3541,7 +3594,7 @@ export async function apply(ctx, config = {}) {
             }
         }), withSourceLock: (id, work) => withImportLock(id, 'mvu-edit-invalidation', work) });
     const mvuState = createRoleplayMvuState({ table: T.status,
-        readFacts: (id, purpose, read) => ctx.sessions.get(id)
+        readFacts: (id, purpose, read) => liveSession(id)
             ? inputState.captureHistoricalFacts(id, purpose, read).data : read(),
         readGenesis: id => mvuDerived.required(id) ? mvuDerived.readGenesis(id) : readOwnNumericalGenesis(id),
         readSourceSha256: mvuOpening.readSourceSha256,
@@ -3572,18 +3625,18 @@ export async function apply(ctx, config = {}) {
         verifyStoredIntent: intent => inputOwner?.verifyTerminalIntent(intent) === true,
         checkPermission: (token, intent) => inputOwner?.checkTerminalPermission(token, intent) === true,
         capturePromptFactsOwner: id => {
-            const session = ctx.sessions.get(id), agent = session && ctx.agents?.list().find(item => item.session === session), actual = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent);
+            const session = liveSession(id), agent = agentForSession(session), actual = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent);
             if (!session || !agent || actual !== agent)
                 return undefined;
-            const current = () => !sourceReadOwnerClosed && ctx.sessions.get(id) === session && ctx.agents?.list().includes(agent) === true
+            const current = () => !sourceReadOwnerClosed && liveSession(id) === session && liveAgent?.(id) === agent
                 && ctx.get('agentLoop')?.getInputAdmissionAgent(agent) === actual
                 && isRoleplaySession(session) && ensureState(id).branchReady && storyBranchIsActive(session);
             return current() ? current : undefined;
         } });
     const mvuPlayer = createRoleplayMvuPlayer({ branch: T.branch, status: T.status, state: () => mvuState,
-        session: id => ctx.sessions.get(id),
+        session: liveNativeSession,
         agent: session => {
-            const agent = ctx.agents?.list().find(agent => agent.session === session);
+            const agent = agentForSession(session);
             const owned = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent);
             return owned === agent ? owned : undefined;
         },
@@ -3595,7 +3648,7 @@ export async function apply(ctx, config = {}) {
     async function observeNumericalState(id) {
         if (!mvuOpening.hasSchemaOpening(id))
             return mvuPlayer.observe(id);
-        const session = ctx.sessions.get(id), observedNativeSeq = session ? sessionHistoryCut(session).length - 1 : -1;
+        const session = liveSession(id), observedNativeSeq = session ? sessionHistoryCut(session).length - 1 : -1;
         const basis = { schemaVersion: 1, sessionId: id, observedNativeSeq };
         try {
             await mvuOpening.preflightSchema(id);
@@ -3607,12 +3660,12 @@ export async function apply(ctx, config = {}) {
         const observation = mvuOpening.readSchemaObservation(id), snapshot = observation?.snapshot;
         if (!snapshot)
             return { ...basis, kind: 'blocked', code: 'SCHEMA_STORY_UNPROVEN', canEdit: false };
-        const currentSession = ctx.sessions.get(id);
+        const currentSession = liveSession(id);
         const currentNativeSeq = currentSession ? sessionHistoryCut(currentSession).length - 1 : -1;
         // Version deletion keeps numerical audit facts readable, but revokes live
         // writes. A stale editor cannot turn those historical facts into permission.
         const editBlockCode = !currentSession || !inputState.currentSession(id)
-            ? 'MVU_PLAYER_SESSION_INACTIVE' : mvuOpening.schemaPlayerEditBlockCode(id);
+            ? 'MVU_PLAYER_SESSION_INACTIVE' : observation.storyTextBlockCode ?? mvuOpening.schemaPlayerEditBlockCode(id);
         return { ...basis, observedNativeSeq: currentNativeSeq, kind: 'schema-ready', values: structuredClone(snapshot.values),
             valuesSha256: snapshot.valuesSha256, sourceSha256: snapshot.sourceSha256, eventId: snapshot.currentHead.eventId,
             snapshot, displayUpdates: observation.displayUpdates,
@@ -3681,7 +3734,7 @@ export async function apply(ctx, config = {}) {
             canonical: { key, seq: canonical.seq, text }, ...authorMaterial ? { authorMaterial } : {} };
     }
     async function readCompletedCharacterInput(id, intent) {
-        const session = ctx.sessions.get(id), checkpoint = intent.checkpoint, agent = taskAgents.get(id) ?? ctx.agents?.list().find(candidate => candidate.session === session);
+        const session = liveSession(id), checkpoint = intent.checkpoint, agent = taskAgents.get(id) ?? agentForSession(session);
         if (!session || !agent || ctx.get('agentLoop')?.getInputAdmissionAgent(agent) !== agent)
             return { kind: 'unavailable', reason: '原输入的 Native 会话暂不可读取' };
         const history = sessionHistoryCut(session), start = history.at(checkpoint.startSeq), marker = start?.data?.nativeInputLink;
@@ -3723,7 +3776,7 @@ export async function apply(ctx, config = {}) {
     const completionDeps = { table: T.branch, state: mvuState,
         awaitOwnedCompletion: async (sid, turn) => {
             await awaitOwnedCompletion(sid, turn);
-            const session = ctx.sessions.get(sid);
+            const session = liveSession(sid);
             // Accepted ordinary groups publish Native markers asynchronously on the
             // same completed turn. Finish their existing coordinator before numerical
             // completion captures its immutable Native cut; do not race that writer.
@@ -3731,18 +3784,18 @@ export async function apply(ctx, config = {}) {
                 await communitySettlement.reconcile(session);
         },
         sourceCurrent: (sid, sourceSha256) => {
-            const session = ctx.sessions.get(sid);
+            const session = liveSession(sid);
             // A version tombstone preserves the Source and closed audit facts. It
             // revokes hot publication, including work whose Phase B/C just finished.
             // Historical consumption uses its sealed Native prefix independently.
             return !!session && storyBranchIsActive(session) && mvuOpening.readSourceSha256(sid) === sourceSha256;
         },
         readCanonical: (sid, turn) => {
-            const session = ctx.sessions.get(sid);
+            const session = liveSession(sid);
             return session ? readCanonicalAt(session, turn) : undefined;
         },
         readHistoricalCanonical: (sid, seq, turn) => {
-            const session = ctx.sessions.get(sid), original = session && sessionHistoryCut(session).at(seq);
+            const session = liveSession(sid), original = session && sessionHistoryCut(session).at(seq);
             if (!session || original?.type !== 'assistant/message' || original.data?.turn !== turn)
                 return;
             const selected = projectStoryEvent(session, original), message = selected.data?.message;
@@ -3750,7 +3803,7 @@ export async function apply(ctx, config = {}) {
                 versionSha256: recordSha256(message), narrative: textOf(message.content) } : undefined;
         },
         readConsumedCanonical: (sid, seq, turn, throughSeq) => {
-            const session = ctx.sessions.get(sid);
+            const session = liveSession(sid);
             if (!session || !Number.isSafeInteger(throughSeq) || throughSeq < seq)
                 return;
             const body = readCanonicalAt(session, turn, throughSeq + 1);
@@ -3758,7 +3811,7 @@ export async function apply(ctx, config = {}) {
         },
         verifyNative: (scope) => {
             const receipt = scope.receipt, checkpoint = receipt.checkpoint, sid = checkpoint.sessionId;
-            const session = ctx.sessions.get(sid), agent = (ctx.agents?.list() ?? []).find(agent => agent.session.id === sid);
+            const session = liveSession(sid), agent = liveAgent?.(sid);
             const owned = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent);
             if (!session || owned !== agent || !owned || receipt.flushed !== true || receipt.schemaVersion !== 1)
                 return false;
@@ -3801,14 +3854,14 @@ export async function apply(ctx, config = {}) {
             },
             sourceSha256: mvuOpening.readSourceSha256,
             chatProof: (sid, requestId) => {
-                const session = ctx.sessions.get(sid);
+                const session = liveSession(sid);
                 if (!session)
                     return;
                 assertWorkspaceSession(session);
                 return chatAttachmentSources.readChatProof(session, requestId) ?? undefined;
             },
             chatSourceCurrent: (sid, requestId) => {
-                const session = ctx.sessions.get(sid);
+                const session = liveSession(sid);
                 if (!session)
                     return false;
                 try {
@@ -3821,12 +3874,12 @@ export async function apply(ctx, config = {}) {
                 }
             },
             callMatches: (sid, callId, turn) => {
-                const session = ctx.sessions.get(sid), calls = session ? eventsOf(session).filter(event => event.type === 'tool/call'
+                const session = liveSession(sid), calls = session ? eventsOf(session).filter(event => event.type === 'tool/call'
                     && event.data?.callId === callId) : [];
                 return calls.length === 1 && calls[0]?.data?.name === 'rp_card_import_begin' && calls[0]?.data?.turn === turn;
             },
             callRejected: (sid, callId, turn) => {
-                const session = ctx.sessions.get(sid), results = session ? eventsOf(session).filter(event => event.type === 'tool/result'
+                const session = liveSession(sid), results = session ? eventsOf(session).filter(event => event.type === 'tool/result'
                     && event.data?.turn === turn && event.data?.message?.toolCallId === callId) : [];
                 if (results.length !== 1)
                     return false;
@@ -3843,7 +3896,7 @@ export async function apply(ctx, config = {}) {
         const result = await mvuEdits.persistEdit({ sessionId: id, editSeq });
         if (result.kind === 'unknown')
             throw Error(result.code);
-        const session = ctx.sessions.get(id), edit = session && sessionHistoryCut(session).at(editSeq);
+        const session = liveSession(id), edit = session && sessionHistoryCut(session).at(editSeq);
         if (session && characterPrivate?.enabled(id) && edit?.type === 'roleplay/message-edit') {
             characterMaterials.invalidate(id);
             if (edit.data?.role === 'assistant') {
@@ -3872,8 +3925,8 @@ export async function apply(ctx, config = {}) {
                 birth: transaction?.prepared.authorChatScopeBirthV1?.record };
         },
         closingView: (lease, scope) => inputOwner?.readClosingView(lease, scope),
-        verifyConsumedScope: scope => {
-            const proof = inputOwner?.captureConsumedScopeProof(scope);
+        verifyConsumedScope: (scope, onVerified) => {
+            const proof = inputOwner?.captureConsumedScopeProof(scope, onVerified);
             if (proof) {
                 inputState.useClosedDataProof(proof);
                 return true;
@@ -3948,7 +4001,7 @@ export async function apply(ctx, config = {}) {
             return mvuAnalysisAvailability(id);
         } });
     function resolveMvuAnalysisModel(id) {
-        const session = ctx.sessions.get(id);
+        const session = liveSession(id);
         return session ? modelPolicy.resolve(session, MVU_ANALYSIS_PURPOSE, taskAgents.get(id)) : undefined;
     }
     schemaMaintenance = createRoleplayMvuSchemaMaintenance({ table: T.branch,
@@ -3960,7 +4013,7 @@ export async function apply(ctx, config = {}) {
         },
         work: (session, turn) => {
             const agent = taskAgents.get(session.id), owned = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent);
-            if (!agent || owned !== agent || ctx.sessions.get(session.id) !== session)
+            if (!agent || owned !== agent || liveSession(session.id) !== session)
                 return undefined;
             const current = inputBindings.get(agent)?.current(), lookup = owned.lookupInputCompletion(), checkpoint = current?.checkpoint?.actualTurn === turn ? current.checkpoint :
                 lookup.status !== 'none' && lookup.checkpoint.actualTurn === turn ? lookup.checkpoint : undefined;
@@ -3969,13 +4022,21 @@ export async function apply(ctx, config = {}) {
         executionOwner: (session, turn, signal) => {
             const agent = taskAgents.get(session.id);
             if (!agent || ctx.get('agentLoop')?.getInputAdmissionAgent(agent) !== agent
-                || ctx.sessions.get(session.id) !== session)
+                || liveSession(session.id) !== session)
                 return;
             return inputBindings.get(agent)?.captureSchemaStoryExecutionOwner(turn, signal);
-        }, prepareCommands: (work, canonical) => {
-            if (!schemaStory)
+        }, prepareCommands: async (work, canonical) => {
+            if (!schemaStory || !inputOwner)
                 throw Error('SCHEMA_RUNTIME_UNAVAILABLE');
-            return schemaStory.prepareMaintenanceCommands(work, canonical);
+            // Release before the maintenance model call. Only the two sections
+            // publishing exact Native sequence numbers need an uninterrupted cut.
+            const finish = inputOwner.beginSchemaPublication(work.session);
+            try {
+                return await schemaStory.prepareMaintenanceCommands(work, canonical);
+            }
+            finally {
+                finish();
+            }
         },
         material: (session, event, work) => {
             const read = materialReadScope(session.id), events = read.events(), turn = Number(event.data?.turn), step = Number(event.data?.step), material = events.findLast(row => row.type === 'request/material' && row.data.turn === turn && row.data.step === step
@@ -4010,7 +4071,7 @@ export async function apply(ctx, config = {}) {
             reuseRead: (id, matches) => inputState.reuseSource(id, 'schema-derived-genesis', matches),
             capturePublishedEpoch: inputState.captureClosedData,
             sourceMutationPending: id => ensureState(id).importPending.has('__session__'),
-            session: id => ctx.sessions.get(id), readSession: mvuAncestry.readSession,
+            session: liveNativeSession, readSession: mvuAncestry.readSession,
             readSourceSha256: mvuOpening.readSourceSha256, readOpeningContext: openingContextBinding,
             importActiveKey, importRecordKey, withSourceLock: (id, work) => withImportLock(id, 'mvu-schema-derived', work),
             sourceInheritance: () => tavernSourceInheritance, readSourceDescriptor: mvuOpening.readSourceDescriptor,
@@ -4020,7 +4081,7 @@ export async function apply(ctx, config = {}) {
         if (!source.inheritance)
             return undefined;
         assertOwnerFactsCurrent();
-        const session = ctx.sessions.get(sid);
+        const session = liveSession(sid);
         if (!session)
             throw Error('INPUT_MATERIAL_TIMED_NATIVE_UNAVAILABLE');
         // Main reuses the Source owner's closed DATA from this InputState capture.
@@ -4052,7 +4113,7 @@ export async function apply(ctx, config = {}) {
     }
     const rubyCapture = createRoleplayRubyCaptureV1({ source: tavernSource, edits: tavernLoreEdits, inputState,
         books: authorContext, worldbooks: authorWorldbooks,
-        session: id => ctx.sessions.get(id),
+        session: liveNativeSession,
         projections: () => ctx.sessions.messageProjections,
         includeCardStyle: id => narrativePresets.policy(id).effective.mode !== 'system',
         withSourceLock: (id, work, signal) => withImportLock(id, 'ruby-source-capture', work, signal) });
@@ -4074,7 +4135,7 @@ export async function apply(ctx, config = {}) {
     const executeAuthorFilter = async (input, signal, sourceData) => {
         if (!authorBrowser)
             throw Error('INPUT_MATERIAL_NATIVE_FILTER_UNAVAILABLE');
-        const { reference, ...request } = input, binding = reference.binding, session = ctx.sessions.get(binding.sessionId);
+        const { reference, ...request } = input, binding = reference.binding, session = liveSession(binding.sessionId);
         if (!session)
             throw Error('AUTHOR_NATIVE_COMMAND_SESSION_UNAVAILABLE');
         const captured = await authorBrowser.handle({ action: 'capture', binding }, signal);
@@ -4107,7 +4168,7 @@ export async function apply(ctx, config = {}) {
         ejs: { programs: ejsPrograms, state: authorChatState, namedWorldInfo: ejsNamedWorldInfo,
             load: signal => mvuOpening.templateEjsRuntime(undefined, signal) },
         community: { presets: communityPresets, variables: communityVariables, persona: communityAccountPersona,
-            modelName: id => selectedMainRoute(ctx.sessions.get(id), taskAgents.get(id), ctx.agentDefaultModel.currentSelection()).model,
+            modelName: id => selectedMainRoute(liveSession(id), taskAgents.get(id), ctx.agentDefaultModel.currentSelection()).model,
             aliases: communityAliases },
         derivedSnapshot: id => rubyOwner?.snapshot(id),
         pendingOutputRows: readPendingStatusOutputRows,
@@ -4184,11 +4245,11 @@ export async function apply(ctx, config = {}) {
     programOpening = createRoleplayProgramOpeningCoreV1({ tables: T, generatedOpening: mvuOpening.generatedOpening,
         sourceReaders: { tables: T, source: tavernSource, edits: tavernLoreEdits, books: authorContext, inputState,
             readImportRecord: (sid, id) => T.branch.get(importRecordKey(sid, id)),
-            session: id => ctx.sessions.get(id), readOpeningContext: openingContextBinding,
+            session: liveSession, readOpeningContext: openingContextBinding,
             sourceInheritance: tavernSourceInheritance },
-        session: id => ctx.sessions.get(id),
+        session: liveNativeSession,
         assertSessionCurrent: session => {
-            const actual = ctx.sessions.get(session.id);
+            const actual = liveSession(session.id);
             // Cold reads precede this process's lazy branch initialization. The
             // persisted Source/relation reader owns readiness of the saved branch.
             if (!actual || actual !== session || !isRoleplaySession(actual)
@@ -4198,7 +4259,7 @@ export async function apply(ctx, config = {}) {
             const found = await ctx.sessionController.resolveAgent(id);
             return ctx.get('agentLoop')?.getProgrammaticOpeningAgent(found?.agent);
         }, isActualAgent: agent => ctx.get('agentLoop')?.getProgrammaticOpeningAgent(agent) === agent
-            && ctx.sessions.get(agent.session.id) === agent.session,
+            && liveSession(agent.session.id) === agent.session,
         includeCardStyle: id => narrativePresets.policy(id).effective.mode !== 'system',
         ownsCombinedOpening: (id, index) => {
             const author = mvuOpening.readAuthorSource(id, index);
@@ -4227,13 +4288,12 @@ export async function apply(ctx, config = {}) {
         loadEjs: signal => mvuOpening.templateEjsRuntime(undefined, signal) });
     function readNonnumericalPromptScopes(id, currentSourceIdentitySha256, purpose = 'input') {
         return readProgramAbsenceScopes(id, purpose) ?? readProgramInheritedAbsenceScopes(id, currentSourceIdentitySha256)
-            ?? mvuOpening.captureInheritedPromptScopeFacts(id)
-            ?? mvuOpening.capturePromptTemplateOnlyScopeFacts(id) ?? mvuOpening.capturePlainPromptScopeFacts(id);
+            ?? mvuOpening.captureNonnumericalPromptScopeFacts(id);
     }
     function readPlainOpeningSet(scopes) {
         if (!scopes || scopes.data.encoding !== 'native-plain-prompt-scope-facts-v1' || !('opening' in scopes))
             return;
-        const intent = scopes.opening?.intent, native = intent?.nativeReceipt, session = ctx.sessions.get(scopes.data.sessionId);
+        const intent = scopes.opening?.intent, native = intent?.nativeReceipt, session = liveSession(scopes.data.sessionId);
         if (!intent || !native || !session || intent.sessionId !== session.id || intent.source.sessionId !== session.id)
             return;
         const catalog = captureOpeningCatalog(session.id), { source, candidates } = catalog.data, original = intent.source;
@@ -4251,7 +4311,7 @@ export async function apply(ctx, config = {}) {
         return { session, intent, source, candidates, selected, opening, current: () => catalog.current() && scopes.current() };
     }
     function openingVariantModelSelection(sid) {
-        const session = ctx.sessions.get(sid);
+        const session = liveSession(sid);
         if (!session)
             throw Error('OPENING_VARIANT_MODEL_OWNER_UNAVAILABLE');
         const route = selectedMainRoute(session, taskAgents.get(sid), ctx.agentDefaultModel.currentSelection());
@@ -4377,7 +4437,7 @@ export async function apply(ctx, config = {}) {
         const found = programOpening?.verified(id);
         if (found?.kind !== 'ready' || found.intent.status !== 'completed' || !found.context.absenceDomain)
             return;
-        const session = ctx.sessions.get(id);
+        const session = liveSession(id);
         if (!session || sourceReadOwnerClosed)
             throw Error('PROGRAM_ABSENCE_SESSION_CHANGED');
         // The Reader opening only projects the already verified Native anchor.
@@ -4392,13 +4452,13 @@ export async function apply(ctx, config = {}) {
         const data = programOpeningRecordDataV1({ ...body, factsSha256: recordSha256(body) });
         // The supplier just read complete DATA synchronously. InputState owns its
         // dependency lifetime; consumers only need this nominal owner check.
-        return { data, current: () => !sourceReadOwnerClosed && ctx.sessions.get(id) === session };
+        return { data, current: () => !sourceReadOwnerClosed && liveSession(id) === session };
     }
     function readProgramInheritedAbsenceScopes(id, currentSourceIdentitySha256) {
         if (T.branch.get(tavernSourcePreparedKeyV1(id)) === undefined)
             return;
         return tavernSourceInheritance.withOwnedRowFacts(id, (_frame, transaction, observed) => {
-            const packet = transaction.prepared.frozenProgramAbsenceOpeningV1, session = ctx.sessions.get(id);
+            const packet = transaction.prepared.frozenProgramAbsenceOpeningV1, session = liveSession(id);
             if (!packet || packet.kind === 'not-inherited')
                 return;
             if (!session || typeof session.inheritedEventCount !== 'number' || packet.record.childSessionId !== id) {
@@ -4425,7 +4485,7 @@ export async function apply(ctx, config = {}) {
             if (packet.recordRef.key !== tavernSourceProgramAbsenceOpeningKeyV1(id)) {
                 throw Error('PROGRAM_INHERITED_ABSENCE_ARCHIVE_KEY_CHANGED');
             }
-            return { data, current: () => !sourceReadOwnerClosed && ctx.sessions.get(id) === session };
+            return { data, current: () => !sourceReadOwnerClosed && liveSession(id) === session };
         });
     }
     ctx.effect(() => () => programOpening?.dispose(), 'roleplay: program opening owner lifetime');
@@ -4433,7 +4493,7 @@ export async function apply(ctx, config = {}) {
         observesCompletedWork: session => characterPrivate?.enabled(session.id) === true
             || mvuOpening.hasSchemaOpening(session.id),
         onCheckpoint: async (work, receipt) => {
-            const session = ctx.sessions.get(work.sessionId);
+            const session = liveSession(work.sessionId);
             if (session)
                 characterDurableThrough.set(session, receipt.firstStepStartSeq);
             if (work.source.kind === 'story' && characterPrivate?.enabled(work.sessionId))
@@ -4442,7 +4502,7 @@ export async function apply(ctx, config = {}) {
                     ...work.source.headRef ? { completedWorkRequired: true } : {} });
         },
         onCompletedWork: async (work, receipt) => {
-            const session = ctx.sessions.get(work.sessionId);
+            const session = liveSession(work.sessionId);
             if (!session)
                 return;
             schemaStory?.completeRecentRootStory(work, receipt);
@@ -4454,7 +4514,7 @@ export async function apply(ctx, config = {}) {
                 // Native has received the numerical settled ACK here. This method only
                 // schedules the existing notes worker; it never awaits a summary model.
                 await retrieval.changed(session);
-                const agent = ctx.agents?.list().find(row => row.session === session);
+                const agent = agentForSession(session);
                 if (agent)
                     await ctx.get('compaction')?.finishTurn?.(agent);
             }
@@ -4473,12 +4533,24 @@ export async function apply(ctx, config = {}) {
         },
         onSourceDataSuccessor: (work, from) => schemaMaintenance.adoptSourceData(work, from),
         readDataInventory: inputState.readDataInventory,
-        readFacts: (id, purpose, read) => ctx.sessions.get(id)
+        readFacts: (id, purpose, read) => liveSession(id)
             ? inputState.captureHistoricalFacts(id, purpose, read).data : read(),
-        sessionForRowFacts: id => ctx.sessions.get(id),
-        readColdMaterialHistory: session => programAbsenceMaterialFacts.capture(session),
+        sessionForRowFacts: liveNativeSession,
+        readColdMaterialHistory: readAbsenceMaterial,
         material: tavernMaterial,
-        observe: (session) => inputState.captureObservation(session.id, () => mvuOpening.readInputObservation(session.id)).data,
+        observe: (session) => {
+            // A failed inherited read cannot authorize a management prompt. Let the
+            // observation owner discard the incomplete read before reporting refusal,
+            // so an explicit retry sees any restored archive or source reference.
+            try {
+                return inputState.captureObservation(session.id, () => mvuOpening.readInputObservation(session.id)).data;
+            }
+            catch (error) {
+                if (error instanceof TavernSourceInheritanceFailureV1)
+                    return { kind: 'blocked', code: error.code };
+                throw error;
+            }
+        },
         preflightObservation: async (session, signal) => {
             await authorGenerationEffects.settle(session.id, signal);
             await communityPresets.settleAuthorPending();
@@ -4487,7 +4559,16 @@ export async function apply(ctx, config = {}) {
             // membership. Publishing afterwards would revoke the captured schema
             // view and turn this same player input into a management request.
             await rubyOwner?.settle(session.id, signal);
-            await mvuOpening.preflightSchema(session.id, signal);
+            try {
+                await mvuOpening.preflightSchema(session.id, signal);
+            }
+            catch (error) {
+                // A saved denial leaves no Story view. The synchronous observation
+                // below still owns current Source and can admit a management reply.
+                // An unknown write or incomplete recovery must keep blocking input.
+                if (!(error instanceof Error && error.message === 'NUMERICAL_EDIT_INVALIDATED'))
+                    throw error;
+            }
             await mvuOpening.preflightInheritedPrompt(session.id, signal);
             await mvuOpening.preflightPromptTemplate(session.id, signal);
         },
@@ -4507,6 +4588,10 @@ export async function apply(ctx, config = {}) {
     // owner's hot binding permits a cold incarnation to bind the same durable
     // Session without transferring its old tokens or resending pending input.
     ctx.on('agent/disposed', ({ agent }) => {
+        // A restored Session can have the same id but a different Agent. Keep
+        // the normal live lookup available to recovery before its first prompt.
+        if (taskAgents.get(agent.session.id) === agent)
+            taskAgents.delete(agent.session.id);
         userSourceBindings.get(agent)?.();
         userSourceBindings.delete(agent);
         canonicalPointBindings.get(agent)?.();
@@ -4559,13 +4644,13 @@ export async function apply(ctx, config = {}) {
     ctx.on('agent-preset/selected', (sessionId, presetId) => {
         if (presetId !== 'roleplay')
             return;
-        const agent = ctx.agents?.list().find(candidate => candidate.session.id === sessionId);
+        const agent = liveAgent?.(sessionId);
         if (agent && ctx.get('agentPresets')?.serviceFor(agent, 'roleplay') === svc)
             attachInputOwner(agent);
     }, { global: true });
     // Remounting Core cannot invent a marker for an old turn. Register only the
     // actual retained Agent so its next native input can acquire its own marker.
-    for (const agent of ctx.agents?.list() ?? []) {
+    for (const agent of agentRegistry?.list() ?? []) {
         await history.ready(agent.session);
         if (agent.session.header?.isSeeded)
             await mvuAncestry.ready(agent.session);
@@ -4593,7 +4678,7 @@ export async function apply(ctx, config = {}) {
             return captured ? { execution: createRoleplayTavernDerivedContentExecutionV1(plan, captured),
                 assertCurrent: captured.assertCurrent, release: captured.release } : undefined;
         },
-        source: tavernSource, edits: tavernLoreEdits, session: id => ctx.sessions.get(id),
+        source: tavernSource, edits: tavernLoreEdits, session: liveNativeSession,
         projections: () => ctx.sessions.messageProjections, schemaScopes: mvuOpening.captureSchemaPromptScopes,
         plainScopes: readNonnumericalPromptScopes,
         captureOrdinaryChat: namespace => authorChatState.captureNamespaceV3(namespace),
@@ -4650,11 +4735,11 @@ export async function apply(ctx, config = {}) {
         restorePrompt: authorDialogContent.restorePrompt,
         resolveLibraryReads: resolveGenerationLibraryReads,
         readOperation: (sid, binding, operationId) => {
-            const session = ctx.sessions.get(sid);
+            const session = liveSession(sid);
             return session ? readAuthorDialogOperation(session, binding, operationId) : undefined;
         },
         requestTask: async (sid, prompt, current, signal, hooks) => {
-            const session = ctx.sessions.get(sid);
+            const session = liveSession(sid);
             if (!session)
                 throw Error('AUTHOR_DIALOG_SESSION_INACTIVE');
             const { onAccepted, ...nativeHooks } = hooks;
@@ -4677,7 +4762,7 @@ export async function apply(ctx, config = {}) {
                 const value = shared[scope];
                 return value ? binding(scope === 'character' ? 'card' : scope, recordSha256(value.root.address), value.root, value.values, value.valuesSha256) : null;
             }
-            const chatBase = data.scopeFrame.scopes.chat, chatValues = applyAuthorChatOverlayV3(chatBase.kind === 'available' ? chatBase.variables : {}, data.ordinaryChat), chat = binding('chat', sid, { frame: data.scopeFrame.frameSha256, ordinary: data.ordinaryChat.root }, chatValues), global = sharedBinding('global'), character = sharedBinding('character'), preset = sharedBinding('preset'), selectedMessage = createAuthorNativeMessageVariables(data).resolve({ type: 'message' }), message = selectedMessage.message ? binding('message', selectedMessage.message.messageId, { message: selectedMessage.message.messageVersionSha256, ordinary: selectedMessage.capture?.root ?? null }, selectedMessage.values) : null, scopes = [chat, ...[global, character, preset].filter((value) => value !== null)], session = ctx.sessions.get(sid), agent = session && ctx.agents?.list().find(row => row.session === session), route = agent ? selectedMainRoute(agent.session, agent, ctx.agentDefaultModel.currentSelection()) : undefined, macros = produceRoleplayTavernMacroSnapshotV1({ source, cardData: captured.cardData,
+            const chatBase = data.scopeFrame.scopes.chat, chatValues = applyAuthorChatOverlayV3(chatBase.kind === 'available' ? chatBase.variables : {}, data.ordinaryChat), chat = binding('chat', sid, { frame: data.scopeFrame.frameSha256, ordinary: data.ordinaryChat.root }, chatValues), global = sharedBinding('global'), character = sharedBinding('character'), preset = sharedBinding('preset'), selectedMessage = createAuthorNativeMessageVariables(data).resolve({ type: 'message' }), message = selectedMessage.message ? binding('message', selectedMessage.message.messageId, { message: selectedMessage.message.messageVersionSha256, ordinary: selectedMessage.capture?.root ?? null }, selectedMessage.values) : null, scopes = [chat, ...[global, character, preset].filter((value) => value !== null)], session = liveSession(sid), agent = agentForSession(session), route = agent ? selectedMainRoute(agent.session, agent, ctx.agentDefaultModel.currentSelection()) : undefined, macros = produceRoleplayTavernMacroSnapshotV1({ source, cardData: captured.cardData,
                 includeCardStyle: author.includeCardStyle, inputText: null, scopes, outlets: [], declaredOutlets: [],
                 variableScopes: { chat, global, character, preset, message }, avatarPaths, currentCardFields: author.authorFields.currentCardFields,
                 clockEpochMs: Date.now(), randomSeed: randomUUID(),
@@ -4694,7 +4779,7 @@ export async function apply(ctx, config = {}) {
                     sourceSha256: captured.source.sourceSha256, revision: captured.edits.revision } } : {} };
     }
     async function capturePreOpeningBrowserFacts(sid, index) {
-        const source = await mvuOpening.prepareBrowserSource(sid, index), session = ctx.sessions.get(sid), agent = ctx.agents?.list().find(row => row.session === session);
+        const source = await mvuOpening.prepareBrowserSource(sid, index), session = liveSession(sid), agent = agentForSession(session);
         if (!source || !session || !agent)
             return undefined;
         const nativeOwner = ctx.get('agentLoop')?.getInputAdmissionAgent(agent);
@@ -4702,7 +4787,7 @@ export async function apply(ctx, config = {}) {
             return undefined;
         const stopSha256 = recordSha256(nativeOwner.lookupInputStop()), namespace = captureOrdinaryChatNamespace(sid), author = source.author, context = author.material.openingContext, card = author.material.card, characterData = card.data, character = { sourceId: author.snapshot.source.importId, name: String(characterData.name),
             ...typeof characterData.avatar === 'string' ? { avatar: characterData.avatar } : {} };
-        const ownerCurrent = () => !sourceReadOwnerClosed && ctx.sessions.get(sid) === session
+        const ownerCurrent = () => !sourceReadOwnerClosed && liveSession(sid) === session
             && ctx.get('agentLoop')?.getInputAdmissionAgent(agent) === nativeOwner
             && recordSha256(nativeOwner.lookupInputStop()) === stopSha256;
         // Hook journal markers do not change the pre-opening numerical read.
@@ -4744,7 +4829,7 @@ export async function apply(ctx, config = {}) {
             return authorNativeContextMetadata(character, card, 'inline');
         // This author view reports configuration. Model discovery and validation
         // belong to admission, where the accepted selection becomes immutable.
-        const session = ctx.sessions.get(id);
+        const session = liveSession(id);
         const selected = frozen ?? (mode === 'extra' && session
             ? await modelPolicy.configuredRoute(session, MVU_ANALYSIS_PURPOSE, taskAgents.get(id)).catch(() => undefined) : undefined);
         const route = selected?.actualRoute;
@@ -4812,7 +4897,7 @@ export async function apply(ctx, config = {}) {
                 data: { ...captured.data, sharedScopes: shared.data, readonlyPreset, avatarPaths, tavernRegexes, ...formatter ? { formatter } : {}, ...scriptButtons ? { scriptButtons } : {},
                     ...mvuOpening.templateEjsCurrent() ? { templateEjs: true } : {},
                     context: { ...captured.data.context, ...browserMetadata, realmScripts: scripts.data },
-                    ordinaryPublicationSeq: authorChatNative.latestPublicationSeq(ctx.sessions.get(sid)),
+                    ordinaryPublicationSeq: authorChatNative.latestPublicationSeq(liveSession(sid)),
                     ...worldbook ? { worldbook } : {}, ...personas ? { personas,
                         persona: { ...captured.data.persona, avatar: selected?.avatar_id ?? null } } : {} },
                 ...captured.captureOrdinarySuccessor ? { captureOrdinarySuccessor: async () => {
@@ -4853,8 +4938,8 @@ export async function apply(ctx, config = {}) {
         }
         return (receipt) => {
             try {
-                // The canonical lore checkpoint already includes the complete account
-                // binding. Its refusal keeps concurrent external DATA out of this edge.
+                // This joins the numerical history only. The browser still has to
+                // match the account revision before the callback can finish.
                 const to = adopt();
                 if (!to) {
                     publication.reject();
@@ -4868,13 +4953,13 @@ export async function apply(ctx, config = {}) {
         };
     }
     async function authorCommands(sid, origin, request, sourceCurrent, signal, sourceControls) {
-        const session = ctx.sessions.get(sid), agent = ctx.agents?.list().find(row => row.session === session), actual = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent);
+        const session = liveSession(sid), agent = agentForSession(session), actual = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent);
         if (!session || !agent || actual !== agent)
             throw Error('AUTHOR_NATIVE_COMMAND_SESSION_UNAVAILABLE');
         const native = actual;
         const assertCurrent = () => {
             signal.throwIfAborted();
-            if (!sourceCurrent() || ctx.sessions.get(sid) !== session || ctx.get('agentLoop')?.getInputAdmissionAgent(agent) !== actual)
+            if (!sourceCurrent() || liveSession(sid) !== session || ctx.get('agentLoop')?.getInputAdmissionAgent(agent) !== actual)
                 throw Error('AUTHOR_NATIVE_COMMAND_SOURCE_CHANGED');
         };
         assertCurrent();
@@ -4882,7 +4967,7 @@ export async function apply(ctx, config = {}) {
         return executeAuthorNativeCommands(request, {
             assertCurrent,
             ruby: (operationId, command, commandSignal) => rubyCommands.execute(sid, origin, operationId, command, commandSignal, {
-                assertCurrent, writeCurrent: () => !signal.aborted && ctx.sessions.get(sid) === session
+                assertCurrent, writeCurrent: () => !signal.aborted && liveSession(sid) === session
                     && ctx.get('agentLoop')?.getInputAdmissionAgent(agent) === actual
                     && (sourceControls?.writeCurrent() ?? sourceCurrent()),
                 async published(source) {
@@ -4931,7 +5016,7 @@ export async function apply(ctx, config = {}) {
                             const { root, revision, headSha256, stateSnapshotSha256 } = current.snapshot;
                             promoted = await mvuOpening.submitSchemaPlayer({ schemaVersion: 1, sessionId: sid, operationId: promotionId,
                                 action: 'replace-values', values, target, expected: { root, revision, headSha256, stateSnapshotSha256,
-                                    sourceSha256: current.sourceSha256, valuesSha256: current.valuesSha256, observedNativeSeq: current.observedNativeSeq } }, () => !signal.aborted && sourceCurrent() && ctx.sessions.get(sid) === session);
+                                    sourceSha256: current.sourceSha256, valuesSha256: current.valuesSha256, observedNativeSeq: current.observedNativeSeq } }, () => !signal.aborted && sourceCurrent() && liveSession(sid) === session);
                         }
                     }
                     if (promoted && promoted.operation?.outcome !== 'updated' && promoted.operation?.outcome !== 'no-update')
@@ -4974,14 +5059,14 @@ export async function apply(ctx, config = {}) {
             }
     }
     function capturePromptHistory(sid, assertOwnerCurrent) {
-        const session = ctx.sessions.get(sid);
+        const session = liveSession(sid);
         if (!session)
             throw Error('AUTHOR_INJECTION_SESSION_UNAVAILABLE');
         return captureRoleplayTavernRegistryHistoryV1({ sessionId: sid, table: T.branch, inputState,
             session: session, events: () => session.snapshotEvents(),
             projections: () => ctx.sessions.messageProjections, assertOwnerCurrent: () => {
                 assertOwnerCurrent();
-                if (ctx.sessions.get(sid) !== session)
+                if (liveSession(sid) !== session)
                     throw Error('AUTHOR_INJECTION_SESSION_CHANGED');
             } });
     }
@@ -4991,7 +5076,7 @@ export async function apply(ctx, config = {}) {
             retireEjs: ejsPrograms.retire, retireNativeFilters: retireNativeFilterReferences });
     }
     const authorMvuTrials = createRoleplayAuthorMvuTrialsV1({ prepare: async (sid, snapshot, message, signal) => {
-            const session = ctx.sessions.get(sid);
+            const session = liveSession(sid);
             if (!session)
                 throw Error('AUTHOR_NATIVE_MVU_TRIAL_REVOKED');
             const source = inputState.captureSourceLease(sid, () => {
@@ -5004,13 +5089,14 @@ export async function apply(ctx, config = {}) {
             try {
                 const prepared = await mvuOpening.prepareTrialSource(source.data, signal);
                 signal.throwIfAborted();
-                if (!source.current() || ctx.sessions.get(sid) !== session)
+                if (!source.current() || liveSession(sid) !== session)
                     throw Error('AUTHOR_NATIVE_MVU_TRIAL_REVOKED');
-                const macros = hasTavernPromptMacroSyntaxV1(message) ? snapshot.formatter?.macros : undefined;
-                if (hasTavernPromptMacroSyntaxV1(message) && !macros)
+                const needsMacros = hasTavernPromptMacroSyntaxV1(message);
+                const macros = needsMacros ? snapshot.formatter?.macros : undefined;
+                if (needsMacros && !macros)
                     throw Error('SCHEMA_MACRO_CONTEXT_UNAVAILABLE');
                 return { ...prepared, ...macros ? { macros: projectRoleplayMvuMacroSnapshotV1(message, macros) } : {},
-                    current: () => !sourceReadOwnerClosed && ctx.sessions.get(sid) === session && source.current(),
+                    current: () => !sourceReadOwnerClosed && liveSession(sid) === session && source.current(),
                     onInvalidated: source.onInvalidated, release: source.dispose };
             }
             catch (error) {
@@ -5032,20 +5118,20 @@ export async function apply(ctx, config = {}) {
             throw Error('AUTHOR_CHAT_REVISION_CHANGED');
     }
     async function editAuthorMessageBody(sid, input, current, signal) {
-        const session = ctx.sessions.get(sid);
+        const session = liveSession(sid);
         if (!session)
             throw Error('AUTHOR_MESSAGE_EDIT_SESSION_UNAVAILABLE');
         return replaceAuthorMessageText(session, input, () => {
             signal.throwIfAborted();
-            if (ctx.sessions.get(sid) !== session || !current())
+            if (liveSession(sid) !== session || !current())
                 throw Error('AUTHOR_MESSAGE_EDIT_SOURCE_CHANGED');
             if (input.patch && !ctx.nexttavernMessageEdits.lookupOperation(session, sessionHistoryCut(session), input.operationId))
                 assertAuthorMessageOrdinaryBasis(input);
         });
     }
     function captureAuthorBrowserOwner(sid, sourceOnly = false) {
-        const session = ctx.sessions.get(sid), catalog = ctx.get('tavernConversations');
-        const agent = ctx.agents?.list().find(row => row.session === session);
+        const session = liveSession(sid), catalog = ctx.get('tavernConversations');
+        const agent = agentForSession(session);
         const actual = agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent);
         const selected = catalog?.selectionOf(sid), pending = sourceOnly ? pendingOpeningSource(sid) : undefined;
         if (!session || !agent || actual !== agent || !storyBranchIsActive(session)
@@ -5059,8 +5145,8 @@ export async function apply(ctx, config = {}) {
         return () => {
             const now = ctx.get('tavernConversations'), choice = now?.selectionOf(sid);
             return !sourceReadOwnerClosed && (!pending || pending.current())
-                && ctx.sessions.get(sid) === session && session.header?.cwd === cwd
-                && ctx.agents?.list().includes(agent) === true && ctx.get('agentLoop')?.getInputAdmissionAgent(agent) === actual
+                && liveSession(sid) === session && session.header?.cwd === cwd
+                && liveAgent?.(sid) === agent && ctx.get('agentLoop')?.getInputAdmissionAgent(agent) === actual
                 && storyBranchIsActive(session) && now === catalog
                 && (choice ? `${choice.root}:${choice.activeSessionId}:${choice.revision}` : sid) === selection
                 && recordSha256(nativeOwner.lookupInputStop()) === stopSha256;
@@ -5076,7 +5162,7 @@ export async function apply(ctx, config = {}) {
         requiresGenerationReader: mvuOpening.requiresBrowserGeneration,
         acquireParentOrigins: async (groups) => Object.fromEntries(await Promise.all(groups.map(async (group) => [group, (await readerNativeOrigin.acquire()).url]))),
         cleanupPrompts: record => {
-            const session = ctx.sessions.get(record.sessionId);
+            const session = liveSession(record.sessionId);
             if (session && capturePromptRegistry(record.sessionId, new AbortController().signal).hasResource(record)) {
                 ctx.nexttavernAuthorInjectionCleanupMarkers.append(session, record);
                 capturePromptRegistry(record.sessionId, new AbortController().signal);
@@ -5086,7 +5172,7 @@ export async function apply(ctx, config = {}) {
             input.signal.throwIfAborted();
             if (!input.current())
                 throw Error('AUTHOR_INJECTION_SOURCE_CHANGED');
-            const session = ctx.sessions.get(input.sessionId);
+            const session = liveSession(input.sessionId);
             if (!session)
                 throw Error('AUTHOR_INJECTION_SESSION_UNAVAILABLE');
             const definition = captureNativeTavernInjectionDefinitionV1(input.sessionId, input.program), declaration = { schemaVersion: 1, encoding: 'native-author-injection-declaration-v1',
@@ -5109,7 +5195,7 @@ export async function apply(ctx, config = {}) {
         }, input.signal),
         editMessageBody: editAuthorMessageBody, mvuTrial: authorMvuTrials.handle, releaseMvuTrials: authorMvuTrials.releaseOwner,
         confirmMessageBody: (sid, operationId) => {
-            const session = ctx.sessions.get(sid);
+            const session = liveSession(sid);
             if (!session)
                 throw Error('AUTHOR_MESSAGE_EDIT_SESSION_UNAVAILABLE');
             return confirmAuthorMessageEdit(session, operationId);
@@ -5192,7 +5278,7 @@ export async function apply(ctx, config = {}) {
         const catalog = ctx.get('tavernConversations'), root = catalog?.rootOf(id), selection = root ? catalog?.selectionOf(id).revision : undefined;
         const assertCurrent = () => {
             const now = ctx.get('tavernConversations');
-            if (sourceReadOwnerClosed || ctx.sessions.get(id) !== session || !isRoleplaySession(session) || !storyBranchIsActive(session)
+            if (sourceReadOwnerClosed || liveSession(id) !== session || !isRoleplaySession(session) || !storyBranchIsActive(session)
                 || session.header?.cwd !== cwd || now !== catalog || now?.rootOf(id) !== root
                 || (root ? now?.selectionOf(id).revision : undefined) !== selection)
                 throw Error('LORE_EDITOR_SCOPE_CHANGED');
@@ -5381,7 +5467,7 @@ export async function apply(ctx, config = {}) {
                 versionSha256: actual.snapshot.stateSnapshotSha256, displayUpdates: actual.displayUpdates } };
     }, 'reader-display-scopes');
     const communityDisplayVariables = (id, presetId) => {
-        const session = ctx.sessions.get(id);
+        const session = liveSession(id);
         if (!session)
             throw Error('READER_DISPLAY_SESSION_INACTIVE');
         return communityVariables.capture(presetId, id, 'display', 'display');
@@ -5413,7 +5499,7 @@ export async function apply(ctx, config = {}) {
         namedWorldInfo: ejsNamedWorldInfo, captureCharacterLibrary: captureNamedCharacterLibrary,
         worldbookBudget: () => readTavernWorldbookBudget(T.branch),
         configuredMainRoute: sid => {
-            const route = selectedMainRoute(ctx.sessions.get(sid), taskAgents.get(sid), ctx.agentDefaultModel.currentSelection());
+            const route = selectedMainRoute(liveSession(sid), taskAgents.get(sid), ctx.agentDefaultModel.currentSelection());
             return { model: route.model, configSha256: recordSha256(route) };
         },
         generation: async (sid, program, document, request, current, signal) => {
@@ -5439,12 +5525,12 @@ export async function apply(ctx, config = {}) {
             // Story can begin publishing while these effects settle.
             try {
                 await mvuOpening.preflightSchemaPresentation(sid, signal);
-                return true;
             }
-            catch {
+            catch (error) {
                 signal.throwIfAborted();
                 // Pure Source display remains available without retrying a failed schema read.
-                return false;
+                return error instanceof Error && /^[A-Z][A-Z0-9_]{0,95}$/.test(error.message)
+                    ? error.message : 'SCHEMA_PRESENTATION_UNAVAILABLE';
             }
         },
         readWorldbook: authorWorldbooks.readHelper,
@@ -5454,7 +5540,7 @@ export async function apply(ctx, config = {}) {
         nativeParentOrigins: async (groups) => Object.fromEntries(await Promise.all(groups.map(async (group) => [group, (await readerNativeOrigin.acquire()).url]))),
         authorSource: tavernMaterial.captureAuthorSource,
         community: { policy: communityPresets.policy, variables: communityVariables.captureDisplay },
-        session: id => ctx.sessions.get(id), messageEdits: ctx.nexttavernMessageEdits,
+        session: liveSession, messageEdits: ctx.nexttavernMessageEdits,
         includeCardStyle: id => narrativePresets.policy(id).effective.mode !== 'system',
         scopes: id => readerDisplayScopes(id).data.scopes,
         documentFacts: async (id, read, presentationSignal) => {
@@ -5481,7 +5567,7 @@ export async function apply(ctx, config = {}) {
                         === rootSha256 });
                 // Source permission survives this writer's own message/DATA changes.
                 // The existing import observation and actual Session still revoke it.
-                facts = { ...plainFacts, sourceCurrent: () => ctx.sessions.get(id) === read.session && captured.current() };
+                facts = { ...plainFacts, sourceCurrent: () => liveSession(id) === read.session && captured.current() };
             }
             if (!facts)
                 return undefined;
@@ -5499,7 +5585,7 @@ export async function apply(ctx, config = {}) {
             return { ...facts, presetLibrary, presetCatalog: communityPresets.ejsPreset(id), data: { ...facts.data, sharedScopes: shared.data, readonlyPreset, avatarPaths, tavernRegexes,
                     context: { ...facts.data.context, ...browserMetadata },
                     ...formatter ? { formatter } : {},
-                    ordinaryPublicationSeq: authorChatNative.latestPublicationSeq(ctx.sessions.get(id)),
+                    ordinaryPublicationSeq: authorChatNative.latestPublicationSeq(liveSession(id)),
                     ...worldbook ? { worldbook } : {}, ...account ? { personas: account.data,
                         persona: { ...facts.data.persona, avatar: selected?.avatar_id ?? null } } : {} },
                 current: () => captured.current() && shared.current() && author.current() && (!book || book.current())
@@ -5508,7 +5594,7 @@ export async function apply(ctx, config = {}) {
         templateRuntime: (signal, engine) => mvuOpening.templateEjsRuntime(engine, signal),
         captureRegexInputs: (sid, source, signal) => {
             signal.throwIfAborted();
-            const author = tavernMaterial.captureAuthorSource(sid), session = ctx.sessions.get(sid);
+            const author = tavernMaterial.captureAuthorSource(sid), session = liveSession(sid);
             if (!session || author.data.kind !== 'author-data'
                 || author.data.captured.source.sourceSha256 !== source.sourceSha256)
                 throw Error('READER_REGEX_SOURCE_CHANGED');
@@ -5526,7 +5612,7 @@ export async function apply(ctx, config = {}) {
             // accepted material coordinates; an empty accepted history starts at 0.
             return { history, get definitions() { return definitions().definitions; }, turn: latest?.turn ?? 0, step: latest?.step ?? 0,
                 basisSha256: accepted.readerRegexBasisSha256,
-                current: () => ctx.sessions.get(sid) === session && author.current()
+                current: () => liveSession(sid) === session && author.current()
                     && capturePromptRegistry(sid, new AbortController().signal).readerRegexBasisSha256
                         === accepted.readerRegexBasisSha256,
                 definitionFor: ({ phase }) => definitions().readerDefinitions[phase] };
@@ -5569,7 +5655,8 @@ export async function apply(ctx, config = {}) {
         const author = tavernMaterial.captureAuthorSource(session.id).data, sourceRevision = author.kind === 'author-data' ? author.captured.currentIdentitySha256 : undefined;
         return [...ruby, ...ejs.filter(failure => failure.sourceRevision === sourceRevision)];
     }
-    const { collectBranchRecords, recordVersionsFor, readRoleplayState } = createRoleplayState({
+    const { readRoleplayState } = createRoleplayState({
+        inputState,
         extensionFailures: readExtensionFailures,
         ctx,
         T,
@@ -5610,7 +5697,7 @@ export async function apply(ctx, config = {}) {
                     cardStyle: narrativePresets.policy(id).effective.mode !== 'system', community: policy.fingerprint,
                     variables: policy.preset ? communityDisplayVariables(id, policy.preset.id) : null,
                     readerRegex: capturePromptRegistry(id, new AbortController().signal).readerRegexBasisSha256,
-                    ordinaryPublicationSeq: authorChatNative.latestPublicationSeq(ctx.sessions.get(id)) });
+                    ordinaryPublicationSeq: authorChatNative.latestPublicationSeq(liveSession(id)) });
             }
             return { memory, directorNotes, displayContext, schemaStory };
         },
@@ -5619,7 +5706,7 @@ export async function apply(ctx, config = {}) {
         selectedStatusRecord,
         selectedStatusGeneration,
         latestStatusEvent,
-        importSummary,
+        importSummary: (record, rules) => importSummary(record, rules, tavernSource.publishedDocument(record)),
         numericalState: observeNumericalState,
         readerBeauty: async (source) => {
             let entry = readerBeautyOrigins.get(source.sessionId);
@@ -5748,12 +5835,11 @@ export async function apply(ctx, config = {}) {
             // cancelled, replaced, inherited or incompletely activated import.
             if (record.status !== 'active' || record.sessionId !== session.id || !record.workflowId)
                 return null;
-            const job = T.branch.get(cardWorkflowKey(record.workflowId));
-            const result = job?.result;
-            if (!job || job.id !== record.workflowId || job.sessionId !== session.id || job.status !== 'completed' || job.kind !== 'card-import'
-                || job.generation !== record.workflowGeneration || job.source.sha256 !== record.rawSha256
-                || !result || typeof result !== 'object' || !('importId' in result)
-                || result.importId !== record.importId || !job.clientRequestId)
+            const job = activatedImportJob(record, findCardWorkflow(session, record.workflowId));
+            if (job && pendingArchiveImportId(job)) {
+                return { pendingArchive: { jobId: job.id, requestId: job.clientRequestId ?? null } };
+            }
+            if (job?.status !== 'completed' || !job.clientRequestId)
                 return null;
             try {
                 assertWorkspaceSession(session);
@@ -5786,7 +5872,7 @@ export async function apply(ctx, config = {}) {
             }
             return session;
         }, setEnabled: async (id, enabled) => {
-            const session = ctx.sessions.get(id);
+            const session = liveSession(id);
             if (!session)
                 throw Error('CHARACTER_BRANCH_UNAVAILABLE');
             const settings = characterCluster.readLocal(session);
@@ -5921,6 +6007,7 @@ export async function apply(ctx, config = {}) {
         },
     }), 'roleplay: retrieval management');
     const { startExportJob } = registerJobRoutes({
+        deferJobWake,
         ctx,
         T,
         resolveRoleplaySession,
@@ -5929,7 +6016,7 @@ export async function apply(ctx, config = {}) {
         beginCardWorkflow,
         resumeCardWorkflows,
         cardWorkflows,
-        cardWorkflowKey,
+        findCardWorkflow,
         controlCardWorkflow,
         tavernTasks,
         taskAgents,
@@ -5948,9 +6035,10 @@ export async function apply(ctx, config = {}) {
             const captured = tavernSource.capture(session.id);
             if (captured.kind === 'refused')
                 throw Error(captured.diagnostics[0]?.code ?? 'CARD_SOURCE_UNAVAILABLE');
-            const active = activeOpeningSource(T.branch, session.id);
-            const record = captured.kind === 'captured-data' ? captured.contributionInput.activeImport
-                : active ? T.branch.get(importRecordKey(active.sourceRecordSessionId, active.importId)) : undefined;
+            const active = captured.kind === 'captured-data' ? undefined : activeOpeningSource(T.branch, session.id);
+            const key = captured.kind === 'captured-data' ? captured.source.original.importRecordRef.key
+                : active ? importRecordKey(active.sourceRecordSessionId, active.importId) : undefined;
+            const record = key ? T.branch.get(key) : undefined;
             if (!record || record.authoringOrigin?.kind === 'native-authoring') {
                 const exported = captureCardExportStartSource(session, 'original', captured);
                 if (!exported.conversionSnapshot || !exported.nativeAuthoring)
@@ -6070,12 +6158,10 @@ export async function apply(ctx, config = {}) {
     registerAvatarRoute({
         ctx,
         T,
-        readCardData: session => inputState.captureSource(session.id, 'card-avatar', () => captureNextTavernAuthorDataV1({ tables: T, source: tavernSource, edits: tavernLoreEdits, books: authorContext }, session.id).data).data,
+        readAvatar: tavernSource.readAvatar,
         resolveRoleplaySession,
         ensureBranch,
         awaitImportBarrier,
-        importRecordKey,
-        assertImportRecordIntegrity,
     });
     registerMaintenanceRoute({
         ctx,
@@ -6101,7 +6187,7 @@ export async function apply(ctx, config = {}) {
         const found = archive.readSeed(sid);
         if (!found)
             return;
-        const session = ctx.sessions.get(sid);
+        const session = liveSession(sid);
         if (sourceReadOwnerClosed || !session || !isRoleplaySession(session))
             throw Error('OPENING_VARIANT_CHILD_UNAVAILABLE');
         tavernSourceInheritance.assertSourceInheritanceReady(sid);
@@ -6129,7 +6215,7 @@ export async function apply(ctx, config = {}) {
                 throw Error('OPENING_VARIANT_NATIVE_FORK_UNAVAILABLE');
             return ctx.sessionController.forkBeforeFirstPrepared(request, beforePublish);
         }, resolve: async (sid) => {
-            const found = await ctx.sessionController.resolveAgent(sid), agent = found?.agent, owned = agent && ctx.get('agentLoop')?.getProgrammaticOpeningAgent(agent), session = ctx.sessions.get(sid);
+            const found = await ctx.sessionController.resolveAgent(sid), agent = found?.agent, owned = agent && ctx.get('agentLoop')?.getProgrammaticOpeningAgent(agent), session = liveSession(sid);
             if (!agent || !owned || owned !== agent || !session || agent.session !== session)
                 return undefined;
             return { session: session, agent: owned };
@@ -6146,7 +6232,7 @@ export async function apply(ctx, config = {}) {
             await catalog.reserve({ ...reservation, operationId: operation.operationId, kind: 'opening-variant' });
         }, bootstrap: async (operation, child, packet) => {
             await bootstrapChildBranch(operation, child);
-            const actual = ctx.sessions.get(child.id), route = actual && selectedMainRoute(actual, taskAgents.get(child.id), ctx.agentDefaultModel.currentSelection());
+            const actual = liveSession(child.id), route = actual && selectedMainRoute(actual, taskAgents.get(child.id), ctx.agentDefaultModel.currentSelection());
             if (!actual || !route || !ctx.sessionController.selectModelForSession)
                 throw Error('OPENING_VARIANT_MODEL_OWNER_UNAVAILABLE');
             const selected = { provider: route.provider, model: route.model,
@@ -6189,7 +6275,7 @@ export async function apply(ctx, config = {}) {
             return { ...result.facts, flushed: true };
         }, publishChild: (packetRef, packet, child, native, checkReservation) => mvuOpening.publishOpeningVariantActivation(packetRef, packet, child.id, native, checkReservation),
         reservationCurrent: (reservation, operationId) => {
-            const child = ctx.sessions.get(reservation.childSessionId);
+            const child = liveSession(reservation.childSessionId);
             return !sourceReadOwnerClosed && !!child && child.header?.parentSession === reservation.sourceSessionId
                 && child.inheritedEventCount === 0 && ctx.get('tavernConversations')?.ownsReservation(child.id, reservation.sourceSessionId, operationId) === true;
         }, publishNavigation: async (operation, child) => {
@@ -6209,7 +6295,7 @@ export async function apply(ctx, config = {}) {
         } });
     async function commitForkInheritance(operation, child) {
         if (schemaDerived?.required(child.id)) {
-            const actual = ctx.sessions.get(child.id);
+            const actual = liveSession(child.id);
             if (!actual)
                 throw Error('SCHEMA_DERIVED_SESSION_UNAVAILABLE');
             await schemaDerived.commit(operation, actual);
@@ -6221,8 +6307,7 @@ export async function apply(ctx, config = {}) {
     function captureAuthorChatForkScope(parent, child, cut, source, captured) {
         if (cut.kind === 'reserved-fresh-branch')
             return undefined;
-        const record = T.branch.get(importRecordKey(source.sourceRecordSessionId, source.original.activePointer.importId));
-        const namespace = promptProgramSourceOrdinaryNamespaceV3(source, record);
+        const namespace = ordinaryNamespace(source);
         return schemaStory?.captureOrdinaryScopeFork(parent, child, cut.seedLength, namespace, captured);
     }
     async function prepareForkInheritance(operation, reservation, conversationRoot) {
@@ -6261,7 +6346,7 @@ export async function apply(ctx, config = {}) {
             return;
         assertWorkspaceSession(source);
         const current = () => {
-            if (sourceReadOwnerClosed || ctx.sessions.get(source.id) !== source)
+            if (sourceReadOwnerClosed || liveSession(source.id) !== source)
                 throw Error('NATIVE_FORK_SOURCE_CHANGED');
         };
         current();
@@ -6279,7 +6364,7 @@ export async function apply(ctx, config = {}) {
         if (prepared.kind === 'prepared-data')
             prepared.assertCanPublish();
         return async () => {
-            const child = ctx.sessions.get(reservation.childSessionId);
+            const child = liveSession(reservation.childSessionId);
             if (sourceReadOwnerClosed || !child)
                 throw Error('NATIVE_FORK_CHILD_UNAVAILABLE');
             await ensureBranch(child);
@@ -6409,7 +6494,7 @@ export async function apply(ctx, config = {}) {
             omittedCount: projected.omittedCount, draftText, attachmentCount }, body = { sourceSessionId: sid, document: projected.document, history, preview, model, provenance }, snapshot = { ...body, revision: recordSha256(body) };
         return { snapshot, assertCurrent() {
                 source.assertCurrent();
-                if (sourceReadOwnerClosed || ctx.sessions.get(sid) !== session || sessionHistoryCut(session).length !== cut.length)
+                if (sourceReadOwnerClosed || liveSession(sid) !== session || sessionHistoryCut(session).length !== cut.length)
                     throw Error('TEXT_ONLY_SOURCE_CHANGED');
                 assertStoryBranchActive(session);
             } };
@@ -6427,7 +6512,7 @@ export async function apply(ctx, config = {}) {
         },
         async ensureNativeRoot(operation) {
             const sid = operation.childSessionId;
-            if (!ctx.sessions.get(sid)) {
+            if (!liveSession(sid)) {
                 const found = await ctx.sessionController.resolveAgent(sid);
                 if (!found?.agent)
                     await ctx.sessionController.create({ sessionId: sid, agentPreset: 'roleplay',
@@ -6498,6 +6583,7 @@ export async function apply(ctx, config = {}) {
             const read = captureCardExportSourceData(session);
             return { revision: read.data.sha256, assertCurrent: read.assertCurrent };
         },
+        pendingOpeningClosing: (id, operationId) => programOpening?.pendingClosing(id, operationId),
         generateProgramOpening: async (request) => {
             const { sourceSessionId: parentId, openingSource } = request.operation.anchor;
             let original = openingSource?.candidate, renderedSha256 = openingSource?.renderedSha256;
@@ -6536,7 +6622,7 @@ export async function apply(ctx, config = {}) {
         releaseWorldlineInheritance: childSessionId => schemaDerived?.releaseReservation(childSessionId),
         prepareWorldlineInheritance: prepareForkInheritance,
         numericalForkBlockCode: id => mvuOpening.hasSchemaOpening(id)
-            ? mvuOpening.schemaPlayerMutationBlockCode(ctx.sessions.get(id)) : undefined,
+            ? mvuOpening.schemaPlayerMutationBlockCode(liveSession(id)) : undefined,
         assertStoryBranchActive,
         withForkMutationLock,
         forkOperationKey,
@@ -6570,7 +6656,6 @@ export async function apply(ctx, config = {}) {
         ensureBranch,
         withDecisionMutationLock,
         normalizeDecisionRecord,
-        recordVersionsFor,
         readRoleplayState,
         svc,
         RULE_TEXT_FIELDS,
@@ -6792,12 +6877,13 @@ export async function apply(ctx, config = {}) {
             throw Error('侧聊导出已取消');
         const started = args.action === 'status' ? undefined :
             await beginCardWorkflow(story, 'card-export', undefined, undefined, undefined, undefined, 'original', undefined, 'independent');
-        let job = cardWorkflows(story).find(row => row.id === (args.action === 'status' ? args.job_id : started.id));
+        const id = started?.id ?? args.job_id;
+        let job = id ? findCardWorkflow(story, id) : undefined;
         if (!job || job.kind !== 'card-export')
             throw Error('当前世界线没有这项卡片导出任务');
         if (args.action !== 'status' && ['queued', 'running', 'waiting-main'].includes(job.status)) {
             await resumeCardWorkflows(story, undefined, exec.signal);
-            job = cardWorkflows(story).find(row => row.id === job.id);
+            job = findCardWorkflow(story, job.id);
         }
         const resourceId = typeof job.resourceId === 'string' ? job.resourceId : null;
         return { ok: job.status !== 'failed', branchId: story.id, jobId: job.id, status: job.status,
@@ -6891,7 +6977,6 @@ export async function apply(ctx, config = {}) {
         assertCallerCurrent: assertSideCallerCurrent,
         ctx,
         T,
-        recordVersionsFor,
         svc,
         RULE_TEXT_FIELDS,
         withImportLock,

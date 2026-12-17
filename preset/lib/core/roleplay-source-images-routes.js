@@ -1,4 +1,5 @@
 // Generated from runtime/alpha3/src/core/roleplay-source-images-routes.ts; edit the TypeScript source.
+import { resourceErrorMessage } from './tavern-library-input.js';
 import { jsonResponse } from './roleplay-state.js';
 import { assertWorkspaceSession } from './roleplay-context.js';
 export function registerSourceImagesRoutesV1(deps) {
@@ -18,7 +19,7 @@ export function registerSourceImagesRoutesV1(deps) {
                     : jsonResponse(200, { ok: true, ...deps.images.list(session) }));
             }
             catch (error) {
-                return jsonResponse(400, { ok: false, error: error instanceof Error ? error.message : String(error) });
+                return jsonResponse(400, { ok: false, error: resourceErrorMessage(error) });
             }
         },
     }), 'roleplay: explicit Source image selection');

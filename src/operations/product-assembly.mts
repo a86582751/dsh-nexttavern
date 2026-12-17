@@ -7,13 +7,12 @@ import {createRequire} from 'node:module'
 import {assembleOwnedDependency,planOwnedDependencyOverlays,regularPackageFiles,
   type OwnedDependencyAssembly} from './owned-dependency.mjs'
 import {contained as inside} from './public-transaction.mjs'
-import {materializeBundledLibraries,createBundledLibraryAssemblyContext,
+import {bundledLibraryFilePolicy,materializeBundledLibraries,createBundledLibraryAssemblyContext,
   bundledLibraryLockFingerprint,topLevelBundledLibraryVersions,normalizeBundledLibraryMetadata,
   type BundledLibraryAssemblyContext,type BundledLibraryLock,type BundledLibraryRuntimeFiles} from './bundled-library-assembly.mjs'
 import {templateEjsRuntimeRecipeV1,materializeTavernTemplateEjsRuntimeDependenciesV1,
   type TavernTemplateEjsRuntimeAssetRecipeV1} from './tavern-template-ejs-runtime-assets.mjs'
 import type {AuthorHostRuntimeAssetRecipeV5} from './author-host-runtime-assets.mjs'
-import type {HistoricalRuntimeAssetRebuildV1} from './runtime-asset-source-scope.mjs'
 import {makeHostForkProfile,type HostForkProfileDescriptorV1} from './native-fork-host-profile.mjs'
 import {describeCurrentRuntimeComponents,materializeReleasedComponents} from './released-component-assembly.mjs'
 import {readPublishedReleaseCatalog} from './released-component-catalog.mjs'
@@ -31,7 +30,6 @@ interface ProductRecipe {
   mvuSchemaRuntimes?:readonly {packageArtifact:string;executorVersion?:number;immutableGeneration?:string}[]
   templateEjsRuntime?:TavernTemplateEjsRuntimeAssetRecipeV1
   authorHostRuntime?:AuthorHostRuntimeAssetRecipeV5
-  historicalRuntimeRebuilds?:readonly HistoricalRuntimeAssetRebuildV1[]
   hostForkProfile?:HostForkProfileDescriptorV1
   packageArtifact: string
   patchArtifact: string
@@ -50,7 +48,14 @@ interface ProductRecipe {
   /** Exact library versions every owned package's ordinary dependencies resolve to. */
   bundleLibraries?: Record<string, string>
   /** Lock-backed SDK closures for the root and protected packages that declare them. */
-  rootBundledLibraries?: {libraries: Record<string, string>; lockArtifact: string}
+  rootBundledLibraries?: {
+    libraries: Record<string, string>
+    /** Locked leaf libraries that can live once at the product root.
+     * Independent profile pins still carry their private copies. */
+    shared?: string[]
+    vendorRuntimeFiles?: BundledLibraryRuntimeFiles
+    lockArtifact: string
+  }
   /**
    * Platform targets the product ships native companions for. A vendored
    * library that declares platform packages (for example koffi's loaders)
@@ -121,6 +126,7 @@ export function planDevelopmentAssembly(options:{repo:string;plan:ProductAssembl
   if(sdkRecipe&&Object.keys(rootLibraries).length)units.push({id:'root-libraries',kind:'root-libraries',
     name:'root-libraries',version:'',target:'node_modules',files:[],dependencyKey:key({
       libraries:ordered(rootLibraries),lock:lock(sdkRecipe.lockArtifact,rootLibraries),
+      vendorRuntimeFiles:sdkRecipe.vendorRuntimeFiles,
       implementation:implementation('bundled-library-assembly')})})
   for(const row of plan.product.packages) {
     const metadata=json<Metadata>(inside(repo,artifact(row.packageArtifact))),target='node_modules/'+metadata.name
@@ -141,6 +147,7 @@ export function planDevelopmentAssembly(options:{repo:string;plan:ProductAssembl
     const hasLibraries=dependencies.length>0||Object.keys(rootOwned).length>0
     const dependencyKey=key({dependencies,rootOwned:ordered(rootOwned),vendorRuntimeFiles:row.vendorRuntimeFiles,
       platforms:hasLibraries?plan.product.bundlePlatforms:undefined,
+      shared:hasLibraries?sdkRecipe?.shared?.map(name=>[name,rootLibraries[name]]):undefined,
       pins:hasLibraries?dependencies.map(([name])=>[name,plan.product.bundleLibraries?.[name]]):undefined,
       lock:hasLibraries&&sdkRecipe?lock(sdkRecipe.lockArtifact,Object.fromEntries(dependencies)):undefined,
       special:special?{dependencies:ordered(special.recipe!.dependencies),lock:lock(special.recipe!.lockArtifact,special.recipe!.dependencies),
@@ -148,8 +155,7 @@ export function planDevelopmentAssembly(options:{repo:string;plan:ProductAssembl
       assembly:overlay?{recipe:overlay.assembly,lock:readLock(overlay.lockSource).packages?.['node_modules/'+overlay.assembly.upstreamPackage],
         archive:sourceHash(options.archives[row.assembly!]??(()=>{throw Error('Missing pinned archive: '+row.assembly)})()),
         implementation:implementation('owned-dependency')}:undefined,
-      implementation:hasLibraries?implementation('product-assembly',
-        ...(Object.keys(rootOwned).length?['bundled-library-assembly']:[])):undefined})
+      implementation:hasLibraries?implementation('product-assembly','bundled-library-assembly'):undefined})
     units.push({id:'package:'+metadata.name,kind:'owned-package',name:metadata.name,version:metadata.version,target,
       packageArtifact:row.packageArtifact,dependencyKey,
       files:[...files].map(([relative,source])=>({source,target:target+'/'+relative})).sort((a,b)=>a.target.localeCompare(b.target)),
@@ -352,12 +358,6 @@ function publishedFiles(source: string): string[] {
   return files.map(file => file.replaceAll('\\', '/'))
 }
 
-/**
- * A library's own tests and fixtures, which several maintainers publish inside
- * their package but no runtime consumer loads. They carry their authors' local
- * paths and sample credentials, so our package must not redistribute them.
- */
-const LIBRARY_TEST_FILE = /(?:^|\/)(?:tests?|__tests__|__mocks__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/
 
 /** Reject bytes that may not travel in this package; asked once per vendored file. */
 export type VendorAdmission = (file: string, bytes: Buffer) => boolean
@@ -372,11 +372,6 @@ export interface ProductPackageAssemblyOptions {
   libraryContext?: BundledLibraryAssemblyContext
   /** Public compiler plans carry the same registered package/source identities. */
   plan?:ProductAssemblyPlan
-  /** Only the selected historical producer's registered outputs can be replaced. */
-  historicalRebuild?:{
-    scope:HistoricalRuntimeAssetRebuildV1
-    outputs:ReadonlyMap<string,Buffer>
-  }
 }
 
 /**
@@ -412,7 +407,7 @@ export function requiredPlatformCompanions(manifest: Metadata, platforms: readon
 
 function vendorLibraries(output: string, owner: string, dependencies: Record<string, string>,
   libraryRoot: string | undefined, pinned: Record<string, string>, admit: VendorAdmission | undefined,
-  platforms: readonly string[]) {
+  platforms: readonly string[], runtimeFiles?: BundledLibraryRuntimeFiles) {
   const libraries = Object.keys(dependencies).filter(name => !name.startsWith('@deepseek-ai/')
     && !name.startsWith('dsh-nexttavern-'))
   const excluded: {library: string; files: number}[] = []
@@ -447,12 +442,11 @@ function vendorLibraries(output: string, owner: string, dependencies: Record<str
         throw Error(`Vendored library differs from its pin: ${copy.library} `
           + `${vendored.version} != ${copy.expected}`)
       }
+      const policy = bundledLibraryFilePolicy(vendored, runtimeFiles)
       let dropped = 0
       for (const file of regularPackageFiles(copy.source)) {
         const from = path.join(copy.source, file)
-        // The library's own tests and fixtures carry their authors' local paths
-        // and sample credentials; admission decides what may travel in this package.
-        if (LIBRARY_TEST_FILE.test(file) || !admit(file, fs.readFileSync(from))) {
+        if (policy.omit(file) || !admit(file, fs.readFileSync(from))) {
           dropped += 1
           continue
         }
@@ -482,10 +476,6 @@ export function assembleProductPackage(options: ProductPackageAssemblyOptions) {
     .filter(row => row.packageArtifact === options.packageArtifact)
   if (rows.length !== 1) throw Error('Product package must have exactly one registered recipe')
   const row = rows[0]!
-  const rebuilt=options.historicalRebuild
-  if(rebuilt&&rebuilt.scope.packageArtifact!==row.packageArtifact) {
-    throw Error('Historical producer output belongs to another package')
-  }
   const ejsRecipe=templateEjsRuntimeRecipeV1(plan),ejsComponent=ejsRecipe?.packageArtifact===row.packageArtifact
   const source = artifact(row.packageArtifact).source
   const pkg = json<Metadata>(inside(repo, source))
@@ -511,9 +501,7 @@ export function assembleProductPackage(options: ProductPackageAssemblyOptions) {
   for (const file of packageSourceFiles(plan,row,!historical)) {
     const target = inside(output,file.target)
     fs.mkdirSync(path.dirname(target), {recursive: true})
-    const generated=rebuilt?.outputs.get(file.target)
-    if(generated)fs.writeFileSync(target,generated)
-    else fs.copyFileSync(inside(repo,file.source),target)
+    fs.copyFileSync(inside(repo,file.source),target)
   }
   const rootRecipe = plan.product.rootBundledLibraries
   const ownedRootLibraries = bundledLibrariesOf(pkg,plan.product)
@@ -522,11 +510,20 @@ export function assembleProductPackage(options: ProductPackageAssemblyOptions) {
       throw Error('Unpinned owned bundled SDK: ' + pkg.name + ' -> ' + name)
     }
   }
+  const sharedLibraries = new Map<string, string>()
+  const shared = (name: string, version: string) => {
+    if (!rootRecipe?.shared?.includes(name) || historical || row.immutableGeneration || ejsComponent) return false
+    if (!product.bundleDependencies?.includes(name) || rootRecipe.libraries[name] !== version) {
+      throw Error('Shared library differs from its product pin: ' + pkg.name + ' -> ' + name)
+    }
+    sharedLibraries.set(name, version)
+    return true
+  }
   const ordinaryDependencies = Object.fromEntries(Object.entries(pkg.dependencies ?? {})
-    .filter(([name]) => !Object.hasOwn(ownedRootLibraries, name)&&!ejsComponent
-      &&!row.immutableGeneration))
+    .filter(([name, version]) => !Object.hasOwn(ownedRootLibraries, name) && !ejsComponent
+      && !row.immutableGeneration && !shared(name, version)))
   const excludedVendoredFiles = vendorLibraries(output, pkg.name, ordinaryDependencies, options.libraryRoot,
-    plan.product.bundleLibraries ?? {}, options.admitVendoredFile, plan.product.bundlePlatforms ?? [])
+    plan.product.bundleLibraries ?? {}, options.admitVendoredFile, plan.product.bundlePlatforms ?? [], row.vendorRuntimeFiles)
   if(ejsComponent) {
     materializeTavernTemplateEjsRuntimeDependenciesV1({repo,plan,packageRoot:output,
       context:options.libraryContext,libraryRoot:options.libraryRoot??'',
@@ -535,15 +532,21 @@ export function assembleProductPackage(options: ProductPackageAssemblyOptions) {
       })})
   }
   if (Object.keys(ownedRootLibraries).length) {
-    // These packages move to protected file pins outside the product tree.
-    // Their own bundle must retain the locked closure before its inventory is
-    // taken, so a later relink cannot borrow an ancestor or run SDK hooks.
+    // File pins need the exact closure even outside the installed product.
+    // Keep all resolved versions in package.json, including optional peers
+    // provided by the product and projected into the private pin on bootstrap.
     const closure=materializeBundledLibraries({libraryRoot: options.libraryRoot ?? '', moduleRoot: inside(output, 'node_modules'),
       context: options.libraryContext,
-      runtimeFiles: row.vendorRuntimeFiles,
+      runtimeFiles: row.vendorRuntimeFiles, shared,
       lockFile: inside(repo, artifact(rootRecipe!.lockArtifact).source), libraries: ownedRootLibraries,
       admit: options.admitVendoredFile ?? (() => {throw Error('Owned SDKs require public vendor admission')})})
-    save(path.join(output,'package.json'),normalizeBundledLibraryMetadata(pkg,topLevelBundledLibraryVersions(closure.packages)))
+    const delivered = topLevelBundledLibraryVersions(closure.packages)
+    // Pin identities include package.json. Match the complete lock graph's
+    // original ordering even if part of it lives at the product root.
+    const versions = sharedLibraries.size
+      ? Object.fromEntries([...Object.entries(delivered), ...sharedLibraries].sort(([a], [b]) => a.localeCompare(b)))
+      : delivered
+    save(path.join(output, 'package.json'), normalizeBundledLibraryMetadata(pkg, versions))
   }
   const files = regularPackageFiles(output).sort().map(file => ({path: file,
     sha256: createHash('sha256').update(fs.readFileSync(inside(output, file))).digest('hex')}))
@@ -551,7 +554,8 @@ export function assembleProductPackage(options: ProductPackageAssemblyOptions) {
     .update(JSON.stringify({name:pkg.name,version:pkg.version,files})).digest('hex')!==row.immutableGeneration) {
     throw Error('Historical product package generation changed: '+pkg.name)
   }
-  return {name: pkg.name, version: pkg.version, files, excludedVendoredFiles}
+  return {name: pkg.name, version: pkg.version, files, excludedVendoredFiles,
+    ...(sharedLibraries.size ? {sharedLibraries: [...sharedLibraries.keys()].sort()} : {})}
 }
 
 /** One immutable payload per exact component path. No profile dependency or
@@ -633,7 +637,7 @@ export function assembleProduct(options: {
       context: libraryContext,
       libraryRoot: options.libraryRoot ?? '', moduleRoot,
       lockFile: inside(repo, artifact(plan.product.rootBundledLibraries.lockArtifact).source),
-      libraries: rootLibraries,
+      libraries: rootLibraries, runtimeFiles: plan.product.rootBundledLibraries.vendorRuntimeFiles,
       admit: options.admitVendoredFile ?? (() => {throw Error('Root SDKs require public vendor admission')}),
     }).packages : []
   const packages = owned.map(({pkg, packageArtifact, assembly, publicMetadata}) => {
@@ -844,6 +848,7 @@ export function applyDevelopmentAssembly(options:{
       const lock=plan.artifacts.find(row=>row.id===recipe.lockArtifact)!
       const result=materializeBundledLibraries({libraryRoot:options.libraryRoot??'',moduleRoot:stage,
         lockFile:inside(repo,lock.source),libraries:inventory.rootBundledLibraries,
+        runtimeFiles:recipe.vendorRuntimeFiles,
         admit:options.admitVendoredFile??(()=>{throw Error('Root SDKs require public vendor admission')})})
       for(const row of result.packages)fact(inside(stage,row.path),'node_modules/'+row.path,row.files)
       const roots=topRoots(result.packages)

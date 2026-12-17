@@ -2,12 +2,73 @@
 /** A Native maintenance update starts under its real running Work. This DATA
  * identifies that one computation without manufacturing a completed receipt. */
 import { recordSha256, sha256 } from './roleplay-data.js';
+import { schemaRecordSha256 } from './tavern-mvu-schema-data.js';
 import { freezeMvuSchemaStoryData, validateMvuSchemaNumericalSnapshot } from './roleplay-mvu-schema-story-types.js';
 import { validateSchemaStorySourceFrame } from './roleplay-mvu-schema-source.js';
-import { validateSchemaSourceCut } from './roleplay-mvu-schema-journal.js';
+import { schemaEpochKey, sameSchemaMaterial, validateSchemaSourceCut } from './roleplay-mvu-schema-journal.js';
 import { validateMvuScopeReadRefV2 } from './tavern-mvu-scope-view-v2.js';
 import { createImmutableDescriptorValidator } from './roleplay-mvu-schema-descriptor-data.js';
 export const mvuSchemaStoryStartKey = (sessionId, preparationId, canonicalSeq) => `${sessionId}__mvu-schema-maintenance-start-${preparationId}-${canonicalSeq}`;
+// Only the physical row replaces material. Story, manual player writes and
+// edited suffixes keep their full logical plans, events and public digests.
+const epochMaterial = Object.freeze({ schemaVersion: 1, encoding: 'native-mvu-schema-epoch-material-v1' });
+export function createMvuSchemaStoryStorage(journal) {
+    // A cold prefix owns its own epoch. Resolve through the selected table even
+    // on a hit so an old live publication can never fill a missing child row.
+    const opened = new WeakMap();
+    return function project(value, status, writing = false) {
+        const row = value;
+        let input;
+        switch (row?.encoding) {
+            case 'native-mvu-196-story-start-v1':
+            case 'native-mvu-schema-player-plan-v10-scope-ref-v2':
+            case 'native-mvu-196-story-revision-plan-v1':
+            case 'native-mvu-schema-player-revision-plan-v1':
+                input = row;
+                break;
+            case 'native-mvu-schema-story-event-v2':
+            case 'native-mvu-schema-player-event-v1':
+            case 'native-mvu-schema-story-revision-event-v2':
+            case 'native-mvu-schema-player-revision-event-v1':
+                input = row.plan;
+                break;
+            default: return value;
+        }
+        if (!input)
+            return value;
+        const frame = input.currentFrame, material = frame?.material;
+        if (!writing && material?.encoding !== epochMaterial.encoding)
+            return value;
+        const reference = input.epoch;
+        // Derived sessions and opening variants can replay a donor's epoch from
+        // their closed genesis. They own no such live row, so keep their frame.
+        if (reference.key !== schemaEpochKey(frame.sessionId, input.realmEpoch)) {
+            if (writing)
+                return value;
+            throw Error('SCHEMA_STORY_EPOCH_UNPROVEN');
+        }
+        const epoch = journal.read(reference.key, status.get(reference.key));
+        if (!epoch || !('server' in epoch) || epoch.recordSha256 !== reference.sha256)
+            throw Error('SCHEMA_STORY_EPOCH_UNPROVEN');
+        const original = epoch.server.loadFrame.material;
+        if (writing) {
+            if (!sameSchemaMaterial(material, original))
+                return value;
+        }
+        else {
+            const cached = opened.get(row);
+            if (cached?.epoch === epoch)
+                return cached.row;
+            if (material.schemaVersion !== 1 || Object.keys(material).length !== 2)
+                throw Error('SCHEMA_STORY_EPOCH_UNPROVEN');
+        }
+        const plan = { ...input, currentFrame: { ...frame, material: writing ? epochMaterial : original } };
+        const projected = input === row ? plan : { ...row, plan };
+        if (!writing)
+            opened.set(row, { epoch, row: projected });
+        return projected;
+    };
+}
 const same = (left, right) => recordSha256(left) === recordSha256(right);
 function fail() { throw Error('SCHEMA_STORY_START_INVALID'); }
 /** Generation and historical comparison describe the same durable start. */
@@ -15,7 +76,7 @@ export function sealMvuSchemaStoryStart(input) {
     const identity = recordSha256({ work: input.work, canonical: input.canonical, realmEpoch: input.realmEpoch }), body = { ...input, schemaVersion: 1, encoding: 'native-mvu-196-story-start-v1',
         randomSeed: identity,
         selectors: [{ sessionId: input.work.sessionId, batchId: `story-${identity}-1`, anchor: input.initialCut.anchor }] };
-    return { ...body, startSha256: recordSha256(body) };
+    return { ...body, startSha256: schemaRecordSha256(body) };
 }
 export function makeMvuSchemaStoryStart(input) {
     return validateMvuSchemaStoryStart(sealMvuSchemaStoryStart(input));
@@ -33,7 +94,7 @@ function validateStartUncached(input) {
         'scopeReadRef', 'startSha256', ...Object.hasOwn(value, 'errorPolicy') ? ['errorPolicy'] : []];
     if (Object.keys(value).length !== fields.length || fields.some(field => !Object.hasOwn(value, field))
         || value.schemaVersion !== 1 || value.encoding !== 'native-mvu-196-story-start-v1' || value.executorVersion !== 4
-        || startSha256 !== recordSha256(body))
+        || startSha256 !== schemaRecordSha256(body))
         fail();
     const { work, canonical, base, currentFrame, initialCut } = value, checkpoint = work.checkpoint, currency = work.currency;
     validateMvuSchemaNumericalSnapshot(base);

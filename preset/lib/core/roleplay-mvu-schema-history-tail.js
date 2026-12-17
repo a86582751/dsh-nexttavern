@@ -10,7 +10,7 @@ import { validateMvuSchemaStoryStart, mvuSchemaStoryStartKey } from './roleplay-
 import { schemaEpochExecution, schemaEpochAuthorIdentity, isSchemaBrowserFacts } from './roleplay-mvu-schema-journal.js';
 import { schemaOriginalProgramSha256 } from './roleplay-mvu-schema-source.js';
 import { schemaExecutionProgramSha256 } from './roleplay-mvu-schema-replay.js';
-import { sealMvuSchemaStoryFact, validateMvuSchemaNumericalSnapshot, validateMvuSchemaStoryPlan, mvuSchemaStoryPhaseInput, mvuSchemaStoryEvent, mvuSchemaStoryEventKey, mvuSchemaStorySettlement, mvuSchemaStorySettlementKey, validateMvuSchemaStoryEvent, validateMvuSchemaStorySettlement, mvuSchemaStorySelector, mvuSchemaStoryVariables, mvuSchemaStoryExecutionId } from './roleplay-mvu-schema-story-types.js';
+import { sealMvuSchemaStoryFact, validateMvuSchemaNumericalSnapshot, validateMvuSchemaStoryPlan, mvuSchemaStoryPhaseInput, mvuSchemaStoryEvent, mvuSchemaStoryEventKey, mvuSchemaStoryEventId, mvuSchemaStorySettlement, mvuSchemaStorySettlementKey, validateMvuSchemaStoryEvent, validateMvuSchemaStorySettlement, mvuSchemaStorySelector, mvuSchemaStoryVariables, mvuSchemaStoryExecutionId } from './roleplay-mvu-schema-story-types.js';
 import { validateMvuSchemaPlayerPlan, readMvuSchemaPlayerPlanFacts, mvuSchemaPlayerPlanKey, mvuSchemaPlayerPhaseInput, mvuSchemaPlayerEvent, mvuSchemaPlayerEventKey, mvuSchemaPlayerSettlement, mvuSchemaPlayerSettlementKey, mvuSchemaPlayerCompletionKey, validateMvuSchemaPlayerEvent, validateMvuSchemaPlayerSettlement, validateMvuSchemaPlayerCompletion, mvuSchemaPlayerPhases } from './roleplay-mvu-schema-player-types.js';
 const same = (left, right) => recordSha256(left) === recordSha256(right);
 const integer = (value, min = 0) => typeof value === 'number' && Number.isSafeInteger(value)
@@ -40,17 +40,48 @@ function candidatePlans(request, deps, first) {
     }
     const sid = request.sessionId, realm = request.ready.epoch.realmEpoch, result = [];
     const terminalPrefix = `${sid}__native-input-v2-terminal-`, playerPrefix = `${sid}__mvu-schema-player-plan-`, startPrefix = `${sid}__mvu-schema-maintenance-start-`;
-    // The MVU input view owns prefix reads via entries(prefix). A bare
-    // enumeration loads even unrelated sessions' pending numerical records.
-    const records = [terminalPrefix, playerPrefix, startPrefix].flatMap(prefix => [...deps.branch.entries(prefix)]);
+    // Filter physical plans before any epoch lookup. An earlier cut owns
+    // neither later material nor rows from a different original.
+    function selected(plan) {
+        const rowRealm = own(plan, 'realmEpoch');
+        if (typeof rowRealm !== 'string')
+            fail();
+        const cut = own(own(plan, 'initialCut'), 'nativeCut');
+        return rowRealm === realm && (!integer(cut) || cut <= request.events.length);
+    }
+    const records = [...deps.branch.entries(terminalPrefix),
+        ...deps.branch.entries(playerPrefix, (_key, plan) => selected(plan)),
+        ...deps.branch.entries(startPrefix, (_key, start) => selected(start))];
     for (const [key, row] of records) {
         let kind, raw;
         if (key.startsWith(terminalPrefix)) {
-            const wrapper = own(row, 'plan');
-            if (own(wrapper, 'kind') !== 'schema-numerical')
+            const wrapper = own(row, 'plan'), format = own(wrapper, 'kind');
+            // The first maintenance phase can complete before Native turn/end.
+            // At that cut its independently sealed start is the only visible plan.
+            const turnEnd = own(own(own(row, 'scope'), 'receipt'), 'turnEndSeq');
+            if (integer(turnEnd) && turnEnd >= request.events.length)
                 continue;
             kind = 'story';
-            raw = own(wrapper, 'plan');
+            if (format === 'schema-reference') {
+                const rowRealm = own(wrapper, 'realmEpoch'), cut = own(wrapper, 'nativeCut');
+                if (typeof rowRealm !== 'string' || !integer(cut))
+                    fail();
+                if (rowRealm !== realm || cut > request.events.length)
+                    continue;
+                // Already-consumed turns belong to Root. Only a matching Story
+                // anchor can overlap this batch from before its dispatch marker.
+                const anchor = first.dispatch.sourceNativeCut.anchor;
+                if (cut < first.dispatchMarker.seq && (anchor.kind !== 'story' || key !== inputCompletionKey(sid, anchor.preparationId)))
+                    continue;
+                const digest = own(wrapper, 'planSha256');
+                if (typeof digest !== 'string')
+                    fail();
+                raw = own(deps.status.get(mvuSchemaStoryEventKey(sid, mvuSchemaStoryEventId(digest))), 'plan');
+            }
+            else if (format === 'schema-numerical')
+                raw = own(wrapper, 'plan');
+            else
+                continue;
         }
         else if (key.startsWith(playerPrefix)) {
             kind = 'player';
@@ -62,15 +93,7 @@ function candidatePlans(request, deps, first) {
         }
         else
             continue;
-        const rowRealm = own(raw, 'realmEpoch');
-        if (typeof rowRealm !== 'string')
-            fail();
-        if (rowRealm !== realm)
-            continue;
-        const initialCut = own(raw, 'initialCut'), nativeCut = own(initialCut, 'nativeCut');
-        // A later durable plan cannot contaminate an earlier frozen Native view.
-        // Its bytes are intentionally not validated using this selected prefix.
-        if (integer(nativeCut) && nativeCut > request.events.length)
+        if (kind === 'story' && !selected(raw))
             continue;
         const candidate = kind === 'story' ? { kind, plan: validateMvuSchemaStoryPlan(raw), key }
             : kind === 'start' ? { kind, plan: validateMvuSchemaStoryStart(raw), key }
@@ -121,7 +144,7 @@ function provePair(request, deps, candidate, index, step) {
 }
 function storyPublication(candidate, facts, phases, deps, selectedCut, browser) {
     const plan = candidate.plan, sid = plan.base.sessionId;
-    const eventId = recordSha256({ encoding: 'native-mvu-schema-story-event-identity-v2', planSha256: plan.planSha256 });
+    const eventId = mvuSchemaStoryEventId(plan.planSha256);
     const rawEvent = deps.status.get(mvuSchemaStoryEventKey(sid, eventId));
     const rawSettlement = deps.status.get(mvuSchemaStorySettlementKey(sid, plan.planSha256));
     const embedded = facts.terminal.settlement;

@@ -953,6 +953,16 @@ export function createRoleplayTavernSourceInheritanceV1(deps) {
             return { kind: 'refused', code: failure.code, missingEvidence: failure.missingEvidence };
         }
     }
+    function readInheritedScriptButtons(inheritance) {
+        const { childSessionId: sid, preparedRef: ref } = inheritance;
+        // A live Source consumer already owns its exact reservation. Outside that
+        // frame reuse the same closed row, never the parent's later button edits.
+        const prepared = consumerSource?.prepared.childSessionId === sid ? consumerSource.prepared
+            : deps.captureClosedRead ? capturePreparedSource(sid).prepared : readPreparedSourceInheritance(sid);
+        if (inheritanceDataSha256V1(prepared) !== ref.sha256)
+            inheritanceFailV1('SOURCE_INHERITANCE_INVALID');
+        return prepared.authorScriptButtonsV1;
+    }
     function readCommittedParentSessionId(sid) {
         if (consumerSource?.prepared.childSessionId === sid)
             return consumerSource.prepared.parentSessionId;
@@ -1061,7 +1071,7 @@ export function createRoleplayTavernSourceInheritanceV1(deps) {
     return { prepareSourceInheritance, readPreparedSourceInheritance, assertOwnedRowFactsCurrent, withOwnedRowFacts,
         readPreparedFrozenSourceRef: sid => frozenInheritanceRefV1(readPreparedSourceInheritance(sid)),
         readCommittedStaticSourceInheritance: sid => readStatic(sid, true),
-        readCommittedSourceLineage, readCommittedParentSessionId,
+        readCommittedSourceLineage, readCommittedParentSessionId, readInheritedScriptButtons,
         readFrozenParent: (ref, subjectSessionId) => {
             assertNoRowFactsReentry();
             const budget = sourceReadBudgetV1(), p = validatePreparedInheritanceV1(store.readRef(ref, budget)), reading = { ...sourceLineageReadV1(subjectSessionId ?? p.childSessionId, true), budget };

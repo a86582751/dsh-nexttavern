@@ -2,6 +2,7 @@
 /** Reader-only selected-message DATA. Source/Native capture owners have already
  * authenticated these facts; this adapter neither prepares Main nor owns effects. */
 import { recordSha256, sha256 } from './roleplay-data.js';
+import { createTemplateLoreHashesV1 } from './tavern-template-data.mjs';
 import { applyAuthorChatOverlayV3 } from './roleplay-author-chat-state-types.js';
 export const READER_SELECTED_MESSAGE_CACHE_POLICY_V1 = 'reader-selected-message-cache-v1';
 /** No whole-frame/history identity is used for a variable binding. Each scope
@@ -29,7 +30,7 @@ export function createReaderWorldbookSharedCaptureV1(input) {
             name: item.name ?? (item.role === 'user' ? macros.names.user.value : macros.names.char.value),
             nameSource: item.name !== undefined ? 'message' : item.role === 'user' ? 'user' : 'character',
             isUser: item.role === 'user', isSystem: systemFacts.get(identity(item)) ?? false, text: item.message })) } : undefined;
-    return { names, helperMessages,
+    return { names, helperMessages, lore, ...createTemplateLoreHashesV1(lore),
         resources: lore.map(entry => ({ id: entry.key, sourcePointer: entry.sourcePointer,
             sourceSnapshotSha256: entry.sourceSnapshotSha256, contentSha256: entry.contentSha256,
             text: entry.content, loreKey: entry.key })),
@@ -42,7 +43,7 @@ export function createReaderWorldbookSharedCaptureV1(input) {
             ...item.variants?.swipes_data ? { variantVariables: item.variants.swipes_data } : {} })) };
 }
 export function createReaderWorldbookTargetCaptureV1(input) {
-    const { source, snapshot, row, lore, macros, clockEpochMs } = input, policy = READER_SELECTED_MESSAGE_CACHE_POLICY_V1;
+    const { source, snapshot, row, macros, clockEpochMs } = input, policy = READER_SELECTED_MESSAGE_CACHE_POLICY_V1;
     if (!Number.isSafeInteger(clockEpochMs) || Math.abs(clockEpochMs) > 8640000000000000)
         return { kind: 'unsupported', code: 'READER_WORLDBOOK_CLOCK_UNAVAILABLE' };
     const matches = snapshot.messages.filter(message => message.nativeSeq === row.seq && message.messageId === row.messageId
@@ -91,19 +92,19 @@ export function createReaderWorldbookTargetCaptureV1(input) {
                     version: message.messageVersionSha256, variables: messageScope.versionSha256 },
                 manual: manual?.provenance ?? null, ordinaryRoot: ordinary.root }), values, valuesSha256: recordSha256(values) });
     }
-    const turnId = `reader:${message.ownerSessionId}:${row.seq}:${message.messageId}`, randomSeed = `${source.sourceSha256}:${message.messageVersionSha256}`, body = { schemaVersion: 1, encoding: 'owned-template-frozen-snapshot-v1',
+    const shared = input.shared ?? createReaderWorldbookSharedCaptureV1(input), { names, lore, loreSha256 } = shared, turnId = `reader:${message.ownerSessionId}:${row.seq}:${message.messageId}`, randomSeed = `${source.sourceSha256}:${message.messageVersionSha256}`, body = { schemaVersion: 1, encoding: 'owned-template-frozen-snapshot-v1',
         authority: 'consumer-data-only', sessionId: source.sessionId, branchId: source.sessionId,
         revision: snapshot.numerical.kind === 'ready' || snapshot.numerical.kind === 'schema-ready'
             ? snapshot.numerical.expected.revision : snapshot.basis.nativeCut,
         turnId, attemptId: `${turnId}:cut:${snapshot.basis.nativeCut}:${message.messageVersionSha256}`,
         packageSha256: source.original.documentSha256, sourceSnapshotSha256: source.sourceSha256,
         stateSnapshotSha256: snapshot.basis.numericalSnapshotSha256, defaultVariableScope: 'cache',
-        scopes, scopesSha256: recordSha256(scopes), lore, loreSha256: input.loreSha256 ?? recordSha256(lore),
+        scopes, scopesSha256: recordSha256(scopes), lore, loreSha256,
         ...input.worldInfo ? { worldInfo: input.worldInfo } : {},
         clockEpochMs, randomSeed, randomSeedSha256: sha256(randomSeed) };
     // These fields come from the authenticated Source/Native owners above. The
     // protected runtime validates its incoming DATA at its execution boundary.
-    const frozen = { ...body, snapshotSha256: recordSha256(body) }, shared = input.shared ?? createReaderWorldbookSharedCaptureV1(input), { names } = shared;
+    const frozen = { ...body, snapshotSha256: shared.snapshotSha256(body) };
     const targetMacros = { ...macros, variableScopes: { ...macros.variableScopes, message: messageScope ?? null } };
     return { kind: 'captured', policy, target, capture: { snapshot: frozen, macros: targetMacros,
             ...input.currentCharacterReference ? { currentCharacterReference: input.currentCharacterReference } : {},

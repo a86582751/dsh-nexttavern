@@ -7,9 +7,26 @@ export const READER_NATIVE_RESOURCE_CSP = "default-src 'none'; script-src 'unsaf
     + "media-src http: https: data: blob:; connect-src http: https:; frame-src http: https: about: data: blob:; "
     + "base-uri http: https:; form-action 'none'";
 export const READER_SCENE_BOOTSTRAP_SLOT = 'nextTavernReaderBootstrap';
+export const readerInlineScript = (javascript) => '<script>' + javascript.replace(/<\/script/gi, '<\\/script') + '</script>';
+export const READER_DOCUMENT_HEAD = '<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" '
+    + 'content="' + READER_NATIVE_RESOURCE_CSP + '"><meta name="referrer" content="no-referrer">'
+    // Default document flow keeps child margins inside the measured body.
+    + '<style>body{display:flow-root}</style>';
+/** Keep the parser at the start of the document while installing this child's
+ * classic scripts. Their text never passes through the srcdoc HTML tokenizer. */
+function installReaderScripts(slot) {
+    const { programs } = window.frameElement[slot];
+    document.currentScript.remove();
+    for (const source of programs) {
+        const script = document.createElement('script');
+        script.textContent = source;
+        document.head.appendChild(script);
+    }
+}
+const readerScriptHead = READER_DOCUMENT_HEAD + readerInlineScript('(' + installReaderScripts.toString() + ')(' + JSON.stringify(READER_SCENE_BOOTSTRAP_SLOT) + ')');
 /** This static shell is served from an origin unique to one Reader permission
  * group. Its child shares that origin, while Main retains every Core port. */
-function readerNativeParentBootstrap(createControls, readerBootstrapSlot) {
+function readerNativeParentBootstrap(createControls, readerBootstrapSlot, readerHead) {
     const channel = new URLSearchParams(location.hash.slice(1)).get('channel');
     const connect = (event) => {
         if (!['connect-parent', 'connect-scene'].includes(event.data?.op) || event.data.channel !== channel || !event.ports[0])
@@ -32,7 +49,8 @@ function readerNativeParentBootstrap(createControls, readerBootstrapSlot) {
             mount(message.data, port, channel);
         };
         port.start();
-        port.postMessage({ op: 'parent-ready', sourceDataProtocol: 1, helperLibraryBootstrap: true, helperDataBootstrap: true });
+        port.postMessage({ op: 'parent-ready', sourceDataProtocol: 1, readerScriptBootstrap: true,
+            helperLibraryBootstrap: true, helperDataBootstrap: true });
     };
     function scene(control) {
         document.body.style.isolation = 'isolate';
@@ -76,11 +94,14 @@ function readerNativeParentBootstrap(createControls, readerBootstrapSlot) {
                 if (child?.kind !== 'reader')
                     return;
                 const { bootstrap, ...payload } = data.payload;
-                let values = readerBootstraps.get(bootstrap.owner);
-                if (!values) {
-                    values = new Map();
-                    readerBootstraps.set(bootstrap.owner, values);
+                let group = readerBootstraps.get(bootstrap.owner);
+                if (!group) {
+                    // Only text is shared. The SDK, libraries and Source still execute
+                    // in order in each child's own Window.
+                    group = { values: new Map(), sdk: payload.sdk, libraries: payload.libraries };
+                    readerBootstraps.set(bootstrap.owner, group);
                 }
+                const { values } = group;
                 for (const [key, value] of bootstrap.additions)
                     values.set(key, value);
                 const initial = [];
@@ -94,20 +115,21 @@ function readerNativeParentBootstrap(createControls, readerBootstrapSlot) {
                     }
                     initial.push(value);
                 }
-                child.finish({ ...payload, op: 'mount-reader' }, initial);
+                initial.push(bootstrap.frame);
+                child.finish({ ...payload, sdk: group.sdk, libraries: group.libraries, readerArguments: initial, op: 'mount-reader' });
             }
             else if (data.op === 'scene-attach') {
                 const bridge = event.ports[0];
                 if (!bridge)
                     return;
-                const finish = (payload, bootstrap) => {
+                const finish = (payload) => {
                     bridge.onmessage = null;
                     pending.delete(data.id);
                     const fresh = (payload.libraries ?? []).filter((javascript) => !libraries.has(javascript));
                     for (const javascript of fresh)
                         libraries.add(javascript);
                     const helper = data.kind === 'helper', background = data.kind === 'background';
-                    const mounted = mount({ ...payload, sdkGlobals: [], helper, background }, bridge, data.channel, background ? undefined : frame => domControls.watchFrame(data.id, frame), bootstrap, fresh);
+                    const mounted = mount({ ...payload, sdkGlobals: [], helper, background }, bridge, data.channel, background ? undefined : frame => domControls.watchFrame(data.id, frame), fresh);
                     // The shared context follows the session's Helper. Reader children
                     // retain their own message-scoped APIs.
                     if (helper)
@@ -130,7 +152,7 @@ function readerNativeParentBootstrap(createControls, readerBootstrapSlot) {
                         finish(message.data);
                 };
                 bridge.start();
-                bridge.postMessage({ op: 'parent-ready', sourceDataProtocol: 1, readerSceneBootstrap: true,
+                bridge.postMessage({ op: 'parent-ready', sourceDataProtocol: 1, readerScriptBootstrap: true,
                     helperLibraryBootstrap: true, helperDataBootstrap: true });
             }
             else if (data.op === 'scene-external') {
@@ -202,7 +224,7 @@ function readerNativeParentBootstrap(createControls, readerBootstrapSlot) {
         control.start();
         control.postMessage({ op: 'scene-ready', sourceDataProtocol: 1 });
     }
-    function mount(data, port, childChannel, observeFrame, bootstrap, parentLibraries = data.libraries) {
+    function mount(data, port, childChannel, observeFrame, parentLibraries = data.libraries) {
         for (const javascript of parentLibraries) {
             const script = document.createElement('script');
             script.textContent = javascript;
@@ -235,8 +257,10 @@ function readerNativeParentBootstrap(createControls, readerBootstrapSlot) {
             'getGlobalWorldbookNames', 'getCharWorldbookNames', 'getChatWorldbookName',
             'errorCatched', 'SillyTavern', 'Mvu'])
             Object.defineProperty(realm, name, { configurable: true, get: () => frame.contentWindow?.[name] });
-        // The child needs its own globals even when this scene has already loaded the libraries.
-        const childBootstrap = data.helperLibraryBootstrap === true ? data.libraries : bootstrap;
+        // The first program consumes the frame arguments. Keep the library
+        // source strings out of the HTML and the script list private to this child.
+        const reader = data.readerArguments ? { values: data.readerArguments, programs: [data.sdk, ...data.libraries] } : undefined;
+        const childBootstrap = data.helperLibraryBootstrap === true ? data.libraries : reader;
         if (childBootstrap)
             Object.defineProperty(frame, readerBootstrapSlot, { configurable: true, value: childBootstrap });
         // The Reader is interactive at DOMContentLoaded. Its images and media
@@ -252,7 +276,7 @@ function readerNativeParentBootstrap(createControls, readerBootstrapSlot) {
         if (data.op === 'mount-reader')
             frame.addEventListener('nexttavern-reader-dom-ready', connectChild);
         frame.addEventListener('load', connectChild, { once: true });
-        frame.srcdoc = data.html;
+        frame.srcdoc = reader ? readerHead + data.sourceHtml : data.html;
         if (data.background) {
             const background = document.createElement('div');
             background.dataset.authorSceneBackground = 'true';
@@ -280,5 +304,5 @@ function readerNativeParentBootstrap(createControls, readerBootstrapSlot) {
 export const READER_NATIVE_PARENT_SHELL_HTML = '<!doctype html><meta charset="utf-8">'
     + '<meta http-equiv="Content-Security-Policy" content="' + READER_NATIVE_RESOURCE_CSP + '">'
     + '<meta name="referrer" content="no-referrer"><style>html,body{margin:0}iframe{border:0}</style>'
-    + '<body><script>(' + readerNativeParentBootstrap.toString() + ')(' + createAuthorDomControls.toString() + ','
-    + JSON.stringify(READER_SCENE_BOOTSTRAP_SLOT) + ')</script></body>';
+    + '<body>' + readerInlineScript('(' + readerNativeParentBootstrap.toString() + ')(' + createAuthorDomControls.toString() + ','
+    + JSON.stringify(READER_SCENE_BOOTSTRAP_SLOT) + ',' + JSON.stringify(readerScriptHead) + ')') + '</body>';

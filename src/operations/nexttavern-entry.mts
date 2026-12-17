@@ -65,7 +65,7 @@ export default class NextTavernEntry extends EntryTree {
   private epoch = 0
   private modules = new Map<string,string>()
   private hostFiber?: Fiber
-  private releaseRuntimeAdmission?:()=>void
+  private runtimeAdmission?: AbortController
   private settingsBridge?: SettingsBridge
   private preparation?: PackagePreparationScheduler
   private market?: PackagePreparationScheduler
@@ -298,10 +298,18 @@ export default class NextTavernEntry extends EntryTree {
       // durable pin preparation must not be awaited from this reload lifecycle.
       if (productMetadata.bundleDependencies) {
         const packages = this.ctx.get('pluginPackages')
-        this.releaseRuntimeAdmission?.()
-        this.releaseRuntimeAdmission=admitBundledRuntimeActivation(this.ctx.profileContext,productRoot,
-          this.ctx.profileContext.installAnchor,
-          packages ? (name, parentURL) => packages.packageOf(name, parentURL)?.manifestPath : undefined)
+        this.runtimeAdmission?.abort()
+        this.runtimeAdmission = new AbortController()
+        const {signal} = this.runtimeAdmission
+        try {
+          await admitBundledRuntimeActivation(this.ctx.profileContext,productRoot,
+            this.ctx.profileContext.installAnchor,signal,
+            packages ? (name, parentURL) => packages.packageOf(name, parentURL)?.manifestPath : undefined)
+        } catch (error) {
+          if (signal.aborted) return
+          throw error
+        }
+        if (signal.aborted) return
       }
       const rows = this.rows()
       const epoch = this.epoch
@@ -394,8 +402,8 @@ export default class NextTavernEntry extends EntryTree {
 
   async stop(): Promise<void> {
     if (this.stopping) return this.stopping
-    this.releaseRuntimeAdmission?.()
-    this.releaseRuntimeAdmission=undefined
+    this.runtimeAdmission?.abort()
+    this.runtimeAdmission = undefined
     if (this.released) return
     this.epoch += 1
     // Cancel a preparation that has not started, so a stopping product never

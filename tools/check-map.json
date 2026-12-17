@@ -28,6 +28,17 @@
       ]
     },
     {
+      "id": "roleplay-source-media-js",
+      "source": "lib/core/roleplay-source-media.js",
+      "aliases": [
+        "preset/lib/core/roleplay-source-media.js"
+      ]
+    },
+    {
+      "id": "roleplay-source-media-typescript",
+      "source": "src/core/roleplay-source-media.ts"
+    },
+    {
       "id": "roleplay-source-music-js",
       "source": "lib/core/roleplay-source-music.js",
       "aliases": [
@@ -3103,7 +3114,7 @@
     },
     {
       "id": "conversation-view-contract",
-      "source": "tests/conversation-view-state.test.mjs"
+      "source": "tests/conversation-view-state.test.mts"
     },
     {
       "id": "debug-cli",
@@ -3176,8 +3187,8 @@
       "source": "operations/release-archive.py"
     },
     {
-      "id": "inventory-runtime-alpha3-tests-roleplay-core-smoke-mjs",
-      "source": "tests/roleplay-core-smoke.mjs"
+      "id": "roleplay-core-smoke-contract",
+      "source": "tests/roleplay-core-smoke.mts"
     },
     {
       "id": "management-fork-completion-contract",
@@ -3831,7 +3842,7 @@
     },
     {
       "id": "phase-b-memory-contract",
-      "source": "tests/phase-b-memory.test.mjs"
+      "source": "tests/phase-b-memory.test.mts"
     },
     {
       "id": "plugin-bundled-dependencies-contract",
@@ -4325,7 +4336,7 @@
     },
     {
       "id": "roleplay-activity-contract",
-      "source": "tests/roleplay-activity.test.mjs"
+      "source": "tests/roleplay-activity.test.mts"
     },
     {
       "id": "roleplay-author-browser-generated",
@@ -6908,7 +6919,7 @@
     },
     {
       "id": "status-obligation-contract",
-      "source": "tests/status-obligation.test.mjs"
+      "source": "tests/status-obligation.test.mts"
     },
     {
       "id": "status-rendering",
@@ -6924,7 +6935,7 @@
     },
     {
       "id": "status-surface-refresh-test",
-      "source": "tests/status-surface-refresh.test.mjs"
+      "source": "tests/status-surface-refresh.test.mts"
     },
     {
       "id": "status-surface-typescript",
@@ -7109,7 +7120,7 @@
     },
     {
       "id": "tavern-jobs-integration-test",
-      "source": "tests/tavern-jobs-integration.test.mjs"
+      "source": "tests/tavern-jobs-integration.test.mts"
     },
     {
       "id": "tavern-library",
@@ -7643,7 +7654,7 @@
     },
     {
       "id": "tavern-task-lifecycle-test",
-      "source": "tests/tavern-task-lifecycle.test.mjs"
+      "source": "tests/tavern-task-lifecycle.test.mts"
     },
     {
       "id": "tavern-task-primitives-js",
@@ -9073,10 +9084,6 @@
       "source": "development/author-host-runtime-v5-update-batch-v1/dist/index.mjs"
     },
     {
-      "id": "author-host-runtime-v5-update-batch-v1-build-lock",
-      "source": "development/author-host-runtime-v5-update-batch-v1/build/package-lock.json"
-    },
-    {
       "id": "roleplay-reference-dragon-empress-native",
       "source": "preset/reference/dragon-empress.native.json"
     },
@@ -9206,356 +9213,6 @@
     {
       "id": "roleplay-worldline-player-save-typescript",
       "source": "src/core/roleplay-worldline-player-save.ts"
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-ffi-types-LICENSE",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-ffi-types/LICENSE",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-ffi-types/LICENSE"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-ffi-types-README-md",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-ffi-types/README.md",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-ffi-types/README.md"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-ffi-types-dist-index-d-mts",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-ffi-types/dist/index.d.mts",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-ffi-types/dist/index.d.mts"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-ffi-types-dist-index-d-ts",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-ffi-types/dist/index.d.ts",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-ffi-types/dist/index.d.ts"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-ffi-types-dist-index-js",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-ffi-types/dist/index.js",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-ffi-types/dist/index.js"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-ffi-types-dist-index-js-map",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-ffi-types/dist/index.js.map",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-ffi-types/dist/index.js.map"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-ffi-types-dist-index-mjs",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-ffi-types/dist/index.mjs",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-ffi-types/dist/index.mjs"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-ffi-types-dist-index-mjs-map",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-ffi-types/dist/index.mjs.map",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-ffi-types/dist/index.mjs.map"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-ffi-types-package-json",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-ffi-types/package.json",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-ffi-types/package.json"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-LICENSE",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/LICENSE",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/LICENSE"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-README-md",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/README.md",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/README.md"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-emscripten-module-browser-d-ts",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.browser.d.ts",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.browser.d.ts"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-emscripten-module-browser-mjs",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.browser.mjs",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.browser.mjs"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-emscripten-module-cjs",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.cjs",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.cjs"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-emscripten-module-cloudflare-cjs",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.cloudflare.cjs",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.cloudflare.cjs"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-emscripten-module-cloudflare-d-ts",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.cloudflare.d.ts",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.cloudflare.d.ts"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-emscripten-module-d-ts",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.d.ts",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.d.ts"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-emscripten-module-mjs",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.mjs",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.mjs"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-emscripten-module-wasm",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/emscripten-module.wasm"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-ffi-d-mts",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/ffi.d.mts",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/ffi.d.mts"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-ffi-d-ts",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/ffi.d.ts",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/ffi.d.ts"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-ffi-js",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/ffi.js",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/ffi.js"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-ffi-js-map",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/ffi.js.map",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/ffi.js.map"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-ffi-mjs",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/ffi.mjs",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/ffi.mjs"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-ffi-mjs-map",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/ffi.mjs.map",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/ffi.mjs.map"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-index-d-mts",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/index.d.mts",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/index.d.mts"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-index-d-ts",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/index.d.ts",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/index.d.ts"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-index-js",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/index.js",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/index.js"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-index-js-map",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/index.js.map",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/index.js.map"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-index-mjs",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/index.mjs",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/index.mjs"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-dist-index-mjs-map",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/dist/index.mjs.map",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/dist/index.mjs.map"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0--jitl-quickjs-wasmfile-release-sync-package-json",
-      "source": "development/quickjs-runtime-libraries/@jitl/quickjs-wasmfile-release-sync/package.json",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/@jitl/quickjs-wasmfile-release-sync/package.json"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-LICENSE",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/LICENSE",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/LICENSE"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-README-md",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/README.md",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/README.md"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-README-template-md",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/README.template.md",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/README.template.md"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-chunk-TAV5CUKK-mjs",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/chunk-TAV5CUKK.mjs",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/chunk-TAV5CUKK.mjs"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-chunk-TAV5CUKK-mjs-map",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/chunk-TAV5CUKK.mjs.map",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/chunk-TAV5CUKK.mjs.map"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-chunk-V2S4ZYJR-mjs",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/chunk-V2S4ZYJR.mjs",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/chunk-V2S4ZYJR.mjs"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-chunk-V2S4ZYJR-mjs-map",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/chunk-V2S4ZYJR.mjs.map",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/chunk-V2S4ZYJR.mjs.map"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-index-d-mts",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/index.d.mts",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/index.d.mts"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-index-d-ts",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/index.d.ts",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/index.d.ts"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-index-js",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/index.js",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/index.js"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-index-js-map",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/index.js.map",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/index.js.map"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-index-mjs",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/index.mjs",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/index.mjs"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-index-mjs-map",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/index.mjs.map",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/index.mjs.map"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-module-ES6BEMUI-mjs",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/module-ES6BEMUI.mjs",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/module-ES6BEMUI.mjs"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-module-ES6BEMUI-mjs-map",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/module-ES6BEMUI.mjs.map",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/module-ES6BEMUI.mjs.map"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-module-asyncify-2EFITU5U-mjs",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/module-asyncify-2EFITU5U.mjs",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/module-asyncify-2EFITU5U.mjs"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-dist-module-asyncify-2EFITU5U-mjs-map",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/dist/module-asyncify-2EFITU5U.mjs.map",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/dist/module-asyncify-2EFITU5U.mjs.map"
-      ]
-    },
-    {
-      "id": "shared-quickjs-0-32-0-quickjs-emscripten-core-package-json",
-      "source": "development/quickjs-runtime-libraries/quickjs-emscripten-core/package.json",
-      "aliases": [
-        "development/mvu-schema-runtime-v4-update-batch-v1/node_modules/quickjs-emscripten-core/package.json"
-      ]
     },
     {
       "id": "released-component-types-typescript",
@@ -10194,6 +9851,14 @@
       "source": "lib/ui/reader-native-document-frame.js"
     },
     {
+      "id": "reader-native-document-sdk-typescript",
+      "source": "src/ui/reader-native-document-sdk.ts"
+    },
+    {
+      "id": "reader-native-document-sdk-generated",
+      "source": "lib/ui/reader-native-document-sdk.js"
+    },
+    {
       "id": "reader-frontend-settings-typescript",
       "source": "src/ui/reader-frontend-settings.ts"
     },
@@ -10447,7 +10112,7 @@
     {
       "id": "reader-native-author-globals-asset",
       "source": "preset/reader-native/author-globals-v1.js",
-      "sha256": "ce1ec8eb3e53007586f0ec9db768e016deda257d4c53be71b32dde753c49bb0a"
+      "sha256": "641a515a61f50efe2a286cec2f11305bd2305a4154a978a8bf349e38b6291921"
     },
     {
       "id": "reader-native-yaml-license",
@@ -12278,6 +11943,21 @@
       ]
     },
     {
+      "id": "roleplay-source-media-build",
+      "kind": "typescript-module",
+      "artifact": "roleplay-source-media-js",
+      "entry": "src/core/roleplay-source-media.ts",
+      "builder": "tools/build-modules.mjs",
+      "inputs": [
+        "src/core/roleplay-source-media.ts",
+        "src/core/nexttavern-card.ts",
+        "build-tools/tsconfig.json",
+        "lib/operations/build-typescript.mjs",
+        "build-tools/package.json",
+        "build-tools/package-lock.json"
+      ]
+    },
+    {
       "id": "roleplay-source-music-build",
       "kind": "typescript-module",
       "artifact": "roleplay-source-music-js",
@@ -12285,6 +11965,7 @@
       "builder": "tools/build-modules.mjs",
       "inputs": [
         "src/core/roleplay-source-music-parser.mts",
+        "src/core/roleplay-source-media.ts",
         "src/core/roleplay-source-music.ts",
         "build-tools/tsconfig.json",
         "lib/operations/build-typescript.mjs",
@@ -12825,6 +12506,7 @@
         "src/core/roleplay-ruby-task-types.ts",
         "src/core/roleplay-source-lock.ts",
         "src/core/roleplay-source-music-parser.mts",
+        "src/core/roleplay-source-media.ts",
         "src/core/roleplay-source-music.ts",
         "src/core/roleplay-state-types.ts",
         "src/core/roleplay-state.ts",
@@ -19740,6 +19422,7 @@
       "builder": "lib/ui/build-client.mjs",
       "browser": {
         "moduleId": "dsh-nexttavern-session-controller",
+        "minifyWhitespace": true,
         "external": [
           "@deepseek-ai/cordis",
           "@deepseek-ai/dsh-client-store",
@@ -37176,6 +36859,7 @@
         "src/core/roleplay-native-persona-types.ts",
         "src/core/roleplay-ruby-task-types.ts",
         "src/core/roleplay-source-images-parser.mts",
+        "src/core/roleplay-source-media.ts",
         "src/core/roleplay-source-images.ts",
         "src/core/roleplay-state-types.ts",
         "src/core/roleplay-state.ts",
@@ -43944,6 +43628,8 @@
         "lib/core/reader-native-document-types.js",
         "src/ui/reader-native-document-frame.ts",
         "lib/ui/reader-native-document-frame.js",
+        "src/ui/reader-native-document-sdk.ts",
+        "lib/ui/reader-native-document-sdk.js",
         "src/ui/reader-frontend-settings.ts",
         "lib/ui/reader-frontend-settings.js",
         "src/core/tavern-author-reader-document-layout.ts",
@@ -44043,6 +43729,7 @@
       ],
       "browser": {
         "moduleId": "dsh-nexttavern",
+        "minifyWhitespace": true,
         "external": [
           "react",
           "react-dom/client",
@@ -47039,6 +46726,7 @@
       "builder": "tools/build-modules.mjs",
       "inputs": [
         "src/core/roleplay-source-music-parser.mts",
+        "src/core/roleplay-source-media.ts",
         "src/core/roleplay-source-music.ts",
         "src/core/roleplay-source-music-routes.ts",
         "build-tools/package-lock.json",
@@ -103044,6 +102732,7 @@
         "src/core/roleplay-native-persona-types.ts",
         "src/core/roleplay-ruby-task-types.ts",
         "src/core/roleplay-source-images-parser.mts",
+        "src/core/roleplay-source-media.ts",
         "src/core/roleplay-source-images.ts",
         "src/core/roleplay-state-types.ts",
         "src/core/roleplay-state.ts",
@@ -126726,6 +126415,7 @@
       "builder": "tools/build-modules.mjs",
       "inputs": [
         "src/core/roleplay-source-images-parser.mts",
+        "src/core/roleplay-source-media.ts",
         "src/core/roleplay-source-images.ts",
         "build-tools/tsconfig.json",
         "lib/operations/build-typescript.mjs",
@@ -127265,6 +126955,7 @@
         "src/core/roleplay-resource-bridge.ts",
         "src/core/roleplay-ruby-task-types.ts",
         "src/core/roleplay-source-images-parser.mts",
+        "src/core/roleplay-source-media.ts",
         "src/core/roleplay-source-images.ts",
         "src/core/roleplay-source-lock.ts",
         "src/core/roleplay-state-types.ts",
@@ -127590,6 +127281,7 @@
         "src/core/roleplay-resource-bridge-types.ts",
         "src/core/roleplay-ruby-task-types.ts",
         "src/core/roleplay-source-images-parser.mts",
+        "src/core/roleplay-source-media.ts",
         "src/core/roleplay-source-images.ts",
         "src/core/roleplay-source-lock.ts",
         "src/core/roleplay-state-types.ts",
@@ -143968,6 +143660,22 @@
       "builder": "tools/build-modules.mjs",
       "inputs": [
         "src/ui/reader-native-document-frame.ts",
+        "src/ui/reader-native-document-sdk.ts",
+        "build-tools/tsconfig.json",
+        "build-tools/package.json",
+        "build-tools/package-lock.json",
+        "src/operations/build-typescript.mts",
+        "src/core/roleplay-author-character-library.ts"
+      ]
+    },
+    {
+      "id": "reader-native-document-sdk-build",
+      "kind": "typescript-module",
+      "entry": "src/ui/reader-native-document-sdk.ts",
+      "artifact": "reader-native-document-sdk-generated",
+      "builder": "tools/build-modules.mjs",
+      "inputs": [
+        "src/ui/reader-native-document-sdk.ts",
         "build-tools/tsconfig.json",
         "build-tools/package.json",
         "build-tools/package-lock.json",

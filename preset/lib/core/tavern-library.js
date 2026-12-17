@@ -3,9 +3,10 @@
 // Project-owned Tavern resource archive. It never exposes a filesystem path as an API.
 import { recordsAtPrefix } from './roleplay-storage.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, closeSync, fsyncSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { setImmediate as yieldToHost } from 'node:timers/promises';
+import { constants, closeSync, fsyncSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { safeLibraryName as safeName, safeLibraryType as safeType, librarySource as sourceOf, createLibraryObjectName, libraryContentDisposition as contentDisposition, libraryStableId as stableId } from './tavern-library-input.js';
+import { resourceErrorMessage, safeLibraryName as safeName, safeLibraryType as safeType, librarySource as sourceOf, createLibraryObjectName, libraryContentDisposition as contentDisposition, libraryStableId as stableId } from './tavern-library-input.js';
 import { libraryRecordKey, libraryPendingKey, librarySourceKey, validatedLibraryObjectName } from './tavern-library-record.js';
 export const TAVERN_LIBRARY_LIMITS = Object.freeze({ bytes: 20_000_000, nameCodeUnits: 160 });
 const RECORD_PREFIX = 'tavern_library_resource__';
@@ -58,26 +59,24 @@ export function createTavernLibrary({ workspace, table }) {
     const libraryDir = join(root, 'tavern-library');
     const objectDir = join(libraryDir, 'objects');
     const assertDirectory = (path) => {
-        if (lstatSync(path).isSymbolicLink()
-            || !statSync(path).isDirectory()
-            || realpathSync(path) !== path
-            || !within(root, path))
+        const node = lstatSync(path);
+        if (node.isSymbolicLink() || !node.isDirectory() || realpathSync(path) !== path || !within(root, path)) {
             fail('资源库目录不能是符号链接、目录链接或工作区外路径');
+        }
     };
     mkdirSync(libraryDir, { recursive: true });
     assertDirectory(libraryDir);
     mkdirSync(objectDir, { recursive: true });
     assertDirectory(objectDir);
     const ensureDirectories = () => { assertDirectory(libraryDir); assertDirectory(objectDir); };
-    const records = () => {
+    const records = (typePrefix) => {
         const result = [];
-        for (const [, raw] of recordsAtPrefix(table, recordPrefix)) {
-            // Retain the legacy schema filter; file integrity is verified on access.
-            const value = raw;
-            if (value?.schemaVersion === 1)
-                result.push(copy(value));
+        for (const [key, raw] of recordsAtPrefix(table, recordPrefix)) {
+            const record = raw;
+            if (record?.schemaVersion === 1 && (!typePrefix || record.type.startsWith(typePrefix)))
+                result.push({ key, record });
         }
-        result.sort((left, right) => left.id.localeCompare(right.id, 'en'));
+        result.sort((left, right) => left.key.localeCompare(right.key, 'en'));
         return result;
     };
     const pendingRecords = () => {
@@ -89,30 +88,21 @@ export function createTavernLibrary({ workspace, table }) {
         }
         return result;
     };
-    const failedResource = (record, error) => ({
+    const failedResource = (record, error) => copy({
         schemaVersion: 1, id: `resource-${record.id}`, resourceId: record.id,
         state: 'pending', name: record.name, type: record.type,
-        source: record.source, reason: String(error.message),
+        source: record.source, sources: record.sources ?? [record.source], reason: resourceErrorMessage(error),
     });
-    const pending = () => {
-        const result = pendingRecords();
-        for (const record of records()) {
-            try {
-                verify(record);
-            }
-            catch (error) {
-                result.push(failedResource(record, error));
-            }
-        }
-        result.sort((left, right) => left.id.localeCompare(right.id, 'en'));
-        return result;
-    };
-    const recordFor = (id) => {
+    const resourceKey = (id) => {
         if (typeof id !== 'string' || !/^[a-f0-9]{64}$/i.test(id))
             fail('资源 ID 无效');
-        const record = table.get(keyFor(workspaceHash, id));
+        return keyFor(workspaceHash, id);
+    };
+    const recordFor = (id) => {
+        const record = table.get(resourceKey(id));
         if (!record || record.schemaVersion !== 1 || record.id !== id)
             fail('资源不存在');
+        // The whole record is detached here, including its provenance list.
         return copy(record);
     };
     const objectPath = (record) => {
@@ -124,27 +114,44 @@ export function createTavernLibrary({ workspace, table }) {
             fail('资源对象路径越界');
         return path;
     };
-    const verifyPath = (record) => {
+    function verify(record, block) {
         ensureDirectories();
         const path = objectPath(record);
         const node = lstatSync(path);
-        if (node.isSymbolicLink()
-            || !node.isFile()
-            || node.size !== record.bytes
-            || node.size < 1
-            || node.size > TAVERN_LIBRARY_LIMITS.bytes
-            || realpathSync(path) !== path
-            || !within(objectDir, realpathSync(path)))
+        if (node.isSymbolicLink() || !node.isFile() || node.size !== record.bytes ||
+            node.size < 1 || node.size > TAVERN_LIBRARY_LIMITS.bytes || realpathSync(path) !== path) {
             fail('资源文件缺失或不安全');
-        return { path, node };
-    };
-    const verify = (record) => {
-        const { path, node } = verifyPath(record);
-        const bytes = readFileSync(path);
-        if (bytes.length !== record.bytes || digest(bytes) !== record.fullSha256)
-            fail('资源文件已损坏');
-        return { path, bytes, modifiedAt: node.mtime.toISOString() };
-    };
+        }
+        const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+        try {
+            const opened = fstatSync(fd);
+            if (!opened.isFile() || opened.size !== record.bytes || opened.dev !== node.dev || opened.ino !== node.ino) {
+                fail('资源文件在读取前改变');
+            }
+            const hash = createHash('sha256');
+            let size = 0, bytes;
+            if (block) {
+                while (size < record.bytes) {
+                    const count = readSync(fd, block, 0, block.length, null);
+                    if (!count)
+                        break;
+                    hash.update(block.subarray(0, count));
+                    size += count;
+                }
+            }
+            else {
+                bytes = readFileSync(fd);
+                size = bytes.length;
+                hash.update(bytes);
+            }
+            if (size !== record.bytes || hash.digest('hex') !== record.fullSha256)
+                fail('资源文件已损坏');
+            return { path, bytes, modifiedAt: opened.mtime.toISOString() };
+        }
+        finally {
+            closeSync(fd);
+        }
+    }
     const writeObject = (path, bytes, hash) => {
         ensureDirectories();
         if (bytes.length < 1 || bytes.length > TAVERN_LIBRARY_LIMITS.bytes)
@@ -155,7 +162,7 @@ export function createTavernLibrary({ workspace, table }) {
                 || !existing.isFile()
                 || existing.size !== bytes.length
                 || realpathSync(path) !== path
-                || !within(objectDir, realpathSync(path))
+                || !within(objectDir, path)
                 || digest(readFileSync(path)) !== hash)
                 fail('同名资源对象冲突或已损坏');
             return;
@@ -210,14 +217,17 @@ export function createTavernLibrary({ workspace, table }) {
             }
         }
     };
-    async function archive({ name, type, bytes, source }) {
+    async function archive({ name, type, bytes, source, expectedSha256 }) {
         const cleanName = safeName(name), cleanType = safeType(type), cleanSource = sourceOf(source);
         if (!Buffer.isBuffer(bytes) && !(bytes instanceof Uint8Array))
             fail('资源内容必须是字节');
         const body = Buffer.from(bytes);
         if (!body.length || body.length > TAVERN_LIBRARY_LIMITS.bytes)
             fail('资源大小超出限制');
-        const fullSha256 = digest(body), id = stableId(workspaceHash, fullSha256);
+        const fullSha256 = digest(body);
+        if (expectedSha256 !== undefined && expectedSha256 !== fullSha256)
+            fail('资源内容与原始记录的摘要不匹配');
+        const id = stableId(workspaceHash, fullSha256);
         return lockArchive(`${workspaceHash}:${fullSha256}`, async () => {
             const existing = table.get(keyFor(workspaceHash, id));
             if (existing) {
@@ -250,23 +260,19 @@ export function createTavernLibrary({ workspace, table }) {
             return { ...record, deduplicated: false };
         });
     }
+    function metadataOf(record, { path, modifiedAt }) {
+        return { ...record, sources: record.sources ?? [record.source], path, modifiedAt, sha256: record.fullSha256 };
+    }
     function metadata(id) {
         const record = recordFor(id);
-        const { path, modifiedAt } = verify(record);
-        return { ...record,
-            source: copy(record.source),
-            sources: copy(record.sources
-                ?? [record.source]),
-            path,
-            modifiedAt,
-            sha256: record.fullSha256 };
+        return metadataOf(record, verify(record));
     }
     /** Archive metadata only. Callers reading/importing bytes retain their own
      * integrity boundary; describing a filename must not reread the whole file. */
     function describe(id) {
         const record = recordFor(id);
         return { ...record, path: objectPath(record), sha256: record.fullSha256,
-            sources: copy(record.sources ?? [record.source]) };
+            sources: record.sources ?? [record.source] };
     }
     /** Historical archive identity only. Polling this record must not reread a
      * large original; metadata/read/download still verify the complete file, and
@@ -275,73 +281,122 @@ export function createTavernLibrary({ workspace, table }) {
         const record = recordFor(id);
         return { id: record.id, workspaceHash: record.workspaceHash, type: record.type,
             bytes: record.bytes, fullSha256: record.fullSha256,
-            sources: copy(record.sources ?? [record.source]) };
+            sources: record.sources ?? [record.source] };
     }
-    function list() { return records().flatMap(record => { try {
-        return [metadata(record.id)];
-    }
-    catch {
-        return [];
-    } }); }
-    function listWithPending() {
-        const resources = [], pending = pendingRecords();
-        for (const record of records()) {
+    function listing(view) {
+        const resources = [];
+        const pending = view === 'resources' ? [] : pendingRecords();
+        let block;
+        function inspect({ key, record }) {
             try {
-                resources.push(metadata(record.id));
+                // Enumeration already supplies the indexed value. Preserve the ID
+                // binding of recordFor without looking it up again under a second key.
+                if (resourceKey(record.id) !== key)
+                    fail('资源不存在');
+                const checked = verify(record, block ??= Buffer.allocUnsafe(256 * 1024));
+                if (view !== 'pending')
+                    resources.push(metadataOf(copy(record), checked));
             }
             catch (error) {
-                pending.push(failedResource(record, error));
+                if (view !== 'resources')
+                    pending.push(failedResource(record, error));
             }
         }
-        pending.sort((left, right) => left.id.localeCompare(right.id, 'en'));
-        return { resources, pending };
+        function result() {
+            pending.sort((a, b) => a.id.localeCompare(b.id, 'en'));
+            return { resources, pending };
+        }
+        return { inspect, result };
     }
-    function read(id) {
-        const record = recordFor(id);
-        if (!TEXT_TYPES.has(record.type.split(';', 1)[0] ?? ''))
-            fail('该资源不是安全文本类型');
-        const { bytes } = verify(record);
-        let text;
+    function collect(view) {
+        const scan = listing(view);
+        for (const record of records())
+            scan.inspect(record);
+        return scan.result();
+    }
+    const list = () => collect('resources').resources;
+    const pending = () => collect('pending').pending;
+    const listWithPending = () => collect('all');
+    // Desktop requests share the integrity and ordering rules of the sync API.
+    // Let pending Host work run between objects, never while holding a file open.
+    async function browse(kind) {
+        const scan = listing(kind ? 'resources' : 'all');
+        for (const record of records(kind ? 'audio/' : undefined)) {
+            await yieldToHost();
+            scan.inspect(record);
+        }
+        return scan.result();
+    }
+    const isText = (record) => TEXT_TYPES.has(record.type.split(';', 1)[0] ?? '');
+    function decodedText(bytes) {
         try {
-            text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+            return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
         }
         catch {
-            fail('资源文本不是有效 UTF-8');
+            return undefined;
         }
+    }
+    function readTextBytes(id) {
+        const record = recordFor(id);
+        if (!isText(record))
+            fail('该资源不是安全文本类型');
+        return { record, bytes: verify(record).bytes };
+    }
+    function read(id) {
+        const { record, bytes } = readTextBytes(id);
+        const text = decodedText(bytes) ?? fail('资源文本不是有效 UTF-8');
         return { ...record, text };
+    }
+    function preview(id) {
+        const record = recordFor(id);
+        const file = verify(record);
+        // A binary or non-UTF-8 resource still has valid metadata. Only a PNG
+        // card needs its bytes handed to the format reader, never to JSON.
+        return {
+            resource: metadataOf(record, file),
+            text: isText(record) ? decodedText(file.bytes) : undefined,
+            png: record.type === 'image/png' ? file.bytes : undefined,
+        };
     }
     function openDownload(id) {
         const record = recordFor(id);
-        const { path } = verifyPath(record);
-        let fd;
-        try {
-            fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-            const node = statSync(path), opened = fstatSync(fd);
-            if (!opened.isFile()
-                || opened.size !== record.bytes
-                || opened.dev !== node.dev
-                || opened.ino !== node.ino)
-                fail('资源文件在下载前改变');
-            // The opened descriptor owns content verification; the path check above
-            // still rejects links, unsafe sizes and replaced directories before open.
-            const bytes = readFileSync(fd);
-            if (digest(bytes) !== record.fullSha256)
-                fail('资源文件已损坏');
-            // The bounded buffer already owns the verified download. Re-reading the
-            // file would duplicate I/O and could send later, unverified file contents.
-            const stream = new ReadableStream({ start(controller) {
-                    controller.enqueue(bytes);
-                    controller.close();
-                } });
-            return new Response(stream, { headers: {
-                    'content-type': record.type, 'content-length': String(record.bytes), 'content-disposition': contentDisposition(record.name),
-                    'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'etag': `"${record.fullSha256}"`,
-                } });
+        const { bytes } = verify(record);
+        const stream = new ReadableStream({ start(controller) {
+                controller.enqueue(bytes);
+                controller.close();
+            } });
+        return new Response(stream, { headers: {
+                'content-type': record.type, 'content-length': String(record.bytes), 'content-disposition': contentDisposition(record.name),
+                'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'etag': `"${record.fullSha256}"`,
+            } });
+    }
+    function completeMigration(id, source, resource) {
+        const completed = { schemaVersion: 1, id, state: 'completed', source,
+            resourceId: resource.id, fullSha256: resource.fullSha256 };
+        return table.put(pendingKeyFor(workspaceHash, id), completed);
+    }
+    // This is historical identity. The list, download or publishing caller
+    // verifies the current object, even when the workspace copy is gone.
+    async function priorArchive(id, source, hash) {
+        if (typeof hash !== 'string')
+            return;
+        const saved = table.get(pendingKeyFor(workspaceHash, id));
+        if (saved?.state === 'completed' && saved.fullSha256 === hash && saved.source.sessionId === source.sessionId) {
+            const row = table.get(keyFor(workspaceHash, saved.resourceId));
+            if (row?.fullSha256 === hash)
+                return row.id;
         }
-        finally {
-            if (fd !== undefined)
-                closeSync(fd);
-        }
+        // The producer may have archived the bytes directly before the first
+        // browse. A deduplicated object alone cannot establish this provenance.
+        const row = table.get(keyFor(workspaceHash, stableId(workspaceHash, hash)));
+        if (row?.fullSha256 !== hash)
+            return;
+        const fields = Object.entries(source);
+        if (!(row.sources ?? [row.source]).some(item => fields.every(([key, value]) => item[key] === value)))
+            return;
+        if (saved?.state === 'pending')
+            await completeMigration(id, { ...source, sha256: hash, migrationId: id }, row);
+        return row.id;
     }
     async function migrate(raw) {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw))
@@ -359,18 +414,19 @@ export function createTavernLibrary({ workspace, table }) {
                 if (!input.path || !isAbsolute(input.path))
                     fail('迁移路径必须是工作区内绝对路径');
                 const path = resolve(input.path);
-                if (!within(root, path) || lstatSync(path).isSymbolicLink() || realpathSync(path) !== path || !within(root, realpathSync(path)))
+                if (!within(root, path))
                     fail('迁移路径不安全');
-                const info = statSync(path);
+                const info = lstatSync(path);
+                if (info.isSymbolicLink() || realpathSync(path) !== path)
+                    fail('迁移路径不安全');
                 if (!info.isFile() || info.size < 1 || info.size > TAVERN_LIBRARY_LIMITS.bytes)
                     fail('迁移文件缺失或大小超限');
                 bytes = readFileSync(path);
             }
             else
                 fail('迁移必须提供明确 bytes 或受约束路径');
-            const result = await archive({ name: input.name, type: input.type, bytes, source: sourceOf(source) });
-            const completed = { schemaVersion: 1, id, state: 'completed', source, resourceId: result.id, fullSha256: result.fullSha256 };
-            await table.put(pendingKeyFor(workspaceHash, id), completed);
+            const result = await archive({ name: input.name, type: input.type, bytes, source, expectedSha256: source.sha256 });
+            await completeMigration(id, source, result);
             return { ok: true, resource: result };
         }
         catch (error) {
@@ -380,10 +436,18 @@ export function createTavernLibrary({ workspace, table }) {
                 source,
                 name: typeof input.name === 'string' ? input.name : '',
                 type: typeof input.type === 'string' ? input.type : '',
-                reason: error.message };
-            await table.put(pendingKeyFor(workspaceHash, id), pendingRecord);
+                reason: resourceErrorMessage(error) };
+            // A missing or edited source is retried on every visit. Publish only
+            // changes to the diagnostic, so a refresh cannot wake its own listeners.
+            const key = pendingKeyFor(workspaceHash, id);
+            const prior = table.get(key);
+            if (prior?.state !== 'pending' || prior.name !== pendingRecord.name || prior.type !== pendingRecord.type ||
+                prior.reason !== pendingRecord.reason || librarySourceKey(prior.source) !== librarySourceKey(source)) {
+                await table.put(key, pendingRecord);
+            }
             return { ok: false, pending: pendingRecord };
         }
     }
-    return Object.freeze({ archive, list, listWithPending, metadata, describe, archivalIdentity, read, openDownload, migrate, pending });
+    return Object.freeze({ archive, list, listWithPending, browse, metadata, describe, archivalIdentity, read, readTextBytes, preview,
+        openDownload, priorArchive, migrate, pending });
 }

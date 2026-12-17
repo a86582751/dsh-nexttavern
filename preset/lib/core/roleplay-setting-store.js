@@ -1,13 +1,30 @@
 // Generated from runtime/alpha3/src/core/roleplay-setting-store.ts; edit the TypeScript source.
 import { keyOf, recordSha256 } from './roleplay-data.js';
+import { MemoryRevisionConflict } from './roleplay-service.js';
 import { lastSeq } from './roleplay-context.js';
-import { jsonResponse } from './roleplay-state.js';
+import { jsonResponse, stateRowRevision } from './roleplay-state.js';
 import { withTavernLock } from './tavern-tasks.js';
 import { statusTemplateDiagnostics } from '../status-template.js';
 import { SOURCE_WORLDBOOK_EDITOR_REQUIRED_V1 } from './roleplay-tavern-legacy-write-target-types.js';
 import { INDEPENDENT_AUTHOR_CORE_V1, authorRuleEditV1 } from './roleplay-import-record.js';
+function revisionConflict() {
+    return jsonResponse(409, { ok: false, error: '设定已在其他操作中更新。已保留草稿，请重新载入后合并。' });
+}
+// A panel edits one named row. Capture that row at the write boundary
+// instead of enumerating the entire worldbook, cards and unrelated heads.
+function panelRevision(T, id, body) {
+    switch (body.kind) {
+        case 'card': return stateRowRevision(T.cards, keyOf(id, body.card_id));
+        case 'worldbook':
+        case 'worldbook-delete': return stateRowRevision(T.worldbook, keyOf(id, body.id));
+        case 'settings': return stateRowRevision(T.branch, keyOf(id, 'settings'));
+        case 'rules': return stateRowRevision(T.rules, keyOf(id, 'spec'));
+        case 'status': return stateRowRevision(T.status, keyOf(id, 'spec'));
+        case 'opening': return stateRowRevision(T.opening, keyOf(id, 'scene'));
+    }
+}
 // Shared by the panel and bounded agent edits: one revision check and one mutation path.
-export async function savePanelSetting({ ctx, T, recordVersionsFor, svc, RULE_TEXT_FIELDS, checkLegacyWorldbookWriteTarget }, session, body, validate, source = 'user-edit') {
+export async function savePanelSetting({ ctx, T, svc, RULE_TEXT_FIELDS, checkLegacyWorldbookWriteTarget }, session, body, validate, source = 'user-edit') {
     const atSeq = lastSeq(session);
     const kind = body?.kind;
     if (kind === 'settings' && body.worldbookBudgetTokens !== undefined)
@@ -22,29 +39,24 @@ export async function savePanelSetting({ ctx, T, recordVersionsFor, svc, RULE_TE
                 && checkLegacyWorldbookWriteTarget?.(session, id).kind === 'source-managed-data')
                 return jsonResponse(409, SOURCE_WORLDBOOK_EDITOR_REQUIRED_V1);
         }
-        if (body.expectedRevision !== undefined) {
-            const expected = kind === 'card' ? recordSha256(T.cards.get(keyOf(session.id, body.card_id)))
-                : kind === 'worldbook' || kind === 'worldbook-delete'
-                    ? recordSha256(T.worldbook.get(keyOf(session.id, body.id)))
-                    : recordVersionsFor(session)[kind];
-            if (expected !== body.expectedRevision)
-                return jsonResponse(409, {
-                    ok: false, error: '设定已在其他操作中更新。已保留草稿，请重新载入后合并。'
-                });
-        }
+        const compare = kind !== 'memory' && body.expectedRevision !== undefined;
+        const revision = compare ? panelRevision(T, session.id, body) : undefined;
+        if (compare && revision !== body.expectedRevision)
+            return revisionConflict();
         if (kind === 'card') {
             const cardId = String(body.card_id ?? '');
             if (!/^[a-zA-Z0-9_-]{1,64}$/.test(cardId))
                 return jsonResponse(400, {
                     ok: false, error: 'card_id 只能包含字母/数字/下划线/连字符'
                 });
-            const prev = T.cards.get(keyOf(session.id, cardId)) ?? {};
+            const stored = T.cards.get(keyOf(session.id, cardId));
+            const prev = stored ?? {};
             const card = {
                 ...prev,
                 schemaVersion: 1,
                 verified: false,
                 editedFrom: {
-                    sha256: recordSha256(prev),
+                    sha256: stored && revision ? revision : recordSha256(prev),
                     source,
                     seq: atSeq,
                     ...(body.repairId ? {
@@ -67,13 +79,14 @@ export async function savePanelSetting({ ctx, T, recordVersionsFor, svc, RULE_TE
                 return jsonResponse(400, {
                     ok: false, error: '条目 id 只能包含字母/数字/下划线/连字符'
                 });
-            const prev = T.worldbook.get(keyOf(session.id, id)) ?? {};
+            const stored = T.worldbook.get(keyOf(session.id, id));
+            const prev = stored ?? {};
             const entry = {
                 ...prev,
                 schemaVersion: 1,
                 verified: false,
                 editedFrom: {
-                    sha256: recordSha256(prev),
+                    sha256: stored && revision ? revision : recordSha256(prev),
                     source,
                     seq: atSeq,
                     ...(body.repairId ? {
@@ -101,22 +114,33 @@ export async function savePanelSetting({ ctx, T, recordVersionsFor, svc, RULE_TE
             await T.worldbook.delete(keyOf(session.id, id));
         }
         else if (kind === 'memory') {
-            const patch = {};
-            if (body.summary !== undefined && body.directorNotes === true) {
-                const engine = ctx.get('compaction');
-                if (!engine?.saveDirectorNotes)
-                    throw new Error('导演笔记服务尚未就绪');
-                if (typeof session.append !== 'function')
-                    throw Error('导演笔记需要可追加的原生会话');
-                await engine.saveDirectorNotes(session, body.summary);
+            const lockedFacts = Array.isArray(body.lockedFacts)
+                ? body.lockedFacts.map(f => typeof f === 'string' ? { text: f } : f)
+                : undefined;
+            const expectedRevision = body.expectedRevision;
+            try {
+                if (body.summary !== undefined && body.directorNotes === true) {
+                    const engine = ctx.get('compaction');
+                    if (!engine?.saveDirectorNotes)
+                        throw new Error('导演笔记服务尚未就绪');
+                    if (typeof session.append !== 'function')
+                        throw Error('导演笔记需要可追加的原生会话');
+                    await engine.saveDirectorNotes(session, body.summary, { expectedRevision, lockedFacts });
+                }
+                else {
+                    const patch = {};
+                    if (body.summary !== undefined)
+                        patch.summary = String(body.summary);
+                    if (lockedFacts)
+                        patch.lockedFacts = lockedFacts;
+                    await svc.memoryUpdate(session.id, patch, expectedRevision);
+                }
             }
-            else if (body.summary !== undefined)
-                patch.summary = String(body.summary);
-            if (Array.isArray(body.lockedFacts))
-                patch.lockedFacts = body.lockedFacts.map((f) => (typeof f === 'string' ? {
-                    text: f
-                } : f));
-            await svc.memoryUpdate(session.id, patch);
+            catch (error) {
+                if (error instanceof MemoryRevisionConflict)
+                    return revisionConflict();
+                throw error;
+            }
         }
         else if (kind === 'settings') {
             const patch = {};

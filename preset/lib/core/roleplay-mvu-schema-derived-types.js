@@ -246,7 +246,6 @@ function validateDerivedPreparedFields(bounded) {
     validateFrozenPrefixDescriptor.remember(bounded.prefix, prefix);
     return prepared;
 }
-const referencesJournal = (value) => value?.journalStorage === 'native-mvu-schema-journal-refs-v1';
 const referencesOpening = (value) => value?.storageEncoding === preparedStorageV3;
 const hasPreparedBinding = (value) => value?.storageEncoding === preparedStorageV2 || referencesOpening(value);
 function preparedBindingSha256(prepared) {
@@ -377,7 +376,7 @@ export function readMvuSchemaStoredFrozenPrefix(stored, status, owners, readOpen
     return rememberInheritanceClone(Object.freeze({ ...prefix, journal }));
 }
 function materializePrepared(stored, status, owners, published, readOpening, checkedBinding, recordOwner) {
-    if (!referencesJournal(stored) && !hasPreparedBinding(stored)) {
+    if (!hasPreparedBinding(stored)) {
         if (!recordOwner)
             return validateMvuSchemaDerivedPrepared(stored);
         const prepared = validateDerivedPreparedFields(readDerivedPreparedData(stored, recordOwner));
@@ -391,15 +390,7 @@ function materializePrepared(stored, status, owners, published, readOpening, che
     }
     const preparedSha256 = checkedBinding ?? readMvuSchemaDerivedPreparedIdentity(stored);
     const bounded = freezeMvuSchemaInheritanceData(stored);
-    let body;
-    if (hasPreparedBinding(bounded)) {
-        const { storageEncoding: _, preparedBindingSha256: __, ...fields } = bounded;
-        body = fields;
-    }
-    else {
-        const { journalStorage: _, preparedSha256: __, ...fields } = bounded;
-        body = fields;
-    }
+    const { storageEncoding: _, preparedBindingSha256: __, ...body } = bounded;
     const open = referencesOpening(bounded) && readOpening ? ((keys) => {
         const { journal, sessionId, inheritedEventCount, sourceSha256, prefixSha256 } = bounded.prefix;
         const closureRef = bounded.prefixClosureRef;
@@ -468,10 +459,10 @@ export function resolveMvuSchemaDerivedBasis(raw, branch, status, published, rea
     validateDerivedBasisJoins(prepared, source);
     return Object.freeze({ ...record, prepared, source });
 }
-function readMvuSchemaDerivedPublication(raw, branch) {
+export function readMvuSchemaDerivedPublication(raw, branch) {
     if (raw?.schemaVersion === 4) {
         const { record, source, stored } = readCompactBasis(raw, branch);
-        const prepared = referencesJournal(stored) || hasPreparedBinding(stored) ? stored : validateMvuSchemaDerivedPrepared(stored);
+        const prepared = hasPreparedBinding(stored) ? stored : validateMvuSchemaDerivedPrepared(stored);
         validateDerivedBasisJoins(prepared, source);
         return { basisSha256: record.basisSha256, prepared, source };
     }

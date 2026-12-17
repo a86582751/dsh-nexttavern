@@ -301,6 +301,20 @@ function authorFields(captured) {
 }
 /** Core owns the existing source/import lock. All reads are synchronous; this
  * module neither acquires a second lock nor writes any Domain/native record. */
+// In decoded JSON two opening braces can occur only inside a key or a
+// string value. Stop at the first match without serializing the whole card.
+function containsMacroOpening(value) {
+    if (typeof value === 'string')
+        return value.includes('{{');
+    if (Array.isArray(value))
+        return value.some(containsMacroOpening);
+    if (!isObject(value))
+        return false;
+    for (const key of Object.keys(value))
+        if (key.includes('{{') || containsMacroOpening(value[key]))
+            return true;
+    return false;
+}
 function captureSource(deps, sessionId, selectedIndex, currentMaterial = false, authorMaterial = false) {
     if (!idPattern.test(sessionId) || !Number.isSafeInteger(selectedIndex) || selectedIndex < 0)
         fail('REQUEST_INVALID', '');
@@ -325,7 +339,10 @@ function captureSource(deps, sessionId, selectedIndex, currentMaterial = false, 
     const owner = pointer.sourceRecordSessionId ?? sessionId;
     if (!owned && !idPattern.test(owner))
         fail('SOURCE_INVALID', '/source');
-    const record = (input?.activeImport ?? deps.readImportRecord(owner, pointer.importId));
+    const observed = frozen ? deps.frozenImport : undefined;
+    const fields = input?.activeImport ?? observed?.record;
+    const raw = fields ? undefined : deps.readImportRecord(owner, pointer.importId);
+    const record = fields ?? raw;
     if (!owned && (!record || ![4, 5, 6].includes(record.schemaVersion) || record.status !== 'active'
         || record.sessionId !== owner || record.importId !== pointer.importId
         || record.normalizedSha256 !== pointer.normalizedSha256 || record.activation?.transactionId !== pointer.transactionId)) {
@@ -337,8 +354,10 @@ function captureSource(deps, sessionId, selectedIndex, currentMaterial = false, 
     try {
         if (owned)
             structured = { decoded: input.rawDecoded, provenance: owned.sourceProvenance };
+        else if (observed)
+            structured = { decoded: observed.rawDecoded, provenance: observed.sourceProvenance };
         else
-            assertImportRecordIntegrity(record, (_decoded, data) => { structured = data; });
+            assertImportRecordIntegrity(raw, (_decoded, data) => { structured = data; });
     }
     catch {
         fail('SOURCE_INVALID', '/source');
@@ -346,10 +365,17 @@ function captureSource(deps, sessionId, selectedIndex, currentMaterial = false, 
     let { decoded } = structured;
     const { provenance } = structured;
     const nativeCard = decoded.format === 'json-nexttavern-v1';
-    const coverage = owned
-        ? record.coverage : importCoverage(record);
-    if (!owned && (coverage.coverage !== 1 || coverage.uncovered.length || coverage.overlaps.length
-        || recordSha256(coverage) !== pointer.coverageSha256))
+    const original = owned?.source.original ?? observed;
+    let coverageSha256;
+    if (original)
+        coverageSha256 = original.coverageSha256;
+    else {
+        const coverage = importCoverage(raw);
+        if (coverage.coverage !== 1 || coverage.uncovered.length || coverage.overlaps.length)
+            fail('SOURCE_INVALID', '/source/coverage');
+        coverageSha256 = recordSha256(coverage);
+    }
+    if (!owned && coverageSha256 !== pointer.coverageSha256)
         fail('SOURCE_INVALID', '/source/coverage');
     const rows = [];
     const seen = new Set();
@@ -435,8 +461,9 @@ function captureSource(deps, sessionId, selectedIndex, currentMaterial = false, 
         if (typeof value !== 'string' || value.length > 512)
             fail('MACRO_UNSUPPORTED', '/macros');
     }
+    const importRecordSha256 = original?.importRecordRef.sha256 ?? recordSha256(raw);
     const effective = packet?.effectiveLore ? { book: packet.book, books: packet.books, effectiveLore: packet.effectiveLore }
-        : frozen?.({ sessionId, pointer, record, decoded, worldbook,
+        : frozen?.({ sessionId, pointer, record, importRecordSha256, decoded, worldbook,
             rows: rows.map(row => ({ ref: row.ref, value: row.ref.exists ? row.value : null })) });
     if (effective && effective.effectiveLore.kind !== 'catalog-collection') {
         const data = { ...decoded.data, ...effective.book === undefined ? {} : { character_book: effective.book } };
@@ -454,15 +481,15 @@ function captureSource(deps, sessionId, selectedIndex, currentMaterial = false, 
         rawSha256: record.rawSha256, normalizedSha256: record.normalizedSha256, transactionId: pointer.transactionId,
         coverageSha256: pointer.coverageSha256, pointer: { ...pointer } };
     const root = decoded.document.data === decoded.data ? '/data' : '';
-    const used = JSON.stringify(nativeCard ? decoded.data : decoded.document).includes('{{')
-        || rows.some(item => JSON.stringify(item.value ?? null).includes('{{'))
+    const used = containsMacroOpening(nativeCard ? decoded.data : decoded.document)
+        || rows.some(item => containsMacroOpening(item.value))
         || (effective?.books?.some(({ book }) => book.membership.members.some(member => typeof member.rawEntry.content === 'string' && member.rawEntry.content.includes('{{'))) ?? false);
     const membership = { cards, worldbook, rules: versions.rules, settings: versions.settings };
     const content = {
         schemaVersion: 1, encoding: 'native-mvu-source-snapshot-v1', policy: NATIVE_MVU_SOURCE_POLICY,
         source, pointerSha256: owned?.source.original.activePointerRef.sha256 ?? recordSha256(pointer),
-        importRecordSha256: owned?.source.original.importRecordRef.sha256 ?? recordSha256(record),
-        coverageSha256: owned?.source.original.coverageSha256 ?? recordSha256(coverage),
+        importRecordSha256,
+        coverageSha256,
         materialRows: rows.map(item => item.ref).sort((a, b) => {
             const left = `${a.table}:${a.key}`, right = `${b.table}:${b.key}`;
             return left < right ? -1 : left > right ? 1 : 0;
@@ -479,6 +506,7 @@ function captureSource(deps, sessionId, selectedIndex, currentMaterial = false, 
         ...effective ? { effectiveLore: effective.effectiveLore } : {},
     };
     return { snapshot: { ...content, snapshotSha256: recordSha256(content) }, document: decoded.document,
+        documentSha256: decoded === structured.decoded ? original?.documentSha256 : undefined,
         data: decoded.data, context: context.context, candidates, rows, activationRows,
         ...effective?.books ? { books: effective.books } : {},
         ...owned ? { ownedRows: true, macroInput: { source: owned.source, cardData: input.rawDecoded.data } } : {} };
@@ -534,7 +562,7 @@ function authorSourceOf(captured, current) {
             return { kind: 'absent' };
         const { policy: _policy, encoding: _encoding, snapshotSha256: _sha, ...scope } = captured.snapshot;
         const snapshotBody = { ...scope, encoding: 'native-mvu-author-source-snapshot-v1',
-            documentSha256: recordSha256(captured.document) };
+            documentSha256: captured.documentSha256 ?? recordSha256(captured.document) };
         const snapshot = { ...snapshotBody, snapshotSha256: recordSha256(snapshotBody) };
         // Decoder DATA belongs to this capture. Domain get() returns its shared
         // logical row, so detach each row once before freezing the derived Source.

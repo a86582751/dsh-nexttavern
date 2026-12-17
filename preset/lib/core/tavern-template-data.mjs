@@ -1,5 +1,5 @@
 // Generated from runtime/alpha3/src/core/tavern-template-data.mts; edit the TypeScript source.
-import { recordSha256 } from './roleplay-data.js';
+import { hashRecord, recordSha256, sha256, stableJson } from './roleplay-data.js';
 import { cloneSchemaData, schemaTextSha256 } from './tavern-mvu-schema-data.js';
 export const TEMPLATE_LIMITS_V1 = Object.freeze({ sourceChars: 16384, outputChars: 65536,
     snapshotBytes: 4_194_304, snapshotNodes: 65_536, snapshotDepth: 32,
@@ -57,7 +57,15 @@ const scopes = ['card', 'chat', 'message', 'script', 'global', 'initial', 'cache
 const integer = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const pointer = (value) => typeof value === 'string' && value.startsWith('/')
     && Buffer.byteLength(value, 'utf8') <= 4096 && !/~(?![01])/.test(value);
-export function validateTemplateSnapshotV1(input) {
+/** The caller owns a fixed lore array for this synchronous batch. Its bytes
+ * feed both hashes in full. A Worker makes its own encoding from the detached
+ * snapshot, never from a supplied digest or a previous execution. */
+export function createTemplateLoreHashesV1(lore) {
+    const bytes = Buffer.from(stableJson(lore));
+    return { loreSha256: sha256(bytes),
+        snapshotSha256: (body) => hashRecord(body, value => value === lore ? bytes : undefined) };
+}
+function readSnapshotData(input) {
     const value = cloneTemplateEnvelopeV1(input, { bytes: 'snapshotBytes', nodes: 'snapshotNodes', depth: 'snapshotDepth' });
     templateExact(value, ['schemaVersion', 'encoding', 'authority', 'sessionId', 'branchId', 'revision', 'turnId', 'attemptId',
         'packageSha256', 'sourceSnapshotSha256', 'stateSnapshotSha256', 'defaultVariableScope', 'scopes', 'scopesSha256',
@@ -150,13 +158,25 @@ export function validateTemplateSnapshotV1(input) {
         || !templateId(value.randomSeed) || schemaTextSha256(value.randomSeed) !== value.randomSeedSha256) {
         templateFail('TEMPLATE_DETERMINISM_INVALID');
     }
-    if (recordSha256(value.scopes) !== value.scopesSha256 || recordSha256(value.lore) !== value.loreSha256) {
+    return value;
+}
+// Hash the prompt owner's fields once. Stream this first projection because
+// its size is still unknown until the complete envelope is detached below.
+export function captureTemplateSnapshotV1(fields) {
+    const body = { ...fields, scopesSha256: recordSha256(fields.scopes), loreSha256: recordSha256(fields.lore) };
+    return freezeTemplateData(readSnapshotData({ ...body, snapshotSha256: recordSha256(body) }));
+}
+export function validateTemplateSnapshotV1(input) {
+    const snapshot = readSnapshotData(input);
+    if (recordSha256(snapshot.scopes) !== snapshot.scopesSha256)
         templateFail('TEMPLATE_SNAPSHOT_COMPONENT_HASH');
-    }
-    const { snapshotSha256, ...body } = value;
-    if (recordSha256(body) !== snapshotSha256)
+    const hashes = createTemplateLoreHashesV1(snapshot.lore);
+    if (hashes.loreSha256 !== snapshot.loreSha256)
+        templateFail('TEMPLATE_SNAPSHOT_COMPONENT_HASH');
+    const { snapshotSha256, ...body } = snapshot;
+    if (hashes.snapshotSha256(body) !== snapshotSha256)
         templateFail('TEMPLATE_SNAPSHOT_HASH');
-    return freezeTemplateData(value);
+    return freezeTemplateData(snapshot);
 }
 const lookups = new WeakMap();
 function templateLookups(snapshot) {

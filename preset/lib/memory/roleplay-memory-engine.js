@@ -110,8 +110,21 @@ export async function apply(ctx, config = {}) {
             return null;
         }
     }
-    function effectiveHistory(session, view = captureMemoryStoryText(session, getEngine()?.captureStoryText)) {
-        return view.rows(selectedStoryHistorySnapshot(session));
+    const settledHistory = new WeakMap();
+    function effectiveHistory(session, supplied) {
+        const selected = selectedStoryHistorySnapshot(session);
+        if (supplied)
+            return supplied.rows(selected);
+        const previous = settledHistory.get(selected);
+        const view = captureMemoryStoryText(session, getEngine()?.captureStoryText, previous?.view);
+        if (previous && previous.view.capture === view.capture)
+            return previous.rows;
+        const rows = view.rows(selected);
+        if (view.capture?.hasValues)
+            settledHistory.set(selected, { view, rows });
+        else if (previous)
+            settledHistory.delete(selected);
+        return rows;
     }
     function notesForSession(session, record, entries) {
         if (record == null)
@@ -257,8 +270,7 @@ export async function apply(ctx, config = {}) {
             const projected = memoryLedgerForSession(session, checkpoint);
             if (!projected)
                 return null;
-            const storyText = captureMemoryStoryText(session, getEngine()?.captureStoryText);
-            const history = effectiveHistory(session, storyText);
+            const history = effectiveHistory(session);
             const live = new Set([...surfaceSeqsOf(session), ...history.map(entry => entry.seq)]);
             const scoped = (items) => (Array.isArray(items) ? items : []).filter(item => {
                 const seq = provenanceSeqOf(item);
@@ -430,7 +442,9 @@ export async function apply(ctx, config = {}) {
             // Notifications must not block native append or start background work
             // before its history is ready. Observation failures leave work retryable.
             void ensureSessionHistory(session).then(() => {
-                captureMemoryStoryText(session, getEngine()?.captureStoryText);
+                // The timer will select its own history. Check settlement now
+                // without materializing a view that cannot be used after the wait.
+                getEngine()?.captureStoryText?.(session.id);
                 scheduleNotes({ session });
             })
                 .catch(error => ctx.logger?.warn?.(`roleplay-memory: history unavailable: ${String(error)}`));
@@ -441,7 +455,7 @@ export async function apply(ctx, config = {}) {
             void ensureSessionHistory(payload.agent?.session).then(() => {
                 const session = payload.agent?.session;
                 if (session && isRoleplaySession(session))
-                    captureMemoryStoryText(session, getEngine()?.captureStoryText);
+                    getEngine()?.captureStoryText?.(session.id);
                 scheduleNotes(payload.agent);
             })
                 .catch(error => ctx.logger?.warn?.(`roleplay-memory: history unavailable: ${String(error)}`));

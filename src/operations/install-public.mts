@@ -12,7 +12,10 @@ interface InstallReceipt { schemaVersion: number; profile: string; files: FileRe
 interface ProfilePackage { dsh?: {profile?: {bundles?: string[]}} }
 interface PresetNode { get(key: string): unknown; set(key: string, value: string): void }
 interface PresetDocument { contents: {items: PresetNode[]}; toString(): string }
-interface YamlParser { parseDocument(source: string, options: {customTags: {tag: string; resolve(value: string): string}[]}): PresetDocument }
+interface YamlParser {
+  parseDocument(source: string, options: {customTags: {tag: string; resolve(value: string): string}[]}): PresetDocument
+  visit(document: PresetDocument, visitor: {Map(key: unknown, node: PresetNode): void}): void
+}
 
 const options: InstallOptions = {}, args = process.argv.slice(2);
 if (args.includes('--help')) {
@@ -38,7 +41,9 @@ const home = path.resolve(options.home), harness = fs.realpathSync(options.harne
 const profile = options.profile ?? 'web';
 if (!/^[a-zA-Z0-9_-]+$/.test(profile)) throw Error('Invalid profile name');
 const pkg = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8')) as {name: string; version: string};
-const receipt = JSON.parse(fs.readFileSync(path.join(packageRoot, 'provenance.json'), 'utf8')) as {schemaVersion: number; files: FileReceipt[]};
+const receipt = JSON.parse(fs.readFileSync(path.join(packageRoot, 'provenance.json'), 'utf8')) as {
+  schemaVersion: number; files: FileReceipt[]; sources?: {target: string; standalonePreset?: true}[]
+};
 if (pkg.name !== 'dsh-nexttavern' || receipt.schemaVersion !== 1) throw Error('Not a supported NextTavern package');
 for (const file of receipt.files) if (digest(fs.readFileSync(contained(packageRoot, file.path))) !== file.sha256) throw Error('Package integrity mismatch: ' + file.path);
 const stampPath = '.nexttavern-install.json';
@@ -73,14 +78,23 @@ if (options.uninstall) {
     }
     throw Error('Document integration dependency is not installed: ' + name);
   };
-  for (const member of receipt.files.filter(file => file.path.startsWith('preset/'))) {
-    const relative = '.agent-presets/roleplay/' + member.path.slice('preset/'.length);
+  // A standalone preset has no parent package. Recreate just its registered
+  // module paths from the same verified files as the installed plugin.
+  const shared = new Set(receipt.sources?.filter(row => row.standalonePreset).map(row => row.target));
+  for (const member of receipt.files) {
+    const local = shared.has(member.path);
+    if (!local && !member.path.startsWith('preset/')) continue;
+    const relative = '.agent-presets/roleplay/' + (local ? member.path : member.path.slice('preset/'.length));
     const before = currentHash(relative);
     if (before !== null && !managed.has(relative)) throw Error('Existing roleplay preset conflicts with install: ' + relative);
     let bytes = fs.readFileSync(contained(packageRoot, member.path));
     if (/\.(md|yml)$/.test(member.path)) bytes = Buffer.from(bytes.toString().replaceAll('__NEXTTAVERN_PRESET__', destination));
     if (member.path.endsWith('/agent.cordis.yml')) {
       const doc = YAML.parseDocument(bytes.toString(), {customTags: [{tag: 'tag:yaml.org,2002:js', resolve: value => value}]});
+      if (shared.size) YAML.visit(doc, {Map(_key, node) {
+        const name = node.get('name');
+        if (typeof name === 'string' && name.startsWith('../') && shared.has(name.slice(3))) node.set('name', name.slice(1));
+      }});
       const index = doc.contents.items.findIndex(node => node.get('id') === 'anydoc');
       // Only the canonical root preset must declare the document integration.
       // Catalog overlays re-assert package composition and carry no dependency

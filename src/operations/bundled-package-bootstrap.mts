@@ -7,7 +7,7 @@ import type {CurrentRuntimeComponents,ReleasedComponentRef,ReleasedRuntimeCompon
   from './released-component-types.mjs'
 import {withFileLock} from '@deepseek-ai/dsh-atomic-write'
 import {contained, isHomeTransactionBusy} from './public-transaction.mjs'
-import {prepareProtectedPackages, protectedGeneration, recoverProtectedPackages, verifyProtectedPackage,
+import {prepareProtectedPackages, protectedGeneration, recoverProtectedPackages, verifyProtectedPackage, verifyProtectedActivation,
   type ProtectedFile, type VerifiedProtectedSource} from './protected-packages.mjs'
 
 export interface BundledPackageSpec {
@@ -33,7 +33,8 @@ export interface BundledHistoricalComponentSpec extends BundledPackageSpec {
 interface BundleInventory {
   schemaVersion: 1
   productVersion: string
-  packages: BundledPackageSpec[]
+  packages: (BundledPackageSpec & {sharedLibraries?: string[]})[]
+  bundledLibraries?: (BundledPackageSpec & {path: string})[]
   bundles?: BundledBundleSpec[]
   historicalComponents?:BundledHistoricalComponentSpec[]
   currentRuntime?:CurrentRuntimeComponents
@@ -142,6 +143,7 @@ export function readBundleIdentity(productRoot: string) {
     throw Error('Bundled compatibility inventory is incomplete')
   }
   const seen = new Set<string>()
+  const sharedLibraries = new Map<string, BundledPackageSpec & {pinFiles: BundledPackageSpec['files']}>()
   const packages = inventory.packages.map(spec => {
     if (typeof spec.name !== 'string' || !/^dsh-nexttavern-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(spec.name)
       || seen.has(spec.name) || typeof spec.version !== 'string' || !spec.version.trim() || !Array.isArray(spec.files)) {
@@ -152,11 +154,21 @@ export function readBundleIdentity(productRoot: string) {
       || product.dependencies?.[spec.name] !== spec.version) {
       throw Error('Compatibility dependency is not exactly pinned and bundled: ' + spec.name)
     }
-    // Owned packages carry their own versions, so the generation - not the
-    // product version - is what says whether a durable copy still describes
-    // these bytes. It is derived in memory from the inventory alone.
-    return {name: spec.name, version: spec.version, files: spec.files,
-      generation: protectedGeneration({name: spec.name, version: spec.version, files: spec.files})}
+    // The installed product shares locked leaves. The independently resolvable
+    // file: generation still names every byte of its private node_modules tree.
+    const sharedFiles = spec.sharedLibraries?.flatMap(name => {
+      const known = sharedLibraries.get(name)
+      if (known) return known.pinFiles
+      const library = inventory.bundledLibraries?.find(row => row.path === name)
+      if (!library || library.name !== name || library.version !== product.dependencies?.[name]
+        || !product.bundleDependencies?.includes(name)) throw Error('Unpinned shared library: ' + name)
+      const pinFiles = library.files.map(file => ({path: 'node_modules/' + name + '/' + file.path, sha256: file.sha256}))
+      sharedLibraries.set(name, {...library, pinFiles})
+      return pinFiles
+    })
+    const pinFiles = sharedFiles ? spec.files.concat(sharedFiles) : spec.files
+    return {name: spec.name, version: spec.version, files: spec.files, pinFiles,
+      generation: protectedGeneration({name: spec.name, version: spec.version, files: pinFiles})}
   })
   // Bundles ship beside their consumers instead of inside `node_modules`, so
   // they carry their own package-root relative directory and reuse the same
@@ -224,7 +236,7 @@ export function readBundleIdentity(productRoot: string) {
     if(component.path&&component.dependencies.typescript&&!dependencyNamespaces.has(runtimeComponentKey(component)))
       throw Error('Historical runtime dependency namespace is missing: '+component.name)
   }
-  return {productRoot, rootManifest, metadata: product, version: product.version, packages, bundles,historicalComponents,
+  return {productRoot, rootManifest, metadata: product, version: product.version, packages, bundles,historicalComponents,sharedLibraries,
     currentRuntime:inventory.currentRuntime,releasedRuntime:inventory.releasedRuntime,runtimeComponents,dependencyNamespaces,
     }
 }
@@ -236,24 +248,25 @@ const runtimeComponentKey=(ref:ReleasedComponentRef)=>ref.name+'\0'+ref.generati
  * arbitrary installed package. Returned modules remain inside the root bundle:
  * pinning a future profile resolution must not switch a running process's graph.
  */
-function inspectBundle(productRoot: string, hostAnchor: string, resolveManifest?: PeerManifestResolver) {
+function inspectBundle(productRoot: string, hostAnchor: string, resolveManifest?: PeerManifestResolver,
+  sharedBytes?: Map<string, Buffer>, verify = verifyProtectedPackage) {
   const identity = readBundleIdentity(productRoot)
   const hostManifest = fs.realpathSync(hostAnchor)
   const ownedNames = new Set(identity.packages.map(spec => spec.name))
   verifyPeers(identity.rootManifest, identity.metadata, hostManifest, identity.rootManifest, ownedNames, resolveManifest)
   const productResolver = createRequire(identity.rootManifest)
+  for (const library of identity.sharedLibraries.values()) {
+    verify(contained(identity.productRoot, 'node_modules/' + library.name), library, sharedBytes)
+  }
   const packages = identity.packages.map(spec => {
     const source = fs.realpathSync(contained(identity.productRoot, 'node_modules/' + spec.name))
     const metadataPath = fs.realpathSync(productResolver.resolve(spec.name + '/package.json'))
     if (metadataPath !== path.join(source, 'package.json')) throw Error('Compatibility package escaped its product bundle')
-    const metadata = readJson<PackageMetadata>(metadataPath)
-    if (metadata.name !== spec.name || metadata.version !== spec.version || metadata.dsh?.bundle !== undefined) {
+    // Read the verified manifest before following its entry and peer declarations.
+    const metadata: PackageMetadata = verify(source, spec)
+    if (metadata.dsh?.bundle !== undefined) {
       throw Error('Bundled compatibility identity or activation layer differs: ' + spec.name)
     }
-    // Startup may inspect the private bundle while manager holds its writer
-    // lock. Verify bytes here without profile writes or waiting for that lock;
-    // durable pin preparation remains a separate, explicitly locked operation.
-    verifyProtectedPackage(source, spec)
     const entry = fs.realpathSync(productResolver.resolve(spec.name))
     const relativeEntry = path.relative(source, entry).replaceAll('\\', '/')
     if (contained(source, relativeEntry) !== entry) throw Error('Compatibility entry escaped its bundle')
@@ -272,24 +285,20 @@ function inspectBundle(productRoot: string, hostAnchor: string, resolveManifest?
   // and a shipped bundle without one could never compose a loader entry.
   const bundles = identity.bundles.map(spec => {
     const source = fs.realpathSync(spec.source)
-    const metadata = readJson<PackageMetadata>(path.join(source, 'package.json'))
-    if (metadata.name !== spec.name || metadata.version !== spec.version
-      || typeof metadata.dsh?.bundle?.patch !== 'string' || metadata.dsh.bundle.patch === '') {
+    const metadata: PackageMetadata = verify(source, spec)
+    if (typeof metadata.dsh?.bundle?.patch !== 'string' || metadata.dsh.bundle.patch === '') {
       throw Error('Bundled activation layer identity differs: ' + spec.name)
     }
-    verifyProtectedPackage(source, spec)
     return {...spec, source}
   })
   for(const namespace of identity.dependencyNamespaces.values()) {
-    verifyProtectedPackage(namespace.source,{name:namespace.dependency.name,version:namespace.version,files:namespace.files})
+    verify(namespace.source,{name:namespace.dependency.name,version:namespace.version,files:namespace.files})
   }
   const bindingsByPath=new Map([...identity.runtimeComponents.values()].map(row=>[row.path,row]))
   const historicalComponents=identity.historicalComponents.map(spec=>{
     const source=fs.realpathSync(spec.source),metadataPath=path.join(source,'package.json')
-    const metadata=readJson<PackageMetadata>(metadataPath)
-    if(metadata.name!==spec.name||metadata.version!==spec.version||metadata.dsh?.bundle!==undefined)
-      throw Error('Historical component identity differs: '+spec.name)
-    verifyProtectedPackage(source,spec)
+    const metadata: PackageMetadata = verify(source,spec)
+    if(metadata.dsh?.bundle!==undefined)throw Error('Historical component identity differs: '+spec.name)
     const binding=bindingsByPath.get(spec.path),
       namespace=binding?identity.dependencyNamespaces.get(runtimeComponentKey(binding)):undefined,
       peerManifests=namespace?new Map([[namespace.dependency.name,path.join(namespace.source,'package.json')]]):undefined
@@ -303,38 +312,69 @@ export function inspectBundledPackages(productRoot: string, hostAnchor: string, 
   return inspectBundle(productRoot,hostAnchor,resolveManifest).bundle
 }
 
+type RuntimeBinding = ReleasedRuntimeComponent & {source:string;files:ProtectedFile[]}
+
+// Keep only the execution catalog. Profile pins, their shared library trees
+// and the rest of the installation inventory can be released after admission.
+function runtimeCatalog({productRoot,currentRuntime,releasedRuntime,runtimeComponents}:ReturnType<typeof readBundleIdentity>) {
+  return {productRoot,currentRuntime,releasedRuntime,
+    component(ref?:ReleasedComponentRef) {return ref && runtimeComponents.get(runtimeComponentKey(ref))}
+  }
+}
+
 export interface BundledRuntimeActivation {
+  readonly catalog: ReturnType<typeof runtimeCatalog>
   owns(binding:ReleasedRuntimeComponent,source:string):boolean
 }
-const activeRuntimeBundles=new WeakMap<object,{root:string;admission:BundledRuntimeActivation}>()
+const activeRuntimeBundles=new WeakMap<object,BundledRuntimeActivation>()
 
 /** Remember the Loader's verified private tree only for this live activation.
  * Installation receipts and inventory-only reads cannot create this proof. */
-export function admitBundledRuntimeActivation(profile:object,productRoot:string,hostAnchor:string,
-  resolveManifest?:PeerManifestResolver):()=>void {
-  const {identity,bundle}=inspectBundle(productRoot,hostAnchor,resolveManifest)
+export async function admitBundledRuntimeActivation(profile:object,productRoot:string,hostAnchor:string,
+  signal:AbortSignal,resolveManifest?:PeerManifestResolver):Promise<void> {
+  const {identity,bundle}=await verifyProtectedActivation(signal,
+    verify=>inspectBundle(productRoot,hostAnchor,resolveManifest,undefined,verify))
+  signal.throwIfAborted()
   const current=new Map(bundle.packages.map(row=>[row.name,row.source])),
     historical=new Map(bundle.historicalComponents.map(row=>[row.path,row.source]))
   const components=new Map([...identity.runtimeComponents].map(([key,component])=>[key,{
-    component,source:component.path?historical.get(component.path):current.get(component.name),
+    version:component.version,factory:component.factory,path:component.path,dependencies:JSON.stringify(component.dependencies),
+    source:component.path?historical.get(component.path):current.get(component.name),
   }]))
-  const active={root:identity.productRoot,admission:Object.freeze({owns(binding:ReleasedRuntimeComponent,source:string) {
-    if(activeRuntimeBundles.get(profile)!==active)return false
-    const verified=components.get(runtimeComponentKey(binding))
-    return verified?.source===source&&verified.component.version===binding.version
-      &&verified.component.factory===binding.factory&&verified.component.path===binding.path
-      &&JSON.stringify(verified.component.dependencies)===JSON.stringify(binding.dependencies)
-  }})}
+  const active:BundledRuntimeActivation=Object.freeze({
+    catalog:runtimeCatalog(identity),
+    owns(binding:ReleasedRuntimeComponent,source:string) {
+      if(activeRuntimeBundles.get(profile)!==active)return false
+      const verified=components.get(runtimeComponentKey(binding))
+      return verified?.source===source&&verified.version===binding.version
+        &&verified.factory===binding.factory&&verified.path===binding.path
+        &&verified.dependencies===JSON.stringify(binding.dependencies)
+    }
+  })
   activeRuntimeBundles.set(profile,active)
-  return ()=>{
+  signal.addEventListener('abort',()=>{
     if(activeRuntimeBundles.get(profile)===active)activeRuntimeBundles.delete(profile)
-  }
+  },{once:true})
 }
 
 export function bundledRuntimeActivation(profile:object|undefined,productRoot:string):BundledRuntimeActivation|undefined {
   const active=profile?activeRuntimeBundles.get(profile):undefined
-  return active?.root===productRoot?active.admission:undefined
+  return active?.catalog.productRoot===productRoot?active:undefined
 }
+
+/** Core owners share one installed catalog for this Loader lifetime only.
+ * Standalone loads and retired activations still need the exact package bytes. */
+export function bundledRuntimeAssets(profile:object|undefined,productRoot:string) {
+  const admission=bundledRuntimeActivation(profile,productRoot)
+  const identity=admission?.catalog??runtimeCatalog(readBundleIdentity(productRoot))
+  return {
+    identity,require:createRequire(path.join(productRoot,'package.json')),
+    verify(binding:RuntimeBinding,source:string) {
+      if(!admission?.owns(binding,source))verifyProtectedPackage(source,binding)
+    },
+  }
+}
+export type BundledRuntimeAssets=ReturnType<typeof bundledRuntimeAssets>
 
 /**
  * Reclaim one writer lock whose recorded owner is gone.
@@ -385,13 +425,19 @@ export async function bootstrapBundledPackages(options: {
   const manifest = contained(fs.realpathSync(options.home), `profiles/${options.profile}/package.json`)
   const run = () => withFileLock(manifest, async () => {
     const recovered = recoverProtectedPackages(options.home)
-    const bundle = inspectBundledPackages(options.productRoot, options.hostAnchor, options.resolvePeerManifest)
+    const sharedBytes = new Map<string, Buffer>()
+    const {bundle} = inspectBundle(options.productRoot, options.hostAnchor, options.resolvePeerManifest, sharedBytes)
     // This round's own admission is the verification the write plan reuses:
     // both run inside the same writer lock, so the plan never re-reads a tree
     // this call just hashed.
-    const members = [...bundle.packages, ...bundle.bundles]
-    const verifiedSources: VerifiedProtectedSource[] = members.map(({source, generation}) => ({source, generation}))
-    const prepared = prepareProtectedPackages({...options, packages: members, verifiedSources})
+    const verifiedSources: VerifiedProtectedSource[] = []
+    const packages = bundle.packages.map(({pinFiles, ...pkg}) => {
+      verifiedSources.push({source: pkg.source, generation: pkg.generation,
+        ...(pinFiles === pkg.files ? {} : {sharedBytes})})
+      return {...pkg, files: pinFiles}
+    })
+    for (const {source, generation} of bundle.bundles) verifiedSources.push({source, generation})
+    const prepared = prepareProtectedPackages({...options, packages: [...packages, ...bundle.bundles], verifiedSources})
     return {
       schemaVersion: 1 as const,
       state: 'bundled-runtime-prepared' as const,

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+from operator import itemgetter
 from pathlib import Path, PurePosixPath
 import os
 import shutil
@@ -162,6 +163,13 @@ def extract_components(job):
                 shutil.rmtree(selection['stage'])
 
 
+def module_order(entry):
+    # Keep copies of a module within gzip's sliding window. Reuse the manifest
+    # digest and use the full path to break ties independently of input order.
+    directory, _, filename = entry['name'].rpartition('/')
+    return directory.rpartition('/')[2], filename, entry['sha256'], entry['name']
+
+
 def run(job):
     if job['action'] == 'inspect':
         return inspect_archive(job)
@@ -175,7 +183,8 @@ def run(job):
     target = Path(job['archive'])
     if job['action'] == 'create':
         with target.open('xb') as out, gzip.GzipFile(filename='', mode='wb', fileobj=out, mtime=0) as zipped, tarfile.open(fileobj=zipped, mode='w', format=tarfile.PAX_FORMAT) as archive:
-            for entry in sorted(entries, key=lambda entry: entry['name']):
+            order = module_order if job.get('groupModules') else itemgetter('name')
+            for entry in sorted(entries, key=order):
                 data = Path(entry['source']).read_bytes()
                 if hashlib.sha256(data).hexdigest() != entry['sha256']: raise ValueError('archive input drift')
                 info = tarfile.TarInfo(entry['name'])

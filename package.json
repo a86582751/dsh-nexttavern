@@ -95,7 +95,9 @@
     "dsh-nexttavern-native-llm-deepseek-api-key": "0.3.0-dev.1",
     "dsh-nexttavern-native-llm-deepseek-account": "0.3.0-dev.1",
     "dsh-nexttavern-native-http": "0.3.0-dev.1",
-    "parse5": "8.0.1"
+    "parse5": "8.0.1",
+    "undici": "8.11.2",
+    "zod": "4.6.6"
   },
   "bundleDependencies": [
     "dsh-nexttavern-anydoc",
@@ -124,7 +126,9 @@
     "dsh-nexttavern-native-llm-deepseek-api-key",
     "dsh-nexttavern-native-llm-deepseek-account",
     "dsh-nexttavern-native-http",
-    "parse5"
+    "parse5",
+    "undici",
+    "zod"
   ],
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",

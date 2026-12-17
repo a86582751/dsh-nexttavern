@@ -11,7 +11,6 @@ var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExte
  * build-tools, card path or optional dependency discovered on the host. */
 import fs from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { deriveOwnedStateLoaderIdentityV4 } from './tavern-mvu-schema-program-v4.js';
 import { recordSha256 } from './roleplay-data.js';
@@ -42,34 +41,24 @@ export function createRoleplayMvuSchemaAssetOwner(profileContext) {
     const runtimes = new Map();
     const runtimesByIdentity = new Map();
     let product;
-    async function loadProduct(name, packageVersion) {
-        const root = productRoot(name, packageVersion), require = createRequire(path.join(root, 'package.json'));
+    async function loadProduct() {
+        const root = productRoot(policyPackageName, '0.4.0');
         const bootstrap = await import(__rewriteRelativeImportExtension(pathToFileURL(path.join(root, 'lib/operations/bundled-package-bootstrap.mjs')).href));
-        const protection = await import(__rewriteRelativeImportExtension(pathToFileURL(path.join(root, 'lib/operations/protected-packages.mjs')).href));
-        const identity = bootstrap.readBundleIdentity(root);
-        if (identity.productRoot !== root)
+        const assets = bootstrap.bundledRuntimeAssets(profileContext, root);
+        if (assets.identity.productRoot !== root)
             throw Error('SCHEMA_RUNTIME_INVENTORY_OWNER_CHANGED');
-        return { root, require, identity, protection, admission: bootstrap.bundledRuntimeActivation(profileContext, root) };
+        return assets;
     }
-    function productAssets(name, packageVersion) {
+    function productAssets() {
         // Package generations share this owner's fixed installed product catalog.
-        return product ??= loadProduct(name, packageVersion).catch(error => { product = undefined; throw error; });
+        return product ??= loadProduct().catch(error => { product = undefined; throw error; });
     }
-    async function load(ref) {
-        const packageVersion = '0.4.0';
-        const { root, require, identity, protection, admission } = await productAssets(policyPackageName, packageVersion);
-        const selected = ref ?? identity.currentRuntime?.roles.schema;
-        if (closed)
-            throw Error('SCHEMA_RUNTIME_DISPOSED');
-        const binding = selected ? identity.runtimeComponents.get(selected.name + '\0' + selected.generation + '\0' + (selected.context ?? '')) : undefined;
-        const name = binding?.name ?? policyPackageName, historical = binding?.path !== undefined;
-        const specs = selected ? binding ? [binding] : [] : identity.packages.filter(spec => spec.name === name);
-        if (specs.length !== 1 || !binding && specs[0].version !== packageVersion
-            || binding && binding.factory !== 'schema-v4-shared-typescript') {
+    async function load({ require, identity, verify }, selected) {
+        const spec = identity.component(selected);
+        if (spec?.factory !== 'schema-v4-shared-typescript')
             throw Error('SCHEMA_RUNTIME_INVENTORY_OWNER_CHANGED');
-        }
-        const spec = specs[0];
-        const owned = fs.realpathSync(binding?.source ?? path.join(root, 'node_modules', name));
+        const { name } = spec, historical = spec.path !== undefined;
+        const owned = fs.realpathSync(spec.source);
         const metadataPath = fs.realpathSync(historical ? path.join(owned, 'package.json') : require.resolve(name + '/package.json'));
         if (metadataPath !== path.join(owned, 'package.json'))
             throw Error('SCHEMA_RUNTIME_PACKAGE_OWNER_CHANGED');
@@ -78,8 +67,7 @@ export function createRoleplayMvuSchemaAssetOwner(profileContext) {
         if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) {
             throw Error('SCHEMA_RUNTIME_ENTRY_OWNER_CHANGED');
         }
-        if (!binding || !admission?.owns(binding, owned))
-            protection.verifyProtectedPackage(owned, spec);
+        verify(spec, owned);
         const inventory = { name, version: spec.version, files: structuredClone(spec.files), generation: spec.generation };
         if (closed)
             throw Error('SCHEMA_RUNTIME_DISPOSED');
@@ -93,9 +81,9 @@ export function createRoleplayMvuSchemaAssetOwner(profileContext) {
             return inventory;
         };
         const module = await import(__rewriteRelativeImportExtension(pathToFileURL(entry).href));
-        if (binding && !binding.dependencies.typescript)
+        if (!spec.dependencies.typescript)
             throw Error('SCHEMA_RUNTIME_TYPESCRIPT_UNAVAILABLE');
-        const typescript = await typescriptAssets.get(binding?.dependencies.typescript);
+        const typescript = await typescriptAssets.get(spec.dependencies.typescript);
         if (closed)
             throw Error('SCHEMA_RUNTIME_DISPOSED');
         const loaded = await module.createMvuSchemaRuntimeV4({ verifyOwnedPackage: fixed => verifyOwnedPackage(fixed), typescript });
@@ -190,11 +178,16 @@ export function createRoleplayMvuSchemaAssetOwner(profileContext) {
     async function admitted(ref) {
         if (closed)
             throw Error('SCHEMA_RUNTIME_DISPOSED');
-        const selected = ref ?? (await productAssets(policyPackageName, '0.4.0')).identity.currentRuntime?.roles.schema;
-        const key = selected ? selected.name + '\0' + selected.generation + '\0' + (selected.context ?? '') : 'default';
+        const assets = await productAssets();
+        if (closed)
+            throw Error('SCHEMA_RUNTIME_DISPOSED');
+        const selected = ref ?? assets.identity.currentRuntime?.roles.schema;
+        if (!selected)
+            throw Error('SCHEMA_RUNTIME_INVENTORY_OWNER_CHANGED');
+        const key = selected.name + '\0' + selected.generation + '\0' + (selected.context ?? '');
         let pending = runtimes.get(key);
         if (!pending) {
-            pending = load(selected).then(actual => {
+            pending = load(assets, selected).then(actual => {
                 runtimesByIdentity.set(actual.executor.implementationKey, actual.executor);
                 return actual;
             }).catch(error => { runtimes.delete(key); throw error; });
@@ -223,7 +216,7 @@ export function createRoleplayMvuSchemaAssetOwner(profileContext) {
                 const known = runtimesByIdentity.get(implementationKey);
                 if (known)
                     return known;
-                const { identity } = await productAssets(policyPackageName, '0.4.0');
+                const { identity } = await productAssets();
                 const entry = identity.releasedRuntime?.schemas.find(row => recordSha256({
                     compiler: row.server.compiler, bridge: row.server.bridge, libraries: row.server.libraries,
                     runner: row.server.runner
