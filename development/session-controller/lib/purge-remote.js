@@ -1,11 +1,15 @@
 // Generated from runtime/alpha3/compat/session-controller/src/purge-remote.ts; edit the TypeScript source.
-import { z } from 'zod';
+import { literal, strictObject, string } from 'zod';
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info';
 const request = {
     mode: 'strict',
     typeSymbol: 'dsh-nexttavern-session-controller/types#SessionPurgeArchivedConversationRequest',
-    create: () => z.strictObject({ sessionId: z.string().min(1) }),
+    create: () => strictObject({ sessionId: string().min(1) }),
 };
+// The pinned Typert NamedInput takes the whole Zod namespace in its signature
+// but only calls strictObject to wrap the supplied codecs. Passing the namespace
+// would pull every locale and unrelated codec into the browser.
+const namedInputSchema = { strictObject };
 export const archivedConversationPurgeRemote = createTypertRemoteInfo({
     package: 'dsh-nexttavern-session-controller',
     methods: {
@@ -16,8 +20,8 @@ export const archivedConversationPurgeRemote = createTypertRemoteInfo({
             result: {
                 mode: 'strict',
                 typeSymbol: 'dsh-nexttavern-session-controller/types#SessionPurgeArchivedConversationValue',
-                create: () => z.strictObject({ ok: z.literal(true) }),
+                create: () => strictObject({ ok: literal(true) }),
             },
         },
     },
-}, z);
+}, namedInputSchema);

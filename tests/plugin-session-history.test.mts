@@ -1,4 +1,4 @@
-/** Actual alpha.6 Session and observations; no Harness or model calls. */
+/** Locked official Session observations and the maintained Native encoder. */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -19,7 +19,8 @@ const nativeHook=registerHooks({resolve(specifier,context,next){
   return next(specifier,context)
 }})
 after(()=>{nativeHook.deregister();nativePeers.close()})
-const {createSessionHistory,ensureSessionHistory,sessionEvents,sessionHistoryCut,sessionNativePrefixSha256}=
+const {createSessionHistory,ensureSessionHistory,sessionEvents,sessionHistoryCut,
+  sessionNativePrefixSha256,sessionNativeInputPrefixSha256}=
   await import('../lib/core/session-history.js')
 const {recordSha256,sha256}=await import('../lib/core/roleplay-data.js')
 const {foldSessionCalls}=await import('../lib/core/tavern-telemetry-fold.js')
@@ -149,6 +150,11 @@ test('native live baseline merges append during observation and freezes only req
     assert.equal(firstView.prefixSha256(last.length), undefined)
     assert.equal(firstView.nativeInputPrefixSha256(last.length),undefined)
     assert.equal(firstView.nativeInputPrefixSha256(),nativeInputSha256(first))
+    assert.equal(sessionNativeInputPrefixSha256(first),nativeInputSha256(first))
+    assert.equal(sessionNativeInputPrefixSha256(last,first.length),nativeInputSha256(first))
+    assert.equal(sessionNativeInputPrefixSha256(first,last.length),undefined,
+      'a previously materialized view cannot inherit a later append')
+    assert.equal(sessionNativeInputPrefixSha256([...last]),undefined,'a copy needs its own Native encoding')
     assert.deepEqual([...firstView.range()], first)
     assert.throws(() => [...firstView.range(0, last.length)], RangeError)
     const tail: unknown[] = []
@@ -403,6 +409,7 @@ test('loaded cuts explicitly snapshot plain arrays without Native prefix authori
   assert.equal(cut.prefixSha256(0), recordSha256([]))
   assert.equal(sessionNativePrefixSha256(cut.materialize(), [1]), undefined)
   assert.equal(cut.nativeInputPrefixSha256(),undefined)
+  assert.equal(sessionNativeInputPrefixSha256(cut.materialize()),undefined)
   assert.deepEqual([...cut.range()], events.slice(0, 1))
 })
 
@@ -421,6 +428,8 @@ test('a configured mount adds exact Native prefixes to an existing owner without
     session.append('turn/end',{turn:1,reason:{kind:'completed'}})
     assertNativePrefixes(session)
     assert.equal(original.nativeInputPrefixSha256(),undefined)
+    assert.equal(sessionNativeInputPrefixSha256(original.materialize()),undefined)
+    assert.equal(sessionNativeInputPrefixSha256(upgraded.materialize()),nativeInputSha256(upgraded.materialize()))
     assert.equal(upgraded.nativeInputPrefixSha256(session.seq),undefined)
     assert.equal(f.reads,1)
   }finally {await f.close()}

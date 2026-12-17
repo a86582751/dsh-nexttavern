@@ -184,7 +184,10 @@
     "Prepared roleplay cuts retain late edit/ownership records before the next turn; ordinary Remote forks keep the official completed-turn boundary",
     "Native inheritedEventCount/isSeeded metadata and the single Controller model-selection owner are preserved",
     "Owned package/client factory identity; no installed official files modified",
-    "Roleplay PNG intake preserves recognized standard card originals as native verbatim FileRefs before image normalization; ordinary images retain native image admission and upload alone never starts import."
+    "Roleplay PNG intake preserves recognized standard card originals as native verbatim FileRefs before image normalization; ordinary images retain native image admission and upload alone never starts import.",
+    "PNG chunk integrity checks use the CRC-32 implementation in node:zlib.",
+    "Respect opt-in content search and resolve Session visibility only for actual hits, including after a stale cursor restart.",
+    "Project the SessionManager pull state with the native list so a failed first pull can be retried without treating pending as empty."
   ],
   "formalForkSynchronized": false
 }

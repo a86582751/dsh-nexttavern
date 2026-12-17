@@ -38,6 +38,20 @@ test('root rejects mismatched inventories and restores native after a corrupted 
     fs.writeFileSync(inventory,accepted)
     await f.update([{id:'meter',config:{service:'entryProbe',value:'recovered'}}])
     assert.equal(f.ctx.get('entryProbe').value,'recovered')
+
+    const member=path.join(f.productDir,'node_modules/dsh-nexttavern-fixture-provider/index.mjs')
+    const bytes=fs.readFileSync(member)
+    try {
+      fs.appendFileSync(member,'\n// corrupted member\n')
+      await assert.rejects(f.update([{id:'meter',config:{service:'entryProbe',value:'bad-member'}}]),
+        causedBy('Protected package hash differs'))
+      assert.equal(f.active.get('entryProbe'),'official')
+      assert.equal(f.ctx.get('entryProbe').value,'recovered')
+      assert.equal(f.attempts.some(attempt=>attempt.owner==='owned'&&attempt.value==='bad-member'),false)
+    } finally {fs.writeFileSync(member,bytes)}
+    await f.update([{id:'meter',config:{service:'entryProbe',value:'repaired'}}])
+    assert.equal(f.active.get('entryProbe'),'owned')
+    assert.equal(f.ctx.get('entryProbe').value,'repaired')
   } finally {await f.close()}
 })
 

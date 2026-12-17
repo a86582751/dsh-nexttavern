@@ -45,7 +45,7 @@ export function owningGroupKey(
 export type SessionPendingInteractionStatus = 'approval' | 'plan-review' | 'question'
 type SessionStatuses = SessionStatusSnapshot
 
-function mainSessionId(list: SessionListState): SessionId | undefined {
+export function mainSessionId(list: SessionListState): SessionId | undefined {
   return Object.values(list.byId)
     .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
 }
@@ -114,6 +114,7 @@ export interface SearchResultNode {
 export interface SearchResultSet {
   items: readonly SearchResultNode[]
   hasMore: boolean
+  missingSessionIds: readonly SessionId[]
 }
 
 /** Viewing state consumed by the derivation. */
@@ -348,8 +349,8 @@ function groupByWorkspace(
   archivedFilter: ArchivedFilter,
   ungroupedOrder: readonly string[] | undefined,
   presentationGroups: readonly PresentationGroup[] | undefined,
+  current: SessionId | undefined,
 ): Group[] {
-  const current = mainSessionId(list)
   const groups: Group[] = []
   const accounted = new Map<SessionId, 'presentation' | 'workspace'>()
   const presented: Group[] = []
@@ -472,7 +473,9 @@ export function deriveGroups(
     ? undefined
     : owningGroupKey(workspaces, current, view.presentationGroups)
   const groups: GroupNode[] = []
-  for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder, view.presentationGroups)) {
+  const grouped = groupByWorkspace(list, workspaces, archived, rowState.archivedFilter,
+    view.ungroupedOrder, view.presentationGroups, current)
+  for (const g of grouped) {
     const expanded = expandedGroups.has(g.key)
     groups.push({
       key: g.key,
@@ -576,10 +579,8 @@ export function deriveSearchResults(
   presentationGroups?: readonly PresentationGroup[],
 ): SearchResultSet {
   const q = query.trim().toLowerCase()
-  if (q === '') return { items: [], hasMore: false }
+  if (q === '') return { items: [], hasMore: false, missingSessionIds: [] }
   const archived = new Set(archivedSessionIds)
-  const current = mainSessionId(list)
-
   const workspaceBySession = new Map<SessionId, string>()
   for (const group of presentationGroups ?? []) {
     for (const id of group.sessionIds) {
@@ -598,22 +599,19 @@ export function deriveSearchResults(
     if (!contentBySession.has(item.sessionId)) contentBySession.set(item.sessionId, item)
   }
 
-  const local: SessionSummary[] = []
+  const local: SessionId[] = []
   for (const id of list.ids) {
     const summary = list.byId[id]
     // Blank placeholders never match a query (their canonical title displays
     // localized, so matching it would tie search to one language).
-    if (summary === undefined || summary.blank || !sessionVisible(summary, current, archived, archivedFilter)) continue
+    if (summary === undefined || !sessionVisible(summary, undefined, archived, archivedFilter)) continue
     if (
       sessionTitle(summary).toLowerCase().includes(q)
       || labelOf(summary).toLowerCase().includes(q)
     ) {
-      local.push(summary)
+      local.push(id)
     }
   }
-  const localById = new Map(local.map(summary => [summary.id, summary]))
-  const orderedLocal = orderByRecency(local.map(summary => summary.id), list.byId)
-    .map(id => localById.get(id) as SessionSummary)
 
   const ordered: SessionSummary[] = []
   const included = new Set<SessionId>()
@@ -622,10 +620,17 @@ export function deriveSearchResults(
     included.add(summary.id)
     ordered.push(summary)
   }
-  for (const summary of orderedLocal) include(summary)
-  for (const item of content.items) {
-    const summary = list.byId[item.sessionId]
-    if (summary !== undefined && !summary.blank && sessionVisible(summary, current, archived, archivedFilter)) include(summary)
+  for (const id of orderByRecency(local, list.byId)) include(list.byId[id]!)
+  const missingSessionIds: SessionId[] = []
+  let hasMore = content.hasMore
+  for (const id of contentBySession.keys()) {
+    const summary = list.byId[id]
+    if (!summary) {
+      // Only confirmed visible predecessors consume space. Earlier gaps
+      // could be archived, so they cannot rule out a later content hit.
+      if (ordered.length < limit) missingSessionIds.push(id)
+      else hasMore = true
+    } else if (sessionVisible(summary, undefined, archived, archivedFilter)) include(summary)
   }
 
   return {
@@ -647,7 +652,8 @@ export function deriveSearchResults(
         ...match === undefined ? {} : { snippet: match.snippet },
       }
     }),
-    hasMore: content.hasMore || ordered.length > limit,
+    hasMore: hasMore || ordered.length > limit,
+    missingSessionIds,
   }
 }
 

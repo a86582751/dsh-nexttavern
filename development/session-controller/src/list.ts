@@ -176,12 +176,7 @@ export class ApiSessionList {
       )
     }
     try {
-      const visible = await provider.listSessions(signal)
-      signal.throwIfAborted()
-      const visibleIds = new Set(visible
-        .filter(record => record.header.cwd !== undefined)
-        .map(record => record.header.id))
-      if (visibleIds.size === 0) return { items: [], hasMore: false }
+      let visibleIds: Set<SessionId> | undefined
       const authorized: SessionSearchItem[] = []
       const acceptedIds = new Set<SessionId>()
       const seenCursors = new Set<SessionSearchCursor>()
@@ -210,6 +205,11 @@ export class ApiSessionList {
           signal.throwIfAborted()
         } catch (error: unknown) {
           signal.throwIfAborted()
+          // Full-text search is opt-in. A title-only desktop still has
+          // working local matches, without a Host content page to merge.
+          if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SEARCH_DISABLED') {
+            return { items: [], hasMore: false }
+          }
           if (requestedCursor === undefined
             && error instanceof SessionQueryError
             && error.code === 'SESSION_QUERY_INVALID_LIMIT'
@@ -223,6 +223,7 @@ export class ApiSessionList {
             authorized.length = 0
             acceptedIds.clear()
             seenCursors.clear()
+            visibleIds = undefined
             cursor = undefined
             continue
           }
@@ -231,9 +232,19 @@ export class ApiSessionList {
         if (page.items.length > requestedLimit) {
           throw new Error(`session search provider returned ${String(page.items.length)} items; maximum is ${String(requestedLimit)}`)
         }
+        // Only hits need a visibility snapshot. Listing here avoids walking
+        // the entire Session store on disabled or empty searches.
+        if (page.items.length && !visibleIds) {
+          const visible = await provider.listSessions(signal)
+          signal.throwIfAborted()
+          visibleIds = new Set(visible
+            .filter(record => record.header.cwd !== undefined)
+            .map(record => record.header.id))
+          if (visibleIds.size === 0) return { items: [], hasMore: false }
+        }
         for (const hit of page.items) {
           if (authorized.length > SESSION_SEARCH_RESULT_LIMIT) continue
-          if (!visibleIds.has(hit.header.id)
+          if (!visibleIds?.has(hit.header.id)
             || hit.bestMatch.sessionId !== hit.header.id
             || hit.bestMatch.surface !== 'current'
             || !MESSAGE_TYPES.has(hit.bestMatch.type)

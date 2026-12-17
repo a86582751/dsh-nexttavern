@@ -48,6 +48,7 @@ class SingleJsonUnit {
     state;
     onClose;
     closed = false;
+    unusable;
     /** In-flight publishes; close() drains them before releasing the unit. */
     inFlight = new Set();
     constructor(descriptor, path, state, onClose) {
@@ -130,6 +131,8 @@ class SingleJsonUnit {
         if (this.closed) {
             throw new StorageError('closed', `unit '${this.descriptor.name}' is closed`);
         }
+        if (this.unusable)
+            throw this.unusable;
     }
     /* jscpd:ignore-end */
     records(table) {
@@ -144,7 +147,10 @@ class SingleJsonUnit {
         this.inFlight.add(write);
         // Swallow only on the tracking branch: the caller still awaits `write`
         // itself, so rejections stay observed exactly once.
-        write.catch(() => { }).finally(() => this.inFlight.delete(write));
+        write.catch((error) => {
+            if (error instanceof StorageError && error.code === 'unknown-state')
+                this.unusable = error;
+        }).finally(() => this.inFlight.delete(write));
         return write;
     }
 }

@@ -20,7 +20,7 @@ import type { SessionReferenceSource } from '../index.js'
 import { createScope, scopeIdentityOf, scopeOf as scopeTagOf } from '../scope.js'
 import { SessionManager } from './manager.js'
 import type { SessionRemotes } from './remotes.js'
-import type { SessionListPhase, SessionSearchResultItem, SessionProjectionSnapshot } from './manager.js'
+import type { SessionListPhase, SessionListSnapshot, SessionSearchResultItem, SessionProjectionSnapshot } from './manager.js'
 import type { Session } from './session.js'
 
 /** Session list row projected from the host list RPC plus live stream increments. */
@@ -59,6 +59,8 @@ export interface SessionListState {
   byId: Record<SessionId, SessionSummary>
   /** Arrival lifecycle projected 1:1 from the manager snapshot (see SessionListPhase): empty-with-ready means "truly no sessions". */
   phase: SessionListPhase
+  /** The same pending phase covers both an outstanding first pull and one that failed. */
+  pullState: SessionListSnapshot['state']
   /** Shared projection values and explicit-read state, including unopened Sessions. */
   projectionsBySession: Readonly<Record<SessionId, SessionProjectionSnapshot>>
 }
@@ -257,7 +259,7 @@ export class ClientSessions implements ISessions {
   ) {
     this.manager = new SessionManager(remote)
     this.list = createSnapshotStore<SessionListState>({
-      ids: [], byId: {}, phase: 'pending', projectionsBySession: {},
+      ids: [], byId: {}, phase: 'pending', pullState: 'idle', projectionsBySession: {},
     })
     const disposeManagerProjection = this.manager.subscribe(() => { this.projectList() })
     rootCtx.effect(() => async () => {
@@ -609,7 +611,7 @@ export class ClientSessions implements ISessions {
   private projectList(): void {
     const previousById = this.list.getSnapshot().byId
     const {
-      items, phase, projectionsBySession,
+      items, phase, state: pullState, projectionsBySession,
     } = this.manager.getListSnapshot()
     const ids: SessionId[] = []
     const byId: Record<SessionId, SessionSummary> = {}
@@ -676,7 +678,7 @@ export class ClientSessions implements ISessions {
         ...(title === undefined ? {} : { title, displayTitle: title }),
       }
     }
-    this.list.set({ ids, byId, phase, projectionsBySession })
+    this.list.set({ ids, byId, phase, pullState, projectionsBySession })
   }
 
   private startScopeDrop(

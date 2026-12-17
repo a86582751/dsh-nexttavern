@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto'
+import {crc32} from 'node:zlib'
 import type {AttachmentAdmissionPart, FileAttachmentRef, ImageAttachmentRef, SaveImageAttachment,
   StoredImageAttachment} from '@deepseek-ai/dsh-attachment'
 
@@ -10,18 +11,21 @@ export class CardPngIntakeError extends Error {
   readonly code = 'CARD_PNG_INVALID'
 }
 function fail(reason:string):never {throw new CardPngIntakeError(`角色卡 PNG：${reason}`)}
-function crc(bytes:Uint8Array):number {
-  let value = 0xffffffff
-  for (const byte of bytes) {
-    value ^= byte
-    for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0)
-  }
-  return (value ^ 0xffffffff) >>> 0
-}
 function canonicalBase64(value:string,limit:number):Buffer {
-  if (!value || value.length % 4 !== 0 || value.length > Math.ceil(limit / 3) * 4) fail('编码无效或大小超限')
+  const length = value.length
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
+  const size = length / 4 * 3 - padding
+  // Node accepts URL-safe digits and truncates wide characters. For ASCII
+  // input with those aliases excluded, a skipped digit or an early '='
+  // always shortens the decoded output. The last digit also needs zero pad bits.
+  if (!length || length % 4 || size > limit || value.includes('-') || value.includes('_')
+    || Buffer.byteLength(value) !== length) fail('编码无效或大小超限')
+  if (padding) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+    if (alphabet.indexOf(value[length - padding - 1]!) & (padding === 2 ? 15 : 3)) fail('编码无效或大小超限')
+  }
   const bytes = Buffer.from(value,'base64')
-  if (bytes.length > limit || bytes.toString('base64') !== value) fail('编码无效或大小超限')
+  if (bytes.length !== size) fail('编码无效或大小超限')
   return bytes
 }
 function validateMetadata(bytes:Buffer,key:string):void {
@@ -94,7 +98,7 @@ export function classifyCardPng(data:Uint8Array):'ordinary-image' | 'card-png' {
   if (!image || !ended) reject('缺少图像数据或结束块')
   if (invalid) fail(invalid)
   for (const {start,end} of frames) {
-    if (crc(bytes.subarray(start + 4,end - 4)) !== bytes.readUInt32BE(end - 4)) fail('数据块校验失败')
+    if (crc32(bytes.subarray(start + 4,end - 4)) !== bytes.readUInt32BE(end - 4)) fail('数据块校验失败')
   }
   for (const [key,payload] of cards) cards.set(key,canonicalBase64(payload.toString('latin1'),LIMITS.jsonBytes))
   const key = cards.has('ccv3') ? 'ccv3' : 'chara'
@@ -109,14 +113,14 @@ interface OriginalStore {
 }
 /** Keep one submitted attachment at one position, including mixed image/file messages. */
 export async function prepareCardPngIntake(content:readonly AttachmentAdmissionPart[], store:OriginalStore) {
-  const originals = new Map<number,{data:Buffer;name:string;sha256:string}>()
+  const originals = new Map<number,{data:Uint8Array;name:string;sha256:string}>()
   let hasImage = false
   for (const [index, part] of content.entries()) {
     if (part.type !== 'image') continue
     const metadata = 'attachment' in part ? part.attachment : part
     if (metadata.mediaType !== 'image/png') {hasImage = true;continue}
     const data = 'attachment' in part
-      ? Buffer.from((await store.readImage(part.attachment)).data)
+      ? (await store.readImage(part.attachment)).data
       : canonicalBase64(part.data,LIMITS.bytes)
     if (classifyCardPng(data) === 'ordinary-image') {hasImage = true;continue}
     // Display names are sanitized by the public file store. The extension is

@@ -170,6 +170,10 @@ class ScopedTable {
             return;
         return row.version ??= {};
     }
+    hasVersion(key, version) {
+        this.host.assertReadable();
+        return this.rows.get(key)?.version === version;
+    }
     keys() {
         this.host.assertReadable();
         return [...this.rows.keys()][Symbol.iterator]();

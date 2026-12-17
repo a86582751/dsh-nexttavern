@@ -164,7 +164,7 @@ export class ClientSessions {
         this.rootCtx = rootCtx;
         this.manager = new SessionManager(remote);
         this.list = createSnapshotStore({
-            ids: [], byId: {}, phase: 'pending', projectionsBySession: {},
+            ids: [], byId: {}, phase: 'pending', pullState: 'idle', projectionsBySession: {},
         });
         const disposeManagerProjection = this.manager.subscribe(() => { this.projectList(); });
         rootCtx.effect(() => async () => {
@@ -491,7 +491,7 @@ export class ClientSessions {
     /** Project the manager's list snapshot into the store (title derivation is display-only). */
     projectList() {
         const previousById = this.list.getSnapshot().byId;
-        const { items, phase, projectionsBySession, } = this.manager.getListSnapshot();
+        const { items, phase, state: pullState, projectionsBySession, } = this.manager.getListSnapshot();
         const ids = [];
         const byId = {};
         for (const entry of items) {
@@ -560,7 +560,7 @@ export class ClientSessions {
                 ...(title === undefined ? {} : { title, displayTitle: title }),
             };
         }
-        this.list.set({ ids, byId, phase, projectionsBySession });
+        this.list.set({ ids, byId, phase, pullState, projectionsBySession });
     }
     startScopeDrop(id, record, disposeFiber = true, sessionDisposal = this.manager.drop(id, record.session)) {
         const drop = this.dropScope(record, disposeFiber, sessionDisposal);

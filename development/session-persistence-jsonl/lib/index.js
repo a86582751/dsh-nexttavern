@@ -113,6 +113,50 @@ function ownedStoredCut(stored) {
     returnedStoredCuts.set(result, stored);
     return result;
 }
+// Keep the number of open handles and Zstd decoders independent of the size
+// of the catalog. Drain each batch before propagating a failure or cancellation
+// so the caller can close the backend without leaving file reads in flight.
+const SESSION_LIST_BATCH_SIZE = 8;
+async function* readSessionFiles(items, read) {
+    for (let start = 0; start < items.length; start += SESSION_LIST_BATCH_SIZE) {
+        const batch = items.slice(start, start + SESSION_LIST_BATCH_SIZE);
+        for (const result of await Promise.allSettled(batch.map(read))) {
+            if (result.status === 'rejected')
+                throw result.reason;
+            yield result.value;
+        }
+    }
+}
+async function sessionFileMetadata(path, signal) {
+    signal?.throwIfAborted();
+    try {
+        const identity = await stat(path, { bigint: true });
+        signal?.throwIfAborted();
+        return { revision: fileRevision(identity), sizeBytes: Number(identity.size) };
+    }
+    catch (error) {
+        signal?.throwIfAborted();
+        if (!isENOENT(error))
+            throw error;
+        return undefined;
+    }
+}
+/** Historical events depend on every selected file, even those with unreadable headers.
+ * Use the very same observation for the corpus hash and the individual row revisions. */
+async function observeCatalog(paths, includeHistory, signal) {
+    const files = new Map();
+    const hash = includeHistory ? createHash('sha256') : undefined;
+    if (hash)
+        paths.sort();
+    const observed = readSessionFiles(paths, async (path) => ({ path, file: await sessionFileMetadata(path, signal) }));
+    for await (const { path, file } of observed) {
+        if (file)
+            files.set(path, file);
+        hash?.update(JSON.stringify([path, file?.revision ?? 'missing']));
+    }
+    signal?.throwIfAborted();
+    return { files, corpusRevision: hash?.digest('hex') };
+}
 function isSessionGenerationArtifact(name) {
     const generation = name.replace(/\.[a-f0-9]{12}\.tmp$/, '');
     return parseGenerationLogFilename(generation, 'none') !== undefined
@@ -459,23 +503,16 @@ class JsonlSessionPersistence extends SessionPersistence {
         const header = await this.readGenerationHeader(selected, id, options?.signal);
         if (header === undefined)
             return undefined;
-        try {
-            const identity = await stat(selected.sourcePath, { bigint: true });
-            options?.signal?.throwIfAborted();
-            return {
-                header,
-                revision: selected.sourceVersion < SESSION_FORMAT_VERSION
-                    ? SessionPersistenceRevision(`${fileRevision(identity)}:${await this.historicalCorpusRevision(options?.signal)}`)
-                    : fileRevision(identity),
-                sizeBytes: Number(identity.size),
-            };
-        }
-        catch (error) {
-            options?.signal?.throwIfAborted();
-            if (isENOENT(error))
+        if (selected.sourceVersion < SESSION_FORMAT_VERSION) {
+            const sources = await this.listGenerations(options?.signal);
+            const { files, corpusRevision } = await observeCatalog(sources.map(source => source.sourcePath), true, options?.signal);
+            const file = files.get(selected.sourcePath);
+            if (!file)
                 return undefined;
-            throw error;
+            return { header, sizeBytes: file.sizeBytes, revision: SessionPersistenceRevision(`${file.revision}:${corpusRevision}`) };
         }
+        const file = await sessionFileMetadata(selected.sourcePath, options?.signal);
+        return file && { header, ...file };
     }
     /**
      * List every stored session visible to this process: materialized artifacts
@@ -486,38 +523,25 @@ class JsonlSessionPersistence extends SessionPersistence {
     async list(options) {
         const signal = options?.signal;
         const snapshots = [];
-        const listed = new Set();
         // Snapshot pending entries BEFORE scanning storage: a session whose first
         // append lands mid-scan is then still in this snapshot (its artifact may
         // predate the scan), so create-to-list visibility never has a hole.
-        const pending = [...this.tracker.pendingEntries()];
-        const artifacts = await this.listArtifacts(signal);
-        const corpusRevision = artifacts.some(artifact => artifact.sourceVersion < SESSION_FORMAT_VERSION)
-            ? await this.historicalCorpusRevision(signal) : undefined;
-        for (const artifact of artifacts) {
-            signal?.throwIfAborted();
-            try {
-                const identity = await stat(artifact.path, { bigint: true });
-                signal?.throwIfAborted();
-                listed.add(artifact.header.id);
-                snapshots.push({
-                    header: artifact.header,
-                    revision: artifact.sourceVersion < SESSION_FORMAT_VERSION
-                        ? SessionPersistenceRevision(`${fileRevision(identity)}:${corpusRevision}`)
-                        : fileRevision(identity),
-                    sizeBytes: Number(identity.size),
-                });
-            }
-            catch (error) {
-                signal?.throwIfAborted();
-                if (!isENOENT(error))
-                    throw error;
-            }
+        const pending = new Map(this.tracker.pendingEntries());
+        const { sources, artifacts } = await this.listArtifacts(signal);
+        const hasHistory = artifacts.some(artifact => artifact.sourceVersion < SESSION_FORMAT_VERSION);
+        const paths = hasHistory ? sources.map(source => source.sourcePath) : artifacts.map(artifact => artifact.path);
+        const { files, corpusRevision } = await observeCatalog(paths, hasHistory, signal);
+        for (const { header, path, sourceVersion } of artifacts) {
+            const file = files.get(path);
+            if (!file)
+                continue;
+            const revision = sourceVersion < SESSION_FORMAT_VERSION
+                ? SessionPersistenceRevision(`${file.revision}:${corpusRevision}`) : file.revision;
+            pending.delete(header.id);
+            snapshots.push({ header, revision, sizeBytes: file.sizeBytes });
         }
-        for (const [id, entry] of pending) {
-            if (!listed.has(id))
-                snapshots.push({ header: entry.header, revision: entry.revision });
-        }
+        for (const entry of pending.values())
+            snapshots.push({ header: entry.header, revision: entry.revision });
         signal?.throwIfAborted();
         return snapshots;
     }
@@ -617,7 +641,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         let prepared;
         let validateRelatedSources;
         try {
-            const children = async () => (await this.listArtifacts(signal))
+            const children = async () => (await this.listArtifacts(signal)).artifacts
                 .filter(source => source.header.origin === 'subagent' && source.header.parentSession === id);
             const sources = await children();
             const related = await prepareCatalogFacts(id, sources, this.compression, signal);
@@ -1025,64 +1049,50 @@ class JsonlSessionPersistence extends SessionPersistence {
     /** Enumerate selected physical generations without interpreting their headers or bodies. */
     async listGenerations(signal) {
         const sources = [];
+        // A complete directory scan already checks the root's encoding. Only the
+        // first such scan also examines tombstoned directories for mixed encodings.
+        const firstScan = this.rootEncodingCheck === undefined;
+        if (this.rootEncodingCheck)
+            await this.rootEncodingCheck;
         for (const project of await this.listProjectDirs(signal)) {
-            for (const dir of await this.listSessionDirs(project, signal)) {
-                signal?.throwIfAborted();
-                const selected = await this.resolveGenerationInDirectory(dir, signal);
+            const dirs = await this.listSessionDirs(project, signal);
+            for await (const selected of readSessionFiles(dirs, dir => this.resolveGenerationInDirectory(dir, signal, firstScan))) {
                 if (selected !== undefined && selected !== 'purged')
                     sources.push(selected);
             }
         }
+        this.rootEncodingCheck ??= Promise.resolve();
         return sources;
     }
-    /** Historical logical events depend on the corpus, including members with unreadable headers. */
-    async historicalCorpusRevision(signal) {
-        const paths = (await this.listGenerations(signal)).map(source => source.sourcePath).sort();
-        const hash = createHash('sha256');
-        for (const path of paths) {
-            signal?.throwIfAborted();
-            let revision;
-            try {
-                revision = fileRevision(await stat(path, { bigint: true }));
-            }
-            catch (error) {
-                if (!isENOENT(error))
-                    throw error;
-                revision = 'missing';
-            }
-            hash.update(JSON.stringify([path, revision]));
-        }
-        signal?.throwIfAborted();
-        return hash.digest('hex');
-    }
     async listArtifacts(signal) {
-        signal?.throwIfAborted();
-        await this.ensureRootEncoding();
-        signal?.throwIfAborted();
+        const sources = await this.listGenerations(signal);
         const artifacts = [];
         const ids = new Set();
-        for (const selected of await this.listGenerations(signal)) {
-            signal?.throwIfAborted();
-            let header;
+        const rows = readSessionFiles(sources, async (selected) => {
             try {
-                header = await this.readGenerationHeader(selected, undefined, signal);
+                const header = await this.readGenerationHeader(selected, undefined, signal);
+                if (header)
+                    return { header, path: selected.sourcePath, sourceVersion: selected.sourceVersion };
             }
             catch (error) {
                 if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError)
-                    continue;
+                    return undefined;
                 throw error;
             }
-            if (header === undefined) {
+            return undefined;
+        });
+        for await (const row of rows) {
+            if (!row)
                 continue;
-            }
+            const { header } = row;
             if (ids.has(header.id)) {
                 throw new Error(`duplicate JSONL session id "${header.id}" appears in multiple project directories`);
             }
             ids.add(header.id);
-            artifacts.push({ header, path: selected.sourcePath, sourceVersion: selected.sourceVersion });
+            artifacts.push(row);
         }
         signal?.throwIfAborted();
-        return artifacts;
+        return { sources, artifacts };
     }
     /** Read and translate one selected generation header without inspecting its body. */
     async readGenerationHeader(selected, expectedId, signal) {
@@ -1358,8 +1368,9 @@ class JsonlSessionPersistence extends SessionPersistence {
                 const slice = buf.subarray(0, bytesRead);
                 const nl = slice.indexOf(0x0a);
                 if (nl !== -1) {
+                    if (!chunks.length)
+                        return slice.toString('utf8', 0, nl);
                     chunks.push(slice.subarray(0, nl));
-                    signal?.throwIfAborted();
                     return Buffer.concat(chunks).toString('utf8');
                 }
                 chunks.push(Buffer.from(slice));
@@ -1374,18 +1385,15 @@ class JsonlSessionPersistence extends SessionPersistence {
         signal?.throwIfAborted();
         const handle = await open(path, 'r');
         try {
-            signal?.throwIfAborted();
-            let content = Buffer.alloc(0);
-            const chunk = Buffer.alloc(8192);
+            let content;
             for (;;) {
-                signal?.throwIfAborted();
+                const chunk = Buffer.allocUnsafe(8192);
                 const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
                 signal?.throwIfAborted();
                 if (bytesRead === 0)
                     return undefined;
-                signal?.throwIfAborted();
-                content = Buffer.concat([content, chunk.subarray(0, bytesRead)]);
-                signal?.throwIfAborted();
+                const bytes = chunk.subarray(0, bytesRead);
+                content = content ? Buffer.concat([content, bytes]) : bytes;
                 try {
                     const first = scanZstdFrames(content, 1).frames[0];
                     if (first === undefined)
@@ -1408,7 +1416,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         }
     }
     /** Select the numerically highest canonical generation in one Session directory. */
-    async resolveGenerationInDirectory(dir, signal) {
+    async resolveGenerationInDirectory(dir, signal, checkPurgedEncoding = false) {
         signal?.throwIfAborted();
         let entries;
         try {
@@ -1424,7 +1432,8 @@ class JsonlSessionPersistence extends SessionPersistence {
         if (marker) {
             if (!marker.isFile())
                 throw new Error('SESSION_PURGE_MARKER_INVALID');
-            return 'purged';
+            if (!checkPurgedEncoding)
+                return 'purged';
         }
         const generations = [];
         const opposite = [];
@@ -1440,6 +1449,8 @@ class JsonlSessionPersistence extends SessionPersistence {
         }
         if (opposite.length > 0)
             throw this.encodingMismatch(opposite[0]);
+        if (marker)
+            return 'purged';
         const latest = generations.sort((left, right) => right.version - left.version)[0];
         if (latest === undefined)
             return undefined;
@@ -1560,8 +1571,8 @@ class JsonlSessionPersistence extends SessionPersistence {
     }
     async checkRootEncoding() {
         for (const project of await this.listProjectDirs()) {
-            for (const dir of await this.listSessionDirs(project)) {
-                const incompatible = await this.findOppositeGenerationInDirectory(dir);
+            const dirs = await this.listSessionDirs(project);
+            for await (const incompatible of readSessionFiles(dirs, dir => this.findOppositeGenerationInDirectory(dir))) {
                 if (incompatible !== undefined)
                     throw this.encodingMismatch(incompatible);
             }

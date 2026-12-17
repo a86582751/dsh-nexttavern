@@ -1,5 +1,6 @@
 /** Real alpha.7 Include and product entry; tiny providers, never a Harness install. */
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import {createRequire} from 'node:module'
@@ -73,15 +74,13 @@ async function prepareFixture(root: string, options: FixtureOptions) {
     fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value)+'\n')
   }
   const productDir = path.join(dir, 'node_modules/dsh-nexttavern')
+  const ownedName = options.inventory ? 'dsh-nexttavern-fixture-provider' : 'fixture-owned-provider'
   write(path.join(productDir, 'package.json'), {name: 'dsh-nexttavern', version: '0.0.0-fixture',
-    ...(options.inventory ? {bundleDependencies: [], dependencies:{}} : {}),
+    ...(options.inventory ? {bundleDependencies: [ownedName], dependencies:{[ownedName]:'0.0.0-fixture'}} : {}),
     type: 'module', exports: {'.': './lib/operations/nexttavern-entry.mjs',
       './entry-policy': './lib/operations/nexttavern-entry-policy.mjs',
       ...(options.hostMode ? {'./host':'./host.mjs','./client':'./client.js'} : {})},
     dsh: {bundle: {patch: './patch.json'}, ...(options.hostMode ? {client:{platform:'web',inject:[]}} : {})}})
-  if(options.inventory) write(path.join(productDir,'nexttavern.dependencies.json'), {
-    schemaVersion:1,productVersion:options.inventory==='valid'?'0.0.0-fixture':'wrong-version',packages:[],
-  })
   if(options.hostMode) {
     write(path.join(productDir,'client.js'), 'window.__ModuleLoader__.load({id:"dsh-nexttavern",factory:()=>({})});')
     write(path.join(productDir,'host.mjs'), `
@@ -137,7 +136,7 @@ async function prepareFixture(root: string, options: FixtureOptions) {
     const client = path.join(pkg, 'client.js')
     const metadata = path.join(pkg, 'package.json')
     write(metadata, {name, type: 'module', version: '0.0.0-fixture',
-      exports: {'.': './index.mjs', './client': './client.js'},
+      exports: {'.': './index.mjs', './client': './client.js', './package.json':'./package.json'},
       dsh: {client: {platform: 'web', inject: []}}})
     const self = JSON.stringify(owner)
     // The settings fixture gives the provider the shape a replaced package
@@ -163,8 +162,18 @@ async function prepareFixture(root: string, options: FixtureOptions) {
     return pathToFileURL(host).href
   }
   const original = custom?.original ?? provider('fixture-official-provider', 'official')
-  if (!custom) provider('fixture-owned-provider', 'owned')
-  const replacement = custom?.replacement ?? 'fixture-owned-provider'
+  if (!custom) provider(ownedName, 'owned')
+  const replacement = custom?.replacement ?? ownedName
+  if (options.inventory) {
+    const directory = path.join(productDir, 'node_modules', ownedName)
+    const files = fs.readdirSync(directory).map(file => ({
+      path: file, sha256: createHash('sha256').update(fs.readFileSync(path.join(directory, file))).digest('hex'),
+    }))
+    write(path.join(productDir, 'nexttavern.dependencies.json'), {
+      schemaVersion: 1, productVersion: options.inventory === 'valid' ? '0.0.0-fixture' : 'wrong-version',
+      packages: [{name: ownedName, version: '0.0.0-fixture', files}],
+    })
+  }
   const lateNative = path.join(dir, 'late-native.mjs')
   const lateConsumer = path.join(productDir, 'late-consumer.mjs')
   if (options.lateNativeDependency) {

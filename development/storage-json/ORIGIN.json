@@ -35,7 +35,9 @@
   },
   "maintainedChanges": [
     "Relative ESM import specifiers target generated .js modules.",
-    "Per-record cold-load reads and per-table loadAll traversal run sequentially."
+    "Per-record cold-load reads and per-table loadAll traversal run sequentially.",
+    "The product-owned scoped domain uses indexed reads, committed row versions and atomic retention of immutable files.",
+    "Per-record writes create missing parents on demand. Roleplay records use one-space indentation."
   ],
   "synchronization": "Maintained compatibility fork; source hashes above identify upstream files, not the modified local files."
 }

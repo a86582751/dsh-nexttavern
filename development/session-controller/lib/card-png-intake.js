@@ -1,5 +1,6 @@
 // Generated from runtime/alpha3/compat/session-controller/src/card-png-intake.ts; edit the TypeScript source.
 import { createHash } from 'node:crypto';
+import { crc32 } from 'node:zlib';
 // Intake only distinguishes card metadata from ordinary imagery. The existing
 // card importer remains the sole owner of parsing, projection and activation.
 const LIMITS = { bytes: 20_000_000, jsonBytes: 5_000_000, chunks: 4096, pixels: 16_777_216 };
@@ -8,20 +9,23 @@ export class CardPngIntakeError extends Error {
     code = 'CARD_PNG_INVALID';
 }
 function fail(reason) { throw new CardPngIntakeError(`角色卡 PNG：${reason}`); }
-function crc(bytes) {
-    let value = 0xffffffff;
-    for (const byte of bytes) {
-        value ^= byte;
-        for (let bit = 0; bit < 8; bit++)
-            value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
-    }
-    return (value ^ 0xffffffff) >>> 0;
-}
 function canonicalBase64(value, limit) {
-    if (!value || value.length % 4 !== 0 || value.length > Math.ceil(limit / 3) * 4)
+    const length = value.length;
+    const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+    const size = length / 4 * 3 - padding;
+    // Node accepts URL-safe digits and truncates wide characters. For ASCII
+    // input with those aliases excluded, a skipped digit or an early '='
+    // always shortens the decoded output. The last digit also needs zero pad bits.
+    if (!length || length % 4 || size > limit || value.includes('-') || value.includes('_')
+        || Buffer.byteLength(value) !== length)
         fail('编码无效或大小超限');
+    if (padding) {
+        const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        if (alphabet.indexOf(value[length - padding - 1]) & (padding === 2 ? 15 : 3))
+            fail('编码无效或大小超限');
+    }
     const bytes = Buffer.from(value, 'base64');
-    if (bytes.length > limit || bytes.toString('base64') !== value)
+    if (bytes.length !== size)
         fail('编码无效或大小超限');
     return bytes;
 }
@@ -119,7 +123,7 @@ export function classifyCardPng(data) {
     if (invalid)
         fail(invalid);
     for (const { start, end } of frames) {
-        if (crc(bytes.subarray(start + 4, end - 4)) !== bytes.readUInt32BE(end - 4))
+        if (crc32(bytes.subarray(start + 4, end - 4)) !== bytes.readUInt32BE(end - 4))
             fail('数据块校验失败');
     }
     for (const [key, payload] of cards)
@@ -141,7 +145,7 @@ export async function prepareCardPngIntake(content, store) {
             continue;
         }
         const data = 'attachment' in part
-            ? Buffer.from((await store.readImage(part.attachment)).data)
+            ? (await store.readImage(part.attachment)).data
             : canonicalBase64(part.data, LIMITS.bytes);
         if (classifyCardPng(data) === 'ordinary-image') {
             hasImage = true;

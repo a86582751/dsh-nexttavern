@@ -127,9 +127,16 @@ const validRef = (ref) => ref != null && typeof ref.sessionId === 'string'
 export function inspectNativeInboxHistory(sessionId, events, inheritedBoundary = Number.NaN) {
     return createNativeInboxHistoryOwner(sessionId, events, inheritedBoundary).history;
 }
+/** Cold DATA only. Emit at each actual close, before later appends can
+ * change ownership. These historical receipts grant no latest-turn resume. */
+export function inspectNativeClosedInputReceipts(sessionId, events, inheritedBoundary) {
+    const receipts = new Map();
+    createNativeInboxHistoryOwner(sessionId, events, inheritedBoundary, receipts);
+    return receipts;
+}
 /** Inbox owns this fold over one actual Session's immutable append-only log.
  * The standalone inspector above still creates an independent cold view. */
-export function createNativeInboxHistoryOwner(sessionId, events, inheritedBoundary) {
+export function createNativeInboxHistoryOwner(sessionId, events, inheritedBoundary, closedReceipts) {
     const queues = { 'next-turn': [], 'next-step': [] };
     const entries = new Map(), turns = new Map();
     const entriesByMessageId = new Map();
@@ -287,8 +294,6 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
             }
         }
     };
-    for (const event of events)
-        append(event);
     const sameRefs = (left, right) => nativeInputSha256(left) === nativeInputSha256(right);
     const proofAt = (startSeq, requireStep = true) => {
         const linked = linkedTurns.get(startSeq), marker = linked?.marker;
@@ -366,6 +371,9 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
         if (!proof || proof.receipt.workSha256 !== workSha256 || !sameRefs(proof.receipt.refs, refs)) {
             return { status: 'unknown', code: 'INPUT_LINK_HISTORY_UNKNOWN' };
         }
+        return closedWork(proof);
+    };
+    const closedWork = (proof) => {
         const closedReason = turns.get(proof.receipt.actualTurn);
         if (!closedReason || openTurn !== undefined)
             return { status: 'unknown', code: 'INPUT_LINK_OPEN_TURN' };
@@ -484,5 +492,19 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
                 return undefined;
             return { turn, messages: original.map(entry => structuredClone(entry.message)) };
         } };
+    for (const event of events) {
+        append(event);
+        if (!closedReceipts || event.type !== 'turn/end' || lastStartSeq === undefined)
+            continue;
+        const proof = proofAt(lastStartSeq);
+        if (!proof || closedWork(proof).status === 'unknown')
+            continue;
+        if (proof.receipt.refs.some(ref => {
+            const { status } = ownership(ref);
+            return status === 'unknown' || status === 'pending';
+        }))
+            continue;
+        closedReceipts.set(event.data.turn, proof.receipt);
+    }
     return Object.freeze({ history, append });
 }

@@ -11,6 +11,10 @@
     "Extracted from the fixed upstream commit without reading the dirty upstream worktree.",
     "Upstream MIT notices are retained in LICENSE.upstream; maintained modifications are GPL-3.0-only.",
     "The owned package supplies one native dsh.client identity; root composition must register it only once.",
+    "Search keeps local matches during Host failures and offers retry. The presentation slot can regroup the current Host page without resubmitting the query.",
+    "Lists and search wait for Session, Workspace and grouping metadata before declaring an empty result.",
+    "Only missing Session summaries that can appear on the current search page trigger a refresh. Partial results and retries survive sidebar collapse.",
+    "Grouped, flat and search views share the main selection of the visible conversation row.",
     "Types use the shipped canonical TypeScript sources; JavaScript and browser bundles are generated through source-manifest.json."
   ],
   "files": [

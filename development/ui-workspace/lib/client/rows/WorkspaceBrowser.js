@@ -20,7 +20,7 @@ import { createElement, useCallback, useEffect, useMemo, useRef, useState } from
 import clsx from 'clsx';
 import { Button, IconArchiveCheckOutlineRegular, IconArchiveOffOutlineRegular, IconArchiveOutlineRegular, IconChevronsUpDownOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular, IconFlatListOutlineRegular, IconFolderCloseRegular, IconProjectAddOutlineRegular, IconQueueOutlineRegular, IconSearchOutlineRegular, IconSlidersTwoOutlineRegular, IconWorkspaceTreeOutlineRegular, Menu, Modal, Toast, Tooltip, } from '@deepseek-ai/dsh-client-ui-primitives';
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace';
-import { deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, owningGroupKey, owningParentFolder, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY, } from "../tree.js";
+import { deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, owningGroupKey, owningParentFolder, mainSessionId as findMainSessionId, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY, } from "../tree.js";
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from "./Rows.js";
 import { AnimatedRows } from "./AnimatedRows.js";
 import { FLAT_SESSION_ORDER_KEY } from "../stores.js";
@@ -156,12 +156,10 @@ function EmptySessions({ rowState, onLeaveArchivedOnly, t }) {
     return (_jsxs("div", { className: css.emptyState, "data-row-key": "empty", children: [archivedOnly ? _jsx(IconArchiveOutlineRegular, { size: 24 }) : _jsx(IconQueueOutlineRegular, { size: 24 }), _jsx("div", { children: archivedOnly ? t('empty.noneArchived') : t('empty.none') }), archivedOnly && (_jsx("button", { type: "button", className: css.emptyAction, onClick: onLeaveArchivedOnly, children: t('empty.viewOthers') }))] }));
 }
 /** The scrolling session tree; unmounting drops the sessions subscription and local row limits. */
-function SessionTree({ list, useSessionStatus, startSession, open, workspaces, presentationGroups, ungroupedSessionIds, rowState, onLeaveArchivedOnly, workspaceReady, animationResetKey, usePanelInfo, onRenameRequest, onDeleteRequest, onSessionRenameRequest, renderSlot, insertWorkspaceBefore, nestWorkspaces, groupExpansion, setGroupExpanded, setSessionOrder, home, t, revealSessionId, onSessionRevealed, shortcuts, }) {
+function SessionTree({ list, mainSessionId, useSessionStatus, startSession, open, workspaces, presentationGroups, ungroupedSessionIds, rowState, onLeaveArchivedOnly, workspaceReady, animationResetKey, usePanelInfo, onRenameRequest, onDeleteRequest, onSessionRenameRequest, renderSlot, insertWorkspaceBefore, nestWorkspaces, groupExpansion, setGroupExpanded, setSessionOrder, home, t, revealSessionId, onSessionRevealed, shortcuts, }) {
     const panelActive = usePanelInfo(info => info.activePanelId !== null);
     const statuses = useSessionStatus(s => s);
-    const current = panelActive
-        ? undefined
-        : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id;
+    const current = panelActive ? undefined : mainSessionId;
     const revealGroup = revealSessionId === undefined || !workspaceReady
         ? undefined
         : owningGroupKey(workspaces, revealSessionId, presentationGroups);
@@ -293,7 +291,8 @@ function SessionTree({ list, useSessionStatus, startSession, open, workspaces, p
     const workspaceDropAtListStart = rootGroups[0]?.workspaceId !== undefined
         && workspaceDrag?.over?.id === rootGroups[0].workspaceId
         && workspaceDrag.over.half === 'before';
-    const rowKeys = groups.length === 0 ? ['empty'] : [];
+    const showEmpty = groups.length === 0 && list.phase === 'ready' && workspaceReady;
+    const rowKeys = showEmpty ? ['empty'] : [];
     const renderGroup = (group, depth) => {
         const workspaceId = group.workspaceId;
         const hasNativeAccount = workspaceId !== undefined || group.key === UNGROUPED_KEY;
@@ -446,19 +445,18 @@ function SessionTree({ list, useSessionStatus, startSession, open, workspaces, p
                         : t('sessions.expand', { n: visible.hiddenCount }) }))] }, group.key));
     };
     const groupRows = rootGroups.map(group => renderGroup(group, 0));
-    return (_jsxs("div", { className: clsx(css.treeBody, css.wide), children: [workspaceDropAtListStart && _jsx("span", { className: css.listTopDropIndicator, "aria-hidden": "true" }), _jsxs(AnimatedRows, { className: clsx(css.list, workspaceDropAtListStart && css.listTopDropActive), label: t('section.sessions'), rowKeys: rowKeys, ready: list.phase === 'ready' && workspaceReady && !nativeDragActive, resetKey: JSON.stringify([animationResetKey, sessionLimits]), children: [groups.length === 0 && (_jsx(EmptySessions, { rowState: rowState, onLeaveArchivedOnly: onLeaveArchivedOnly, t: t })), groupRows] }), _jsx("span", { className: css.fade })] }));
+    return (_jsxs("div", { className: clsx(css.treeBody, css.wide), children: [workspaceDropAtListStart && _jsx("span", { className: css.listTopDropIndicator, "aria-hidden": "true" }), _jsxs(AnimatedRows, { className: clsx(css.list, workspaceDropAtListStart && css.listTopDropActive), label: t('section.sessions'), rowKeys: rowKeys, ready: list.phase === 'ready' && workspaceReady && !nativeDragActive, resetKey: JSON.stringify([animationResetKey, sessionLimits]), children: [showEmpty && (_jsx(EmptySessions, { rowState: rowState, onLeaveArchivedOnly: onLeaveArchivedOnly, t: t })), groupRows] }), _jsx("span", { className: css.fade })] }));
 }
 /** The flat "In one list" body: every session is one draggable top-level row. */
-function FlatList({ list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, open, onSessionRenameRequest, usePanelInfo, setSessionOrder, workspaceReady, animationResetKey, revealSessionId, onSessionRevealed, renderSlot, t, }) {
+function FlatList({ list, mainSessionId, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, open, onSessionRenameRequest, usePanelInfo, setSessionOrder, workspaceReady, animationResetKey, revealSessionId, onSessionRevealed, renderSlot, t, }) {
     const panelActive = usePanelInfo(info => info.activePanelId !== null);
     const statuses = useSessionStatus(s => s);
     const rows = useMemo(() => deriveFlat(list, sessionIds, rowState, statuses), [list, sessionIds, rowState, statuses]);
+    const showEmpty = rows.length === 0 && list.phase === 'ready' && workspaceReady;
     const [drag, setDrag] = useState(null);
     const dropCommitted = useRef(false);
     useNativeDragAcceptance(drag !== null);
-    const currentId = panelActive
-        ? undefined
-        : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id;
+    const currentId = panelActive ? undefined : mainSessionId;
     const commitDrag = (activeDrag, over) => {
         if (dropCommitted.current)
             return;
@@ -469,7 +467,7 @@ function FlatList({ list, sessionIds, rowState, onLeaveArchivedOnly, useSessionS
             setSessionOrder(FLAT_SESSION_ORDER_KEY, nextOrder);
     };
     const now = Date.now();
-    return (_jsxs("div", { className: clsx(css.treeBody, css.wide), children: [_jsxs(AnimatedRows, { className: clsx(css.list, css.flatList), label: t('section.sessions'), rowKeys: rows.length === 0 ? ['empty'] : rows.map(row => `session:${row.id}`), ready: list.phase === 'ready' && workspaceReady && drag === null, resetKey: animationResetKey, children: [rows.length === 0 && (_jsx(EmptySessions, { rowState: rowState, onLeaveArchivedOnly: onLeaveArchivedOnly, t: t })), rows.map((node) => {
+    return (_jsxs("div", { className: clsx(css.treeBody, css.wide), children: [_jsxs(AnimatedRows, { className: clsx(css.list, css.flatList), label: t('section.sessions'), rowKeys: showEmpty ? ['empty'] : rows.map(row => `session:${row.id}`), ready: list.phase === 'ready' && workspaceReady && drag === null, resetKey: animationResetKey, children: [showEmpty && (_jsx(EmptySessions, { rowState: rowState, onLeaveArchivedOnly: onLeaveArchivedOnly, t: t })), rows.map((node) => {
                         const active = drag !== null && drag.pinned === node.pinned;
                         const normalizeHalf = (half) => node.blank ? 'after' : half;
                         return (_jsx(SessionNodeItem, { node: node, currentId: currentId, now: now, onOpen: open, onRenameRequest: onSessionRenameRequest, renderSlot: renderSlot, onReveal: node.id === revealSessionId
@@ -501,9 +499,8 @@ function FlatList({ list, sessionIds, rowState, onLeaveArchivedOnly, useSessionS
                     })] }), _jsx("span", { className: css.fade })] }));
 }
 /** Flat search body: local metadata matches plus the current Host result page. */
-function SearchResults({ useSessions, useSessionStatus, open, onUnarchive, workspaces, presentationGroups, archivedSessionIds, archivedFilter, query, remote, resultLimit, usePanelInfo, t, }) {
+function SearchResults({ list, metadataReady, refill, requestRefill, mainSessionId, useSessionStatus, open, onUnarchive, workspaces, presentationGroups, archivedSessionIds, archivedFilter, query, remote, onRetry, resultLimit, usePanelInfo, t, }) {
     const panelActive = usePanelInfo(info => info.activePanelId !== null);
-    const list = useSessions(s => s);
     const statuses = useSessionStatus(s => s);
     const currentRemote = remote.query === query
         ? remote
@@ -517,14 +514,25 @@ function SearchResults({ useSessions, useSessionStatus, open, onUnarchive, works
         }));
     }, [list.byId, presentationGroups]);
     const results = useMemo(() => deriveSearchResults(list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, searchableGroups), [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, searchableGroups]);
-    const pending = currentRemote.status === 'loading';
-    const currentId = panelActive
-        ? undefined
-        : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id;
-    return (_jsxs("div", { className: clsx(css.treeBody, css.wide), children: [_jsxs("div", { className: css.list, children: [_jsx("div", { className: css.searchTree, role: "tree", "aria-label": t('search.results.aria'), children: results.items.map(result => (_jsx(SearchResultItem, { result: result, currentId: currentId, onOpen: open, onUnarchive: onUnarchive, t: t }, result.id))) }), pending && (
+    const missing = results.missingSessionIds;
+    const needsList = metadataReady && missing.length > 0;
+    const startRefill = needsList && !refill?.pending && missing.some(id => !refill?.ids.has(id));
+    useEffect(() => {
+        if (startRefill)
+            requestRefill(missing);
+    }, [missing, startRefill, requestRefill]);
+    // Workspace names and newly arrived titles can supply the only match.
+    const noRows = currentRemote.status === 'ready' && results.items.length === 0;
+    const loadingList = needsList && (startRefill || refill?.pending);
+    const pending = currentRemote.status === 'loading' || (noRows && !metadataReady) || loadingList;
+    const unavailable = needsList && !loadingList;
+    const currentId = panelActive ? undefined : mainSessionId;
+    return (_jsxs("div", { className: clsx(css.treeBody, css.wide), children: [(currentRemote.status === 'error' || unavailable) && (_jsxs("div", { className: css.searchStatus, role: "alert", children: [_jsx("span", { children: unavailable ? t('search.summaryUnavailable') : t('search.failed') }), unavailable
+                        ? _jsx(Button, { variant: "outline", onClick: () => requestRefill(missing), children: t('search.refreshList') })
+                        : _jsx(Button, { variant: "outline", onClick: onRetry, children: t('search.retry') })] })), _jsxs("div", { className: css.list, children: [_jsx("div", { className: css.searchTree, role: "tree", "aria-label": t('search.results.aria'), children: results.items.map(result => (_jsx(SearchResultItem, { result: result, currentId: currentId, onOpen: open, onUnarchive: onUnarchive, t: t }, result.id))) }), pending && (
                     /* Two skeleton rows on an empty list, one when local matches already
                        show and only the content hits are outstanding. */
-                    _jsx("div", { role: "status", "aria-label": t('search.pending'), children: (results.items.length === 0 ? [0, 1] : [0]).map(i => (_jsxs("div", { className: css.skeletonRow, "aria-hidden": "true", children: [_jsx("span", { className: css.skeletonDot }), _jsxs("span", { className: css.skeletonBars, children: [_jsx("span", { className: css.skeletonBar }), _jsx("span", { className: clsx(css.skeletonBar, css.skeletonBarWide) })] })] }, i))) })), !pending && results.items.length === 0 && (_jsx("div", { className: css.empty, children: t('search.noMatches') })), results.hasMore && (_jsx("div", { className: css.searchStatus, children: t('search.hasMore', { n: resultLimit }) }))] }), _jsx("span", { className: css.fade })] }));
+                    _jsx("div", { role: "status", "aria-label": t('search.pending'), children: (results.items.length === 0 ? [0, 1] : [0]).map(i => (_jsxs("div", { className: css.skeletonRow, "aria-hidden": "true", children: [_jsx("span", { className: css.skeletonDot }), _jsxs("span", { className: css.skeletonBars, children: [_jsx("span", { className: css.skeletonBar }), _jsx("span", { className: clsx(css.skeletonBar, css.skeletonBarWide) })] })] }, i))) })), noRows && metadataReady && !needsList && !results.hasMore && (_jsx("div", { className: css.empty, children: t('search.noMatches') })), results.hasMore && (_jsx("div", { className: css.searchStatus, children: t('search.hasMore', { n: resultLimit }) }))] }), _jsx("span", { className: css.fade })] }));
 }
 /**
  * Render the browsing region.
@@ -538,7 +546,7 @@ export function WorkspaceBrowser(props) {
         renderDefault: overrides => createElement(WorkspaceBrowserContent, { ...props, ...overrides }),
     }) : createElement(WorkspaceBrowserContent, props);
 }
-function WorkspaceBrowserContent({ wide, usePanelInfo, expandSidebar, useSessions, useSessionStatus, useWorkspaces, useStore, actions, startSession, open, requestSessionRename, notifyArchivedNotOpenable, renameWorkspace, deleteWorkspace, insertWorkspaceBefore, unarchiveSession, createWorkspace, searchSessions, searchResultLimit, useDirectoryFlow, useHostInfo, useShortcuts, useWorkspaceShortcuts, requestSearch, requestAddWorkspace, closeAddWorkspace, setDirectoryBusy, dismissForkError, renderSlot, presentationGroups = NO_PRESENTATION_GROUPS, t, }) {
+function WorkspaceBrowserContent({ wide, usePanelInfo, expandSidebar, useSessions, useSessionStatus, useWorkspaces, useStore, actions, startSession, open, requestSessionRename, notifyArchivedNotOpenable, renameWorkspace, deleteWorkspace, insertWorkspaceBefore, unarchiveSession, createWorkspace, searchSessions, refreshSessionList, searchResultLimit, useDirectoryFlow, useHostInfo, useShortcuts, useWorkspaceShortcuts, requestSearch, requestAddWorkspace, closeAddWorkspace, setDirectoryBusy, dismissForkError, renderSlot, presentationGroups = NO_PRESENTATION_GROUPS, searchMembershipPending = false, projectSearchItems, t, }) {
     const home = useHostInfo(info => info.home);
     const shortcuts = useShortcuts(rows => rows);
     const searchShortcut = shortcuts.find(row => row.id === 'session.search');
@@ -580,6 +588,17 @@ function WorkspaceBrowserContent({ wide, usePanelInfo, expandSidebar, useSession
     const sessionOrderByAccount = useStore(s => s.sessionOrderByAccount);
     // Search state outlives the wide list body and its input while the sidebar is collapsed.
     const [query, setQuery] = useState('');
+    // Only the latest missing ids live with the search, including when
+    // collapsing the sidebar unmounts the result rows mid-request.
+    const [refill, setRefill] = useState();
+    const requestRefill = useCallback((missing) => {
+        const attempt = { ids: new Set(missing), pending: true };
+        setRefill(attempt);
+        // A cleared query or a newer request owns its own retry state. The
+        // live list itself tells us which hits recovered on either outcome.
+        const finish = () => setRefill(current => current === attempt ? { ...attempt, pending: false } : current);
+        void refreshSessionList().then(finish, finish);
+    }, [refreshSessionList]);
     const normalizedQuery = sanitizeSearchQuery(query).trim();
     const searching = normalizedQuery !== '';
     // Archived sessions are not openable: the row stays visible under the
@@ -593,8 +612,7 @@ function WorkspaceBrowserContent({ wide, usePanelInfo, expandSidebar, useSession
     };
     const leaveArchivedOnly = () => { actions.setArchivedFilter('default'); };
     const workspaceReady = workspacePhase === 'ready' && workspaceStreamState !== 'loading';
-    const mainSessionId = Object.values(list.byId)
-        .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id;
+    const mainSessionId = useMemo(() => findMainSessionId(list), [list]);
     const currentBlank = mainSessionId !== undefined && list.byId[mainSessionId]?.blank === true
         ? mainSessionId
         : undefined;
@@ -707,6 +725,7 @@ function WorkspaceBrowserContent({ wide, usePanelInfo, expandSidebar, useSession
         actions.setSessionOrder(accountKey, order, activeSessionOrders);
     };
     const [searchExpanded, setSearchExpanded] = useState(false);
+    const [searchAttempt, setSearchAttempt] = useState(0);
     const [revealSessionId, setRevealSessionId] = useState(undefined);
     const [remoteSearch, setRemoteSearch] = useState({
         query: '',
@@ -714,6 +733,13 @@ function WorkspaceBrowserContent({ wide, usePanelInfo, expandSidebar, useSession
         items: [],
         hasMore: false,
     });
+    // Keep the Host page until the query changes. A new active branch may
+    // select a different snippet from that page while the search stays open.
+    const presentedSearch = useMemo(() => {
+        if (!projectSearchItems || !remoteSearch.items.length)
+            return remoteSearch;
+        return { ...remoteSearch, items: projectSearchItems(remoteSearch.items) };
+    }, [remoteSearch, projectSearchItems]);
     const searchRoot = useRef(null);
     const searchInput = useRef(null);
     // Section-header ＋ opens the picker menu (same popover in wide and rail
@@ -788,6 +814,7 @@ function WorkspaceBrowserContent({ wide, usePanelInfo, expandSidebar, useSession
     }, [normalizedQuery, wide, searchExpanded, searchOnExpand]);
     useEffect(() => {
         if (normalizedQuery === '') {
+            setRefill(undefined);
             setRemoteSearch({ query: '', status: 'idle', items: [], hasMore: false });
             return;
         }
@@ -823,7 +850,7 @@ function WorkspaceBrowserContent({ wide, usePanelInfo, expandSidebar, useSession
             window.clearTimeout(timer);
             controller.abort();
         };
-    }, [normalizedQuery, searchSessions]);
+    }, [normalizedQuery, searchSessions, searchAttempt]);
     // Rename dialog (browser-owned so it outlives row unmounts during collapse).
     // The stored title decides whether confirming is a real rename; the draft is
     // seeded with the label on screen. They differ for a Workspace still
@@ -926,10 +953,10 @@ function WorkspaceBrowserContent({ wide, usePanelInfo, expandSidebar, useSession
                         }, onClose: () => { closeAddWorkspace(); } })] }), !wide && _jsx("div", { className: css.search, children: _jsx(Tooltip, { label: t('search'), shortcutKeys: searchShortcut?.keys, children: _jsx("button", { type: "button", className: css.searchButton, "aria-label": t('search.sessions.aria'), "aria-keyshortcuts": searchShortcut?.aria, onClick: () => {
                             requestSearch();
                         }, children: _jsx(IconSearchOutlineRegular, { size: 18 }) }) }) }), _jsx("div", { className: css.listArea, children: wide && (searching
-                    ? (_jsx(SearchResults, { usePanelInfo: usePanelInfo, useSessions: useSessions, useSessionStatus: useSessionStatus, open: openSearchResult, onUnarchive: onSessionUnarchive, workspaces: workspaces, presentationGroups: presentationGroups, archivedSessionIds: archivedSessionIds, archivedFilter: archivedFilter, query: normalizedQuery, remote: remoteSearch, resultLimit: searchResultLimit, t: t }))
+                    ? (_jsx(SearchResults, { usePanelInfo: usePanelInfo, list: list, mainSessionId: mainSessionId, metadataReady: list.phase === 'ready' && workspaceReady && !searchMembershipPending, refill: refill, requestRefill: requestRefill, useSessionStatus: useSessionStatus, open: openSearchResult, onUnarchive: onSessionUnarchive, workspaces: workspaces, presentationGroups: presentationGroups, archivedSessionIds: archivedSessionIds, archivedFilter: archivedFilter, query: normalizedQuery, remote: presentedSearch, onRetry: () => setSearchAttempt(attempt => attempt + 1), resultLimit: searchResultLimit, t: t }))
                     : groupBy === 'flat'
-                        ? (_jsx(FlatList, { usePanelInfo: usePanelInfo, list: list, sessionIds: orderedFlatSessionIds, rowState: rowState, onLeaveArchivedOnly: leaveArchivedOnly, workspaceReady: workspaceReady, animationResetKey: `${groupBy}/${orderBy}/${archivedFilter}`, useSessionStatus: useSessionStatus, open: guardedOpen, onSessionRenameRequest: requestSessionRename, renderSlot: renderSlot, setSessionOrder: saveSessionOrder, revealSessionId: revealSessionId, onSessionRevealed: acknowledgeSessionReveal, t: t }))
-                        : (_jsx(SessionTree, { usePanelInfo: usePanelInfo, list: list, shortcuts: shortcuts, useSessionStatus: useSessionStatus, onSessionRenameRequest: requestSessionRename, renderSlot: renderSlot, workspaces: orderedWorkspaces, presentationGroups: orderedPresentationGroups, ungroupedSessionIds: orderedUngroupedSessionIds, workspaceReady: workspaceReady, nestWorkspaces: groupBy === 'workspace-tree', animationResetKey: `${groupBy}/${orderBy}/${archivedFilter}`, groupExpansion: groupExpansion, setGroupExpanded: setGroupExpanded, setSessionOrder: saveSessionOrder, rowState: rowState, onLeaveArchivedOnly: leaveArchivedOnly, startSession: startSession, open: guardedOpen, insertWorkspaceBefore: insertWorkspaceBefore, revealSessionId: revealSessionId, onSessionRevealed: acknowledgeSessionReveal, home: home, t: t, onRenameRequest: (workspaceId, displayTitle) => {
+                        ? (_jsx(FlatList, { usePanelInfo: usePanelInfo, list: list, mainSessionId: mainSessionId, sessionIds: orderedFlatSessionIds, rowState: rowState, onLeaveArchivedOnly: leaveArchivedOnly, workspaceReady: workspaceReady, animationResetKey: `${groupBy}/${orderBy}/${archivedFilter}`, useSessionStatus: useSessionStatus, open: guardedOpen, onSessionRenameRequest: requestSessionRename, renderSlot: renderSlot, setSessionOrder: saveSessionOrder, revealSessionId: revealSessionId, onSessionRevealed: acknowledgeSessionReveal, t: t }))
+                        : (_jsx(SessionTree, { usePanelInfo: usePanelInfo, list: list, mainSessionId: mainSessionId, shortcuts: shortcuts, useSessionStatus: useSessionStatus, onSessionRenameRequest: requestSessionRename, renderSlot: renderSlot, workspaces: orderedWorkspaces, presentationGroups: orderedPresentationGroups, ungroupedSessionIds: orderedUngroupedSessionIds, workspaceReady: workspaceReady, nestWorkspaces: groupBy === 'workspace-tree', animationResetKey: `${groupBy}/${orderBy}/${archivedFilter}`, groupExpansion: groupExpansion, setGroupExpanded: setGroupExpanded, setSessionOrder: saveSessionOrder, rowState: rowState, onLeaveArchivedOnly: leaveArchivedOnly, startSession: startSession, open: guardedOpen, insertWorkspaceBefore: insertWorkspaceBefore, revealSessionId: revealSessionId, onSessionRevealed: acknowledgeSessionReveal, home: home, t: t, onRenameRequest: (workspaceId, displayTitle) => {
                                 setRenameTarget({
                                     workspaceId,
                                     storedTitle: storedWorkspaces.find(w => w.workspaceId === workspaceId)?.title ?? displayTitle,

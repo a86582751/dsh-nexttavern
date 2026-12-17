@@ -7,17 +7,10 @@ import {createRequire} from 'node:module'
 import {fileURLToPath, pathToFileURL} from 'node:url'
 import {fixture, nativeCase, causedBy} from './plugin-product-entry-fixture.mts'
 import {prepareControllerHost} from './plugin-fork-controller-fixture.mts'
+import {mountMaintainedPeer} from './plugin-owned-packages-fixture.mts'
 
 const require=createRequire(new URL('../build-tools/package.json',import.meta.url))
 const upstream=(name: string)=>pathToFileURL(require.resolve('@deepseek-ai/'+name)).href
-// Explicit artifacts let the public projector retarget each package location.
-const packageSources=[
-  new URL('../development/session-format/package.json',import.meta.url),
-  new URL('../development/session-persistence-jsonl/package.json',import.meta.url),
-  new URL('../development/session-controller/package.json',import.meta.url),
-  new URL('../development/token-meter/package.json',import.meta.url),
-]
-
 async function sessionsFixture(formatMode: 'delayed' | 'failed' | 'missing' | 'disabled' = 'delayed',
   restoredNative?: Set<string>) {
   const entered=Promise.withResolvers<void>()
@@ -28,13 +21,8 @@ async function sessionsFixture(formatMode: 'delayed' | 'failed' | 'missing' | 'd
   let Format: any
   const pending=fixture({prepareProvider:async (product,profile)=>{
     const modules=path.join(product,'node_modules')
-    for(const metadataUrl of packageSources) {
-      const source=path.dirname(fileURLToPath(metadataUrl))
-      const metadata=JSON.parse(fs.readFileSync(metadataUrl,'utf8'))
-      const target=path.join(modules,metadata.name)
-      fs.mkdirSync(target,{recursive:true})
-      fs.copyFileSync(path.join(source,'package.json'),path.join(target,'package.json'))
-      fs.cpSync(path.join(source,'lib'),path.join(target,'lib'),{recursive:true})
+    for(const unit of ['session-format','session-persistence-jsonl','session-controller','token-meter']) {
+      await mountMaintainedPeer({directory:product}, unit)
     }
     for(const peer of ['zod','mime-types','koffi']) {
       fs.symlinkSync(fileURLToPath(new URL('../build-tools/node_modules/'+peer,import.meta.url)),path.join(modules,peer),'junction')
@@ -65,6 +53,9 @@ async function sessionsFixture(formatMode: 'delayed' | 'failed' | 'missing' | 'd
       async initialize(ctx) {
         host=ctx
         await prepareControllerHost(ctx,{directory,deferPersistence:true})
+        // The pinned Host Controller needs the Gateway when the product is disabled.
+        const {default: Gateway} = await import(upstream('dsh-api-gateway'))
+        await ctx.plugin(Gateway)
         ctx.provide('productSessionProbe',{enter:()=>entered.resolve(),wait:release.promise})
         ctx.on('internal/service',(name: string,value: unknown)=>{
           if(value&&['nexttavernMessageEdits','sessionPersistence','sessionController'].includes(name))published.push(name)

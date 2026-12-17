@@ -80,10 +80,11 @@ export function parse(text, descriptor) {
  * record value, pretty-printed like the whole-unit document.
  * @param version - Unit format version, stamped into the header.
  * @param value - The record value (or the global singleton value).
+ * @param name - Deeply nested roleplay histories use one space per level.
  * @returns pretty-printed JSON document with a trailing newline.
  */
-export function serializeRecord(version, value) {
-    return `${JSON.stringify({ version, record: value }, null, 2)}\n`;
+export function serializeRecord(version, value, name) {
+    return `${JSON.stringify({ version, record: value }, null, name === 'roleplay' ? 1 : 2)}\n`;
 }
 /**
  * Parse one per-record document, validating its version stamp. A document

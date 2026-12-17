@@ -223,7 +223,7 @@ export type {NativeRequestMaterialOwnerV1,NativeRequestMaterialInputV1,NativeReq
   NativeOwnedMaterialAnchorV1,NativeOwnedMaterialAnchoredInsertionV1,
   NativeRequestMaterialPrepareDecisionV1,NativeMaterialSelectionEvidenceV1,
   NativeMaterialSelectionEventV1} from './request-material-owner.js'
-export {nativeInputCanonical,nativeInputSha256,inspectNativeInboxHistory} from './input-admission.js'
+export {nativeInputCanonical,nativeInputSha256,inspectNativeInboxHistory,inspectNativeClosedInputReceipts} from './input-admission.js'
 export type {NativeInboxHistory} from './input-admission.js'
 export {reconstructNativeRequestMaterialV1,reconstructNativeMaterialSelectedCaptureV2,
   verifyNativeRequestMaterialHistoryV1,verifyNativeSessionRequestMaterialHistoryV1,

@@ -107,10 +107,18 @@ export interface WorkspaceSlotProps {
   wide: boolean
 }
 
+/** Presentation changes can regroup the current page without fetching new content. */
+export interface WorkspacePresentation {
+  presentationGroups?: readonly PresentationGroup[]
+  /** Visible rows can be used while a new membership is still pending. */
+  searchMembershipPending?: boolean
+  projectSearchItems?: (items: readonly SessionSearchResultItem[]) => readonly SessionSearchResultItem[]
+}
+
 /** Owner share for the optional whole-browser presentation wrapper. */
 export interface WorkspacePresentationProps {
   browserProps: WorkspaceBrowserProps
-  renderDefault: (overrides: Partial<WorkspaceBrowserProps> & { presentationGroups?: readonly PresentationGroup[] }) => ReactNode
+  renderDefault: (overrides: Partial<WorkspaceBrowserProps> & WorkspacePresentation) => ReactNode
 }
 
 /**
@@ -282,6 +290,8 @@ export type WorkspaceBrowserInjected = {
     query: string,
     signal: AbortSignal,
   ) => Promise<{ items: readonly SessionSearchResultItem[]; hasMore: boolean }>
+  /** Refresh missing Session metadata without repeating an accepted content query. */
+  refreshSessionList: () => Promise<void>
   /** Maximum number of merged rows rendered for one search. */
   searchResultLimit: number
   /** Open the Session rename dialog (a row title double-click); the rename action entry raises the same request. */

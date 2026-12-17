@@ -78,6 +78,20 @@ test('pnpm hardlinked regular files survive misleading Android shared-storage Di
   verifyProtectedPackage(input.source, input)
 })
 
+test('a linked package directory cannot supply the bytes for a prepared profile', () => {
+  const f = fixture('linked-directory')
+  const input = source(f.root)
+  const outside = path.join(f.root, 'external')
+  const actual = path.join(outside, 'index.js')
+  write(actual, 'export default 1\n')
+  fs.symlinkSync(outside, path.join(input.source, 'nested'), process.platform === 'win32' ? 'junction' : 'dir')
+  input.files.push({path: 'nested/index.js', sha256: digest(fs.readFileSync(actual))})
+  const before = fs.readFileSync(f.manifest)
+  assert.throws(() => prepareProtectedPackages({...f, packages: [input]}), /contains a link/)
+  assert.deepEqual(fs.readFileSync(f.manifest), before)
+  assert.equal(fs.existsSync(f.backup), false)
+})
+
 test('preparation writes versioned payloads and owned refs, preserving user state and requiring relink', () => {
   const f = fixture('initial')
   const original = json(f.manifest)

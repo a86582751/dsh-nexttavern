@@ -30,11 +30,11 @@ import type { WorkspaceId, WorkspaceView } from '@deepseek-ai/dsh-api-workspace-
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
-import type { WorkspaceBrowserProps } from '../contract/slots.ts'
+import type { WorkspaceBrowserProps, WorkspacePresentation } from '../contract/slots.ts'
 import type { ArchivedFilter, GroupNode, PresentationGroup, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'
 import {
   deriveFlat, deriveGroups, deriveSearchResults, orderByRecency, owningGroupKey, owningParentFolder,
-  pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
+  mainSessionId as findMainSessionId, pinCurrentBlank, reconcileManualOrder, sessionMemberIds, UNGROUPED_KEY,
 } from '../tree.ts'
 import { ProjectRowItem, SearchResultItem, SessionNodeItem } from './Rows.tsx'
 import { AnimatedRows } from './AnimatedRows.tsx'
@@ -228,6 +228,7 @@ type SessionTreeProps = Pick<
   shortcuts: readonly import('@deepseek-ai/dsh-client-shortcuts/client').ShortcutCatalogEntry[]
   /** Always-mounted Session list snapshot. */
   list: SessionListState
+  mainSessionId: SessionId | undefined
   /** Host account home for POSIX hover-path abbreviation. */
   home?: string | undefined
   /** Workspaces in Host group order with browser-projected Session order. */
@@ -282,7 +283,7 @@ function EmptySessions({ rowState, onLeaveArchivedOnly, t }: Pick<SessionTreePro
 
 /** The scrolling session tree; unmounting drops the sessions subscription and local row limits. */
 function SessionTree({
-  list, useSessionStatus, startSession, open, workspaces, presentationGroups, ungroupedSessionIds,
+  list, mainSessionId, useSessionStatus, startSession, open, workspaces, presentationGroups, ungroupedSessionIds,
   rowState, onLeaveArchivedOnly,
   workspaceReady, animationResetKey, usePanelInfo,
   onRenameRequest, onDeleteRequest, onSessionRenameRequest,
@@ -294,9 +295,7 @@ function SessionTree({
 }: SessionTreeProps) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
   const statuses = useSessionStatus(s => s)
-  const current = panelActive
-    ? undefined
-    : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
+  const current = panelActive ? undefined : mainSessionId
   const revealGroup = revealSessionId === undefined || !workspaceReady
     ? undefined
     : owningGroupKey(workspaces, revealSessionId, presentationGroups)
@@ -418,7 +417,8 @@ function SessionTree({
     && workspaceDrag?.over?.id === rootGroups[0].workspaceId
     && workspaceDrag.over.half === 'before'
 
-  const rowKeys: string[] = groups.length === 0 ? ['empty'] : []
+  const showEmpty = groups.length === 0 && list.phase === 'ready' && workspaceReady
+  const rowKeys: string[] = showEmpty ? ['empty'] : []
   const renderGroup = (group: GroupNode, depth: number): ReactNode => {
     const workspaceId = group.workspaceId
     const hasNativeAccount = workspaceId !== undefined || group.key === UNGROUPED_KEY
@@ -623,7 +623,7 @@ function SessionTree({
         ready={list.phase === 'ready' && workspaceReady && !nativeDragActive}
         resetKey={JSON.stringify([animationResetKey, sessionLimits])}
       >
-        {groups.length === 0 && (
+        {showEmpty && (
           <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
         )}
         {groupRows}
@@ -635,11 +635,12 @@ function SessionTree({
 
 /** The flat "In one list" body: every session is one draggable top-level row. */
 function FlatList({
-  list, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, open, onSessionRenameRequest,
+  list, mainSessionId, sessionIds, rowState, onLeaveArchivedOnly, useSessionStatus, open, onSessionRenameRequest,
   usePanelInfo, setSessionOrder, workspaceReady, animationResetKey,
   revealSessionId, onSessionRevealed, renderSlot, t,
 }: Pick<
   SessionTreeProps,
+  | 'mainSessionId'
   | 'useSessionStatus'
   | 'open'
   | 'onSessionRenameRequest'
@@ -663,12 +664,11 @@ function FlatList({
     () => deriveFlat(list, sessionIds, rowState, statuses),
     [list, sessionIds, rowState, statuses],
   )
+  const showEmpty = rows.length === 0 && list.phase === 'ready' && workspaceReady
   const [drag, setDrag] = useState<DragState | null>(null)
   const dropCommitted = useRef(false)
   useNativeDragAcceptance(drag !== null)
-  const currentId = panelActive
-    ? undefined
-    : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
+  const currentId = panelActive ? undefined : mainSessionId
   const commitDrag = (activeDrag: DragState, over: NonNullable<DragState['over']>): void => {
     if (dropCommitted.current) return
     dropCommitted.current = true
@@ -682,11 +682,11 @@ function FlatList({
       <AnimatedRows
         className={clsx(css.list, css.flatList)}
         label={t('section.sessions')}
-        rowKeys={rows.length === 0 ? ['empty'] : rows.map(row => `session:${row.id}`)}
+        rowKeys={showEmpty ? ['empty'] : rows.map(row => `session:${row.id}`)}
         ready={list.phase === 'ready' && workspaceReady && drag === null}
         resetKey={animationResetKey}
       >
-        {rows.length === 0 && (
+        {showEmpty && (
           <EmptySessions rowState={rowState} onLeaveArchivedOnly={onLeaveArchivedOnly} t={t} />
         )}
         {rows.map((node) => {
@@ -743,9 +743,18 @@ interface RemoteSearchState {
   hasMore: boolean
 }
 
+interface SearchRefill {
+  ids: ReadonlySet<SessionId>
+  pending: boolean
+}
+
 /** Flat search body: local metadata matches plus the current Host result page. */
 function SearchResults({
-  useSessions,
+  list,
+  metadataReady,
+  refill,
+  requestRefill,
+  mainSessionId,
   useSessionStatus,
   open,
   onUnarchive,
@@ -755,10 +764,16 @@ function SearchResults({
   archivedFilter,
   query,
   remote,
+  onRetry,
   resultLimit,
   usePanelInfo,
   t,
-}: Pick<WorkspaceBrowserProps, 'useSessions' | 'useSessionStatus' | 'open' | 't' | 'usePanelInfo'> & {
+}: Pick<WorkspaceBrowserProps, 'useSessionStatus' | 'open' | 't' | 'usePanelInfo'> & {
+  list: SessionListState
+  metadataReady: boolean
+  refill: SearchRefill | undefined
+  requestRefill: (ids: readonly SessionId[]) => void
+  mainSessionId: SessionId | undefined
   workspaces: readonly WorkspaceView[]
   presentationGroups: readonly PresentationGroup[]
   archivedSessionIds: readonly SessionNode['id'][]
@@ -768,10 +783,10 @@ function SearchResults({
   onUnarchive: (id: SessionNode['id']) => void
   query: string
   remote: RemoteSearchState
+  onRetry: () => void
   resultLimit: number
 }) {
   const panelActive = usePanelInfo(info => info.activePanelId !== null)
-  const list = useSessions(s => s)
   const statuses = useSessionStatus(s => s)
   const currentRemote = remote.query === query
     ? remote
@@ -797,13 +812,29 @@ function SearchResults({
     ),
     [list, workspaces, query, archivedSessionIds, archivedFilter, statuses, currentRemote, resultLimit, searchableGroups],
   )
-  const pending = currentRemote.status === 'loading'
-  const currentId = panelActive
-    ? undefined
-    : Object.values(list.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
+  const missing = results.missingSessionIds
+  const needsList = metadataReady && missing.length > 0
+  const startRefill = needsList && !refill?.pending && missing.some(id => !refill?.ids.has(id))
+  useEffect(() => {
+    if (startRefill) requestRefill(missing)
+  }, [missing, startRefill, requestRefill])
+  // Workspace names and newly arrived titles can supply the only match.
+  const noRows = currentRemote.status === 'ready' && results.items.length === 0
+  const loadingList = needsList && (startRefill || refill?.pending)
+  const pending = currentRemote.status === 'loading' || (noRows && !metadataReady) || loadingList
+  const unavailable = needsList && !loadingList
+  const currentId = panelActive ? undefined : mainSessionId
 
   return (
     <div className={clsx(css.treeBody, css.wide)}>
+      {(currentRemote.status === 'error' || unavailable) && (
+        <div className={css.searchStatus} role="alert">
+          <span>{unavailable ? t('search.summaryUnavailable') : t('search.failed')}</span>
+          {unavailable
+            ? <Button variant="outline" onClick={() => requestRefill(missing)}>{t('search.refreshList')}</Button>
+            : <Button variant="outline" onClick={onRetry}>{t('search.retry')}</Button>}
+        </div>
+      )}
       <div className={css.list}>
         <div className={css.searchTree} role="tree" aria-label={t('search.results.aria')}>
           {results.items.map(result => (
@@ -832,7 +863,7 @@ function SearchResults({
             ))}
           </div>
         )}
-        {!pending && results.items.length === 0 && (
+        {noRows && metadataReady && !needsList && !results.hasMore && (
           <div className={css.empty}>{t('search.noMatches')}</div>
         )}
         {results.hasMore && (
@@ -878,6 +909,7 @@ function WorkspaceBrowserContent({
   unarchiveSession,
   createWorkspace,
   searchSessions,
+  refreshSessionList,
   searchResultLimit,
   useDirectoryFlow,
   useHostInfo,
@@ -890,8 +922,10 @@ function WorkspaceBrowserContent({
   dismissForkError,
   renderSlot,
   presentationGroups = NO_PRESENTATION_GROUPS,
+  searchMembershipPending = false,
+  projectSearchItems,
   t,
-}: WorkspaceBrowserProps & { presentationGroups?: readonly PresentationGroup[] }) {
+}: WorkspaceBrowserProps & WorkspacePresentation) {
   const home = useHostInfo(info => info.home)
   const shortcuts = useShortcuts(rows => rows)
   const searchShortcut = shortcuts.find(row => row.id === 'session.search')
@@ -936,6 +970,17 @@ function WorkspaceBrowserContent({
   const sessionOrderByAccount = useStore(s => s.sessionOrderByAccount)
   // Search state outlives the wide list body and its input while the sidebar is collapsed.
   const [query, setQuery] = useState('')
+  // Only the latest missing ids live with the search, including when
+  // collapsing the sidebar unmounts the result rows mid-request.
+  const [refill, setRefill] = useState<SearchRefill>()
+  const requestRefill = useCallback((missing: readonly SessionId[]) => {
+    const attempt = { ids: new Set(missing), pending: true }
+    setRefill(attempt)
+    // A cleared query or a newer request owns its own retry state. The
+    // live list itself tells us which hits recovered on either outcome.
+    const finish = () => setRefill(current => current === attempt ? { ...attempt, pending: false } : current)
+    void refreshSessionList().then(finish, finish)
+  }, [refreshSessionList])
   const normalizedQuery = sanitizeSearchQuery(query).trim()
   const searching = normalizedQuery !== ''
   // Archived sessions are not openable: the row stays visible under the
@@ -949,8 +994,7 @@ function WorkspaceBrowserContent({
   }
   const leaveArchivedOnly = (): void => { actions.setArchivedFilter('default') }
   const workspaceReady = workspacePhase === 'ready' && workspaceStreamState !== 'loading'
-  const mainSessionId = Object.values(list.byId)
-    .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id
+  const mainSessionId = useMemo(() => findMainSessionId(list), [list])
   const currentBlank = mainSessionId !== undefined && list.byId[mainSessionId]?.blank === true
     ? mainSessionId
     : undefined
@@ -1071,6 +1115,7 @@ function WorkspaceBrowserContent({
     actions.setSessionOrder(accountKey, order, activeSessionOrders)
   }
   const [searchExpanded, setSearchExpanded] = useState(false)
+  const [searchAttempt, setSearchAttempt] = useState(0)
   const [revealSessionId, setRevealSessionId] = useState<SessionId | undefined>(undefined)
   const [remoteSearch, setRemoteSearch] = useState<RemoteSearchState>({
     query: '',
@@ -1078,6 +1123,12 @@ function WorkspaceBrowserContent({
     items: [],
     hasMore: false,
   })
+  // Keep the Host page until the query changes. A new active branch may
+  // select a different snippet from that page while the search stays open.
+  const presentedSearch = useMemo(() => {
+    if (!projectSearchItems || !remoteSearch.items.length) return remoteSearch
+    return { ...remoteSearch, items: projectSearchItems(remoteSearch.items) }
+  }, [remoteSearch, projectSearchItems])
   const searchRoot = useRef<HTMLDivElement | null>(null)
   const searchInput = useRef<HTMLInputElement | null>(null)
   // Section-header ＋ opens the picker menu (same popover in wide and rail
@@ -1149,6 +1200,7 @@ function WorkspaceBrowserContent({
 
   useEffect(() => {
     if (normalizedQuery === '') {
+      setRefill(undefined)
       setRemoteSearch({ query: '', status: 'idle', items: [], hasMore: false })
       return
     }
@@ -1182,7 +1234,7 @@ function WorkspaceBrowserContent({
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [normalizedQuery, searchSessions])
+  }, [normalizedQuery, searchSessions, searchAttempt])
 
   // Rename dialog (browser-owned so it outlives row unmounts during collapse).
   // The stored title decides whether confirming is a real rename; the draft is
@@ -1404,7 +1456,11 @@ function WorkspaceBrowserContent({
           ? (
             <SearchResults
               usePanelInfo={usePanelInfo}
-              useSessions={useSessions}
+              list={list}
+              mainSessionId={mainSessionId}
+              metadataReady={list.phase === 'ready' && workspaceReady && !searchMembershipPending}
+              refill={refill}
+              requestRefill={requestRefill}
               useSessionStatus={useSessionStatus}
               open={openSearchResult}
               onUnarchive={onSessionUnarchive}
@@ -1413,7 +1469,8 @@ function WorkspaceBrowserContent({
               archivedSessionIds={archivedSessionIds}
               archivedFilter={archivedFilter}
               query={normalizedQuery}
-              remote={remoteSearch}
+              remote={presentedSearch}
+              onRetry={() => setSearchAttempt(attempt => attempt + 1)}
               resultLimit={searchResultLimit}
               t={t}
             />
@@ -1423,6 +1480,7 @@ function WorkspaceBrowserContent({
               <FlatList
                 usePanelInfo={usePanelInfo}
                 list={list}
+                mainSessionId={mainSessionId}
                 sessionIds={orderedFlatSessionIds}
                 rowState={rowState}
                 onLeaveArchivedOnly={leaveArchivedOnly}
@@ -1442,6 +1500,7 @@ function WorkspaceBrowserContent({
               <SessionTree
                 usePanelInfo={usePanelInfo}
                 list={list}
+                mainSessionId={mainSessionId}
                 shortcuts={shortcuts}
                 useSessionStatus={useSessionStatus}
                 onSessionRenameRequest={requestSessionRename}

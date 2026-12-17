@@ -6,8 +6,8 @@
  * every write is one durable file operation. The domain layer owns the live
  * in-memory tables (seeded by the open-time `loadAll`) and serializes writes
  * through its write chain, so this unit never mutates memory and needs no
- * rollback — a failed write simply leaves both the file and the domain's
- * memory unchanged.
+ * rollback. If a replacement is already visible but its directory could not
+ * be synced, the unit and its domain reject further operations until reopen.
  *
  * Per-record contract: a record document that is malformed or stamped with a
  * version outside the accepted set (the descriptor's current version plus
@@ -26,7 +26,7 @@
  * @module @deepseek-ai/dsh-storage-json/src/per-record-unit
  */
 
-import { link, lstat, mkdir, readFile, readdir, rename, rm, unlink } from 'node:fs/promises'
+import { link, lstat, readFile, readdir, rename, rm, unlink } from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { Dirent } from 'node:fs'
@@ -160,8 +160,7 @@ async function bootstrapLegacyUnit(descriptor: KvUnitDescriptor, dir: string, st
     if (target === undefined) continue
     for (const [key, value] of Object.entries(records)) {
       const path = join(dir, table, `${key}.json`)
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-      await writeAtomic(path, serializeRecord(descriptor.version, value))
+      await writeAtomic(path, serializeRecord(descriptor.version, value, descriptor.name), true)
       target.set(key, value)
     }
   }
@@ -213,11 +212,13 @@ function shareRecordText(record: unknown, shared: Map<string, string>): unknown 
   return record
 }
 
-/** Read one record document; a foreign (unreadable or stale) one reads as absent. */
+// An absent result retires the address in a scoped domain. A sharing
+// violation or I/O error must leave it available for the next read.
 async function readRecord(path: string, versions: readonly number[]): Promise<unknown> {
   try {
     return parseRecord(await readFile(path, 'utf8'), versions)
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     return undefined
   }
 }
@@ -280,12 +281,16 @@ export class PerRecordJsonUnit implements KvUnit {
     const path = join(this.tableDir(table), `${key}.json`)
     const versions = acceptedStamps(this.descriptor)
     try {
-      return parseRecord(readFileSync(path, 'utf8'), versions)
+      // On the supported Node 24 build, decoding the returned Buffer avoids
+      // the cost of fs's direct UTF-8 string path on large roleplay records.
+      return parseRecord(readFileSync(path).toString('utf8'), versions)
     } catch (error) {
-      if (!deleting || (error as NodeJS.ErrnoException).code !== 'ENOENT') return undefined
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      if (!deleting) return undefined
       try {
-        return parseRecord(readFileSync(`${path}.deleting`, 'utf8'), versions)
-      } catch {
+        return parseRecord(readFileSync(`${path}.deleting`).toString('utf8'), versions)
+      } catch (stagedError) {
+        if ((stagedError as NodeJS.ErrnoException).code !== 'ENOENT') throw stagedError
         return undefined
       }
     }
@@ -361,13 +366,14 @@ export class PerRecordJsonUnit implements KvUnit {
       await fsyncDirectory(dirname(path))
     } catch (rollbackError) {
       if ((rollbackError as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.unusable = new StorageError('unknown-state',
+        throw new StorageError('unknown-state',
           `unit '${this.descriptor.name}' could not restore a failed record insertion; its state is unknown`,
           { cause: new AggregateError([cause, rollbackError], 'record insertion and rollback failed') })
-        throw this.unusable
       }
     }
-    throw cause
+    // A create-only address has no previous document. A synced unlink
+    // restored its exact prior state, even if the rename had succeeded.
+    throw cause instanceof StorageError && cause.code === 'unknown-state' ? cause.cause : cause
   }
 
   /** Durably delete one record. Idempotent: a missing key is a no-op. */
@@ -454,12 +460,11 @@ export class PerRecordJsonUnit implements KvUnit {
         }
       }
       if (restoreFailures.length === 0) throw error
-      this.unusable = new StorageError(
+      throw new StorageError(
         'unknown-state',
         `unit '${this.descriptor.name}' could not restore a failed batch delete; its state is unknown`,
         { cause: new AggregateError([error, ...restoreFailures], 'batch delete failed and restoration failed') },
       )
-      throw this.unusable
     }
     // The renames already removed the batch from the readable set; unlinking is
     // cleanup, and a failed unlink leaves an unreadable file rather than an entry.
@@ -504,10 +509,10 @@ export class PerRecordJsonUnit implements KvUnit {
   }
 
   private assertOpen(): void {
-    if (this.unusable) throw this.unusable
     if (this.closed) {
       throw new StorageError('closed', `unit '${this.descriptor.name}' is closed`)
     }
+    if (this.unusable) throw this.unusable
   }
   /* jscpd:ignore-end */
 
@@ -520,11 +525,9 @@ export class PerRecordJsonUnit implements KvUnit {
   }
 
   /** Durably replace one document, creating its parent directory. */
-  private writeDocument(path: string, value: unknown): Promise<void> {
-    return (async () => {
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-      await writeAtomic(path, serializeRecord(this.descriptor.version, value))
-    })()
+  private async writeDocument(path: string, value: unknown): Promise<void> {
+    const { version, name } = this.descriptor
+    await writeAtomic(path, serializeRecord(version, value, name), true)
   }
 
   /** Track one durable write so close() drains it. */
@@ -532,7 +535,9 @@ export class PerRecordJsonUnit implements KvUnit {
     this.inFlight.add(write)
     // Swallow only on the tracking branch: the caller still awaits `write`
     // itself, so rejections stay observed exactly once.
-    write.catch(() => {}).finally(() => this.inFlight.delete(write))
+    write.catch((error: unknown) => {
+      if (error instanceof StorageError && error.code === 'unknown-state') this.unusable = error
+    }).finally(() => this.inFlight.delete(write))
     return write
   }
 }

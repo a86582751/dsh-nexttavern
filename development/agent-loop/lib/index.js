@@ -166,7 +166,7 @@ export { nativeProgrammaticOpeningCapability } from './agent.js';
 export { nativeIsolatedInputCapability } from './agent.js';
 export { inspectNativeOpeningGenerationV1, inspectNativeOpeningGenerationObservationV1, inspectInheritedOpeningGenerationObservationV1, buildNativeGeneratedOpeningReceiptObservationV1 } from './opening-generation.js';
 export { nativeOpeningRecordSha256V1, nativeOpeningInstructionSha256V1, nativeOpeningTextSha256V1, validateNativeOpeningInvocationV1, validateNativeOpeningRequestAttemptV1, validateNativeGeneratedOpeningReceiptV1, validateNativeOpeningClosingAckV1 } from './opening-record-hashes.js';
-export { nativeInputCanonical, nativeInputSha256, inspectNativeInboxHistory } from './input-admission.js';
+export { nativeInputCanonical, nativeInputSha256, inspectNativeInboxHistory, inspectNativeClosedInputReceipts } from './input-admission.js';
 export { reconstructNativeRequestMaterialV1, reconstructNativeMaterialSelectedCaptureV2, verifyNativeRequestMaterialHistoryV1, verifyNativeSessionRequestMaterialHistoryV1, NativeRequestMaterialFailure, projectNativeMessageTextV2, projectNativeMaterialTextOutputsV1 } from './request-material.js';
 export { inspectNativeAuthorGenerationV1, inspectNativeAuthorGenerationTerminalV1 } from './author-generation.js';
 /**

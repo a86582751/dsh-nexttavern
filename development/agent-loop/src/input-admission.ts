@@ -420,10 +420,21 @@ export function inspectNativeInboxHistory(
   return createNativeInboxHistoryOwner(sessionId,events,inheritedBoundary).history
 }
 
+/** Cold DATA only. Emit at each actual close, before later appends can
+ * change ownership. These historical receipts grant no latest-turn resume. */
+export function inspectNativeClosedInputReceipts(
+  sessionId: string, events: readonly SessionEvent[], inheritedBoundary: number,
+): ReadonlyMap<number, NativeDurableInputWorkReceiptV1> {
+  const receipts = new Map<number, NativeDurableInputWorkReceiptV1>()
+  createNativeInboxHistoryOwner(sessionId, events, inheritedBoundary, receipts)
+  return receipts
+}
+
 /** Inbox owns this fold over one actual Session's immutable append-only log.
  * The standalone inspector above still creates an independent cold view. */
 export function createNativeInboxHistoryOwner(
   sessionId: string, events: readonly SessionEvent[], inheritedBoundary: number,
+  closedReceipts?: Map<number, NativeDurableInputWorkReceiptV1>,
 ) {
   const queues: Record<InboxTarget, Entry[]> = {'next-turn': [], 'next-step': []}
   const entries = new Map<string, Entry>(), turns = new Map<number, NativeClosedInputReason>()
@@ -540,7 +551,6 @@ export function createNativeInboxHistoryOwner(
       }
     }
   }
-  for (const event of events) append(event)
   const sameRefs = (left: readonly NativeInputRef[], right: readonly NativeInputRef[]) => nativeInputSha256(left) === nativeInputSha256(right)
   const proofAt = (startSeq: number, requireStep = true): LinkProof | undefined => {
     const linked = linkedTurns.get(startSeq), marker = linked?.marker
@@ -605,6 +615,9 @@ export function createNativeInboxHistoryOwner(
     if (!proof || proof.receipt.workSha256 !== workSha256 || !sameRefs(proof.receipt.refs, refs)) {
       return {status: 'unknown', code: 'INPUT_LINK_HISTORY_UNKNOWN'}
     }
+    return closedWork(proof)
+  }
+  const closedWork = (proof: LinkProof): NativeDurableInputWorkLookup => {
     const closedReason = turns.get(proof.receipt.actualTurn)
     if (!closedReason || openTurn !== undefined) return {status: 'unknown', code: 'INPUT_LINK_OPEN_TURN'}
     if (turnsWithUsers.has(proof.receipt.actualTurn)) {
@@ -702,5 +715,16 @@ export function createNativeInboxHistoryOwner(
     if (original.length !== refs.length || original.some((entry, index) => refKey(entry.ref) !== refKey(refs[index]))) return undefined
     return {turn, messages: original.map(entry => structuredClone(entry.message))}
   }}
+  for (const event of events) {
+    append(event)
+    if (!closedReceipts || event.type !== 'turn/end' || lastStartSeq === undefined) continue
+    const proof = proofAt(lastStartSeq)
+    if (!proof || closedWork(proof).status === 'unknown') continue
+    if (proof.receipt.refs.some(ref => {
+      const {status} = ownership(ref)
+      return status === 'unknown' || status === 'pending'
+    })) continue
+    closedReceipts.set(event.data.turn, proof.receipt)
+  }
   return Object.freeze({history, append})
 }

@@ -1483,14 +1483,17 @@ export class ReactLoopAgent {
             if (this.phase.kind === 'running') {
                 const { turn, wakeRequested } = this.phase;
                 const blocked = this.inputAdmissionBlocked;
-                // Only a blocked owner work needs its association after driver release.
-                // A completed work must not be included in an unrelated idle stop.
-                if (!blocked && !this.inputCompletionBlocked)
+                // A failed publisher still blocks admission. Once Native has proved
+                // completion, a later idle stop must not tombstone that finished turn.
+                // Keep the original association for a stop already in progress.
+                const unresolved = this.inputCompletionBlocked;
+                const completed = unresolved && this.inputCompletion?.result.receipt && !this.inputStop;
+                if ((!blocked && !unresolved) || completed)
                     this.inputStopWork = undefined;
                 this.inputAdmissionBlocked = undefined;
                 this.existingInputWork = undefined;
                 this.inputOnlyWakeLatched = false;
-                if (!this.inputCompletionBlocked)
+                if (!unresolved || completed)
                     this.inputAdmission?.nominations?.clear();
                 this.setPhase({ kind: 'idle', lastTurn: turn });
                 if (blocked) {
@@ -2438,8 +2441,6 @@ export class ReactLoopAgent {
                     if (phase.programmatic?.opening)
                         await this.checkpointOpening(decision, stepStart, signal);
                     this.#assertSelectionCurrent();
-                    if (hotCandidate && this.session.seq !== SessionLogOffset(hotCandidate.planned.preview.baseLogLength + 1))
-                        this.replanMaterialCandidate(decision, { turn, step, signal }, false);
                     if (this.#materialSelection && decision.admission?.receipt) {
                         this.#materialSelection.checkpointSha256 = nativeInputSha256(decision.admission.receipt);
                     }
@@ -2607,9 +2608,10 @@ export class ReactLoopAgent {
         let firstAttempt = true;
         while (true) {
             this.recordOpeningRequestAttempt(decision, { turn, step }, firstAttempt);
-            if (firstAttempt && this.pendingMaterialCandidate && this.pendingMaterialCandidate.planned.preview.baseLogLength !== Number(this.session.seq)) {
-                // The real opening attempt is an allowed owned append after pricing.
-                // Reuse sealed text while assigning its final physical Native cut.
+            // The preview already contains the committed step/start. Only a later
+            // append (checkpoint metadata or opening attempt) moves its physical cut.
+            const preview = firstAttempt ? this.pendingMaterialCandidate?.planned.preview : undefined;
+            if (preview && SessionLogOffset(preview.baseLogLength + 1) !== this.session.seq) {
                 this.replanMaterialCandidate(decision, { turn, step, signal }, false);
             }
             const { config, preparedCall } = firstAttempt ? initialPrepared : await this.prepareRequest(turn, step, signal, decision.selection);

@@ -386,6 +386,14 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.searchStatus[role='alert'] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--dsw-alias-label-secondary);
+}
+
 /* Pending content search: skeleton rows on searchResultRow metrics — a round
    leading glyph beside a title bar and a wider snippet bar, breathing through
    opacity (same pulse as the input-trigger menu skeleton). */

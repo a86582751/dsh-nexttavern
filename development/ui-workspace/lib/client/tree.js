@@ -21,7 +21,7 @@ export function owningGroupKey(workspaces, sessionId, presentationGroups) {
         ?? workspaces.find(workspace => workspace.sessionIds.includes(sessionId))
             ?.workspaceId ?? UNGROUPED_KEY;
 }
-function mainSessionId(list) {
+export function mainSessionId(list) {
     return Object.values(list.byId)
         .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id;
 }
@@ -192,8 +192,7 @@ function orderedUngrouped(members, stored, summaries) {
  * Workspace trail in the browser-local Ungrouped order, which falls back to
  * recency before that order is initialized.
  */
-function groupByWorkspace(list, workspaces, archived, archivedFilter, ungroupedOrder, presentationGroups) {
-    const current = mainSessionId(list);
+function groupByWorkspace(list, workspaces, archived, archivedFilter, ungroupedOrder, presentationGroups, current) {
     const groups = [];
     const accounted = new Map();
     const presented = [];
@@ -293,7 +292,8 @@ export function deriveGroups(list, workspaces, rowState, statuses, view) {
         ? undefined
         : owningGroupKey(workspaces, current, view.presentationGroups);
     const groups = [];
-    for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder, view.presentationGroups)) {
+    const grouped = groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder, view.presentationGroups, current);
+    for (const g of grouped) {
         const expanded = expandedGroups.has(g.key);
         groups.push({
             key: g.key,
@@ -375,9 +375,8 @@ export function deriveFlat(list, sessionIds, rowState, statuses) {
 export function deriveSearchResults(list, workspaces, query, archivedSessionIds, archivedFilter, statuses, content, limit, presentationGroups) {
     const q = query.trim().toLowerCase();
     if (q === '')
-        return { items: [], hasMore: false };
+        return { items: [], hasMore: false, missingSessionIds: [] };
     const archived = new Set(archivedSessionIds);
-    const current = mainSessionId(list);
     const workspaceBySession = new Map();
     for (const group of presentationGroups ?? []) {
         for (const id of group.sessionIds) {
@@ -402,16 +401,13 @@ export function deriveSearchResults(list, workspaces, query, archivedSessionIds,
         const summary = list.byId[id];
         // Blank placeholders never match a query (their canonical title displays
         // localized, so matching it would tie search to one language).
-        if (summary === undefined || summary.blank || !sessionVisible(summary, current, archived, archivedFilter))
+        if (summary === undefined || !sessionVisible(summary, undefined, archived, archivedFilter))
             continue;
         if (sessionTitle(summary).toLowerCase().includes(q)
             || labelOf(summary).toLowerCase().includes(q)) {
-            local.push(summary);
+            local.push(id);
         }
     }
-    const localById = new Map(local.map(summary => [summary.id, summary]));
-    const orderedLocal = orderByRecency(local.map(summary => summary.id), list.byId)
-        .map(id => localById.get(id));
     const ordered = [];
     const included = new Set();
     const include = (summary) => {
@@ -420,11 +416,21 @@ export function deriveSearchResults(list, workspaces, query, archivedSessionIds,
         included.add(summary.id);
         ordered.push(summary);
     };
-    for (const summary of orderedLocal)
-        include(summary);
-    for (const item of content.items) {
-        const summary = list.byId[item.sessionId];
-        if (summary !== undefined && !summary.blank && sessionVisible(summary, current, archived, archivedFilter))
+    for (const id of orderByRecency(local, list.byId))
+        include(list.byId[id]);
+    const missingSessionIds = [];
+    let hasMore = content.hasMore;
+    for (const id of contentBySession.keys()) {
+        const summary = list.byId[id];
+        if (!summary) {
+            // Only confirmed visible predecessors consume space. Earlier gaps
+            // could be archived, so they cannot rule out a later content hit.
+            if (ordered.length < limit)
+                missingSessionIds.push(id);
+            else
+                hasMore = true;
+        }
+        else if (sessionVisible(summary, undefined, archived, archivedFilter))
             include(summary);
     }
     return {
@@ -446,7 +452,8 @@ export function deriveSearchResults(list, workspaces, query, archivedSessionIds,
                 ...match === undefined ? {} : { snippet: match.snippet },
             };
         }),
-        hasMore: content.hasMore || ordered.length > limit,
+        hasMore: hasMore || ordered.length > limit,
+        missingSessionIds,
     };
 }
 /** Normalize separators for comparison without interpreting POSIX backslashes as separators. */

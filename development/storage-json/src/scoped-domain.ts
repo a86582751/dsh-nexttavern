@@ -27,6 +27,8 @@ export interface ScopedRecordTable {
   get(key: string): unknown
   /** Identity of the current committed row observed by get/entries. */
   versionOf(key: string, value: unknown): object | undefined
+  /** Compare a previously observed publication without reloading evicted DATA. */
+  hasVersion(key: string, version: object): boolean
   keys(): IterableIterator<string>
   keysPrefix(prefix: string): IterableIterator<string>
   entries(): IterableIterator<[string, unknown]>
@@ -240,6 +242,11 @@ class ScopedTable implements ScopedRecordTable {
     const row = this.rows.get(key)
     if (!row || value === undefined || (row.resident ? row.resident.value : row.borrowed?.deref()) !== value) return
     return row.version ??= {}
+  }
+
+  hasVersion(key: string, version: object): boolean {
+    this.host.assertReadable()
+    return this.rows.get(key)?.version === version
   }
 
   keys(): IterableIterator<string> {
