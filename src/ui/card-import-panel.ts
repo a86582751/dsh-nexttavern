@@ -1,7 +1,7 @@
 import {createOpeningPanel} from './opening-panel.js'
 import {createCardUploadPanel} from './card-upload-panel.js'
 import {createNativeCardConversionPanel} from './native-card-conversion-panel.js'
-import type {CardUploadPanelDependencies} from './card-upload-panel.js'
+import type {CardUploadPanelDependencies,PendingImportArchive} from './card-upload-panel.js'
 import type {CombinedPlanRowV4} from '../core/tavern-author-combined-types.mjs'
 
 type UnavailableAddon=Extract<CombinedPlanRowV4,{disposition:'external-addon-unavailable'}>
@@ -53,6 +53,7 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies) {
   return function CardImportPanel({sessionId,onImported}:{sessionId:string;onImported?():void}) {
     const [refresh,setRefresh] = React.useState(0)
     const [report,setReport] = React.useState<CapabilityReport | null>(null)
+    const [pendingArchive,setPendingArchive]=React.useState<PendingImportArchive|null>(null)
     const [unavailableAddons,setUnavailableAddons] = React.useState<readonly UnavailableAddon[]>([])
     const [error,setError] = React.useState('')
     const [loading,setLoading] = React.useState(false)
@@ -61,11 +62,12 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies) {
       const ticket = ++sequence.current
       setLoading(true)
       try {
-        const reply = await jsonFetch<{cardImport?:{capabilityReport?:CapabilityReport} | null;
+        const reply = await jsonFetch<{cardImport?:{capabilityReport?:CapabilityReport;pendingArchive?:PendingImportArchive} | null;
           numericalState?:{kind:string;unavailableExternalAddons?:readonly UnavailableAddon[]}}>(
           `/api/roleplay/state?sessionId=${encodeURIComponent(sessionId)}`)
         if (ticket !== sequence.current) return
         setReport(reply.cardImport?.capabilityReport ?? null)
+        setPendingArchive(reply.cardImport?.pendingArchive ?? null)
         setUnavailableAddons(reply.numericalState?.kind==='schema-ready'
           ?reply.numericalState.unavailableExternalAddons??[]:[])
         setError('')
@@ -75,7 +77,7 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies) {
       } finally {if (ticket === sequence.current) setLoading(false)}
     },[sessionId])
     React.useEffect(() => {
-      setReport(null);setUnavailableAddons([]);setError('');void load()
+      setReport(null);setPendingArchive(null);setUnavailableAddons([]);setError('');void load()
       return () => {sequence.current++}
     },[load,refresh])
     const h = React.createElement
@@ -83,7 +85,8 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies) {
       h('header',{className:'dsh-rp-card-import-intro'},h('span',{className:'dsh-rp-card-import-mark','aria-hidden':true},'卡'),
         h('div',null,h('h3',null,'让角色卡进入这段故事'),
           h('p',null,'在聊天中上传角色卡，再说“导入这张卡”；也可以在这里选择文件并确认导入。'))),
-      h(Upload,{sessionId,onImported:() => {
+      h(Upload,{sessionId,pendingArchive,onImported:() => {
+        setPendingArchive(null)
         if(onImported)onImported()
         else setRefresh(value => value + 1)
       }}),

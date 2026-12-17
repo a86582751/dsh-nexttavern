@@ -1,6 +1,7 @@
 import type {ReaderRegexDocumentBindingV1,ReaderRegexDocumentRenderV1,
     ReaderRegexDocumentRequestV1,ReaderRegexDocumentReplyV1,ReaderRegexDocumentHostV1,ReaderOpeningVariantResultV1}
     from '../core/reader-regex-document-types.mjs';
+import type {SdkWorldbookRead} from '../core/roleplay-author-worldbook-data.js';
 import type {AuthorReaderSurface} from '../core/tavern-author-reader-surface.js';
 import type {ReaderNativeImageV1,ReaderNativeDocumentPlanV1} from '../core/reader-native-document-types.js';
 import {createAuthorBrowserPendingStore,openingVariantSettled,terminalBrowserReceipt} from './author-browser-pending.js';
@@ -26,13 +27,15 @@ import {continuePreparedOpening,openingNavigationIntent} from './author-native-s
 import type {StartPendingOpeningSource} from './pending-opening-source-host.js';
 import type {AuthorNativeNavigationIntent} from './author-native-session-events.js';
 
+type ReaderTransportReply=ReaderRegexDocumentReplyV1<SdkWorldbookRead>;
 export type ReaderRegexDocumentTransportV1=(request:ReaderRegexDocumentRequestV1,
-    signal?:AbortSignal)=>Promise<ReaderRegexDocumentReplyV1>;
+    signal?:AbortSignal)=>Promise<ReaderTransportReply>;
 export const readerRegexDocumentTransportV1:ReaderRegexDocumentTransportV1=async(request,signal)=>{
+    const body=request.action==='read-reader-worldbook'?{...request,readerRefsV1:{}}:request;
     const response=await fetch('/api/roleplay/state',{
-        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(request),signal,
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal,
         keepalive:request.action==='release-reader-binding'});
-    const reply=await response.json() as ReaderRegexDocumentReplyV1;
+    const reply=await response.json() as ReaderTransportReply;
     if(!response.ok||!reply.ok)throw Error(reply.ok?'READER_TRANSPORT_FAILED':reply.code);
     return reply;
 };
@@ -225,7 +228,7 @@ export function createReaderRegexDocumentSession(options:{
         void(async()=>{
             let sourceCursor:string|undefined,transportFailures=0,lifecycleDelivery=Promise.resolve();
             while(current()&&sourceEventsEnabled&&sameBinding(binding,target)&&!abort.signal.aborted){
-                let reply:ReaderRegexDocumentReplyV1;
+                let reply:ReaderTransportReply;
                 try{reply=await transport({action:'wait-source-events',binding:target,sourceCursor},abort.signal);}
                 catch(error){if(error instanceof TypeError&&!abort.signal.aborted&&transportFailures++===0)continue;throw error;}
                 transportFailures=0;

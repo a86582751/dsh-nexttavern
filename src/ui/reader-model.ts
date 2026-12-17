@@ -251,12 +251,15 @@ export function readerTime(node: unknown): number {
   return Number.isFinite(value) ? value : 0
 }
 
+let readerTimestamp: Intl.DateTimeFormat | undefined
 export function formatReaderTime(value: unknown): string {
-  if (!Number.isFinite(Number(value)) || Number(value) <= 0) return ''
+  const time = Number(value)
+  if (!Number.isFinite(time) || time <= 0) return ''
   try {
-    return new Intl.DateTimeFormat(undefined, {
+    readerTimestamp ??= new Intl.DateTimeFormat(undefined, {
       month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    }).format(new Date(Number(value)))
+    })
+    return readerTimestamp.format(time)
   } catch { return '' }
 }
 

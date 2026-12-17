@@ -246,6 +246,8 @@ export function apply(ctx: ClientContext) {
   // ── 共享状态缓存（/api/roleplay/state）─────────────────────────────────────
   const {
     fetchState,
+    fetchReaderState,
+    selectSession,
     subscribeState,
     invalidateState,
     wakeSessionForState,
@@ -283,6 +285,7 @@ export function apply(ctx: ClientContext) {
         React,
         isRoleplaySession,
         peekState,
+        invalidateState,
         replaceActivityFailures,
         prepareCleanWorldline:(sessionId,recoveryKey)=>prepareCleanWorldline(sessionId,recoveryKey),
         readCleanWorldline:sessionId=>readCleanWorldline(sessionId),
@@ -1004,7 +1007,6 @@ export function apply(ctx: ClientContext) {
         React,
         createRoot: require('react-dom/client').createRoot,
         resolveActiveSessionId,
-        isRoleplaySession,
         useTavernActivity,
         BackgroundNotesBanner,
         onStateAccepted: state => {
@@ -1042,7 +1044,7 @@ export function apply(ctx: ClientContext) {
         resolveActiveSessionId,
         isRoleplaySession,
         useTavernActivity,
-        fetchState,
+        fetchState: fetchReaderState,
         jsonFetch,
         subscribeState,
         sessionsService,
@@ -1079,45 +1081,28 @@ export function apply(ctx: ClientContext) {
       )
     }
 
-    let overlaySessionId: string | null = null
-    let overlayRender: (() => void) | null = null
-    {
-      const { createRoot } = require('react-dom/client')
-      const overlayHost = document.createElement('div')
-      document.body.appendChild(overlayHost)
-      const root = createRoot(overlayHost)
-      overlayRender = () => {
-        root.render(
-          React.createElement(
-            React.Fragment,
-            null,
-            React.createElement(StatusOverlay, { key: overlaySessionId ?? 'no-session', sessionId: overlaySessionId }),
-            overlaySessionId && isRoleplaySession(overlaySessionId)
-              ? React.createElement(SessionBgmControls, {key: `bgm:${overlaySessionId}`, sessionId: overlaySessionId})
-              : null,
-            overlaySessionId && isRoleplaySession(overlaySessionId)
-              ? React.createElement(SessionImageControls, {key: `images:${overlaySessionId}`})
-              : null,
-            overlaySessionId && isRoleplaySession(overlaySessionId)
-              ? React.createElement(FrontendSettingsPanel)
-              : null,
-            overlaySessionId && isRoleplaySession(overlaySessionId)
-
-
-
-              ? React.createElement(RebuildPrompt, { key: `rebuild:${overlaySessionId}`, sessionId: overlaySessionId })
-
-
-
-              : null,
-          ))
-      }
-      overlayRender()
-      ctx.effect(() => () => {
-        root.unmount();
-        overlayHost.remove()
-      }, 'roleplay-ui: status overlay')
+    const { createRoot } = require('react-dom/client')
+    const overlayHost = document.createElement('div')
+    document.body.appendChild(overlayHost)
+    const overlayRoot = createRoot(overlayHost)
+    // Keep the status panel and its activity poll owned by the same catalog
+    // membership as the other main-view controls. A missing row releases all
+    // of them, even when the host retains its selected session ID.
+    const renderOverlay = (sessionId: string | null) => {
+      overlayRoot.render(sessionId ? React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(StatusOverlay, { key: sessionId, sessionId }),
+        React.createElement(SessionBgmControls, { key: `bgm:${sessionId}`, sessionId }),
+        React.createElement(SessionImageControls, { key: `images:${sessionId}` }),
+        React.createElement(FrontendSettingsPanel),
+        React.createElement(RebuildPrompt, { key: `rebuild:${sessionId}`, sessionId }),
+      ) : null)
     }
+    ctx.effect(() => () => {
+      overlayRoot.unmount()
+      overlayHost.remove()
+    }, 'roleplay-ui: status overlay')
 
     // A released main view clears its overlays, even if a sidebar retains B.
     let lastSessionId: string | null = null
@@ -1133,23 +1118,23 @@ export function apply(ctx: ClientContext) {
       lastSessionRunning = running ?? (sameSession ? lastSessionRunning : undefined)
       // Native turn settlement includes management tools such as import,
       // which do not necessarily enter Tavern's story activity stages.
-      // The preset can arrive after settlement while the overlay stays mounted.
+      // An incoming catalog row can also be the first sign of a completed turn.
       if (sid && sameSession && preset === 'roleplay' && (settled || lastSessionPreset !== preset)) {
         invalidateState(sid)
       }
       if (sid === lastSessionId && preset === lastSessionPreset) return
       if (sid !== lastSessionId) {
+        selectSession(sid)
         sessionBgm.setSession(sid)
         sessionImages.setSession(sid)
         frontendSettings.setSession(sid)
         lastSessionId = sid
-        overlaySessionId = sid
       }
       document.body.classList.toggle('rp-immersive', preset === 'roleplay' && readImmersive())
       // Native selection can arrive before its catalog preset. Refresh that
       // mount decision without resetting the current session's image/music owner.
       lastSessionPreset = preset
-      overlayRender?.()
+      renderOverlay(preset === 'roleplay' ? sid : null)
     }
     onMainSelection()
     ctx.effect(() => mainSelection.subscribe(onMainSelection), 'roleplay-ui: main view watch')

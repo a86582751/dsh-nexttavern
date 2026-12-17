@@ -75,6 +75,8 @@ const readCollectionValue = (value: unknown, key: unknown): unknown => {
 
 const activityOf = (value: unknown): ActivityState | null => isRecord(value) ? value : null
 
+const ACTIVITY_STALE_MS = 15000
+
 export function tavernActivityPresentation(activity: ActivityState | null | undefined, now = Date.now()): ActivityPresentation | null {
   if (!activity || (!activity.running && activity.stage !== 'paused')) return null
   const phrases: Record<string, string[]> = {
@@ -90,25 +92,27 @@ export function tavernActivityPresentation(activity: ActivityState | null | unde
     prepare: '准备场景', story: '正文生成', memory: '记忆更新', status: '状态栏更新',
     decision: '决策建议', management: '后台整理', paused: '已暂停',
   }
-  const elapsed = Math.max(0, Number(activity.elapsedMs) || 0) +
-    (activity.running ? Math.max(0, now - (Number(activity.observedAt) || now)) : 0)
+  const confirmed = Math.max(0, Number(activity.elapsedMs) || 0)
+  const age = activity.running ? Math.max(0, now - (Number(activity.observedAt) || now)) : 0
   const stage = String(activity.stage ?? '')
-  const choices = phrases[stage] ?? phrases.management ?? []
   const label = labels[stage] ?? labels.management ?? ''
+  if (age > ACTIVITY_STALE_MS) {
+    return {label: '上次确认 · ' + label, text: '正在重新确认剧情进度…', seconds: Math.floor(confirmed / 1000)}
+  }
+  const elapsed = confirmed + age
+  const choices = phrases[stage] ?? phrases.management ?? []
   return { label, text: choices[Math.floor(elapsed / 8000) % choices.length] ?? '', seconds: Math.floor(elapsed / 1000) }
 }
 
-const backgroundJobsOf = (activity: ActivityState): BackgroundJob[] =>
-  Array.isArray(activity.backgroundJobs)
-    ? activity.backgroundJobs.filter(isRecord).map(job => job as BackgroundJob)
-    : []
+const activeNote = (job: unknown): job is BackgroundJob =>
+  isRecord(job) && job.kind === 'memory' && (job.status === 'queued' || job.status === 'running')
 
 export function backgroundNotesPresentation(activity: ActivityState | null | undefined, sessionId: string | null | undefined, now = Date.now()): BackgroundNotesPresentation | null {
   if (!sessionId || activity?.sessionId !== sessionId) return null
-  const jobs = backgroundJobsOf(activity).filter(job => job.kind === 'memory' && ['queued', 'running'].some(status => status === job.status))
+  const jobs = Array.isArray(activity.backgroundJobs) ? activity.backgroundJobs.filter(activeNote) : []
   if (!jobs.length) return null
   const startedAt = Math.min(...jobs.map(job => Number(job.createdAt)).filter(time => Number.isFinite(time) && time > 0))
-  const stale = now - Number(activity.observedAt ?? 0) > 15000
+  const stale = now - Number(activity.observedAt ?? 0) > ACTIVITY_STALE_MS
   const running = jobs.some(job => job.status === 'running')
   return {
     label: stale ? '正在重新确认后台进度' : running ? '导演正在整理笔记' : '导演笔记已进入后台队列',
@@ -159,6 +163,7 @@ export interface ActivityComponentDependencies {
   prepareCleanWorldline?(sessionId:string,recoveryKey:string):Promise<{childSessionId:string;refreshWarning?:string}>
   readCleanWorldline?(sessionId:string):Promise<{childSessionId?:string;error?:string}|null>
   openPreparedWorldline?(childSessionId:string,sourceSessionId:string):Promise<void>
+  invalidateState?(sessionId: string, scope: StateInvalidationScope, cause: 'activity'): void
   replaceActivityFailures?(sessionId:string,failures:readonly RoleplayExtensionFailureV1[]):void
 }
 
@@ -171,34 +176,88 @@ export interface ActivityComponents {
 }
 
 export function createActivityComponents({ React, isRoleplaySession, peekState, prepareCleanWorldline, readCleanWorldline, openPreparedWorldline,
-  replaceActivityFailures }: ActivityComponentDependencies): ActivityComponents {
+  replaceActivityFailures, invalidateState }: ActivityComponentDependencies): ActivityComponents {
+  // Reader, the status overlay and the deferred input bubble can be mounted
+  // together. They must present one observation of a turn, including failures.
+  const sessions = new Map<string, ReturnType<typeof watchActivity>>()
+  function watchActivity(sessionId: string) {
+    const listeners = new Map<() => void, { readonly current: boolean }>()
+    let current: ActivityState | null = null
+    let fast = false
+    const polling = startActivityPolling<ActivityState | null>({
+      eligible: () => isRoleplaySession(sessionId),
+      read: async () => {
+        const { response, raw } = await fetchRoleplayText('/api/roleplay/activity?sessionId=' + encodeURIComponent(sessionId), 5000)
+        const data: unknown = JSON.parse(raw)
+        return response.ok && isRecord(data) && data.sessionId === sessionId && data.schemaVersion === 1 ? data : null
+      },
+      receive,
+      schedule: read => setInterval(read, fast ? 3000 : 30000),
+    })
+    // /state also publishes this same observation. It can finish out of
+    // order with a poll, e.g. while a turn finishes during a cold read.
+    function receive(data: ActivityState | null, seed = false) {
+      if (!data || data === current) return
+      if (current) {
+        const delta = Number(data.observedAt) - Number(current.observedAt)
+        if (delta < 0 || (seed && delta === 0)) return
+      }
+      // Publish one state transition per session, even if Reader and status
+      // render in different React roots and accept the observation in turn.
+      const scope = roleplayActivityInvalidation(current, data)
+      current = data
+      updatePace(false)
+      if (scope) invalidateState?.(sessionId, scope, 'activity')
+      replaceActivityFailures?.(sessionId, data.extensionFailures ?? [])
+      for (const notify of listeners.keys()) notify()
+    }
+    function updatePace(nativeChange: boolean) {
+      const notes = current?.backgroundJobs
+      const next = !!current?.running || (Array.isArray(notes) && notes.some(activeNote))
+        || [...listeners.values()].some(busy => busy.current)
+      if (next === fast) return
+      fast = next
+      // A Native submission can arrive between slow polls. The response that
+      // changes the cadence already includes the latest server observation.
+      polling.reschedule(nativeChange)
+    }
+    function subscribe(notify: () => void, busy: { readonly current: boolean }) {
+      listeners.set(notify, busy)
+      updatePace(listeners.size > 1)
+      return () => {
+        listeners.delete(notify)
+        if (listeners.size) updatePace(true)
+        else {
+          polling()
+          sessions.delete(sessionId)
+        }
+      }
+    }
+    return { subscribe, receive, updatePace, snapshot: () => current }
+  }
   const useTavernActivity: ActivityComponents['useTavernActivity'] = (sessionId, seed = null, nativeBusy = false) => {
-    const [activity, setActivity] = React.useState<ActivityState | null>(null)
-    const [running, setRunning] = React.useState(false)
-    React.useEffect(() => { setActivity(null); setRunning(false) }, [sessionId])
-    React.useEffect(()=>{
-      if(seed&&seed.sessionId===sessionId)replaceActivityFailures?.(sessionId!,seed.extensionFailures??[])
-    },[sessionId,seed?.extensionFailures])
-    const pollFast = nativeBusy || running
+    // Changing Native activity must not unsubscribe the only Reader, lose
+    // its last progress, or discard an in-flight response for this session.
+    const busy = React.useRef(nativeBusy)
     React.useEffect(() => {
-      if (!sessionId) return
-      return startActivityPolling<ActivityState | null>({
-        eligible: () => isRoleplaySession(sessionId),
-        read: async () => {
-          const { response, raw } = await fetchRoleplayText('/api/roleplay/activity?sessionId=' + encodeURIComponent(sessionId), 5000)
-          const data: unknown = JSON.parse(raw)
-          return response.ok && isRecord(data) && data.sessionId === sessionId && data.schemaVersion === 1 ? data : null
-        },
-        receive: data => {
-          setRunning(!!(data && data.running))
-          if(data){setActivity(data);replaceActivityFailures?.(sessionId,data.extensionFailures??[])}
-        },
-        // A conversation that is not generating gains nothing from a fast poll,
-        // and every attempt is a full round trip that competes with the reader.
-        schedule: fn => setInterval(fn, pollFast ? 3000 : 30000),
-      })
-    }, [sessionId, pollFast])
-    return activity?.sessionId === sessionId ? activity : seed?.sessionId === sessionId ? seed : null
+      busy.current = nativeBusy
+      if (sessionId) sessions.get(sessionId)?.updatePace(true)
+    }, [sessionId, nativeBusy])
+    const subscribe = React.useCallback((notify: () => void) => {
+      if (!sessionId) return () => {}
+      let session = sessions.get(sessionId)
+      if (!session) {
+        session = watchActivity(sessionId)
+        sessions.set(sessionId, session)
+      }
+      return session.subscribe(notify, busy)
+    }, [sessionId])
+    const activity = React.useSyncExternalStore(subscribe, () => sessionId ? sessions.get(sessionId)?.snapshot() ?? null : null)
+    const initial = seed?.sessionId === sessionId ? seed : null
+    React.useEffect(() => {
+      if (sessionId && initial) sessions.get(sessionId)?.receive(initial, true)
+    }, [sessionId, initial])
+    return activity ?? initial
   }
 
   const ActivityBanner:ActivityComponents['ActivityBanner'] = ({ activity, awaitingActivity, openReader }) => {

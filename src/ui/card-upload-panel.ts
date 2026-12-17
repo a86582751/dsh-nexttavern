@@ -3,8 +3,10 @@ import {CardUploadRequestError, createCardUploadRequestJournal} from './card-upl
 import type {CardUploadRequestIndex, CardUploadRequestStorage} from './card-upload-request.js';
 import type {PrepareOpeningSource} from './reader-submission-handoff.js';
 
+export interface PendingImportArchive {jobId: string; requestId?: string | null}
 export interface CardUploadPanelProps {
     sessionId: string;
+    pendingArchive?: PendingImportArchive | null;
     onImported?(): void;
 }
 export interface CardUploadPanelDependencies {
@@ -30,7 +32,7 @@ interface PanelState {
 interface TerminalImport {
     index: CardUploadRequestIndex;
     jobId: string;
-    status: 'failed' | 'cancelled';
+    archivePending: boolean;
 }
 interface PanelOperation {
     sessionId: string;
@@ -38,7 +40,7 @@ interface PanelOperation {
     busy: boolean;
     receiptId: string | null;
 }
-interface ImportJob {id?: string; status?: string; requestId?: string}
+interface ImportJob {id?: string; status?: string; requestId?: string; archiveWarning?: string}
 interface ImportReply {job?: ImportJob}
 const validJobId = (value: unknown): value is string =>
     typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -69,7 +71,7 @@ export function createCardUploadPanel({React, jsonFetch, toast, confirmWithDialo
                 error: safeFailure(cause, '无法核对角色卡上传恢复标识；已停止提交')};
         }
     };
-    return function CardUploadPanel({sessionId, onImported}: CardUploadPanelProps) {
+    return function CardUploadPanel({sessionId, pendingArchive, onImported}: CardUploadPanelProps) {
         const [state, setState] = React.useState<PanelState>(() => load(sessionId));
         const operation = React.useRef<PanelOperation>({sessionId, live: true, busy: false,
             receiptId: state.index?.receiptId ?? null});
@@ -108,6 +110,51 @@ export function createCardUploadPanel({React, jsonFetch, toast, confirmWithDialo
                 setState({sessionId, file: error ? null : file, index: null, error, busy: false, terminal: null});
             } catch (cause) {
                 showError(safeFailure(cause, '无法核对角色卡上传恢复标识；已停止提交'));
+            }
+        };
+        // /state restores the failed job on reopen. Only a matching local
+        // upload can be released, and discard rechecks that job before clearing.
+        let terminal = current.terminal;
+        if (!terminal && current.index && pendingArchive?.requestId === current.index.requestId) {
+            terminal = {index: current.index, jobId: pendingArchive.jobId, archivePending: true};
+        }
+        const archive = terminal?.archivePending
+            ? {jobId: terminal.jobId, requestId: terminal.index.requestId}
+            : !current.index && !current.file ? pendingArchive : null;
+        const finish = (index: CardUploadRequestIndex | null, message: string) => {
+            if (index && !journal.clear(index)) {
+                throw new CardUploadRequestError('当前恢复标识已变化；请保留标识并核对原导入任务');
+            }
+            operation.current.receiptId = null;
+            setState({sessionId, file: null, index: null, error: '', busy: true, terminal: null});
+            toast(message);
+            onImported?.();
+        };
+        const retryArchive = async () => {
+            const owner = operation.current;
+            if (!archive || !owner.live || owner.busy || current.busy) return;
+            owner.busy = true;
+            setState(value => ({...value, busy: true, error: ''}));
+            const live = () => owner.live && operation.current === owner;
+            try {
+                if (current.index && !sameIndex(journal.read(sessionId), current.index)) {
+                    throw new CardUploadRequestError('当前恢复标识已变化，请重新核对后重试入库');
+                }
+                const {job} = await jsonFetch<ImportReply>('/api/roleplay/jobs', {
+                    method: 'POST', headers: {'content-type': 'application/json'},
+                    body: JSON.stringify({sessionId, action: 'retry', jobId: archive.jobId}),
+                });
+                if (!live()) return;
+                if (!job || job.id !== archive.jobId || (archive.requestId && job.requestId !== archive.requestId)) {
+                    throw new CardUploadRequestError('入库回执与原导入任务不一致，请重新核对');
+                }
+                if (job.status === 'completed') finish(current.index, '角色卡原件已入库，当前设定保持不变');
+                else showError('设定已保存，资源入库待重试');
+            } catch (cause) {
+                if (live()) showError(safeFailure(cause, '未能确认入库结果，请核对当前角色卡后重试'));
+            } finally {
+                owner.busy = false;
+                if (live()) setState(value => ({...value, busy: false}));
             }
         };
         const submit = async () => {
@@ -165,25 +212,21 @@ export function createCardUploadPanel({React, jsonFetch, toast, confirmWithDialo
                     if (reply.job.requestId !== index.requestId) {
                         throw new CardUploadRequestError('完成回执与原请求标识不一致；请保留恢复标识并核对原导入任务');
                     }
-                    if (!journal.clear(index)) {
-                        throw new CardUploadRequestError('当前恢复标识已变化；请保留标识并核对原导入任务');
-                    }
-                    owner.receiptId = null;
-                    setState({sessionId, file: null, index: null, error: '', busy: true, terminal: null});
-                    toast(recovered ? '原导入任务已完成，请核对当前角色卡和开场' : '角色卡已导入，请选择开场');
-                    onImported?.();
+                    finish(index, recovered ? '原导入任务已完成，请核对当前角色卡和开场' : '角色卡已导入，请选择开场');
                 } else if (reply?.job?.status === 'failed' || reply?.job?.status === 'cancelled') {
                     if (reply.job.requestId === index.requestId && validJobId(reply.job.id)) {
-                        const terminal: TerminalImport = {index, jobId: reply.job.id, status: reply.job.status};
+                        const terminal: TerminalImport = {index, jobId: reply.job.id, archivePending: Boolean(reply.job.archiveWarning)};
                         setState(value => ({...value, terminal}));
-                        showError('原导入任务失败或已取消，恢复标识已保留；可在任务列表重试，或显式结束这次导入');
+                        showError(reply.job.archiveWarning
+                            ? '设定已保存，资源入库待重试。无需再次上传。'
+                            : '原导入任务失败或已取消，恢复标识已保留。可核对原任务，或结束这次导入');
                     } else {
                         showError('失败或取消回执的任务身份无法确认；恢复标识已保留，请核对原导入任务');
                     }
                 } else if (['queued', 'running', 'waiting-main', 'pending'].includes(reply?.job?.status ?? '')) {
-                    toast('导入任务已提交，恢复标识已保留；请在任务列表查看进度');
+                    toast('导入任务已提交，恢复标识已保留。稍后可确认原导入任务');
                 } else {
-                    showError('原导入任务状态无法确认；恢复标识已保留，请核对任务列表后确认同一任务');
+                    showError('原导入任务状态无法确认，恢复标识已保留。请稍后确认同一任务');
                 }
             } catch (cause) {
                 if (!live()) return;
@@ -210,7 +253,7 @@ export function createCardUploadPanel({React, jsonFetch, toast, confirmWithDialo
             }
         };
         const discard = async () => {
-            const owner = operation.current, terminal = current.terminal;
+            const owner = operation.current;
             if (!owner.live || owner.busy || current.busy || !terminal) return;
             owner.busy = true;
             setState(value => ({...value, busy: true, error: ''}));
@@ -224,7 +267,7 @@ export function createCardUploadPanel({React, jsonFetch, toast, confirmWithDialo
                     throw new CardUploadRequestError('当前恢复标识已变化；不能结束原导入尝试，请重新核对');
                 }
                 const reply = await jsonFetch<{jobs?: ImportJob[]}>(
-                    `/api/roleplay/jobs?sessionId=${encodeURIComponent(sessionId)}`);
+                    `/api/roleplay/jobs?sessionId=${encodeURIComponent(sessionId)}&cardWorkflowId=${encodeURIComponent(terminal.jobId)}`);
                 if (!live()) return;
                 const jobs = reply?.jobs?.filter(job => job.id === terminal.jobId) ?? [];
                 const job = jobs.length === 1 ? jobs[0] : null;
@@ -253,11 +296,15 @@ export function createCardUploadPanel({React, jsonFetch, toast, confirmWithDialo
             h('label', {className:'dsh-rp-card-file'}, '选择角色卡文件', h('input', {type: 'file', accept: '.png,.json,.md,.markdown,.txt,.docx',
                 disabled: recovering, onChange: selectFile})),
             current.file ? h('p', null, `已选择「${current.file.name}」，等待确认导入。`) : null,
-            recovering ? h('p', null, '已保留原导入任务的恢复标识；确认会使用同一任务，不需要重新选择文件。') : null,
+            archive && !current.error ? h('p', {role: 'status'}, '设定已保存，原件还未入库。重试只补存原件。') : null,
+            recovering && !archive ? h('p', null, '已保留原导入任务的恢复标识；确认会使用同一任务，不需要重新选择文件。') : null,
             current.error ? h('p', {className: 'dsh-rp-error', role: 'alert'}, current.error) : null,
-            h('button', {className:'dsh-rp-btn dsh-rp-card-import-primary',type: 'button', disabled: !recovering && !current.file, onClick: submit},
-                current.busy ? '正在处理…' : recovering ? '确认原导入任务' : '上传并导入'),
-            current.terminal ? h('button', {className:'dsh-rp-btn',type: 'button', onClick: discard}, '结束这次导入') : null,
+            archive ? h('button', {className:'dsh-rp-btn dsh-rp-card-import-primary',type: 'button',onClick: retryArchive},
+                current.busy ? '正在入库…' : '重试入库') :
+                h('button', {className:'dsh-rp-btn dsh-rp-card-import-primary',type: 'button',
+                    disabled: !recovering && !current.file, onClick: submit},
+                    current.busy ? '正在处理…' : recovering ? '确认原导入任务' : '上传并导入'),
+            terminal ? h('button', {className:'dsh-rp-btn',type: 'button', onClick: discard}, '结束这次导入') : null,
             current.error ? h('button', {className:'dsh-rp-btn',type: 'button', onClick: () => {
                 if (!operation.current.busy) {
                     const loaded = load(sessionId);

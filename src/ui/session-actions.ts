@@ -1,4 +1,6 @@
 import type {ConversationCatalog} from './conversation-projection.js'
+import type {StateView} from './state-store.js'
+import type {NotesWriteResult} from '../memory/memory-notes-writer.js'
 import type {ReaderSubmissionHandoff} from './reader-submission-handoff.js'
 import type {PendingOpeningSourceInput} from './pending-opening-source-host.js'
 import type {AuthorBrowserReply} from '../core/roleplay-author-browser-types.js'
@@ -34,7 +36,10 @@ type BranchReply<A extends string> = BranchResult & (A extends 'prepare' ? {oper
      promptText: string} : A extends 'inspect-clean-branch' ? {operationId:string;revision:string}
      : A extends 'create-worldline' ? {childSessionId: string} : {})
 interface Registration {operationId: string; childSessionId: string; requestId?: string; promptText: string}
-interface MaintenanceJob {id: string; state: string; error?: string}
+export type MaintenanceJob = {id: string; state: string; error?: string | null} & (
+  | {kind: 'notes'; result?: NotesWriteResult}
+  | {kind: 'status-rebuild'}
+)
 type RemoteResult<T> = {ok: true; value: T; error?: never} | {ok?: false; value?: never; error?: {code?: string; message?: string}}
 interface Selection {provider?: string; model?: string; reasoningEffort?: string}
 interface Submission {requestId: string; abandon(): void}
@@ -103,10 +108,10 @@ export function createRoleplayActions({sessionsService,
     key:(index: number)=>(storage ?? globalThis.localStorage).key(index),
     get length(){return (storage ?? globalThis.localStorage).length},
   }
-  const saveState = async (body: Record<string, unknown>) => {
+  const saveState = async (body: Record<string, unknown>, view: StateView = 'full') => {
     const res = await fetch('/api/roleplay/set', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...(view === 'display' ? {'x-nexttavern-state-view': view} : {}) },
       body: JSON.stringify(body),
     })
     const data: SetReply = await res.json()
@@ -163,6 +168,10 @@ export function createRoleplayActions({sessionsService,
       return data.job
     }
     let job = await request(action)
+    // The route returns the active job for this session, even for a different action.
+    if (job && job.kind !== action) {
+      throw new Error(job.kind === 'notes' ? '正在整理导演笔记，请稍后再试' : '正在重建状态栏，请稍后再试')
+    }
     const jobId = job?.id
     const deadline = now() + 15 * 60 * 1000
     while (['running','waiting-main'].some(state=>state === job?.state) && now() < deadline) {

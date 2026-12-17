@@ -64,11 +64,8 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
   const characterRead=(selector:string,operation:'regex'|'bindings')=>{
     if(characterLibrary)recordLibraryRead({kind:'character',epoch:characterLibrary.epoch,selector,operation})
   }
-  let messageSnapshot=snapshot,messageVariables=createMessageVariables(snapshot)
-  const messageData=()=>{
-    if(messageSnapshot!==snapshot){messageSnapshot=snapshot;messageVariables=createMessageVariables(snapshot)}
-    return messageVariables
-  }
+  let messageVariables:ReturnType<typeof createMessageVariables>|undefined
+  const messageData=()=>messageVariables??=createMessageVariables(snapshot)
   let avatarStyle:HTMLStyleElement|undefined,userAvatar:string|null|undefined,charAvatar:string|null|undefined
   const updateAvatarStyles=()=>{
     const paths=snapshot.avatarPaths
@@ -234,18 +231,23 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       'author-generation-next','invoke-author-generation-filter','author-generation-filter-result'].includes(operation)
       ?dispatchRequest(operation,payload,scope,operationId):request(operation,payload,scope,operationId),filters,
     emit:(event,args)=>routeEvents?request('emit-event',{event,args}):emit(event,args)})
-  let bookReadScope=scope
   const loadedBooks=new Map<string,any>()
   const staleBookSnapshots=new Set<string>()
-  const syncBookScope=()=>{
-    if(bookReadScope!==scope){bookReadScope=scope;loadedBooks.clear();staleBookSnapshots.clear()}
+  function adoptSnapshot(next:AuthorNativeHelperSnapshotV1,readScope:string) {
+    // Replacing the capture retires the parsed messages immediately. Keep
+    // current-book overrides only while the same read scope still owns them.
+    if(readScope!==scope){loadedBooks.clear();staleBookSnapshots.clear()}
+    messageVariables=undefined
+    snapshot=next
+    scope=readScope
+    updateAvatarStyles()
   }
   const invalidateBook=(name:string)=>{
-    syncBookScope();loadedBooks.delete(name);staleBookSnapshots.add(name)
+    loadedBooks.delete(name)
+    staleBookSnapshots.add(name)
   }
   const book=async(name:string,requireMembership=false)=>{
     await presetBarrier
-    syncBookScope()
     const data=books(),stale=staleBookSnapshots.has(name)
     if(!stale&&!data?.names.includes(name))throw Error('AUTHOR_NATIVE_WORLDBOOK_UNAVAILABLE')
     const frozen=stale?undefined:loadedBooks.get(name)??data?.books.find((value:any)=>value.name===name)
@@ -282,7 +284,7 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     if(reply.readError)throw Error(reply.readError.code,{cause:{result:reply.result,readError:reply.readError}})
     let currentBasis:ReturnType<typeof bookBasis>|null=null
     if(reply.worldbookReadCurrent&&reply.target&&reply.worldbook) {
-      syncBookScope();staleBookSnapshots.delete(name)
+      staleBookSnapshots.delete(name)
       const actual={name,address:{bookId:reply.target.bookId},content:reply.target.contentRef,
         metadata:reply.target.metadataRef,entries:reply.worldbook}
       loadedBooks.set(name,actual)
@@ -882,14 +884,19 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       if(data.error){entry?.reject(Error(data.error));send({op:'ack-observed',id:data.id})}
       else {if(data.reply.presetLibrary)presetLibrary=data.reply.presetLibrary
         if(data.reply.characterLibrary)characterLibrary=data.reply.characterLibrary
-        if(data.reply.snapshot){snapshot=data.reply.snapshot;scope=data.reply.readScope??scope;updateAvatarStyles()
-          if(data.reply.value&&typeof data.reply.value==='object')repliesWithSnapshot.set(data.reply.value,
-            data.reply.readScope===undefined?undefined:{readScope:data.reply.readScope,numerical:snapshot.numerical})
-          acceptButtons(data.reply.snapshot.scriptButtons)}
+        if(data.reply.snapshot){
+          adoptSnapshot(data.reply.snapshot,data.reply.readScope??scope)
+          acceptButtons(snapshot.scriptButtons)}
+        if((data.currentSnapshot||data.reply.snapshot)&&data.reply.value&&typeof data.reply.value==='object')
+          repliesWithSnapshot.set(data.reply.value,data.reply.readScope===undefined?undefined:
+            {readScope:data.reply.readScope,numerical:snapshot.numerical})
         entry?.resolve(data.reply.value);send({op:'ack-observed',id:data.id})}
     }else if(data.op==='preset-library'){presetLibrary=data.catalog}
     else if(data.op==='character-library'){characterLibrary=data.packet}
-    else if(data.op==='snapshot'){snapshot=data.snapshot;scope=data.readScope;updateAvatarStyles();acceptButtons(data.snapshot.scriptButtons)}
+    else if(data.op==='snapshot'){
+      adoptSnapshot(data.snapshot,data.readScope)
+      acceptButtons(data.snapshot.scriptButtons)
+    }
     else if(data.op==='event'){
       await presetBarrier
       if(data.requested){
@@ -924,7 +931,7 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     else if(data.op==='invoke'){
       const input=data.invocation as AuthorNativeHelperGenerationInvocationV1
       if(invocation||mutableHook)throw Error('AUTHOR_NATIVE_GENERATION_BUSY')
-      if(input.snapshot){snapshot=input.snapshot;scope=input.readScope??scope;updateAvatarStyles()}
+      if(input.snapshot)adoptSnapshot(input.snapshot,input.readScope??scope)
       invocation={id:input.invocationId,effects:[],callbackId:''}
       try {const callbackIds=await emit(input.event,input.args,input.callbackIds)
         send({op:'control-reply',id:data.id,value:{invocationId:input.invocationId,
@@ -1230,6 +1237,10 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
     writes.delete(id);write.finish()
   }
   const send=(message:object)=>ports.port1.postMessage(message)
+  const publishSnapshot=()=>{
+    send({op:'snapshot',snapshot,readScope})
+    mounted={snapshot,readScope}
+  }
   const current=()=>active&&options.current()
   const reportFailure=(code:string,impact:RoleplayExtensionFailureV1['impact'],location?:{line?:number;column?:number})=>{
     if(impact==='partial'&&['AUTHOR_GENERATION_CANCELLED','AUTHOR_NATIVE_INVOCATION_ABORTED','ABORTED'].includes(code))return
@@ -1295,8 +1306,7 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
     }
     else if(data.op==='source-ready'){
       ready=true;resolveStarted()
-      if(mounted?.snapshot!==snapshot||mounted.readScope!==readScope)send({op:'snapshot',snapshot,readScope})
-      mounted=undefined
+      if(mounted?.snapshot!==snapshot||mounted.readScope!==readScope)publishSnapshot()
       send({op:'layout-config',revision:layoutRevision,config:layoutConfig()})}
     else if(data.op==='source-error'){reportFailure(data.code,'story-paused');rejectStarted(Error(data.code));options.failed?.(data.code)}
     else if(data.op==='layout-height'){
@@ -1337,8 +1347,16 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
         writes.set(data.id,{done:new Promise<void>(yes=>{finish=yes}),finish:()=>finish()})
       }
       void host.request(binding,data.request,abort.signal,sourceWriteStarted).then(reply=>{
-        if(current())send({op:'reply',id:data.id,reply})
-        else finishWrite(data.id,true)
+        if(!current()){finishWrite(data.id,true);return}
+        // Publication and ACK use the same ordered port. Only elide the exact
+        // view already delivered under this scope, never a matching revision alone.
+        if(ready&&reply.snapshot&&mounted?.snapshot===reply.snapshot&&mounted.readScope===reply.readScope){
+          const {snapshot:_,...receipt}=reply
+          send({op:'reply',id:data.id,reply:receipt,currentSnapshot:true})
+        }else{
+          if(reply.snapshot)mounted=undefined
+          send({op:'reply',id:data.id,reply})
+        }
       },error=>{
         if(current())send({op:'reply',id:data.id,error:error instanceof Error?error.message:String(error)})
         else finishWrite(data.id,true)
@@ -1372,13 +1390,14 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
     updatePresetLibrary(catalog){presetLibrary=catalog;if(current())send({op:'preset-library',catalog})},
     updateCharacterLibrary(packet){characterLibrary=packet;if(current())send({op:'character-library',packet})},
     captureLibraryReads:()=>control('library-reads',{}) as ReturnType<AuthorNativeHelperFrameControllerV1['captureLibraryReads']>,
-    updateSnapshot(value,scope){snapshot=value;readScope=scope;if(current()&&ready)send({op:'snapshot',snapshot,readScope})},
+    updateSnapshot(value,scope){snapshot=value;readScope=scope;if(current()&&ready)publishSnapshot()},
     dispatchEvent(event,args,_resource,callbackId){if(current())send({op:'event',event,args,callbackId})},
     async waitForAdmittedSourceWrites(){await control('flush-preset',{})
       await Promise.all([...writes.values()].map(row=>row.done))
       if(lostAcknowledgement)throw Error('AUTHOR_NATIVE_ACK_UNOBSERVED')},
     generationCallbacks:()=>control('callbacks',{}) as Promise<readonly AuthorNativeHelperGenerationCallbackV1[]>,
     async invokeGeneration(invocation,signal){await control('flush-preset',{},signal)
+      if(invocation.snapshot)mounted=undefined
       return control('invoke',{invocation},signal) as Promise<AuthorNativeHelperGenerationResultV1>},
     async invokeFilter(invocation,signal){await control('flush-preset',{},signal)
       return control('invoke-filter',{invocation},signal) as ReturnType<AuthorNativeHelperFrameControllerV1['invokeFilter']>},

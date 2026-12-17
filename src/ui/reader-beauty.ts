@@ -115,14 +115,13 @@ reportExtensionFailure,
         return value;
     }
 
-    function run(scope: string, tasks: readonly ReaderBeautyTask[], rules: ReaderRule[], changed: () => void,
+    function run(scope: string, inputs: readonly ReaderBeautyTask[], rules: ReaderRule[], changed: () => void,
         display?: ReaderDisplayRead) {
         cancelActive?.();
         if(diagnosticScope!==scope){clearDiagnostics();diagnosticScope=scope;}
-        const pending = tasks.filter(task => !cache.has(taskKey(task)));
         // A compiled Reader program owns this complete visible window. Paging
         // must not mix old document plans with a program for only new rows.
-        const messages = display ? tasks.flatMap(task => {
+        const messages = display ? inputs.flatMap(task => {
             const ref = displayRef(task);
             return ref ? [ref] : [];
         }) : [];
@@ -130,13 +129,24 @@ reportExtensionFailure,
         // Text survives history paging; the single execution owns only the
         // window that supplied its captured program and Native read facts.
         const retry=forceRead;forceRead=false;
-        if ((!retry&&!pending.length && windowKey === executionWindowKey) || !rules.length && !messages.length
-            && !pending.some(task => typeof task !== 'string' && task.displayUpdate)) return;
-        let cancelled = false;
+        // With no Source or rules, only the accepted messages can change the
+        // Markdown already visible. A single update must not rerun every row.
+        const tasks=messages.length||rules.length?inputs:inputs.filter(task=>typeof task!=='string'&&task.displayUpdate);
+        if(!tasks.length||(!retry&&windowKey===executionWindowKey&&tasks.every(task=>cache.has(taskKey(task)))))return;
         const controller = new AbortController();
-        const cancel = () => { cancelled = true; controller.abort(); };
+        let preview: ReturnType<typeof setTimeout> | undefined;
+        const cancel = () => {
+            clearTimeout(preview);
+            controller.abort();
+        };
         cancelActive = cancel;
-        const stale = () => cancelled || controller.signal.aborted || currentScope !== scope;
+        const stale = () => controller.signal.aborted || currentScope !== scope;
+        // A worker finishes rows separately, but a refresh lays out the whole
+        // page. Let slow batches show progress without repainting every row.
+        const publishPreview = () => {
+            preview = undefined;
+            if (!stale()) changed();
+        };
         function runBeautyRegex(task: SourceTask): Promise<SourceResult>;
         function runBeautyRegex(task: FallbackTask): Promise<FallbackResult>;
         function runBeautyRegex(task: SourceTask | FallbackTask): Promise<SourceResult | FallbackResult>;
@@ -177,6 +187,9 @@ reportExtensionFailure,
                     rows.push({seq:row.seq,messageId:row.messageId,messageVersionSha256:row.messageVersionSha256,narrative});
                 }
                 const result=await owner.renderHtml({binding:phase,rows});
+                // Successful renderHtml consumes the Host phase before it
+                // replies. Only an unconfirmed handoff still needs cleanup.
+                phase=undefined;
                 unclaimedBinding=result.display.execution?.binding;
                 if(stale())return;
                 for(const [index,row] of captured.rows.entries()){
@@ -247,7 +260,7 @@ reportExtensionFailure,
                 const ref = displayRef(task);
                 const projection = projections.get(key);
                 const cached = cache.get(key);
-                if (cached && !projection) continue;
+                if (cached && !projection && !(displayError && ref)) continue;
                 let css = projection?.css;
                 if (css) {css = cssPool.get(css) ?? css;cssPool.set(css, css);}
                 let displayScope: ReaderMvuDisplayScope | undefined;
@@ -261,7 +274,7 @@ reportExtensionFailure,
                     ?projectReaderNarrativeDisplay(rawText(task),displayScope):fallbackFor(task).text;
                 // A successful read after paging can replace a cached fallback.
                 // Reuse rendered output only while its display input is unchanged.
-                const previousDisplay = cached?.text === text ? cached : undefined;
+                const previousDisplay = projection && cached?.text === text ? cached : undefined;
                 const completed=ref?completedHtml.get(ref.seq+':'+ref.messageId):undefined;
                 let value;
                 try {
@@ -339,14 +352,19 @@ reportExtensionFailure,
                 if (stale()) break;
                 cache.set(key, value);
                 while (cache.size > 500) cache.delete(cache.keys().next().value!);
-                changed();
+                if (tasks.length > 1) preview ??= setTimeout(publishPreview, 100);
             }
             // Publish only after every plan has its actual visible container.
             // Earlier text rendering may complete while this batch is awaiting.
-            if (!stale() && response) {
+            if (!stale()) {
                 execution = acceptedExecution;
                 if(execution?.binding===unclaimedBinding)unclaimedBinding=undefined;
-                executionWindowKey=compilerError&&!acceptedExecution?undefined:windowKey;changed();
+                // A refusal completes this window with readable fallback text.
+                // Paging, a new input or an explicit retry can replace it.
+                // A Source preview still needs a complete execution on reselect.
+                executionWindowKey = response?.sourceOnly || compilerError && !acceptedExecution ? undefined : windowKey;
+                clearTimeout(preview);
+                changed();
             }
             }finally{
                 // Cleanup is independent of the cancelled render's signal.

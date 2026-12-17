@@ -80,15 +80,14 @@ interface ResourcesReply {
 }
 interface ResourcePreview {
     text?: string;
-    resource?: {
-        text?: string;
-    };
+    resource: Resource;
 }
 interface ResourceImportJob {
     id?: string;
     status?: string;
     requestId?: string;
     error?: unknown;
+    archiveWarning?: string;
 }
 interface ResourceImportFeedback {
     resourceId: string;
@@ -486,8 +485,13 @@ export function createManagementPanels({
                 const value = JSON.parse(raw);
                 if (!response.ok || value.ok === false)
                     throw new Error(value.error ?? '资源刷新失败');
-                if (ticket === listSequence.current)
+                if (ticket === listSequence.current) {
+                    // A refreshed listing can move the selected object to pending.
+                    // Retire its prior bytes and any response still in flight.
+                    previewSequence.current++;
+                    setPreview(null);
                     setData(value);
+                }
             }
             catch (e) {
                 if (ticket === listSequence.current)
@@ -581,7 +585,7 @@ export function createManagementPanels({
                         await new Promise(resolve => setTimeout(resolve, 3000));
                         if (signal.aborted) return;
                         const status = await jsonFetch<{jobs?: ResourceImportJob[]}>(
-                            `/api/roleplay/jobs?sessionId=${encodeURIComponent(sessionId)}`, {signal});
+                            `/api/roleplay/jobs?sessionId=${encodeURIComponent(sessionId)}&cardWorkflowId=${encodeURIComponent(jobId)}`, {signal});
                         if (signal.aborted) return;
                         job = status.jobs?.find(row => row.id === jobId && row.requestId === requestId);
                     }
@@ -597,7 +601,7 @@ export function createManagementPanels({
                     if (onImported) {await showOpening();return;}
                     report('complete', '角色卡已载入。');
                 } else if (job?.status === 'failed' || job?.status === 'cancelled') {
-                    const message = job.status === 'failed' ? `载入角色卡失败：${String(job.error ?? '原因未返回')}`
+                    const message = job.status === 'failed' ? job.archiveWarning ?? `载入角色卡失败：${String(job.error ?? '原因未返回')}`
                         : '角色卡载入任务已取消。';
                     report('error', message, job.id && job.requestId === requestId ? {jobId: job.id, requestId} : undefined);
                     toast(message);
@@ -665,9 +669,10 @@ export function createManagementPanels({
             className: 'dsh-rp-error'
         }, item.reason))), React.createElement('button', {
             className: 'dsh-rp-btn', onClick: load, disabled: loading
-        }, '重新检查')) : null, preview ? React.createElement('pre', {
-            className: 'dsh-rp-item'
-        }, String(preview.text ?? preview.resource?.text ?? '')) : null, data?.error ? React.createElement('div', {
+        }, '重新检查')) : null, preview && (preview.text !== undefined
+            ? React.createElement('pre', {className: 'dsh-rp-item'}, preview.text)
+            : React.createElement('p', {className: 'dsh-rp-item', role: 'status'},
+                preview.resource.name, ' 无法预览为文本，请点击“下载”查看原文件。')), data?.error ? React.createElement('div', {
             className: 'dsh-rp-error', role: 'alert'
         }, data.error) : null, !loading && data && !data.error && !resources.length ? React.createElement('p', {
             className: 'dsh-rp-muted'
@@ -720,7 +725,7 @@ export function createManagementPanels({
             return jsonFetch<{
                 jobs?: ExportJob[];
                 originalSourceKind?:'uploaded-original'|'authored-document';
-            }>(`/api/roleplay/jobs?sessionId=${encodeURIComponent(sessionId)}`).then(d => {
+            }>(`/api/roleplay/jobs?sessionId=${encodeURIComponent(sessionId)}&view=workflows`).then(d => {
                 if (ticket === refreshSequence.current) {
                     setJobs(d.jobs ?? []);
                     setOriginalSourceKind(d.originalSourceKind);

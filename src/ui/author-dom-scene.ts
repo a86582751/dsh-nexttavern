@@ -1,16 +1,20 @@
 import type {AuthorNativeSceneV1} from '../core/author-native-helper-types.js'
+import type {ReaderFrameFields} from '../core/reader-native-parent-realm.js'
 
 export interface AuthorSceneControl {readonly id:string;readonly label:string;readonly disabled:boolean}
 
 interface ReaderSceneMount {
-  readonly html:string
+  /** The first mount supplies the SDK and libraries for this group. */
+  readonly sdk:string
+  readonly sourceHtml:string
   readonly messageIndex?:number
   readonly initialHeight:string
   readonly libraries:readonly string[]
   readonly bootstrap:{
     readonly owner:string
+    readonly frame:string
     readonly keys:readonly (number|null)[]
-    readonly additions:readonly (readonly [number,string])[]
+    readonly additions:readonly (readonly [number,ReaderFrameFields])[]
   }
 }
 

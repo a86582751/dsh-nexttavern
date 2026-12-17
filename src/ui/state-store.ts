@@ -10,8 +10,9 @@ export interface StateReply extends Record<string, unknown> {
   openingSource?:OpeningSourceView | null
   activity?:ActivityState
 }
+export type StateView = 'display' | 'full'
 export type StateInvalidationScope = 'full' | 'display'
-export type StateChangeListener = (scope?: StateInvalidationScope) => void
+export type StateChangeListener = (scope?: StateInvalidationScope, cause?: 'activity') => void
 export interface StateSessionService {
   using<T>(sessionId: string, options: {source: 'nexttavernState'}, operation: () => T | Promise<T>): Promise<T>
 }
@@ -32,6 +33,8 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,befo
   const stateCache = new Map<string, {at: number; data: StateReply}>()
   const stateInflight = new Map<string, {epoch: number; pending: Promise<StateReply>}>()
   const stateEpoch = new Map<string, number>()
+  const stateVersion = (id: string) => stateEpoch.get(id) ?? 0
+  let opening: {sessionId: string; ready: boolean} | undefined
   const stateListeners = new Map<string, Set<StateChangeListener>>()
   const peekState = (sessionId: string) => {
     const entry = stateCache.get(sessionId)
@@ -50,8 +53,12 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,befo
     }
     stateCache.delete(sessionId)
     stateCache.set(sessionId, {at, data})
+    if (opening?.sessionId === sessionId) opening.ready = true
   }
-  const subscribeState = (sessionId: string, listener: StateChangeListener) => {
+  // Align the two projections' periodic and reconnect reads so they join
+  // one request. Message action rows only need explicit invalidations.
+  const pollers = new Map<string, {views: Set<() => void>; close(): void}>()
+  const subscribeState = (sessionId: string, listener: StateChangeListener, poll?: () => void) => {
     if (!sessionId || typeof listener !== 'function') return () => {}
     let listeners = stateListeners.get(sessionId)
     if (!listeners) {
@@ -59,23 +66,44 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,befo
       stateListeners.set(sessionId, listeners)
     }
     listeners.add(listener)
+    let group = pollers.get(sessionId)
+    if (poll) {
+      if (!group) {
+        const views = new Set<() => void>()
+        const refresh = () => {
+          if (!document.hidden) for (const request of views) request()
+        }
+        const timer = setInterval(refresh, 30000)
+        document.addEventListener('visibilitychange', refresh)
+        group = {views, close: () => {
+          clearInterval(timer)
+          document.removeEventListener('visibilitychange', refresh)
+        }}
+        pollers.set(sessionId, group)
+      }
+      group.views.add(poll)
+    }
     return () => {
+      if (poll && group?.views.delete(poll) && !group.views.size) {
+        group.close()
+        pollers.delete(sessionId)
+      }
       listeners.delete(listener)
       if (!listeners.size) stateListeners.delete(sessionId)
     }
   }
-  const invalidateState = (sessionId: string, scope: StateInvalidationScope = 'full') => {
+  const invalidateState = (sessionId: string, scope: StateInvalidationScope = 'full', cause?: 'activity') => {
     stateCache.delete(sessionId)
-    stateEpoch.set(sessionId, (stateEpoch.get(sessionId) ?? 0) + 1)
+    stateEpoch.set(sessionId, stateVersion(sessionId) + 1)
     // Message action rows are long-lived slot instances.  They used to retain
     // the pre-fork snapshot until an unrelated remount, which made a newly
     // settled 3/3 branch pager appear intermittently.  Wake every mounted row
     // so it fetches the same authoritative branch index immediately.
     for (const listener of [...(stateListeners.get(sessionId) ?? [])]) {
-      try { listener(scope) } catch {}
+      try { listener(scope, cause) } catch {}
     }
   }
-  const wakeSessionForState = async (sessionId: string) => {
+  const wakeSessionForState = async (sessionId: string, current?: () => boolean) => {
     // The state route is owned by the roleplay Agent preset and therefore does
     // not exist until a cold persisted Session is resumed. Ask the always-on
     // Host bridge to resume exactly this Session; this activates no turn and
@@ -91,37 +119,48 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,befo
       if (response.ok && payload?.ok) return true
     } catch {}
 
+    // The bridge can fail after a newer selection has already opened this
+    // session. Only the originating read can decide to try a native fallback.
+    if (current && !current()) return false
     // A transient native acquisition opens history without changing the main
     // view. The Controller releases it on success and on opening failure.
     try {
       return await sessionsService?.using(sessionId, {source: 'nexttavernState'}, () => true) ?? false
     } catch { return false }
   }
-  const fetchState = async (sessionId: string, force = false): Promise<StateReply> => {
+  const fetchState = async (sessionId: string, force = false, view: StateView = 'display'): Promise<StateReply> => {
     if (!isRoleplaySession(sessionId)) return { ok: true, sessionId, preset: 'other' }
     const hit = force ? undefined : peekState(sessionId)
-    if (hit) return hit
+    if (hit && (view === 'display' || hit.worldbook !== undefined)) return hit
     const childSubmission = beforeProjection?.(sessionId)
     if (childSubmission) await childSubmission
     // `force` bypasses only the short-lived cache.  All callers still share the
     // same in-flight request so Reader, status bar and per-message controls do
     // not stampede the connection after a reconnect.
     const inflight = stateInflight.get(sessionId)
-    const epoch = stateEpoch.get(sessionId) ?? 0
+    const epoch = stateVersion(sessionId)
     if (inflight) {
-      if (inflight.epoch === epoch) return inflight.pending
-      // A completed turn invalidates a request another mounted reader started.
-      // Wait for that request to release its slot, then read the new epoch.
-      await inflight.pending.catch(() => {})
+      if (inflight.epoch === epoch) {
+        if (view === 'display') return inflight.pending
+        // Opening an editor can overlap a Reader request. Reuse a full
+        // reply, including a legitimately empty book. Otherwise take the
+        // rows and their versions together from the next full read.
+        const data = await inflight.pending
+        if (data.worldbook !== undefined) return data
+      } else {
+        // A completed turn invalidated a request another view started.
+        await inflight.pending.catch(() => {})
+      }
       if (stateInflight.get(sessionId) === inflight) stateInflight.delete(sessionId)
-      return fetchState(sessionId, force)
+      return fetchState(sessionId, force, view)
     }
     const pending = (async () => {
-      const url='/api/roleplay/state?sessionId='+encodeURIComponent(sessionId)
+      const url='/api/roleplay/state?sessionId='+encodeURIComponent(sessionId)+(view === 'display' ? '&view=display' : '')
+      const current = () => stateVersion(sessionId) === epoch
       let retriedTimeout=false
       for (let attempt = 0; attempt < 4; attempt += 1) {
         const {response:res,raw} = await fetchRoleplayText(url).catch(error=>{
-          if(!(error instanceof RoleplayResponseTimeout)||retriedTimeout||(stateEpoch.get(sessionId)??0)!==epoch)throw error
+          if (!(error instanceof RoleplayResponseTimeout) || retriedTimeout || !current()) throw error
           // Reader and the status panel share this read. Let the current
           // session try once immediately instead of waiting for their polls.
           retriedTimeout=true
@@ -134,9 +173,14 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,befo
         } catch {
           parseError = true
         }
-        if (res.status === 404 && attempt < 3 && await wakeSessionForState(sessionId)) {
-          await wait(220 * (attempt + 1))
-          continue
+        // A 404 can outlive the selection during either the wake or
+        // backoff. Leave retries to the new view as soon as it takes over.
+        if (res.status === 404 && attempt < 3 && current()) {
+          const awake = await wakeSessionForState(sessionId, current)
+          if (awake && current()) {
+            await wait(220 * (attempt + 1))
+            if (current()) continue
+          }
         }
         if (parseError) {
           // A proxy or an unmounted preset may return a plain-text error page.
@@ -155,7 +199,7 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,befo
           error.status = res.status
           throw error
         }
-        if ((stateEpoch.get(sessionId) ?? 0) === epoch) rememberState(sessionId, data)
+        if (current()) rememberState(sessionId, data)
         return data
       }
       throw new Error('状态接口在唤醒会话后仍不可用')
@@ -168,5 +212,19 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,befo
     }
   }
 
-  return {fetchState,subscribeState,invalidateState,wakeSessionForState,peekState,stateVersion:(id: string)=>stateEpoch.get(id)??0}
+  const selectSession = (sessionId: string | null) => {
+    opening = sessionId ? {sessionId, ready: false} : undefined
+    // A → B → A must not queue behind the abandoned A. Detach it before
+    // notifying views so the new epoch can open one shared request now.
+    if (sessionId && stateInflight.delete(sessionId)) invalidateState(sessionId)
+  }
+  const fetchReaderState = (sessionId: string, force = true) => {
+    // Status can finish before the Reader mounts. Share just that selection's
+    // first projection through the existing TTL and invalidation rules.
+    const selected = opening?.sessionId === sessionId ? opening : undefined
+    if (selected) opening = undefined
+    return fetchState(sessionId, force || !selected?.ready || stateInflight.has(sessionId))
+  }
+  return {fetchState,fetchReaderState,selectSession,subscribeState,invalidateState,wakeSessionForState,peekState,
+    stateVersion}
 }

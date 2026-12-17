@@ -28,7 +28,7 @@ export function createNativeCardConversionPanel({React,jsonFetch,toast}:Dependen
         if(inFlight)return
         inFlight=true
         try {
-          const reply=await jsonFetch<{jobs:ConversionJob[]}>(`/api/roleplay/jobs?sessionId=${encodeURIComponent(sessionId)}`)
+          const reply=await jsonFetch<{jobs:ConversionJob[]}>(`/api/roleplay/jobs?sessionId=${encodeURIComponent(sessionId)}&cardWorkflowId=${encodeURIComponent(job.id)}`)
           if(live){const current=reply.jobs.find(value=>value.id===job.id);if(current)setJob(current);setNow(Date.now());setError('')}
         }catch{if(live)setError('暂时无法刷新进度；任务仍会保留，可稍后重试查看。')}
         finally{inFlight=false}

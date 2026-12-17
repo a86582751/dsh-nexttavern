@@ -22,6 +22,7 @@ function messageActionError(error: unknown): string {
         SCHEMA_TASK_EDIT_NOT_APPLIED: '此世界线未完成上次保存，草稿已保留，请重新保存。',
         SCHEMA_TASK_EDIT_OPERATION_CONFLICT: '该编辑已被更新，请保留草稿并重新打开当前版本。',
         SCHEMA_MAINTENANCE_REVISION_REQUIRED: '这段剧情已有状态更新，请重新打开编辑器选择更新处理方式，或重新生成该回复。',
+        NUMERICAL_EDIT_BEFORE_BASIS: '这段开场决定了初始数值，不能直接改写。草稿已保留，可以从原开场重新生成。',
         SCHEMA_TASK_EDIT_FANOUT_BASIS_UNAVAILABLE: '关联世界线暂不可用，请刷新分支后重新保存。',
         SCHEMA_TASK_EDIT_FANOUT_TARGET_UNPROVEN: '关联世界线的玩家消息暂不可用，请刷新分支后重新保存。',
         SCHEMA_TASK_EDIT_FANOUT_PENDING: '关联世界线仍在生成，请等待完成后再保存。',

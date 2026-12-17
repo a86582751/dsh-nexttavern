@@ -306,8 +306,14 @@ export function createDecisionSeat({ React, createRoot, resolveActiveSessionId, 
              props: DecisionSeatProps | null = null,
              observer: MutationObserver | null = null,
              disposed = false;
-        const editorForSeat = () => [...document.querySelectorAll<HTMLElement>('[data-composer-input]')]
+        const selector = '[data-composer-input]';
+        const editorForSeat = () => Array.from(document.querySelectorAll<HTMLElement>(selector))
             .find(editor => editor.isConnected && !editor.closest('[hidden], [aria-hidden="true"]') && editor.getClientRects().length > 0);
+        const containsEditor = (node: Node) => {
+            if (node.nodeType !== 1) return false;
+            const element = node as Element;
+            return element.matches(selector) || element.querySelector(selector) !== null;
+        };
         const render = () => {
             const current = props;
             if (root) root.render(current ? React.createElement(
@@ -360,14 +366,37 @@ export function createDecisionSeat({ React, createRoot, resolveActiveSessionId, 
                 return true;
             } catch {toast('未能填入输入框，请重试');return false;}
         };
+        const followComposer = (changes: MutationRecord[]) => {
+            // Reader and sidebar renders also mutate body. Only composer
+            // changes can move the seat, and looking up visible editors forces layout.
+            if (host?.isConnected && props?.sessionId === resolveActiveSessionId() &&
+                !changes.some(change => {
+                    if (change.type === 'attributes')
+                        return change.attributeName === 'data-composer-input' || containsEditor(change.target);
+                    return change.target === host?.parentNode ||
+                        Array.from(change.addedNodes).some(containsEditor) ||
+                        Array.from(change.removedNodes).some(containsEditor);
+                })) return;
+            const previous = root;
+            attach();
+            if (root && !previous) render();
+        };
         return {
             update(next: DecisionSeatProps | null) {
                 if (disposed) return;
                 props = next;
-                if (!props) {render();host?.remove();observer?.disconnect();return;}
-                attach();render();
-                if (!observer) observer = new MutationObserver(() => { const previous = root; attach(); if (root && !previous) render(); });
-                observer.observe(document.body, { childList: true, subtree: true });
+                if (!props) {
+                    observer?.disconnect();
+                    render();
+                    host?.remove();
+                    return;
+                }
+                attach();
+                render();
+                observer ??= new MutationObserver(followComposer);
+                observer.observe(document.body, {
+                    childList: true, subtree: true, attributeFilter: ['hidden', 'aria-hidden', 'data-composer-input']
+                });
             },
 
             dispose() { disposed = true; observer?.disconnect(); root?.unmount(); host?.remove(); },

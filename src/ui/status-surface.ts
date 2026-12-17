@@ -2,7 +2,7 @@ import { createDecisionSeat, type SurfaceRoot } from './decision-seat.js';
 import {createChatOpeningCard} from './chat-opening-card.js'
 import type * as ReactAPI from 'react';
 import type { StateInvalidationScope, StateReply } from './state-store.js';
-import {roleplayActivityInvalidation,type ActivityComponents,type ActivityState} from './activity-view.js';
+import type { ActivityComponents } from './activity-view.js';
 import { createRefreshScheduler } from './panel-state.js';
 import { normalizeDecision, normalizePanel, normalizeOption, normalizeField, renderUserVars, userValuesFromState } from './reader-model.js';
 import {runReaderRegex} from './reader-regex.js';
@@ -30,12 +30,11 @@ interface SurfaceDependencies {
     React: typeof ReactAPI;
     createRoot(element: HTMLElement): SurfaceRoot;
     resolveActiveSessionId(): string | null;
-    isRoleplaySession(id: string): boolean;
     useTavernActivity: ActivityComponents['useTavernActivity'];
     BackgroundNotesBanner: ActivityComponents['BackgroundNotesBanner'];
     fetchState(id: string, force?: boolean): Promise<StatusSurfaceState>;
     stateVersion(id: string): number;
-    subscribeState(id: string, listener: () => void): () => void;
+    subscribeState(id: string, listener: () => void, poll?: () => void): () => void;
     invalidateState(id: string, scope?: StateInvalidationScope): void;
     applyImmersive(on: boolean): void;
     readImmersive(): boolean;
@@ -49,7 +48,6 @@ export function createStatusSurface({
 React,
      createRoot,
      resolveActiveSessionId,
-     isRoleplaySession,
      useTavernActivity,
      BackgroundNotesBanner,
      fetchState,
@@ -87,10 +85,9 @@ React,
 
 
 
-    function StatusOverlay({ sessionId }: {sessionId?: string | null;}) {
+    function StatusOverlay({ sessionId: activeSessionId }: {sessionId: string}) {
         const numericalOpen = numericalSeat.useOpen()
         const [state, setState] = React.useState<StatusSurfaceState | null>(null);
-        const [loading, setLoading] = React.useState(Boolean(sessionId || resolveActiveSessionId()));
         const [refreshing, setRefreshing] = React.useState(false);
         const refreshPanelRef = React.useRef<((manual?: boolean) => Promise<void>) | null>(null);
         const [minimized, setMinimizedRaw] = React.useState(() => {
@@ -105,10 +102,7 @@ React,
             try {localStorage.setItem('dsh-roleplay-ui.statusCollapsed', next ? '1' : '0');} catch { }
         };
         const loadFailureRef = React.useRef({ at: 0, message: '' });
-        const activeSessionId = sessionId || resolveActiveSessionId();
-        const backgroundActivity = useTavernActivity(activeSessionId);
-        const observedActivity = React.useRef<ActivityState | null>(null);
-        const initialSessionLoading = Boolean(activeSessionId && isRoleplaySession(activeSessionId) && state?.sessionId !== activeSessionId);
+        const backgroundActivity = useTavernActivity(activeSessionId, state?.activity);
         // 状态栏显示模式：float（悬浮窗，默认）⇄ side（左侧停靠面板）；持久化
         const [statusMode, setStatusModeRaw] = React.useState(() => {
             try {return localStorage.getItem('dsh-roleplay-ui.statusMode') === 'side' ? 'side' : 'float';} catch {return 'float';}
@@ -338,33 +332,18 @@ React,
         React.useEffect(() => () => decisionSeat.update(null), [activeSessionId]);
         React.useEffect(
         () => {
-            // A StatusOverlay instance can outlive the active conversation. Drop the
-            // previous session synchronously so its decision card cannot leak into
-            // the next conversation while the new state request is in flight.
-            setState(null);
-            setLoading(Boolean(activeSessionId));
-            if (!activeSessionId) return;
             let alive = true;
             const requestedSessionId = activeSessionId;
-            let scheduler: ReturnType<typeof createRefreshScheduler> | null = null;
             const load = async (manual = false) => {
-                // fetchState also shares the REST request, while this guard prevents
-                // invalidation and the timer from creating duplicate UI work.
-                if (!alive) return;
+                if (!alive || (!manual && typeof document !== 'undefined' && document.hidden)) return;
                 const requestEpoch = stateVersion(requestedSessionId);
-                if (!isRoleplaySession(requestedSessionId)) {
-                    if (alive) {setState(null);setLoading(false);}
-                    return;
-                }
-                if (!manual && typeof document !== 'undefined' && document.hidden) return;
+                // Invalidation already schedules the successor. Discard the
+                // previous version's failures as well as its obsolete data.
+                const current = () => alive && stateVersion(requestedSessionId) === requestEpoch;
                 if (manual) setRefreshing(true);
                 try {
                     const d = await fetchState(requestedSessionId, true);
-                    if (!alive) return;
-                    if (stateVersion(requestedSessionId) !== requestEpoch) {
-                        scheduler?.request();
-                        return;
-                    }
+                    if (!current()) return;
                     if (d?.sessionId !== requestedSessionId) {
                         setState(null);
                         return;
@@ -372,10 +351,9 @@ React,
                     if (d?.preset === 'roleplay') applyImmersive(readImmersive());
                     onStateAccepted?.(d);
                     loadFailureRef.current = { at: 0, message: '' };
-                    setLoading(false);
                     setState(d);
                 } catch (error) {
-                    if (!alive) return;
+                    if (!current()) return;
                     const message = String(error && typeof error === 'object' && 'message' in error ? error.message : error);
                     const now = Date.now();
                     const previous = loadFailureRef.current;
@@ -390,31 +368,19 @@ React,
                     if (alive && manual) setRefreshing(false);
                 }
             };
-            scheduler = createRefreshScheduler(() => load());
-            refreshPanelRef.current = async (manual = false) => { if (manual) await load(true); else scheduler?.request(); };
+            const scheduler = createRefreshScheduler(() => load());
+            refreshPanelRef.current = async (manual = false) => { if (manual) await load(true); else scheduler.request(); };
             scheduler.request();
-            const unsubscribe = subscribeState(requestedSessionId, () => scheduler.request());
-            const onVisible = () => { if (!document.hidden) scheduler?.request(); };
-            document.addEventListener('visibilitychange', onVisible);
-            const timer = setInterval(() => scheduler.request(), 30000);
+            const unsubscribe = subscribeState(requestedSessionId, scheduler.request, scheduler.request);
             return () => {
                 alive = false;
                 refreshPanelRef.current = null;
                 unsubscribe();
                 scheduler.close();
-                clearInterval(timer);
-                document.removeEventListener('visibilitychange', onVisible);
             };
         },
             [activeSessionId]
         );
-        React.useEffect(() => {
-            if (observedActivity.current?.sessionId !== activeSessionId) observedActivity.current = null;
-            if (!activeSessionId || backgroundActivity?.sessionId !== activeSessionId) return;
-            const scope = roleplayActivityInvalidation(observedActivity.current, backgroundActivity);
-            observedActivity.current = backgroundActivity;
-            if (scope) invalidateState(activeSessionId, scope);
-        }, [activeSessionId, backgroundActivity]);
         const currentState = state?.sessionId === activeSessionId && state?.preset === 'roleplay' ? state : null;
         const userValues = userValuesFromState(currentState);
         const prepared = React.useMemo(() => {
@@ -455,13 +421,12 @@ React,
             // task cannot interrupt a Reader task that already owns the queue.
             return () => {alive = false; controller.abort();};
         }, [activeSessionId, packetKey]);
-        if (!activeSessionId || !isRoleplaySession(activeSessionId)) return null;
         const numericalWindow = numericalOpen ? React.createElement(ToolWindow,{
             id:'dsh-rp-values-panel',title:'状态机',subtitle:'当前世界线的游戏数值',icon:'values',
             initialSize:{w:460,h:640},onClose:()=>numericalSeat.open(false)
         },React.createElement(MvuStatePanel,{key:activeSessionId,sessionId:activeSessionId,
             observation:currentState?.numericalState,refresh:async()=>refreshPanelRef.current?.(true)})) : null;
-        if (!currentState && !loading && !initialSessionLoading) return numericalWindow;
+        if (!currentState && state?.sessionId === activeSessionId) return numericalWindow;
         const renderLoadingBody = () => React.createElement(
         'div',
             { className: 'dsh-rp-status-empty', role: 'status', 'aria-live': 'polite' },

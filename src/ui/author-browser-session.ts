@@ -11,9 +11,15 @@ import type {AuthorNativeHelperFrameControllerV1,AuthorNativeHelperGenerationCal
 import type {AuthorCharacterLibraryPacketV1} from '../core/roleplay-author-character-library.js';
 import type {AuthorNativeRealmV1,AuthorNativeProgramV1} from '../core/author-native-program.mjs';
 import {AUTHOR_NATIVE_EVENTS_V1,authorNativeNamespaceCauseV1} from '../core/author-native-origin.js';
-import {AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1,AUTHOR_BROWSER_ATTACH_FORMAT_HEADER} from '../core/roleplay-author-browser-types.js';
+import {AUTHOR_BROWSER_SNAPSHOT_HEADER,mapBrowserSnapshot,decodeSnapshotRefs,decodeReaderContent,decodeCharacterLibrary}
+    from '../core/roleplay-author-browser-types.js';
+import type {SdkWorldbookRead} from '../core/roleplay-author-worldbook-data.js';
+import type {ReaderDisplayResponse,ReaderRenderHtmlReplyV1} from '../core/roleplay-reader-display.js';
+import type {ReaderRegexDocumentSnapshotV1} from '../core/reader-regex-document-types.mjs';
+import type {FetchReaderDisplay,FetchReaderRenderHtml} from './reader-beauty.js';
 import type {AuthorBrowserAttachment,AuthorBrowserReply,AuthorBrowserRequest,AuthorBrowserSnapshot,
-    AuthorBrowserAttachWithAvatarRefsV1,AuthorBrowserSnapshotWithAvatarRefsV1,AuthorBrowserGenerationWithSnapshotRefsV1,
+    AuthorBrowserSnapshotWithRefsV1,BrowserSnapshotOfferV1,
+    RetainedCharacterAvatar,SnapshotAvatarOffer,ReaderSnapshotOfferV1,ReaderDisplayPayloadV1,
     AuthorNativeNamespaceRequestV1,AuthorNativeWorldbookRequestV1,AuthorNativeWorldbookManagementRequestV1,
     AuthorNativePersonaRequestV1}
     from '../core/roleplay-author-browser-types.js';
@@ -71,88 +77,137 @@ export interface AuthorBrowserStatus {
     presets?:AuthorBrowserPresetPendingV1[];
     characterLibraries?:AuthorBrowserCharacterLibraryPendingV1[];
 }
-interface RetainedCharacterAvatar {readonly value:string;readonly sha256:string}
-interface RetainedAuthorBrowserData {
+interface RetainedAuthorBrowserData extends SnapshotAvatarOffer {
+    readonly library?:AuthorCharacterLibraryPacketV1;
     readonly worldbook?:AuthorBrowserSnapshot['worldbook'];
-    readonly characterAvatar?:RetainedCharacterAvatar;
+    readonly worldbookCatalog?:true;
 }
-export type AuthorBrowserTransport=(request:AuthorBrowserRequest,signal?:AbortSignal,
-    retained?:RetainedAuthorBrowserData)=>Promise<AuthorBrowserReply>;
-function decodeSnapshotAvatars(snapshot:AuthorBrowserSnapshot|AuthorBrowserSnapshotWithAvatarRefsV1,
-    retainedAvatar?:RetainedCharacterAvatar):AuthorBrowserSnapshot {
-    const {avatarPaths,formatter}=snapshot;
-    if(!avatarPaths||!formatter)return snapshot as AuthorBrowserSnapshot;
-    // An absent character path references the exact image offered with this
-    // request. An explicit null is a current avatar removal.
-    const paths={user:avatarPaths.user,character:avatarPaths.character===undefined?retainedAvatar!.value:avatarPaths.character};
-    const dynamic=formatter.macros.dynamic.map(binding=>{
-        if(!('valueFromAvatarPath' in binding))return binding;
-        const {valueFromAvatarPath,...read}=binding;
-        return {...read,value:paths[valueFromAvatarPath]};
-    });
-    return {...snapshot,avatarPaths:paths,formatter:{...formatter,macros:{...formatter.macros,dynamic}}};
-}
+export type AuthorBrowserTransport=((request:AuthorBrowserRequest,signal?:AbortSignal,
+    retained?:RetainedAuthorBrowserData)=>Promise<AuthorBrowserReply<SdkWorldbookRead>>)&{readonly reader?:ReaderDisplayTransport};
 export const authorBrowserTransport:AuthorBrowserTransport=async(request,signal,retained)=>{
     const headers:Record<string,string>={'Content-Type':'application/json'};
-    const characterAvatarSha256=retained?.characterAvatar?.sha256;
-    let body=request;
-    if(request.action==='attach'){
-        headers[AUTHOR_BROWSER_ATTACH_FORMAT_HEADER]=AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1;
-        if(characterAvatarSha256)body={...request,snapshotRefsV1:{characterAvatarSha256}};
-    }else if(request.action==='generation-wait'){
-        body={...request,snapshotRefsV1:{worldbookDataSha256:retained?.worldbook?.dataSha256,characterAvatarSha256}};
+    const {characterAvatar,worldbookCatalog,worldbook}=retained??{};
+    if(worldbookCatalog||request.action==='attach'||request.action==='generation-wait'){
+        const offer:BrowserSnapshotOfferV1={worldbookCatalog,worldbookDataSha256:worldbook?.dataSha256,
+            characterAvatarSha256:characterAvatar?.sha256};
+        headers[AUTHOR_BROWSER_SNAPSHOT_HEADER]=JSON.stringify(offer);
     }
-    const response=await fetch('/api/roleplay/author-browser',{method:'POST',headers,body:JSON.stringify(body),signal});
-    const reply=await response.json() as AuthorBrowserReply|AuthorBrowserAttachWithAvatarRefsV1|AuthorBrowserGenerationWithSnapshotRefsV1;
+    const response=await fetch('/api/roleplay/author-browser',{method:'POST',headers,body:JSON.stringify(request),signal});
+    const reply=await response.json();
     if(!response.ok||!reply.ok)throw Error(reply.ok?'BROWSER_TRANSPORT_FAILED':reply.code);
-    if(reply.kind==='attached'&&'attachFormat' in reply){
-        const {attachFormat:_,attachment,...replyFields}=reply;
-        return {...replyFields,attachment:{...attachment,
-            snapshot:decodeSnapshotAvatars(attachment.snapshot,retained?.characterAvatar)}};
-    }
-    if(reply.kind==='generation-invocation'&&'snapshotRefsV1' in reply){
-        const {snapshotRefsV1,invocation,...replyFields}=reply;
-        const snapshot=decodeSnapshotAvatars(invocation.snapshot,retained?.characterAvatar);
-        return {...replyFields,invocation:{...invocation,
-            snapshot:snapshotRefsV1.worldbook?{...snapshot,worldbook:retained?.worldbook}:snapshot}};
-    }
-    return reply;
+    // The JSON becomes an AuthorBrowserReply only after restoring references
+    // with the immutable offer captured before this particular fetch.
+    type Wire=(AuthorBrowserSnapshot|AuthorBrowserSnapshotWithRefsV1)&{readonly retainedWorldbook?:true};
+    const library=reply.kind==='attached'?decodeCharacterLibrary(reply.attachment,retained?.library):reply.characterLibrary;
+    if(reply.kind==='attached'&&library)reply.attachment.characterLibrary=library;
+    return mapBrowserSnapshot(reply,(wire:Wire)=>{
+        if(!wire.retainedWorldbook)return decodeSnapshotRefs<AuthorBrowserSnapshot>(wire,retained,library);
+        const {retainedWorldbook:_,...fields}=wire;
+        return {...decodeSnapshotRefs<AuthorBrowserSnapshot>(fields,retained,library),worldbook};
+    }) as AuthorBrowserReply<SdkWorldbookRead>;
 };
-function readCharacterAvatar(snapshot:AuthorBrowserSnapshot):RetainedCharacterAvatar|undefined {
-    const value=snapshot.avatarPaths?.character;
-    if(!value?.startsWith('data:'))return;
-    const macro=snapshot.formatter?.macros.dynamic.find(row=>row.key==='charAvatarPath');
-    if(macro?.value===value&&macro.valueSha256)return {value,sha256:macro.valueSha256};
-}
-/** The Reader view retains its last character avatar and profile library.
- * Their current owners confirm the exact identities on the next attachment. */
-export function createReaderAuthorBrowserTransport(send:AuthorBrowserTransport=authorBrowserTransport):AuthorBrowserTransport {
+// Only the offer for a future request is shared. An older fetch still
+// decodes against its own inputs, but cannot evict a newer delivery.
+// Library and avatar advance independently, since not all replies carry both.
+function createReaderOffers(){
     let library:AuthorCharacterLibraryPacketV1|undefined;
-    let characterAvatar:RetainedCharacterAvatar|undefined;
-    return async(request,signal,retainedData)=>{
-        const initialAttach=request.action==='attach'&&!request.binding;
-        const retained=initialAttach?library:undefined;
-        const reply=await send(initialAttach&&retained?{...request,characterEpoch:retained.epoch,
-            characterEntriesEpoch:retained.entriesEpoch}:request,signal,{...retainedData,characterAvatar});
-        if(!reply.ok)return reply;
-        if(reply.characterLibrary)library=reply.characterLibrary;
-        if(reply.kind==='generation-invocation'&&reply.invocation.encoding==='author-native-generation-invocation-v1')
-            characterAvatar=readCharacterAvatar(reply.invocation.snapshot);
-        if(reply.kind!=='attached')return reply;
-        const attachment=reply.attachment;
-        characterAvatar=readCharacterAvatar(attachment.snapshot);
-        if(attachment.characterLibrary)library=attachment.characterLibrary;
-        if(retained&&attachment.retainedCharacterEpoch===retained.epoch)
-            return {...reply,attachment:{...attachment,characterLibrary:retained}};
-        const catalog=attachment.characterLibraryCatalog;
-        if(retained?.entriesEpoch&&catalog?.entriesEpoch===retained.entriesEpoch&&catalog.profileId===retained.profileId){
-            const packet={...catalog,entries:retained.entries};
-            library=packet;
-            return {...reply,attachment:{...attachment,characterLibrary:packet}};
-        }
-        if(initialAttach&&!attachment.characterLibrary)library=undefined;
-        return reply;
+    // Newest request first, independent of the order in which sessions reply.
+    // A removal keeps its slot so a late response cannot undo it.
+    const avatars:{sessionId:string;order:number;avatar?:RetainedCharacterAvatar}[]=[];
+    const byteLimit=16*1024*1024;
+    let sequence=0,libraryOrder=0,bytes=0;
+    function forget(index:number){
+        const [entry]=avatars.splice(index,1);
+        bytes-=entry!.avatar?.value.length??0;
+    }
+    return (includeLibrary:boolean,sessionId:string)=>{
+        const order=++sequence;
+        const hint=avatars.find(entry=>entry.sessionId===sessionId)??avatars.find(entry=>entry.avatar);
+        return {library:includeLibrary?library:undefined,characterAvatar:hint?.avatar,
+            retainLibrary(next:AuthorCharacterLibraryPacketV1|undefined){
+                if(order<libraryOrder)return;
+                libraryOrder=order;
+                library=next;
+            },
+            retainAvatar(next:RetainedCharacterAvatar|undefined){
+                const prior=avatars.findIndex(entry=>entry.sessionId===sessionId);
+                if(prior>=0){
+                    if(avatars[prior]!.order>order)return;
+                    forget(prior);
+                }
+                const index=avatars.findIndex(entry=>entry.order<order);
+                avatars.splice(index<0?avatars.length:index,0,{sessionId,order,avatar:next});
+                // Count ASCII data URL bytes. Keep one oversized current image
+                // for its concurrent Reader and Helper, with no older images.
+                bytes+=next?.value.length??0;
+                while(avatars.length>1&&(bytes>byteLimit||avatars.length>16))forget(avatars.length-1);
+            }};
     };
+}
+interface ReaderDisplayTransport {
+    read:FetchReaderDisplay;
+    renderHtml:FetchReaderRenderHtml;
+}
+export function createReaderDisplayTransport(offer=createReaderOffers()):ReaderDisplayTransport {
+    async function post<T extends {readonly ok:true}>(action:'reader-display'|'reader-render-html',sessionId:string,body:object){
+        // Helper and Reader fetch concurrently. Each response refers only to
+        // the immutable packet offered before this specific await.
+        const delivery=offer(true,sessionId),{library,characterAvatar,retainLibrary}=delivery;
+        const readerRefsV1:ReaderSnapshotOfferV1={characterEpoch:library?.epoch,
+            characterEntriesEpoch:library?.entriesEpoch,characterAvatarSha256:characterAvatar?.sha256};
+        const response=await globalThis.fetch('/api/roleplay/state',{method:'POST',
+            headers:{'content-type':'application/json'},body:JSON.stringify({action,sessionId,...body,readerRefsV1})});
+        const result=await response.json() as T&{code?:string;error?:string};
+        if(!response.ok||result.ok!==true){
+            const name=action==='reader-display'?'display':'HTML';
+            throw Error(result.code??result.error??`Reader ${name} HTTP ${response.status}`);
+        }
+        function restore(payload:ReaderDisplayPayloadV1):ReaderDisplayResponse {
+            if(!payload.execution)return payload;
+            const {execution,...display}=payload;
+            const {characterLibraryCatalog,retainedCharacterEpoch,snapshot:wire,...base}=execution;
+            const packet=decodeCharacterLibrary(execution,library);
+            const snapshot=decodeSnapshotRefs<ReaderRegexDocumentSnapshotV1>(wire,delivery,packet);
+            if(packet)retainLibrary(packet);
+            const {rows,program}=decodeReaderContent(display.rows,execution.program,snapshot);
+            return {...display,rows,execution:{...base,program,...packet?{characterLibrary:packet}:{},snapshot}};
+        }
+        return {result,restore};
+    }
+    return {
+        async read(sid,messages){
+            const {result,restore}=await post<ReaderDisplayPayloadV1>('reader-display',sid,{messages});
+            return restore(result);
+        },
+        async renderHtml(request){
+            type Html=Omit<ReaderRenderHtmlReplyV1,'display'>&{display:ReaderDisplayPayloadV1};
+            const {result,restore}=await post<Html>('reader-render-html',request.binding.sessionId,request);
+            return {...result,display:restore(result.display)};
+        },
+    };
+}
+
+/** Reader and Helper share the latest profile packet and recent character images.
+ * The owner confirms its current identities on each HTTP request. */
+export function createReaderAuthorBrowserTransport(send:AuthorBrowserTransport=authorBrowserTransport) {
+    const offer=createReaderOffers();
+    const transport:AuthorBrowserTransport=async(request,signal,retainedData)=>{
+        const initialAttach=request.action==='attach'&&!request.binding;
+        const sessionId='sessionId' in request?request.sessionId:'binding' in request?request.binding.sessionId:request.operation.sessionId;
+        const {library:retained,characterAvatar,retainLibrary,retainAvatar}=offer(initialAttach,sessionId);
+        const reply=await send(initialAttach&&retained?{...request,characterEpoch:retained.epoch,
+            characterEntriesEpoch:retained.entriesEpoch}:request,signal,
+            {...retainedData,worldbookCatalog:true,library:retained,characterAvatar,retainAvatar});
+        if(!reply.ok)return reply;
+        if(reply.characterLibrary)retainLibrary(reply.characterLibrary);
+        if(reply.kind!=='attached')return reply;
+        const {attachment}=reply;
+        const packet=decodeCharacterLibrary(attachment,retained);
+        if(packet||initialAttach)retainLibrary(packet);
+        if(!packet||attachment.characterLibrary)return reply;
+        return {...reply,attachment:{...attachment,characterLibrary:packet}};
+    };
+    return Object.assign(transport,{reader:createReaderDisplayTransport(offer)});
 }
 const sameBinding=(a:AuthorNativeBindingV1|undefined,b:AuthorNativeBindingV1)=>
     a?.generation===b.generation&&a.browserSessionId===b.browserSessionId;
@@ -348,9 +403,18 @@ export function createAuthorBrowserSession(options:{
         if(binding)release(binding);
         binding=undefined;
     }
+    // Each realm sees only its own script. Reuse this view by source identity:
+    // two deliveries at the same readRevision can still carry different DATA.
+    const realmViews=new WeakMap<Snapshot,Map<string,Snapshot>>();
     function realmSnapshot(snapshot:Snapshot,realmId:string):Snapshot {
+        let views=realmViews.get(snapshot);
+        if(!views){views=new Map();realmViews.set(snapshot,views);}
+        const existing=views.get(realmId);
+        if(existing)return existing;
         const {realmScripts,...context}=snapshot.context??{};
-        return {...snapshot,context:{...context,script:(realmScripts as Record<string,unknown>|undefined)?.[realmId]}};
+        const view={...snapshot,context:{...context,script:(realmScripts as Record<string,unknown>|undefined)?.[realmId]}};
+        views.set(realmId,view);
+        return view;
     }
     function dispatch(event:string,args:readonly unknown[]) {
         if(options.eventRouter){
@@ -831,12 +895,12 @@ export function createAuthorBrowserSession(options:{
                         record(()=>store.recordWorldbook(envelope,undefined,String(error)));
                         revoke();status={kind:'pending'};throw error;
                     }
-                    const warning=record(()=>store.recordWorldbook(envelope,result.reply.result));
-                    if(result.reply.snapshot||result.reply.result.kind==='committed')adopt(result.reply.snapshot,expectedOwner);
+                    const {snapshot,...reply}=result.reply;
+                    const warning=record(()=>store.recordWorldbook(envelope,reply.result));
+                    if(snapshot||reply.result.kind==='committed')adopt(snapshot,expectedOwner);
                     status={...lastStatus,code:warning};
-                    const reply={...result.reply,worldbookReadCurrent:result.reply.worldbookReadCurrent
-                        &&captured===result.reply.snapshot?true as const:undefined};
-                    return response(reply,row.realmId);
+                    return response({...reply,worldbookReadCurrent:reply.worldbookReadCurrent
+                        &&captured===snapshot?true as const:undefined},row.realmId);
                 }finally{
                     finish();notify(status);
                 }
@@ -849,9 +913,10 @@ export function createAuthorBrowserSession(options:{
                 try{const reply=await transport({action:'mutate-persona',binding:target,request:wire});
                     if(reply.kind!=='persona-mutated')throw Error('NATIVE_PERSONA_MUTATION_ACK_UNKNOWN');result=reply;
                 }catch(error){record(()=>store.recordPersona(envelope,undefined,String(error)));revoke();notify({kind:'pending'});throw error;}
-                const warning=record(()=>store.recordPersona(envelope,result.reply.result));
-                if(result.reply.snapshot||result.reply.result.kind==='committed')adopt(result.reply.snapshot,expectedOwner);
-                notify({...lastStatus,code:warning});return response(result.reply,row.realmId);
+                const {snapshot,...reply}=result.reply;
+                const warning=record(()=>store.recordPersona(envelope,reply.result));
+                if(snapshot||reply.result.kind==='committed')adopt(snapshot,expectedOwner);
+                notify({...lastStatus,code:warning});return response(reply,row.realmId);
             }
             if(messagePlan?.kind==='opening'){
                 const envelope=store.beginOpening(target,row.realmId,{operationId:request.operationId,
