@@ -1,11 +1,13 @@
 /** Owns the schema opening transaction only. Root owns guest execution,
  * maintenance/Source leases and actual Native/author-source evidence. */
 import {recordSha256,sha256} from './roleplay-data.js'
+import {schemaRecordSha256} from './tavern-mvu-schema-data.js'
 import {openingIntentKey} from './roleplay-opening-selection.js'
 import {mvuInitializationEventKey,mvuInitializationHeadKey} from './roleplay-mvu-initialization.js'
 import {freezeMvuSchemaOpeningData,validateMvuSchemaOpeningPreparation,validateMvuSchemaOpeningPlan,
   validateMvuSchemaOpeningIntent,validateMvuSchemaNativeOpening,mvuSchemaOpeningIdentity,
-  mvuSchemaOpeningEvent,mvuSchemaOpeningHead,verifyMvuSchemaOpeningFacts,schemaOpeningCode}
+  mvuSchemaOpeningEventId,mvuSchemaOpeningEvent,mvuSchemaOpeningHead,
+  readMvuSchemaCopyOpeningFacts,verifyMvuSchemaOpeningFacts,schemaOpeningCode}
   from './roleplay-mvu-schema-opening-types.js'
 import type {OpeningSource} from './roleplay-opening-selection.js'
 import type {SchemaOpeningDeps,SchemaOpeningRequest,SchemaOpeningExecutionLive,SchemaOpeningReadiness,
@@ -14,7 +16,7 @@ import type {SchemaOpeningDeps,SchemaOpeningRequest,SchemaOpeningExecutionLive,S
 
 export type {SchemaOpeningDeps,SchemaOpeningExecutionLive,SchemaOpeningReadiness,OpeningIntentV5}
   from './roleplay-mvu-schema-opening-types.js'
-const same=(a:unknown,b:unknown)=>a===b||recordSha256(a)===recordSha256(b)
+const same=(a:unknown,b:unknown)=>a===b||schemaRecordSha256(a)===schemaRecordSha256(b)
 const codeOf=(error:unknown)=>schemaOpeningCode(error instanceof Error?error.message:undefined)
 function fail(code:string):never {throw Error(code)}
 const project=(intent:OpeningIntentV5,code:string):OpeningIntentV5=>
@@ -66,7 +68,10 @@ export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
   function freezeRecord(value:unknown):unknown {
     return value===undefined?undefined:freezeMvuSchemaOpeningData(value)
   }
-  const freezeRead=(table:SchemaOpeningTable,key:string)=>freezeRecord(table.get(key))
+  function statusMatches(key:string,expected:MvuSchemaOpeningEventV2|MvuSchemaOpeningHeadV2) {
+    const current=deps.status.get(key)
+    return current===expected||same(freezeRecord(current),expected)
+  }
   async function transition(prior:OpeningIntentV5,next:OpeningIntentV5):Promise<OpeningIntentV5> {
     const value=validateMvuSchemaOpeningIntent(next)
     return deps.withLock(`opening-choice:${prior.sessionId}`,async()=>{
@@ -105,23 +110,26 @@ export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
         const code=intent.initializationCode??'SCHEMA_OPENING_INCOMPLETE'
         return {kind:'blocked',code,intent:retryableNativeBusy(intent)?intent:project(intent,code)}
       }
-      const plan=intent.initialization!,id=mvuSchemaOpeningEvent(plan,intent.nativeReceipt!).eventId
+      const id=mvuSchemaOpeningEventId(intent.initialization!)
       const eventKey=mvuInitializationEventKey(intent.sessionId,id),headKey=mvuInitializationHeadKey(intent.sessionId)
-      const event=freezeRead(deps.status,eventKey) as MvuSchemaOpeningEventV2|undefined
-      const head=freezeRead(deps.status,headKey) as MvuSchemaOpeningHeadV2|undefined
-      if(!event)fail('EVENT_MISSING')
-      if(!head)fail('HEAD_MISSING')
-      if(!verifyMvuSchemaOpeningFacts(intent,event,head))fail('SCHEMA_OPENING_RECORD_INVALID')
+      const storedEvent=deps.status.get(eventKey) as MvuSchemaOpeningEventV2|undefined
+      const storedHead=deps.status.get(headKey) as MvuSchemaOpeningHeadV2|undefined
+      if(!storedEvent)fail('EVENT_MISSING')
+      if(!storedHead)fail('HEAD_MISSING')
+      const root=readMvuSchemaCopyOpeningFacts(intent,storedEvent,storedHead)
+      if(!root)fail('SCHEMA_OPENING_RECORD_INVALID')
+      const {event,head}=root,version=deps.status.versionOf?.(eventKey,storedEvent)
       const verified=await deps.verifyHistorical(intent,event,head)
-      // The historical owner retains Native facts across replay. Re-read its
-      // three durable rows and Source; no missing head/event is repaired here.
-      if(!exactIntent(intent)||!same(freezeRead(deps.status,eventKey),event)||!same(freezeRead(deps.status,headKey),head)) {
+      // Recheck the committed event after Native replay. An unchanged row
+      // version still owns the DATA just verified. Backends without versions
+      // and replacement writes use the same bounded readback as before.
+      const unchanged=version&&deps.status.versionOf?.(eventKey,storedEvent)===version
+      if(!exactIntent(intent)||(!unchanged&&!statusMatches(eventKey,event))||!statusMatches(headKey,head)) {
         fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
       }
       if(!sourceCurrent(intent))fail('SOURCE_CHANGED')
       if(verified.kind!=='verified')fail(schemaOpeningCode(verified.code))
-      return {kind:'ready',intent:{...intent,status:'completed'},preparation:intent.preparation,
-        plan:intent.initialization!,native:event.native,event,head}
+      return {kind:'ready',...root}
     } catch(error) {
       const code=codeOf(error)
       return {kind:'blocked',code,...(intent?{intent:project(intent,code)}:{})}
@@ -161,18 +169,18 @@ export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
       check('before-event')
       await putExact(deps.status,eventKey,event)
       check('after-event')
-      if(!same(freezeRead(deps.status,eventKey),event))fail('SCHEMA_OPENING_WRITE_UNKNOWN')
+      if(!statusMatches(eventKey,event))fail('SCHEMA_OPENING_WRITE_UNKNOWN')
       check('before-head')
       await putExact(deps.status,headKey,head)
       check('after-head')
-      if(!same(freezeRead(deps.status,eventKey),event)||!same(freezeRead(deps.status,headKey),head))fail('SCHEMA_OPENING_WRITE_UNKNOWN')
+      if(!statusMatches(eventKey,event)||!statusMatches(headKey,head))fail('SCHEMA_OPENING_WRITE_UNKNOWN')
       const {initializationCode:_code,rejectionCode:_rejection,...retained}=current
       current=await transitionExactUnscoped(current,{...retained,status:'completed',revision:current.revision+1,
         initializationReceipt:{eventId:event.eventId,eventSha256:event.eventSha256,planSha256:head.planSha256,
           valuesSha256:head.valuesSha256,headSha256:recordSha256(head),headRevision:1}})
       check('completed')
-      if(!verifyMvuSchemaOpeningFacts(current,event,head)||!same(freezeRead(deps.status,eventKey),event)
-        ||!same(freezeRead(deps.status,headKey),head))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
+      if(!verifyMvuSchemaOpeningFacts(current,event,head)||!statusMatches(eventKey,event)
+        ||!statusMatches(headKey,head))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
       return current
     })
   }

@@ -6,7 +6,7 @@ import {assertMvuLiteralSourceTextV1,assertMvuNonSchemaSourceExtensionsV1} from 
 import {spanText,sourceDescriptor} from './roleplay-import-record.js'
 import {partitionPromptTemplateOnlyTextV1,PromptTemplateOnlyRefusalV1} from './roleplay-prompt-template-only-data.js'
 import type {DecodedTavernCard,TavernOpeningContext,TavernOpeningCandidate} from './tavern-card.js'
-import type {ImportRecord} from './roleplay-import-types.js'
+import type {ImportSourceFields} from './roleplay-import-types.js'
 import type {TavernLoreSourceDataV1} from './roleplay-tavern-lore-source-types.js'
 import type {PromptProgramSourceInventoryV2,PromptProgramTextV1} from './roleplay-prompt-program-source-types.js'
 import type {PromptOpeningSourceCodeV1,PromptOpeningIdentityRenderingV1,PromptOpeningGreetingBlockV1,
@@ -228,8 +228,10 @@ export function capturePromptOpeningDeclarationsV1(input:{source:TavernLoreSourc
     :{...common,kind:'absent' as const,reason:'no-actual-initvar-markers' as const,markerCount:0 as const}))
 }
 
+const projectedBookKeys=new Set(['/keywords','/tavern/keys','/tavern/secondaryKeys'])
+
 export function inspectPromptOpeningWholeSourceV1(input:{source:TavernLoreSourceDataV1;decoded:DecodedTavernCard;
-  record:ImportRecord;program:PromptProgramSourceInventoryV2;context:TavernOpeningContext;
+  record:ImportSourceFields;program:PromptProgramSourceInventoryV2;context:TavernOpeningContext;
   bindings:PromptOpeningRawInitBindingV1;schemaOpening?:boolean}) {
   const {source,decoded,record,program,context,bindings}=input,
     initByPointer=new Map(bindings.rawEntries.filter(entry=>entry.isInitVar).map(entry=>[entry.sourcePointer,entry] as const))
@@ -291,7 +293,7 @@ export function inspectPromptOpeningWholeSourceV1(input:{source:TavernLoreSource
     if(field.raw)programText(field.raw,field.originalPointer)
     if(field.normalized)programText(field.normalized,field.originalPointer+'/normalized')
   }
-  const currentSpecial=new Map<string,Set<string>>(),currentResources=new Map<string,Set<string>>()
+  const currentSpecial=new Map<string,Set<string>>(),keyProjections=new Set<string>()
   const allow=(table:string,key:string,pointer:string)=>{
     const id=table+':'+key,set=currentSpecial.get(id)??new Set<string>();set.add(pointer);currentSpecial.set(id,set)
   }
@@ -325,8 +327,7 @@ export function inspectPromptOpeningWholeSourceV1(input:{source:TavernLoreSource
     if(!init) {
       // The same compiler-linked importer row owns its actual key projections.
       // Keep unrelated row fields under the ordinary literal/state guard.
-      currentResources.set(entry.currentProjection.row.table+':'+entry.currentProjection.row.key,
-        new Set(['/keywords','/tavern/keys','/tavern/secondaryKeys']))
+      keyProjections.add(entry.currentProjection.row.table+':'+entry.currentProjection.row.key)
     }
     if(init) {
       const current=source.current.rows.find(row=>same(row.ref,entry.currentProjection!.row))?.value,
@@ -351,6 +352,9 @@ export function inspectPromptOpeningWholeSourceV1(input:{source:TavernLoreSource
       if(!assignment||!openingSourceObject(tavern))continue
       const original=bindings.rawEntries[tavern.sourceIndex as number]
       if(!original||original.entryId!==null)continue
+      // Current book membership can replace the compiler projection while
+      // its importer row still carries the same matching and preprocessor keys.
+      if(!original.isInitVar)keyProjections.add('worldbook:'+row.ref.key)
       if(value.content===spanText(record,assignment.sourceSpans))allow('worldbook',row.ref.key,'/content')
       if(value.name===assignment.name)allow('worldbook',row.ref.key,'/name')
       const metadata=tavern.sourceMetadata
@@ -369,7 +373,7 @@ export function inspectPromptOpeningWholeSourceV1(input:{source:TavernLoreSource
   }
   if(!native)for(const row of source.current.rows) {
     const id=row.ref.table+':'+row.ref.key
-    walk(row.value,'',currentSpecial.get(id)??new Set(),currentResources.get(id))
+    walk(row.value,'',currentSpecial.get(id)??new Set(),keyProjections.has(id)?projectedBookKeys:undefined)
   }
   // InitVar comments in legacy tavern metadata are exact original projections.
   // Other metadata and appended overlay fields are never broadly exempted.

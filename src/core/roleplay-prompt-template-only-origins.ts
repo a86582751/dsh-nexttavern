@@ -2,8 +2,9 @@
  * is authoritative; no substring, author's allow bit or sanitized raw copy
  * grants the whole current field an EJS exemption. */
 import {recordSha256,sha256} from './roleplay-data.js'
-import {projectStructuredImport,spanText,sourceDescriptor} from './roleplay-import-record.js'
-import type {ImportAssignment,ImportRecord} from './roleplay-import-types.js'
+import {readTavernProjection} from './roleplay-tavern-lore-source.js'
+import {spanText,sourceDescriptor} from './roleplay-import-record.js'
+import type {ImportAssignment,ImportSourceFields} from './roleplay-import-types.js'
 import type {DecodedTavernCard} from './tavern-card.js'
 import type {TavernLoreSourceDataV1,TavernLoreSourceRowDataV1} from './roleplay-tavern-lore-source-types.js'
 import type {PromptTemplateOnlyFieldV1,PromptTemplateOnlyFieldOriginV1,
@@ -56,9 +57,9 @@ function sectionsOf(decoded:DecodedTavernCard,schema:4|5):Section[] {
   if(schema===4)add('## 完整结构化原件（只归档，不注入剧情）\n'+JSON.stringify(decoded.document,null,2),'archive-only')
   return result
 }
-export function mapPromptTemplateOnlyOriginsV1(input:{decoded:DecodedTavernCard;record:ImportRecord;
+export function mapPromptTemplateOnlyOriginsV1(input:{decoded:DecodedTavernCard;record:ImportSourceFields;
   source:TavernLoreSourceDataV1}) {
-  const {decoded,record,source}=input,projection=projectStructuredImport(record,decoded)
+  const {decoded,record,source}=input,projection=readTavernProjection(record,decoded)
   const sections=sectionsOf(decoded,record.schemaVersion===4?4:5)
   if(record.normalizedSource!==sections.map(section=>section.text).join('')
     ||projection.text!==record.normalizedSource||projection.assignments.length!==sections.length
@@ -151,8 +152,8 @@ function portableAssignmentShape(expected:ImportAssignment):ImportAssignment {
 
 /** DATA owns exact author bytes; assignment spans own only the normalized
  * classifier receipt. Raw book content is independently owned by its compiler. */
-function mapNextTavernPromptAuthorOriginsV1(input:{decoded:DecodedTavernCard;record:ImportRecord;
-  source:TavernLoreSourceDataV1},projection:ReturnType<typeof projectStructuredImport>,
+function mapNextTavernPromptAuthorOriginsV1(input:{decoded:DecodedTavernCard;record:ImportSourceFields;
+  source:TavernLoreSourceDataV1},projection:ReturnType<typeof readTavernProjection>,
   inventory:PromptProgramAssignmentOriginV1[]):PromptProgramAuthorMappingV1 {
   const {decoded,record,source}=input,data=decoded.data as NextTavernCardData
   const fields:PromptProgramAuthorFieldMappingV1[]=[],groups:PromptProgramAuthorGroupMappingV1[]=[]
@@ -226,9 +227,9 @@ function mapNextTavernPromptAuthorOriginsV1(input:{decoded:DecodedTavernCard;rec
 
 /** Complete author groups, including canonical constant-book fragments in a
  * shared rules field. Changed shared groups are never split by text matching. */
-export function mapPromptProgramAuthorOriginsV1(input:{decoded:DecodedTavernCard;record:ImportRecord;
+export function mapPromptProgramAuthorOriginsV1(input:{decoded:DecodedTavernCard;record:ImportSourceFields;
   source:TavernLoreSourceDataV1}):PromptProgramAuthorMappingV1 {
-  const {decoded,record,source}=input,projection=projectStructuredImport(record,decoded)
+  const {decoded,record,source}=input,projection=readTavernProjection(record,decoded)
   if(projection.text!==record.normalizedSource||projection.assignments.length!==record.assignments.length) {
     failure('/program/normalizer')
   }

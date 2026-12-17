@@ -1,6 +1,6 @@
 /** Process-local proof of a bounded immutable JSON clone. These private tags
  * and validator-local successes contain no Source, Native or owner authority. */
-import {cloneSchemaDescriptorData,cloneSchemaDescriptorEnvelopeV4} from './tavern-mvu-schema-data.js'
+import {cloneSchemaDescriptorData,cloneSchemaDescriptorEnvelopeV4,schemaRecordSha256} from './tavern-mvu-schema-data.js'
 
 const ownedImmutableClones=new WeakSet<object>()
 export function isOwnedImmutableDescriptorData(value:unknown):boolean {
@@ -21,6 +21,19 @@ export function freezeImmutableSchemaDescriptorDataV4<T>(input:T,maxBytes:number
   bounds?:{nodes:number;depth:number;arrayLength?:number}):T {
   const value=cloneSchemaDescriptorEnvelopeV4(input,maxBytes,bounds)
   return freezeOwnedClone(value,true)
+}
+
+/** Seal a nonempty Story record in one bounded clone. Reserve the one extra
+ * node and its exact JSON cost (comma, quoted key, colon, quoted SHA-256).
+ * Read and hash only detached DATA, never the caller's properties. */
+export function sealImmutableSchemaDescriptorV4<T extends object,K extends string>(
+  input:T,field:K,bounds:{bytes:number;nodes:number;depth:number}):T&Record<K,string> {
+  const checksumBytes=Buffer.byteLength(JSON.stringify(field),'utf8')+68
+  const body=cloneSchemaDescriptorEnvelopeV4(input,bounds.bytes-checksumBytes,
+    {nodes:bounds.nodes-1,depth:bounds.depth})
+  if(Object.hasOwn(body,field))throw Error('SCHEMA_STORY_RECORD_INVALID')
+  const checksum=schemaRecordSha256(body)
+  return freezeOwnedClone({...body,[field]:checksum},true) as T&Record<K,string>
 }
 
 function freezeOwnedClone<T>(value:T,sourceMaterials=false):T {

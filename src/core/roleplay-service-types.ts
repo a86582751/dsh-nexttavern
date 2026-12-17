@@ -18,7 +18,10 @@ export interface ServiceTables {
   cards: {entries(): Iterable<[string, Record<string, unknown>]>}
   worldbook: {entries(): Iterable<[string, Record<string, unknown>]>}
   branch: ServiceTable
-  memory: ServiceTable
+  memory: ServiceTable & {
+    versionOf?(key: string, value: unknown): object | undefined
+    putIfAbsent?(key: string, value: unknown): Promise<boolean>
+  }
   scene: ServiceTable
   status: ServiceTable
   rules: ServiceTable

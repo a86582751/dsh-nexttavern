@@ -40,7 +40,7 @@ import type {OpeningIntentV6} from './roleplay-prompt-template-only-types.js'
 import type {OpeningIntentV7} from './roleplay-program-opening-records.js'
 import type {MvuNumericalAuthority,VerifiedMvuGenesis} from './roleplay-mvu-state.js'
 import type {MvuSchemaDerivedGenesis} from './roleplay-mvu-schema-derived-types.js'
-import {describeRoleplayInputSourceV1,roleplayInputSourceSha256V1} from './roleplay-input-source-data.js'
+import {describeRoleplayInputSourceV1} from './roleplay-input-source-data.js'
 import {createRoleplayPromptTemplateOnlySourceV1} from './roleplay-prompt-template-only-source.js'
 import {createRoleplayPromptInheritedSourceV2,readPromptNonNumericalInventoryV2,
   validatePromptInheritedSourceProofV2} from './roleplay-prompt-template-inherited-source.js'
@@ -57,6 +57,7 @@ interface ReadTable {get(key:string):unknown;entries():Iterable<[string,unknown]
 interface WritableTable extends ReadTable {put(key:string,value:unknown):Promise<unknown>}
 export interface MvuOpeningDependencies {
   readAuthorCapture?:MvuSourceDeps['readAuthorCapture']
+  observeOriginal?:import('./roleplay-tavern-lore-source.js').ObserveLoreOriginal
   readFrozenAuthorBook?:MvuSourceDeps['readFrozenAuthorBook']
   includeCardStyle?(sid:string):boolean
   inputState:RoleplayInputStateOwner
@@ -81,8 +82,8 @@ export interface MvuOpeningDependencies {
   readPreparedOpeningVariant?:import('./roleplay-opening-variants.js').OpeningVariantsDeps['readPreparedActivation']
   openingVariantModelSelection?(sid:string):OpeningVariantActivationPacketV1['model']
   readOpeningIntent?(source:OpeningCatalog['source']):OpeningIntent | null
-  readOpeningIntentForObservation?(source:OpeningCatalog['source']):OpeningIntent|null
-  legacyImportPending?(sessionId:string):boolean
+  readOpeningIntentForObservation?(sessionId:string):OpeningIntent|null
+  legacyImportPending?(sessionId:string,activeRecordKey?:string):boolean
   readNumericalAuthority?(sessionId:string):MvuNumericalAuthority
   readProgramOpeningObservation?(sessionId:string,sourceSha256:string):InputObservation|undefined
   readProgramOpeningRoot?(sessionId:string,selection?:{realmEpoch?:string;importId?:string}):SchemaOpeningRootFacts|undefined
@@ -141,8 +142,8 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
   const legacyPlainSource=createRoleplayTavernLoreSourceV1(promptDomainDeps)
   const inheritedPromptSource=createRoleplayPromptInheritedSourceV2(promptDomainDeps,
     input=>native.readInheritedFrozen(input).status==='committed')
-  const observedIntent=(source:OpeningCatalog['source'])=>deps.readOpeningIntentForObservation
-    ?deps.readOpeningIntentForObservation(source):deps.readOpeningIntent?.(source)
+  const observedIntent=(id:string)=>deps.readOpeningIntentForObservation
+    ?deps.readOpeningIntentForObservation(id):deps.readOpeningIntent?.(deps.catalog(id).source)
   const templateCaptures=new Map<string,{session:ReadBranchSession;intentKey:string;intentSha256:string;
     intent:OpeningIntentV6;proof:PromptTemplateOnlySourceProofV1;assertCurrent():void}>()
   function captureTemplateObservation(sessionId:string) {
@@ -162,9 +163,12 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     const initialNative=callbacks.readNativeOpening!(intent)
     if(initialNative.kind!=='ready'||!same(initialNative.receipt,intent.nativeReceipt))throw Error('NATIVE_NOT_COMMITTED')
     const live=promptTemplateSource.captureCurrent(intent.promptTemplateSourceProof),proof=live.proof
+    const {sourceRecordSessionId,importId}=proof.sourceSnapshot.source
+    const activeRecordKey=deps.importRecordKey(sourceRecordSessionId,importId)
     const assertCurrent=()=>{
       if(deps.session(sessionId)!==session||recordSha256(deps.tables.branch.get(key))!==intentSha256
-        ||deps.legacyImportPending?.(sessionId)||hasSchemaOpening(sessionId)||deps.derivedBasisRequired?.(sessionId)) {
+        ||deps.legacyImportPending?.(sessionId,activeRecordKey)
+        ||hasSchemaOpening(sessionId)||deps.derivedBasisRequired?.(sessionId)) {
         throw Error('PROMPT_TEMPLATE_SOURCE_CHANGED')
       }
       live.assertCurrent()
@@ -232,7 +236,8 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     |'readConsumedCanonical'|'awaitOwnedCompletion'|'authorChat'|'captureOrdinaryChatNamespace'|'readOrdinaryScopeFork'
     |'maintenanceCompletion'|'recoverTaskEdit'>) {
     if(!schemaCore||!deps.schema)return undefined
-    const schemaSource=createRoleplayMvuSchemaSource({...sourceDeps,inputState:deps.inputState,scopeStore},
+    const schemaSource=createRoleplayMvuSchemaSource({...sourceDeps,observeOriginal:deps.observeOriginal,
+      inputState:deps.inputState,scopeStore},
       deps.schema.markers,events=>deps.messageEdits.projectPrefix(events))
     const common={...deps.schema,branch:deps.tables.branch,status:deps.tables.status,inputState:deps.inputState,
       projections:deps.projections,
@@ -264,7 +269,7 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
       currentEdits:session=>deps.messageEdits.current(session as never,session.snapshotEvents() as never) as unknown as readonly SessionEvent[],
       activePointer:id=>deps.tables.branch.get(deps.importActiveKey(id)),sourceSha256:id=>inputSource(id).sourceSha256,
       protectedRuntime:schemaCore.protectedRuntime,withSourceLock:deps.withSourceLock})
-    schemaPlayer??=createRoleplayMvuSchemaPlayerCore({...common,story:schemaStory,
+    schemaPlayer??=createRoleplayMvuSchemaPlayerCore({...common,...schemaStory.playerTables,story:schemaStory,
       observe:deps.schema.observe,playerMarkers:deps.schema.playerMarkers,
       readInheritedOpeningVariantFact:deps.readInheritedOpeningVariantFact})
     schemaVariants??=createRoleplayOpeningVariantCore({...common,story:schemaStory,catalog:deps.catalog,
@@ -298,20 +303,22 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     return schemaSelection
   }
   function hasSchemaOpening(sessionId:string):boolean {
-    const pointer=deps.tables.branch.get(deps.importActiveKey(sessionId)) as {importId?:string}|undefined
-    const intent=pointer?.importId?deps.tables.branch.get(openingIntentKey(sessionId,pointer.importId)) as
-      OpeningIntent|OpeningIntentV7|undefined:undefined
     return deps.tables.branch.get(openingVariantActivationSeedKey(sessionId))!==undefined
-      ||deps.schemaDerivedRequired?.(sessionId)===true||intent?.schemaVersion===5
-      ||intent?.schemaVersion===7&&!!intent.schemaOpening
+      ||deps.schemaDerivedRequired?.(sessionId)===true||browserOpeningSelection(sessionId)!==undefined
   }
   function browserOpeningSelection(sessionId:string) {
-    const pointer=deps.tables.branch.get(deps.importActiveKey(sessionId)) as {importId?:string}|undefined,
-      intent=pointer?.importId?deps.tables.branch.get(openingIntentKey(sessionId,pointer.importId)) as
-        OpeningIntent|OpeningIntentV7|undefined:undefined
-    if(intent?.schemaVersion===5||intent?.schemaVersion===7&&intent.schemaOpening)
-      return {index:intent.index,pending:intent.status!=='completed'}
-    return undefined
+    // The intent can contain the entire initialization proof. Keep only the
+    // selection, watching both the pointer and its exact intent (even if absent).
+    const read=()=>{
+      const pointer=deps.tables.branch.get(deps.importActiveKey(sessionId)) as {importId?:string}|undefined,
+        intent=pointer?.importId?deps.tables.branch.get(openingIntentKey(sessionId,pointer.importId)) as
+          OpeningIntent|OpeningIntentV7|undefined:undefined
+      if(intent?.schemaVersion===5||intent?.schemaVersion===7&&intent.schemaOpening)
+        return {index:intent.index,pending:intent.status!=='completed'}
+      return undefined
+    }
+    return deps.session(sessionId)
+      ?deps.inputState.captureClosedHistoricalFacts(sessionId,'schema-opening-selection',read).data:read()
   }
   async function readSchemaInitialization(sessionId:string) {
     if(!schemaSelection)return {kind:'blocked' as const,code:'SCHEMA_RUNTIME_UNAVAILABLE'}
@@ -382,8 +389,8 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
   function captureInputSource(sessionId:string) {
     const pointer = deps.tables.branch.get(deps.importActiveKey(sessionId)) as Record<string,unknown> | undefined
     const owner = typeof pointer?.['sourceRecordSessionId'] === 'string' ? pointer['sourceRecordSessionId'] : sessionId
-    const imported = typeof pointer?.['importId'] === 'string'
-      ? deps.tables.branch.get(deps.importRecordKey(owner,pointer['importId'])) as Record<string,unknown> | undefined : undefined
+    const key=typeof pointer?.['importId']==='string'?deps.importRecordKey(owner,pointer['importId']):undefined
+    const imported=key?deps.tables.branch.get(key) as Record<string,unknown>|undefined:undefined
     // Source currency excludes input ledgers, native history, volatile jobs and
     // the numerical head. Publishing our own checkpoint/head cannot change it.
     const versions = deps.recordVersionsFor(sessionId)
@@ -391,8 +398,27 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
       statusSpecSha256:recordSha256(deps.tables.status.get(`${sessionId}__spec`)),
       openingSha256:recordSha256(deps.tables.opening.get(`${sessionId}__scene`)),
       openingContextBindingSha256:pointer?deps.openingContext(sessionId).bindingSha256:null}
-    const descriptor=describeRoleplayInputSourceV1(captured),sourceSha256=roleplayInputSourceSha256V1(captured)
-    return {pointer,imported,descriptor,sourceSha256}
+    // Input needs the identity and routing decision, never the transport or
+    // execution JSON. The actual pointer and row stay in the read footprint.
+    const descriptor=describeRoleplayInputSourceV1(captured)
+    return {descriptor,sourceSha256:recordSha256(descriptor),kind:pointer?importKind(imported):'missing' as const,
+      activeRecordKey:imported?.['status']==='active'?key:undefined}
+  }
+  function importKind(imported:Record<string,unknown>|undefined):'invalid'|'text'|'card' {
+    if(imported?.['status']!=='active')return 'invalid'
+    const envelope=imported['sourceEnvelope'] as {extension?:unknown}|undefined
+    if(!envelope) {
+      // DOCX stores the original binary identity separately from extracted Markdown.
+      const extraction=imported['extractedSource'] as {encoding?:unknown}|undefined
+      const extractedText=imported['schemaVersion']===7&&imported['normalizer']===IMPORT_NORMALIZER
+        &&extraction?.encoding==='docx-markdown-v1'
+      return Number(imported['schemaVersion'])>=4&&!extractedText?'invalid':'text'
+    }
+    switch(String(envelope.extension).toLowerCase()) {
+      case '.png':case '.json':return 'card'
+      case '.md':case '.txt':case '.docx':return 'text'
+      default:return 'invalid'
+    }
   }
   function hasLegacyNumericalOpening(sessionId:string):boolean {
     const pointer=deps.tables.branch.get(deps.importActiveKey(sessionId)) as {importId?:unknown}|undefined
@@ -451,15 +477,15 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     }catch{return undefined}
   }
   function readInputObservation(sessionId:string):InputObservation {
-    const {pointer,imported,sourceSha256}=inputSource(sessionId)
+    const {kind,sourceSha256,activeRecordKey}=inputSource(sessionId)
     const management = (reason:string):InputObservation => ({kind:'management',sourceSha256,reason})
     const program=deps.readProgramOpeningObservation?.(sessionId,sourceSha256)
     if(program)return program
     // A schema opening has its own readonly genesis. Its v5 intent cannot
     // fall through schemaVersion !== 4 into the old legacy story permission.
     if(hasSchemaOpening(sessionId))return schemaStory?.observation(sessionId)??management('SCHEMA_STORY_PREFLIGHT_REQUIRED')
-    if (deps.legacyImportPending?.(sessionId)) return {kind:'legacy',sourceSha256,reason:'LEGACY_SEMANTIC_IMPORT'}
-    if (!pointer) {
+    if(deps.legacyImportPending?.(sessionId,activeRecordKey))return {kind:'legacy',sourceSha256,reason:'LEGACY_SEMANTIC_IMPORT'}
+    if (kind==='missing') {
       const prefix=`${sessionId}__`
       const hasLegacyMaterial=[deps.tables.cards,deps.tables.worldbook].some(table=>{
         for(const [key] of table.entriesPrefix?.(prefix)??table.entries()) {
@@ -469,23 +495,8 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
       })
       return hasLegacyMaterial ? {kind:'legacy',sourceSha256,reason:'LEGACY_MANUAL_MATERIAL'} : management('NO_ACTIVE_SOURCE')
     }
-    if (!imported || imported['status'] !== 'active') return management('ACTIVE_SOURCE_INVALID')
-    const envelope = imported['sourceEnvelope'] as {extension?:unknown} | undefined
-    if (!envelope) {
-      // DOCX stores its original binary identity separately from extracted
-      // Markdown. Import activation already owns that record's integrity.
-      const extraction=imported['extractedSource'] as {encoding?:unknown}|undefined
-      const extractedText=imported['schemaVersion']===7&&imported['normalizer']===IMPORT_NORMALIZER
-        &&extraction?.encoding==='docx-markdown-v1'
-      return Number(imported['schemaVersion']) >= 4&&!extractedText ? management('ACTIVE_SOURCE_INVALID')
-        : {kind:'legacy',sourceSha256,reason:'LEGACY_TEXT_IMPORT'}
-    }
-    if (!['.png','.json','.md','.txt','.docx'].includes(String(envelope.extension).toLowerCase())) {
-      return management('ACTIVE_SOURCE_INVALID')
-    }
-    if (!['.png','.json'].includes(String(envelope.extension).toLowerCase())) {
-      return {kind:'legacy',sourceSha256,reason:'LEGACY_TEXT_IMPORT'}
-    }
+    if(kind==='invalid')return management('ACTIVE_SOURCE_INVALID')
+    if(kind==='text')return {kind:'legacy',sourceSha256,reason:'LEGACY_TEXT_IMPORT'}
     // Non-numerical inheritance has its own frozen opening domain. Its child
     // cannot request a fresh opening or borrow a numerical derived genesis.
     const inherited=deps.readInheritedPromptTemplateSource?.(sessionId)
@@ -520,7 +531,7 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
             sourceProofSha256:proof.proofSha256,native:captured.intent.nativeReceipt,
             scopeInventorySha256:inventory.inventorySha256})}}
       }
-      const catalog = deps.catalog(sessionId), selectedIntent = observedIntent(catalog.source)
+      const selectedIntent=observedIntent(sessionId)
       if (!selectedIntent) return management('OPENING_REQUIRED')
       if(selectedIntent.schemaVersion===6) {
         // Selection may return a readonly blocked view retaining its Native
@@ -594,11 +605,12 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
       if(!inheritedPromptRuntimeCurrent(saved))throw Error('PROMPT_TEMPLATE_PROTOCOL_UNAVAILABLE')
     })
   }
-  function captureInheritedPromptScopeFacts(sessionId:string) {
+  function captureInheritedPromptScopeFacts(sessionId:string,captured?:InputObservation) {
     try {
-      const observation=readInputObservation(sessionId),found=inheritedPromptSource.produce(sessionId)
-      if(observation.kind!=='story'||observation.absenceScopeRef?.kind!=='inherited-prompt-domain'
-        ||found.kind!=='ready'||!inheritedPromptRuntimeObserved(found.proof))return undefined
+      const observation=captured??readInputObservation(sessionId)
+      if(observation.kind!=='story'||observation.absenceScopeRef?.kind!=='inherited-prompt-domain')return
+      const found=inheritedPromptSource.produce(sessionId)
+      if(found.kind!=='ready'||!inheritedPromptRuntimeObserved(found.proof))return
       const proof=found.proof,body={schemaVersion:2 as const,encoding:'native-prompt-inherited-scope-facts-v2' as const,
         authority:'consumer-data-only' as const,sessionId,sourceSha256:observation.sourceSha256,mode:proof.mode,
         domainRef:{kind:'inherited-prompt-domain' as const,sha256:observation.absenceScopeRef.sha256},
@@ -614,6 +626,74 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
       return current()?{data,current}:undefined
     }catch{return undefined}
   }
+  function capturePromptTemplateOnlyScopeFacts(sessionId:string,known?:InputObservation) {
+    try {
+      const observation=known??readInputObservation(sessionId)
+      if(observation.kind!=='story'||observation.absenceScopeRef?.kind!=='prompt-template-only-domain')return undefined
+      const captured=captureTemplateObservation(sessionId)
+      if(!captured)return undefined
+      const {intent,proof}=captured,inventory=proof.sourceSnapshot.scopeInventory
+      const body={schemaVersion:1 as const,encoding:'native-prompt-template-only-scope-facts-v1' as const,
+        authority:'consumer-data-only' as const,sessionId,sourceSha256:observation.sourceSha256,sourceIdentity:intent.source,
+        domainRef:{kind:'prompt-template-only-domain' as const,sha256:observation.absenceScopeRef.sha256},
+        sourceProof:intent.promptTemplateSourceProof,nativeOpening:intent.nativeReceipt!,inventory,
+        variables:{global:'readonly-absent' as const,chat:'readonly-absent' as const,card:'readonly-absent' as const,
+          script:'unavailable-no-executing-script' as const,messages:'readonly-uninitialized-selected-cut' as const}}
+      const data:PromptTemplateOnlyScopeFactsV1=freezePromptTemplateOnlyDataV1({...body,factsSha256:recordSha256(body)})
+      const current=()=>{
+        try {
+          const now=readInputObservation(sessionId)
+          captured.assertCurrent()
+          return now.kind==='story'
+            &&now.sourceSha256===data.sourceSha256&&same(now.absenceScopeRef,data.domainRef)
+        }catch{return false}
+      }
+      return current()?{data,current}:undefined
+    }catch{return undefined}
+  }
+  function capturePlainPromptScopeFacts(id:string,known?:InputObservation) {
+    try {
+      const legacy=captureLegacyPlainOpening(id)
+      if(legacy) {
+        const {intent,intentRef}=legacy
+        const data={schemaVersion:1 as const,encoding:'native-plain-prompt-scope-facts-v1' as const,
+          authority:'consumer-data-only' as const,sessionId:id,sourceSha256:legacy.sourceSha256,
+          absenceScopeRef:legacy.absenceScopeRef,absenceScopeProof:intent.absenceScopeProof!,nativeOpening:intent.nativeReceipt!}
+        return {data,current:legacy.current,opening:{intent,intentRef}}
+      }
+      const observation=known??readInputObservation(id)
+      if(observation.kind!=='story'||observation.absenceScopeRef?.kind!=='plain-absence')return undefined
+      const intent=observedIntent(id)
+      if(intent?.schemaVersion!==4||intent.status!=='completed'||intent.mode!=='plain'||!intent.absenceScopeProof)return undefined
+      const proof=structuredClone(intent.absenceScopeProof),opening=intent.nativeReceipt
+      if(!opening)return undefined
+      const data={schemaVersion:1 as const,encoding:'native-plain-prompt-scope-facts-v1' as const,
+        authority:'consumer-data-only' as const,sessionId:id,sourceSha256:observation.sourceSha256,
+        absenceScopeRef:observation.absenceScopeRef,absenceScopeProof:proof,nativeOpening:opening}
+      // This is the existing completed opening's factual absence proof. The
+      // prompt adapter must declare its own empty namespace policy; copying
+      // this record never grants a schema guest or a Native execution cut.
+      const current=()=>{const now=readInputObservation(id)
+        return now.kind==='story'
+          &&now.sourceSha256===observation.sourceSha256&&same(now.absenceScopeRef,observation.absenceScopeRef)}
+      return current()?{data,current,opening:{intent,
+        intentRef:{key:openingIntentKey(intent.sessionId,intent.source.importId),sha256:recordSha256(intent)}}}:undefined
+    }catch{return undefined}
+  }
+  function captureNonnumericalPromptScopeFacts(id:string) {
+    try {
+      // All three domains share the same Source observation. Only the
+      // selected domain builds a proof. Its current() reads fresh facts.
+      const observation=readInputObservation(id)
+      if(observation.kind==='story') {
+        if(observation.absenceScopeRef?.kind==='inherited-prompt-domain')
+          return captureInheritedPromptScopeFacts(id,observation)
+        if(observation.absenceScopeRef?.kind==='prompt-template-only-domain')
+          return capturePromptTemplateOnlyScopeFacts(id,observation)
+      }
+      return capturePlainPromptScopeFacts(id,observation)
+    }catch{return undefined}
+  }
   function captureSchemaPromptScopes(id:string):SchemaPromptScopeCaptureV1|undefined
   function captureSchemaPromptScopes(id:string,selection:SchemaPromptScopeSelection):SchemaPromptScopeCaptureV1|SchemaPromptScopeCaptureV2|SchemaPromptScopeCaptureV3|undefined
   function captureSchemaPromptScopes(id:string,selection?:SchemaPromptScopeSelection):SchemaPromptScopeCaptureV1|SchemaPromptScopeCaptureV2|SchemaPromptScopeCaptureV3|undefined
@@ -626,7 +706,8 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     readSourceDescriptor:(sessionId:string)=>inputSource(sessionId).descriptor,
     inheritedPromptSource,readInheritedNative:(input:Parameters<typeof native.readInheritedFrozen>[0])=>native.readInheritedFrozen(input),
     readInheritedOpeningSpan:(input:Parameters<typeof native.readInheritedOpeningSpan>[0])=>native.readInheritedOpeningSpan(input),
-    preflightInheritedPrompt,captureInheritedPromptScopeFacts,
+    preflightInheritedPrompt,captureNonnumericalPromptScopeFacts,
+    captureInheritedPromptScopeFacts:(id:string)=>captureInheritedPromptScopeFacts(id),
     readNonNumericalInventory:(sid:string)=>readPromptNonNumericalInventoryV2(promptDomainDeps,sid),
     hasPromptTemplateOpening:(sessionId:string)=>{
       try {const catalog=deps.catalog(sessionId);return readIntent(sessionId,catalog.source.importId)?.schemaVersion===6}
@@ -642,31 +723,7 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
       const checked=validatePromptTemplateOnlyOpeningIntentV6(intent)
       await preflightPromptTemplateRuntime(checked.promptTemplateSourceProof,signal)
     },
-    capturePromptTemplateOnlyScopeFacts:(sessionId:string)=>{
-      try {
-        const observation=readInputObservation(sessionId)
-        if(observation.kind!=='story'||observation.absenceScopeRef?.kind!=='prompt-template-only-domain')return undefined
-        const captured=captureTemplateObservation(sessionId)
-        if(!captured)return undefined
-        const {intent,proof}=captured,inventory=proof.sourceSnapshot.scopeInventory
-        const body={schemaVersion:1 as const,encoding:'native-prompt-template-only-scope-facts-v1' as const,
-          authority:'consumer-data-only' as const,sessionId,sourceSha256:observation.sourceSha256,sourceIdentity:intent.source,
-          domainRef:{kind:'prompt-template-only-domain' as const,sha256:observation.absenceScopeRef.sha256},
-          sourceProof:intent.promptTemplateSourceProof,nativeOpening:intent.nativeReceipt!,inventory,
-          variables:{global:'readonly-absent' as const,chat:'readonly-absent' as const,card:'readonly-absent' as const,
-            script:'unavailable-no-executing-script' as const,messages:'readonly-uninitialized-selected-cut' as const}}
-        const data:PromptTemplateOnlyScopeFactsV1=freezePromptTemplateOnlyDataV1({...body,factsSha256:recordSha256(body)})
-        const current=()=>{
-          try {
-            const now=readInputObservation(sessionId)
-            captured.assertCurrent()
-            return now.kind==='story'
-              &&now.sourceSha256===data.sourceSha256&&same(now.absenceScopeRef,data.domainRef)
-          }catch{return false}
-        }
-        return current()?{data,current}:undefined
-      }catch{return undefined}
-    },
+    capturePromptTemplateOnlyScopeFacts:(id:string)=>capturePromptTemplateOnlyScopeFacts(id),
     readAuthorSource:source.readAuthorSource,authorSourceCurrent:source.authorSourceCurrent,
     prepareBrowserSource:(id:string,index:number)=>schemaCore?.prepareBrowserSource(id,index)??Promise.resolve(undefined),
     prepareTrialSource:(...args:Parameters<ReturnType<typeof createRoleplayMvuSchemaCore>['prepareTrialSource']>)=>{
@@ -711,35 +768,7 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
       if(!schemaCore)throw Error('TEMPLATE_EJS_RUNTIME_UNAVAILABLE')
       schemaCore.templateEjsCheckCurrentSync(checks)
     },
-    capturePlainPromptScopeFacts:(id:string)=>{
-      try {
-        const legacy=captureLegacyPlainOpening(id)
-        if(legacy) {
-          const {intent,intentRef}=legacy
-          const data={schemaVersion:1 as const,encoding:'native-plain-prompt-scope-facts-v1' as const,
-            authority:'consumer-data-only' as const,sessionId:id,sourceSha256:legacy.sourceSha256,
-            absenceScopeRef:legacy.absenceScopeRef,absenceScopeProof:intent.absenceScopeProof!,nativeOpening:intent.nativeReceipt!}
-          return {data,current:legacy.current,opening:{intent,intentRef}}
-        }
-        const observation=readInputObservation(id)
-        if(observation.kind!=='story'||observation.absenceScopeRef?.kind!=='plain-absence')return undefined
-        const catalog=deps.catalog(id),intent=deps.readOpeningIntent?.(catalog.source)
-        if(intent?.schemaVersion!==4||intent.status!=='completed'||intent.mode!=='plain'||!intent.absenceScopeProof)return undefined
-        const proof=structuredClone(intent.absenceScopeProof),opening=intent.nativeReceipt
-        if(!opening)return undefined
-        const data={schemaVersion:1 as const,encoding:'native-plain-prompt-scope-facts-v1' as const,
-          authority:'consumer-data-only' as const,sessionId:id,sourceSha256:observation.sourceSha256,
-          absenceScopeRef:observation.absenceScopeRef,absenceScopeProof:proof,nativeOpening:opening}
-        // This is the existing completed opening's factual absence proof. The
-        // prompt adapter must declare its own empty namespace policy; copying
-        // this record never grants a schema guest or a Native execution cut.
-        const current=()=>{const now=readInputObservation(id)
-          return now.kind==='story'
-            &&now.sourceSha256===observation.sourceSha256&&same(now.absenceScopeRef,observation.absenceScopeRef)}
-        return current()?{data,current,opening:{intent,
-          intentRef:{key:openingIntentKey(intent.sessionId,intent.source.importId),sha256:recordSha256(intent)}}}:undefined
-      }catch{return undefined}
-    },
+    capturePlainPromptScopeFacts:(id:string)=>capturePlainPromptScopeFacts(id),
     readSchemaEditBasis:(id:string)=>schemaStory?.readEditBasis(id),
     reconcileSchemaStoryEdit:(id:string,editSeq:number)=>hasSchemaOpening(id)
       ?schemaStory?.reconcileAcceptedEdit(id,editSeq)??Promise.resolve(false):Promise.resolve(true),

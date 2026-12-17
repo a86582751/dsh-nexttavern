@@ -4,6 +4,7 @@
  * These process-local reads never recreate Native admission after a restart. */
 import type {DomainChanged} from '@deepseek-ai/dsh-storage-domain'
 import {recordSha256} from './roleplay-data.js'
+import {schemaRecordSha256} from './tavern-mvu-schema-data.js'
 import {validateSchemaJournalRecord,schemaJournalKey,schemaJournalFullStepSha256} from './roleplay-mvu-schema-journal.js'
 import type {SchemaJournalRecord,SchemaJournalRecordOwner,SchemaDispatchRecord} from './roleplay-mvu-schema-journal.js'
 import type {SessionHistoryReader} from './session-history.js'
@@ -58,7 +59,6 @@ export type RoleplaySourceRead='legacy-author'|'tavern-author'|'input-source'|'p
   |'community-preset'
   |'source-images'
   |'source-music'
-  |'card-avatar'
   |'native-card-conversion'
   |'text-only-source'
   |'tavern-inheritance'
@@ -296,20 +296,22 @@ export function createRoleplayInputStateOwner(deps:{
     if(disposed)throw Error('INPUT_STATE_OWNER_DISPOSED')
     const record=schemaJournalRows.get(key)?.record
     return record?.recordSha256===sha256?record:undefined
-  },dispatchFrameSha256(record) {
+  },
+  // RC1/RC2 hosts pass only the dispatch, whose frame is always inline.
+  dispatchFrameSha256(record,resolved) {
     const retained=schemaJournalRows.get(schemaJournalKey(record))
     if(!retained||retained.record!==record)return
     // Core and Host consume the same immutable row. Keep its derived frame
     // hash with that row; replacement/deletion already invalidates the entry.
-    return retained.dispatchFrameSha256??=recordSha256(record.requestedStep.frame)
-  },fullStepSha256(completion,dispatch) {
+    return retained.dispatchFrameSha256??=schemaRecordSha256(resolved??record.requestedStep.frame)
+  },fullStepSha256(completion,dispatch,resolved) {
     const retained=schemaJournalRows.get(schemaJournalKey(completion))
     const frame=schemaJournalRows.get(schemaJournalKey(dispatch))
     if(!retained||retained.record!==completion||!frame||frame.record!==dispatch)return
     // The same two immutable DATA objects have the same complete body hash.
     // Journal still joins them to each actual Native prefix on every fold.
     if(retained.fullStep?.dispatch!==dispatch)retained.fullStep={dispatch,
-      sha256:schemaJournalFullStepSha256(completion,dispatch)}
+      sha256:schemaJournalFullStepSha256(completion,dispatch,resolved)}
     return retained.fullStep.sha256
   }}
   const metrics={schemaCaptures:0,sourceCaptures:0,observationCaptures:0,historicalCaptures:0,controlCaptures:0,inputCaptures:0,closingCaptures:0,

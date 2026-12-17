@@ -1,5 +1,7 @@
 /** Discover inert audio references; selection owns embedded bytes and live URLs. */
 import {htmlLiteralsV1,scriptLiteralsV1} from './roleplay-source-music-parser.mjs'
+import {decodeEmbeddedMedia,visitCardMedia} from './roleplay-source-media.js'
+import {libraryArchiveName} from './tavern-library-input.js'
 import {recordSha256} from './roleplay-data.js'
 import type {NextTavernCardData} from './nexttavern-card.js'
 import type {TavernResource,createTavernLibrary} from './tavern-library.js'
@@ -25,8 +27,6 @@ interface LocatedMusic {
   uri:string
 }
 const audioData=/^data:(audio\/[a-z0-9.+-]+)((?:;[^,]*)?),(.*)$/is
-const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value)
-const pointer=(value:string)=>value.replace(/~/g,'~0').replace(/\//g,'~1')
 const remoteAudioTypes:Readonly<Record<string,string>>={
   mp3:'audio/mpeg',wav:'audio/wav',ogg:'audio/ogg',m4a:'audio/mp4',aac:'audio/aac',
   flac:'audio/flac',opus:'audio/ogg',webm:'audio/webm',
@@ -50,23 +50,6 @@ function discover(data:NextTavernCardData):LocatedMusic[] {
       name:name??`角色卡音频 ${found.length+1}`,type,carrier,position,storage,
       ...(storage==='unresolved'?{reason:'音频地址缺少可用的 HTTP/S、内嵌数据或资源映射；请在原卡中补全地址。'}:{})}})
   }
-  const assets=(value:unknown,position:string,name?:string,hint?:string,audioAsset=false):void=>{
-    if(typeof value==='string'){add(value,'asset',position,name,audioAsset,hint);return}
-    if(Array.isArray(value)){value.forEach((item,index)=>assets(item,position+'/'+index,name,hint,audioAsset));return}
-    if(object(value)) {
-      const declared=typeof value.type==='string'&&value.type.startsWith('audio/')?value.type
-        :typeof value.mime==='string'&&value.mime.startsWith('audio/')?value.mime:undefined
-      const extension=typeof value.ext==='string'?remoteAudioTypes[value.ext.toLowerCase()]:undefined
-      const localHint=declared??extension??hint
-      const localAudio=audioAsset||!!localHint||['audio','music','bgm'].includes(String(value.type))
-      for(const [key,item]of Object.entries(value)) {
-        if(['name','type','mime','ext'].includes(key))continue
-        const address=['uri','url','src','path','data','uris','urls','sources'].includes(key)
-        assets(item,position+'/'+pointer(key),typeof value.name==='string'?value.name:name,
-          address?localHint:undefined,address&&localAudio)
-      }
-    }
-  }
   const script=(source:string,position:string)=>{
     for(const literal of scriptLiteralsV1(source,position))add(literal.value,literal.carrier,literal.position,
       literal.name,literal.audioSink,literal.typeHint)
@@ -75,37 +58,8 @@ function discover(data:NextTavernCardData):LocatedMusic[] {
     for(const literal of htmlLiteralsV1(source,position))add(literal.value,literal.carrier,literal.position,
       literal.name,literal.audioSink,literal.typeHint)
   }
-  assets(data.assets,'/data/assets')
-  for(const field of ['cards','worldbook']as const)data[field].forEach((row,index)=>html(row.content,`/data/${field}/${index}/content`))
-  for(const [key,entry]of Object.entries(data.character_book?.entries??{})) {
-    if(object(entry)&&typeof entry.content==='string')html(entry.content,'/data/character_book/entries/'+pointer(key)+'/content')
-  }
-  if(data.opening) {
-    html(data.opening.text,'/data/opening/text')
-    if(Array.isArray(data.opening.catalog))data.opening.catalog.forEach((value,index)=>{
-      if(object(value)&&typeof value.rawText==='string')html(value.rawText,'/data/opening/catalog/'+index+'/rawText')
-    })
-  }
-  for(const [key,value]of Object.entries(data.rules))if(typeof value==='string')html(value,'/data/rules/'+pointer(key))
-  if(data.status)html(data.status.text,'/data/status/text')
-  const beauty=data.rules.beauty
-  if(typeof beauty?.js==='string')script(beauty.js,'/data/rules/beauty/js')
-  const extensions=data.extensions
-  const helper=object(extensions)&&extensions.tavern_helper
-  const scriptTree=(values:unknown[],position:string):void=>values.forEach((value,index)=>{
-    if(!object(value))return
-    const descriptor=position+'/'+index
-    if(value.type==='folder'&&Array.isArray(value.scripts)) {
-      scriptTree(value.scripts,descriptor+'/scripts')
-      return
-    }
-    const content=value.content??value.code
-    if(typeof content==='string')script(content,descriptor+'/content')
-    // Script resource HTML is inert author DATA, separate from its executable
-    // content. Original cards keep embedded media in this field.
-    if(object(value.data)&&typeof value.data.html==='string')html(value.data.html,descriptor+'/data/html')
-  })
-  if(object(helper)&&Array.isArray(helper.scripts))scriptTree(helper.scripts,'/data/extensions/tavern_helper/scripts')
+  visitCardMedia(data,{kind:'audio',extensions:remoteAudioTypes,text:html,script,
+    asset:(uri,position,name,declared,hint)=>add(uri,'asset',position,name,declared,hint)})
   return found
 }
 
@@ -133,10 +87,9 @@ export function createSourceMusicV1(deps:{
       if(item.candidate.storage==='remote')return {id:recordSha256([current.sourceHash,candidateId]),
         name:item.candidate.name,type:item.candidate.type,url:item.uri}
       const match=audioData.exec(item.uri)!
-      const bytes=/;base64(?:;|$)/i.test(match[2]!)?Buffer.from(match[3]!,'base64')
-        :Buffer.concat(match[3]!.split(/(%[a-f0-9]{2})/i).map(part=>/^%[a-f0-9]{2}$/i.test(part)
-          ?Buffer.from([Number.parseInt(part.slice(1),16)]):Buffer.from(part,'utf8')))
-      return deps.libraryFor(session).archive({name:item.candidate.name,type:item.candidate.type,bytes,
+      const bytes=decodeEmbeddedMedia(match[2]!,match[3]!)
+      const name=libraryArchiveName(item.candidate.name,'角色卡音频-'+candidateId.slice(0,16))
+      return deps.libraryFor(session).archive({name,type:item.candidate.type,bytes,
         source:{kind:'source-media-v1',sessionId:session.id,importId:current.importId,
           sourceHash:current.sourceHash,candidateId}})
     },

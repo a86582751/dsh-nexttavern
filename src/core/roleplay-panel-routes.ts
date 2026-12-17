@@ -5,11 +5,9 @@ export { registerSettingTool } from './roleplay-setting-tools.js';
 import { keyOf } from './roleplay-data.js';
 import { jsonResponse } from './roleplay-state.js';
 import { importActiveKey } from './roleplay-import.js';
-import type {DecodedTavernCard} from './tavern-card.js';
-import type {ImportRecord} from './roleplay-import-types.js';
 import type { AvatarRouteDependencies, PanelRouteBody, PanelRoutesDependencies } from './roleplay-panel-routes-types.js';
 export function registerAvatarRoute({
-ctx, T, resolveRoleplaySession, ensureBranch, awaitImportBarrier, importRecordKey, assertImportRecordIntegrity, readCardData
+ctx, T, resolveRoleplaySession, ensureBranch, awaitImportBarrier, readAvatar
 }: AvatarRouteDependencies) {
     ctx.effect(
     () => ctx.connection.fetch.register({requestBody: 'buffered',
@@ -25,30 +23,10 @@ ctx, T, resolveRoleplaySession, ensureBranch, awaitImportBarrier, importRecordKe
                 await ensureBranch(session);
                 await awaitImportBarrier(session.id);
                 const pointer=T.branch.get(importActiveKey(session.id));
-                const record=(pointer?.importId?T.branch.get(importRecordKey(pointer.sourceRecordSessionId
-                    ??pointer.sourceSessionId??session.id,pointer.importId)):null) as ImportRecord|null;
-                let base64:string,knownSha256:string|undefined;
-                if(record?.sourceEnvelope?.extension==='.png') {
-                    // Reuse the import owner's decoder result, including older
-                    // PNG formats outside the worldbook Source domain.
-                    let decoded!:DecodedTavernCard;
-                    assertImportRecordIntegrity(record,value=>{decoded=value!});
-                    base64=decoded.avatarBase64!;knownSha256=decoded.avatarSha256!;
-                }else {
-                    const assets=readCardData(session)?.assets;
-                    // The current Source selects the last portable cover;
-                    // archived imports cannot substitute their old PNG.
-                    const prefix='data:image/png;base64,';
-                    const avatar=Array.isArray(assets)?assets.findLast(asset=>asset?.type==='icon'
-                        &&asset.name==='avatar'&&asset.ext==='png'
-                        &&typeof asset.uri==='string'&&asset.uri.startsWith(prefix)):undefined;
-                    if(!avatar)return jsonResponse(404,{
-                        ok:false,error:'当前角色卡没有 PNG 头像'
-                    });
-                    base64=avatar.uri.slice(prefix.length);
-                }
-                const bytes=Buffer.from(base64,'base64');
-                const avatarSha256=knownSha256??createHash('sha256').update(bytes).digest('hex');
+                const avatar=pointer&&readAvatar(session.id,pointer);
+                if(!avatar)return jsonResponse(404,{ok:false,error:'当前角色卡没有 PNG 头像'});
+                const bytes=Buffer.from(avatar.base64,'base64');
+                const avatarSha256=avatar.sha256??createHash('sha256').update(bytes).digest('hex');
                 return new Response(new Uint8Array(bytes), {
                     headers: {
                         'content-type': 'image/png',
@@ -75,7 +53,6 @@ ctx,
      ensureBranch,
      withDecisionMutationLock,
      normalizeDecisionRecord,
-     recordVersionsFor,
      readRoleplayState,
      svc,
      RULE_TEXT_FIELDS,
@@ -83,7 +60,7 @@ ctx,
      checkLegacyWorldbookWriteTarget
 }: Pick<PanelRoutesDependencies,
       'ctx' | 'T' | 'resolveRoleplaySession' | 'ensureBranch' | 'withDecisionMutationLock'
-      | 'normalizeDecisionRecord' | 'recordVersionsFor' | 'readRoleplayState' | 'svc'
+      | 'normalizeDecisionRecord' | 'readRoleplayState' | 'svc'
       | 'RULE_TEXT_FIELDS' | 'withImportLock' | 'checkLegacyWorldbookWriteTarget'>) {
     // 轮末决策卡：玩家点选后标记已答；前端随即以「我选择：…」用户消息开启下一轮。
     ctx.effect(
@@ -182,7 +159,7 @@ ctx,
                     null,
                     () => savePanelSetting(
                     {
-                        ctx, T, recordVersionsFor, svc, RULE_TEXT_FIELDS, checkLegacyWorldbookWriteTarget
+                        ctx, T, svc, RULE_TEXT_FIELDS, checkLegacyWorldbookWriteTarget
                     },
                         session,
                         body
@@ -190,7 +167,8 @@ ctx,
                 );
                 if (!saved.ok)
                     return saved;
-                return jsonResponse(200, await readRoleplayState(session));
+                const view = request.headers.get('x-nexttavern-state-view') === 'display' ? 'display' : 'full';
+                return jsonResponse(200, await readRoleplayState(session, view));
             }
             catch (error) {
                 return jsonResponse(

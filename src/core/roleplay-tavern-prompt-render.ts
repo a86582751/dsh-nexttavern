@@ -6,7 +6,7 @@ import {createTavernSourceRenderCatalogV1,projectTavernSourceRenderLoreV1,projec
   from './tavern-source-render-catalog.mjs'
 import type {TavernSourceRenderCatalogV1} from './tavern-source-render-catalog.mjs'
 import {prepareTavernPromptTransformV1,assertTavernPromptProjectionUsableV1} from './tavern-prompt-transform.mjs'
-import {validateTemplateSnapshotV1} from './tavern-template-data.mjs'
+import {captureTemplateSnapshotV1} from './tavern-template-data.mjs'
 import type {TavernLorePlanV1} from './tavern-lore-plan-types.mjs'
 import type {TavernLoreEvaluationCompositionV1} from './tavern-lore-derived.mjs'
 import type {TavernPromptMacroSnapshotV1,TavernPromptRegexRuleV1,TavernPromptProjectionV1,
@@ -215,10 +215,13 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
       ??Object.freeze({sourcePlan:plan,entries:plan.entries,planSha256:plan.planSha256}),sourceMacros=currentMacros(),
     {lore,worldInfo,byEntryId:sourceProjections}=await projectTavernSourceRenderLoreV1({catalog:sourceCatalog,
       authorsNoteDepth:deps.authorsNoteDepth,macros:sourceMacros,evaluationComposition,transform})
-  const snapshotBody={schemaVersion:1 as const,encoding:'owned-template-frozen-snapshot-v1' as const,
-    authority:'consumer-data-only' as const,...basis,defaultVariableScope:'cache' as const,scopes:deps.scopes,
-    scopesSha256:recordSha256(deps.scopes),lore,loreSha256:recordSha256(lore),worldInfo,randomSeedSha256:sha256(basis.randomSeed)}
-  let snapshot=validateTemplateSnapshotV1({...snapshotBody,snapshotSha256:recordSha256(snapshotBody)})
+  let snapshot=captureTemplateSnapshotV1({schemaVersion:1,encoding:'owned-template-frozen-snapshot-v1',
+    authority:'consumer-data-only',...basis,defaultVariableScope:'cache',scopes:deps.scopes,
+    lore,worldInfo,randomSeedSha256:sha256(basis.randomSeed)})
+  const withScopes=(scopes:readonly TavernTemplateScopeBindingV1[])=>{
+    const {snapshotSha256:_previous,...body}=snapshot
+    return captureTemplateSnapshotV1({...body,scopes})
+  }
   let variablesBound=false,standaloneStarted=false
   let ordinaryPreparation:TavernLoreOrdinaryPreparationV1|undefined
   const ordinaryChanges=new Map<string,TavernLoreOrdinaryFormalChangeV1>()
@@ -263,10 +266,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
       projection=(await transform([row(`render-${executions.length}`,pointer,text,'macro-only','source',true,
         options.entryId??null,options.placement??5)],macros,[])).entries[0]!
     assertTavernPromptProjectionUsableV1(projection)
-    let actualSnapshot=snapshot
-    if(options.scopes){const {snapshotSha256:_sha,...body}=snapshot,
-      changed={...body,scopes:options.scopes,scopesSha256:recordSha256(options.scopes)}
-      actualSnapshot=validateTemplateSnapshotV1({...changed,snapshotSha256:recordSha256(changed)})}
+    const actualSnapshot=options.scopes?withScopes(options.scopes):snapshot
     let inputText=projection.outputText
     if(deps.dynamicRegex&&options.phase!=='late-author') {
       // Normal WI evaluation uses generate selection without the loader-only
@@ -558,9 +558,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
       scopeSets.push({scopes:snapshot.scopes,scopesSha256:snapshot.scopesSha256,
         snapshotSha256:snapshot.snapshotSha256})
       scopeSetIds.add(snapshot.scopesSha256)
-      const {snapshotSha256:_old,...body}=snapshot
-      const changed={...body,scopes,scopesSha256:recordSha256(scopes)}
-      snapshot=validateTemplateSnapshotV1({...changed,snapshotSha256:recordSha256(changed)})
+      snapshot=withScopes(scopes)
       checkpoint()
     },
     async renderWithEvidence(pointer:string,text:string,options:Parameters<typeof render>[2]={}) {

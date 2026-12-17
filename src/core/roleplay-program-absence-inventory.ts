@@ -28,6 +28,9 @@ export interface ProgramAbsenceInventoryV1 {
   }[]
   readonly inventorySha256:string
 }
+/** Already classified branch rows from the same live session. The material
+ * owner checks its Native prefix and committed versions before each use. */
+export type ClosedBranchRowsV1=ReadonlyMap<string,{readonly row:ProgramAbsenceInventoryV1['rows'][number]}>
 interface ActualSessionV1 {readonly id:string}
 interface TableV1 {get(key:string):unknown;entries():Iterable<[string,unknown]>;keysPrefix?(prefix:string):Iterable<string>}
 export interface ProgramAbsenceInventoryDepsV1 {
@@ -36,7 +39,7 @@ export interface ProgramAbsenceInventoryDepsV1 {
   /** Original record owners already joined these facts to their actual rows.
    * InputState collects them synchronously, then watches their Domain changes.
    * In a Source callback, callers use its acquired frame without reentering it. */
-  readonly ownedRows:(session:ActualSessionV1)=>readonly ProgramAbsenceOwnedRowFactV1[]
+  readonly ownedRows:(session:ActualSessionV1,closed?:ClosedBranchRowsV1)=>readonly ProgramAbsenceOwnedRowFactV1[]
 }
 const object=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==='object'&&!Array.isArray(value)
 const hash=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
@@ -140,11 +143,11 @@ function absencePhaseData(value:Readonly<Record<string,unknown>>):void {
 }
 export function createRoleplayProgramAbsenceInventoryV1(deps:ProgramAbsenceInventoryDepsV1) {
   function capture(session:ActualSessionV1,
-    suppliedFacts?:readonly ProgramAbsenceOwnedRowFactV1[]):ProgramAbsenceInventoryV1 {
+    suppliedFacts?:readonly ProgramAbsenceOwnedRowFactV1[],closed?:ClosedBranchRowsV1):ProgramAbsenceInventoryV1 {
     if(deps.session(session.id)!==session)fail('PROGRAM_ABSENCE_SESSION_CHANGED')
     const prefix=session.id+'__',facts=new Map<string,ProgramAbsenceOwnedRowFactV1>(),
       rows:ProgramAbsenceInventoryV1['rows'][number][]=[],seen=new Set<string>(),budget={bytes:0,nodes:0}
-    for(const fact of suppliedFacts??deps.ownedRows(session)) {
+    for(const fact of suppliedFacts??deps.ownedRows(session,closed)) {
       const address=fact.table+':'+fact.key
       if(!['branch','status'].includes(fact.table)||!fact.key.startsWith(prefix)||!hash(fact.sha256)
         ||!object(fact.value))fail('PROGRAM_ABSENCE_OWNER_ROW_INVALID')
@@ -170,6 +173,11 @@ export function createRoleplayProgramAbsenceInventoryV1(deps:ProgramAbsenceInven
         // incorrectly charges retained Native material to a second read budget.
         if(fact.family==='phase-a')absencePhaseData(fact.value)
         rows.push({table,key,sha256:fact.sha256,classification:fact.family})
+        continue
+      }
+      const prior=table==='branch'&&closed?.get(key)
+      if(prior) {
+        rows.push(prior.row)
         continue
       }
       const raw=deps.tables[table].keysPrefix?deps.tables[table].get(key):observed

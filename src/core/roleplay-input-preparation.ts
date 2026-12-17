@@ -15,7 +15,7 @@ import type {RoleplayInputMaterialDependenciesV1,RoleplayInputMaterialScopeV1,
   RoleplayInputMaterialScopeInputV1,RoleplayPhaseAStageV1} from './roleplay-input-material.js'
 import type {Session as NativeSession} from 'dsh-nexttavern-native-session'
 import type {DomainChanged} from '@deepseek-ai/dsh-storage-domain'
-import type {InputCompletionProcessor,InputCompletionScope,InputCompletionPlan} from './roleplay-input-completion.js'
+import type {InputCompletionProcessor,InputCompletionScope,InputCompletionRecord} from './roleplay-input-completion.js'
 import type {MvuStateTerminalIntent} from './roleplay-mvu-state.js'
 import type {OwnedContinuationResult} from './roleplay-input-continuation.js'
 import type {NativePersonaReceiptV1} from './roleplay-native-persona-types.js'
@@ -39,7 +39,7 @@ export interface InputConsumedDataProof {
   current():boolean
   dispose():void
 }
-export type CaptureInputConsumedDataProof=(scope:InputCompletionScope,plan:InputCompletionPlan,
+export type CaptureInputConsumedDataProof=(scope:InputCompletionScope,plan:InputCompletionRecord['plan'],
   settlement:unknown,onInvalidate:()=>void)=>InputConsumedDataProof|undefined
 
 export const ROLEPLAY_INPUT_NAMESPACE = 'nexttavern.roleplay.input.v2'
@@ -420,7 +420,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
   onCompletedWork?(work:RoleplayNewInputWorkV1,receipt:NativeCompletedInputWorkReceiptV1):Promise<void>
   observesCompletedWork?(session:Session):boolean
   /** Trusted synchronous actual Source/head observation; never model intent. */
-  observe(session: Session): InputSourceObservation
+  observe(session: Session): InputSourceObservation | {kind:'blocked';code:string}
   /** Historical schema execution is verified outside this writer FIFO. The
    * following synchronous observation still checks the private view currency. */
   preflightObservation?(session:Session,signal:AbortSignal):Promise<void>
@@ -457,6 +457,17 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
 }) {
   const owners = new WeakMap<object, RoleplayInputBinding>()
   const closingViews=new WeakMap<object,InputClosingView>()
+  // The input owner admits one Native Schema publication per session. Only
+  // its lifetime is shared. Background titles must never hold up the story.
+  const schemaPublications=new WeakMap<object,Promise<void>>()
+  function beginSchemaPublication(session:object) {
+    const {promise,resolve}=Promise.withResolvers<void>()
+    schemaPublications.set(session,promise)
+    return ()=>{
+      if(schemaPublications.get(session)===promise)schemaPublications.delete(session)
+      resolve()
+    }
+  }
   const leases = new Map<string, RoleplayInputTransitionLease>()
   const reservationLeases = new Map<string, RoleplayInputTransitionLease>()
   const sessionOwners = new Map<string, object>()
@@ -651,6 +662,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
   }
   const observeExact = (session: Session) => {
     const result = clone(observe(session))
+    if(result.kind==='blocked')return result
     if (!sha(result.sourceSha256) || !['legacy', 'management', 'story'].includes(result.kind)
       || result.kind === 'story' && (!result.headRef && !result.absenceScopeRef
         || !!result.headRef && !!result.absenceScopeRef
@@ -850,10 +862,9 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       return allowed
     } catch {return blocked('INPUT_PREVIOUS_TERMINAL_UNKNOWN')}
   }
-  const verifyConsumedScopeData=(scope:InputCompletionScope,direct=false):boolean=>{
+  const verifyConsumedScopeData=(scope:InputCompletionScope,terminal?:ClosedRecord):boolean=>{
     try {
-      const sid=scope.receipt.checkpoint.sessionId,row=direct
-        ?readInputCompletion(table,sid,scope.currency.preparationId):readCompletion(sid,scope.currency.preparationId)
+      const sid=scope.receipt.checkpoint.sessionId,row=terminal??readCompletion(sid,scope.currency.preparationId)
       const refs=scope.receipt.checkpoint.refs,work=table.get(workKey(sid,refs))
       if(!row||row.status!=='settled'||!equal(row.scope,scope)||!isWork(work,sid)
         ||work.preparationId!==scope.currency.preparationId||!equal(work.refs,refs))return false
@@ -874,14 +885,15 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         &&equal(work.refs,scope.receipt.checkpoint.refs)&&equal(work.transition,scope.transition)
     }catch{return false}
   }
-  const captureConsumedScopeProof=(scope:InputCompletionScope)=>{
+  const captureConsumedScopeProof=(scope:InputCompletionScope,onVerified?:(row:ClosedRecord)=>void)=>{
     const sid=scope.receipt.checkpoint.sessionId,gate=terminalGates.get(sid)
     if(!observeDomainChanges||!gate||gate.agent!==sessionOwners.get(sid)||gate.agent.session!==gate.session
       ||sessionForRowFacts&&(sessionForRowFacts(sid) as object|undefined)!==gate.session)return
     const key=workKey(sid,scope.receipt.checkpoint.refs),previous=consumedScopes.get(key)
     if(previous?.current()&&equal(previous.scope,scope))return previous
     if(previous)invalidateConsumedScope(previous)
-    if(!verifyConsumedScopeData(scope,true))return
+    const terminal=readInputCompletion(table,sid,scope.currency.preparationId)
+    if(!terminal||!verifyConsumedScopeData(scope,terminal))return
     const rows=[rowAddress('branch',key),rowAddress('branch',inputCompletionKey(sid,scope.currency.preparationId))]
     const fact:ConsumedScopeFact={scope,session:gate.session,agent:gate.agent,dirty:false,rows,listeners:new Set(),
       current:()=>!fact.dirty&&sessionOwners.get(sid)===fact.agent
@@ -893,6 +905,9 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       if(!readers)consumedScopeRows.set(row,readers=new Set())
       readers.add(fact)
     }
+    // Let the immediate Story fold consume this detached read. Retaining it
+    // on the proof would pin a second full plan for every settled turn.
+    onVerified?.(terminal)
     return fact
   }
 
@@ -1064,6 +1079,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       const factsCode=baseFactsCurrency(work)
       if(factsCode)return factsCode
       const actualSource = observeExact(agent.session)
+      if(actualSource.kind==='blocked')return actualSource.code
       const legacyCompatibility = work.source.kind === 'legacy' && actualSource.kind === 'legacy'
       const boundedManagement = (work.source.kind === 'management' || work.transition?.status === 'committed')
         && actualSource.sourceSha256 === work.source.sourceSha256
@@ -1096,6 +1112,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       return undefined
     }
     let closingGeneration=0
+    let finishSchemaPublication:(()=>void)|undefined
     const closingOwner={
       begin(scope:InputCompletionScope,signal?:AbortSignal):object {
         if(!signal||signal.aborted||terminalStored(scope))fail('INPUT_CLOSING_OWNER_UNPROVEN')
@@ -1108,6 +1125,9 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
             &&agent.session===session&&sessionOwners.get(sid)===agent&&owners.get(agent)===binding
             &&!terminalStored(scope)&&completionNow.status==='pending'&&equal(completionNow.receipt,scope.receipt)
         }}
+        if(hot?.source.kind==='story'&&hot.source.headRef?.kind==='schema-head') {
+          finishSchemaPublication=beginSchemaPublication(session)
+        }
         closingViews.set(lease,view)
         return lease
       },
@@ -1115,7 +1135,12 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         const view=closingViews.get(lease)
         return !!view&&equal(view.scope,scope)&&view.current()
       },
-      release(lease:object):void {closingViews.delete(lease);onClosingRelease?.(lease)},
+      release(lease:object):void {
+        closingViews.delete(lease)
+        finishSchemaPublication?.()
+        finishSchemaPublication=undefined
+        onClosingRelease?.(lease)
+      },
       revoke():void {closingGeneration++},
     }
     const terminal=completion?createRoleplayInputCompletion({sessionId:sid,table,enqueue,
@@ -1459,6 +1484,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
           const terminalGate=readTerminalAdmissionGate(sid,previous)
           if(terminalGate.kind==='blocked')return terminalGate
           const actualSource = observeExact(agent.session)
+          if(actualSource.kind==='blocked')return blocked(actualSource.code)
           // The fixed installed Harness may still advertise admission v2
           // without completed-work support. Fail before acquiring numerical
           // input authority rather than silently omitting its terminal gate.
@@ -1895,9 +1921,11 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
             work.stop ??= {status: 'unknown', code: 'INPUT_PERMISSION_REVOKED'}
             work.status = work.stop.status === 'terminal' ? 'stopped' : 'unknown'
           }
-          let actual: InputObservation
+          let actual: InputSourceObservation
           try {
-            actual = observeExact(agent.session)
+            const observed=observeExact(agent.session)
+            if(observed.kind==='blocked')fail(observed.code)
+            actual=observed
             if (actual.sourceSha256 !== activation.sourceSha256) fail('INPUT_ACTIVATION_SOURCE_MISMATCH')
           } catch (error) {
             revoked = true; work.status = 'unknown'; work.transition = {...work.transition, status: 'unknown'}
@@ -1945,7 +1973,8 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
     return binding
   }
   const api = {
-    bind,
+    bind,beginSchemaPublication,
+    schemaPublication:(session:object)=>schemaPublications.get(session),
     readRecoveryDiagnostic(sessionId:string):RoleplayInputRecoveryDiagnosticV1|null {
       const pointer=table.get(currentKey(sessionId)) as {preparationId?:string;credentialSha256?:string}|undefined
       if(!pointer)return null

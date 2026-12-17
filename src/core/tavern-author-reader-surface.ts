@@ -297,7 +297,7 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
       sourceScene?identity+(beautyExecution?beautyRunKey:''):beautyRunKey)
   }
   function setNativeBeauty(execution:ReaderNativeBeautyExecutionV1|undefined,runKey:string,fill:(text:string)=>void):void {
-    const hadVisibleOwner=hasVisibleOwner()
+    const hadVisibleOwner=hasVisibleOwner(),releasing=!!beautyExecution&&!execution
     const runChanged=beautyRunKey!==runKey||beautyExecution?.source.rulesRecordSha256!==execution?.source.rulesRecordSha256
     beautyExecution=execution;beautyRunKey=runKey;beautyFill=fill
     const visible=hasVisibleOwner(),changed=hadVisibleOwner!==visible
@@ -311,7 +311,9 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
       for(const node of containers.values())node.style.visibility='hidden'
       options.layout({height:outer.getBoundingClientRect().height,renderRevision,rows:{}})
     }
-    if(!execution)syncBeauty()
+    // Releasing a renderer restores the surviving scene immediately. With
+    // no renderer, render() will publish the new page once, in order.
+    if(releasing)syncBeauty()
   }
   function releaseRow(row:Row):void {
     for(const child of row.staticDocuments)child.dispose()
@@ -462,18 +464,24 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
       }finally {unlock()}
     }}
   },setActionHeights(value) {
-    const previous=actionHeights
-    actionHeights=value
     let changed=false
     for(const [key,row] of rows) {
       const height=value[key]??0
       // Only a changed toolbar height needs another document layout. Measuring
       // the same React row again must not create a resize/render feedback loop.
       // CSSOM rounds fractional pixel strings; compare Main's owned numbers.
-      if((previous[key]??0)!==height){row.actions.style.height=height+'px';changed=true}
+      if((actionHeights[key]??0)!==height){row.actions.style.height=height+'px';changed=true}
     }
-    if(changed){beauty?.slots(actionHeights,lastDocumentHeights);scheduleLayout()}
-    return layoutFrame!==undefined
+    // A fresh ResizeObserver measurement with identical values must not send
+    // another full slot map when a stream delta next syncs the frame.
+    if(changed){
+      actionHeights=value
+      beauty?.slots(actionHeights,lastDocumentHeights)
+      scheduleLayout()
+    }
+    // A visible author frame replies over its port. The host's own animation
+    // frame only sizes hidden document slots and cannot acknowledge that reply.
+    return beauty?beauty.layoutPending:layoutFrame!==undefined
   },documentContainer:plan=>containers.get(plan)!,setReaderProgram(identity) {
     if(readerProgram===identity)return
     readerProgram=identity

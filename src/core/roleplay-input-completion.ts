@@ -19,6 +19,18 @@ export type InputCompletionPlan=
   | {kind:'numerical';intent:MvuStateTerminalIntent;base:MvuNumericalSnapshot;proposal:MvuStateUpdatePreparation}
   | {kind:'schema-numerical';plan:MvuSchemaStoryPlanV13}
   | {kind:'management-transition';descriptor:Record<string,unknown>}
+/** Only an acknowledged Story event owns the complete, immutable plan.
+ * Keep its historical selection coordinates local to the terminal index. */
+export interface SchemaCompletionRef {
+  kind:'schema-reference'
+  planSha256:string
+  realmEpoch:string
+  nativeCut:number
+}
+export function schemaCompletionRef(plan:Pick<MvuSchemaStoryPlanV13,'planSha256'|'realmEpoch'|'initialCut'>):SchemaCompletionRef {
+  return {kind:'schema-reference',planSha256:plan.planSha256,
+    realmEpoch:plan.realmEpoch,nativeCut:plan.initialCut.nativeCut}
+}
 export type InputCompletionPublication=
   | {kind:'acknowledged';settlement:MvuStatePublisherSettlement|MvuSchemaStorySettlementV2|Record<string,unknown>}
   | {kind:'blocked'|'unknown';code:string}
@@ -32,14 +44,14 @@ export interface InputCompletionProcessor {
   verifySettlement(scope:InputCompletionScope,plan:InputCompletionPlan,settlement:unknown):boolean
   /** Exact previously-confirmed result, without requiring its old Source/head
    * to remain current after a later legitimate management transition. */
-  verifyConsumed(scope:InputCompletionScope,plan:InputCompletionPlan,settlement:unknown):boolean
+  verifyConsumed(scope:InputCompletionScope,plan:InputCompletionRecord['plan'],settlement:unknown):boolean
 }
 export interface InputCompletionRecord {
-  schemaVersion:1|2|3
-  encoding:'roleplay-input-completion-v1'|'roleplay-input-completion-v2'|'roleplay-input-completion-v3'
+  schemaVersion:1|2|3|4
+  encoding:'roleplay-input-completion-v1'|'roleplay-input-completion-v2'|'roleplay-input-completion-v3'|'roleplay-input-completion-v4'
   sessionId:string
   scope:InputCompletionScope
-  plan:InputCompletionPlan
+  plan:InputCompletionPlan|SchemaCompletionRef
   status:'pending'|'settled'|'unknown'
   settlement?:MvuStatePublisherSettlement|MvuSchemaStorySettlementV2|Record<string,unknown>
   code?:string
@@ -57,9 +69,11 @@ export function readInputCompletion(table:{get(key:string):unknown},sid:string,i
     const legacy=raw?.plan?.kind==='numerical'&&raw.plan.intent?.schemaVersion===2
       &&raw.plan.intent.encoding==='native-mvu-state-terminal-intent-v2'
     const recognized=raw?.schemaVersion===1?raw.encoding==='roleplay-input-completion-v1'
-        &&raw.plan?.kind!=='schema-numerical'&&!legacy
+        &&(raw.plan?.kind==='management-transition'||raw.plan?.kind==='numerical'&&!legacy)
       :raw?.schemaVersion===2?raw.encoding==='roleplay-input-completion-v2'&&raw.plan?.kind==='schema-numerical'
-      :raw?.schemaVersion===3&&raw.encoding==='roleplay-input-completion-v3'&&legacy
+      :raw?.schemaVersion===3?raw.encoding==='roleplay-input-completion-v3'&&legacy
+      :raw?.schemaVersion===4&&raw.encoding==='roleplay-input-completion-v4'
+        &&raw.plan?.kind==='schema-reference'&&raw.status==='settled'&&!!raw.settlement
     if(!raw||!recognized||raw.sessionId!==sid
       ||raw.scope.currency.preparationId!==id||!['pending','settled','unknown'].includes(raw.status))return undefined
     const {recordSha256:hash,...body}=raw
@@ -121,7 +135,8 @@ export function createRoleplayInputCompletion(deps:{
     active=true
     const scope:InputCompletionScope={currency:structuredClone(actual.currency),receipt,
       stopGeneration:generation,...(actual.transition?{transition:structuredClone(actual.transition)}:{})}
-    let token:object|undefined,closing:object|undefined,record:InputCompletionRecord|undefined
+    let token:object|undefined,closing:object|undefined
+    let record:InputCompletionRecord|undefined,pending:InputCompletionRecord|undefined
     const owned=()=>!signal?.aborted&&(!deps.closing||!!closing&&deps.closing.current(closing,scope))
     try {
       closing=deps.closing?.begin(scope,signal)
@@ -133,7 +148,7 @@ export function createRoleplayInputCompletion(deps:{
         const existing=deps.table.get(inputCompletionKey(deps.sessionId,scope.currency.preparationId))
         if(existing!==undefined)throw new Error('INPUT_TERMINAL_ALREADY_ATTEMPTED')
         const legacy=plan.kind==='numerical'&&plan.intent.schemaVersion===2
-        const pending=seal({schemaVersion:legacy?3:plan.kind==='schema-numerical'?2:1,
+        pending=seal({schemaVersion:legacy?3:plan.kind==='schema-numerical'?2:1,
           encoding:legacy?'roleplay-input-completion-v3':plan.kind==='schema-numerical'
             ?'roleplay-input-completion-v2':'roleplay-input-completion-v1',sessionId:deps.sessionId,
           scope:structuredClone(scope),plan:structuredClone(plan),status:'pending'})
@@ -155,7 +170,9 @@ export function createRoleplayInputCompletion(deps:{
         &&(plan.kind!=='numerical'||!!token&&terminal.check(token,plan.intent).kind==='allow')
       await deps.enqueue(async()=>{
         if(!record||!canSettle())throw new Error('INPUT_TERMINAL_SETTLEMENT_UNCONFIRMED')
-        const settled=seal({...record,status:'settled',settlement:structuredClone(published.settlement)})
+        const settled=seal({...record,status:'settled',settlement:structuredClone(published.settlement),
+          ...(record.plan.kind==='schema-numerical'?{schemaVersion:4 as const,
+            encoding:'roleplay-input-completion-v4' as const,plan:schemaCompletionRef(record.plan.plan)}:{})})
         if(!await put(settled,record)) {
           // The failed replacement left this exact pending row. Use the
           // failure write to finalize the same verified publication.
@@ -181,7 +198,9 @@ export function createRoleplayInputCompletion(deps:{
         await deps.enqueue(async()=>{
           // Never overwrite a concurrent tombstone or a different terminal row.
           if(!same(deps.table.get(inputCompletionKey(deps.sessionId,scope.currency.preparationId)),record))return
-          record=seal({...record!,status:'unknown',code})
+          // Permission can be revoked while the replacement is in flight.
+          // An unresolved row must remain self-contained even after that write.
+          record=seal({...pending!,...(record!.settlement?{settlement:record!.settlement}:{}),status:'unknown',code})
           await put(record)
         })
       } catch { /* The prior pending/unknown row remains a cold admission gate. */ }

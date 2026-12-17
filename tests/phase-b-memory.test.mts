@@ -13,7 +13,7 @@ class Table extends Map {
   async put(key,value){this.set(key,structuredClone(value))}
   async update(key,work){await this.put(key,work(this.get(key)))}
 }
-function fixture({turns=1,background=false}={}) {
+function fixture({turns=1,background=false,opening=false}={}) {
   const session={id:'completion-fixture',events:[],surface:{nodes:[]}},hooks=new Map(),workers=[],rebuilds=[],failed=[],status=[]
   const T={branch:new Table(),scene:new Table(),memory:new Table()}
   T.branch.set(`${session.id}__context-window`,{windowNumber:1,windowId:'window-1',startSeq:-1,throughSeq:-1,storyTokens:0})
@@ -23,6 +23,18 @@ function fixture({turns=1,background=false}={}) {
   for(let turn=1;turn<=turns;turn++) {
     append('turn/start',{turn})
     append('user/message',{id:`u${turn}`,source:{kind:'user'},content:[{type:'text',text:`player-${turn}`}]})
+    if(opening) {
+      const proof={ok:true,importId:'authoring',normalizedSha256:'a'.repeat(64)}
+      for(const name of ['rp_card_import_begin','rp_card_import_finalize']) {
+        const id=name+'-'+turn
+        append('assistant/message',{turn,message:{content:[{type:'tool-call',id,name,arguments:'{}'}]}})
+        append('tool/call',{turn,name,callId:id})
+        const result=name==='rp_card_import_finalize'?{...proof,coverage:1,activatedAt:123}:proof
+        const receipt=append('tool/result',{turn,message:{source:{callId:id},content:[{type:'text',text:JSON.stringify(result)}]}})
+        session.surface.nodes.push(receipt.seq)
+      }
+      append('user/message',{source:{kind:'roleplay-tasks',form:'phase',stage:'story',openingImportId:proof.importId},content:[]})
+    }
     const event=append('assistant/message',{turn,message:{id:`a${turn}`,content:[{type:'text',text:`story-${turn}`}]}})
     append('turn/end',{turn,reason:{kind:'completed'}})
     events.push(event)
@@ -74,16 +86,19 @@ function fixture({turns=1,background=false}={}) {
   assert.equal(h.st.snapshots.size,0)
 }
 
-// Failure after writing memory retries from the same origin without duplicates.
-{
+// A completed opening must release the original Phase A owner, including
+// after a retry. The authoring prompt is never a fictional player action.
+for(const opening of [false,true]) {
   mock.timers.enable({apis:['setTimeout']})
-  const h=fixture(),key=`${h.session.id}__phaseb-1`,put=h.T.branch.put.bind(h.T.branch)
+  const h=fixture({opening}),key=`${h.session.id}__phaseb-1`,put=h.T.branch.put.bind(h.T.branch)
+  const prepared=h.st.snapshot
   let fail=true
   h.T.branch.put=async(k,value)=>{if(k===key&&value.state==='completed'&&fail){fail=false;throw new Error('fixture commit failed')}return put(k,value)}
   try {
     const pending=h.run();await flush();h.settle();await pending
     assert.equal(h.T.branch.get(key).state,'retry')
-    assert.equal(h.st.snapshots.size,1)
+    assert.equal(h.st.snapshots.get(1),prepared)
+    assert.equal(prepared.userText,'player-1')
     assert.equal(h.st.phaseBAttempts.get(1),1)
     assert.equal(h.st.phaseBRetryTimers.size,1)
     mock.timers.tick(2000)
@@ -95,8 +110,16 @@ function fixture({turns=1,background=false}={}) {
     const memory=h.T.memory.get(`${h.session.id}__head`)
     assert.deepEqual(memory.deltas.map(d=>d.summary),['delta-1'])
     assert.deepEqual(memory.pendingConfirmations.map(d=>d.claim),['claim-1'])
+    for(const {options} of h.workers) {
+      assert.ok(options.user.includes('story-1'))
+      assert.equal(options.user.includes('player-1'),!opening)
+    }
     assert.equal(h.T.branch.get(key).state,'completed')
+    h.hooks.get('session/event')(h.session,h.session.events.at(-1))
+    await flush()
     assert.equal(h.st.snapshots.size,0)
+    assert.equal(h.st.snapshot,null)
+    assert.equal(h.st.phaseBStarted.size,0)
     assert.equal(h.st.phaseBAttempts.size,0)
     assert.equal(h.st.phaseBRetryTimers.size,0)
   } finally {mock.timers.reset()}

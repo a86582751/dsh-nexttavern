@@ -208,7 +208,7 @@ export function createRoleplayStatusControlFactsV1(deps:StatusControlFactsDepend
         if(typeof key!=='string'||!key.startsWith(sid+'__'))continue
         if(rows.size>=16_384||rows.has(key))fail('STATUS_CONTROL_NAMESPACE_LIMIT_OR_DUPLICATE')
         const value=strictData(raw,budget),actual=get.call(table,key)
-        if(!sameData(actual,value)||recordSha256(actual)!==recordSha256(value))fail('STATUS_CONTROL_NAMESPACE_CHANGED')
+        if(!sameData(actual,value))fail('STATUS_CONTROL_NAMESPACE_CHANGED')
         rows.set(key,{value,sha256:recordSha256(value)})
       }
       return rows
@@ -256,11 +256,20 @@ export function createRoleplayStatusControlFactsV1(deps:StatusControlFactsDepend
     }
     const assertCurrent=()=>{
       assertIdentity()
-      const current=namespace()
-      if(current.size!==rows.size||[...rows].some(([key,row])=>{
-        const actual=current.get(key)
-        return !actual||actual.sha256!==row.sha256||!sameData(actual.value,row.value)
-      }))fail('STATUS_CONTROL_NAMESPACE_CHANGED')
+      const seen=new Set<string>()
+      for(const [key,raw] of entriesPrefix?.call(table,sid+'__')??entries.call(table)) {
+        if(typeof key!=='string'||!key.startsWith(sid+'__'))continue
+        const expected=rows.get(key)
+        if(seen.has(key))fail('STATUS_CONTROL_NAMESPACE_LIMIT_OR_DUPLICATE')
+        seen.add(key)
+        // Preserve the original malformed-row and budget errors only on
+        // mismatch. Complete descriptor equality already covers the digest.
+        if(!expected||!sameData(raw,expected.value)||!sameData(get.call(table,key),expected.value)) {
+          namespace()
+          fail('STATUS_CONTROL_NAMESPACE_CHANGED')
+        }
+      }
+      if(seen.size!==rows.size)fail('STATUS_CONTROL_NAMESPACE_CHANGED')
       assertIdentity()
     }
     assertCurrent()

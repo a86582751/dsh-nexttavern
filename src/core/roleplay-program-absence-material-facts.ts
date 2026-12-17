@@ -3,11 +3,16 @@
 import {types} from 'node:util'
 import {nativeInputSha256} from 'dsh-nexttavern-native-agent-loop'
 import type {Session,SessionEvent,SessionMessageProjection} from 'dsh-nexttavern-native-session'
-import {recordSha256} from './roleplay-data.js'
+import type {NativeDurableInputWorkReceiptV1} from 'dsh-nexttavern-native-agent-loop'
+import type {PreparationSnapshot} from './roleplay-preparation-types.js'
+import {recordSha256,textOf} from './roleplay-data.js'
 import {cloneRoleplayTavernLoreDataV1,TAVERN_LORE_DATA_BOUNDS_V1} from './roleplay-tavern-lore-data.js'
-import {captureRoleplayTavernMaterialHistoryV1} from './roleplay-tavern-material-history.js'
+import {captureRoleplayTavernMaterialHistoryV1,tavernMaterialNativePrefixSha256V1} from './roleplay-tavern-material-history.js'
+import {publishedRecordSha256} from './roleplay-input-state.js'
 import type {TavernBoundCoreMaterialRowV1} from './roleplay-tavern-material-history.js'
-import {validateRoleplayPhaseABranchRowDataV1} from './roleplay-phase-a-row-facts.js'
+import {assertRoleplayPhaseAAddressV1} from './roleplay-phase-a-row-facts.js'
+import type {ProgramAbsenceInventoryV1} from './roleplay-program-absence-inventory.js'
+import {sessionNativeInputPrefixSha256} from './session-history.js'
 import type {PhaseABranchRowKindV1} from './roleplay-phase-a-row-facts.js'
 import {inputSnapshotReferenceCurrent} from './roleplay-preparation.js'
 import type {InputPreparationCurrency} from './roleplay-input-preparation.js'
@@ -18,7 +23,12 @@ import {roleplayMaterialPreparationJournalOwnerV1,readRoleplayMaterialPreparatio
   from './roleplay-input-material.js'
 import {validateProgramOpeningSeedV1,validateProgramOpeningInputV1} from './roleplay-program-opening-records.js'
 
-interface TableV1 {get(key:string):unknown;entries():Iterable<[string,unknown]>}
+interface TableV1 {
+  get(key:string):unknown
+  entries():Iterable<[string,unknown]>
+  versionOf?(key:string,value:unknown):object|undefined
+  hasVersion?(key:string,version:object):boolean
+}
 interface DataRefV1 {readonly key:string;readonly sha256:string}
 type FactKindV1='material-snapshot'|'material-snapshot-body'|'material-plan'|'material-journal'|PhaseABranchRowKindV1
 export interface ProgramAbsenceMaterialRowFactV1 {
@@ -40,9 +50,16 @@ export interface ProgramAbsenceMaterialFactsDependenciesV1 {
   /** Existing actual ready-history reader. Throw while unavailable; never
    * synthesize an empty history or a detached Session to satisfy this call. */
   readonly events:(session:Session)=>readonly SessionEvent[]
+  readonly nativeCut?:(session:Session)=>import('./session-history.js').SessionHistoryCut<SessionEvent>
   readonly projections:()=>readonly SessionMessageProjection[]
 }
-interface MaterialRowV1 {readonly table:'branch';readonly key:string;readonly value:unknown;readonly sha256:string}
+interface MaterialRowV1 {
+  readonly table:'branch'
+  readonly key:string
+  readonly value:unknown
+  readonly sha256:string
+  readonly version?:object
+}
 interface ProjectionPinV1 {readonly definition:SessionMessageProjection;readonly type:string;
   readonly project:SessionMessageProjection['project']}
 interface OpeningInputPairV1 {
@@ -133,6 +150,12 @@ function projectionPin(definition:SessionMessageProjection):ProjectionPinV1 {
   }
   return {definition,type:descriptors['type']!.value,project:descriptors['project']!.value}
 }
+function sameProjections(current:readonly SessionMessageProjection[],pins:readonly ProjectionPinV1[]):boolean {
+  return current.length===pins.length&&current.every((definition,index)=>{
+    const pin=projectionPin(definition),expected=pins[index]!
+    return pin.definition===expected.definition&&pin.type===expected.type&&pin.project===expected.project
+  })
+}
 export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceMaterialFactsDependenciesV1) {
   const tables=deps.tables,lookup=deps.session,readEvents=deps.events,readProjections=deps.projections,
     branch=tables.branch,get=branch.get
@@ -140,6 +163,23 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
   // Each address still pays its original clone cost in the new shared budget.
   const encodings=new WeakMap<object,{value:unknown;sha256:string;bytes:number;nodes:number}>()
   const publishedMaterial=(key:string)=>/__(?:tavern-prompt-v1-|program-opening-material-)/.test(key)
+  // Closed DATA only. Keep the version and digest, never a body, live
+  // Work, current-turn receipt, or a reference to its admission callbacks.
+  type PinnedRow={version:object;row:ProgramAbsenceInventoryV1['rows'][number]}
+  const closed=new WeakMap<Session,{length:number;digest:string;pins:ProjectionPinV1[];rows:Map<string,PinnedRow>}>()
+  function closedRows(session:Session):ReadonlyMap<string,PinnedRow>|undefined {
+    const old=closed.get(session)
+    if(!old)return
+    if(sessionNativeInputPrefixSha256(readEvents(session),old.length)!==old.digest
+      ||!sameProjections(readProjections(),old.pins))return
+    for(const [key,{version}] of old.rows) {
+      if(!branch.hasVersion?.(key,version)) {
+        closed.delete(session)
+        return
+      }
+    }
+    return old.rows
+  }
   function capture(session:Session) {
     const sid=session.id
     const assertIdentity=()=>{
@@ -152,7 +192,7 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
     assertIdentity()
     const events=readEvents(session),projections=[...readProjections()],pins=projections.map(projectionPin),
       cursor=Number(session.seq),inherited=session.inheritedEventCount,headerSha256=nativeInputSha256(session.header),
-      parent=session.header.parentSession,historySha256=nativeInputSha256(events)
+      parent=session.header.parentSession,historySha256=tavernMaterialNativePrefixSha256V1({},events)
     if(!count(cursor)||!count(inherited)||inherited>cursor||events.length!==cursor
       ||(parent===undefined||parent===null?inherited!==0:!id(parent)||parent===sid)
       ||events.some((event,index)=>!count(event.seq)||event.seq!==index)) {
@@ -173,12 +213,14 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
         reusable=memo&&sameRowData(raw,memo.value)
           &&budget.bytes+memo.bytes<=TAVERN_LORE_DATA_BOUNDS_V1.bytes
           &&budget.nodes+memo.nodes<=TAVERN_LORE_DATA_BOUNDS_V1.nodes
-      let value:unknown,sha256:string
+      let value:unknown,sha256:string,version:object|undefined
       if(publishedMaterial(key)) {
-        // This is explanatory output from the material producer, already
-        // bound below to Native's exact record digest. Its expanded Source
-        // is not another guest input. Keep primary control DTO parsing below.
-        value=raw;sha256=recordSha256(raw)
+        // A physical publication owns the immutable value. A detached table
+        // has no such identity: pin its spelling as well as its digest (JSON
+        // hashes omit undefined fields). Neither is another guest control DTO.
+        version=branch.versionOf?.(key,raw)
+        value=version?raw:strictRow(raw)
+        sha256=publishedRecordSha256(value,version)
       }else if(reusable) {
         budget.bytes+=memo.bytes;budget.nodes+=memo.nodes
         value=memo.value;sha256=memo.sha256
@@ -192,7 +234,7 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
       }
       if(!publishedMaterial(key)&&!reusable&&object(raw))encodings.set(raw,{value,sha256,
         bytes:budget.bytes-before.bytes,nodes:budget.nodes-before.nodes})
-      const row:MaterialRowV1={table:'branch',key,value,sha256}
+      const row:MaterialRowV1={table:'branch',key,value,sha256,version}
       rows.set(address,row)
       return row
     }
@@ -201,11 +243,7 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
       const actualEvents=readEvents(session),actualProjections=readProjections()
       if(Number(session.seq)!==cursor||session.inheritedEventCount!==inherited
         ||nativeInputSha256(session.header)!==headerSha256||actualEvents.length!==events.length
-        ||nativeInputSha256(actualEvents)!==historySha256||actualProjections.length!==pins.length
-        ||actualProjections.some((definition,index)=>{
-          const pin=projectionPin(definition),expected=pins[index]!
-          return pin.definition!==expected.definition||pin.type!==expected.type||pin.project!==expected.project
-        }))fail('PROGRAM_ABSENCE_MATERIAL_FACT_HISTORY_CHANGED')
+        ||tavernMaterialNativePrefixSha256V1({},actualEvents)!==historySha256||!sameProjections(actualProjections,pins))fail('PROGRAM_ABSENCE_MATERIAL_FACT_HISTORY_CHANGED')
       assertIdentity()
     }
     function changedRows():never {
@@ -218,7 +256,10 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
     const assertRowsCurrent=()=>{
       for(const expected of rows.values()) {
         const actual=get.call(branch,expected.key)
-        if(publishedMaterial(expected.key)?recordSha256(actual)!==expected.sha256:!sameRowData(actual,expected.value))changedRows()
+        if(expected.version) {
+          const version=branch.versionOf?.(expected.key,actual)
+          if(version!==expected.version&&publishedRecordSha256(actual,version)!==expected.sha256)changedRows()
+        }else if(!sameRowData(actual,expected.value))changedRows()
       }
       for(const key of missing)if(get.call(branch,key)!==undefined) {
         fail('PROGRAM_ABSENCE_MATERIAL_FACT_NAMESPACE_CHANGED')
@@ -229,9 +270,11 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
     // History reads only the strict frozen rows and this capture's Native
     // data. Its owner checks preserve the actual reader bindings; the final
     // full check rejects dependency changes made by projection/row callbacks.
-    const table={get:(key:string)=>materialRow(key)?.value},
+    const table={get:(key:string)=>materialRow(key)?.value,versionOf:branch.versionOf?.bind(branch)},
+      cut=deps.nativeCut?.(session),
       history=captureRoleplayTavernMaterialHistoryV1({sessionId:sid,events:()=>events,projections:()=>projections,
-        table,assertOwnerCurrent:assertIdentity}),facts=new Map<string,ProgramAbsenceMaterialRowFactV1>(),
+        ...(cut?.source==='native'?{nativeCut:cut,session}:{}),table,assertOwnerCurrent:assertIdentity}),
+      facts=new Map<string,ProgramAbsenceMaterialRowFactV1>(),
       openingInputs=new Map<string,OpeningInputPairV1>()
     function exactRow(ref:DataRefV1):Readonly<Record<string,unknown>> {
       const row=materialRow(ref.key)
@@ -250,7 +293,8 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
         evidenceKind:'native-bound-exact-row',kind,bindings:[...(prior?.bindings??[]),binding]})
     }
     function phase(ref:DataRefV1,kind:PhaseABranchRowKindV1,turn:number):Readonly<Record<string,unknown>> {
-      const raw=exactRow(ref),value=validateRoleplayPhaseABranchRowDataV1(session,ref.key,kind,raw)
+      const value=exactRow(ref)
+      assertRoleplayPhaseAAddressV1(session,ref.key,kind,value)
       if(Object.hasOwn(value,'numericalState')||value['turnId']!==turn) {
         fail('PROGRAM_ABSENCE_MATERIAL_FACT_PHASE_A_OUTSIDE_DOMAIN')
       }
@@ -275,13 +319,14 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
         publication={seq:Number(event.seq),sha256:nativeInputSha256(event)},
         materialBinding:Binding={publication,snapshotRef,relation:'material-row'}
       const checkMaterial=(row:TavernBoundCoreMaterialRowV1,ref:DataRefV1,kind:'snapshot'|'plan')=>{
+        // History just hydrated this publication from our pinned view.
+        // Keep the physical envelope for membership and consume its already
+        // restored DATA for the prompt contract below.
         const value=exactRow(ref)
-        const hydrated=restoreRoleplayStorySnapshotV1(table,ref.key,value)
-        if(!sameRowData(row,hydrated))fail('PROGRAM_ABSENCE_MATERIAL_FACT_MATERIAL_INVALID')
         add(ref,value,kind==='snapshot'?'material-snapshot':'material-plan',materialBinding)
         const body=roleplayStorySnapshotBodyRefV1(ref.key,value)
         if(body)add(body,exactRow(body),'material-snapshot-body',materialBinding)
-        return materialEnvelope(hydrated,kind)
+        return materialEnvelope(row,kind)
       }
       const material=checkMaterial(snapshot,snapshotRef,'snapshot'),planned=checkMaterial(plan,planRef,'plan'),payload=material['payload']
       if(!object(payload)||!promptCaptureEncoding(payload)
@@ -350,7 +395,8 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
           // Later legitimate mutable writes are not old immutable conflicts.
           // They need today's writer or a different exact Native binding.
           if(!current||current.sha256!==ref.sha256)continue
-          const value=validateRoleplayPhaseABranchRowDataV1(session,ref.key,kind,current.value)
+          const value=current.value
+          assertRoleplayPhaseAAddressV1(session,ref.key,kind,value)
           if(Object.hasOwn(value,'inputPreparation')||Object.hasOwn(value,'numericalState')
             ||kind==='task-preparation'&&value['turn']!==snapshot.turn) {
             fail('PROGRAM_ABSENCE_MATERIAL_FACT_PHASE_A_OUTSIDE_DOMAIN')
@@ -373,7 +419,8 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
       add(boundRef,bound,phaseKind,{publication,snapshotRef,relation:'bound-phase-a'})
       const aliasKey=`${sid}__task-snapshot-${snapshot.turn}`,alias=materialRow(aliasKey)
       if(alias&&alias.sha256===boundRef.sha256&&sameRowData(alias.value,bound)) {
-        const value=validateRoleplayPhaseABranchRowDataV1(session,aliasKey,'task-snapshot',alias.value)
+        const value=alias.value
+        assertRoleplayPhaseAAddressV1(session,aliasKey,'task-snapshot',value)
         add({key:aliasKey,sha256:alias.sha256},value,'task-snapshot',{publication,snapshotRef,relation:'identical-task-alias'})
       }
     }
@@ -390,6 +437,35 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
     assertCurrent()
     const output=Object.freeze([...facts.values()].sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0)
       .map(row=>Object.freeze({...row,bindings:freeze(row.bindings)})))
+    // An import can produce Phase A before the branch has story material.
+    // Its hot writer disappears at restart. Use the already proven closed
+    // Native work and that step's actual messages for DATA membership only.
+    function managementSnapshot(work:Readonly<Record<string,unknown>>) {
+      const checkpoint=work['checkpoint'] as NativeDurableInputWorkReceiptV1
+      const current=materialRow(`${sid}__task-snapshot-${checkpoint.actualTurn}`)
+      if(!current||facts.has(current.key))return
+      const value=current.value
+      assertRoleplayPhaseAAddressV1(session,current.key,'task-snapshot',value)
+      if(Object.hasOwn(value,'inputPreparation')||Object.hasOwn(value,'numericalState'))return
+      const refs=(value['contextMessageRefs'] as PreparationSnapshot['contextMessageRefs'])?.refs
+      if(!refs?.length)return
+      let anchor=0,user=false
+      for(let index=checkpoint.firstStepStartSeq+1;index<events.length;index++) {
+        const event=events[index]!
+        if(event.type==='step/end'||event.type==='turn/end')break
+        if(event.type!=='user/message')continue
+        const message=event.data,source=message.source as Record<string,unknown>
+        if(source['kind']==='user') {
+          user=message.id===value['userMessageId']&&textOf(message.content)===value['userText']
+            &&checkpoint.refs.some(ref=>ref.messageId===message.id)
+        }else if(source['kind']==='roleplay-context') {
+          const ref=refs[anchor++]
+          if(!ref||ref.id!==message.id||ref.form!==source['form']||ref.messageSha256!==nativeInputSha256(message)
+            ||ref.sourceSha256!==nativeInputSha256(source))return
+        }
+      }
+      if(user&&anchor===refs.length)return {current,value}
+    }
     /** A real producer may persist preparation before Native publishes a
      * request. These current bytes explain namespace membership only; neither
      * a local work reference nor a missing publication proves no dispatch. */
@@ -405,7 +481,13 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
       for(const fact of inputFacts) {
         if(fact.kind!=='input-work')continue
         const work=fact.value,attempt=work['attempt'] as Record<string,unknown>|undefined
-        if(!attempt?.['snapshot'])continue
+        if(!attempt?.['snapshot']) {
+          if(fact.nativeAssociation!=='not-proven'&&(work['source'] as Record<string,unknown>)['kind']==='management') {
+            const row=managementSnapshot(work)
+            if(row)local(row.current,row.value,'task-snapshot')
+          }
+          continue
+        }
         const ref=attempt['snapshot'] as unknown as DataRefV1,
           base={schemaVersion:2,preparationId:work['preparationId'],credentialSha256:work['credentialSha256'],
             receiptGeneration:work['receiptGeneration'],attemptGeneration:work['attemptGeneration'],source:work['source']},
@@ -416,12 +498,14 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
         local(ref,bound,'task-input-snapshot')
         const alias=materialRow(`${sid}__task-snapshot-${attempt['turn']}`)
         if(alias&&alias.sha256===ref.sha256&&sameRowData(alias.value,bound)) {
-          const value=validateRoleplayPhaseABranchRowDataV1(session,alias.key,'task-snapshot',alias.value)
+          const value=alias.value
+          assertRoleplayPhaseAAddressV1(session,alias.key,'task-snapshot',value)
           local(alias,value,'task-snapshot')
         }
         const preparation=materialRow(`${sid}__task-preparation`)
         if(preparation) {
-          const value=validateRoleplayPhaseABranchRowDataV1(session,preparation.key,'task-preparation',preparation.value)
+          const value=preparation.value
+          assertRoleplayPhaseAAddressV1(session,preparation.key,'task-preparation',value)
           if(value['inputPreparation']!==undefined) {
             const currency=value['inputPreparation'] as Record<string,unknown>,source=currency['source'] as Record<string,unknown>
             if(Object.hasOwn(source,'headRef'))fail('PROGRAM_ABSENCE_MATERIAL_FACT_PHASE_A_OUTSIDE_DOMAIN')
@@ -462,12 +546,39 @@ export function createRoleplayProgramAbsenceMaterialFactsV1(deps:ProgramAbsenceM
       assertCurrent()
       return Object.freeze([...prepared.values()].map(row=>Object.freeze({...row,bindings:Object.freeze([])})))
     }
-    return {rows:output,publications:history.publications,
+    // A restart loses process-local writers. Only after the entire inventory
+    // succeeds may a later append reuse this exact, closed group. Any changed
+    // dependency forces the original reconstruction of the full group.
+    function retainClosedRows(inputs:readonly ColdNonNumericalInputBranchRowFactV1[],
+      prepared:readonly ProgramAbsenceMaterialRowFactV1[]) {
+      if(!branch.versionOf||!branch.hasVersion||!inputs.length||inputs.some(row=>row.kind!=='input-work'
+        ||row.nativeAssociation!=='historical-closed-turn'||row.value['stop']!==undefined)
+        ||prepared.some(row=>row.kind!=='task-snapshot')
+        ||output.some(row=>row.kind==='context-window'||row.kind==='task-preparation'
+          ||row.key.startsWith(sid+'__program-opening-')))return
+      const digest=sessionNativeInputPrefixSha256(events)
+      if(!digest)return
+      const versions=new Map<string,object>()
+      for(const {key} of [...output,...inputs,...prepared]) {
+        const version=branch.versionOf(key,get.call(branch,key))
+        if(!version)return
+        versions.set(key,version)
+      }
+      return (inventory:ProgramAbsenceInventoryV1)=>{
+        const rows=new Map<string,PinnedRow>()
+        for(const row of inventory.rows)if(row.table==='branch') {
+          const version=versions.get(row.key)
+          if(version)rows.set(row.key,{version,row})
+        }
+        closed.set(session,{length:cursor,digest,pins,rows})
+      }
+    }
+    return {rows:output,publications:history.publications,retainClosedRows,
       evidence:freeze({schemaVersion:1,encoding:'native-bound-program-absence-material-row-facts-v1',
       authority:'consumer-data-only',sessionId:sid,historySha256,historyLength:events.length,inheritedEventCount:inherited,
       // These are consumed dependencies, not a complete namespace snapshot.
       namespaceRows:[...rows.values()].map(row=>({table:row.table,key:row.key,sha256:row.sha256})),
       material:history.evidence}),assertCurrent,assertOwnerFactsCurrent:assertIdentity,preparedInputRows}
   }
-  return {capture}
+  return {capture,closedRows}
 }

@@ -193,7 +193,10 @@ export function createRoleplayAuthorContextV1(deps:Dependencies) {
   const mvuBookData=new WeakMap<AuthorSourceContextCaptureV1,Pick<MvuAuthorCaptureV1,'book'|'books'|'effectiveLore'>>()
   const extensionKey='author-extension-namespaces-v1-'+profile.profileId
   const characterDirectoryKey='author-character-directory-v1-'+profile.profileId
-  const characterOwners=new WeakMap<AuthorCharacterDirectoryV1,ReadonlyMap<string,AuthorCharacterDirectoryEntryV1>>()
+  // Only the current profile directory needs an index. Keep its source
+  // alive with the index so a GC between two Reader switches does not evict it.
+  let characterOwners:{directory:AuthorCharacterDirectoryV1
+    byOwner:ReadonlyMap<string,AuthorCharacterDirectoryEntryV1>}|undefined
   let characterDirectoryReady:Promise<void>|undefined,characterDirectoryWriting:Promise<void>|undefined
   const profileCurrent=()=>readAuthorProfileIdentityV1(table)?.profileId===profile.profileId
   function readRegistration(locator:AuthorWorldbookImportLocatorV1) {
@@ -293,12 +296,11 @@ export function createRoleplayAuthorContextV1(deps:Dependencies) {
   }
   function directoryOwners() {
     const directory=readCharacterDirectory()
-    if(!directory)return undefined
-    let result=characterOwners.get(directory)
-    if(result)return result
-    result=new Map(directory.entries.map(entry=>[entry.locator.ownerSessionId,entry]))
-    characterOwners.set(directory,result)
-    return result
+    if(!directory){characterOwners=undefined;return}
+    if(characterOwners?.directory!==directory) {
+      characterOwners={directory,byOwner:new Map(directory.entries.map(entry=>[entry.locator.ownerSessionId,entry]))}
+    }
+    return characterOwners.byOwner
   }
   function hasCharacterRegistration(registration:AuthorSourceContextRegistrationV1):boolean {
     const locator=registration.locator

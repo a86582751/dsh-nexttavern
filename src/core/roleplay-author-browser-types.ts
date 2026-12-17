@@ -2,7 +2,9 @@
  * execution lease or a replacement for the numerical writer's own reservation. */
 import type {AuthorNativeBindingV1,AuthorNativeSourceEventV1} from './author-native-helper-types.js'
 import type {AuthorNativeProgramV1} from './author-native-program.mjs'
-import type {AuthorNativeHelperSnapshotV1} from './author-native-helper-types.js'
+import type {AuthorNativeHelperSnapshotV1,AuthorNativeSnapshotDataV1} from './author-native-helper-types.js'
+import type {ReaderDisplayFragment,ReaderDisplayResponse,ReaderDisplayRow} from './roleplay-reader-display.js'
+import type {TavernPromptDisplayPartV1} from './tavern-prompt-transform-types.mjs'
 import type {MvuPlayerEditRequest,MvuPlayerEditResponse} from './roleplay-mvu-player-types.js'
 import type {AuthorDialogTaskRefV1} from './roleplay-author-dialog.js'
 import type {MvuJsonObject} from './tavern-mvu-initvar.js'
@@ -12,7 +14,7 @@ import type {AuthorWorldbookHelperCaptureV1,AuthorWorldbookBindingCaptureV1,
   AuthorWorldbookReadErrorV1} from './roleplay-author-worldbook-types.js'
 import type {WorldbookEntryWireV1} from './tavern-named-worldbook-data.js'
 import type {NativePersonaMutationV1,NativePersonaMutationResultV1} from './roleplay-native-persona-types.js'
-import type {BrowserCallbackRegistration,BrowserAuthorInvocation,BrowserGenerationInvocation,BrowserGenerationResult,BrowserPromptCleanupRequestV3,
+import type {BrowserCallbackRegistration,BrowserAuthorInvocation,BrowserGenerationResult,BrowserPromptCleanupRequestV3,
   BrowserMvuHookCompletion}
   from './roleplay-author-browser-generation-types.js'
 import type {MvuJsonValue} from './tavern-mvu-initvar.js'
@@ -58,7 +60,49 @@ export type AuthorNativeCharacterLibraryMutationV1=
 export type AuthorNativeCharacterLibraryMutationResultV1=AuthorWorldbookResultV1|TavernAuthorMetadataMutationResultV1
   |TavernAuthorMetadataRetryResultV1
 
-export interface AuthorBrowserAttachmentV3 {
+export interface AuthorLibraryOfferV1 {
+  readonly characterEpoch?:string
+  readonly characterEntriesEpoch?:string
+}
+
+export interface AuthorLibraryDeliveryV1 {
+  readonly characterLibrary?:AuthorCharacterLibraryPacketV1
+  readonly retainedCharacterEpoch?:string
+  readonly characterLibraryCatalog?:Omit<AuthorCharacterLibraryPacketV1,'entries'>
+}
+
+/** Both endpoints deliver the same profile owner's current packet. Only the
+ * HTTP copy may refer to a packet held by the requesting Reader. */
+export function encodeCharacterLibrary(packet:AuthorCharacterLibraryPacketV1|undefined,
+  offer:AuthorLibraryOfferV1):AuthorLibraryDeliveryV1 {
+  if(!packet)return {}
+  if(packet.epoch===offer.characterEpoch)return {retainedCharacterEpoch:packet.epoch}
+  const {profileId,epoch,entriesEpoch,catalog}=packet
+  if(entriesEpoch&&entriesEpoch===offer.characterEntriesEpoch)
+    return {characterLibraryCatalog:{profileId,epoch,entriesEpoch,catalog}}
+  return {characterLibrary:packet}
+}
+
+export function decodeCharacterLibrary(data:AuthorLibraryDeliveryV1,retained?:AuthorCharacterLibraryPacketV1) {
+  if(data.characterLibrary)return data.characterLibrary
+  if(retained&&data.retainedCharacterEpoch===retained.epoch)return retained
+  const catalog=data.characterLibraryCatalog
+  if(retained?.entriesEpoch&&catalog?.entriesEpoch===retained.entriesEpoch&&catalog.profileId===retained.profileId)
+    return {...catalog,entries:retained.entries}
+}
+
+export const AUTHOR_BROWSER_SNAPSHOT_HEADER='x-nexttavern-snapshot-v1'
+export interface BrowserSnapshotOfferV1 {
+  readonly worldbookCatalog?:true
+  readonly characterAvatarSha256?:string
+  readonly worldbookDataSha256?:string
+}
+
+export interface ReaderSnapshotOfferV1 extends AuthorLibraryOfferV1 {
+  readonly characterAvatarSha256?:string
+}
+
+export interface AuthorBrowserAttachmentV3 extends AuthorLibraryDeliveryV1 {
   readonly schemaVersion:1
   readonly encoding:'author-native-helper-attachment-v1'
   readonly binding:AuthorNativeBindingV1
@@ -68,37 +112,230 @@ export interface AuthorBrowserAttachmentV3 {
   readonly authorScene?:import('./author-native-helper-types.js').AuthorNativeSceneV1
   readonly sceneTopOffsets?:Readonly<Record<number,readonly number[]>>
   readonly presetLibrary?:CommunityAuthorPresetCatalogV1
-  readonly characterLibrary?:AuthorCharacterLibraryPacketV1
-  readonly retainedCharacterEpoch?:string
-  readonly characterLibraryCatalog?:Omit<AuthorCharacterLibraryPacketV1,'entries'>
 }
 export type AuthorBrowserAttachment=AuthorBrowserAttachmentV3
 export type AuthorBrowserSnapshot=AuthorNativeHelperSnapshotV1
-export const AUTHOR_BROWSER_ATTACH_FORMAT_HEADER='x-nexttavern-attach-format'
-export const AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1='avatar-paths-v1'
 type AvatarPaths=NonNullable<AuthorBrowserSnapshot['avatarPaths']>
 type Formatter=NonNullable<AuthorBrowserSnapshot['formatter']>
 type MacroSnapshot=Formatter['macros']
 type MacroBinding=MacroSnapshot['dynamic'][number]
 type AvatarMacroReference=Omit<MacroBinding,'value'>&{readonly valueFromAvatarPath:keyof AvatarPaths}
-export type AuthorBrowserSnapshotWithAvatarRefsV1=Omit<AuthorBrowserSnapshot,'avatarPaths'|'formatter'>&{
+type Rule=Formatter['rules'][number]
+type RuleWithTextRef=Omit<Rule,'replaceString'>&{readonly replaceString:string|number}
+export type AuthorBrowserSnapshotWithRefsV1<T extends AuthorNativeSnapshotDataV1=AuthorBrowserSnapshot>=
+  Omit<T,'avatarPaths'|'formatter'>&{
+  /** Replace only the text column, in rule order, from this delivery's library. */
+  readonly characterTextSource?:number
   readonly avatarPaths:Pick<AvatarPaths,'user'>&Partial<Pick<AvatarPaths,'character'>>
-  readonly formatter:Omit<Formatter,'macros'>&{
+  readonly formatter:Omit<Formatter,'macros'|'rules'>&{
+    readonly rules:readonly RuleWithTextRef[]
     readonly macros:Omit<MacroSnapshot,'dynamic'>&{readonly dynamic:readonly (MacroBinding|AvatarMacroReference)[]}
   }
 }
-/** HTTP projection requested by clients that can restore avatar macro values. */
-export type AuthorBrowserAttachWithAvatarRefsV1=Omit<Extract<AuthorBrowserReply,{kind:'attached'}>,'attachment'>&{
-  readonly attachFormat:typeof AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1
-  readonly attachment:Omit<AuthorBrowserAttachment,'snapshot'>&{
-    readonly snapshot:AuthorBrowserSnapshotWithAvatarRefsV1
+type ReaderExecution=NonNullable<ReaderDisplayResponse['execution']>
+type ReaderProgram=ReaderExecution['program']
+type DeliveryDocument=Omit<ReaderProgram['documents'][number],'html'>&{readonly html:string|number}
+type DeliveryProgram=Omit<ReaderProgram,'documents'>&{readonly documents:readonly DeliveryDocument[]}
+type ReaderHttpExecution=Omit<ReaderExecution,'characterLibrary'|'snapshot'|'program'>&AuthorLibraryDeliveryV1&{
+  readonly program:DeliveryProgram
+  readonly snapshot:ReaderExecution['snapshot']|AuthorBrowserSnapshotWithRefsV1<ReaderExecution['snapshot']>
+}
+type ReferencedPart<P=TavernPromptDisplayPartV1>=P extends {text:string}?Omit<P,'text'>&{readonly text:number}:never
+type DeliveryPart=TavernPromptDisplayPartV1|ReferencedPart
+type DeliveryRow=Omit<ReaderDisplayRow<DeliveryPart>,'rawText'|'displayText'>&{
+  readonly rawText:string|number
+  readonly displayText:string|null
+}
+export type ReaderDisplayPayloadV1=Omit<ReaderDisplayResponse,'execution'|'rows'>&(
+  |{readonly execution:ReaderHttpExecution;readonly rows:readonly DeliveryRow[]}
+  |{readonly execution?:undefined;readonly rows:ReaderDisplayResponse['rows']})
+
+// Only long strings are worth indexing. The position, never a script name or
+// a digest, refers to the exact string within this one immutable HTTP reply.
+const MIN_INDEXED_TEXT=256
+function indexText(texts:readonly unknown[]) {
+  const seen=new Map<string,number>()
+  for(const [index,text] of texts.entries())if(typeof text==='string'&&text.length>=MIN_INDEXED_TEXT)seen.set(text,index)
+  return seen
+}
+
+export function encodeSnapshotRefs<T extends AuthorNativeSnapshotDataV1>(snapshot:T,characterAvatarSha256?:string,
+  library?:AuthorCharacterLibraryPacketV1)
+  :AuthorBrowserSnapshotWithRefsV1<T>|undefined {
+  const {avatarPaths,formatter}=snapshot
+  if(!avatarPaths||!formatter)return undefined
+  let referenced=false,reuseCharacter=false
+  const dynamic=formatter.macros.dynamic.map(binding=>{
+    const path=binding.key==='userAvatarPath'?'user':binding.key==='charAvatarPath'?'character':undefined
+    if(path===undefined||binding.value!==avatarPaths[path]||!binding.value?.startsWith('data:'))return binding
+    const {value:_,...read}=binding
+    referenced=true
+    // The formatter owner already hashed this exact, currently admitted path.
+    if(path==='character'&&characterAvatarSha256!==undefined&&characterAvatarSha256===binding.valueSha256)reuseCharacter=true
+    return {...read,valueFromAvatarPath:path} as const
+  })
+  const character=snapshot.tavernRegexes?.character
+  const replacements=character&&indexText(character.rules.map(rule=>rule.replace_string))
+  const rules=!replacements?.size?formatter.rules:formatter.rules.map(rule=>{
+    if(rule.replaceString.length<MIN_INDEXED_TEXT)return rule
+    const index=replacements.get(rule.replaceString)
+    if(index===undefined)return rule
+    referenced=true
+    return {...rule,replaceString:index}
+  })
+  // Name only selects a candidate. The open character can be a different
+  // import or an edited branch. Never inherit an ID, flag or revision from it.
+  let column:Pick<AuthorBrowserSnapshotWithRefsV1,'characterTextSource'|'tavernRegexes'>|undefined
+  if(replacements?.size&&character&&library) {
+    const index=library.entries.findIndex(entry=>entry.descriptor.name===character.name)
+    const source=library.entries[index]?.regex.rules
+    if(source?.length===character.rules.length&&character.rules.every((rule,i)=>
+      typeof rule.replace_string==='string'&&rule.replace_string===source[i]!.replace_string)) {
+      column={characterTextSource:index,tavernRegexes:{...snapshot.tavernRegexes,character:{...character,
+        rules:character.rules.map(rule=>({...rule,replace_string:null}))}}}
+    }
+  }
+  if(referenced||column)return {...snapshot,...column,avatarPaths:reuseCharacter?{user:avatarPaths.user}:avatarPaths,
+    formatter:{...formatter,rules,macros:{...formatter.macros,dynamic}}}
+}
+
+function restoreCharacterText<T extends AuthorNativeSnapshotDataV1>(snapshot:T|AuthorBrowserSnapshotWithRefsV1<T>,
+  library?:AuthorCharacterLibraryPacketV1) {
+  if('characterTextSource' in snapshot&&snapshot.characterTextSource!==undefined) {
+    const {characterTextSource,...base}=snapshot
+    const source=library!.entries[characterTextSource]!.regex.rules,character=base.tavernRegexes!.character!
+    const rules=character.rules.map((rule,i)=>({...rule,replace_string:source[i]!.replace_string!}))
+    return {...base,tavernRegexes:{...base.tavernRegexes,character:{...character,rules}}}
+  }
+  return snapshot
+}
+
+export interface RetainedCharacterAvatar {readonly value:string;readonly sha256:string}
+export interface SnapshotAvatarOffer {
+  readonly characterAvatar?:RetainedCharacterAvatar
+  retainAvatar?(avatar:RetainedCharacterAvatar|undefined):void
+}
+export function decodeSnapshotRefs<T extends AuthorNativeSnapshotDataV1=AuthorBrowserSnapshot>(
+  snapshot:T|AuthorBrowserSnapshotWithRefsV1<T>,offer?:SnapshotAvatarOffer,library?:AuthorCharacterLibraryPacketV1):T {
+  const {avatarPaths,formatter}=snapshot
+  if(!avatarPaths||!formatter)return snapshot as T
+  // An absent character path references the exact image offered with this
+  // request. An explicit null is a current avatar removal.
+  const reused=avatarPaths.character===undefined
+  const paths={user:avatarPaths.user,character:reused?offer!.characterAvatar!.value:avatarPaths.character}
+  let next=reused?offer!.characterAvatar:undefined
+  const dynamic=formatter.macros.dynamic.map(binding=>{
+    if(!reused&&binding.key==='charAvatarPath'&&paths.character?.startsWith('data:')&&binding.valueSha256
+        &&('valueFromAvatarPath' in binding?binding.valueFromAvatarPath==='character':binding.value===paths.character))
+      next={value:paths.character,sha256:binding.valueSha256}
+    if(!('valueFromAvatarPath' in binding))return binding
+    const {valueFromAvatarPath,...read}=binding
+    return {...read,value:paths[valueFromAvatarPath]}
+  })
+  // Formatter references resolve against the restored character, then
+  // Reader fragment references resolve against that formatter.
+  const current=restoreCharacterText(snapshot,library)
+  const rules=formatter.rules.map(rule=>typeof rule.replaceString==='string'?rule:
+    {...rule,replaceString:current.tavernRegexes!.character!.rules[rule.replaceString]!.replace_string as string})
+  offer?.retainAvatar?.(next)
+  return {...current,avatarPaths:paths,formatter:{...formatter,rules,macros:{...formatter.macros,dynamic}}} as T
+}
+
+// A text reference is local to one response. The formatter comes first,
+// then document HTML and fragment parts in wire order. A reference never
+// replaces a document's origin, write permission, plan hash or attribute data.
+function mapReaderFragments<P,Q>(fragments:readonly ReaderDisplayFragment<P>[],project:(part:P)=>Q)
+  :readonly ReaderDisplayFragment<Q>[] {
+  return fragments.map(fragment=>fragment.kind==='text'?fragment:{...fragment,parts:fragment.parts.map(project)})
+}
+
+function* displaySegments(fragments:readonly ReaderDisplayFragment[]) {
+  for(const fragment of fragments) {
+    if(fragment.kind==='text')yield fragment.text
+    // Worldbook pages wrap the message. Only regex replacements belong to
+    // the display string, including the results of macros and captures.
+    else if('ruleId' in fragment.origin)for(const part of fragment.parts)yield part.text
   }
 }
-export type AuthorBrowserGenerationWithSnapshotRefsV1=Omit<Extract<AuthorBrowserReply,{kind:'generation-invocation'}>,'invocation'>&{
-  readonly snapshotRefsV1:{readonly worldbook?:true}
-  readonly invocation:Omit<BrowserGenerationInvocation,'snapshot'>&{
-    readonly snapshot:AuthorBrowserSnapshot|AuthorBrowserSnapshotWithAvatarRefsV1
+
+function matchesDisplay({displayText,fragments,rawText}:ReaderDisplayRow) {
+  if(!fragments)return displayText===rawText
+  let offset=0
+  for(const text of displaySegments(fragments)) {
+    if(!displayText.startsWith(text,offset))return false
+    offset+=text.length
   }
+  return offset===displayText.length
+}
+
+export function encodeReaderContent(rows:ReaderDisplayResponse['rows'],{snapshot,program}:ReaderExecution) {
+  const rules=snapshot.formatter?.rules.map(rule=>rule.replaceString)??[]
+  const seen=indexText(rules)
+  let next=rules.length
+  function reference(text:string) {
+    if(text.length>=MIN_INDEXED_TEXT) {
+      const index=seen.get(text)
+      if(index!==undefined)return index
+      seen.set(text,next++)
+    }
+    return text
+  }
+  const documents=program.documents.map(document=>{
+    const html=reference(document.html)
+    return typeof html==='string'?document:{...document,html}
+  })
+  const encoded=rows.map(row=>{
+    const {rawText,displayText,fragments}=row
+    // Depth is a hint, not an identity. Hidden messages and openings can
+    // shift positions. Keep the literal on a miss without scanning history.
+    const index=snapshot.messages.length-1-row.depth
+    return {...row,
+      rawText:rawText.length>=MIN_INDEXED_TEXT&&snapshot.messages[index]?.message===rawText?index:rawText,
+      displayText:displayText.length>=MIN_INDEXED_TEXT&&matchesDisplay(row)?null:displayText,
+      ...fragments?{fragments:mapReaderFragments(fragments,part=>{
+        const text=reference(part.text)
+        return typeof text==='string'?part:{...part,text}
+      })}:{}}
+  })
+  return {rows:encoded,program:{...program,documents}}
+}
+
+function referencedPart(part:DeliveryPart):part is ReferencedPart {
+  return typeof part.text==='number'
+}
+export function decodeReaderContent(rows:readonly DeliveryRow[],program:DeliveryProgram,snapshot:ReaderExecution['snapshot']) {
+  const texts=snapshot.formatter?.rules.map(rule=>rule.replaceString)??[]
+  function resolve(text:string|number) {
+    if(typeof text==='number')return texts[text]!
+    if(text.length>=MIN_INDEXED_TEXT)texts.push(text)
+    return text
+  }
+  const documents=program.documents.map(document=>({...document,html:resolve(document.html)}))
+  const decoded=rows.map(row=>{
+    const rawText=typeof row.rawText==='string'?row.rawText:snapshot.messages[row.rawText]!.message
+    const {fragments,...fields}=row
+    if(!fragments)return {...fields,rawText,displayText:row.displayText??rawText}
+    const restored=mapReaderFragments(fragments,part=>{
+      if(referencedPart(part))return {...part,text:resolve(part.text)}
+      resolve(part.text)
+      return part
+    })
+    return {...fields,rawText,fragments:restored,displayText:row.displayText??[...displaySegments(restored)].join('')}
+  })
+  return {rows:decoded,program:{...program,documents}}
+}
+
+/** The four reply envelopes can carry the same snapshot. Map it at the HTTP
+ * boundary only, leaving operations, receipts and Source data untouched. */
+export function mapBrowserSnapshot<T>(reply:Extract<AuthorBrowserReply,{ok:true}>,map:(snapshot:AuthorBrowserSnapshot)=>T) {
+  if(reply.kind==='attached')return {...reply,attachment:{...reply.attachment,snapshot:map(reply.attachment.snapshot)}}
+  if(reply.kind==='generation-invocation') {
+    const {invocation}=reply
+    if('snapshot' in invocation&&invocation.snapshot)return {...reply,invocation:{...invocation,snapshot:map(invocation.snapshot)}}
+  }else if('snapshot' in reply&&reply.snapshot)return {...reply,snapshot:map(reply.snapshot)}
+  else if('reply' in reply&&'snapshot' in reply.reply&&reply.reply.snapshot)
+    return {...reply,reply:{...reply.reply,snapshot:map(reply.reply.snapshot)}}
+  return reply
 }
 export type AuthorBrowserWriteProgram=AuthorNativeProgramV1
 /** Core selects the retained program and live realm. This address does not
@@ -194,7 +431,7 @@ export type AuthorBrowserRequest=
   |{action:'mutate-prompts';binding:AuthorNativeBindingV1;request:import('./author-native-helper-types.js').AuthorNativePromptMutationRequestV1}
   |{action:'filter-complete';binding:AuthorNativeBindingV1;result:import('./roleplay-author-browser-generation-types.js').BrowserFilterCompletion}
   |{action:'attach';sessionId:string;binding?:AuthorNativeBindingV1;characterEpoch?:string;characterEntriesEpoch?:string;
-    presetRevision?:number;openingIndex?:number;snapshotRefsV1?:{readonly characterAvatarSha256?:string}}
+    presetRevision?:number;openingIndex?:number}
   |{action:'capture';binding:AuthorNativeBindingV1}
   |{action:'save';binding:AuthorNativeBindingV1;
     request:AuthorNativeSaveRequestV1;operation:MvuPlayerEditRequest}
@@ -206,8 +443,7 @@ export type AuthorBrowserRequest=
   |{action:'generation-requirement';sessionId:string}
   |{action:'generation-readiness';binding:AuthorNativeBindingV1}
   |{action:'generation-wait';binding:AuthorNativeBindingV1;registrations:readonly BrowserCallbackRegistration[];
-    registrationRevision?:number;sourceCursor?:string;
-    snapshotRefsV1?:{readonly worldbookDataSha256?:string;readonly characterAvatarSha256?:string}}
+    registrationRevision?:number;sourceCursor?:string}
   |{action:'generation-registrations';binding:AuthorNativeBindingV1;registrations:readonly BrowserCallbackRegistration[];
     registrationRevision:number}
   |{action:'generation-complete';binding:AuthorNativeBindingV1;result:BrowserGenerationResult}
@@ -238,7 +474,7 @@ export type AuthorBrowserRequest=
 type ScriptButtonMutationReply=Pick<import('./roleplay-author-script-buttons-core.js').AuthorScriptButtonResultV1,
   'schemaVersion'|'kind'|'receipt'>
 
-export type AuthorBrowserReply=(
+export type AuthorBrowserReply<ReadBook=AuthorWorldbookHelperCaptureV1>=(
   |{ok:true;kind:'mvu-trial';result:import('./roleplay-author-mvu-trial.js').AuthorMvuTrialReplyV1}
   |{ok:true;kind:'library-reads-acknowledged'}
   |{ok:true;kind:'character-library-mutated';value:AuthorNativeCharacterLibraryMutationResultV1;snapshot?:AuthorBrowserSnapshot}
@@ -271,7 +507,7 @@ export type AuthorBrowserReply=(
   |{ok:true;kind:'preset-managed';result:CommunityAuthorPresetResultV1;catalog:CommunityAuthorPresetCatalogV1;
     snapshot?:AuthorBrowserSnapshot}
   |{ok:true;kind:'preset-refused';operationId:string;code:string}
-  |{ok:true;kind:'worldbook-read';book:AuthorWorldbookHelperCaptureV1}
+  |{ok:true;kind:'worldbook-read';book:ReadBook}
   |{ok:true;kind:'worldbook-retried';result:AuthorNativeWorldbookReplyV1['result']}
   |{ok:true;kind:'persona-mutated';reply:AuthorBrowserPersonaMutationReply}
   |{ok:true;kind:'persona-retried';result:AuthorNativePersonaReplyV1['result']}

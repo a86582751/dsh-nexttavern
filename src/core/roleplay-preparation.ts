@@ -488,7 +488,7 @@ export function createRoleplayPreparation(deps: PreparationDependencies) {
     if (payload.inputPreparation) {
       const attemptKey=reference!.key
       const prior=T.branch.get(attemptKey)
-      if (prior && recordSha256(prior)!==recordSha256(storedSnapshot)) throw new Error('INPUT_SNAPSHOT_IDENTITY_CONFLICT')
+      if (prior && recordSha256(prior)!==reference!.sha256) throw new Error('INPUT_SNAPSHOT_IDENTITY_CONFLICT')
       if (!prior) {
         // Only this actual put registers provenance. Equal historical rows
         // retain their original owner and cannot be adopted by this process.
@@ -499,7 +499,12 @@ export function createRoleplayPreparation(deps: PreparationDependencies) {
       payload.assertInputCurrent?.()
     }
     const written=deps.rowFacts?.beforeWrite(session,snapshotKey,'task-snapshot',storedSnapshot)
-    await T.branch.put(snapshotKey,storedSnapshot)
+    // Publish the turn name for the same committed attempt. The scoped
+    // writer only links that exact value into a vacant address. A replacement
+    // (or a backend without links) still writes its own complete document.
+    if (!reference || !await T.branch.retainExisting?.(reference.key,snapshotKey,storedSnapshot)) {
+      await T.branch.put(snapshotKey,storedSnapshot)
+    }
     written?.readback()
     payload.assertInputCurrent?.()
     st.snapshots.set(Number(payload.turn), snapshot)

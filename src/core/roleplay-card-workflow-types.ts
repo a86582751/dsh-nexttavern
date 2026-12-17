@@ -12,7 +12,7 @@ export interface CardWorkflowRecord extends ResourceRecord {
   workflowId?: string
   workflowGeneration?: string
 }
-export interface CardWorkflowResult extends Record<string, unknown> { resourceId?: unknown }
+export interface CardWorkflowResult extends Record<string, unknown> { importId?: string; resourceId?: unknown }
 export interface NativeCardAuthoringOriginV1 {schemaVersion:1;kind:'native-authoring'}
 export type CardWorkflowResourceSourceV1=ReturnType<typeof resolveImportSource>
 export interface CardWorkflowExportStartSourceV1 {
@@ -37,6 +37,7 @@ export interface CardWorkflowJob extends Record<string, unknown> {
   source: {sourceFile: string | null; sha256: string;fileSha256?:string}
   clientRequestId?: string
   toolCallIds?: string[]
+  result?: CardWorkflowResult
   openingRequested?: boolean
   mode?: 'original'|'organized'
   exportDocument?: NextTavernCardExportDocument

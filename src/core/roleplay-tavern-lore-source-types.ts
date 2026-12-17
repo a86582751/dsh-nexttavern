@@ -19,7 +19,7 @@ export type TavernLoreSourceDepsV1 = Pick<MvuSourceDeps,
     recordVersionsFor(sessionId:string,observe?:TavernLoreSourceRecordObserverV1):ReturnType<MvuSourceDeps['recordVersionsFor']>
     readonly readSourceInheritance?:(sessionId:string)=>TavernSourceInheritanceReadV1
   }
-export type TavernLoreContributionInputV1 = Omit<LegacyContributionDataRequestV1,
+export type TavernLoreContributionInputV1 = Omit<LegacyContributionDataRequestV1<import('./roleplay-import-types.js').ImportSourceFields>,
   'suppressRawEntryPointers' | 'suppressAlwaysOnRowKeys'>
 
 export interface TavernLoreSourceRowDataV1 {

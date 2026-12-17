@@ -7,7 +7,7 @@ import {createTavernEjsHost} from './tavern-template-ejs-host.mjs'
 import type {TavernEjsHost,TavernEjsHostCapture,TavernEjsPhaseCapture,TavernEjsResource,TavernEjsHostResult}
   from './tavern-template-ejs-host-types.mjs'
 import type {TavernEjsCapturedReadRecordV1} from './tavern-template-ejs-host-types.mjs'
-import type {TavernEjsConsumer} from './tavern-template-ejs-runtime-types.mjs'
+import type {EjsWorkerProgramStart,TavernEjsConsumer} from './tavern-template-ejs-runtime-types.mjs'
 
 /** Actual component admission supplies this identity. Journal DATA alone is
  * not admission, and no executable dependency path comes from the journal. */
@@ -62,17 +62,42 @@ const actionWire=(operationId:string,actionText:string,resultText:string,reads?:
   `{"operationId":${JSON.stringify(operationId)},"action":${actionText},"result":${resultText}`
     +(reads?.length?`,"reads":${encode(reads)}`:'')+'}'
 const phaseWire=(captureText:string)=>`{"capture":${captureText},"actions":[]}`
-const skeleton=(engine:TavernEjsReplayEngine,capture:TavernEjsHostCapture,resource:TavernEjsResource,
+const skeleton=(engine:TavernEjsReplayEngine,capture:TavernEjsHostCapture|null,resource:TavernEjsResource,
   creation:TavernEjsHostResult|null,consumer?:TavernEjsConsumer,creationReads?:readonly TavernEjsCapturedReadRecordV1[])=>({schemaVersion:1,encoding:'ejs-host-full-replay-v1',
   ...consumer?{consumer}:{},
   engine,capture,resource,creation,...creationReads?.length?{creationReads}:{},phases:[]})
 
+// Admission accounts for the capture once. The two null placeholders stand
+// for capture and creation. Reordering plain JSON keys does not change bytes.
+function replayBaseBytes(engine:TavernEjsReplayEngine,capture:TavernEjsHostCapture,resource:TavernEjsResource,
+  consumer?:TavernEjsConsumer,workerBytes?:number) {
+  const size=workerBytes??bytes(encode(capture))
+  if(workerBytes===undefined&&size>TEMPLATE_LIMITS_V1.workerInputBytes)throw Error('TEMPLATE_INJECTION_RESTORE_LIMIT')
+  const base=bytes(encode(skeleton(engine,null,resource,null,consumer)))-8+size
+  if(base+4>TEMPLATE_LIMITS_V1.injectionInputBytes)throw Error('TEMPLATE_INJECTION_RESTORE_LIMIT')
+  return base
+}
+const creationReadBytes=(rows?:readonly TavernEjsCapturedReadRecordV1[])=>
+  rows?.length?bytes(',"creationReads":'+encode(rows)):0
+
 export function createReplayableTavernEjsHost(deps:Dependencies,engine:TavernEjsReplayEngine,
   input:TavernEjsHostCapture,root:TavernEjsResource,consumer?:TavernEjsConsumer) {
-  limited(encode(input),TEMPLATE_LIMITS_V1.workerInputBytes)
-  const capture=structuredClone(input),resource={...root},identity={...engine}
-  let recordBytes=bytes(limited(encode(skeleton(identity,capture,resource,null,consumer)),
-    TEMPLATE_LIMITS_V1.injectionInputBytes))-4 // Replace creation null after render.
+  const base=replayBaseBytes(engine,input,root,consumer)
+  return openReplaySession(deps,engine,structuredClone(input),root,consumer,base)
+}
+
+/** Only a Worker owns the postMessage copy and the controller's measured
+ * packet. A cold record cannot supply that measurement. */
+export function startTavernEjsWorkerProgram(deps:Dependencies,engine:TavernEjsReplayEngine,command:EjsWorkerProgramStart) {
+  if(command.kind==='restore')return restoreReplayableTavernEjsHost(deps,engine,command.record)
+  const {capture,resource,consumer}=command.input
+  const base=replayBaseBytes(engine,capture,resource,consumer,command.captureBytes)
+  return openReplaySession(deps,engine,capture,resource,consumer,base)
+}
+
+function openReplaySession(deps:Dependencies,engine:TavernEjsReplayEngine,capture:TavernEjsHostCapture,
+  root:TavernEjsResource,consumer:TavernEjsConsumer|undefined,recordBytes:number) {
+  const resource={...root},identity={...engine}
   let reads:TavernEjsCapturedReadRecordV1[]=[],expected:readonly TavernEjsCapturedReadRecordV1[]|undefined,readIndex=0
   let readFailure:unknown
   const beginReads=(replay?:readonly TavernEjsCapturedReadRecordV1[])=>{reads=[];expected=replay;readIndex=0;readFailure=undefined}
@@ -119,7 +144,7 @@ export function createReplayableTavernEjsHost(deps:Dependencies,engine:TavernEjs
       try {
         beginReads(replayReads)
         const result=host.render(resource),capturedReads=finishReads(),size=bytes(encode(result)),
-          readBytes=capturedReads.length?bytes(',"creationReads":'+encode(capturedReads)):0
+          readBytes=creationReadBytes(capturedReads)
         admitBytes(size+readBytes)
         creationReads=capturedReads
         creation=result;recordBytes+=size+readBytes
@@ -191,9 +216,9 @@ export function restoreReplayableTavernEjsHost(deps:Dependencies,engine:TavernEj
   const checkpoint=()=>{if(performance.now()>=deadline)throw Error('TEMPLATE_REPLAY_TIMEOUT')}
   if(record.schemaVersion!==1||record.encoding!=='ejs-host-full-replay-v1'
     ||recordSha256(record.engine)!==recordSha256(engine))throw Error('TEMPLATE_REPLAY_ENGINE_CHANGED')
-  // Creation/invoke own the per-capture input bound. This pass accounts the
-  // whole journal before replay, without checking those same bounds again.
-  let total=bytes(encode(skeleton(record.engine,record.capture,record.resource,record.creation,record.consumer,record.creationReads)))
+  const base=replayBaseBytes(record.engine,record.capture,record.resource,record.consumer)
+  const creationText=encode(record.creation)
+  let total=base+bytes(creationText)+creationReadBytes(record.creationReads)
   const admitted:{capture:TavernEjsPhaseCapture|null;actions:readonly RecordedAction[];hashes:string[]}[]=[]
   for(const phase of record.phases){
     checkpoint()
@@ -212,11 +237,11 @@ export function restoreReplayableTavernEjsHost(deps:Dependencies,engine:TavernEj
     admitted.push({capture,actions:phase.actions,hashes})
   }
   if(total>TEMPLATE_LIMITS_V1.injectionInputBytes)throw Error('TEMPLATE_INJECTION_RESTORE_LIMIT')
-  const creationHash=schemaTextSha256(encode(record.creation))
+  const creationHash=schemaTextSha256(creationText)
   checkpoint()
   // Whole-cold cooperative deadline; each VM action retains its own bound.
   // Hard interruption of Node work belongs to the actual asset worker owner.
-  const session=createReplayableTavernEjsHost(deps,engine,record.capture,record.resource,record.consumer)
+  const session=openReplaySession(deps,engine,structuredClone(record.capture),record.resource,record.consumer,base)
   try {
     checkpoint()
     if(recordSha256(session.prepare(record.creationReads??[]))!==creationHash)throw Error('TEMPLATE_REPLAY_CREATION_CHANGED')

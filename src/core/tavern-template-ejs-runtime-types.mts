@@ -69,7 +69,7 @@ export interface TavernEjsRuntime {
 }
 export interface EjsWorkerStart {readonly identity:TavernEjsRuntimeIdentity}
 export type EjsWorkerProgramStart=
-  {readonly kind:'prepare';readonly input:TavernEjsRuntimeInput}|
+  {readonly kind:'prepare';readonly input:TavernEjsRuntimeInput;readonly captureBytes:number}|
   {readonly kind:'restore';readonly record:TavernEjsReplayRecord}
 export type EjsWorkerProgramCommand=EjsWorkerProgramStart|
   {readonly kind:'profile-configuration';readonly input:CommunityProfileModuleInputV1}|

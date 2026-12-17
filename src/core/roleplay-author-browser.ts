@@ -6,9 +6,9 @@ import type {RoleplayInputSourceDataWindowV1} from './roleplay-input-preparation
 import {jsonResponse} from './roleplay-state.js'
 import type {AuthorNativeBindingV1 as BrowserBindingV1} from './author-native-helper-types.js'
 import type {MvuPlayerEditResponse} from './roleplay-mvu-player-types.js'
-import {AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1,AUTHOR_BROWSER_ATTACH_FORMAT_HEADER} from './roleplay-author-browser-types.js'
+import {AUTHOR_BROWSER_SNAPSHOT_HEADER,mapBrowserSnapshot,encodeCharacterLibrary,encodeSnapshotRefs,
+  type BrowserSnapshotOfferV1} from './roleplay-author-browser-types.js'
 import type {AuthorBrowserRequest,AuthorBrowserReply,AuthorBrowserSnapshot,
-  AuthorBrowserAttachWithAvatarRefsV1,AuthorBrowserSnapshotWithAvatarRefsV1,AuthorBrowserGenerationWithSnapshotRefsV1,
   AuthorBrowserWriteProgram,AuthorNativeNamespaceRequestV1,AuthorNativeGenerateRawRequestV1,
   AuthorNativeWorldbookRequestV1,AuthorNativeWorldbookManagementRequestV1,
   AuthorNativePersonaRequestV1,AuthorNativeCharacterLibraryMutationV1,
@@ -22,7 +22,8 @@ import type {AuthorNativeGeneratedTaskV1 as BrowserGeneratedTaskV2,
   AuthorNativeWorldbookReplyV1 as BrowserWorldbookMutationReplyV2,
   AuthorNativePersonaReplyV1 as BrowserPersonaMutationReplyV2,
   AuthorNativeNamespaceReplyV1 as BrowserOrdinaryNamespaceReplyV3} from './roleplay-author-browser-types.js'
-import type {AuthorNamedWorldbookData} from './roleplay-author-worldbook-data.js'
+import {sdkWorldbookSnapshot,sdkWorldbookRead,type AuthorNamedWorldbookData,type AuthorNamedWorldbookViewV3}
+  from './roleplay-author-worldbook-data.js'
 import type {AuthorWorldbookRetryLocatorV1} from './roleplay-author-worldbook-data.js'
 import type {AuthorWorldbookHelperCaptureV1} from './roleplay-author-worldbook-types.js'
 import {sameAuthorWorldbookRefV1} from './roleplay-author-worldbook-journal.js'
@@ -52,43 +53,23 @@ import type {AuthorNativeResolvedLibraryReadV1} from './author-native-helper-typ
 
 const sceneTopOffsets=new WeakMap<AuthorNativeProgramV1,Readonly<Record<number,readonly number[]>>>()
 
-function encodeSnapshotAvatars(snapshot:AuthorBrowserSnapshot,characterAvatarSha256?:string)
-  :AuthorBrowserSnapshotWithAvatarRefsV1|undefined {
-  const {avatarPaths,formatter}=snapshot
-  if(!avatarPaths||!formatter)return undefined
-  let referenced=false,reuseCharacter=false
-  const dynamic=formatter.macros.dynamic.map(binding=>{
-    const path=binding.key==='userAvatarPath'?'user':binding.key==='charAvatarPath'?'character':undefined
-    if(path===undefined||binding.value!==avatarPaths[path]||!binding.value?.startsWith('data:'))return binding
-    const {value:_,...read}=binding
-    referenced=true
-    // The formatter owner already hashed this exact, currently admitted path.
-    if(path==='character'&&characterAvatarSha256!==undefined&&characterAvatarSha256===binding.valueSha256)reuseCharacter=true
-    return {...read,valueFromAvatarPath:path} as const
+function encodeBrowserReply(reply:Extract<AuthorBrowserReply,{ok:true}>,input:AuthorBrowserRequest,offer?:BrowserSnapshotOfferV1) {
+  // Keep the original packet until HTTP projection. A concurrent publication
+  // can change the attachment owner while the response is in flight.
+  const library=reply.kind==='attached'?reply.attachment.characterLibrary:reply.characterLibrary
+  if(reply.kind==='attached'&&input.action==='attach'&&!input.binding&&library) {
+    const {characterLibrary,...attachment}=reply.attachment
+    reply={...reply,attachment:{...attachment,...encodeCharacterLibrary(characterLibrary,input)}}
+  }
+  if(!offer)return reply
+  if(reply.kind==='worldbook-read'&&offer.worldbookCatalog)return {...reply,book:sdkWorldbookRead(reply.book)}
+  return mapBrowserSnapshot(reply,original=>{
+    const retained=original.worldbook&&original.worldbook.dataSha256===offer.worldbookDataSha256
+    let data:AuthorBrowserSnapshot&{retainedWorldbook?:true}=original
+    if(retained)data={...original,worldbook:undefined,retainedWorldbook:true}
+    else if(offer.worldbookCatalog)data=sdkWorldbookSnapshot(original)
+    return encodeSnapshotRefs(data,offer.characterAvatarSha256,library)??data
   })
-  if(referenced)return {...snapshot,avatarPaths:reuseCharacter?{user:avatarPaths.user}:avatarPaths,
-    formatter:{...formatter,macros:{...formatter.macros,dynamic}}}
-}
-
-function encodeAttachmentAvatars(reply:Extract<AuthorBrowserReply,{kind:'attached'}>,characterAvatarSha256?:string)
-  :typeof reply|AuthorBrowserAttachWithAvatarRefsV1 {
-  const snapshot=encodeSnapshotAvatars(reply.attachment.snapshot,characterAvatarSha256)
-  return snapshot?{...reply,attachFormat:AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1,
-    attachment:{...reply.attachment,snapshot}}:reply
-}
-
-function encodeGenerationSnapshot(reply:Extract<AuthorBrowserReply,{kind:'generation-invocation'}>,
-  refs:NonNullable<Extract<AuthorBrowserRequest,{action:'generation-wait'}>['snapshotRefsV1']>)
-  :typeof reply|AuthorBrowserGenerationWithSnapshotRefsV1 {
-  const {invocation}=reply
-  if(invocation.encoding!=='author-native-generation-invocation-v1')return reply
-  const original=invocation.snapshot,worldbook=original.worldbook
-  const reuseWorldbook=worldbook!==undefined&&worldbook.dataSha256===refs.worldbookDataSha256
-  const avatars=encodeSnapshotAvatars(original,refs.characterAvatarSha256)
-  if(!reuseWorldbook&&!avatars)return reply
-  const snapshot=avatars??original
-  return {...reply,snapshotRefsV1:reuseWorldbook?{worldbook:true}:{},
-    invocation:{...invocation,snapshot:reuseWorldbook?{...snapshot,worldbook:undefined}:snapshot}}
 }
 
 /** Legacy Helper modules use the Tavern window as their top-level DOM. Only
@@ -205,14 +186,14 @@ interface Dependencies {
     operation:AuthorOrdinaryNamespaceOperationV1,
     sourceCurrent:()=>boolean,signal:AbortSignal):Promise<BrowserOrdinaryNamespaceReplyV3>
   mutateWorldbook?(sid:string,program:AuthorBrowserWriteProgram,request:AuthorNativeWorldbookRequestV1,
-    basis:AuthorNamedWorldbookData,originalOwnerCurrent:()=>boolean,signal:AbortSignal,
+    basis:AuthorNamedWorldbookViewV3,originalOwnerCurrent:()=>boolean,signal:AbortSignal,
     capturePublication?:()=>ReturnType<RoleplayInputSourceDataWindowV1['begin']>,scope?:object):
       Promise<Omit<BrowserWorldbookMutationReplyV2,'snapshot'>>
   manageWorldbook?(sid:string,program:AuthorBrowserWriteProgram,request:AuthorNativeWorldbookManagementRequestV1,
-    basis:AuthorNamedWorldbookData,originalOwnerCurrent:()=>boolean,signal:AbortSignal,
+    basis:AuthorNamedWorldbookViewV3,originalOwnerCurrent:()=>boolean,signal:AbortSignal,
     capturePublication?:()=>ReturnType<RoleplayInputSourceDataWindowV1['begin']>,scope?:object):
       Promise<Omit<BrowserWorldbookMutationReplyV2,'snapshot'>>
-  readWorldbook?(sid:string,name:string,basis:AuthorNamedWorldbookData,current:()=>boolean,signal:AbortSignal,scope:object):
+  readWorldbook?(sid:string,name:string,basis:AuthorNamedWorldbookViewV3,current:()=>boolean,signal:AbortSignal,scope:object):
     Promise<AuthorWorldbookHelperCaptureV1>
   retryWorldbook?(sid:string,operationId:string,current:()=>boolean,signal:AbortSignal,
     locator?:AuthorWorldbookRetryLocatorV1):
@@ -352,7 +333,7 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
     return project(value,facts)
   }
   async function adoptCommittedFacts(value:Attachment,sourceCurrent:()=>boolean,
-    kind:'unchanged-source'|'source-data'|'ordinary'='unchanged-source')
+    kind:'unchanged-source'|'source-data'|'ordinary'='unchanged-source',personaSha256=value.facts.data.personas?.dataSha256)
     :Promise<AuthorBrowserSnapshot|undefined> {
     const sourceDataMutation=kind==='source-data'
     if(!value.ownerCurrent()||!sourceDataMutation&&!sourceCurrent())return undefined
@@ -361,6 +342,12 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
     if(disposed||attachments.get(value.binding.browserSessionId)!==value||!value.ownerCurrent()
       ||!sourceDataMutation&&!sourceCurrent()||!facts||!facts.current()
       ||facts.program.programSha256!==value.program.programSha256)return undefined
+    // Only the persona writer owns an account change. A book or preset ACK
+    // still belongs to its writer, but cannot adopt a concurrent host edit.
+    if(sourceDataMutation&&facts.data.personas?.dataSha256!==personaSha256) {
+      revoke(value)
+      return undefined
+    }
     // Successful writers and real MVU callback delivery use this path. The
     // callback's ordinary successor refreshes its read cut while preserving
     // the captured numerical cut. Other reads still pass retained().
@@ -509,12 +496,6 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
       if(catalog)value.libraryReads.deliverPreset(catalog)
       const characterLibrary=facts.characterLibrary
       if(characterLibrary)value.libraryReads.deliverCharacter(characterLibrary)
-      const retainedCharacterEpoch=!input.binding&&characterLibrary?.epoch===input.characterEpoch
-        ?characterLibrary?.epoch:undefined
-      const characterLibraryCatalog=!input.binding&&!retainedCharacterEpoch&&characterLibrary?.entriesEpoch
-        &&characterLibrary.entriesEpoch===input.characterEntriesEpoch
-        ?{profileId:characterLibrary.profileId,epoch:characterLibrary.epoch,
-          entriesEpoch:characterLibrary.entriesEpoch,catalog:characterLibrary.catalog}:undefined
       const authorScene=await deps.captureAuthorScene?.(session.id)
       if(!originalSourceLifetime(value)()||!facts.current())return fail('BROWSER_ATTACHMENT_REVOKED')
       const attachedSnapshot=project(value,facts)
@@ -524,10 +505,7 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         binding:value.binding,program:value.program,parentOrigins:value.parentOrigins,snapshot:attachedSnapshot,
         ...authorScene?{authorScene}:{},
         ...sceneTopOffsets&&Object.keys(sceneTopOffsets).length?{sceneTopOffsets}:{},
-        ...retainedCharacterEpoch?{retainedCharacterEpoch}:{},
-        ...characterLibraryCatalog?{characterLibraryCatalog}:{},
-        ...!retainedCharacterEpoch&&!characterLibraryCatalog&&characterLibrary&&(created||input.characterEpoch!==characterLibrary.epoch)
-          ?{characterLibrary}:{},
+        ...characterLibrary&&(created||input.characterEpoch!==characterLibrary.epoch)?{characterLibrary}:{},
         ...presetLibrary?{presetLibrary}:{}}}
     },input.binding)
     if(input.action==='mvu-trial') {
@@ -787,7 +765,7 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         value.generationQueue?.sourceDataFor(realm.realmId))
       if(result.kind!=='committed')return {ok:true,kind:'persona-mutated',reply:{result}}
       try {
-        const refreshed=await adoptCommittedFacts(value,sourceCurrent,'source-data')
+        const refreshed=await adoptCommittedFacts(value,sourceCurrent,'source-data',result.receipt.dataSha256)
         return {ok:true,kind:'persona-mutated',reply:{result,...refreshed?{snapshot:refreshed}:{}}}
       }catch{return {ok:true,kind:'persona-mutated',reply:{result}}}
     })
@@ -1000,14 +978,14 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         // The numerical edit envelope cap does not describe image uploads.
         if(input?.action!=='start-author-generation'&&Buffer.byteLength(text,'utf8')>2*1048576)
           return jsonResponse(413,{ok:false,code:'MVU_PLAYER_DATA_LIMIT'})
+        // Negotiate outside the body so a legal write at the DATA limit
+        // stays admissible. Parse the header before entering any operation.
+        const header=request.headers.get(AUTHOR_BROWSER_SNAPSHOT_HEADER)
+        let offer:BrowserSnapshotOfferV1|undefined
+        if(header)try{offer=JSON.parse(header)}catch{return jsonResponse(400,{ok:false,code:'BROWSER_REQUEST_INVALID'})}
         const result=await handle(input,request.signal)
         if(!result.ok)return jsonResponse(result.code==='BROWSER_REQUEST_INVALID'?400:409,result)
-        if(input.action==='attach'&&result.kind==='attached'
-          &&request.headers.get(AUTHOR_BROWSER_ATTACH_FORMAT_HEADER)===AUTHOR_BROWSER_ATTACH_AVATAR_PATHS_V1)
-          return jsonResponse(200,encodeAttachmentAvatars(result,input.snapshotRefsV1?.characterAvatarSha256))
-        if(input.action==='generation-wait'&&input.snapshotRefsV1&&result.kind==='generation-invocation')
-          return jsonResponse(200,encodeGenerationSnapshot(result,input.snapshotRefsV1))
-        return jsonResponse(200,result)
+        return jsonResponse(200,encodeBrowserReply(result,input,offer))
       }catch(error){return jsonResponse(409,{ok:false,code:codeOf(error)})}
     }}),'roleplay: owned author browser attachment')
   const invalidateSession=(sid:string)=>{

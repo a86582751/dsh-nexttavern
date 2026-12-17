@@ -1,5 +1,6 @@
 import type {ConnectionFetchRoute} from '@deepseek-ai/dsh-client-connection'
 import type { StateSession } from './roleplay-state-types.js'
+import type { ManualNotesEdit } from '../memory/memory-notes-writer.js'
 import type { createRoleplayState } from './roleplay-state.js'
 import type { createRoleplayStatus } from './roleplay-status.js'
 import type { createRoleplayService } from './roleplay-service.js'
@@ -7,7 +8,7 @@ import type { registerRoleplayImports } from './roleplay-import.js'
 import type { HostAgent, HostSession } from './roleplay-task-host-types.js'
 import type { createRoleplayTaskHost } from './roleplay-task-host.js'
 import type { CheckLegacyWorldbookWriteTargetV1 } from './roleplay-tavern-legacy-write-target-types.js'
-import type {NextTavernCardData} from './nexttavern-card.js'
+import type {createRoleplayTavernLoreSourceV1} from './roleplay-tavern-lore-source.js'
 
 export interface PanelRouteBody extends Record<string, unknown> {
   sessionId?: string
@@ -23,6 +24,7 @@ export interface PanelRecord extends Record<string, unknown> {
 }
 interface PanelTable {
   get(key: string): PanelRecord | null | undefined
+  versionOf?(key: string, value: unknown): object | undefined
   put(key: string, value: object): PromiseLike<unknown>
   delete(key: string): PromiseLike<unknown>
   entries(): Iterable<[string, PanelRecord]>
@@ -36,9 +38,11 @@ export interface PanelRoutesDependencies {
   ctx: {
     effect(work: () => unknown, label: string): unknown
     connection: {fetch: {register(route: ConnectionFetchRoute): unknown}}
-    get(name: 'compaction'): {saveDirectorNotes?(session: StateSession, summary: unknown): PromiseLike<unknown>} | null | undefined
+    get(name: 'compaction'): {
+      saveDirectorNotes?(session: StateSession, summary: unknown, edit?: ManualNotesEdit): PromiseLike<unknown>
+    } | null | undefined
   }
-  T: Record<'branch' | 'cards' | 'worldbook' | 'decision' | 'rules' | 'status', PanelTable>
+  T: Record<'branch' | 'cards' | 'worldbook' | 'decision' | 'rules' | 'status' | 'opening', PanelTable>
   resolveRoleplaySession(id: string | null | undefined): Promise<StateSession | null | undefined>
   ensureBranch(session: StateSession): Promise<unknown>
   awaitImportBarrier: Imports['awaitImportBarrier']
@@ -47,15 +51,14 @@ export interface PanelRoutesDependencies {
   assertImportRecordIntegrity: Imports['assertImportRecordIntegrity']
   withDecisionMutationLock<R>(id: string, work: () => Promise<R>): Promise<R>
   normalizeDecisionRecord: Status['normalizeDecisionRecord']
-  recordVersionsFor: State['recordVersionsFor']
   readRoleplayState: State['readRoleplayState']
   svc: Pick<ReturnType<typeof createRoleplayService>, 'memoryUpdate' | 'setSettings' | 'setStatusSpec' | 'setRules' | 'setOpening'>
   RULE_TEXT_FIELDS: readonly string[]
 }
 
 export interface AvatarRouteDependencies extends Pick<PanelRoutesDependencies,
-  'ctx'|'T'|'resolveRoleplaySession'|'ensureBranch'|'awaitImportBarrier'|'importRecordKey'|'assertImportRecordIntegrity'> {
-  readCardData(session:{id:string}):NextTavernCardData|undefined
+  'ctx'|'T'|'resolveRoleplaySession'|'ensureBranch'|'awaitImportBarrier'> {
+  readAvatar:ReturnType<typeof createRoleplayTavernLoreSourceV1>['readAvatar']
 }
 
 export interface SettingArguments extends Record<string, unknown> {
@@ -79,7 +82,7 @@ export interface SettingArguments extends Record<string, unknown> {
   job_id?: string
 }
 export interface SettingToolDependencies extends Pick<PanelRoutesDependencies,
-  'T'|'recordVersionsFor'|'svc'|'RULE_TEXT_FIELDS'|'withImportLock'|'checkLegacyWorldbookWriteTarget'> {
+  'T'|'svc'|'RULE_TEXT_FIELDS'|'withImportLock'|'checkLegacyWorldbookWriteTarget'> {
   ctx: PanelRoutesDependencies['ctx'] & {
     tools: {register(tool: unknown): unknown}
     on(name:'agent/pre-step',handler:(payload:{agent?:HostAgent},next:()=>Promise<unknown>)=>Promise<unknown>): unknown

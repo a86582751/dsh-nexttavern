@@ -1,8 +1,10 @@
 /** Versioned schema opening facts. Shape/hash checks prove integrity only;
  * actual Source, Native history and private publication authority belong to Core. */
+import {isDeepStrictEqual} from 'node:util'
 import {recordSha256,sha256} from './roleplay-data.js'
 import {validateMvuEffectiveLoreSourceV1} from './roleplay-tavern-lore-edits-data.js'
-import {cloneSchemaValues,cloneSchemaDescriptorEnvelopeV4} from './tavern-mvu-schema-data.js'
+import {cloneSchemaValues,cloneSchemaDescriptorEnvelopeV4,schemaRecordSha256} from './tavern-mvu-schema-data.js'
+import {sealImmutableSchemaDescriptorV4} from './roleplay-mvu-schema-descriptor-data.js'
 import type {OpeningIntentIdentity,OpeningCatalog,OpeningSource,OpeningAppendResult,OpeningLookupResult,
   OpeningInitializationReceipt} from './roleplay-opening-selection.js'
 import type {MvuOpeningIdentity,MvuNativeOpeningReceipt} from './roleplay-mvu-initialization.js'
@@ -201,15 +203,19 @@ export const schemaOpeningCode=(value:unknown):string=>typeof value==='string'&&
 const hash=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
 const id=(value:unknown,max=128):value is string=>typeof value==='string'&&value.length<=max&&/^[A-Za-z0-9_-]+$/.test(value)
 const integer=(value:unknown,min=0):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=min&&!Object.is(value,-0)
-const same=(a:unknown,b:unknown)=>recordSha256(a)===recordSha256(b)
+const same=(a:unknown,b:unknown)=>a===b||schemaRecordSha256(a)===schemaRecordSha256(b)
 function fail():never {throw Error('SCHEMA_OPENING_RECORD_INVALID')}
 function exact(value:object,required:readonly string[],optional:readonly string[]=[]) {
   const keys=Object.keys(value)
   if(required.some(key=>!keys.includes(key))||keys.some(key=>!required.includes(key)&&!optional.includes(key)))fail()
 }
+// Only these exact immutable envelopes have the opening budget and an
+// owner-computed digest. Persisted records still pass both checks on read.
+const sealedOpenings=new WeakMap<object,string>()
 /** This envelope permits depth 72; shared execution envelopes deliberately cap
  * at 66. Values retain their original independent 1 MiB/depth bounds. */
 export function freezeMvuSchemaOpeningData<T>(input:T):T {
+  if(input&&typeof input==='object'&&sealedOpenings.has(input))return input
   const limit=MVU_SCHEMA_OPENING_BOUNDS
   let value:T
   try {
@@ -226,12 +232,16 @@ export function freezeMvuSchemaOpeningData<T>(input:T):T {
   return value
 }
 export function sealMvuSchemaOpeningFact<T extends object,K extends string>(body:T,field:K):T&Record<K,string> {
-  const value=freezeMvuSchemaOpeningData(body)
-  return freezeMvuSchemaOpeningData({...value,[field]:recordSha256(value)}) as T&Record<K,string>
+  try {
+    const value=sealImmutableSchemaDescriptorV4(body,field,MVU_SCHEMA_OPENING_BOUNDS)
+    sealedOpenings.set(value,field)
+    return value
+  }catch {fail()}
 }
 function fact(value:object,field:string) {
+  if(sealedOpenings.get(value)===field)return
   const {[field]:checksum,...body}=value as Record<string,unknown>
-  if(!hash(checksum)||recordSha256(body)!==checksum)fail()
+  if(!hash(checksum)||schemaRecordSha256(body)!==checksum)fail()
 }
 export function mvuSchemaOpeningIdentity(intent:OpeningIntentIdentity):MvuOpeningIdentity {
   return {sessionId:intent.sessionId,source:intent.source,operationId:intent.operationId,messageId:intent.messageId,
@@ -354,8 +364,17 @@ function inputFacts(value:Pick<MvuSchemaOpeningPreparation,'identity'|'authorSou
   if(swipe.length!==1||swipe[0]!.sourceSha256!==value.identity.sourceSha256
     ||swipe[0]!.sourcePointer!==value.identity.sourcePointer||swipe[0]!.renderedSha256!==value.identity.renderedSha256)fail()
 }
+// inputFacts verified the complete snapshot and initialization digests of
+// both owners. Use them here so embedded books are hashed only once per source.
+function checkOpeningInputs(plan:FrozenMvuOpeningInitializationV3,preparation:MvuSchemaOpeningPreparation) {
+  if(plan.preparationSha256!==preparation.preparationSha256||plan.authorSourceSha256!==preparation.authorSourceSha256
+    ||plan.sourceSnapshot.snapshotSha256!==preparation.sourceSnapshot.snapshotSha256
+    ||plan.initSource.initSourceSha256!==preparation.initSource.initSourceSha256
+    ||!same(plan.identity,preparation.identity)||!same(plan.birth,preparation.birth))fail()
+}
 const checkedPreparations=new WeakSet<MvuSchemaOpeningPreparation>()
 const checkedIntents=new WeakSet<OpeningIntentV5>()
+const checkedEvents=new WeakSet<MvuSchemaOpeningEventV2>()
 
 function checkOpeningPreparation(value:MvuSchemaOpeningPreparation):MvuSchemaOpeningPreparation {
   exact(value,['schemaVersion','encoding','identity','authorSourceSha256','sourceSnapshot','initSource','birth',
@@ -407,7 +426,11 @@ function executionPhasesV8(plan:FrozenMvuOpeningInitializationV8):void {
   if(!same(plan.execution,plan.phases.at(-1)!.execution))fail()
 }
 export function validateMvuSchemaOpeningPlan(input:unknown):FrozenMvuOpeningInitializationV3 {
-  const value=freezeMvuSchemaOpeningData(input) as FrozenMvuOpeningInitializationV3
+  return checkOpeningPlan(freezeMvuSchemaOpeningData(input) as FrozenMvuOpeningInitializationV3)
+}
+// A plan nested inside a detached opening already fits the same envelope.
+// The execution phase, value and identity checks still belong to this plan.
+function checkOpeningPlan(value:FrozenMvuOpeningInitializationV3) {
   exact(value,['schemaVersion','encoding','identity','selectedSwipeIdentity','authorSourceSha256','sourceSnapshot','initSource',
     'initialValuesSha256','birth','updateMessage','execution','values','valuesSha256','planSha256','host','server','phases','preparationSha256',
     'context','frontier'],['browser'])
@@ -429,7 +452,9 @@ export function validateMvuSchemaOpeningPlan(input:unknown):FrozenMvuOpeningInit
   return value
 }
 export function validateMvuSchemaNativeOpening(suppliedReceipt:MvuNativeOpeningReceipt,suppliedIntent:OpeningIntentV5):void {
-  const receipt=freezeMvuSchemaOpeningData(suppliedReceipt),intent=freezeMvuSchemaOpeningData(suppliedIntent)
+  checkNativeOpening(freezeMvuSchemaOpeningData(suppliedReceipt),freezeMvuSchemaOpeningData(suppliedIntent))
+}
+function checkNativeOpening(receipt:MvuNativeOpeningReceipt,intent:OpeningIntentV5) {
   exact(receipt,['sessionId','operationId','messageId','renderedSha256','turn','assistantSeq','turnStartSeq','turnEndSeq','messageVersion','flushed'])
   exact(receipt.messageVersion,['kind','eventSha256'])
   if(receipt.sessionId!==intent.sessionId||receipt.operationId!==intent.operationId||receipt.messageId!==intent.messageId
@@ -454,18 +479,16 @@ export function validateMvuSchemaOpeningIntent(input:OpeningIntentV5):OpeningInt
     ||value.rejectionCode!==undefined&&!['PROGRAMMATIC_IDENTITY_CONFLICT','PROGRAMMATIC_OPEN_TURN','PROGRAMMATIC_MISSING_SYSTEM_HEAD',
       'PROGRAMMATIC_UNATTRIBUTED_FAILURE','PROGRAMMATIC_INCOMPLETE_TURN'].includes(value.rejectionCode))fail()
   if(value.initialization) {
-    const plan=validateMvuSchemaOpeningPlan(value.initialization)
-    if(!same(plan.host,value.preparation.host)||plan.preparationSha256!==value.preparation.preparationSha256)fail()
-    for(const key of ['identity','authorSourceSha256','sourceSnapshot','initSource','birth'] as const) {
-      if(!same(plan[key],value.preparation[key]))fail()
-    }
+    const plan=checkOpeningPlan(value.initialization)
+    if(!same(plan.host,value.preparation.host))fail()
+    checkOpeningInputs(plan,value.preparation)
   }
   if(value.status==='preparing'&&(value.initialization!==undefined||value.committedTurn!==undefined||value.nativeReceipt!==undefined)
     ||value.status==='pending'&&(value.committedTurn!==undefined||value.nativeReceipt!==undefined)
     ||['pending','native-committed','completed'].includes(value.status)&&!value.initialization
     ||value.committedTurn!==undefined&&!integer(value.committedTurn,1)
     ||['native-committed','completed'].includes(value.status)&&value.committedTurn===undefined)fail()
-  if(value.nativeReceipt)validateMvuSchemaNativeOpening(value.nativeReceipt,value)
+  if(value.nativeReceipt)checkNativeOpening(value.nativeReceipt,value)
   if(value.status==='completed'&&(!value.nativeReceipt||!value.initializationReceipt))fail()
   if(value.initializationReceipt) {
     exact(value.initializationReceipt,['eventId','eventSha256','planSha256','valuesSha256','headSha256','headRevision'])
@@ -477,11 +500,17 @@ export function validateMvuSchemaOpeningIntent(input:OpeningIntentV5):OpeningInt
   checkedIntents.add(value)
   return value
 }
+export function mvuSchemaOpeningEventId(plan:FrozenMvuOpeningInitializationV3):string {
+  return sha256(`${plan.identity.sessionId}\0${plan.identity.operationId}\0${plan.planSha256}`)
+}
+function openingEventBody(plan:FrozenMvuOpeningInitializationV3,native:SchemaOpeningNative) {
+  return {schemaVersion:3 as const,encoding:'mvu-schema-opening-event-v3' as const,
+    eventId:mvuSchemaOpeningEventId(plan),revision:1 as const,
+    plan,native,executionSha256:recordSha256(plan.execution),valuesSha256:plan.valuesSha256}
+}
 export function mvuSchemaOpeningEvent(plan:FrozenMvuOpeningInitializationV3,supplied:SchemaOpeningNative|MvuNativeOpeningReceipt):MvuSchemaOpeningEventV2 {
   const native:SchemaOpeningNative='kind' in supplied?supplied:{kind:'copy',receipt:supplied}
-  return sealMvuSchemaOpeningFact({schemaVersion:3 as const,encoding:'mvu-schema-opening-event-v3' as const,
-    eventId:sha256(`${plan.identity.sessionId}\0${plan.identity.operationId}\0${plan.planSha256}`),revision:1 as const,
-    plan,native,executionSha256:recordSha256(plan.execution),valuesSha256:plan.valuesSha256},'eventSha256')
+  return sealMvuSchemaOpeningFact(openingEventBody(plan,native),'eventSha256')
 }
 export function mvuSchemaOpeningHead(event:MvuSchemaOpeningEventV2):MvuSchemaOpeningHeadV2 {
   return freezeMvuSchemaOpeningData({schemaVersion:3,encoding:'mvu-schema-opening-head-v3',sessionId:event.plan.identity.sessionId,
@@ -489,10 +518,11 @@ export function mvuSchemaOpeningHead(event:MvuSchemaOpeningEventV2):MvuSchemaOpe
     executionSha256:event.executionSha256,valuesSha256:event.valuesSha256})
 }
 export function validateMvuSchemaOpeningEvent(input:MvuSchemaOpeningEventV2):MvuSchemaOpeningEventV2 {
-  const event=freezeMvuSchemaOpeningData(input),plan=validateMvuSchemaOpeningPlan(event.plan)
+  if(checkedEvents.has(input))return input
+  const event=freezeMvuSchemaOpeningData(input),plan=checkOpeningPlan(event.plan)
   if(event.native.kind==='copy') {
     if(plan.birth.kind!=='copy')fail()
-    validateMvuSchemaNativeOpening(event.native.receipt,{...plan.identity,initialization:plan,
+    checkNativeOpening(event.native.receipt,{...plan.identity,initialization:plan,
       committedTurn:event.native.receipt.turn} as OpeningIntentV5)
   }else {
     if(plan.birth.kind!=='generated')fail()
@@ -506,7 +536,12 @@ export function validateMvuSchemaOpeningEvent(input:MvuSchemaOpeningEventV2):Mvu
       ||initialization.completionMarker.seq>=firstRequest.materialRef.seq
       ||plan.execution.dispatchMarker.seq<=receipt.turnEndRef.seq)fail()
   }
-  if(!same(event,mvuSchemaOpeningEvent(plan,event.native)))fail()
+  // Both nested objects are already this event's frozen DATA. Compare
+  // the remaining fields against the producer and hash the full body once.
+  const body=openingEventBody(plan,event.native)
+  if(!isDeepStrictEqual(event,{...body,eventSha256:event.eventSha256}))fail()
+  fact(event,'eventSha256')
+  checkedEvents.add(event)
   return event
 }
 export function validateMvuSchemaOpeningHead(input:MvuSchemaOpeningHeadV2):MvuSchemaOpeningHeadV2 {
@@ -523,20 +558,28 @@ export function validateSchemaOpeningRootFacts(input:SchemaOpeningRootFacts):Sch
     event=validateMvuSchemaOpeningEvent(root.event),head=validateMvuSchemaOpeningHead(root.head)
   if(root.intent.status!=='completed'||!same(root.plan,event.plan)||!same(root.native,event.native)||!same(head,mvuSchemaOpeningHead(event))
     ||!same(mvuSchemaOpeningIdentity(root.intent),preparation.identity))fail()
-  for(const key of ['identity','authorSourceSha256','sourceSnapshot','initSource','birth'] as const) {
-    if(!same(root.plan[key],preparation[key]))fail()
-  }
-  if(root.plan.preparationSha256!==preparation.preparationSha256)fail()
+  checkOpeningInputs(event.plan,preparation)
   return root
 }
-export function verifyMvuSchemaOpeningFacts(intent:OpeningIntentV5,event:MvuSchemaOpeningEventV2,head:MvuSchemaOpeningHeadV2):boolean {
+/** A copied opening is only usable with the same completed intent, Native
+ * receipt and head. Give the caller the detached facts that passed the join. */
+export function readMvuSchemaCopyOpeningFacts(intent:OpeningIntentV5,event:MvuSchemaOpeningEventV2,head:MvuSchemaOpeningHeadV2)
+    :SchemaOpeningRootFacts|undefined {
   try {
     const actual=validateMvuSchemaOpeningIntent(intent)
-    if(actual.status!=='completed'||!actual.initialization||!actual.nativeReceipt)return false
+    if(actual.status!=='completed'||!actual.initialization||!actual.nativeReceipt)return
     const stored=validateMvuSchemaOpeningEvent(event),storedHead=validateMvuSchemaOpeningHead(head)
-    const proposed=mvuSchemaOpeningEvent(actual.initialization,actual.nativeReceipt)
-    return same(stored,proposed)&&same(storedHead,mvuSchemaOpeningHead(proposed))&&same(actual.initializationReceipt,{
-      eventId:stored.eventId,eventSha256:stored.eventSha256,planSha256:storedHead.planSha256,
-      valuesSha256:storedHead.valuesSha256,headSha256:recordSha256(storedHead),headRevision:1})
-  } catch {return false}
+    // Both plans proved their full body digests above. The stored event
+    // also proved its derived identity, execution, values and event digest.
+    if(stored.plan.planSha256!==actual.initialization.planSha256
+      ||!same(stored.native,{kind:'copy',receipt:actual.nativeReceipt})
+      ||!same(storedHead,mvuSchemaOpeningHead(stored))||!same(actual.initializationReceipt,{
+        eventId:stored.eventId,eventSha256:stored.eventSha256,planSha256:storedHead.planSha256,
+        valuesSha256:storedHead.valuesSha256,headSha256:recordSha256(storedHead),headRevision:1}))return
+    return {intent:actual as SchemaOpeningRootFacts['intent'],preparation:actual.preparation,
+      plan:actual.initialization,native:stored.native,event:stored,head:storedHead}
+  } catch {return}
+}
+export function verifyMvuSchemaOpeningFacts(intent:OpeningIntentV5,event:MvuSchemaOpeningEventV2,head:MvuSchemaOpeningHeadV2):boolean {
+  return !!readMvuSchemaCopyOpeningFacts(intent,event,head)
 }

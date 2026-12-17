@@ -1,11 +1,12 @@
 /** Field ownership before rendering. Captured Source owns import/current-row
  * validity; this producer only partitions current author material for ST slots. */
 import {recordSha256,sha256} from './roleplay-data.js'
-import {projectStructuredImport,sourceDescriptor,spanText} from './roleplay-import-record.js'
+import {readTavernProjection} from './roleplay-tavern-lore-source.js'
+import {sourceDescriptor,spanText} from './roleplay-import-record.js'
 import {renderCards,renderCoreContributionV1} from './roleplay-author-contributions.js'
 import type {AuthorContributionPartV1,AuthorContributionRowV1} from './roleplay-author-contributions.js'
 import type {AuthorRecord} from './roleplay-author-context-types.js'
-import type {ImportRecord,SourceSpan} from './roleplay-import-types.js'
+import type {ImportSourceFields,SourceSpan} from './roleplay-import-types.js'
 import type {captureRoleplayTavernPromptSourceDataV1} from './roleplay-tavern-prompt-source.js'
 
 export type CommunityCardFieldV1='description'|'personality'|'scenario'|'persona'|'residual'
@@ -29,7 +30,7 @@ export interface CommunityCardMappingRequiredGroupV1 {
 type Captured=Extract<ReturnType<typeof captureRoleplayTavernPromptSourceDataV1>,{kind:'captured-data'}>
 
 /** Restore physical ST bytes only while the actual imported author row is unchanged. */
-export function projectCapturedStRuleTextV1(record:ImportRecord,data:Readonly<Record<string,unknown>>,
+export function projectCapturedStRuleTextV1(record:ImportSourceFields,data:Readonly<Record<string,unknown>>,
   row:AuthorRecord|undefined,rule:'style'|'narrative'|'reply'):string {
   const fields={style:['mes_example','rule-style'],narrative:['system_prompt','rule-narrative'],
     reply:['post_history_instructions','rule-reply']} as const
@@ -41,7 +42,7 @@ export function projectCapturedStRuleTextV1(record:ImportRecord,data:Readonly<Re
 }
 
 /** This reads the author's scene template, independently of the displayed opening choice. */
-export function projectCapturedStOpeningTextV1(record:ImportRecord,data:Readonly<Record<string,unknown>>,
+export function projectCapturedStOpeningTextV1(record:ImportSourceFields,data:Readonly<Record<string,unknown>>,
   scene:AuthorRecord|undefined):string {
   const text=String(scene?.text??'')
   if(scene?.importId!==record.importId)return text
@@ -78,14 +79,14 @@ const markers:Record<MarkerField,CommunityCardMarkerV1>={description:'charDescri
 const fieldNames:readonly CommunityCardFieldV1[]=['description','personality','scenario','persona','residual']
 const same=(left:unknown,right:unknown)=>recordSha256(left)===recordSha256(right)
 const escape=(value:string)=>value.replace(/~/g,'~0').replace(/\//g,'~1')
-const offsets=(record:ImportRecord,span:SourceSpan)=>({start:record.lineStarts[span.startLine-1]!,
+const offsets=(record:ImportSourceFields,span:SourceSpan)=>({start:record.lineStarts[span.startLine-1]!,
   end:span.endLine<record.lineCount?record.lineStarts[span.endLine]!:record.normalizedSource.length})
 
 /** The maintained projector labels each raw field immediately before its
  * payload. Those exact source spans, rather than prose matching, own the slot. */
 function sourceRegions(captured:CommunityPresetCardMaterialInputV1['captured']):Region[] {
   if(captured.decoded.format==='json-nexttavern-v1')return []
-  const projection=projectStructuredImport(captured.record,captured.decoded),regions:Region[]=[]
+  const projection=readTavernProjection(captured.record,captured.decoded),regions:Region[]=[]
   for(const field of ['description','personality','scenario'] as const){
     const raw=captured.decoded.data[field]
     if(raw===undefined||raw===null||raw==='')continue
@@ -96,7 +97,7 @@ function sourceRegions(captured:CommunityPresetCardMaterialInputV1['captured']):
   }
   return regions
 }
-function sourceSegments(record:ImportRecord,spans:readonly SourceSpan[],regions:readonly Region[]):Segment[] {
+function sourceSegments(record:ImportSourceFields,spans:readonly SourceSpan[],regions:readonly Region[]):Segment[] {
   const output:Segment[]=[]
   for(const span of [...spans].sort((a,b)=>a.startLine-b.startLine||a.endLine-b.endLine)){
     const {start,end}=offsets(record,span)

@@ -1,5 +1,6 @@
 /** Actual schema-opening execution and publication owner. Persisted records
  * describe an attempt; they cannot recreate this private Native/Source lease. */
+import {isDeepStrictEqual} from 'node:util'
 import {recordSha256} from './roleplay-data.js'
 import {recordsAtPrefix} from './roleplay-storage.js'
 import {pinnedCSchemaImportBindingsV4,pinnedNativeStateLoaderImportBindingsV4,
@@ -159,7 +160,7 @@ interface OwnedOpening {
   journalKeys:Set<string>
   phaseAssociations:AuthorHostAssociationV5[]
   workerEvidence?:object
-  recoveredUpdate?:AcceptedOpeningExecution
+  recoveredUpdate?:AcceptedOpeningExecution&{readonly publicationCut:number}
 }
 const same=(a:unknown,b:unknown)=>recordSha256(a)===recordSha256(b)
 const codeOf=(error:unknown)=>error instanceof Error&&/^[A-Z][A-Z0-9_]{0,95}$/.test(error.message)
@@ -354,9 +355,9 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
       if(boundary.stage==='publication') {
         if(!owner.inSource||sourceLeases.get(owner.session.id)!==owner)return false
         if(owner.generated) {
-          const closing=owner.generatedClosing,plan=owner.live?.plan??owner.recoveredUpdate?.plan
+          const closing=owner.generatedClosing,cut=owner.live?.plan.frontier.nativeCut??owner.recoveredUpdate?.publicationCut
           return !!closing&&!!boundary.dispatchMarker&&!!boundary.completionMarker
-            &&!!plan&&all.length===plan.frontier.nativeCut
+            &&all.length===cut
             &&same(closing.owner,owner.preparation.birth.kind==='generated'?owner.preparation.birth.owner:null)
         }
         const intent=retained(owner.preparation)
@@ -459,11 +460,9 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
     const cut=journal.capture(session.id,selector.realmEpoch,all.slice(0,selector.nativeCut),null,true)
     if(cut.kind!=='ready')fail(cut.code)
     if(cut.epoch.schemaVersion!==5)fail('AUTHOR_HOST_IMPLEMENTATION_CHANGED')
-    if(!same(combinedCompilationInputForProgram(cut.epoch.program),preparation.compilation)) {
-      fail('SCHEMA_ORIGINAL_SOURCE_CHANGED')
-    }
-    return {authorInput:combinedCompilationInputForProgram(cut.epoch.program),
-      ready:cut,frozen:cut.frozen,events:all}
+    const authorInput=combinedCompilationInputForProgram(cut.epoch.program)
+    if(!isDeepStrictEqual(authorInput,preparation.compilation))fail('SCHEMA_ORIGINAL_SOURCE_CHANGED')
+    return {authorInput,ready:cut,frozen:cut.frozen,events:all}
   }
   async function engine(preparation:MvuSchemaOpeningPreparation,tuple?:SchemaExecutorIdentityTuple) {
     if(disposed)fail('SCHEMA_RUNTIME_DISPOSED')
@@ -603,12 +602,16 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
           &&checkOwned(owner.scope,{stage:'publication',dispatchMarker:live.association.dispatchMarker,
             completionMarker:live.association.completionMarker}):
           recoveredOpeningCurrent(owner,completed)
-        if(!ownerCurrent(owner)||!current
-          ||!numericalRowsAllowed(owner,{event,head}))fail('SCHEMA_PERMISSION_REVOKED')
+        // checkOwned already checked the live owner under this Source lease.
+        if(!current||!numericalRowsAllowed(owner,{event,head}))fail('SCHEMA_PERMISSION_REVOKED')
         const prior=deps.status.get(key)
-        if(prior!==undefined&&!same(prior,value))fail('SCHEMA_OPENING_PUBLICATION_CONFLICT')
-        if(prior===undefined) {
-          try {await deps.status.put(key,value)}catch(error){if(!same(deps.status.get(key),value))throw error}
+        if(prior!==undefined) {
+          if(!same(prior,value))fail('SCHEMA_OPENING_PUBLICATION_CONFLICT')
+          continue
+        }
+        try {await deps.status.put(key,value)}catch(error) {
+          if(!same(deps.status.get(key),value))throw error
+          continue
         }
         if(!same(deps.status.get(key),value))fail('SCHEMA_OPENING_PUBLICATION_UNCONFIRMED')
       }
@@ -648,14 +651,14 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
     const first=initial.steps[0]!,input=first.step.frame.input,association=accepted.execution,
       output=first.step.output,load=initial.epoch.server.loadFrame
     if(output.kind!=='accepted'||input.schemaVersion!==4||input.phase!=='initialization'||input.base!==null
-      ||!same(combinedCompilationInputForProgram(initial.epoch.program),preparation.compilation)
+      ||!isDeepStrictEqual(combinedCompilationInputForProgram(initial.epoch.program),preparation.compilation)
       ||!same(first.dispatch.sourceNativeCut.anchor,preparation.selector.anchor)
       ||first.dispatch.sourceNativeCut.nativeCut!==cut.nativeCut
       ||first.dispatch.sourceNativeCut.nativePrefixSha256!==cut.nativePrefixSha256
       ||!same(input.values,parsed.values)||!same(input.context,parsed.context)
       ||!verifyMvuSchemaOpeningInitialization(initial,preparation,accepted)
       ||!same(openingAssociation(initial,0),association)
-      ||!same(load.material,owner.author.material)||!same(first.step.frame.material,load.material)
+      ||!isDeepStrictEqual(load.material,owner.author.material)||!isDeepStrictEqual(first.step.frame.material,load.material)
       ||!same(load.values,parsed.values)||!same(load.context,parsed.context)||load.ownerSessionId!==session.id
       ||load.sourceNativeCutSha256!==association.sourceNativeCutSha256
       ||first.step.frame.sourceNativeCutSha256!==load.sourceNativeCutSha256
@@ -705,7 +708,16 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
           :{values:output.values,context:output.context,finalizedMessage:input.update.message},
         association=openingAssociation(ready),plan=openingPlan(owner,association,output,input.update.message,ready,final)
       if(!readyAssociation(ready,plan,parsed))fail('SCHEMA_JOURNAL_UNPROVEN')
-      owner.recoveredUpdate={association,output,plan};owner.selector=mvuSchemaOpeningPhaseSelector(preparation,ready.steps.length-1)
+      // Agent disposal and resume can append inbox bookkeeping and a new seed
+      // boundary after the accepted update. They never advance its journal.
+      // Reject other effects and pin the live cut through both publication puts.
+      for(let seq=plan.frontier.nativeCut;seq<all.length;seq++) {
+        const row=all[seq]!
+        if(row.type==='agent/inbox/spliced')continue
+        if(row.type!=='session/end-seed'||Object.keys(row.data).length)fail('SCHEMA_PERMISSION_REVOKED')
+      }
+      owner.recoveredUpdate={association,output,plan,publicationCut:all.length}
+      owner.selector=mvuSchemaOpeningPhaseSelector(preparation,ready.steps.length-1)
       owner.scope={...owner.scope,sourceNativeCut:last.dispatch.sourceNativeCut,
         requestedStep:{eventId:last.step.eventId,frame:last.step.frame}}
     }
@@ -718,7 +730,7 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
     const preparedBrowser=browserPrograms.get(owner.author)
     if(preparedBrowser) {
       const {compiled}=await preparedBrowser
-      if(!same(combinedCompilationInputForProgram(compiled),preparation.compilation))fail('SCHEMA_SOURCE_CHANGED')
+      if(!isDeepStrictEqual(combinedCompilationInputForProgram(compiled),preparation.compilation))fail('SCHEMA_SOURCE_CHANGED')
       owner.compiledProgram=compiled
     }
     const {replay:driver}=await engine(preparation),parsed=compileSchemaMvuInitData(preparation.initSource)
@@ -1024,7 +1036,7 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
       if(!session||!deps.active(session))fail('SCHEMA_SESSION_INACTIVE')
       if(intent.status!=='completed')fail('SCHEMA_OPENING_NOT_COMPLETED')
       const history=events(session)
-      if(!verifyMvuSchemaInheritedOpeningFacts({intent:{...intent,status:'completed'},preparation:intent.preparation,
+      if(!verifyMvuSchemaInheritedOpeningFacts({intent:intent as SchemaOpeningRootFacts['intent'],preparation:intent.preparation,
         plan,native:event.native,event,head,events:history},
         {projectPrefix:deps.projectPrefix})||!sourceCurrent(intent.preparation))fail('SCHEMA_OPENING_RECORD_INVALID')
       const incarnation=deps.agent(session),stopSha256=recordSha256(incarnation?.lookupInputStop())
@@ -1043,9 +1055,9 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
       const {replay:driver}=await engine(intent.preparation,tuple)
       const frame=ready.steps[0]!.step.frame
       const loadCut=plan.phases[0].execution.sourceNativeCutSha256
-      if(!same(program.source.material,author.material)||!same(load.values,parsed.values)
+      if(!isDeepStrictEqual(program.source.material,author.material)||!same(load.values,parsed.values)
         ||!same(load.context,parsed.context)||!same(frame.input.values,parsed.values)||!same(frame.input.context,parsed.context)
-        ||!same(load.material,author.material)||!same(frame.material,author.material)
+        ||!isDeepStrictEqual(load.material,author.material)||!isDeepStrictEqual(frame.material,author.material)
         ||load.ownerSessionId!==session.id||frame.ownerSessionId!==session.id
         ||load.sourceNativeCutSha256!==loadCut
         ||frame.sourceNativeCutSha256!==loadCut

@@ -260,15 +260,18 @@ export function storyProseOmissions(text: string): readonly ReaderMvuDisplayRang
 
 /** An unresolved terminal exposes its authored update as inspectable text.
  * Structural markup locates the payload without accepting or executing it. */
-export function projectUnsettledReaderUpdates(text:string,code:string):{narrative:string;details:string} {
+export function projectUnsettledReaderUpdates(text:string,code:string,status:'unsettled'|'unavailable'='unsettled')
+    :{narrative:string;details:string} {
     const ranges=mvu196DisplayRanges(text,'stream');
+    if(!ranges.length)return {narrative:text,details:''};
+    const label=status==='unavailable'?'数值状态暂不可用':'数值更新未结算';
     const escape=(value:string)=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
         .replaceAll('"','&quot;').replaceAll("'",'&#39;');
     const narrative:string[]=[],details:string[]=[];
     let cursor=0;
     for(const range of ranges) {
         narrative.push(text.slice(cursor,range.start));
-        details.push('<details><summary>数值更新未结算 · <code>'+escape(code)+'</code></summary><pre>'
+        details.push('<details><summary>'+label+' · <code>'+escape(code)+'</code></summary><pre>'
             +escape(text.slice(range.start,range.end))+'</pre></details>');
         cursor=range.end;
     }

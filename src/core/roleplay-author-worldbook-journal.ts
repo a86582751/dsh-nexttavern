@@ -136,6 +136,9 @@ export function createAuthorWorldbookJournalV1<State,FoldPayload,Payload extends
     return parseEvent(raw,ref)
   }
   function parseEvent(raw:unknown,ref:AuthorWorldbookRefV1):AuthorWorldbookEventV1<Payload> {
+    return freezeAuthorWorldbookDataV1(eventData(raw,ref))
+  }
+  function eventData(raw:unknown,ref:AuthorWorldbookRefV1):AuthorWorldbookEventV1<Payload> {
     if(!raw||typeof raw!=='object')throw Error('AUTHOR_WORLDBOOK_HISTORY_MISSING')
     // Only this journal writes these immutable JSON rows. Admission detached
     // the input and recorded its digest before publishing the head.
@@ -143,7 +146,7 @@ export function createAuthorWorldbookJournalV1<State,FoldPayload,Payload extends
     if(event.schemaVersion!==1||event.encoding!=='author-worldbook-event-v1'
       ||recordSha256(event.owner)!==namespace||event.sha256!==ref.sha256
       ||operationKey(event.operationId)!==ref.key)throw Error('AUTHOR_WORLDBOOK_RECORD_INVALID')
-    return freezeAuthorWorldbookDataV1(event)
+    return event
   }
   function directoryEntry(event:AuthorWorldbookEventV1<Payload>,ref:AuthorWorldbookRefV1)
     :DirectoryEntry<FoldPayload>|undefined {
@@ -159,6 +162,13 @@ export function createAuthorWorldbookJournalV1<State,FoldPayload,Payload extends
       &&sameAuthorWorldbookRefV1(row.ref,ref))return row
   }
   function readFoldEvent(ref:AuthorWorldbookRefV1,fromPublished:boolean):FoldEvent<FoldPayload> {
+    // Content replay is a private synchronous fold. Only publication links
+    // and its final state escape. Explicit event reads still seal the whole row.
+    if(owner.kind==='book') {
+      const event=eventData(deps.table.get(ref.key),ref)
+      freezeAuthorWorldbookDataV1(event.previous)
+      return event
+    }
     const directory=readDirectory(ref)
     if(directory)return directory
     const event=readEvent(ref)
@@ -214,7 +224,7 @@ export function createAuthorWorldbookJournalV1<State,FoldPayload,Payload extends
   }
   function append(base:Index<State>,event:FoldEvent<FoldPayload>,ref:AuthorWorldbookRefV1) {
     if(event.revision!==base.revision+1)throw Error('AUTHOR_WORLDBOOK_HISTORY_INVALID')
-    return {head:ref,revision:event.revision,state:freezeAuthorWorldbookDataV1(apply(base.state,event.payload,ref)),
+    return {head:ref,revision:event.revision,state:apply(base.state,event.payload,ref),
       publication:{revision:event.revision,subject:historySubject?.(event.payload),previousRef:event.previous,
         ref,previous:base.publication}}
   }
@@ -240,13 +250,15 @@ export function createAuthorWorldbookJournalV1<State,FoldPayload,Payload extends
       }
     }
     base??=empty
-    for(const item of suffix.reverse()) {
+    while(suffix.length) {
+      const item=suffix.pop()!
       if('event' in item)base=append(base,item.event,item.ref)
       else {
         if(item.revision!==base.revision+1)throw Error('AUTHOR_WORLDBOOK_HISTORY_INVALID')
         base={...base,head:item.ref,revision:item.revision}
       }
     }
+    freezeAuthorWorldbookDataV1(base.state)
     // Retain full DATA only for a root explicitly requested by a frozen
     // consumer. Normal advancement retains a lightweight publication chain.
     if(retain&&ref)historical.set(ref.sha256,base)
@@ -365,9 +377,12 @@ export function createAuthorWorldbookJournalV1<State,FoldPayload,Payload extends
   }
   function prepareAccepted(current:Index<State>,event:AuthorWorldbookEventV1<Payload>,
     ref:AuthorWorldbookRefV1) {
-    if(!event.retirement)return append(current,event,ref)
-    const retiring=new Map(event.retirement.links.map(link=>[link.ref.key,link]))
-    return append(resolveAt(event.previous,false,retiring),event,ref)
+    const base=event.retirement
+      ?resolveAt(event.previous,false,new Map(event.retirement.links.map(link=>[link.ref.key,link])))
+      :current
+    const next=append(base,event,ref)
+    freezeAuthorWorldbookDataV1(next.state)
+    return next
   }
   function acceptedValue(published:AuthorWorldbookRefV1|null,retirement:AuthorWorldbookRefV1|null,
     pending?:AuthorWorldbookEventV1<Payload>):AcceptedHead<Payload> {

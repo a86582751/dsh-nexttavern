@@ -4,9 +4,9 @@
 import type {CombinedAuthorProgram,CombinedCompilationInput,AuthorExecutionPlan} from './tavern-author-combined-types.mjs'
 import type {MvuSchemaProgramV4} from './tavern-mvu-author-execution-types-v4.mjs'
 import type {MvuSchemaRunnerIdentity} from './tavern-mvu-schema-types.js'
-import type {MvuSchemaRealmLoadFrameV4,MvuSchemaTraceRequestedStepV4,MvuSchemaTraceEvaluationStepV4}
+import type {MvuSchemaRealmLoadFrameV4,MvuSchemaTraceEvaluationStepV4}
   from './tavern-mvu-schema-types-v4.js'
-import type {SourceNativeCutFacts,SchemaExecutionAnchor,SchemaJournalRef,SchemaNativeMarkerRef}
+import type {SourceNativeCutFacts,SchemaExecutionAnchor,SchemaJournalRef,SchemaNativeMarkerRef,SchemaJournalRequest}
   from './roleplay-mvu-schema-journal.js'
 import type {MvuSchemaOpeningPreparationFields} from './roleplay-mvu-schema-opening-types.js'
 import type {SchemaMvuInitDataSource} from './tavern-mvu-initvar.js'
@@ -75,7 +75,7 @@ export interface AuthorHostDispatchV5 extends AuthorHostRecordHeaderV5 {
   readonly combinedProgramSha256:string
   readonly serverProgramSha256:string
   readonly previousTailSha256:string
-  readonly requestedStep:MvuSchemaTraceRequestedStepV4
+  readonly requestedStep:SchemaJournalRequest
   readonly sourceNativeCut:SourceNativeCutFacts
 }
 export interface AuthorHostCompletionV5 extends AuthorHostRecordHeaderV5 {

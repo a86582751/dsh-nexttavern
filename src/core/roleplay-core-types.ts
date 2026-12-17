@@ -97,7 +97,7 @@ export type CoreContext = {
   userQuestions: {ask(input:{agent:NonNullable<import('./roleplay-task-tools-types.js').TaskToolExecution['agent']>;signal?:AbortSignal;questions:{id:string;question:string;header?:string;detail?:string;options?:{label:string;description:string}[]}[]}):Promise<{answers:{id:string;selected:string[];custom?:string}[]}>}
   sessions: {get(id: string): CoreSession | undefined; flush(session: BranchSession): Promise<boolean>;
     readonly messageProjections:readonly import('dsh-nexttavern-native-session').SessionMessageProjection[]}
-  agents?: {list(): readonly CoreAgent[]; get?(id:string):CoreAgent|undefined}
+  agents?: {list(): readonly CoreAgent[]; get(id:string):CoreAgent|undefined}
   sessionController: {
     registerOrdinaryForkPreparation(prepare:(reservation:import('./roleplay-branch-routes-types.js').ForkReservation)
       =>Promise<void|(()=>Promise<void>)>):()=>void

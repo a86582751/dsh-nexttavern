@@ -141,6 +141,7 @@ export function createRoleplayMvuStoryCompletion(deps:MvuStoryCompletionDependen
       return facts.kind==='committed'&&same(facts.settlement,settlement)
     },
     verifyConsumed(scope,plan,settlement) {
+      if(plan.kind==='schema-reference')return deps.schema?.verifyConsumed(scope,plan,settlement)===true
       if(plan.kind==='schema-numerical')return deps.schema?.verifyConsumed(scope,plan.plan,settlement)===true
       if(!verifyStored(scope,plan.kind==='numerical'?plan.intent:undefined,true))return false
       if(plan.kind==='management-transition')return same(settlement,plan.descriptor)

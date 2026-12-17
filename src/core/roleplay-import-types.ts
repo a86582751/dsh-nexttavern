@@ -124,6 +124,14 @@ export interface ImportRecord extends Record<string, unknown> {
   transaction?: ImportTransaction
   activation?: { transactionId: string; writeDigests: { tableName: string; key: string; sha256: string }[]; summary?: Record<string, unknown> }
 }
+/** Fields consumed after the import owner has verified the original row.
+ * Source data uses normalized spans and the actual row digest. The uploaded
+ * bytes and the execution JSON stay in the original record. */
+export type ImportSourceFields = Pick<ImportRecord,
+  'schemaVersion'|'sessionId'|'importId'|'mode'|'status'|'normalizer'|'rawSha256'|'normalizedSha256'|
+  'activation'|'activatedAt'|'fieldProof'|'assignments'|'normalizedSource'|'lineCount'|'lineStarts'> & {
+  readonly sourceEnvelope?:Pick<ImportSourceEnvelope,'format'>
+}
 export interface ImportTransaction {
   transactionId: string
   preparedAt: number
@@ -225,7 +233,7 @@ export interface CardImportDependencies {
   activeCardWorkflow(session: ImportSession): CardWorkflow | undefined
   assertCardWorkflow(session: ImportSession, record: unknown): void
   beginCardWorkflow(session: ImportSession, kind: string, sourceFile: string | null,
-    agent?: ImportExec['agent'], clientRequestId?: string, toolCallId?: string,mode?:'original'|'organized'): Promise<CardWorkflow>
+    agent?: ImportExec['agent'], clientRequestId?: string, toolCallId?: string,mode?:'original'|'organized'): Promise<import('./roleplay-card-workflow-types.js').CardWorkflowJob>
   resumeCardWorkflows(session: ImportSession, agent?: ImportExec['agent'], signal?: AbortSignal): Promise<unknown>
   cardWorkflowKey(id: string): string
   libraryFor(session: ImportSession): { archive(input: { name: string; type: string; bytes: Buffer; source: Record<string, unknown> }): Promise<ImportResource> }
@@ -236,5 +244,5 @@ export interface CardImportDependencies {
   ensureState(id: string): { importPending: Map<string, Promise<unknown>> }
   simpleTool(name: string, description: string, parameters: unknown, execute: (args: ImportArguments, exec: ImportExec) => unknown): unknown
   sessionOf(exec: ImportExec): Promise<ImportSession>
-  archiveImported(session: ImportSession, record: ImportRecord): Promise<ImportResource | null>
+  archiveImported(session: ImportSession, record: ImportRecord, mode?:'recover'): Promise<ImportResource | null>
 }

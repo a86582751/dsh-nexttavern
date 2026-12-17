@@ -336,10 +336,16 @@ for(const response of ['lost','rejected']) {
   assert.deepEqual(active.events.filter(e=>e[0]==='release'),[['release','source']])
 }
 for(const changed of [true,false]) {
-  const h=actionHarness((body,calls)=>({ok:true,job:{id:changed&&calls.length>1?'other':'job',state:calls.length===1?'running':'completed'}}))
-  if(changed)await assert.rejects(h.controller.runMaintenance('source','compact'),/状态已变化/)
-  else assert.equal((await h.controller.runMaintenance('source','compact')).state,'completed')
+  const h=actionHarness((body,calls)=>({ok:true,job:{id:changed&&calls.length>1?'other':'job',kind:'notes',
+    state:calls.length===1?'running':'completed'}}))
+  if(changed)await assert.rejects(h.controller.runMaintenance('source','notes'),/状态已变化/)
+  else assert.equal((await h.controller.runMaintenance('source','notes')).state,'completed')
   assert.equal(h.events.some(e=>e[0]==='invalidate'),!changed)
+}
+for(const [requested,active] of [['notes','status-rebuild'],['status-rebuild','notes']]) {
+  const h=actionHarness(()=>({ok:true,job:{id:'other',kind:active,state:'running'}}))
+  await assert.rejects(h.controller.runMaintenance('source',requested),/请稍后再试/)
+  assert.equal(h.events.some(e=>e[0]==='invalidate'),false,'a different maintenance job is not our completion')
 }
 console.log('conversation-actions=ok (idempotent registration, admission recovery, abort race, draft transfer, maintenance)')
 

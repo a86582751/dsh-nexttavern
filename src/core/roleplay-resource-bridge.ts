@@ -1,9 +1,19 @@
 import { realpathSync } from 'node:fs'
 import { resolve, extname, basename } from 'node:path'
 import { createTavernLibrary } from './tavern-library.js'
+import type {CardWorkflowJob} from './roleplay-card-workflow-types.js'
 import { sha256, isPathWithin } from './roleplay-data.js'
-import {libraryStableId,LIBRARY_NAME_LIMIT} from './tavern-library-input.js'
+import {libraryStableId,libraryArchiveName,libraryExportName as resourceName} from './tavern-library-input.js'
 import type { ResourceBridgeDependencies, ResourceSession, ResourceRecord } from './roleplay-resource-bridge-types.js'
+
+export const IMPORT_ARCHIVE_WARNING='设定已保存，资源入库待重试'
+
+// Cancelling the job stops its driver. It cannot undo the committed settings
+// or the missing archive. The retry owner still checks the active pointer.
+export function pendingArchiveImportId(job:Pick<CardWorkflowJob,'kind'|'status'|'result'>) {
+  if(job.kind==='card-import'&&(job.status==='failed'||job.status==='cancelled')&&!job.result?.resourceId)
+    return job.result?.importId
+}
 
 type ArchivedCardIdentity=ReturnType<ReturnType<typeof createTavernLibrary>['archivalIdentity']>
   & {originalFilename?:string;originalContentType?:string}
@@ -13,18 +23,6 @@ const originalMediaType=(extension:string)=>extension==='.png'?'image/png':exten
     ?'application/vnd.openxmlformats-officedocument.wordprocessingml.document':'text/markdown';
 const originalDownloadIdentity=(resource:ArchivedCardIdentity,filename?:string):ArchivedCardIdentity=>filename
   ?{...resource,originalFilename:filename,originalContentType:originalMediaType(extname(filename).toLowerCase())}:resource;
-
-/** Storage has a shorter name contract than native uploads and workspace files.
- * Keep the real name on the import; this deterministic name only labels bytes. */
-export function importedSourceArchiveName(filename:string):string {
-  const clean=filename.normalize('NFC').replace(/[\x00-\x1f<>:"/\\|?*]/g,'-').trim()
-  if(clean.length<=LIBRARY_NAME_LIMIT)return clean
-  const extension=extname(clean)
-  // Truncation must not leave half an emoji: download's RFC 5987 encoding
-  // requires valid Unicode even though the original name is stored separately.
-  const stem=clean.slice(0,LIBRARY_NAME_LIMIT-extension.length).replace(/[\uD800-\uDBFF]$/,'')
-  return `${stem}${extension}`
-}
 
 /** File imports use their workspace basename; library inputs use the archive's
  * name, because their physical object path is a storage identity, not a name. */
@@ -39,6 +37,21 @@ export function importedSourceName(session:ResourceSession,sourceFile:string,raw
   return resource.name
 }
 
+/** The exporter archives its known bytes directly. The workspace file is
+ * only a fallback for exports that have not reached the library yet. */
+export async function archiveCardExport(library: ReturnType<typeof createTavernLibrary>, sessionId: string,
+  record: ResourceRecord, resourceName: (title: unknown) => string, consumer: 'list' | 'publish') {
+  const exportId=record.exportId!
+  const id=`export-${exportId}`,source={sessionId,kind:'card-export',exportId}
+  const prior=await library.priorArchive(id,source,record.resultHash)
+  // listWithPending checks every current object once. A workflow publishing
+  // a recovered result has no later listing to do that on its behalf.
+  if(prior)return consumer==='publish'?library.metadata(prior).id:prior
+  const migrated=await library.migrate({id,name:resourceName(record.title??'角色卡'),type:'text/markdown',
+    path:record.file,source:{...source,sha256:record.resultHash}})
+  return migrated.ok?migrated.resource.id:undefined
+}
+
 export function createResourceBridge(deps: ResourceBridgeDependencies) {
   const { T } = deps
   const libraries = new Map<string, ReturnType<typeof createTavernLibrary>>()
@@ -47,8 +60,7 @@ export function createResourceBridge(deps: ResourceBridgeDependencies) {
     if(!libraries.has(workspace))libraries.set(workspace,createTavernLibrary({workspace,table:T.branch}))
     return libraries.get(workspace)!
   }
-  const resourceName=(name: unknown,extension='.md')=>`${String(name??'角色卡').normalize('NFC').replace(/[\x00-\x1f<>:"/\\|?*]/g,'-').replace(/[. ]+$/,'').slice(0,90)||'角色卡'}${extension}`
-  async function archiveImported(session: ResourceSession,record: ResourceRecord):Promise<ArchivedCardIdentity> {
+  async function archiveImported(session: ResourceSession,record: ResourceRecord,mode?:'recover'):Promise<ArchivedCardIdentity> {
     if(record.originalCardSource!==undefined)return originalCardResource(session,record)
     if(record.sourceEnvelope?.schemaVersion===2) {
       const resource=libraryFor(session).archivalIdentity(record.sourceEnvelope.transportResourceId)
@@ -56,19 +68,23 @@ export function createResourceBridge(deps: ResourceBridgeDependencies) {
         throw new Error('入库原卡来源不匹配')
       return originalDownloadIdentity(resource,typeof record.sourceFilename==='string'?record.sourceFilename:undefined)
     }
+    const library=libraryFor(session),id=`import-${record.importId}`
+    const source={sessionId:record.sessionId??session.id,kind:'card-import',importId:record.importId!}
+    if(mode==='recover') {
+      const prior=await library.priorArchive(id,source,record.rawSha256)
+      if(prior)return library.archivalIdentity(prior)
+    }
     const extension=record.sourceEnvelope?.extension??extname(record.sourceFile??'').toLowerCase()
     const bytes=record.sourceEnvelope?Buffer.from(record.sourceEnvelope.base64,'base64'):Buffer.from(record.rawSource!,'utf8')
     if(sha256(bytes)!==record.rawSha256)throw new Error('入库原卡哈希不匹配')
     const filename=typeof record.sourceFilename==='string'?record.sourceFilename
-      :record.sourceFile?importedSourceName(session,record.sourceFile,record.rawSha256!,libraryFor(session)):''
-    const physicalExtension=extname(filename)
-    const name=filename?(physicalExtension?filename.slice(0,-physicalExtension.length):filename):'角色卡'
+      :record.sourceFile?importedSourceName(session,record.sourceFile,record.rawSha256!,library):''
     const type=originalMediaType(extension)
-    const migrated=await libraryFor(session).migrate({id:`import-${record.importId}`,
-      name:filename?importedSourceArchiveName(filename):resourceName(name,physicalExtension||extension||'.md'),type,bytes,
-      source:{sessionId:record.sessionId??session.id,kind:'card-import',importId:record.importId,sha256:record.rawSha256}})
+    const migrated=await library.migrate({id,
+      name:filename?libraryArchiveName(filename):resourceName('角色卡',extension||'.md'),type,bytes,
+      source:{...source,sha256:record.rawSha256}})
     if(!migrated.ok)throw new Error('角色卡入库待重试')
-    return originalDownloadIdentity(libraryFor(session).archivalIdentity(migrated.resource.id!),filename)
+    return originalDownloadIdentity(library.archivalIdentity(migrated.resource.id!),filename)
   }
   async function originalCardResource(session: ResourceSession,record: ResourceRecord):Promise<ArchivedCardIdentity> {
     const original=record.originalCardSource
@@ -106,10 +122,17 @@ export function createResourceBridge(deps: ResourceBridgeDependencies) {
       }
     }
     for(const record of candidates()) {
-      if(record?.importId&&record.status==='active'&&record.workspaceRoot===workspace)try{await archiveImported(session,record)}catch{}
-      if(record?.exportId&&record.status==='completed'&&typeof record.file==='string'&&isPathWithin(workspace,resolve(record.file))) {
-        await library.migrate({id:`export-${record.exportId}`,name:resourceName(record.title??'角色卡'),type:'text/markdown',path:record.file,
-          source:{sessionId:record.branchId??session.id,kind:'card-export',exportId:record.exportId,sha256:record.resultHash}})
+      // Newer imports already point at a library object. Only inline
+      // originals and completed exports can require a migration on browse.
+      if(record?.importId && record.status==='active' && record.workspaceRoot===workspace
+        && record.originalCardSource===undefined && record.sourceEnvelope?.schemaVersion!==2) {
+        const source={sessionId:record.sessionId??session.id,kind:'card-import',importId:record.importId}
+        if(!await library.priorArchive(`import-${record.importId}`,source,record.rawSha256)) {
+          try { await archiveImported(session,record) } catch {}
+        }
+      }
+      if(record?.exportId && record.status==='completed' && typeof record.file==='string' && isPathWithin(workspace,resolve(record.file))) {
+        await archiveCardExport(library,record.branchId??session.id,record,resourceName,'list')
       }
     }
     return library

@@ -14,7 +14,7 @@ import {allocateAuthorWorldbookUidV1,authorWorldbookHelperEntriesV1,authorWorldb
   from './roleplay-author-worldbook-data.js'
 import {parseAuthorWorldbookFileV1} from './roleplay-worldbook-file.js'
 import {applyTavernLoreMembershipMutationV1,applyTavernLoreMemberFieldsV1,originalTavernLoreMembershipV1,
-  tavernLoreMemberIdentitySha256V1}
+  tavernLoreMemberKeyV1}
   from './roleplay-tavern-lore-membership.js'
 import {nativeNamedWorldbookEntryToWireV1} from './tavern-named-worldbook-data.js'
 import type {NativeNamedWorldbookEntryDataV1,WorldbookEntryWireV1} from './tavern-named-worldbook-data.js'
@@ -63,8 +63,8 @@ function contentState(membership:TavernLoreMembershipDataV1,bookData:ContentStat
 function applyContent(state:TavernLoreMembershipDataV1,payload:ContentPayload,ref:AuthorWorldbookRefV1) {
   if(payload.mutation.kind!=='update-entries')return applyTavernLoreMembershipMutationV1(state,payload.mutation,ref)
   if(!payload.mutation.entries.length)return state
-  const replacements=new Map(payload.mutation.entries.map(member=>[tavernLoreMemberIdentitySha256V1(member.identity),member]))
-  return {...state,members:state.members.map(member=>replacements.get(tavernLoreMemberIdentitySha256V1(member.identity))??member)}
+  const replacements=new Map(payload.mutation.entries.map(member=>[tavernLoreMemberKeyV1(member.identity),member]))
+  return {...state,members:state.members.map(member=>replacements.get(tavernLoreMemberKeyV1(member.identity))??member)}
 }
 function checkedName(name:string) {
   if(typeof name!=='string'||!name.length)throw Error('AUTHOR_WORLDBOOK_NAME_REQUIRED')

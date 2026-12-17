@@ -41,7 +41,8 @@ export function scriptLiteralsV1(source:string,position:string):EmbeddedSourceLi
 }
 
 export function htmlLiteralsV1(source:string,position:string):EmbeddedSourceLiteralV1[] {
-  if(!source.includes('<'))return []
+  // parse5 cannot synthesize a src attribute or a script tag from prose.
+  if(!source.includes('<')||!/src|script/i.test(source))return []
   const found:EmbeddedSourceLiteralV1[]=[]
   const fragment=parseFragment(source,{sourceCodeLocationInfo:true})
   const stack:DefaultTreeAdapterTypes.Node[]=[fragment]

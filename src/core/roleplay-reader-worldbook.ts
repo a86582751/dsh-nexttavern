@@ -1,12 +1,11 @@
 /** Reader lifecycle orchestration over one captured Source and visible Native
  * surface. The ordinary display pipeline stays between the two render phases. */
-import {recordSha256} from './roleplay-data.js'
 import {tavernEntryRendersInPhaseV1} from './roleplay-tavern-prompt-variables-data.js'
 import {projectTavernSourceRenderLoreV1} from './tavern-source-render-catalog.mjs'
 import {applyTavernPromptTransformsV1} from './tavern-prompt-transform.mjs'
 import {createReaderWorldbookTargetCaptureV1,createReaderWorldbookSharedCaptureV1} from './roleplay-reader-worldbook-context.js'
 import type {TavernLoreFrozenSettingsV1} from './tavern-lore-evaluator-types.mjs'
-import {selectReaderWorldbookEntriesV1} from './roleplay-reader-worldbook-entries.js'
+import {selectReaderWorldbookEntriesV1,type ReaderWorldbookEntrySelectionV1} from './roleplay-reader-worldbook-entries.js'
 import {renderReaderWorldbookPhaseV1} from './tavern-reader-worldbook-render.mjs'
 import {createRoleplayTavernInjectionRegistryV1} from './roleplay-tavern-injections.js'
 import {materializeTavernEjsJournal} from './roleplay-tavern-ejs-programs.js'
@@ -18,9 +17,10 @@ import type {TavernEjsReplayEngine,TavernEjsReplayRecord} from './tavern-templat
 import type {TavernSourceRenderCatalogV1} from './tavern-source-render-catalog.mjs'
 import type {ReaderRegexDocumentMessageV1,ReaderRegexDocumentReadFactsV1} from './reader-regex-document-types.mjs'
 import type {TavernPromptTransformInputV1} from './tavern-prompt-transform-types.mjs'
-import type {TavernEjsRuntime,TavernEjsRuntimeProgram} from './tavern-template-ejs-runtime-types.mjs'
+import {EJS_RUNTIME_POLICY,type TavernEjsRuntime,type TavernEjsRuntimeProgram,type TavernEjsRuntimeInput}
+  from './tavern-template-ejs-runtime-types.mjs'
 import type {AuthorNativeDiagnosticV1} from './author-native-helper-types.js'
-import type {ReaderWorldbookRenderResultV1,ReaderWorldbookRenderTargetV1,ReaderWorldbookRenderEntryV1}
+import type {ReaderWorldbookRenderInputV1,ReaderWorldbookRenderResultV1,ReaderWorldbookRenderTargetV1,ReaderWorldbookRenderEntryV1}
   from './tavern-reader-worldbook-render-types.mjs'
 import {bindReaderWorldbookDocumentsV1} from './reader-source-document-data.mjs'
 import type {ReaderDisplayRow,ReaderDisplayFragment} from './roleplay-reader-display.js'
@@ -99,7 +99,7 @@ export async function prepareReaderWorldbookV1(deps:Dependencies) {
       if(result.kind!=='transformed')throw Error(result.diagnostics[0]?.code??'READER_WORLDBOOK_CATALOG_UNAVAILABLE')
       return result.output
     }})
-  const loreSha256=recordSha256(lore),{worldInfoSettings}=deps,
+  const {worldInfoSettings}=deps,
     currentCharacterReference=deps.currentCharacterReference,
     shared=createReaderWorldbookSharedCaptureV1({source:catalog.source,snapshot:facts.data,lore,macros:deps.macros,
       rules:deps.helperRules,scriptOrder:deps.scriptOrder}),
@@ -108,7 +108,7 @@ export async function prepareReaderWorldbookV1(deps:Dependencies) {
     // no target in this Source's author chat and keeps its ordinary display.
     if(openingSeq!=null&&row.seq<openingSeq)return undefined
     const target=createReaderWorldbookTargetCaptureV1({source:catalog.source,snapshot:facts.data,row,
-      clockEpochMs:deps.clockEpochMs(row)!,lore,loreSha256,worldInfo,worldInfoSettings,
+      clockEpochMs:deps.clockEpochMs(row)!,lore,worldInfo,worldInfoSettings,
       macros:deps.macros,presetCatalog:facts.presetCatalog,rules:deps.helperRules,scriptOrder:deps.scriptOrder,
       currentCharacterReference,generationModel:deps.generationModel,shared})
     if(target.kind==='unsupported')diagnose(index,target.code)
@@ -161,6 +161,9 @@ export async function prepareReaderWorldbookV1(deps:Dependencies) {
   let runtime:Promise<TavernEjsRuntime>|undefined
   async function render(phase:'before'|'after',rows?:readonly {displayText:string}[]):Promise<ReaderWorldbookProjectionV1[]> {
     const projections:ReaderWorldbookProjectionV1[]=[]
+    const batch:{index:number;input:ReaderWorldbookRenderInputV1;reads:ReaderWorldbookEntrySelectionV1['reads']}[]=[]
+    // Selection may dispatch a bounded regex worker. Keep that lane serial.
+    // Only independent EJS realms share the existing actor budget.
     for(const [index,target] of targets.entries()) {
       if(target?.kind!=='captured')continue
       deps.assertCurrent()
@@ -170,29 +173,60 @@ export async function prepareReaderWorldbookV1(deps:Dependencies) {
           phase,displayText,authorsNoteDepth})
       for(const unsupported of selected.unsupported)diagnose(index,unsupported.code,unsupported.sourcePointer)
       if(!selected.entries.length)continue
-      const result=await renderReaderWorldbookPhaseV1(await (runtime??=deps.runtime()),{
-        capture:target.capture,target:target.target,entries:selected.entries,phase,displayText},signal,registry?{
-          consumer:'reader-regex-phase-v1',async retain(program,input){
-            if(!dynamic?.definitionFor)throw Error('READER_REGEX_DEFINITION_UNAVAILABLE')
-            const definition=dynamic.definitionFor({phase,target:target.target,entries:selected.entries,program:input.resource}),
-              id=deps.phaseId+':wi:'+readerProgramOrdinal++,record:TavernEjsReplayRecord={schemaVersion:1,
-                encoding:'ejs-host-full-replay-v1',consumer:input.consumer,engine:(await runtime!).identity,
-                capture:input.capture,resource:input.resource,creation:program.creation,phases:[],
-                ...program.creationReads?{creationReads:program.creationReads}:{}}
-            programs.set(id,program)
-            try{registry.acceptEjsCreation(id,record,definition,phase==='before'?'initial':'late-author')}
-            catch(error){programs.delete(id);throw error}
-          }}:undefined,deps.readCaptured?.(target.capture))
-      deps.assertCurrent()
-      if(!facts!.current())throw Error('READER_WORLDBOOK_SCOPE_CHANGED')
-      if(result.kind==='refused'){
-        if(registry){await dispose();throw Error(result.diagnostic.code)}
-        diagnose(index,result.diagnostic.code,result.diagnostic.sourcePointer)
-      }
-      else if(result.kind==='rendered')projections.push({row:index,result:{...result,
-        output:{...result.output,reads:[...selected.reads,...result.output.reads]}}})
+      batch.push({index,reads:selected.reads,input:{capture:target.capture,target:target.target,
+        entries:selected.entries,phase,displayText}})
+      if(batch.length===EJS_RUNTIME_POLICY.maxActors)await flush()
     }
+    if(batch.length)await flush()
     return projections
+
+    type PendingProgram={program:TavernEjsRuntimeProgram;input:TavernEjsRuntimeInput}
+    function publish(input:ReaderWorldbookRenderInputV1,engine:TavernEjsReplayEngine,
+      {program,input:creation}:PendingProgram) {
+      if(!dynamic?.definitionFor)throw Error('READER_REGEX_DEFINITION_UNAVAILABLE')
+      const definition=dynamic.definitionFor({phase,target:input.target,entries:input.entries,program:creation.resource}),
+        id=deps.phaseId+':wi:'+readerProgramOrdinal++,record:TavernEjsReplayRecord={schemaVersion:1,
+          encoding:'ejs-host-full-replay-v1',consumer:creation.consumer,engine,
+          capture:creation.capture,resource:creation.resource,creation:program.creation,phases:[],
+          ...program.creationReads?{creationReads:program.creationReads}:{}}
+      const registered=registry!.acceptEjsCreation(id,record,definition,phase==='before'?'initial':'late-author')
+      // HTML is the last callback consumer. Plain output and AFTER
+      // programs can release their realms with the rest of the batch.
+      if(!registered||phase==='after')return false
+      programs.set(id,program)
+      return true
+    }
+
+    async function flush() {
+      const producer=await (runtime??=deps.runtime())
+      const pending=new Map<number,PendingProgram>()
+      // All realms must finish handing off ownership even if an earlier row
+      // failed. Only this ordered fold may publish callbacks to the phase.
+      try {
+        const results=await Promise.allSettled(batch.map(async({index,input})=>
+          renderReaderWorldbookPhaseV1(producer,input,signal,registry?{
+            consumer:'reader-regex-phase-v1',
+            retain(program,input){pending.set(index,{program,input})},
+          }:undefined,deps.readCaptured?.(input.capture))))
+        deps.assertCurrent()
+        if(!facts!.current())throw Error('READER_WORLDBOOK_SCOPE_CHANGED')
+        for(const [ordinal,outcome] of results.entries()) {
+          if(outcome.status==='rejected')throw outcome.reason
+          const {index,input,reads}=batch[ordinal]!,result=outcome.value
+          if(result.kind==='refused') {
+            if(registry)throw Error(result.diagnostic.code)
+            diagnose(index,result.diagnostic.code,result.diagnostic.sourcePointer)
+          }else if(result.kind==='rendered') {
+            if(registry&&publish(input,producer.identity,pending.get(index)!))pending.delete(index)
+            projections.push({row:index,result:{...result,
+              output:{...result.output,reads:[...reads,...result.output.reads]}}})
+          }
+        }
+      }finally {
+        if(pending.size)await Promise.allSettled([...pending.values()].map(({program})=>program.dispose()))
+        batch.length=0
+      }
+    }
   }
   async function apply(phase:'message-before'|'message-html',row:number,text:string,fragmentIndex:number|null) {
     if(!registry)return text

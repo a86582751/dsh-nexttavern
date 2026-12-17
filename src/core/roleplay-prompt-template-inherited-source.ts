@@ -2,8 +2,6 @@
  * the actual child's Source/Native owners. It never rewrites a parent proof. */
 import {recordSha256} from './roleplay-data.js'
 import {compileTavernOpeningCandidates} from './tavern-card.js'
-import {assertImportRecordIntegrity,readStructuredImportDataV1} from './roleplay-import-record.js'
-import type {ImportRecord} from './roleplay-import-types.js'
 import {createRoleplayTavernLoreSourceV1,tavernLoreSourceCurrentIdentityV1} from './roleplay-tavern-lore-source.js'
 import {validateTavernSourceInheritanceDescriptorV1} from './roleplay-tavern-source-inheritance-data.js'
 import {inspectPromptTemplateCurrentRowsV1} from './roleplay-prompt-template-only-source.js'
@@ -174,8 +172,7 @@ export function createRoleplayPromptInheritedSourceV2(deps:PromptTemplateOnlySou
       if(capture.kind!=='captured-data'||!same(capture.source,input.childSource))fail('/child/source')
       const source=capture.source as TavernLoreSourceDataV1&{inheritance?:unknown}
       if(!same(source.inheritance,input.sourceInheritance))fail('/child/inheritance')
-      const record=capture.contributionInput.activeImport as ImportRecord
-      assertImportRecordIntegrity(record)
+      const {activeImport:record,rawDecoded:decoded}=capture.contributionInput
       const original=input.sourceInheritance.originalBinding,frozen=input.frozenOpening.intent
       const snapshot=frozen.schemaVersion===6?frozen.promptTemplateSourceProof.sourceSnapshot:frozen.absenceScopeProof!.sourceSnapshot
       const pointerMatches=original.legacyCopy
@@ -186,15 +183,12 @@ export function createRoleplayPromptInheritedSourceV2(deps:PromptTemplateOnlySou
         :same(snapshot.source.pointer,original.originalPointer)
       if(source.sourceRecordSessionId!==original.sourceRecordSessionId||record.importId!==original.importId
         ||record.rawSha256!==original.rawSha256||record.normalizedSha256!==original.normalizedSha256
-        ||recordSha256(record)!==original.importRecordRef.sha256||source.original.documentSha256!==original.documentSha256
+        ||source.original.importRecordRef.sha256!==original.importRecordRef.sha256||source.original.documentSha256!==original.documentSha256
         ||source.original.dataSha256!==original.dataSha256||recordSha256(record.activation)!==original.activationSha256
         ||snapshot.source.importId!==original.importId||snapshot.source.rawSha256!==original.rawSha256
         ||snapshot.source.normalizedSha256!==original.normalizedSha256||snapshot.source.transactionId!==original.transactionId
         ||snapshot.importRecordSha256!==original.importRecordRef.sha256||snapshot.coverageSha256!==original.coverageSha256
         ||!pointerMatches)fail('/original/binding')
-      const envelope=record.sourceEnvelope
-      if(!envelope)fail('/original/envelope')
-      const decoded=readStructuredImportDataV1(record).decoded
       const context=source.current.openingContext.context,candidates=compileTavernOpeningCandidates(decoded,context)
       const selected=candidates.find(candidate=>candidate.index===frozen.index)
       if(!selected||selected.sourcePointer!==frozen.sourcePointer||selected.sourceSha256!==frozen.sourceSha256

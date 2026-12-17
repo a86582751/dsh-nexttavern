@@ -178,8 +178,10 @@ function sealStorySnapshot(key:string,snapshot:MaterialRecordV1,prior:unknown) {
   const {injections,extensionFailures,...large}=payload,
     value:StorySnapshotBodyV1=Object.freeze({schemaVersion:1,encoding:'core-input-material-payload-v1',
       owner:roleplayMaterialPreparationJournalOwnerV1(snapshot),payload:Object.freeze(large)}),
-    body={key:roleplayStorySnapshotBodyKeyV1(key),sha256:recordSha256(value),value},
-    envelope=Object.freeze({...basis,payload:Object.freeze({injections,extensionFailures}),
+    body={key:roleplayStorySnapshotBodyKeyV1(key),sha256:recordSha256(value),value}
+  // Do not add optional keys that would disappear on a JSON round trip.
+  const envelope=Object.freeze({...basis,payload:Object.freeze({
+      ...injections!==undefined?{injections}:{},...extensionFailures!==undefined?{extensionFailures}:{}}),
       snapshotBody:Object.freeze({key:body.key,sha256:body.sha256,payloadOrder:Object.freeze(Object.keys(payload))})})
   return {value:envelope,ref:{key,sha256:recordSha256(envelope)},body}
 }

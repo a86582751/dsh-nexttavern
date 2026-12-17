@@ -5,7 +5,7 @@ import {types} from 'node:util'
 import {recordSha256,stableJson} from './roleplay-data.js'
 import {AUTHOR_NATIVE_MVU_HOOK_EVENTS} from './author-native-mvu-hook-types.js'
 import type {SessionHistoryReader,SessionHistoryCut} from './session-history.js'
-import {cloneSchemaDescriptorEnvelopeV4,cloneSchemaValues,schemaDescriptorEnvelopeSequenceClonerV4}
+import {cloneSchemaDescriptorEnvelopeV4,cloneSchemaValues,schemaDescriptorEnvelopeSequenceClonerV4,schemaRecordSha256}
   from './tavern-mvu-schema-data.js'
 import {validateSchemaProgramV4} from './tavern-mvu-schema-program-v4.js'
 import {validateCombinedAuthorProgram} from './tavern-author-combined-data.mjs'
@@ -27,7 +27,8 @@ import type {mvuSchemaMarkers,MvuSchemaEffectivePair,MvuSchemaEffectiveRevision,
   from 'dsh-nexttavern-session-format/mvu-schema-marker'
 import type {SessionEvent} from 'dsh-nexttavern-native-session'
 import type {MvuSchemaRunnerIdentity} from './tavern-mvu-schema-types.js'
-import type {MvuSchemaRealmLoadFrameV4,MvuSchemaTraceRequestedStepV4,MvuSchemaTraceEvaluationStepV4,
+import type {MvuJsonValue} from './tavern-mvu-initvar.js'
+import type {MvuSchemaRealmLoadFrameV4,MvuSchemaTraceFrameV4,MvuSchemaTraceEvaluationStepV4,
   MvuSchemaEvaluationInputV4,MvuSchemaGuestOutputV4,MvuSchemaOwnedPrefixV4,MvuSchemaTraceStepRecordV4}
   from './tavern-mvu-schema-types-v4.js'
 import type {MvuScopeReadFrameV1} from './tavern-mvu-scope-read-types.js'
@@ -61,6 +62,17 @@ interface EpochBody extends Header {
 export type SchemaServerEpochRecordV4=EpochBody&{
   encoding:'native-mvu-schema-epoch-v4';loadFrame:MvuSchemaRealmLoadFrameV4;program:MvuSchemaProgramV4}
 export type SchemaEpochRecord=SchemaServerEpochRecordV4|AuthorHostEpochV5
+// The epoch reference and material digest already belong to the dispatch.
+// Only the persisted frame can omit the document. The runner and receipts
+// always use the original ABI frame, including its material.
+type EpochFrameV1=Omit<MvuSchemaTraceFrameV4,'material'>&{
+  schemaVersion:1
+  encoding:'native-mvu-schema-epoch-frame-v1'
+}
+export interface SchemaJournalRequest {
+  eventId:string
+  frame:MvuSchemaTraceFrameV4|EpochFrameV1
+}
 interface DispatchBody extends Header {
   batchId:string
   ordinal:number
@@ -69,7 +81,7 @@ interface DispatchBody extends Header {
   sourceNativeCut:SourceNativeCutFacts
 }
 export type SchemaServerDispatchRecordV4=DispatchBody&{
-  encoding:'native-mvu-schema-dispatch-v4';requestedStep:MvuSchemaTraceRequestedStepV4}
+  encoding:'native-mvu-schema-dispatch-v4';requestedStep:SchemaJournalRequest}
 export type SchemaDispatchRecord=SchemaServerDispatchRecordV4|AuthorHostDispatchV5
 interface CompletionBody extends Header {
   batchId:string
@@ -188,7 +200,11 @@ export interface SchemaJournalBrowserFacts {
 export type SchemaJournalEntryFacts=SchemaJournalStepFacts|SchemaJournalBrowserFacts
 export const isSchemaBrowserFacts=(entry:SchemaJournalEntryFacts):entry is SchemaJournalBrowserFacts=>
   isSchemaBrowserDispatch(entry.dispatch)
+/** An execution can replay a frozen parent after its live table is gone.
+ * Keep the journal's existing address index out of the persisted cut. */
+export type InheritedScopeReader=(ref:MvuScopeObjectRefV2)=>MvuScopeReadObjectV2|undefined
 export interface LegacySchemaJournalReady {
+  readonly inheritedScope?:InheritedScopeReader
   kind:'ready'
   epoch:SchemaServerEpochRecordV4
   epochRef:SchemaJournalRef
@@ -302,7 +318,7 @@ function freezeJournalData<T>(input:T,clone:typeof cloneSchemaDescriptorEnvelope
 }
 export function sealSchemaJournalRecord<T extends {schemaVersion:1|2|3|4|5}>(body:T):T&{recordSha256:string} {
   const frozen=freezeSchemaJournalData(body)
-  return Object.freeze({...frozen,recordSha256:recordSha256(frozen)})
+  return Object.freeze({...frozen,recordSha256:schemaRecordSha256(frozen)})
 }
 export function validateSchemaAnchor(input:SchemaExecutionAnchor):void {
   if(!input||typeof input!=='object'||Array.isArray(input))fail('SCHEMA_ANCHOR_INVALID')
@@ -369,11 +385,32 @@ function loadFrame(value:SchemaRealmLoadFrame,scopeRef=false):void {
     if(ref.sourceNativeCutSha256!==value.sourceNativeCutSha256)fail('SCHEMA_SCOPE_BINDING_INVALID')
   }else scopeBinding(value.scopeReadFrame,value.ownerSessionId,value.sourceNativeCutSha256)
 }
-function requested(value:SchemaTraceRequestedStep,scopeRef=false):void {
+// A stable hash sorts object keys. Author scripts can observe key order,
+// including within arrays. Already shared immutable subtrees cost one identity
+// comparison. A different document must remain inline in this dispatch.
+export function sameSchemaMaterial(left:MvuJsonValue,right:MvuJsonValue):boolean {
+  if(left===right)return true
+  if(!left||!right||typeof left!=='object'||typeof right!=='object')return false
+  if(Array.isArray(left))return Array.isArray(right)&&left.length===right.length
+    &&left.every((item,index)=>sameSchemaMaterial(item,right[index]!))
+  if(Array.isArray(right))return false
+  const keys=Object.keys(left),other=Object.keys(right)
+  return keys.length===other.length&&keys.every((key,i)=>key===other[i]&&sameSchemaMaterial(left[key]!,right[key]!))
+}
+export function schemaJournalRequest(step:SchemaTraceRequestedStep,load:SchemaRealmLoadFrame):SchemaJournalRequest {
+  const {material,...frame}=step.frame
+  if(!sameSchemaMaterial(material,load.material))return step
+  return {eventId:step.eventId,frame:{schemaVersion:1,encoding:'native-mvu-schema-epoch-frame-v1',...frame}}
+}
+function requested(value:SchemaJournalRequest,scopeRef=false):void {
   exact(value,['eventId','frame'])
   if(typeof value.eventId!=='string'||!value.eventId.length||value.eventId.length>256)fail('SCHEMA_STEP_INVALID')
   const frame=value.frame
-  exact(frame,['ownerSessionId','sourceNativeCutSha256','material','input'])
+  if('material' in frame)exact(frame,['ownerSessionId','sourceNativeCutSha256','material','input'])
+  else {
+    exact(frame,['schemaVersion','encoding','ownerSessionId','sourceNativeCutSha256','input'])
+    if(frame.schemaVersion!==1||frame.encoding!=='native-mvu-schema-epoch-frame-v1')fail('SCHEMA_STEP_INVALID')
+  }
   if(!id(frame.ownerSessionId)||!hash(frame.sourceNativeCutSha256))fail('SCHEMA_STEP_INVALID')
   const input=frame.input
   const validated=validateSchemaEvaluationInputV4(input)
@@ -396,7 +433,7 @@ function validateClonedSchemaJournalRecord(row:SchemaJournalRecord):SchemaJourna
   const common=['schemaVersion','encoding','sessionId','realmEpoch','recordSha256']
   if(![4,5].includes(row.schemaVersion)||!id(row.sessionId)||!hash(row.realmEpoch)||!hash(row.recordSha256))fail('SCHEMA_JOURNAL_INVALID')
   const {recordSha256:checksum,...body}=row
-  if(recordSha256(body)!==checksum)fail('SCHEMA_JOURNAL_HASH_MISMATCH')
+  if(schemaRecordSha256(body)!==checksum)fail('SCHEMA_JOURNAL_HASH_MISMATCH')
   if(!row.encoding.endsWith(`-v${row.schemaVersion}`)&&!(row.schemaVersion===5&&scopeRefRecord(row))) {
     fail('SCHEMA_JOURNAL_VERSION_MISMATCH')
   }
@@ -418,7 +455,7 @@ function validateClonedSchemaJournalRecord(row:SchemaJournalRecord):SchemaJourna
       if(row.server.loadFrame.encoding!=='native-mvu-author-schema-realm-load-v4-scope-ref-v2') {
         validateSchemaScopeProgramFrameV4(program,row.server.loadFrame.scopeReadFrame,row.server.loadFrame,true)
       }
-      if(row.server.loadFrame.ownerSessionId!==row.sessionId||row.server.loadAnchorSha256!==recordSha256({
+      if(row.server.loadFrame.ownerSessionId!==row.sessionId||row.server.loadAnchorSha256!==schemaRecordSha256({
         programSha256:program.programSha256,realmEpoch:row.realmEpoch,loadFrame:row.server.loadFrame})) {
         fail('SCHEMA_LOAD_ANCHOR_INVALID')
       }
@@ -433,7 +470,7 @@ function validateClonedSchemaJournalRecord(row:SchemaJournalRecord):SchemaJourna
     if(row.loadFrame.encoding!=='native-mvu-author-schema-realm-load-v4-scope-ref-v2') {
       validateSchemaScopeProgramFrameV4(program,row.loadFrame.scopeReadFrame,row.loadFrame,true)
     }
-    if(row.loadFrame.ownerSessionId!==row.sessionId||row.loadAnchorSha256!==recordSha256({
+    if(row.loadFrame.ownerSessionId!==row.sessionId||row.loadAnchorSha256!==schemaRecordSha256({
       programSha256:row.program.programSha256,realmEpoch:row.realmEpoch,loadFrame:row.loadFrame}))fail('SCHEMA_LOAD_ANCHOR_INVALID')
   } else if(isDispatch(row)) {
     exact(row,[...common,'batchId','ordinal','epoch','previousTailSha256','requestedStep','sourceNativeCut',
@@ -447,7 +484,8 @@ function validateClonedSchemaJournalRecord(row:SchemaJournalRecord):SchemaJourna
       ||row.sourceNativeCut.sessionId!==row.sessionId||row.sourceNativeCut.ownerSessionId!==row.sessionId
       ||row.requestedStep.frame.ownerSessionId!==row.sessionId
       ||row.requestedStep.frame.sourceNativeCutSha256!==recordSha256(row.sourceNativeCut)
-      ||recordSha256(row.requestedStep.frame.material)!==row.sourceNativeCut.materialSha256)fail('SCHEMA_DISPATCH_INVALID')
+      ||'material' in row.requestedStep.frame
+        &&schemaRecordSha256(row.requestedStep.frame.material)!==row.sourceNativeCut.materialSha256)fail('SCHEMA_DISPATCH_INVALID')
     if(row.requestedStep.frame.input.scopeReadFrame
       &&row.requestedStep.frame.input.scopeReadFrame.source.sourceSnapshotSha256!==row.sourceNativeCut.sourceSnapshotSha256) {
       fail('SCHEMA_SCOPE_BINDING_INVALID')
@@ -708,7 +746,7 @@ function scopeLoad(epoch:SchemaEpochRecord,readScopeReferences?:SchemaJournalSco
   readScopeReferences(program,frame.scopeReadRef,{realmEpoch:epoch.realmEpoch,ownerSessionId:frame.ownerSessionId,
     sourceNativeCutSha256:frame.sourceNativeCutSha256,sourceSnapshotSha256:program.source.sourceSnapshotSha256},true)
 }
-type PendingJournalPair=Pick<SchemaJournalStepFacts,'dispatch'|'dispatchRef'|'dispatchMarker'>
+type PendingJournalPair=Pick<SchemaJournalStepFacts,'dispatch'|'dispatchRef'|'dispatchMarker'>&{frame:MvuSchemaTraceFrameV4}
 type PendingBrowserPair=Pick<SchemaJournalBrowserFacts,'dispatch'|'dispatchRef'|'dispatchMarker'>
 function joinBrowserDispatch(event:MvuSchemaEffectivePair['dispatch'],row:SchemaJournalRecord|undefined,
   context:JournalJoin,nativePrefix:string|undefined):PendingBrowserPair {
@@ -730,6 +768,14 @@ function joinBrowserCompletion(event:MvuSchemaEffectivePair['completion'],row:Sc
     ||event.data.completedTailSha256!==tail)fail('SCHEMA_BROWSER_COMPLETION_UNPROVEN')
   return Object.freeze({...pending,completion:row,completionRef:reference(row),
     completionMarker:{seq:event.seq,sha256:recordSha256(event)}})
+}
+function dispatchFrame(dispatch:SchemaDispatchRecord,load:SchemaRealmLoadFrame):MvuSchemaTraceFrameV4 {
+  const frame=dispatch.requestedStep.frame
+  if('material' in frame)return frame
+  const {material}=load
+  if(schemaRecordSha256(material)!==dispatch.sourceNativeCut.materialSha256)fail('SCHEMA_DISPATCH_INVALID')
+  const {ownerSessionId,sourceNativeCutSha256,input}=frame
+  return Object.freeze({ownerSessionId,sourceNativeCutSha256,material,input})
 }
 function joinDispatch(event:MvuSchemaEffectivePair['dispatch'],row:SchemaJournalRecord|undefined,
   context:JournalJoin,nativePrefix:string|undefined,seenEvent:boolean,inherited=false,
@@ -759,20 +805,22 @@ function joinDispatch(event:MvuSchemaEffectivePair['dispatch'],row:SchemaJournal
     if(!inherited)scopeProgram(epoch.program.serverProgram!,row.requestedStep.frame.input,
       {...row.requestedStep.frame,realmEpoch:row.realmEpoch,sourceSnapshotSha256:row.sourceNativeCut.sourceSnapshotSha256},readScopeReferences)
   }
-  return {dispatch:row,dispatchRef:reference(row),dispatchMarker:{seq:event.seq,sha256:recordSha256(event)}}
+  return {dispatch:row,dispatchRef:reference(row),dispatchMarker:{seq:event.seq,sha256:recordSha256(event)},
+    frame:dispatchFrame(row,execution.loadFrame)}
 }
 function joinCompletion(event:MvuSchemaEffectivePair['completion'],row:SchemaJournalRecord|undefined,
   pending:PendingJournalPair|undefined,context:JournalJoin,recordOwner?:SchemaJournalRecordOwner,
   inheritedStep?:SchemaJournalStepFacts):SchemaJournalStepFacts {
   if(!pending||!row||!isCompletion(row))fail('SCHEMA_COMPLETION_UNPROVEN')
-  const {epoch,ordinal,tail}=context,execution=schemaEpochExecution(epoch),marker=event.data,dispatch=pending.dispatch
+  const {epoch,ordinal,tail}=context,execution=schemaEpochExecution(epoch),marker=event.data
+  const {dispatch,frame,dispatchRef,dispatchMarker}=pending
   if(row.schemaVersion!==epoch.schemaVersion||scopeRefRecord(row)!==scopeRefRecord(epoch))fail('SCHEMA_JOURNAL_VERSION_MISMATCH')
   if(row.recordSha256!==marker.completionRecordSha256||!same(row.runner,execution.runner)||!same(row.dispatch,pending.dispatchRef)
     ||!same(row.dispatchMarker,pending.dispatchMarker)||marker.dispatchSeq!==pending.dispatchMarker.seq
     ||marker.dispatchRecordSha256!==dispatch.recordSha256||row.step.ordinal!==(context.executionOffset??0)+ordinal
     ||row.step.previousStepSha256!==tail||row.step.eventId!==dispatch.requestedStep.eventId
-    ||(!inheritedStep&&row.step.frameSha256!==(recordOwner?.dispatchFrameSha256?.(dispatch)
-      ??recordSha256(dispatch.requestedStep.frame)))
+    ||(!inheritedStep&&row.step.frameSha256!==(recordOwner?.dispatchFrameSha256?.(dispatch,frame)
+      ??schemaRecordSha256(frame)))
     ||marker.completedTailSha256!==row.step.stepSha256)fail('SCHEMA_COMPLETION_UNPROVEN')
   if(row.schemaVersion===5&&(epoch.schemaVersion!==5||row.combinedProgramSha256!==epoch.program.combinedProgramSha256
     ||row.serverProgramSha256!==epoch.program.serverProgram!.programSha256))fail('SCHEMA_COMPLETION_UNPROVEN')
@@ -780,13 +828,13 @@ function joinCompletion(event:MvuSchemaEffectivePair['completion'],row:SchemaJou
   if(inheritedStep)step=inheritedStep.step
   else {
     const {frameSha256:_frameHash,...receipt}=row.step
-    step={...receipt,frame:dispatch.requestedStep.frame} as SchemaTraceStepRecord
+    step={...receipt,frame} as SchemaTraceStepRecord
     assertSchemaGuestOutputBindingsV4(step.output,
       epoch.schemaVersion===5?epoch.program.serverProgram!:epoch.program,dispatch.requestedStep.frame.input)
-    if((recordOwner?.fullStepSha256?.(row,dispatch)
-      ??schemaJournalFullStepSha256(row,dispatch))!==step.stepSha256)fail('SCHEMA_COMPLETION_UNPROVEN')
+    if((recordOwner?.fullStepSha256?.(row,dispatch,frame)
+      ??schemaJournalFullStepSha256(row,dispatch,frame))!==step.stepSha256)fail('SCHEMA_COMPLETION_UNPROVEN')
   }
-  return {...pending,completion:row,completionRef:reference(row),step,
+  return {dispatch,dispatchRef,dispatchMarker,completion:row,completionRef:reference(row),step,
     completionMarker:{seq:event.seq,sha256:recordSha256(event)}}
 }
 function freezeStepFacts(step:SchemaJournalStepFacts):SchemaJournalStepFacts {
@@ -821,7 +869,8 @@ function captured(markers:typeof mvuSchemaMarkers,sessionId:string,realmEpoch:st
   recordOwner?:SchemaJournalRecordOwner,inherited?:SchemaJournalReady,
   readRevision?:(ref:SchemaJournalRef,markerSeq:number)=>unknown,
   nativePrefixesReader?:SessionHistoryReader['prefixes'],readScopeReferences?:SchemaJournalScopeReferences,
-  captureScopeObjects?:CaptureSchemaJournalScopeObjects,executionBaseline?:SchemaExecutionBaseline):SchemaJournalCapture {
+  captureScopeObjects?:CaptureSchemaJournalScopeObjects,executionBaseline?:SchemaExecutionBaseline,
+  inheritedScope?:InheritedScopeReader):SchemaJournalCapture {
   try {
     if(!id(sessionId)||!hash(realmEpoch))fail('SCHEMA_JOURNAL_LIMIT')
     const checked=input instanceof CheckedRows
@@ -937,6 +986,7 @@ function captured(markers:typeof mvuSchemaMarkers,sessionId:string,realmEpoch:st
     const ready:SchemaJournalReady=epoch.schemaVersion===5?{...common,epoch,hostProtocol:5 as const,
       serverTailSha256:tail,hostFrontierSha256:frontierSha256}:{...common,epoch,tailSha256:tail,frontierSha256}
     Object.defineProperty(ready,checkedJournalRows,{value:new CheckedRows(frozen.records)})
+    if(inheritedScope)Object.defineProperty(ready,'inheritedScope',{value:inheritedScope})
     if(epoch.schemaVersion===4||epoch.schemaVersion===5) {
       const execution=schemaEpochExecution(epoch)
       const ownedPrefix:MvuSchemaOwnedPrefixV4=Object.freeze({
@@ -979,9 +1029,10 @@ function journalFrontiers(epoch:SchemaJournalRef,entries:readonly SchemaJournalE
 }
 /** Exact stored receipt plus its dispatch frame. This DATA hash neither
  * proves a Native pair nor grants execution or publication permission. */
-export function schemaJournalFullStepSha256(completion:SchemaCompletionRecord,dispatch:SchemaDispatchRecord):string {
+export function schemaJournalFullStepSha256(completion:SchemaCompletionRecord,dispatch:SchemaDispatchRecord,
+  frame=dispatch.requestedStep.frame):string {
   const {frameSha256:_frameHash,stepSha256:_stepHash,...receipt}=completion.step
-  return recordSha256({...receipt,frame:dispatch.requestedStep.frame})
+  return schemaRecordSha256({...receipt,frame})
 }
 export interface SchemaJournalRecordOwner {
   /** One DATA codec for production inputs and actual stored rows. */
@@ -990,8 +1041,8 @@ export interface SchemaJournalRecordOwner {
   /** Immutable DATA already admitted at this exact status address and digest. */
   retained?(ref:SchemaJournalRef):SchemaJournalRecord|undefined
   /** Derived DATA from this owner's exact parsed row; Native joins stay in capture. */
-  dispatchFrameSha256?(record:SchemaDispatchRecord):string|undefined
-  fullStepSha256?(completion:SchemaCompletionRecord,dispatch:SchemaDispatchRecord):string|undefined
+  dispatchFrameSha256?(record:SchemaDispatchRecord,frame:MvuSchemaTraceFrameV4):string|undefined
+  fullStepSha256?(completion:SchemaCompletionRecord,dispatch:SchemaDispatchRecord,frame:MvuSchemaTraceFrameV4):string|undefined
 }
 export interface SchemaJournalClosedData<T> {
   readonly data:T
@@ -1013,6 +1064,7 @@ export interface SchemaJournalSequence<T> {
   range(start?:number,end?:number):IterableIterator<T>
 }
 export interface SchemaJournalLiveReady {
+  readonly inheritedScope?:InheritedScopeReader
   readonly kind:'ready'
   readonly epoch:SchemaEpochRecord
   readonly epochRef:SchemaJournalRef
@@ -1055,6 +1107,7 @@ function boundedLegacy(ready:SchemaJournalReady,owner:object):SchemaJournalLiveR
     serverTailSha256:schemaJournalServerTailSha256(ready),hostFrontierSha256:schemaJournalHostFrontierSha256(ready),
     steps:boundedSequence(ready.steps),entries:boundedSequence(ready.entries??ready.steps),
     ...ready.executionBaseline?{executionBaseline:ready.executionBaseline}:{},
+    ...ready.inheritedScope?{inheritedScope:ready.inheritedScope}:{},
     ...(ready.ownedPrefixV4?{ownedPrefixV4:ready.ownedPrefixV4}:{}),
     frontierAt(count:number){if(!integer(count)||count>ready.steps.length)fail('SCHEMA_JOURNAL_LIMIT');return frontiers.workers[count]!},
     entryFrontierAt:(count:number)=>frontiers.entries[count]!,
@@ -1103,7 +1156,7 @@ export function createRoleplayMvuSchemaJournal(deps:{table:SchemaJournalTable;ma
           ...(fresh.length?(deps.captureScopeObjects?.(fresh)??fail('SCHEMA_SCOPE_REFERENCE_UNPROVEN')):[])]
       return Object.freeze(objects)
     }
-    return {readScopeReferences,captureScopeObjects}
+    return {readScopeReferences,captureScopeObjects,inheritedScope:inherited?closed?.readObject:undefined}
   }
   function decode(key:string,row:unknown):SchemaJournalRecord|undefined {
     if(deps.recordOwner)return deps.recordOwner.read(key,row)
@@ -1402,6 +1455,7 @@ export function createRoleplayMvuSchemaJournal(deps:{table:SchemaJournalTable;ma
     return Object.freeze({kind:'ready' as const,epoch,epochRef,owner:cut.owner,nativeCut:cut.length,nativePrefixSha256,
       ...(epoch.schemaVersion===5?{hostProtocol:5 as const}:{}),
       serverTailSha256:tail,hostFrontierSha256:frontier,steps,entries,...baseline?{executionBaseline:baseline}:{},
+      ...scope.inheritedScope?{inheritedScope:scope.inheritedScope}:{},
       ...(ownedPrefix?{ownedPrefixV4:()=>ownedPrefix}:{}),
       frontierAt(selected:number){if(!integer(selected)||selected>count)fail('SCHEMA_JOURNAL_LIMIT');return frontiers[selected]!},
       entryFrontierAt:(selected:number)=>entryFrontiers[selected]!,entryFact:(index:number)=>entryFacts.at(index),
@@ -1526,7 +1580,7 @@ export function createRoleplayMvuSchemaJournal(deps:{table:SchemaJournalTable;ma
         new CheckedRows(rows),historical,deps.recordOwner,inherited??undefined,(ref,markerSeq)=>
           inherited&&markerSeq<inherited.frozen.nativeCut
             ?inheritedDescriptors?.get(ref.key):deps.table.get(ref.key),deps.nativeHistory?.prefixes,
-          scope.readScopeReferences,scope.captureScopeObjects,executionBaseline)
+          scope.readScopeReferences,scope.captureScopeObjects,executionBaseline,scope.inheritedScope)
     } catch(error) {return {kind:'blocked',code:codeOf(error)}}
   }
   function recutChecked(sessionId:string,realmEpoch:string,events:readonly SessionEvent[],

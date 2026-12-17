@@ -45,11 +45,11 @@ export interface TavernPromptMacroProjectorDependenciesV1 {
 export function createTavernPromptTextKernelV1(services:TavernPromptTextKernelServicesV1) {
   const legacyAliases=[['<USER>','user'],['<BOT>','char'],['<CHAR>','char'],
     ['<CHARIFNOTGROUP>','group'],['<GROUP>','group']] as const
-  /** Negative syntax test shares the literal alias grammar with execution. */
+  // Match the tags used by projection below without making a lowercase
+  // copy of a large HTML entry for each Reader target.
+  const aliasSyntax=new RegExp(legacyAliases.map(([pattern])=>pattern).join('|'),'i')
   function hasTavernPromptMacroSyntaxV1(text:string):boolean {
-    if(text.includes('{{'))return true
-    const lower=text.toLowerCase()
-    return legacyAliases.some(([pattern])=>lower.includes(pattern.toLowerCase()))
+    return text.includes('{{')||aliasSyntax.test(text)
   }
 
   function projectLegacyIdentityV1(text:string,names:TavernPromptNamesV1):string {

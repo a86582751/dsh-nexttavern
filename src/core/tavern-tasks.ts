@@ -98,6 +98,9 @@ export function createTavernTaskRecordOwner<T extends TavernTaskRecordTable>(tab
     return typeof value==='function'?value.bind(target):value
   }}),recoverTaskLocator,whenRecovered:()=>repairs}
 }
+// Both published and live jobs freeze the raw user input. Ignore the same
+// prompt fences when deriving either a task identity or a lookup hint.
+export const taskRequestUser=(user:unknown)=>String(user).replace(/(<\/?rp-content:)[0-9a-f]{36}(>)/g,'$1NONCE$2')
 const terminal = new Set(['completed','cancelled','stale','failed'])
 const privateCharacterTask = (kind:string) =>
   kind==='character'||kind==='character-perception'||kind==='character-offscreen'
@@ -114,16 +117,46 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
   const liveHistoricalResult=(session:S,job:TaskJob) => job.background===true && job.status==='running'
     && controllers.get(job.id)?.generation===job.generation && running.get(job.id)?.generation===job.generation
     && isHistoricalResultCurrent?.(session,job)
-  const validators=new Map<string,{spec:TaskSpec<S,A>;generation:string;validate:(value:unknown)=>unknown}>()
+  type Registration={
+    generation:string
+    format?:string
+    validate?:TaskSpec<S,A>['validate']
+    cardImport?:Pick<TaskSpec<S,A>,'agent'|'source'>
+  }
+  // An ordinary inline retry can submit without re-entering request(). Its
+  // callback belongs to the live Session, never to another instance with that id.
+  let registrations=new WeakMap<S,Map<string,Registration>>()
   const running=new Map<string,{generation:string;promise:Promise<unknown>}>(), controllers=new Map<string,TaskControl<S,A>>(), locks=new Map<string,Promise<unknown>>(), batches=new Map<string,Batch<S,A>>(), admissions=new Map<string,Admission<S,A>>(), holds=new Map<string,number>()
   // Character inputs and lifecycle remain private to their owner.
-  function* sessionRecords(session:S) {
-    for(const [,value] of activityRows(session.id,'tavern_job__',false)) {
+  function* sessionRecords(session:S,select?:Candidate) {
+    for(const [,value] of activityRows(session.id,'tavern_job__',false,select)) {
       const job=storedTask(value)
       if(job?.sessionId===session.id&&!privateCharacterTask(job.kind))yield job
     }
   }
   const list=(session:S)=>[...sessionRecords(session)].map(copy)
+  // Route projection only. Public responses never include the task inputs,
+  // so avoid copying large prompts merely to select a child or show progress.
+  function jobRows(session:S,scope?:'workflows'|{workflowId:string}):Readonly<StoredTask>[] {
+    if(!scope)return [...sessionRecords(session)]
+    const selected=(parent:unknown)=>scope==='workflows'?!!parent:parent===scope.workflowId
+    // A cold locator has no membership hint. Its body (and a plain table
+    // without change events) still decides which workflow owns this step.
+    const rows=sessionRecords(session,(_,row)=>selected(row.workflowId))
+    return [...rows].filter(job=>selected(taskObject(job.source)?.workflowId))
+  }
+  function completedStatus(session:S,input:{user:string},fixedHash:string) {
+    // Length only rules out unrelated jobs. The original id, including
+    // source, system and generation, still decides every hit.
+    const candidates=sessionRecords(session,(_,row)=>row.statusLength===null||row.statusLength===input.user.length)
+    const matches:StoredTask[]=[]
+    // A change to unselected lore can leave the prompt byte-identical.
+    // Its old task still belongs to a different fixed author context.
+    for(const job of candidates)if(job.kind==='status'&&job.status==='completed'
+      &&taskObject(job.source)?.fixedHash===fixedHash
+      &&taskHash({sessionId:session.id,kind:'status',source:job.source,input})===job.id)matches.push(job)
+    return copy(matches.sort((a,b)=>Number(a.createdAt??0)-Number(b.createdAt??0)||a.id.localeCompare(b.id))[0])
+  }
   const time=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)?value:null
   function recentBackgroundJobs(session:S) {
     return [...sessionRecords(session)].filter(job=>job.background===true)
@@ -139,9 +172,10 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
           failure:failure?{category:failure.category,label:failure.label,code:failure.code,status:failure.status}:null}
       })
   }
-  // Keep only ownership, order and activity in the index. The Domain still
-  // supplies current rows, and active callers skip completed history.
-  type JobMembership={order:number;active:boolean|undefined}
+  // The index never retains task bodies. Absent input on a completed
+  // Status record (null) still requires a full id comparison.
+  type JobMembership={order:number;active:boolean|undefined;statusLength?:number|null;workflowId?:string}
+  type Candidate=(key:string,row:JobMembership)=>boolean
   type ChildMembership={child:string;id:string;owner?:string}
   const positions=new Map<string,number>(),members=new Map<string,string>(),
     recordsBySession=new Map<string,Map<string,JobMembership>>()
@@ -191,15 +225,22 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
     // their owner and status participate in the shared activity index.
     const job=key.startsWith(cardWorkflowPrefix)?taskObject(value):storedTask(value)
     const owner=typeof job?.sessionId==='string'?job.sessionId:isTelemetryJob(value)?taskRecordOwner(value):undefined
-    indexAddress(key,owner,typeof job?.status==='string'?!terminal.has(job.status):false)
+    let statusLength:number|null|undefined
+    if(job?.kind==='status'&&job.status==='completed') {
+      const user=taskObject(job.input)?.user
+      statusLength=typeof user==='string'?taskRequestUser(user).length:null
+    }
+    const parent=taskObject(job?.source)?.workflowId
+    indexAddress(key,owner,typeof job?.status==='string'?!terminal.has(job.status):false,
+      statusLength,typeof parent==='string'?parent:undefined)
   }
-  function indexAddress(key:string,owner:string|undefined,active:boolean|undefined) {
+  function indexAddress(key:string,owner:string|undefined,active:boolean|undefined,statusLength?:number|null,workflowId?:string) {
     removeMember(key)
     if(!positions.has(key))positions.set(key,nextPosition++)
     if(!owner)return
     let keys=recordsBySession.get(owner)
     if(!keys)recordsBySession.set(owner,keys=new Map())
-    keys.set(key,{order:positions.get(key)!,active});members.set(key,owner)
+    keys.set(key,{order:positions.get(key)!,active,statusLength,workflowId});members.set(key,owner)
   }
   const stopObserving=observeRecords?.(change=>{
     if(change.table!=='branch'||!activityKey(change.key))return
@@ -255,7 +296,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       for(const child of taskLocatorChildren(table.get(locator)))addChildAddress(key,child)
     childrenReady=true
   }
-  function* activityRows(sessionId:string,recordPrefix?:string,activeOnly=true):IterableIterator<[string,unknown]> {
+  function* activityRows(sessionId:string,recordPrefix?:string,activeOnly=true,select?:Candidate):IterableIterator<[string,unknown]> {
     const matches=(key:string)=>recordPrefix===undefined?activityKey(key):key.startsWith(recordPrefix)
     if(!observeRecords||closed) {
       for(const row of recordPrefix===undefined?taskRows():table.entriesPrefix?.(recordPrefix)??table.entries()) {
@@ -264,7 +305,10 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       return
     }
     seedActivityIndex()
-    const rows=[...(recordsBySession.get(sessionId)??[])].filter(([key,row])=>matches(key)&&(!activeOnly||row.active!==false))
+    // Locators without a body have no hints until first read. Subsequent
+    // publications and deletions go through the same membership observer.
+    const rows=[...(recordsBySession.get(sessionId)??[])].filter(([key,row])=>matches(key)
+      &&(!activeOnly||row.active!==false)&&(!select||row.active===undefined||select(key,row)))
     rows.sort(([,left],[,right])=>left.order-right.order)
     for(const [key,row] of rows){
       const value=table.get(key)
@@ -276,7 +320,8 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
   }
   const telemetryRecords={
     all:()=>[...taskRows()].filter(([key])=>activityKey(key)).map(([,value])=>value).filter(isTelemetryJob),
-    byOwner:(sessionId:string):readonly TelemetryJob[]=>[...activityRows(sessionId,undefined,false)]
+    byOwner:(sessionId:string,child?:string):readonly TelemetryJob[]=>[...activityRows(sessionId,undefined,false,
+      child===undefined?undefined:key=>childMembers.get(key)?.child===child)]
       .map(([,value])=>value).filter(isTelemetryJob).filter(job=>taskRecordOwner(job)===sessionId),
     byChild:(child:string,readArchive:boolean)=>{
       if(!observeRecords||closed)return readArchive?telemetryRecords.all().filter(job=>job.childSessionId===child):[]
@@ -341,13 +386,13 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       const failure=taskFailureDetails(raw)
       if(failure.code==='INVALID_REQUEST') {
         const now=Date.now()
-        await table.put(keyOf(live.id),{...live,status:'failed',error:failure.label,failure,failedAt:now,updatedAt:now})
+        await saveOutcome(session,{...live,status:'failed',error:failure.label,failure,failedAt:now,updatedAt:now})
         throw Object.assign(new Error(failure.label),{failure})
       }
       const next={...live,generation:randomUUID(),execution:'inline',actualRoute:copy(live.main),status:'queued',
         fallback:{from:item.job.actualRoute,to:copy(live.main),at:Date.now(),reason:failure.category==='timeout'?'timeout':'failed',failure},error:`${failure.label}，已交回主循环`,updatedAt:Date.now()}
       await table.put(keyOf(live.id),next)
-      const registration=validators.get(live.id)
+      const registration=registrations.get(session)?.get(live.id)
       if(registration?.generation===live.generation)registration.generation=next.generation
       return failure
     })
@@ -507,9 +552,26 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
     if(control?.generation===item.job.generation)abortControl(session,item.job.id,control)
     item.reject(new InlinePending(item.job.id))
   }
-  async function cancelJob(session: S,id: string) {
-    const result=await lock(id,async()=>{const job=ownedRecord(session,id);if(job.status==='completed')return job
-      const next={...job,status:'cancelled',generation:job.kind==='author-dialog'?job.generation:randomUUID(),updatedAt:Date.now()};await table.put(keyOf(id),next);return next})
+  // Workflow retries go through their parent and spawn retries re-enter
+  // request(). Only a standalone inline retry still needs its live validator.
+  function canRetryInline(job:StoredTask) {
+    return job.execution==='inline'&&!taskObject(job.source)?.workflowId
+  }
+  async function saveOutcome(session:S,job:StoredTask,reason?:'superseded') {
+    // Replays consume the stored result. A failed put must still allow the
+    // same generation to submit with its original validator.
+    await table.put(keyOf(job.id),job)
+    if(job.status==='completed'||reason==='superseded'||terminal.has(job.status)&&!canRetryInline(job))
+      registrations.get(session)?.delete(job.id)
+  }
+  async function cancelJob(session: S,id: string,reason?:'superseded') {
+    const result=await lock(id,async()=>{
+      const job=ownedRecord(session,id)
+      if(job.status==='completed')return job
+      const next:StoredTask={...job,status:'cancelled',generation:job.kind==='author-dialog'?job.generation:randomUUID(),updatedAt:Date.now()}
+      await saveOutcome(session,next,reason)
+      return next
+    })
     const control=controllers.get(id)
     const sibling=abortControl(session,id,control)
     if(!control||sibling)admissions.get(id)?.reject(Object.assign(new Error('任务已取消或结果已失效'),{code:'TASK_CANCELLED'}))
@@ -528,18 +590,18 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       if (!await isCurrent(session,job)
         && !(job.status==='completed' && await isHistoricalResultCurrent?.(session,job))
         && !(fromNativeResult && await liveHistoricalResult(session,job))) {
-        await table.put(keyOf(id),{...job,status:'stale',updatedAt:Date.now()})
+        await saveOutcome(session,{...job,status:'stale',updatedAt:Date.now()})
         throw new Error('任务来源已变化，请按当前分支重建')
       }
       if (job.status==='completed') return copy(job.result)
-      const registration=validators.get(id)
+      const registration=registrations.get(session)?.get(id)
       if (!registration) throw new Error('任务尚未恢复来源校验，请先继续任务')
       let result
       try {
         // Spawn paths already decode JSON; parsing again would reinterpret string values.
-        const submitted=job.execution==='inline'&&registration.spec.format==='json'&&typeof value==='string'
-          ?JSON.parse(value):value
-        result=await registration.validate(copy(submitted))
+        const submitted=job.execution==='inline'&&registration.format==='json'&&typeof value==='string'
+          ?JSON.parse(value):copy(value)
+        result=registration.validate?await registration.validate(submitted):submitted
         if (result===undefined || result===null) throw new Error('任务结果没有通过校验')
       }catch(error){
         const failures=(job.validationFailures??0)+1
@@ -547,7 +609,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
           [{path:'result',rule:'result-contract',expected:'valid-result',actual:'invalid-result'}])
         const now=Date.now()
         const exhausted=job.validationFailurePolicy==='terminal'||failures>=3
-        await table.put(keyOf(id),{...job,validationFailures:failures,failure:rejected.failure,status:exhausted?'failed':job.status,
+        await saveOutcome(session,{...job,validationFailures:failures,failure:rejected.failure,status:exhausted?'failed':job.status,
           error:rejected.message,...(exhausted?{failedAt:now}:{}),updatedAt:now})
         throw new TaskValidationError(`${rejected.message}${exhausted?'；已保留检查点，请在酒馆管理中重试':'；请按 rp_task_read 中的结果契约修正，不要检查实现代码'}`,
           rejected.failure.issues as readonly unknown[],rejected.code)
@@ -572,7 +634,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         promptPlanSha256:String(taskObject(job.input?.authorDialog)?.promptSha256),resultSha256:resultHash,
         native:job.authorNativeResult!,
       }:undefined
-      await table.put(keyOf(id),{...job,status:'completed',result:copy(result),resultHash,
+      await saveOutcome(session,{...job,status:'completed',result:copy(result),resultHash,
         ...(authorDialogCompletion?{authorDialogCompletion}:{}),progress:{done:1,total:1},
         ...(rubyTaskCompletion?{rubyTaskCompletion}:{}),
         completedAt:Date.now(),updatedAt:Date.now(),error:null,failure:null,failedAt:null})
@@ -610,7 +672,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
           &&previous.kind!==kind)continue
       await lock(previous.id,async()=>{
         const live=owned(session,previous.id)
-        if((isolatedCompaction?!terminal.has(live.status):live.status==='running')&&!running.has(live.id))await table.put(keyOf(live.id),{
+        if((isolatedCompaction?!terminal.has(live.status):live.status==='running')&&!running.has(live.id))await saveOutcome(session,{
           ...live,status:'stale',generation:randomUUID(),supersededBy:id,
           recovery:isolatedCompaction?'compaction-new-snapshot':'runtime-restart-new-snapshot',updatedAt:Date.now(),
         })
@@ -686,12 +748,20 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         found={...found,allowedTools:copy(spec.tools??[])}
         await table.put(key,found)
       }
+      // Order admission and completion on the same task lock. Keep only the
+      // retry contract. Only import tools need the actual Agent and Session.
+      let active=registrations.get(session)
+      if(found.status==='completed')active?.delete(id)
+      else if(!terminal.has(found.status)||found.status==='failed'&&canRetryInline(found)&&!active?.has(id)) {
+        if(!active) {
+          active=new Map()
+          registrations.set(session,active)
+        }
+        active.set(id,{generation:found.generation,format:spec.format,validate:spec.validate,
+          ...(kind==='card-import'?{cardImport:{agent,source}}:{})})
+      }
       return found
     })
-    // The existing validator lifetime also retains the actual request owner.
-    // Inline tools consume this registration, never a phase label or pending
-    // workflow selected independently of the Native task that requested them.
-    validators.set(id,{spec,generation:job.generation,validate:spec.validate??(value=>value)})
     if(authorDialog&&job.authorNativeTerminal&&!job.authorEffectsTerminalRef) {
       const terminalRef=await spec.authorOwner?.terminal?.(job.authorNativeTerminal,new AbortController().signal)
       if(terminalRef)await lock(id,async()=>{
@@ -700,7 +770,11 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       })
     }
     if (!await isCurrent(session,job) && !(job.status==='completed' && await isHistoricalResultCurrent?.(session,job))) {
-      await lock(id,async()=>{await table.put(key,{...owned(session,id),status:'stale',updatedAt:Date.now()})})
+      await lock(id,async()=>{
+        const current=owned(session,id)
+        if(current.generation===job.generation&&current.status===job.status)
+          await saveOutcome(session,{...current,status:'stale',updatedAt:Date.now()})
+      })
       throw new Error('任务来源已变化')
     }
     if (job.status==='completed') {await spec.onAdmission?.(copy(job));return deliver(copy(job.result))}
@@ -879,7 +953,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
           terminalFailure=live.background===true||live.fallbackToMain===false||isolatedCompaction||independent
             ||failure.code==='INVALID_REQUEST'
           if(terminalFailure) {
-            await table.put(key,{...live,status:'failed',failure,error:failure.label,failedAt:Date.now(),updatedAt:Date.now()})
+            await saveOutcome(session,{...live,status:'failed',failure,error:failure.label,failedAt:Date.now(),updatedAt:Date.now()})
             return
           }
           await table.put(key,{...live,execution:'inline',actualRoute:copy(live.main),status:'queued',fallback:{from:job.actualRoute,to:copy(live.main),at:Date.now(),reason:failure.category==='timeout'?'timeout':'failed',failure},error:`${failure.label}，已交回主循环`,updatedAt:Date.now()})
@@ -902,19 +976,22 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
   }
   function resolveRegisteredCardImport(session:S,agent:A,reference:{taskId?:string;generation?:string;
     workflowId?:string;childSessionId?:string}) {
-    const matches=[...validators.entries()].filter(([id,registration])=>{
-      const spec=registration.spec,source=taskObject(spec.source)
-      if(spec.session!==session||spec.agent!==agent||spec.kind!=='card-import'||source?.workflowType!=='card')return false
+    const active=registrations.get(session)
+    const matches=[...active??[]].filter(([id,registration])=>{
+      const owner=registration.cardImport
+      if(!owner||owner.agent!==agent)return false
+      const source=taskObject(owner.source)
+      if(source?.workflowType!=='card')return false
       if(reference.taskId)return id===reference.taskId
       if(reference.workflowId)return source.workflowId===reference.workflowId
       const current=table.get(keyOf(id)) as StoredTask|undefined
       return !!current&&!terminal.has(current.status)
     })
     if(matches.length!==1)throw Error('CARD_IMPORT_TASK_OWNER_UNAVAILABLE')
-    const [id,registration]=matches[0]!,source=taskObject(registration.spec.source)!,generation=registration.generation
+    const [id,registration]=matches[0]!,source=taskObject(registration.cardImport!.source)!,generation=registration.generation
     const assertCurrent=()=>{
-      const current=validators.get(id),task=table.get(keyOf(id)) as TaskJob|undefined
-      if(task?.id!==id||task.sessionId!==session.id||current?.spec.session!==session||current.spec.agent!==agent
+      const current=registrations.get(session)?.get(id),task=table.get(keyOf(id)) as TaskJob|undefined
+      if(task?.id!==id||task.sessionId!==session.id||current?.cardImport?.agent!==agent
         ||current.generation!==generation||task.generation!==generation
         ||reference.generation!==undefined&&task.generation!==reference.generation
         ||terminal.has(task.status)||task.kind!=='card-import'
@@ -928,7 +1005,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
     }
     return {task:assertCurrent(),assertCurrent}
   }
-  return {list,recentBackgroundJobs,request,submit,holdBatch,resolveRegisteredCardImport,telemetryRecords,
+  return {list,jobRows,completedStatus,recentBackgroundJobs,request,submit,holdBatch,resolveRegisteredCardImport,telemetryRecords,
     async recordAuthorGenerationEffects(session:S,id:string,generation:string,
       progress:import('dsh-nexttavern-session-format').AuthorGenerationEffectsProgressV1,
       terminalRef?:import('dsh-nexttavern-session-format').AuthorGenerationEffectsRefV1) {
@@ -952,7 +1029,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       const job=storedTask(table.get(keyOf(id)))
       return job?.id===id&&job.sessionId===session.id&&!privateCharacterTask(job.kind)?job:undefined
     },
-    dispose(){closed=true;stopObserving?.();positions.clear();members.clear();recordsBySession.clear()
+    dispose(){closed=true;stopObserving?.();registrations=new WeakMap();positions.clear();members.clear();recordsBySession.clear()
       childMembers.clear();recordsByChild.clear();compactLocators.clear();childObservers.clear()},
     activity:(session: S,includePrivate=true)=>activeRecords(session,false).flatMap(j=>
       (includePrivate||!privateCharacterTask(j.kind))&&['queued','running'].includes(j.status)
@@ -961,15 +1038,23 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       for(const job of activeRecords(session,true))if(!await isCurrent(session,job)
         && !await liveHistoricalResult(session,owned(session,job.id))) {
         const admission=admissions.get(job.id),control=controllers.get(job.id)
-        await lock(job.id,async()=>{const live=ownedRecord(session,job.id);if(!terminal.has(live.status))await table.put(keyOf(job.id),{
-          ...live,status:'stale',generation:live.kind==='author-dialog'?live.generation:randomUUID(),updatedAt:Date.now()})})
+        await lock(job.id,async()=>{
+          const live=ownedRecord(session,job.id)
+          if(live.generation===job.generation&&!terminal.has(live.status))await saveOutcome(session,{
+            ...live,status:'stale',generation:live.kind==='author-dialog'?live.generation:randomUUID(),updatedAt:Date.now()})
+        })
         if(control?.generation===job.generation)abortControl(session,job.id,control)
         if(admission&&admission.generation===job.generation)admission.reject(new Error('任务来源已变化'))
       }
     },
     async fail(session: S,id: string,error: unknown) {
-      return lock(id,async()=>{const job=publicRecord(session,id);if(terminal.has(job.status))return job
-        const next={...job,status:'failed',error:String(error),failure:taskFailureDetails(error),failedAt:Date.now(),updatedAt:Date.now()};await table.put(keyOf(id),next);return next})
+      return lock(id,async()=>{
+        const job=publicRecord(session,id)
+        if(terminal.has(job.status))return job
+        const next:StoredTask={...job,status:'failed',error:String(error),failure:taskFailureDetails(error),failedAt:Date.now(),updatedAt:Date.now()}
+        await saveOutcome(session,next)
+        return next
+      })
     },
     async rejectInlineRequest(session:S,tasks:readonly {id:string;generation:string}[],error:unknown) {
       const failure=taskFailureDetails(error)
@@ -979,7 +1064,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         if(job?.sessionId!==session.id||job.generation!==generation||job.execution!=='inline'
           ||terminal.has(job.status))return
         const now=Date.now()
-        await table.put(keyOf(id),{...job,status:'failed',error:failure.label,failure,failedAt:now,updatedAt:now})
+        await saveOutcome(session,{...job,status:'failed',error:failure.label,failure,failedAt:now,updatedAt:now})
       })))
     },
     read(session: S,id: string,offset=0,maxChars=64000) {
@@ -991,7 +1076,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       return {id:job.id,generation:job.generation,kind:job.kind,branchId:job.branchId,sourceHash:job.sourceHash,offset:start,text:text.slice(start,end),nextOffset:end<text.length?end:null,totalChars:text.length,
         failure:taskValidationFailure(job),validationFailures:job.validationFailures??0,remainingValidationAttempts:Math.max(0,3-(job.validationFailures??0))}
     },
-    async cancel(session:S,id:string) {publicRecord(session,id);return cancelJob(session,id)},
+    async cancel(session:S,id:string,reason?:'superseded') {publicRecord(session,id);return cancelJob(session,id,reason)},
     async retry(session: S,id: string) {
       const result=await lock(id,async()=>{const job=publicRecord(session,id)
         if(job.status==='completed')return job
@@ -999,7 +1084,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         if(!await isCurrent(session,job))throw new Error('来源已变化，需要新快照')
         const next={...job,status:'queued',generation:randomUUID(),validationFailures:0,error:null,failure:null,failedAt:null,updatedAt:Date.now()}
         await table.put(keyOf(id),next)
-        const registration=validators.get(id)
+        const registration=registrations.get(session)?.get(id)
         if(registration&&registration.generation===job.generation)registration.generation=next.generation
         return next})
       if(result.status!=='completed') {

@@ -1,13 +1,13 @@
 import {Worker,MessageChannel,type MessagePort} from 'node:worker_threads'
 import type {TavernEjsCapturedReadOwnerV1} from './tavern-template-ejs-host-types.mjs'
-import {cloneSchemaData} from './tavern-mvu-schema-data.js'
+import {cloneSchemaData,createSchemaPacketBatch} from './tavern-mvu-schema-data.js'
 import {TEMPLATE_LIMITS_V1} from './tavern-template-data.mjs'
 import {EJS_RUNTIME_POLICY} from './tavern-template-ejs-runtime-types.mjs'
 import type {TavernEjsRuntime,TavernEjsRuntimeProgram,TavernEjsRuntimeIdentity,TavernEjsRuntimeInventory,
   EjsWorkerStart,EjsWorkerProgramStart,EjsWorkerProgramCommand,EjsWorkerCommand,EjsWorkerReply,EjsWorkerReadRequest,EjsWorkerReadReply}
   from './tavern-template-ejs-runtime-types.mjs'
 
-interface Resident {id:number;retired:boolean;disposal?:Promise<void>}
+interface Resident {id:number;retired:boolean;created?:true;disposal?:Promise<void>}
 interface Actor {
   residents:Map<number,Resident>
   retired:boolean
@@ -23,6 +23,7 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
   current():TavernEjsRuntimeInventory;assertExecutionAllowed():void}):TavernEjsRuntime {
   let disposed=false,nextProgramId=0
   const actors=new Set<Actor>()
+  let preparePacket:ReturnType<typeof createSchemaPacketBatch>|undefined
   const check=()=>{
     if(disposed)throw Error('TEMPLATE_EJS_RUNTIME_DISPOSED')
     deps.assertExecutionAllowed();return deps.current()
@@ -67,7 +68,13 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
         const id=++nextId
         let timer:ReturnType<typeof setTimeout>|undefined
         const reply=new Promise<EjsWorkerReply>((resolve,reject)=>{
-          const abort=()=>{void actor.retire(Error('TEMPLATE_CANCELLED'))}
+          const abort=()=>{
+            const reason=Error('TEMPLATE_CANCELLED')
+            // Only a command already executing guest code needs a hard stop.
+            // An unposted request has no effects and must not kill its peers.
+            if(active?.id===id)void actor.retire(reason)
+            else pending.get(id)?.reject(reason)
+          }
           const clear=()=>{
             clearTimeout(timer);signal?.removeEventListener('abort',abort);pending.delete(id)
             if(active?.id===id)releaseActive()
@@ -132,13 +139,20 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
         // retires only its realm; active cancellation still stops the Worker.
         waiter.resident.retired=true
         waiter.reject(error);residents.delete(reply.programId)
-      }else waiter.resolve(reply)
+      }else {
+        if(reply.kind==='created')waiter.resident.created=true
+        waiter.resolve(reply)
+      }
     })
     worker.once('error',()=>{void actor.retire(Error('TEMPLATE_WORKER_ERROR'))})
     worker.once('exit',()=>{void actor.retire(Error('TEMPLATE_WORKER_EXIT'))})
     return actor
   }
   async function reserve(resident:Resident):Promise<Actor> {
+    // A Reader batch detaches all inputs in the calling stack. Start cold
+    // workers after that work, so a sibling's synchronous copy cannot consume
+    // another worker's boot deadline while its ready message is waiting.
+    await Promise.resolve()
     for(;;) {
       check()
       const available=[...actors].filter(actor=>!actor.retired)
@@ -150,13 +164,7 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
       await Promise.race([...actors].map(actor=>actor.termination!))
     }
   }
-  async function start(start:EjsWorkerProgramStart,signal?:AbortSignal,readCaptured?:TavernEjsCapturedReadOwnerV1):Promise<TavernEjsRuntimeProgram> {
-    check();signal?.throwIfAborted()
-    // Detach caller-owned history before the first await. Worker replay owns
-    // the complete journal budget and verification. Execution input bounds
-    // apply to individual prepare/invoke packets.
-    const data=start.kind==='restore'?structuredClone(start):cloneSchemaData(start,
-      TEMPLATE_LIMITS_V1.workerInputBytes,{nodes:TEMPLATE_LIMITS_V1.workerInputNodes,depth:TEMPLATE_LIMITS_V1.workerInputDepth})
+  async function start(data:EjsWorkerProgramStart,signal?:AbortSignal,readCaptured?:TavernEjsCapturedReadOwnerV1):Promise<TavernEjsRuntimeProgram> {
     const resident:Resident={id:++nextProgramId,retired:false},actor=await reserve(resident)
     const close=():Promise<void>=>{
       if(resident.disposal)return resident.disposal
@@ -169,7 +177,7 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
       return resident.disposal
     }
     try {
-      const created=await actor.request(resident,data as EjsWorkerProgramStart,signal,readCaptured)
+      const created=await actor.request(resident,data,signal,readCaptured)
       if(created.kind!=='created')throw Error('TEMPLATE_EJS_WORKER_PROTOCOL')
       return {creation:created.creation,creationReads:created.creationReads,dispose:close,
         async invoke(operationId,action,capture,signal,readCaptured) {
@@ -184,7 +192,13 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
           if(reply.kind!=='checkpoint')throw Error('TEMPLATE_EJS_WORKER_PROTOCOL')
           return reply.record
         }}
-    }catch(error){await close();throw error}
+    }catch(error){
+      // An unstarted command reserved capacity but has no Worker realm.
+      // Queuing its disposal behind an unrelated read would block cancellation.
+      if(resident.created||actor.retired)await close()
+      else actor.residents.delete(resident.id)
+      throw error
+    }
   }
   return {identity:deps.identity,current:deps.current,
     checkCurrentSync(callback){check();callback();check()},
@@ -199,6 +213,27 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
         return reply.output
       }finally{actor.residents.delete(resident.id)}
     },
-    prepare:(input,signal,readCaptured)=>start({kind:'prepare',input},signal,readCaptured),restore:(record,signal)=>start({kind:'restore',record},signal),
+    async prepare(input,signal,readCaptured) {
+      check();signal?.throwIfAborted()
+      if(!preparePacket) {
+        preparePacket=createSchemaPacketBatch(TEMPLATE_LIMITS_V1.workerInputBytes,
+          {nodes:TEMPLATE_LIMITS_V1.workerInputNodes,depth:TEMPLATE_LIMITS_V1.workerInputDepth})
+        // Siblings enter together, before reserve yields to the first Worker.
+        // Drop the text references at that boundary even if a clone throws.
+        queueMicrotask(()=>{preparePacket=undefined})
+      }
+      const {value:packet,bytes}=preparePacket({kind:'prepare' as const,input})
+      // DATA admission already measured the entire detached packet. Subtract
+      // only its wrapper, counting back the four bytes of the null placeholder.
+      const wrapper={kind:packet.kind,input:{...packet.input,capture:null}}
+      const captureBytes=bytes-Buffer.byteLength(JSON.stringify(wrapper),'utf8')+4
+      return start({...packet,captureBytes},signal,readCaptured)
+    },
+    async restore(record,signal) {
+      check();signal?.throwIfAborted()
+      // Detach history before the first await. Replay owns the complete
+      // journal budget and verification, not the per-command input limit.
+      return start({kind:'restore',record:structuredClone(record)},signal)
+    },
     async dispose(){disposed=true;await Promise.all([...actors].map(actor=>actor.retire(Error('TEMPLATE_EJS_RUNTIME_DISPOSED'))))}}
 }

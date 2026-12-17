@@ -4,28 +4,18 @@ import {types} from 'node:util'
 import {nativeInputSha256} from 'dsh-nexttavern-native-agent-loop'
 import type {Session,SessionEvent,SessionMessageProjection} from 'dsh-nexttavern-native-session'
 import {recordSha256,textOf} from './roleplay-data.js'
-import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
 import {validateRoleplayPhaseABranchRowDataV1} from './roleplay-phase-a-row-facts.js'
-import {inputSnapshotReferenceCurrent} from './roleplay-preparation.js'
-import {restoreRoleplayStorySnapshotV1} from './roleplay-input-material.js'
-import type {InputPreparationCurrency} from './roleplay-input-preparation.js'
-import type {captureRoleplayTavernMaterialHistoryV1} from './roleplay-tavern-material-history.js'
+import type {createRoleplayProgramAbsenceMaterialFactsV1} from './roleplay-program-absence-material-facts.js'
+import {tavernMaterialNativePrefixSha256V1} from './roleplay-tavern-material-history.js'
 import {internalTaskSeqs} from './tavern-task-context.js'
 import type {TaskContextSession} from './tavern-task-context.js'
 
 type Data=Readonly<Record<string,unknown>>
-type Publication=ReturnType<typeof captureRoleplayTavernMaterialHistoryV1>['publications'][number]
 interface Ref {readonly key:string;readonly sha256:string}
 interface Table {get(key:string):unknown}
-export interface ProgramAbsenceMutableControlMaterialReadV1 {
-  readonly publications:readonly Publication[]
-  /** Actual material-facts capture guard, including all consumed immutable
-   * dependencies. A Source guard or no-op is not this interface's owner. */
-  assertCurrent():void
-  /** Original producer/reader identity only. Older suppliers retain their
-   * complete guard as the fallback; this never proves current row bytes. */
-  assertOwnerFactsCurrent?():void
-}
+type MaterialCapture=ReturnType<ReturnType<typeof createRoleplayProgramAbsenceMaterialFactsV1>['capture']>
+export type ProgramAbsenceMutableControlMaterialReadV1=Pick<MaterialCapture,
+  'rows'|'publications'|'assertCurrent'|'assertOwnerFactsCurrent'>
 export interface ProgramAbsenceMutableControlFactV1 {
   readonly table:'branch'
   readonly key:string
@@ -76,11 +66,6 @@ function sameData(actual:unknown,expected:unknown):boolean {
       &&sameData(x.value,y.value)
   })
 }
-function strictData(raw:unknown):unknown {
-  const data=cloneRoleplayTavernLoreDataV1(raw,16_777_216,{nodes:131072,depth:66})
-  if(!sameData(raw,data))fail('PROGRAM_ABSENCE_MUTABLE_CONTROL_SPELLING')
-  return freeze(data)
-}
 function ref(raw:unknown):Ref {
   exact(raw,['key','sha256'])
   if(typeof raw['key']!=='string'||!/^[a-zA-Z0-9_-]{1,512}$/.test(raw['key'])||!hash(raw['sha256']))fail()
@@ -121,7 +106,7 @@ export function createRoleplayProgramAbsenceMutableControlsV1(deps:ProgramAbsenc
     }
     assertIdentity()
     const events=readEvents(session),cursor=Number(session.seq),inherited=session.inheritedEventCount,
-      headerSha256=nativeInputSha256(session.header),historySha256=nativeInputSha256(events),
+      headerSha256=nativeInputSha256(session.header),historySha256=tavernMaterialNativePrefixSha256V1({},events),
       pins=[...projections()].map(projectionPin),surface=session.surface,derive=session.deriveEventMessage
     if(!integer(cursor)||events.length!==cursor||!integer(inherited)||inherited>cursor
       ||session.header.id!==sid||events.some((event,index)=>!integer(event.seq)||event.seq!==index))fail()
@@ -133,13 +118,11 @@ export function createRoleplayProgramAbsenceMutableControlsV1(deps:ProgramAbsenc
       return {nodes:[...actual.nodes],contentGeneration:actual.contentGeneration}
     }
     const surfaceSha256=nativeInputSha256(surfaceData()),material=readMaterialHistory(session),
-      materialAssert=material.assertCurrent,materialOwnerFacts=material.assertOwnerFactsCurrent,
-      materialOwnerAssert=materialOwnerFacts===undefined?materialAssert:materialOwnerFacts,publications=material.publications,
-      rows=new Map<string,{exists:boolean;value:unknown;sha256?:string}>()
-    if(!Array.isArray(publications)||typeof materialAssert!=='function'||typeof materialOwnerAssert!=='function')fail()
+      materialAssert=material.assertCurrent,materialOwnerAssert=material.assertOwnerFactsCurrent,
+      publications=material.publications,provenRows=material.rows,rows=new Map<string,Data|undefined>()
     function assertMaterialBindingsCurrent():void {
-      if(material.assertCurrent!==materialAssert||material.assertOwnerFactsCurrent!==materialOwnerFacts
-        ||material.publications!==publications)fail('PROGRAM_ABSENCE_MUTABLE_CONTROL_NATIVE_CHANGED')
+      if(material.assertCurrent!==materialAssert||material.assertOwnerFactsCurrent!==materialOwnerAssert
+        ||material.publications!==publications||material.rows!==provenRows)fail('PROGRAM_ABSENCE_MUTABLE_CONTROL_NATIVE_CHANGED')
     }
     function assertMaterialOwnerFactsCurrent():void {
       assertIdentity()
@@ -149,62 +132,42 @@ export function createRoleplayProgramAbsenceMutableControlsV1(deps:ProgramAbsenc
       assertIdentity()
     }
     assertMaterialOwnerFactsCurrent()
-    function read(key:string):unknown {
-      const pinned=rows.get(key)
-      if(pinned)return pinned.value
-      const raw=get.call(branch,key),exists=raw!==undefined,value=exists?strictData(raw):undefined
-      rows.set(key,{exists,value,...exists?{sha256:recordSha256(value)}:{}})
+    function read(key:string,kind:ProgramAbsenceMutableControlFactV1['kind']):Data|undefined {
+      const raw=get.call(branch,key)
+      const value=raw===undefined?undefined:validateRoleplayPhaseABranchRowDataV1(session,key,kind,raw)
+      rows.set(key,value)
       return value
     }
-    const view={get:read}
-    function exactRow(reference:Ref):Data {
-      const value=read(reference.key)
-      if(!object(value)||recordSha256(value)!==reference.sha256)fail('PROGRAM_ABSENCE_MUTABLE_CONTROL_BOUND_ROW_CHANGED')
-      return value
+    const nativeRef=(event:SessionEvent)=>({seq:Number(event.seq),sha256:nativeInputSha256(event)})
+    // Material already joined each publication to its exact snapshot, plan
+    // and validated Phase A row. Consume that binding; the complete guard
+    // below still covers its real physical dependencies and Native frame.
+    const phases=new Map<number,{phaseRef:Ref;phase:Data;publication:{seq:number;sha256:string}}>()
+    for(const row of provenRows)if(row.family==='phase-a')for(const binding of row.bindings) {
+      if(binding.relation==='bound-phase-a')phases.set(binding.publication.seq,{
+        phaseRef:{key:row.key,sha256:row.sha256},phase:row.value,publication:binding.publication})
     }
-    function nativeRef(event:SessionEvent|Publication['event']) {return {seq:Number(event.seq),sha256:nativeInputSha256(event)}}
-    const associations:{publication:Publication;phaseRef:Ref;phase:Data;currency?:Data;binding:Data}[]=[]
-    for(const publication of publications) {
-      const {event,snapshot,plan}=publication,actual=events[Number(event.seq)],turn=Number(snapshot.turn),
-        snapshotRef=ref(event.data.snapshot),planRef=ref(event.data.plan)
-      if(!actual||event.type!=='request/material'||event.seq<inherited||nativeInputSha256(actual)!==nativeInputSha256(event)
-        ||snapshot.sessionId!==sid||plan.sessionId!==sid||snapshot.turn!==plan.turn||snapshot.step!==plan.step)fail()
-      if(!sameData(snapshot,restoreRoleplayStorySnapshotV1(view,snapshotRef.key,exactRow(snapshotRef)))
-        ||!sameData(plan,exactRow(planRef)))fail()
-      const start=events.filter(item=>item.type==='turn/start'&&Number(item.data.turn)===turn&&item.seq<event.seq).at(-1),
-        end=events.find(item=>item.type==='turn/end'&&Number(item.data.turn)===turn&&item.seq>event.seq)
-      // A publication can explain typed local data after a failed request;
-      // its real closed turn is not a completed/admission capability.
-      if(!start||start.seq<inherited||!end)continue
-      let phaseRef:Ref,currency:Data|undefined,phaseKind:'task-input-snapshot'|'task-snapshot'
-      if(snapshot.encoding==='core-input-material-record-v1') {
-        currency=absenceCurrency(snapshot.currency,true)
-        if(!Object.hasOwn(currency,'snapshot')||!sameData(currency,absenceCurrency(plan.currency,true)))fail()
-        phaseRef=ref(snapshot.payload['phaseASnapshotRef']);phaseKind='task-input-snapshot'
-        if(!sameData(phaseRef,currency['snapshot'])
-          ||!inputSnapshotReferenceCurrent(view,sid,currency as unknown as InputPreparationCurrency))fail()
-      }else if(snapshot.encoding==='core-program-opening-material-record-v1') {
-        const preparation=snapshot.payload['openingPreparation']
-        exact(preparation,['snapshotRef','ownedBranchRefs','scopeFacts','attempt'])
-        const scopes=preparation['scopeFacts']
-        if(!object(scopes)||!object(scopes['input'])||scopes['input']['initialization']!=='absent') {
-          fail('PROGRAM_ABSENCE_MUTABLE_CONTROL_NUMERICAL')
-        }
-        exact(scopes['initialization'],['kind','markerCount','basisSha256','initialized'])
-        if(scopes['initialization']['kind']!=='absent'||scopes['initialization']['markerCount']!==0
-          ||scopes['initialization']['initialized']!==false||!hash(scopes['initialization']['basisSha256']))fail()
-        phaseRef=ref(preparation['snapshotRef']);phaseKind='task-snapshot'
-      }else fail()
-      const phase=validateRoleplayPhaseABranchRowDataV1(session,phaseRef.key,phaseKind,exactRow(phaseRef))
-      if(phase['turnId']!==turn||Object.hasOwn(phase,'numericalState')
-        ||phaseKind==='task-snapshot'&&Object.hasOwn(phase,'inputPreparation'))fail('PROGRAM_ABSENCE_MUTABLE_CONTROL_NUMERICAL')
-      associations.push({publication,phaseRef,phase,currency,binding:{publication:nativeRef(event),snapshotRef,planRef,
-        phaseASnapshotRef:phaseRef,turn,turnStart:nativeRef(start),turnEnd:nativeRef(end)}})
+    const started=new Map<number,SessionEvent>(),ended=new Map<number,SessionEvent>()
+    for(const event of events) {
+      if(event.type==='turn/start')started.set(event.data.turn,event)
+      if(event.type==='turn/end')ended.set(event.data.turn,event)
+    }
+    const associations:{phase:Data;currency?:Data;binding:Data}[]=[]
+    for(const {event,snapshot} of publications) {
+      const actual=events[Number(event.seq)],bound=phases.get(Number(event.seq))
+      if(!bound||actual?.type!=='request/material'||event.type!=='request/material'
+        ||nativeInputSha256(actual)!==bound.publication.sha256)fail()
+      const turn=Number(snapshot.turn),start=started.get(turn),end=ended.get(turn)
+      if(!start||start.seq<inherited||start.seq>=event.seq||!end||end.seq<=event.seq)continue
+      const currency=snapshot.encoding==='core-input-material-record-v1'?snapshot.currency as unknown as Data:undefined
+      associations.push({phase:bound.phase,currency,binding:{publication:bound.publication,
+        snapshotRef:event.data.snapshot,planRef:event.data.plan,phaseASnapshotRef:bound.phaseRef,
+        turn,turnStart:nativeRef(start),turnEnd:nativeRef(end)}})
     }
     const facts:ProgramAbsenceMutableControlFactV1[]=[],skippedRows:Data[]=[]
-    const preparationKey=`${sid}__task-preparation`,rawPreparation=read(preparationKey)
-    if(rawPreparation!==undefined) {
-      const value=validateRoleplayPhaseABranchRowDataV1(session,preparationKey,'task-preparation',rawPreparation)
+    const preparationKey=`${sid}__task-preparation`,preparation=read(preparationKey,'task-preparation')
+    if(preparation!==undefined) {
+      const value=preparation
       if(Object.hasOwn(value,'numericalState'))fail('PROGRAM_ABSENCE_MUTABLE_CONTROL_NUMERICAL')
       if(!Array.isArray(value['messages'])||value['messages'].length!==0||!Object.hasOwn(value,'inputPreparation')) {
         // Exact opening rows and hot Phase-A facts are supplied separately.
@@ -223,10 +186,9 @@ export function createRoleplayProgramAbsenceMutableControlsV1(deps:ProgramAbsenc
           unboundControlFields:['status','createdAt','completedAt','sourceHash','messages(empty-display-control-shape)']})
       }
     }
-    const windowKey=`${sid}__context-window`,rawWindow=read(windowKey)
-    if(rawWindow!==undefined) {
-      const value=validateRoleplayPhaseABranchRowDataV1(session,windowKey,'context-window',rawWindow),
-        matches=associations.filter(item=>{
+    const windowKey=`${sid}__context-window`,windowRow=read(windowKey,'context-window')
+    if(windowRow!==undefined) {
+      const value=windowRow,matches=associations.filter(item=>{
           const window=item.phase['contextWindow'] as Data
           return value['windowNumber']===window['windowNumber']&&value['windowId']===window['windowId']
             &&(value['previousWindowId']??null)===window['previousWindowId']
@@ -283,7 +245,7 @@ export function createRoleplayProgramAbsenceMutableControlsV1(deps:ProgramAbsenc
       const actualEvents=readEvents(session),actualProjections=projections()
       if(Number(session.seq)!==cursor||session.inheritedEventCount!==inherited
         ||nativeInputSha256(session.header)!==headerSha256||nativeInputSha256(surfaceData())!==surfaceSha256
-        ||actualEvents.length!==events.length||nativeInputSha256(actualEvents)!==historySha256
+        ||actualEvents.length!==events.length||tavernMaterialNativePrefixSha256V1({},actualEvents)!==historySha256
         ||actualProjections.length!==pins.length||actualProjections.some((definition,index)=>{
           const pin=projectionPin(definition),expected=pins[index]!
           return pin.definition!==expected.definition||pin.type!==expected.type||pin.project!==expected.project
@@ -294,7 +256,7 @@ export function createRoleplayProgramAbsenceMutableControlsV1(deps:ProgramAbsenc
       assertNativeFrame()
       for(const [key,row] of rows) {
         const raw=get.call(branch,key)
-        if(row.exists?(raw===undefined||!sameData(raw,row.value)||recordSha256(raw)!==row.sha256):raw!==undefined) {
+        if(!sameData(raw,row)) {
           fail('PROGRAM_ABSENCE_MUTABLE_CONTROL_ROW_CHANGED')
         }
       }

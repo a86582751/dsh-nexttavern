@@ -35,6 +35,7 @@ type Worldlines = ReturnType<typeof createRoleplayWorldlines>
 type Status = ReturnType<typeof createRoleplayStatus>
 type StateWorldlines = Pick<Worldlines, 'buildForkLookupIndex' | 'reconcileCanonicalPlayerVariants' | 'nativeBranchGroupsFor' | 'nativePlayerGroupsFor' | 'assistantMessageId' | 'userForkContext' | 'locatePlayerRecoveryTarget' | 'failedForkMembership' | 'isRecoverySourceMember' | 'backfillRecoverySourceMember' | 'deletedBranchMessageIdsFor' | 'inheritedAssistantMessageIdsFor'>
 export interface StateDependencies extends StateWorldlines {
+  inputState:Pick<import('./roleplay-input-state.js').RoleplayInputStateOwner,'captureClosedHistoricalFacts'>
   ctx: StateContext
   T: Record<'cards' | 'worldbook' | 'memory' | 'branch' | 'status' | 'rules' | 'opening' | 'scene' | 'drafts' | 'decision', StateTable>
   awaitImportBarrier(id: string): Promise<unknown>
@@ -49,7 +50,8 @@ export interface StateDependencies extends StateWorldlines {
   importRecordKey(id: string, importId: unknown): string
   importSummary(record: ImportRecord,authorRules?:Record<string,unknown>):Record<string,unknown>
     &{authorCoreData?:{kind:string;text:string}}
-  chatImportProjection?(session:StateSession,record:ImportRecord):Record<string,unknown> | null
+  chatImportProjection?(session:StateSession,record:Pick<ImportRecord,
+    'importId'|'sessionId'|'status'|'workflowId'|'workflowGeneration'|'rawSha256'|'activation'>):Record<string,unknown> | null
   numericalState?(sessionId:string):import('./roleplay-mvu-player-types.js').MvuStateObservation
     |Promise<import('./roleplay-mvu-player-types.js').MvuStateObservation>
   taskArtifact?(sessionId:string,canonicalSeq:number):{sha256:string;kind:'patch'|'unchanged'|'cleared';operationCount:number}|undefined

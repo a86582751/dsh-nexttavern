@@ -3,7 +3,7 @@
  * writes/reconciles state. Core separately verifies lineage and full journals. */
 import {isDeepStrictEqual} from 'node:util'
 import {recordSha256,sha256} from './roleplay-data.js'
-import {readInputCompletion,inputCompletionKey} from './roleplay-input-completion.js'
+import {readInputCompletion,inputCompletionKey,schemaCompletionRef} from './roleplay-input-completion.js'
 import {ROLEPLAY_INPUT_NAMESPACE} from './roleplay-input-preparation.js'
 import {mvuSchemaStoryStartKey,sealMvuSchemaStoryStart,validateMvuSchemaStoryStart} from './roleplay-mvu-schema-story-start.js'
 import type {MvuSchemaStoryStartV1} from './roleplay-mvu-schema-story-start.js'
@@ -11,7 +11,7 @@ import {nativeInputSha256,inspectNativeOpeningGenerationObservationV1} from 'dsh
 import {inputSnapshotReferenceCurrent} from './roleplay-preparation.js'
 import {verifyInheritedCompletedFact} from './roleplay-mvu-prefix-facts.js'
 import {validateMvuSchemaStoryEvent,validateMvuSchemaStoryPlan,validateMvuSchemaStorySettlement,
-  validateMvuSchemaStoryHead,mvuSchemaStoryEventKey,mvuSchemaStorySettlementKey} from './roleplay-mvu-schema-story-types.js'
+  validateMvuSchemaStoryHead,mvuSchemaStoryEventKey,mvuSchemaStoryEventId,mvuSchemaStorySettlementKey} from './roleplay-mvu-schema-story-types.js'
 import {freezeMvuSchemaOpeningData,verifyMvuSchemaOpeningFacts,validateSchemaOpeningRootFacts}
   from './roleplay-mvu-schema-opening-types.js'
 import type {InputCompletionRecord} from './roleplay-input-completion.js'
@@ -248,7 +248,7 @@ function terminalSettlement(input:unknown,plan:MvuSchemaStoryPlan):void {
   const frontier=result.frontier
   exact(frontier,['nativeCut','tailSha256','frontierSha256'])
   const {settlementSha256,...body}=input
-  const eventId=recordSha256({encoding:'native-mvu-schema-story-event-identity-v2',planSha256:plan.planSha256})
+  const eventId=mvuSchemaStoryEventId(plan.planSha256)
   const head=validateMvuSchemaStoryHead(result.head as never)
   if(input.schemaVersion!==2||input.encoding!=='native-mvu-schema-story-settlement-v2'
     ||input.sessionId!==plan.base.sessionId||input.sourceSha256!==plan.base.sourceSha256
@@ -318,12 +318,14 @@ function readStoryPlanFacts(request:MvuSchemaInheritedStoryPlanRequest,
     const terminalKey=inputKeys.terminal,rawTerminal=read(deps.branch,terminalKey)
     exact(rawTerminal,['schemaVersion','encoding','sessionId','scope','plan','status','recordSha256'],['settlement','code'])
     const terminal=readInputCompletion({get:key=>key===terminalKey?rawTerminal:undefined},sid,currency.preparationId)
-    // The input owner sealed its immutable plan before storing the terminal.
-    // Use that plan identity to join the two records without hashing both copies.
-    if(!terminal||terminal.schemaVersion!==2||terminal.encoding!=='roleplay-input-completion-v2'
-      ||terminal.plan.kind!=='schema-numerical'||!same(terminal.scope,scope)
-      ||terminal.plan.plan?.planSha256!==plan.planSha256)fail()
-    exact(terminal.plan,['kind','plan'])
+    if(!terminal||!same(terminal.scope,scope))fail()
+    if(terminal.plan.kind==='schema-reference') {
+      if(!same(terminal.plan,schemaCompletionRef(plan)))fail()
+    } else {
+      // Legacy and unresolved terminals still own an inline plan.
+      if(terminal.plan.kind!=='schema-numerical'||terminal.plan.plan?.planSha256!==plan.planSha256)fail()
+      exact(terminal.plan,['kind','plan'])
+    }
     if(terminal.status==='pending') {
       if(Object.hasOwn(rawTerminal,'code')||Object.hasOwn(rawTerminal,'settlement'))fail()
     } else if(terminal.status==='settled') {

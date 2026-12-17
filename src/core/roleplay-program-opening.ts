@@ -40,7 +40,7 @@ import {createProgramOpeningSeedV1,createProgramOpeningInputV1,
   createProgramOpeningNumericalDomainReceiptV1,createProgramOpeningAbsenceDomainReceiptV1,
   programOpeningSeedKeyV1,programOpeningInputKeyV1,programOpeningDomainKeyV1,
   programOpeningRefV1,programOpeningRecordDataV1} from './roleplay-program-opening-records.js'
-import type {ProgramOpeningRecordContextV1,ProgramOpeningNativeFactsV1,OpeningIntentV7,
+import type {ProgramOpeningRecordContextV1,ProgramOpeningNativeFactsV1,OpeningIntentV7,CreateOpeningIntentV7Input,
   ProgramOpeningIntentSeedV1,ProgramOpeningInputPacketV1,ProgramOpeningDomainReceiptV1}
   from './roleplay-program-opening-records.js'
 
@@ -432,29 +432,28 @@ export function createRoleplayProgramOpeningV1(deps:ProgramOpeningDependenciesV1
   /** Every original write is awaited, even when its acknowledgement fails or
    * cancellation arrives. Exact readback can recover a lost acknowledgement.
    * Callers supply the frozen outputs of the seed/input/intent/domain parsers. */
-  async function writeExact(key:string,value:Record<string,unknown>,signal:AbortSignal):Promise<void> {
-
+  async function putConfirmed(key:string,value:object,failure:string) {
+    try {await deps.branch.put(key,value as Record<string,unknown>)}catch(error) {
+      if(!same(deps.branch.get(key),value))throw error
+      return
+    }
+    if(!same(deps.branch.get(key),value))fail(failure)
+  }
+  async function writeExact(key:string,value:object,signal:AbortSignal):Promise<void> {
     signal.throwIfAborted()
     const before=readRowData('branch',key)
-    if(before!==undefined&&!same(before,value))fail('PROGRAM_OPENING_ROW_CONFLICT')
-    if(before===undefined)try {await deps.branch.put(key,value)}catch(error) {
-      if(!same(deps.branch.get(key),value))throw error
-    }
-    if(!same(deps.branch.get(key),value))fail('PROGRAM_OPENING_WRITE_UNCONFIRMED')
+    if(before===undefined)await putConfirmed(key,value,'PROGRAM_OPENING_WRITE_UNCONFIRMED')
+    else if(!same(before,value))fail('PROGRAM_OPENING_ROW_CONFLICT')
     signal.throwIfAborted()
   }
-  async function updateIntent(context:ProgramOpeningRecordContextV1,next:OpeningIntentV7,
-    signal:AbortSignal):Promise<OpeningIntentV7> {
-
+  // Each caller holds the Source lock and passes the row from currentRecords
+  // without yielding. Derive the next revision from that exact row.
+  async function updateIntent(context:ProgramOpeningRecordContextV1,before:OpeningIntentV7,
+    change:Omit<CreateOpeningIntentV7Input,'context'|'revision'>,signal:AbortSignal):Promise<void> {
     signal.throwIfAborted()
-    const before=currentRecords(context)
-    if(next.revision!==before.revision+1||next.operationId!==before.operationId)fail('PROGRAM_OPENING_REVISION_CONFLICT')
-    try {await deps.branch.put(intentKey(context),next as unknown as Record<string,unknown>)}catch(error) {
-      if(!same(deps.branch.get(intentKey(context)),next))throw error
-    }
-    if(!same(deps.branch.get(intentKey(context)),next))fail('PROGRAM_OPENING_INTENT_WRITE_UNCONFIRMED')
+    const next=createOpeningIntentV7({context,revision:before.revision+1,...change})
+    await putConfirmed(intentKey(context),next,'PROGRAM_OPENING_INTENT_WRITE_UNCONFIRMED')
     signal.throwIfAborted()
-    return next
   }
   async function prepare(request:ProgramOpeningRequestV1):Promise<ProgramOpeningReadV1> {
 
@@ -492,7 +491,7 @@ export function createRoleplayProgramOpeningV1(deps:ProgramOpeningDependenciesV1
       captured.assertCurrent()
       for(const [rowKey,value] of [[seedRef.key,seed],[programOpeningInputKeyV1(request.sessionId,request.operationId),input],
         [key,intent]] as const) {
-        await writeExact(rowKey,value as unknown as Record<string,unknown>,disposal.signal)
+        await writeExact(rowKey,value,disposal.signal)
         captured.assertCurrent()
       }
       if(!deps.basis.currentBefore(basis,proof,identityFor(context),ownedRows(context)))fail('PROGRAM_OPENING_BASIS_CHANGED')
@@ -508,10 +507,10 @@ export function createRoleplayProgramOpeningV1(deps:ProgramOpeningDependenciesV1
       const schemaOpening=active.get(context.seed.sessionId)?.context.schemaOpening??before.schemaOpening??context.schemaOpening
       if(schemaOpening)context={...context,schemaOpening}
       if(before.nativeReceipt) {
-        await updateIntent(context,createOpeningIntentV7({context,revision:before.revision+1,status:'domain-blocked',
-          nativeReceipt:before.nativeReceipt,committedTurn:before.committedTurn,diagnosis}),disposal.signal)
+        await updateIntent(context,before,{status:'domain-blocked',nativeReceipt:before.nativeReceipt,
+          committedTurn:before.committedTurn,diagnosis},disposal.signal)
       }else {
-        await updateIntent(context,createOpeningIntentV7({context,revision:before.revision+1,status:'native-unknown',diagnosis}),disposal.signal)
+        await updateIntent(context,before,{status:'native-unknown',diagnosis},disposal.signal)
       }
     })
   }
@@ -523,9 +522,11 @@ export function createRoleplayProgramOpeningV1(deps:ProgramOpeningDependenciesV1
       if(!sourceCurrent(context.input.source)||!nativeCurrent(context,facts,false))fail('PROGRAM_OPENING_NATIVE_OR_SOURCE_CHANGED')
       const before=currentRecords(context)
       if(before.status==='completed') {completedReceipt=before.domainReceipt;return}
-      if(before.nativeReceipt&&!same(before.nativeReceipt,facts))fail('PROGRAM_OPENING_NATIVE_CHANGED')
-      await updateIntent(context,createOpeningIntentV7({context,revision:before.revision+1,status:'native-committed',
-        nativeReceipt:facts,committedTurn:facts.receipt.turn}),signal)
+      if(before.nativeReceipt) {
+        if(!same(before.nativeReceipt,facts))fail('PROGRAM_OPENING_NATIVE_CHANGED')
+        return
+      }
+      await updateIntent(context,before,{status:'native-committed',nativeReceipt:facts,committedTurn:facts.receipt.turn},signal)
     })
     if(completedReceipt)return completedReceipt
     let receipt:ProgramOpeningDomainReceiptV1
@@ -547,7 +548,9 @@ export function createRoleplayProgramOpeningV1(deps:ProgramOpeningDependenciesV1
           if(!sourceCurrent(context.input.source)||!deps.basis.currentForAbsencePublication(context.input.basis,
             context.input.source,identityFor(context),facts,ownedRows(context)))fail('PROGRAM_OPENING_ABSENCE_BASIS_CHANGED')
         }
-        check();await writeExact(domainRef.key,domain as unknown as Record<string,unknown>,signal);check()
+        check()
+        await writeExact(domainRef.key,domain,signal)
+        check()
       })
       completedContext={...context,absenceDomain:domain}
       receipt=createProgramOpeningAbsenceDomainReceiptV1(domainRef,facts,completedContext)
@@ -561,8 +564,8 @@ export function createRoleplayProgramOpeningV1(deps:ProgramOpeningDependenciesV1
         return
       }
       deps.verifyEjsIntegrity()
-      await updateIntent(completedContext,createOpeningIntentV7({context:completedContext,revision:before.revision+1,
-        status:'completed',nativeReceipt:facts,committedTurn:facts.receipt.turn,domainReceipt:receipt}),signal)
+      await updateIntent(completedContext,before,{status:'completed',nativeReceipt:facts,
+        committedTurn:facts.receipt.turn,domainReceipt:receipt},signal)
     })
     return receipt
   }
@@ -614,7 +617,8 @@ export function createRoleplayProgramOpeningV1(deps:ProgramOpeningDependenciesV1
       signal.throwIfAborted()
       return {kind:'settled',receiptSha256,ownerReceiptSha256:recordSha256(receipt)}
     }catch(error) {
-      try {await markUnknown(hot.context,codeOf(error))}catch { /* Retain the original Native receipt if the diagnostic write is unknown. */ }
+      // The Agent returns this failure to execute(), which records it once
+      // while the active owner still holds its latest publication.
       return {kind:'unknown',receiptSha256,code:codeOf(error)}
     }
   }
@@ -656,7 +660,7 @@ export function createRoleplayProgramOpeningV1(deps:ProgramOpeningDependenciesV1
           initialization:{execution:handle.initialization,values:handle.values,context:handle.context,
             frontier:handle.frontier,...handle.browser?{browser:handle.browser}:{}}}}
         hot.context=context
-        await updateIntent(context,createOpeningIntentV7({context,revision:before.revision+1,status:before.status}),scope.signal)
+        await updateIntent(context,before,{status:before.status},scope.signal)
       })
     })()
     return hot.initialization
@@ -712,10 +716,10 @@ export function createRoleplayProgramOpeningV1(deps:ProgramOpeningDependenciesV1
         seed:{encoding:'native-program-opening-attempt-seed-v1',seedRef:packet.seedRef,
           invocationRef:input.owner.invocationRef,turn:input.turn,step:input.step}},assertCurrent:check}
   }
-  async function execute(request:ProgramOpeningRequestV1):Promise<ProgramOpeningReadV1> {
-
+  type Prepared=Extract<ProgramOpeningReadV1,{kind:'ready'}>
+  async function execute(request:ProgramOpeningRequestV1,closing?:Prepared):Promise<ProgramOpeningReadV1> {
     let prepared:ProgramOpeningReadV1
-    try {prepared=await prepare(request)}catch(error){return {kind:'blocked',code:codeOf(error)}}
+    try {prepared=closing??await prepare(request)}catch(error){return {kind:'blocked',code:codeOf(error)}}
     if(prepared.kind!=='ready')return prepared
     const context=prepared.context,session=actualSession(request.sessionId)
     if(prepared.intent.status==='completed') {
@@ -758,7 +762,7 @@ export function createRoleplayProgramOpeningV1(deps:ProgramOpeningDependenciesV1
       const hot:ActiveV1={session,agent,context,identity:nativeIdentity(context),phaseRows:new Map()}
       active.set(session.id,hot)
       try {
-        if(context.input.schemaSource) {
+        if(context.input.schemaSource&&prepared.intent.status!=='completed') {
           const cached=preparedSchemaSources.get(session.id)
           hot.schemaSource=cached?.inputSha256===context.input.inputSha256?cached.source:
             await deps.withSourceLock(session.id,async()=>{
@@ -769,14 +773,15 @@ export function createRoleplayProgramOpeningV1(deps:ProgramOpeningDependenciesV1
         }
         const inspection=agent.lookupProgrammaticOpening({operationId:request.operationId,messageId:request.messageId,
           instruction:context.input.instruction!,opening:{schemaVersion:1,kind:'programmatic-opening',intentRef:context.input.seedRef}})
+        // Only a complete Native span can re-enter the closing callback. An
+        // absent invocation on this path must never start another model turn.
+        if(closing&&inspection.kind!=='complete')return {kind:'blocked',code:'PROGRAM_OPENING_NATIVE_CHANGED'}
         if(inspection.kind==='absent'&&prepared.intent.status!=='prepared') {
           await markUnknown(context,'PROGRAM_OPENING_NATIVE_UNKNOWN');return read(session.id)
         }
         hot.material=createRoleplayOpeningMaterialOwnerV1(deps.material(),{session,identity:hot.identity,
           seedRef:context.input.seedRef,inputRef:identityFor(context).inputRef,
-          table:{get:key=>deps.branch.get(key),put:(key,value)=>{
-return deps.branch.put(key,value)
-          }},enqueue:work=>deps.withSourceLock(session.id,work),
+          table:deps.branch,enqueue:work=>deps.withSourceLock(session.id,work),
           assertOwnerFactsCurrent:input=>assertHotOwnerFacts(hot,input),
           check:input=>checkHot(hot,input),closing:(input,closingSignal)=>closeHot(hot,input,closingSignal)})
         hot.unregister=agent.registerOpeningMaterialOwner(hot.material.requestMaterial)
@@ -801,11 +806,27 @@ return deps.branch.put(key,value)
       return {kind:'blocked',code:codeOf(error)}
     }
   }
-  function run(request:ProgramOpeningRequestV1):Promise<ProgramOpeningReadV1> {
-
-    const operation=execute(request);running.add(operation)
+  function track(operation:Promise<ProgramOpeningReadV1>) {
+    running.add(operation)
     void operation.finally(()=>running.delete(operation)).catch(()=>{})
     return operation
+  }
+  function run(request:ProgramOpeningRequestV1) {
+    return track(execute(request))
+  }
+  function pendingClosing(sessionId:string,operationId:string) {
+    const found=read(sessionId)
+    if(found.kind!=='ready'||found.intent.production!=='generated-opening'||found.intent.operationId!==operationId)return
+    const {context,intent}=found,actual=deps.readNativeFacts(context,intent.committedTurn)
+    if(!actual||actual.closingAcknowledged)return
+    // Use the durable identity from this exact invocation. Never rebuild a
+    // catalog or reserve a new worldline just to acknowledge a finished turn.
+    return async()=>{
+      const closed=await track(execute({sessionId,operationId,production:'generated-opening',
+        index:intent.index,messageId:intent.messageId,instruction:context.input.instruction},found))
+      if(closed.kind==='blocked')return closed.code
+      if(closed.kind==='ready'&&closed.intent.status!=='completed')return closed.intent.diagnosis
+    }
   }
   function verified(id:string):ProgramOpeningReadV1 {
     const found=completedCandidate(id)
@@ -885,7 +906,7 @@ return deps.branch.put(key,value)
     return {index:hot.context.seed.selected.index,pending:true as const,
       current:()=>active.get(id)===hot&&!disposal.signal.aborted}
   }
-  return {run,read,verified,readSchemaOpening,initializeOpening,openingPreparation,ownedRows,identityFor,sourceCurrent,historicalSourceCurrent,nativeFactsCurrent,
+  return {run,read,verified,pendingClosing,readSchemaOpening,initializeOpening,openingPreparation,ownedRows,identityFor,sourceCurrent,historicalSourceCurrent,nativeFactsCurrent,
     capturePendingSource,
     readOwnedAbsenceRecordRows,
     invocationCurrent,nativeCurrent,

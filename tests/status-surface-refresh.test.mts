@@ -4,6 +4,7 @@ import {installSchemaTestDependencies} from './mvu-schema-test-dependencies-fixt
 
 after(installSchemaTestDependencies())
 const {createStatusSurface}=await import('../lib/ui/status-surface.js')
+const {createActivityComponents}=await import('../lib/ui/activity-view.js')
 const {createRoleplayStateStore}=await import('../lib/ui/state-store.js')
 const {fetchRoleplayText}=await import('../lib/ui/panel-state.js')
 
@@ -12,7 +13,7 @@ const {fetchRoleplayText}=await import('../lib/ui/panel-state.js')
   let reads=0
   try {
     globalThis.fetch=async url=>{
-      assert.equal(url,'/api/roleplay/state?sessionId=child')
+      assert.equal(url,'/api/roleplay/state?sessionId=child&view=display')
       if(++reads===1)return {ok:true,status:200,text:()=>new Promise(()=>{})}
       return {ok:true,status:200,text:async()=>'{"ok":true,"sessionId":"child","preset":"roleplay"}'}
     }
@@ -47,9 +48,10 @@ function hooks(){
     useMemo(factory,deps){const id=index++;if(!same(cells[id]?.deps,deps))cells[id]={deps,value:factory()};return cells[id].value},
     useEffect(fn,deps){const id=index++,old=cells[id];if(!same(old?.deps,deps)){pending.push(()=>{old?.cleanup?.();cells[id]={deps,cleanup:fn()}})}},
   }
+  React.useCallback=(callback,deps)=>React.useMemo(()=>callback,deps)
   React.useSyncExternalStore=(subscribe,getSnapshot)=>{
     const [,update]=React.useState(0)
-    React.useEffect(()=>subscribe(()=>update(value=>value+1)),[])
+    React.useEffect(()=>subscribe(()=>update(value=>value+1)),[subscribe])
     return getSnapshot()
   }
   React.useLayoutEffect=React.useEffect
@@ -60,15 +62,28 @@ async function fixture(initial={}){
   const runner=hooks();let sid='a',reads=0,seat=null,activity={sessionId:'a',stage:'story',running:true,storySeq:1},hold=false,release
   let data={ok:true,sessionId:'a',preset:'roleplay',decision:{seq:1,options:[{label:'Go'}]},...initial}
   const store=createRoleplayStateStore({isRoleplaySession:()=>true,fetchRoleplayText:async()=>{reads++;const reply={response:{ok:true,status:200},raw:JSON.stringify(data)};if(hold){hold=false;return new Promise(resolve=>{release=()=>resolve(reply)})}return reply}})
+  globalThis.fetch=async url=>{
+    assert.equal(url,'/api/roleplay/activity?sessionId='+sid)
+    const raw=JSON.stringify({schemaVersion:1,observedAt:Date.now(),...activity})
+    return {ok:true,text:async()=>raw}
+  }
+  const {useTavernActivity}=createActivityComponents({React:runner.React,isRoleplaySession:()=>true,
+    peekState:store.peekState,invalidateState:store.invalidateState})
   const surface=createStatusSurface({React:runner.React,createRoot:()=>({render:node=>{seat=node},unmount(){}}),resolveActiveSessionId:()=>sid,isRoleplaySession:()=>true,
-    useTavernActivity:()=>activity,BackgroundNotesBanner:()=>null,...store,applyImmersive(){},readImmersive:()=>false,runMaintenance:async()=>{},toast(){}})
+    useTavernActivity,BackgroundNotesBanner:()=>null,...store,applyImmersive(){},readImmersive:()=>false,runMaintenance:async()=>{},toast(){}})
   runner.mount(surface.StatusOverlay,{sessionId:sid});await runner.flush()
   return {...runner,numericalSeat:surface.numericalSeat,get tree(){return runner.tree},get reads(){return reads},get seat(){return seat},
     update(patch){data={...data,...patch};store.invalidateState(sid)},
     switchSession(next,patch){sid=next;data={ok:true,sessionId:sid,preset:'roleplay',...patch};activity={sessionId:sid};runner.mount(surface.StatusOverlay,{sessionId:sid})},
-    oldRead(){hold=true;void store.fetchState('a',true);return ()=>release()},advance(){data={...data,decision:{seq:2,options:[{label:'Next'}]}};activity={...activity,stage:'done',running:false,storySeq:2};runner.render()},close(){runner.unmount();surface.decisionSeat.dispose()}}
+    oldRead(){hold=true;void store.fetchState('a',true);return ()=>release()},
+    async advance(){
+      data={...data,decision:{seq:2,options:[{label:'Next'}]}}
+      activity={...activity,stage:'done',running:false,storySeq:2}
+      await [...timers.values()].find(timer=>timer.ms===3000).fn()
+    },
+    close(){runner.unmount();surface.decisionSeat.dispose()}}
 }
-const originalWorker=globalThis.Worker,requests=[]
+const originalWorker=globalThis.Worker,originalFetch=globalThis.fetch,requests=[]
 globalThis.Worker=class {
   constructor(){queueMicrotask(()=>this.onmessage?.({data:{ready:true}}))}
   postMessage(task){requests.push({worker:this,task,reply:outputs=>this.onmessage?.({data:{ok:true,value:{outputs}}}),
@@ -84,7 +99,7 @@ try {
   const f=await fixture()
   assert.equal(f.seat.props.decision.seq,1)
   const release=f.oldRead()
-  f.advance();await f.flush();release();await f.flush()
+  await f.advance();await f.flush();release();await f.flush()
   assert.equal(f.seat.props.decision.seq,2,'completion must refresh after another component releases a stale shared request')
   assert.equal(f.seat.props.decision.seq,2,'completed activity must update the decision immediately, without waiting for the 30-second timer')
   f.seat.props.onDismiss();await f.flush();assert.equal(f.seat,null)
@@ -169,4 +184,4 @@ try {
   const closingAuthor=requests.at(-1);author.close()
   assert.equal(closingAuthor.worker.stopped,true,'unmount cancels pending HTML author work')
   console.log('status-surface-refresh=ok (completion refresh, view restore, toggle, reload)')
-} finally {globalThis.setInterval=savedInterval;globalThis.clearInterval=savedClear;globalThis.Worker=originalWorker}
+} finally {globalThis.setInterval=savedInterval;globalThis.clearInterval=savedClear;globalThis.Worker=originalWorker;globalThis.fetch=originalFetch}

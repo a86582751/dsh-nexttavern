@@ -21,6 +21,34 @@ import type {TavernLoreEditIdentityV1,TavernLoreEditHeadV1,TavernLoreEditEventV1
   TavernLoreJournalEventV2,TavernLoreMutationReceiptV2,TavernLoreMutationRetryLocatorV1,
   TavernLoreEditsDataV1,TavernLoreAuthorBookSourceV1,MvuEffectiveLoreSourceV1} from './roleplay-tavern-lore-edits-types.js'
 
+/** Project the authoritative membership once for both a published edit cut
+ * and an adopted book. Only the original membership owns the old object keys. */
+export function materializeTavernMembershipBookV1(primary:TavernLoreAuthorBookSourceV1['original']['primary'],
+  membership:TavernLoreMembershipDataV1,fields:Readonly<Record<string,unknown>>):Record<string,unknown> {
+  const {members}=membership,book:Record<string,unknown>=structuredClone(fields)
+  const sameMembership=primary.entries.length===members.length&&members.every((member,index)=>{
+    const original=primary.entries[index]!
+    return member.identity.kind==='original'&&member.identity.rawEntryPointer===original.ref.entryPointer
+      &&member.identity.rawEntrySha256===original.ref.entrySha256
+  })
+  const entries=members.map((member,index)=>{
+    const extensions=member.rawEntry.extensions,rawDisplay=extensions&&typeof extensions==='object'&&!Array.isArray(extensions)
+      ?extensions.display_index:undefined
+    const entry=(rawDisplay??index)===member.displayIndex?structuredClone(member.rawEntry)
+      :materializeTavernLoreEntryFieldsV1(member.rawEntry,{displayIndex:member.displayIndex})
+    // A fresh decoder assigns absent ids/display indexes from the exported
+    // order. A real membership change must retain the current member's UID.
+    if(!sameMembership&&!Object.hasOwn(entry,'id'))entry.id=member.uid
+    return entry
+  })
+  if(!sameMembership||!primary.value)book.entries=entries
+  else if(entries.length===0) {
+    if(Object.hasOwn(primary.value,'entries'))book.entries=structuredClone(primary.value.entries)
+  }else book.entries=Array.isArray(primary.value.entries)?entries
+    :Object.fromEntries(primary.entries.map((original,index)=>[original.entryKey,entries[index]]))
+  return book
+}
+
 /** One author-book materializer for Native export and numerical Source.
  * Open book/entry fields remain intact; membership and order use the actual
  * published journal fold rather than a second interpretation of mutations. */
@@ -29,31 +57,9 @@ export function materializeTavernEffectiveBookV1(source:TavernLoreAuthorBookSour
   legacy:TavernLoreCurrentNativeOverlayV1):Record<string,unknown>|undefined {
   const primary=source.original.primary
   const {entries:originalCollection,...fields}=primary.value??{}
-  let book:Record<string,unknown>|undefined=primary.value===null?undefined:structuredClone(fields)
-  if(published.currentNativeMembership) {
-    const members=published.currentNativeMembership.members
-    const sameMembership=primary.entries.length===members.length&&members.every((member,index)=>{
-      const original=primary.entries[index]!
-      return member.identity.kind==='original'&&member.identity.rawEntryPointer===original.ref.entryPointer
-        &&member.identity.rawEntrySha256===original.ref.entrySha256
-    })
-    const entries=members.map((member,index)=>{
-      const extensions=member.rawEntry.extensions,rawDisplay=extensions&&typeof extensions==='object'&&!Array.isArray(extensions)
-        ?extensions.display_index:undefined
-      const entry=(rawDisplay??index)===member.displayIndex?structuredClone(member.rawEntry)
-        :materializeTavernLoreEntryFieldsV1(member.rawEntry,{displayIndex:member.displayIndex})
-      // A fresh decoder assigns absent ids/display indexes from the exported
-      // order. A real membership change must retain the current member's UID.
-      if(!sameMembership&&!Object.hasOwn(entry,'id'))entry.id=member.uid
-      return entry
-    })
-    if(book&&sameMembership) {
-      const collection=primary.entries.length===0?structuredClone(originalCollection):Array.isArray(originalCollection)?[]:{}
-      for(const [index,original] of primary.entries.entries())
-        (collection as Record<string,unknown>)[original.entryKey]=entries[index]!
-      if(Object.hasOwn(primary.value!,'entries'))book.entries=collection
-    }else book={...book??{},entries}
-  }else if(book) {
+  if(published.currentNativeMembership)return materializeTavernMembershipBookV1(primary,published.currentNativeMembership,fields)
+  const book:Record<string,unknown>|undefined=primary.value===null?undefined:structuredClone(fields)
+  if(book) {
     const overlay=legacy.entries.length===0?published.overlay:published.overlay.entries.length===0?legacy
       :composeRoleplayTavernCurrentOverlayV1(legacy,published.overlay)
     const edits=new Map(overlay.entries.map(entry=>[entry.rawEntryPointer,entry.fields]))

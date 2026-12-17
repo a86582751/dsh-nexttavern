@@ -68,7 +68,7 @@ interface TelemetryOptions {
     jobs?(sessionId?: string): readonly unknown[];
     taskRecords?: {
         all(): TelemetryJob[];
-        byOwner?(sessionId: string): readonly TelemetryJob[];
+        byOwner?(sessionId: string, candidateChild?: string): readonly TelemetryJob[];
         byChild(child: string, readArchive: boolean): readonly TelemetryJob[];
         observeChild(observe: (child: string) => void): () => void;
     };
@@ -236,7 +236,7 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
     function historicalJobsForChild(child: string, readArchive = true) {
         if (!readArchive || !taskRecords?.byOwner) return jobsForChild(child, readArchive);
         const ownerId = owner({id: child, header: known.get(child)});
-        return ownerId === null ? [] : taskRecords.byOwner(ownerId).filter(job => job.childSessionId === child);
+        return ownerId === null ? [] : taskRecords.byOwner(ownerId, child).filter(job => job.childSessionId === child);
     }
     const incremental = createTelemetryIngest({table, domainRecords, active,
         jobs: historicalJobsForChild, observeJobs: taskRecords?.observeChild,

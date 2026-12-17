@@ -110,7 +110,8 @@ export interface MvuAuthorCaptureV1 {
 export interface MvuFrozenEffectiveLoreInputV1 {
   readonly sessionId:string
   readonly pointer:import('./roleplay-import-types.js').ImportPointer
-  readonly record:import('./roleplay-import-types.js').ImportRecord
+  readonly record:import('./roleplay-import-types.js').ImportSourceFields
+  readonly importRecordSha256:string
   readonly decoded:import('./tavern-card.js').DecodedTavernCard
   readonly rows:readonly import('./roleplay-tavern-lore-source-types.js').TavernLoreSourceRowDataV1[]
   readonly worldbook:Readonly<Record<string,string>>

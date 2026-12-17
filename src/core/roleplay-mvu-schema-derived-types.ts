@@ -134,10 +134,6 @@ export type MvuSchemaStoredFrozenPrefix=InlineOpeningPrefix|ReferencedOpeningPre
 type PreparedWithStoredPrefix<Prefix,Prepared extends ModernPrepared=ModernPrepared>=Prepared extends ModernPrepared
   ?Omit<Prepared,'prefix'|'preparedSha256'>&{prefix:Prefix}:never
 type PreparedWithStoredJournal=PreparedWithStoredPrefix<InlineOpeningPrefix>
-type ReferencedPrepared=PreparedWithStoredJournal&{
-  journalStorage:'native-mvu-schema-journal-refs-v1'
-  preparedSha256:string
-}
 const preparedStorageV2='native-mvu-schema-derived-prepared-storage-v2' as const
 const preparedStorageV3='native-mvu-schema-derived-prepared-storage-v3' as const
 type BoundPreparedV2=PreparedWithStoredJournal&{
@@ -147,7 +143,7 @@ type BoundPreparedV2=PreparedWithStoredJournal&{
 type ReferencedOpeningPrepared=PreparedWithStoredPrefix<ReferencedOpeningPrefix>&{storageEncoding:typeof preparedStorageV3}
 type BoundPreparedV3=ReferencedOpeningPrepared&{preparedBindingSha256:string}
 type BoundPrepared=BoundPreparedV2|BoundPreparedV3
-type PreparedStorage=MvuSchemaDerivedPrepared|ReferencedPrepared|BoundPrepared
+type PreparedStorage=MvuSchemaDerivedPrepared|BoundPrepared
 type JournalStatus={get(key:string):unknown}
 type MvuSchemaInlineDerivedBasis=MvuSchemaDerivedBasisV1|MvuSchemaDerivedBasisV2|MvuSchemaDerivedBasisV3
 interface MvuSchemaDerivedBasisRecordV4 {
@@ -403,8 +399,6 @@ function validateDerivedPreparedFields(bounded:MvuSchemaDerivedPrepared):MvuSche
   return prepared
 }
 
-const referencesJournal=(value:PreparedStorage|undefined):value is ReferencedPrepared=>
-  (value as ReferencedPrepared|undefined)?.journalStorage==='native-mvu-schema-journal-refs-v1'
 const referencesOpening=(value:unknown):value is ReferencedOpeningPrepared=>
   (value as ReferencedOpeningPrepared|undefined)?.storageEncoding===preparedStorageV3
 const hasPreparedBinding=(value:PreparedStorage|undefined):value is BoundPrepared=>
@@ -540,7 +534,7 @@ export function readMvuSchemaStoredFrozenPrefix(stored:MvuSchemaStoredFrozenPref
 function materializePrepared(stored:PreparedStorage|undefined,status?:JournalStatus,owners?:ReadonlySet<string>,
   published?:PublishedPrepared,readOpening?:MvuSchemaRetainedOpeningReader,checkedBinding?:string,
   recordOwner?:SchemaJournalRecordOwner) {
-  if(!referencesJournal(stored)&&!hasPreparedBinding(stored)) {
+  if(!hasPreparedBinding(stored)) {
     if(!recordOwner)return validateMvuSchemaDerivedPrepared(stored as MvuSchemaDerivedPrepared)
     const prepared=validateDerivedPreparedFields(readDerivedPreparedData(stored as MvuSchemaDerivedPrepared,recordOwner))
     return validateDerivedPreparedDescriptor.remember(prepared,prepared)
@@ -552,14 +546,7 @@ function materializePrepared(stored:PreparedStorage|undefined,status?:JournalSta
   }
   const preparedSha256=checkedBinding??readMvuSchemaDerivedPreparedIdentity(stored)
   const bounded=freezeMvuSchemaInheritanceData(stored)
-  let body:PreparedWithStoredPrefix<MvuSchemaStoredFrozenPrefix>
-  if(hasPreparedBinding(bounded)) {
-    const {storageEncoding:_,preparedBindingSha256:__,...fields}=bounded
-    body=fields
-  }else {
-    const {journalStorage:_,preparedSha256:__,...fields}=bounded
-    body=fields
-  }
+  const {storageEncoding:_,preparedBindingSha256:__,...body}=bounded
   const open=referencesOpening(bounded)&&readOpening?((keys:MvuSchemaRetainedOpeningKeys)=>{
     const {journal,sessionId,inheritedEventCount,sourceSha256,prefixSha256}=bounded.prefix
     const closureRef=bounded.prefixClosureRef
@@ -630,10 +617,10 @@ export function resolveMvuSchemaDerivedBasis(raw:unknown,branch:{get(key:string)
   return Object.freeze({...record,prepared,source})
 }
 
-function readMvuSchemaDerivedPublication(raw:unknown,branch:{get(key:string):unknown}) {
+export function readMvuSchemaDerivedPublication(raw:unknown,branch:{get(key:string):unknown}) {
   if((raw as {schemaVersion?:unknown}|undefined)?.schemaVersion===4) {
     const {record,source,stored}=readCompactBasis(raw,branch)
-    const prepared=referencesJournal(stored)||hasPreparedBinding(stored)?stored:validateMvuSchemaDerivedPrepared(stored)
+    const prepared=hasPreparedBinding(stored)?stored:validateMvuSchemaDerivedPrepared(stored)
     validateDerivedBasisJoins(prepared,source)
     return {basisSha256:record.basisSha256,prepared,source}
   }

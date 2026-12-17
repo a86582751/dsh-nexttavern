@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto'
-import {cloneSchemaData,schemaTextSha256} from './tavern-mvu-schema-data.js'
-import {recordSha256,stableJson} from './roleplay-data.js'
+import {captureSchemaDigest,captureSchemaJson,cloneSchemaData,schemaTextSha256} from './tavern-mvu-schema-data.js'
+import {recordSha256} from './roleplay-data.js'
 import {boundedSTPromptTransformBatchV1} from './bounded-regex.js'
 import {executeTavernPromptTransformsV1,hasTavernPromptMacroSyntaxV1} from './tavern-prompt-transform-execution.mjs'
 import {countInputChars} from './tavern-prompt-transform-execution.mjs'
@@ -197,12 +197,13 @@ function enforceTransformChars(chars:number):void {
 /** Descriptor clone excludes accessors/Proxies before hashing. The selected
  * Source owner remains responsible for original refs, defaults and policy. */
 function admitTransformInput(value:unknown) {
-  const input=readTransformData(()=>cloneSchemaData(value,dataBytes,{nodes:dataNodes,depth:dataDepth}))
+  const {value:input,sha256:inputSha256}=readTransformData(()=>
+    captureSchemaDigest(value,dataBytes,{nodes:dataNodes,depth:dataDepth}))
   validateTransformEnvelope(input)
   validateTransformEntries(input.entries,input.macros)
   const inputChars=countInputChars(input)
   enforceTransformChars(inputChars)
-  return {input:frozen(input),inputChars}
+  return {input,inputChars,inputSha256}
 }
 export function freezeTavernPromptTransformInputV1(value:unknown):TavernPromptTransformInputV1 {
   return admitTransformInput(value).input
@@ -246,45 +247,36 @@ async function runTransform(read:()=>TavernPromptTransformWorkerInputV1,
 }
 export function applyTavernPromptTransformsV1(value:unknown,
   dependencies:TavernPromptTransformDependenciesV1):Promise<TavernPromptTransformResultV1> {
-  return runTransform(()=>{
-    const admitted=admitTransformInput(value)
-    return {...admitted,policySha256,inputSha256:recordSha256(admitted.input)}
-  },dependencies)
+  return runTransform(()=>({...admitTransformInput(value),policySha256}),dependencies)
 }
 
 /** Bind one immutable phase's Source, macro state and rule order. Each new
  * entry batch receives the same full-envelope budgets and canonical receipt. */
 export function prepareTavernPromptTransformV1(context:Omit<TavernPromptTransformInputV1,'entries'>) {
-  function countNodes(value:unknown):number {
-    if(!value||typeof value!=='object')return 1
-    let nodes=1
-    for(const child of Object.values(value))nodes+=countNodes(child)
-    return nodes
-  }
   function capture() {
-    const input=readTransformData(()=>cloneSchemaData({...context,entries:[]},
+    const {value:input,json,nodes:baseNodes}=readTransformData(()=>captureSchemaJson({...context,entries:[]},
       dataBytes,{nodes:dataNodes,depth:dataDepth}))
     validateTransformEnvelope(input)
-    const json=stableJson(input)!,inputChars=countInputChars(input)
+    const inputChars=countInputChars(input)
     // The top-level entries key precedes any author text in canonical order.
     const entriesStart=json.indexOf('"entries":[]')+'"entries":'.length
     const prefix=Buffer.from(json.slice(0,entriesStart),'utf8'),suffix=Buffer.from(json.slice(entriesStart+2),'utf8')
     // Reclaim the empty array's bytes and node for each replacement batch.
-    const bytes=dataBytes-prefix.byteLength-suffix.byteLength,nodes=dataNodes-countNodes(input)+1
-    return {input:frozen(input),inputChars,bytes,nodes,prefix,suffix}
+    const bytes=dataBytes-prefix.byteLength-suffix.byteLength,nodes=dataNodes-baseNodes+1
+    return {input,inputChars,bytes,nodes,prefix,suffix}
   }
   let base:ReturnType<typeof capture>|undefined
   return (entries:readonly TavernPromptTransformEntryV1[],dependencies:TavernPromptTransformDependenciesV1) =>
     runTransform(()=>{
       const context=base??=capture()
-      const rows=readTransformData(()=>cloneSchemaData(entries,context.bytes,
+      const {value:rows,json}=readTransformData(()=>captureSchemaJson(entries,context.bytes,
         {nodes:context.nodes,depth:dataDepth-1}))
       list(rows,LIMITS.entries)
       validateTransformEntries(rows,context.input.macros)
       const inputChars=context.inputChars+countInputChars(rows)
       enforceTransformChars(inputChars)
-      const inputSha256=createHash('sha256').update(context.prefix).update(stableJson(rows)!).update(context.suffix).digest('hex')
-      return {input:Object.freeze({...context.input,entries:frozen(rows)}),inputChars,inputSha256,policySha256}
+      const inputSha256=createHash('sha256').update(context.prefix).update(json).update(context.suffix).digest('hex')
+      return {input:Object.freeze({...context.input,entries:rows}),inputChars,inputSha256,policySha256}
     },dependencies)
 }
 

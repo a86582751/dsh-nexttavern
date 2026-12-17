@@ -1,7 +1,7 @@
 /** Fixed ST/Helper field conversion only. Callers own Source admission, UID
  * allocation, ordering and persistence; this DATA never supplies those owners. */
 import type {MvuJsonObject,MvuJsonValue} from './tavern-mvu-initvar.js'
-import type {AuthorWorldbookHelperCaptureV1} from './roleplay-author-worldbook-types.js'
+import type {SdkWorldbookRead} from './roleplay-author-worldbook-data.js'
 
 export type NamedWorldbookPositionV1='before_character_definition'|'after_character_definition'
   |'before_example_messages'|'after_example_messages'|'before_author_note'|'after_author_note'|'at_depth'|'outlet'
@@ -64,7 +64,7 @@ export type NativeNamedWorldbookEntryDataV1=MvuJsonObject & {
 
 /** Legacy JS-Slash-Runner lorebook DTO, read from the same captured book as
  * getWorldbook. Raw keys and editor indices were part of the legacy API. */
-export function legacyLorebookEntriesV1(book:AuthorWorldbookHelperCaptureV1,
+export function legacyLorebookEntriesV1(book:SdkWorldbookRead,
   {filter='none'}:{filter?:'none'|Record<string,unknown>}={}) {
   const entries=new Map(book.entries.map(entry=>[entry.uid,entry]))
   // The upstream reads an object by UID. Its array-index keys enumerate first,

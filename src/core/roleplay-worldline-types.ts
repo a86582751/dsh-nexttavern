@@ -210,7 +210,7 @@ export interface WorldlineDependencies {
     :Promise<import('./roleplay-mvu-schema-task-edit-types.js').SchemaTaskEditIntent|undefined>
   persistNumericalTextEditIntent?(intent:import('./roleplay-mvu-schema-task-edit-types.js').SchemaTaskEditIntent):Promise<void>
   appendNumericalTextEdit?(session:BranchSession,intent:import('./roleplay-mvu-schema-task-edit-types.js').SchemaTaskEditIntent,
-    append:()=>StoryEvent,admit?:()=>void):Promise<StoryEvent>
+    append:()=>StoryEvent,admit?:()=>void):Promise<{event:StoryEvent;numericalPending:boolean}>
   recoverNumericalTextEdit?(session:ReadBranchSession,admit?:()=>void)
     :Promise<import('./roleplay-mvu-schema-task-edit-types.js').SchemaTaskEditRecovery|undefined>
   recoverExistingNumericalUserEdit?(session:BranchSession,

@@ -162,16 +162,15 @@ export async function* roleplayConversationSourceReferences(domain:RoleplayRecor
   }
 }
 
-export interface ArchivedSourceRecordV1 {readonly ownerSessionId:string;readonly key:string}
-export interface ArchivedSourceRecord extends ArchivedSourceRecordV1 {readonly table:'branch'|'status'}
+export interface ArchivedSourceRecord {
+  readonly table:'branch'|'status'
+  readonly ownerSessionId:string
+  readonly key:string
+}
+// The address is independent of the payload version. A purge must see every
+// retention at this address before it can release another session's records.
 const archiveSourceRetentionSuffix='__archive-source-retention-v1'
 export const archiveSourceRetentionKey=(id:string)=>id+archiveSourceRetentionSuffix
-interface ArchivedSourceRetentionV1 {
-  readonly schemaVersion:1
-  readonly encoding:'tavern-archive-source-retention-v1'
-  readonly sessionId:string
-  readonly records:readonly ArchivedSourceRecordV1[]
-}
 interface ArchivedSourceRetentionV2 {
   readonly schemaVersion:2
   readonly encoding:'tavern-archive-source-retention-v2'
@@ -179,34 +178,31 @@ interface ArchivedSourceRetentionV2 {
   readonly records:readonly ArchivedSourceRecord[]
 }
 function readArchiveSourceRetention(id:string,raw:unknown):readonly ArchivedSourceRecord[] {
-  const saved=raw as ArchivedSourceRetentionV1|ArchivedSourceRetentionV2|undefined
-  if(saved?.sessionId!==id||!Array.isArray(saved.records)
-    ||saved.records.some(row=>typeof row?.ownerSessionId!=='string'||row.ownerSessionId===id||typeof row.key!=='string'))
+  const saved=raw as ArchivedSourceRetentionV2|undefined
+  if(saved?.schemaVersion!==2||saved.encoding!=='tavern-archive-source-retention-v2'
+    ||saved.sessionId!==id||!Array.isArray(saved.records)
+    ||saved.records.some(row=>typeof row?.ownerSessionId!=='string'||row.ownerSessionId===id
+      ||typeof row.key!=='string'||(row.table!=='branch'&&row.table!=='status')))
     throw Error('ARCHIVE_PURGE_SOURCE_RETENTION_INVALID')
-  if(saved.schemaVersion===1&&saved.encoding==='tavern-archive-source-retention-v1')
-    return saved.records.map(row=>({...row,table:'branch'}))
-  if(saved.schemaVersion===2&&saved.encoding==='tavern-archive-source-retention-v2'
-    &&saved.records.every(row=>row.table==='branch'||row.table==='status'))return saved.records
-  throw Error('ARCHIVE_PURGE_SOURCE_RETENTION_INVALID')
+  return saved.records
 }
 const sourceRecordIdentity=(row:ArchivedSourceRecord)=>row.table+':'+row.key
 export async function retainRoleplayArchiveSourceRecords(id:string,
-  records:readonly (ArchivedSourceRecordV1|ArchivedSourceRecord)[],
+  records:readonly ArchivedSourceRecord[],
   readShared:ReadPurgeRecord,updateShared:UpdatePurgeRecord) {
   if(!records.length)return
   const key=archiveSourceRetentionKey(id)
-  let expected:ArchivedSourceRetentionV1|ArchivedSourceRetentionV2|undefined
+  let expected:ArchivedSourceRetentionV2|undefined
   try {
     await updateShared(key,current=>{
       const earlier=current===undefined?[]:readArchiveSourceRetention(id,current)
       const merged=new Map(earlier.map(record=>[sourceRecordIdentity(record),record]))
       for(const record of records) {
-        const row:ArchivedSourceRecord='table' in record?record:{...record,table:'branch'}
-        const identity=sourceRecordIdentity(row),prior=merged.get(identity)
+        const identity=sourceRecordIdentity(record),prior=merged.get(identity)
         if(prior&&prior.ownerSessionId!==record.ownerSessionId)throw Error('ARCHIVE_PURGE_SOURCE_RETENTION_INVALID')
-        merged.set(identity,row)
+        merged.set(identity,record)
       }
-      if(merged.size===earlier.length)return expected=current as ArchivedSourceRetentionV1|ArchivedSourceRetentionV2
+      if(merged.size===earlier.length)return expected=current as ArchivedSourceRetentionV2
       return expected={schemaVersion:2,encoding:'tavern-archive-source-retention-v2',sessionId:id,records:[...merged.values()]}
     })
   }catch(error) {

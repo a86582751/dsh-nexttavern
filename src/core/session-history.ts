@@ -74,7 +74,9 @@ const owners = new Set<HistoryOwner>()
 // These are immutable cuts produced by this owner, not arbitrary frozen
 // arrays. All cuts share one append-only digest index; an old snapshot keeps
 // its original bound even when the live ledger advances.
-const nativePrefixes = new WeakMap<readonly unknown[], {length: number; prefixes: readonly string[]}>()
+const nativePrefixes = new WeakMap<readonly unknown[], {
+  length: number; prefixes: readonly string[]; nativeInputPrefixes?: readonly string[]
+}>
 
 function failure(message: string): Error {
   return Object.assign(new Error(`会话历史未就绪：${message}`), {code: 'SESSION_HISTORY_NOT_READY'})
@@ -171,11 +173,18 @@ function boundedCut<E>(owner: object, source: 'native' | 'loaded', events: reado
     materialize() {
       if (!materialized) {
         materialized = Object.freeze(events.slice(0, length))
-        if (prefixes) nativePrefixes.set(materialized, {length, prefixes})
+        if (prefixes) nativePrefixes.set(materialized, {length, prefixes, nativeInputPrefixes})
       }
       return materialized
     },
   })
+}
+
+/** Only an array materialized by this accepted Native cut has the exact
+ * input encoder's digest. A later append must not extend an older view. */
+export function sessionNativeInputPrefixSha256(events: readonly unknown[], cut = events.length): string | undefined {
+  const owned = nativePrefixes.get(events)
+  return owned && cut <= owned.length ? owned.nativeInputPrefixes?.[cut] : undefined
 }
 
 /** Exact recordSha256(array-prefix) DATA from the accepted Native feed.

@@ -1,6 +1,7 @@
 import { keyOf, textOf, estimateTokens } from './roleplay-data.js'
 import { eventsOf, lastSeq, surfaceEntries, canonicalAssistantForTurn, completedAssistantReceiptForTurn, isCompletedTurnEnd } from './roleplay-context.js'
-import { internalTaskSeqs, isInlinePending, awaitTaskAdmissions } from './tavern-tasks.js'
+import { isInlinePending, awaitTaskAdmissions } from './tavern-tasks.js'
+import { taskStoryOrigin } from './tavern-task-context.js'
 import { isTaskRequestRejection, taskFailureDetails } from './tavern-task-support.js'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
 import type { CompletionDependencies, CompletionSnapshot, CompletionState } from './roleplay-completion-types.js'
@@ -43,10 +44,14 @@ export function createRoleplayCompletion(deps: CompletionDependencies) {
   }
   async function runPhaseBCImpl(session: ContextSession, event: ContextEvent, st: CompletionState, suppliedSnapshot: CompletionSnapshot | null = null, signal?: AbortSignal) {
     const turnId = Number(event?.data?.turn)
-    let snapshot = suppliedSnapshot ?? st.snapshots.get(turnId) ?? st.snapshot ?? T.branch.get(keyOf(session.id,`task-snapshot-${turnId}`)) as CompletionSnapshot | null | undefined
+    const snapshot = suppliedSnapshot ?? st.snapshots.get(turnId) ?? st.snapshot
+      ?? T.branch.get(keyOf(session.id,`task-snapshot-${turnId}`)) as CompletionSnapshot | null | undefined
     if (!snapshot) return
-    if(internalTaskSeqs(session).has(event.seq))return
-    if(eventsOf(session).some(e=>e.type==='tool/call'&&e.data?.name==='rp_card_import_begin'&&Number(e.data?.turn)===turnId))snapshot={...snapshot,userText:''}
+    const origin = taskStoryOrigin(session, event)
+    if (origin.internal) return
+    // Only the worker view omits the authoring prompt. Retries and cleanup
+    // must refer to the exact Phase A snapshot, including its Agent owner.
+    const workerSnapshot = origin.excludeUserText ? {...snapshot,userText:''} : snapshot
     const narrative = textOf(event.data?.message?.content)
     if (!narrative.trim()) return
     const branchId = session.id
@@ -83,8 +88,8 @@ export function createRoleplayCompletion(deps: CompletionDependencies) {
 
     // Do not make the user wait for ledger/continuity/status workers before the
     // decision card becomes available. Errors remain isolated from Phase B/C.
-    publishTurnDecision(session, event, snapshot, narrative,signal).catch((error) => {
-      ctx.logger?.warn?.(`roleplay: decision card failed: ${String(error)}`)
+    publishTurnDecision(session, event, workerSnapshot, narrative,signal).catch((error) => {
+      if(!isInlinePending(error))ctx.logger?.warn?.(`roleplay: decision card failed: ${String(error)}`)
     })
 
     const jobs = backgroundMemory ? [] : [
@@ -92,7 +97,7 @@ export function createRoleplayCompletion(deps: CompletionDependencies) {
         system: LEDGER_WORKER_SYSTEM,
         signal,
         user:
-          `既有正史尾部（最近 80 条）：\n${JSON.stringify((mem?.deltas ?? []).slice(-80))}\n\n本轮用户输入：\n${snapshot.userText}\n\n候选正文（已展示给用户的 canonical narrative）：\n${narrative}\n\n请输出正史增量 JSON。`,
+          `既有正史尾部（最近 80 条）：\n${JSON.stringify((mem?.deltas ?? []).slice(-80))}\n\n本轮用户输入：\n${workerSnapshot.userText}\n\n候选正文（已展示给用户的 canonical narrative）：\n${narrative}\n\n请输出正史增量 JSON。`,
         maxTokens: Number(cfg.workerMaxTokens) || 2048,
         temperature: Number(cfg.workerTemperature) ?? 0.4,
         timeoutMs: Number(cfg.phaseBTimeoutMs) || 90000,
@@ -105,7 +110,7 @@ export function createRoleplayCompletion(deps: CompletionDependencies) {
             scene: T.scene.get(keyOf(branchId, 'current')) ?? null,
             summary: mem?.summary ?? '',
             deltas: (mem?.deltas ?? []).slice(-80),
-          })}\n\n本轮用户输入：\n${snapshot.userText}\n\n候选正文：\n${narrative}\n\n请输出连续性检查 JSON。`,
+          })}\n\n本轮用户输入：\n${workerSnapshot.userText}\n\n候选正文：\n${narrative}\n\n请输出连续性检查 JSON。`,
         maxTokens: Number(cfg.workerMaxTokens) || 2048,
         temperature: Number(cfg.workerTemperature) ?? 0.4,
         timeoutMs: Number(cfg.phaseBTimeoutMs) || 90000,

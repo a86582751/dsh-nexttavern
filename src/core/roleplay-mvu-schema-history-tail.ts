@@ -12,7 +12,7 @@ import {schemaEpochExecution,schemaEpochAuthorIdentity,isSchemaBrowserFacts}
 import {schemaOriginalProgramSha256} from './roleplay-mvu-schema-source.js'
 import {schemaExecutionProgramSha256} from './roleplay-mvu-schema-replay.js'
 import {sealMvuSchemaStoryFact,validateMvuSchemaNumericalSnapshot,validateMvuSchemaStoryPlan,
-  mvuSchemaStoryPhaseInput,mvuSchemaStoryEvent,mvuSchemaStoryEventKey,
+  mvuSchemaStoryPhaseInput,mvuSchemaStoryEvent,mvuSchemaStoryEventKey,mvuSchemaStoryEventId,
   mvuSchemaStorySettlement,mvuSchemaStorySettlementKey,validateMvuSchemaStoryEvent,
   validateMvuSchemaStorySettlement,mvuSchemaStorySelector,mvuSchemaStoryVariables,mvuSchemaStoryExecutionId} from './roleplay-mvu-schema-story-types.js'
 import {validateMvuSchemaPlayerPlan,readMvuSchemaPlayerPlanFacts,mvuSchemaPlayerPlanKey,
@@ -43,7 +43,10 @@ export interface MvuSchemaUnpublishedTailRequest {
   original:SchemaFrozenOriginal
 }
 export interface MvuSchemaUnpublishedTailDeps {
-  branch:{get(key:string):unknown;entries(prefix?:string):Iterable<[string,unknown]>}
+  branch:{
+    get(key:string):unknown
+    entries(prefix:string,include?:(key:string,value:unknown)=>boolean):Iterable<[string,unknown]>
+  }
   status:{get(key:string):unknown}
   projectPrefix:WorldlineMessageEdits['projectPrefix']
   editProtocol:MvuInheritedMessageEditProtocol
@@ -88,25 +91,43 @@ function candidatePlans(request:MvuSchemaUnpublishedTailRequest,deps:MvuSchemaUn
   const sid=request.sessionId,realm=request.ready.epoch.realmEpoch,result:Candidate[]=[]
   const terminalPrefix=`${sid}__native-input-v2-terminal-`,playerPrefix=`${sid}__mvu-schema-player-plan-`,
     startPrefix=`${sid}__mvu-schema-maintenance-start-`
-  // The MVU input view owns prefix reads via entries(prefix). A bare
-  // enumeration loads even unrelated sessions' pending numerical records.
-  const records=[terminalPrefix,playerPrefix,startPrefix].flatMap(prefix=>[...deps.branch.entries(prefix)])
+  // Filter physical plans before any epoch lookup. An earlier cut owns
+  // neither later material nor rows from a different original.
+  function selected(plan:unknown) {
+    const rowRealm=own(plan,'realmEpoch')
+    if(typeof rowRealm!=='string')fail()
+    const cut=own(own(plan,'initialCut'),'nativeCut')
+    return rowRealm===realm&&(!integer(cut)||cut<=request.events.length)
+  }
+  const records=[...deps.branch.entries(terminalPrefix),
+    ...deps.branch.entries(playerPrefix,(_key,plan)=>selected(plan)),
+    ...deps.branch.entries(startPrefix,(_key,start)=>selected(start))]
   for(const [key,row] of records) {
     let kind:Candidate['kind'],raw:unknown
     if(key.startsWith(terminalPrefix)) {
-      const wrapper=own(row,'plan')
-      if(own(wrapper,'kind')!=='schema-numerical')continue
-      kind='story';raw=own(wrapper,'plan')
+      const wrapper=own(row,'plan'),format=own(wrapper,'kind')
+      // The first maintenance phase can complete before Native turn/end.
+      // At that cut its independently sealed start is the only visible plan.
+      const turnEnd=own(own(own(row,'scope'),'receipt'),'turnEndSeq')
+      if(integer(turnEnd)&&turnEnd>=request.events.length)continue
+      kind='story'
+      if(format==='schema-reference') {
+        const rowRealm=own(wrapper,'realmEpoch'),cut=own(wrapper,'nativeCut')
+        if(typeof rowRealm!=='string'||!integer(cut))fail()
+        if(rowRealm!==realm||cut>request.events.length)continue
+        // Already-consumed turns belong to Root. Only a matching Story
+        // anchor can overlap this batch from before its dispatch marker.
+        const anchor=first.dispatch.sourceNativeCut.anchor
+        if(cut<first.dispatchMarker.seq&&(anchor.kind!=='story'||key!==inputCompletionKey(sid,anchor.preparationId)))continue
+        const digest=own(wrapper,'planSha256')
+        if(typeof digest!=='string')fail()
+        raw=own(deps.status.get(mvuSchemaStoryEventKey(sid,mvuSchemaStoryEventId(digest))),'plan')
+      }else if(format==='schema-numerical')raw=own(wrapper,'plan')
+      else continue
     }else if(key.startsWith(playerPrefix)) {kind='player';raw=row}
     else if(key.startsWith(startPrefix)) {kind='start';raw=row}
     else continue
-    const rowRealm=own(raw,'realmEpoch')
-    if(typeof rowRealm!=='string')fail()
-    if(rowRealm!==realm)continue
-    const initialCut=own(raw,'initialCut'),nativeCut=own(initialCut,'nativeCut')
-    // A later durable plan cannot contaminate an earlier frozen Native view.
-    // Its bytes are intentionally not validated using this selected prefix.
-    if(integer(nativeCut)&&nativeCut>request.events.length)continue
+    if(kind==='story'&&!selected(raw))continue
     const candidate:Candidate=kind==='story'?{kind,plan:validateMvuSchemaStoryPlan(raw as MvuSchemaStoryPlanV13),key}
       :kind==='start'?{kind,plan:validateMvuSchemaStoryStart(raw as MvuSchemaStoryStartV1),key}
         :{kind,plan:validateMvuSchemaPlayerPlan(raw as MvuSchemaPlayerPlanV1),key}
@@ -154,7 +175,7 @@ function storyPublication(candidate:Extract<Candidate,{kind:'story'}>,facts:MvuS
   phases:readonly MvuSchemaStoryPhaseFact[],
   deps:MvuSchemaUnpublishedTailDeps,selectedCut:number,browser?:MvuSchemaStoryBrowserExecutionV1):void {
   const plan=candidate.plan,sid=plan.base.sessionId
-  const eventId=recordSha256({encoding:'native-mvu-schema-story-event-identity-v2',planSha256:plan.planSha256})
+  const eventId=mvuSchemaStoryEventId(plan.planSha256)
   const rawEvent=deps.status.get(mvuSchemaStoryEventKey(sid,eventId))
   const rawSettlement=deps.status.get(mvuSchemaStorySettlementKey(sid,plan.planSha256))
   const embedded=facts.terminal.settlement

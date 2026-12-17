@@ -129,6 +129,8 @@ export interface OpeningSelectionDeps extends Partial<PromptTemplateOnlySelectio
   readonly table: OpeningTable
   readonly importActiveKey: (sessionId: string) => string
   readonly importRecordKey: (sessionId: string, importId: string) => string
+  /** Synchronous Source read bound to the current pointer, record and catalog. */
+  readonly readCatalogSource?: (sessionId: string) => OpeningSource
   readonly withLock: <T>(key: string, action: () => Promise<T>) => Promise<T>
   readonly appendOpening: (request: {sessionId: string; operationId: string; messageId: string;
     source: OpeningSource; text: string}) => Promise<OpeningAppendResult>
@@ -463,25 +465,28 @@ export function createRoleplayOpeningSelection(deps: OpeningSelectionDeps) {
       && record.normalizedSha256 === source.normalizedSha256
       && record.activation?.transactionId === source.transactionId
   }
-  const readIntent = (source: OpeningSource): OpeningIntent | null => {
-    const intent = deps.table.get(openingIntentKey(source.sessionId, source.importId)) as OpeningIntent | undefined
-    if(intent?.schemaVersion===6) {
-      if(!current(source)||!sameRecord(intent.source,source))return null
+  const readStoredIntent = (source: OpeningSource) => {
+    const intent=deps.table.get(openingIntentKey(source.sessionId,source.importId)) as OpeningIntent | undefined
+    if (intent?.schemaVersion === 4 && !initializationEnabled) throw new Error('当前入口不能读取带来源证明的开场')
+    return intent
+  }
+  const projectCurrentIntent = (source: OpeningSource,intent: OpeningIntent): OpeningIntent | null => {
+    if(intent.schemaVersion===6) {
+      if(!sameRecord(intent.source,source))return null
       checkIntent(intent,source.sessionId,source.importId)
       if(intent.status==='completed')return completedProjection(intent)
       if(!sourceCurrent(intent))return blockedProjection(intent,'PROMPT_TEMPLATE_SOURCE_CHANGED')
       if(!runtimeCurrent(intent))return blockedProjection(intent,'PROMPT_TEMPLATE_RUNTIME_REQUIRED')
       return intent
     }
-    if (intent?.schemaVersion === 5) {
-      if (!current(source) || !sameRecord(intent.source,source)) return null
+    if (intent.schemaVersion === 5) {
+      if (!sameRecord(intent.source,source)) return null
       const checked = validateMvuSchemaOpeningIntent(intent)
       return deps.schemaOpening?.readIntent(source) ?? freezeMvuSchemaOpeningData({...checked,status:'blocked' as const,
         initializationCode:'SCHEMA_HISTORY_UNVERIFIED'})
     }
-    if (intent && current(source) && ![2,3,4].includes(intent.schemaVersion)) throw new Error('未知或损坏的开场选择 schema')
-    if (intent?.schemaVersion === 4 && !initializationEnabled) throw new Error('当前入口不能读取带来源证明的开场')
-    if (!intent || !current(source) || ![2, ...(initializationEnabled ? [3,4] : [])].includes(intent.schemaVersion)
+    if (![2,3,4].includes(intent.schemaVersion)) throw new Error('未知或损坏的开场选择 schema')
+    if ((intent.schemaVersion === 3 && !initializationEnabled)
       || intent.sessionId !== source.sessionId
       || intent.source.importId !== source.importId || !samePointer(intent.source.pointer, source.pointer)
       || intent.source.rawSha256 !== source.rawSha256) return null
@@ -492,13 +497,20 @@ export function createRoleplayOpeningSelection(deps: OpeningSelectionDeps) {
     }
     return intent
   }
-  /** An observation supplies original, strictly validated data. Its consumer
-   * must independently join Source and Native facts; execution/completion
-   * continues to use readIntent's complete protected-runtime gate. */
-  const readIntentForObservation=(source:OpeningSource):OpeningIntent|null=>{
-    const intent=deps.table.get(openingIntentKey(source.sessionId,source.importId)) as OpeningIntent|undefined
-    if(intent?.schemaVersion!==6)return readIntent(source)
-    if(!current(source)||!sameRecord(intent.source,source))return null
+  const readIntent = (source: OpeningSource): OpeningIntent | null => {
+    const intent=readStoredIntent(source)
+    if(!intent||!current(source))return null
+    return projectCurrentIntent(source,intent)
+  }
+  // Observe from the current catalog in one synchronous read. Its Source
+  // already depends on the exact active pointer and record. A saved Source
+  // supplied to readIntent still needs a live check before projection.
+  const readIntentForObservation=(sessionId:string):OpeningIntent|null=>{
+    const source=deps.readCatalogSource?.(sessionId)??readActiveImport(sessionId).source
+    const intent=readStoredIntent(source)
+    if(!intent)return null
+    if(intent.schemaVersion!==6)return projectCurrentIntent(source,intent)
+    if(!sameRecord(intent.source,source))return null
     return validatePromptTemplateOnlyOpeningIntentV6(intent)
   }
   const complete = async (key: string, intent: OwnedOpeningIntent, turn: number): Promise<OwnedOpeningIntent> => {

@@ -123,7 +123,7 @@ export interface LoopDependencies {
   withDecisionMutationLock<T>(id: string, work: () => Promise<T>): Promise<T>
   normalizeDecisionRecord(value: DecisionRecord | null | undefined): DecisionRecord | null
   resumeStatusMaintenance(session: LoopSession, agent: LoopAgent): Promise<unknown>
-  resumeMemoryWork(session: LoopSession, agent: LoopAgent, signal?: AbortSignal): Promise<unknown>
+  resumeMemoryWork: TaskHost['resumeMemoryWork']
   resumeCardWorkflows(session: LoopSession, agent: LoopAgent, signal?: AbortSignal): Promise<unknown>
   resumeNovelExports(session: LoopSession, agent: LoopAgent, signal?: AbortSignal): Promise<unknown>
   withImportLock<T>(id: string, key: string, work: () => Promise<T>): Promise<T>

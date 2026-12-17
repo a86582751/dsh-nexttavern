@@ -35,7 +35,9 @@ export interface PreparationTable<T = Record<string, unknown>> {
   put(key: string, value: unknown): Promise<unknown>
 }
 export interface PreparationTables {
-  branch: PreparationTable
+  branch: PreparationTable & {
+    retainExisting?(sourceKey: string, targetKey: string, value: unknown): Promise<boolean>
+  }
   memory: PreparationTable<PreparationMemory>
   opening: PreparationTable<{ text?: string }>
 }

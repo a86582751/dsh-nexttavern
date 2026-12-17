@@ -1,6 +1,7 @@
 /** Reader-only selected-message DATA. Source/Native capture owners have already
  * authenticated these facts; this adapter neither prepares Main nor owns effects. */
 import {recordSha256,sha256} from './roleplay-data.js'
+import {createTemplateLoreHashesV1} from './tavern-template-data.mjs'
 import {applyAuthorChatOverlayV3} from './roleplay-author-chat-state-types.js'
 import type {ReaderRegexDocumentReadFactsV1,ReaderRegexDocumentMessageV1} from './reader-regex-document-types.mjs'
 import type {ReaderWorldbookRenderTargetV1} from './tavern-reader-worldbook-render-types.mjs'
@@ -25,8 +26,6 @@ export interface ReaderWorldbookTargetCaptureInputV1 {
   readonly clockEpochMs:number
   readonly lore:readonly TavernTemplateLoreBindingV1[]
   readonly worldInfo?:TavernTemplateFrozenSnapshotV1['worldInfo']
-  /** The read owner can reuse the hash of its unchanged catalogue projection. */
-  readonly loreSha256?:string
   readonly macros:TavernPromptMacroSnapshotV1
   readonly presetCatalog?:TavernEjsHostCapture['presetCatalog']
   readonly worldInfoSettings?:TavernEjsHostCapture['worldInfoSettings']
@@ -64,7 +63,7 @@ export function createReaderWorldbookSharedCaptureV1(input:Pick<ReaderWorldbookT
       name:item.name??(item.role==='user'?macros.names.user.value!:macros.names.char.value!),
       nameSource:item.name!==undefined?'message' as const:item.role==='user'?'user' as const:'character' as const,
       isUser:item.role==='user',isSystem:systemFacts.get(identity(item))??false,text:item.message}))}:undefined
-  return {names,helperMessages,
+  return {names,helperMessages,lore,...createTemplateLoreHashesV1(lore),
     resources:lore.map(entry=>({id:entry.key,sourcePointer:entry.sourcePointer,
       sourceSnapshotSha256:entry.sourceSnapshotSha256,contentSha256:entry.contentSha256,
       text:entry.content,loreKey:entry.key})),
@@ -80,7 +79,7 @@ type ReaderWorldbookSharedCaptureV1=ReturnType<typeof createReaderWorldbookShare
 
 export function createReaderWorldbookTargetCaptureV1(input:ReaderWorldbookTargetCaptureInputV1)
   :ReaderWorldbookTargetCaptureV1 {
-  const {source,snapshot,row,lore,macros,clockEpochMs}=input,policy=READER_SELECTED_MESSAGE_CACHE_POLICY_V1
+  const {source,snapshot,row,macros,clockEpochMs}=input,policy=READER_SELECTED_MESSAGE_CACHE_POLICY_V1
   if(!Number.isSafeInteger(clockEpochMs)||Math.abs(clockEpochMs)>8640000000000000)
     return {kind:'unsupported',code:'READER_WORLDBOOK_CLOCK_UNAVAILABLE'}
   const matches=snapshot.messages.filter(message=>message.nativeSeq===row.seq&&message.messageId===row.messageId
@@ -124,7 +123,9 @@ export function createReaderWorldbookTargetCaptureV1(input:ReaderWorldbookTarget
           version:message.messageVersionSha256,variables:messageScope.versionSha256},
         manual:manual?.provenance??null,ordinaryRoot:ordinary.root}),values,valuesSha256:recordSha256(values)})
   }
-  const turnId=`reader:${message.ownerSessionId}:${row.seq}:${message.messageId}`,
+  const shared=input.shared??createReaderWorldbookSharedCaptureV1(input),
+    {names,lore,loreSha256}=shared,
+    turnId=`reader:${message.ownerSessionId}:${row.seq}:${message.messageId}`,
     randomSeed=`${source.sourceSha256}:${message.messageVersionSha256}`,
     body={schemaVersion:1 as const,encoding:'owned-template-frozen-snapshot-v1' as const,
       authority:'consumer-data-only' as const,sessionId:source.sessionId,branchId:source.sessionId,
@@ -133,13 +134,12 @@ export function createReaderWorldbookTargetCaptureV1(input:ReaderWorldbookTarget
       turnId,attemptId:`${turnId}:cut:${snapshot.basis.nativeCut}:${message.messageVersionSha256}`,
       packageSha256:source.original.documentSha256,sourceSnapshotSha256:source.sourceSha256,
       stateSnapshotSha256:snapshot.basis.numericalSnapshotSha256,defaultVariableScope:'cache' as const,
-      scopes,scopesSha256:recordSha256(scopes),lore,loreSha256:input.loreSha256??recordSha256(lore),
+      scopes,scopesSha256:recordSha256(scopes),lore,loreSha256,
       ...input.worldInfo?{worldInfo:input.worldInfo}:{},
       clockEpochMs,randomSeed,randomSeedSha256:sha256(randomSeed)}
   // These fields come from the authenticated Source/Native owners above. The
   // protected runtime validates its incoming DATA at its execution boundary.
-  const frozen:TavernTemplateFrozenSnapshotV1={...body,snapshotSha256:recordSha256(body)},
-    shared=input.shared??createReaderWorldbookSharedCaptureV1(input),{names}=shared
+  const frozen:TavernTemplateFrozenSnapshotV1={...body,snapshotSha256:shared.snapshotSha256(body)}
   const targetMacros={...macros,variableScopes:{...macros.variableScopes,message:messageScope??null}}
   return {kind:'captured',policy,target,capture:{snapshot:frozen,macros:targetMacros,
     ...input.currentCharacterReference?{currentCharacterReference:input.currentCharacterReference}:{},

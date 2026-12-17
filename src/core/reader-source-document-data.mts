@@ -238,8 +238,36 @@ function programUrlDependsOnBase(value:string):boolean {
   if(!value.trim())return false
   try{new URL(value);return false}catch{return true}
 }
-export function captureReaderSourceDocumentV1(parts:readonly TavernPromptDisplayPartV1[],
-  original?:ReaderSourceTemplateV1):ReaderSourceDocument {
+type DisplayParts=readonly TavernPromptDisplayPartV1[]
+const sourceText=(part:TavernPromptDisplayPartV1)=>part.kind==='literal'?part.text:part.kind==='macro'?part.sourceText:''
+
+function markSource(parts:DisplayParts) {
+  // Keep the Source layout only. No captured text or expanded macro value
+  // survives in the layout, even when a row later fails admission.
+  const slots=parts.map(part=>({kind:part.kind,text:sourceText(part)}))
+  const prefix='\ue000reader-'+sha256(slots.map(slot=>slot.text).join(''))+'-'
+  const markedParts=slots.map((slot,index)=>slot.kind==='literal'?slot.text:prefix+index+'\ue001')
+  const marked=markedParts.join(''),span=readerSourceHtmlSpan(marked),body=marked.slice(span.start,span.end)
+  const parsed=parseSourceData(body,/^[ ]{0,3}(?:`{3,}|~{3,})(?:html)?[ \t]*\r?$/im.test(body))
+  return {slots,prefix,markedParts,span,body,parsed,transported:sourceCodeDocument(parsed)}
+}
+interface SourceLayoutSlot {last?:MarkedSource}
+type MarkedSource=ReturnType<typeof markSource>&{decoded?:SourceLayoutSlot}
+function matchesSource(layout:MarkedSource,parts:DisplayParts):boolean {
+  return layout.slots.length===parts.length&&layout.slots.every((slot,index)=>{
+    const part=parts[index]!
+    return slot.kind===part.kind&&slot.text===sourceText(part)
+  })
+}
+
+/** One replacement in one compile. The last marked DOM is read-only and
+ * never reaches the longer-lived Source inventory or a browser program. */
+export function createReaderSourceCaptureV1(original:ReaderSourceTemplateV1) {
+  const slot:SourceLayoutSlot={}
+  return (parts:DisplayParts)=>captureReaderSourceDocumentV1(parts,original,slot)
+}
+function captureReaderSourceDocumentV1(parts:DisplayParts,original:ReaderSourceTemplateV1|undefined,
+  slot:SourceLayoutSlot):ReaderSourceDocument {
   const scriptData=new Map<number,SourceScriptSlot[]>()
   if(parts.every(part=>part.kind==='literal')) {
     const html=parts.map(part=>part.text).join('')
@@ -247,14 +275,9 @@ export function captureReaderSourceDocumentV1(parts:readonly TavernPromptDisplay
     if(/^[ ]{0,3}(?:`{3,}|~{3,})(?:html)?[ \t]*\r?$/im.test(html))return captureReaderSourceTemplateV1(html).document
     return {html,displaySpan:readerSourceHtmlSpan(html),scriptData,scripts:[]}
   }
-  const source=parts.map(part=>part.kind==='literal'?part.text:part.kind==='macro'?part.sourceText:'').join('')
-  const prefix='\ue000reader-'+sha256(source)+'-',pattern=new RegExp(prefix+'(\\d+)\ue001','g')
-  const markers=parts.map((part,index)=>part.kind==='literal'?null:prefix+index+'\ue001')
-  const markedParts=parts.map((part,index)=>markers[index]??part.text),marked=markedParts.join('')
-  const span=readerSourceHtmlSpan(marked)
-  const body=marked.slice(span.start,span.end)
-  const parsed=parseSourceData(body,/^[ ]{0,3}(?:`{3,}|~{3,})(?:html)?[ \t]*\r?$/im.test(body))
-  const transported=sourceCodeDocument(parsed)
+  const layout:MarkedSource=slot.last&&matchesSource(slot.last,parts)?slot.last:markSource(parts)
+  slot.last=layout
+  const {prefix,markedParts,span,body,parsed,transported}=layout,pattern=new RegExp(prefix+'(\\d+)\ue001','g')
   if(transported!==undefined) {
     // Reuse the existing DATA markers through the transport decode. The
     // ordinary Source parser then decides their text/attribute/JS contexts.
@@ -266,7 +289,9 @@ export function captureReaderSourceDocumentV1(parts:readonly TavernPromptDisplay
       cursor=match.index+match[0].length
     }
     if(cursor<transported.length)decoded.push({kind:'literal',text:transported.slice(cursor)})
-    return captureReaderSourceDocumentV1(decoded)
+    // Keep the decoded layout with its outer Source only. Every row still
+    // supplies fresh captures and is checked in its actual inner context.
+    return captureReaderSourceDocumentV1(decoded,undefined,layout.decoded??={})
   }
   if(!parsed.hasSourceMarkup)throw Error('READER_REGEX_DOCUMENT_SOURCE_SPAN_UNAVAILABLE')
   const attributeData:ReaderNativeAttributeDataV1[]=[],attributeChecks=new Set<string>()
@@ -410,7 +435,7 @@ export function captureReaderSourceDocumentV1(parts:readonly TavernPromptDisplay
     if(textParts.has(index))return (proseParts.has(index)?capturedProse(part.text):undefined)??escape(part.text)
     if(emptyUnquotedParts.has(index))return '""'
     if(attributeParts.has(index))return escapeAttributeData(part.text)
-    return markers[index]!
+    return markedParts[index]!
   })
   // Text DATA changes raw HTML length. Translate the already parsed body spans;
   // JS string offsets stay in parse5's cooked (CRLF-normalized) script text.
@@ -459,11 +484,26 @@ export function bindReaderWorldbookDocumentsV1(source:ReaderRegexDocumentInputV1
   return {schemaVersion:1,encoding:'reader-worldbook-document-input-v1',source,producers,documents}
 }
 
-/** Locate an author Source carrier without repairing or rewriting its bytes.
- * parse5 owns fragment structure as well as explicit document roots. Implicit
- * parser elements alone cannot turn ordinary text into an author document. */
-export function readerRegexDocumentHtmlSpan(template:string):{start:number;end:number}|undefined {
-  return captureReaderSourceTemplateV1(template).htmlSpan
+/** Authored replacements can reuse their compact Source facts for this
+ * captured registry. Other layouts are scoped to just one display, so
+ * generated variants cannot accumulate across messages or source edits. */
+export class ReaderSourceTemplatesV1 {
+  readonly #originals=new Map<string,ReaderSourceTemplateV1|undefined>()
+  constructor(rules:readonly {readonly replacement:string}[]) {
+    for(const rule of rules)this.#originals.set(rule.replacement,undefined)
+  }
+  forDisplay() {
+    const projected=new Map<string,ReaderSourceTemplateV1>()
+    return (template:string)=>{
+      const index=this.#originals.has(template)?this.#originals:projected
+      let fact=index.get(template)
+      if(!fact){
+        fact=captureReaderSourceTemplateV1(template)
+        index.set(template,fact)
+      }
+      return fact
+    }
+  }
 }
 /** One Source parse owns both admission identity and its literal display.
  * Callers retain this fact alongside their existing replacement inventory. */

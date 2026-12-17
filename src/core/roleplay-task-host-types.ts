@@ -18,6 +18,7 @@ export interface HostAgent extends TaskAgent {
   session?: HostSession
   options?: NonNullable<TaskAgent['options']> & {tavernTaskId?: string; [key: string]: unknown}
   status?: string
+  whenIdle?(): Promise<void>
   steer?(message: ReturnType<typeof import('./tavern-tasks.js').taskPhaseMessage>): unknown
 }
 export interface HostRecord extends Record<string, unknown> {
@@ -33,7 +34,7 @@ export interface HostTable {
   entries(): Iterable<[string, HostRecord]>
   put(key: string, value: unknown): void | PromiseLike<unknown>
 }
-export interface HostTables {branch: HostTable; cards: HostTable}
+export interface HostTables {branch: HostTable; cards: HostTable; memory?: Pick<HostTable, 'get'>}
 export interface HostSource {
   characterBackground?:{sourceKey:string}
   schemaMaintenance?:{basisSha256:string}
@@ -128,6 +129,7 @@ export interface RubyAnalysisRequestV1 {
 export interface MaintenanceJob {
   kind: string
   state: string
+  result?: unknown
   atSeq?: number
   error?: string | null
   finishedAt?: number
@@ -138,6 +140,7 @@ export interface NativeTaskInput<Result = unknown> extends Omit<TaskSpec<HostSes
   system: string
   user: string
   source?: HostSource
+  statusFixedHash?: string
   generationKey?: unknown
   taskStage?: string
 }

@@ -8,7 +8,7 @@ import type {createRoleplayInputStateOwner,RoleplayInputStateRead} from './rolep
 import {publishedRecordSha256} from './roleplay-input-state.js'
 import {readRoleplayStorySnapshotBodyV1,restoreRoleplayStorySnapshotV1,roleplayStorySnapshotBodyRefV1,
   roleplayMaterialPreparationJournalOwnerV1} from './roleplay-input-material.js'
-import type {SessionHistoryCut} from './session-history.js'
+import {sessionNativeInputPrefixSha256,type SessionHistoryCut} from './session-history.js'
 import {createHash,type Hash} from 'node:crypto'
 import {recordSha256,stableJson} from './roleplay-data.js'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
@@ -105,7 +105,8 @@ export function tavernMaterialNativePrefixSha256V1(
   deps:Pick<TavernMaterialHistoryDependenciesV1,'nativeCut'>,events:readonly SessionEvent[],cut=events.length):string {
   // Only the accepted Native owner can reuse its exact input canonical stream.
   // Detached/loaded views keep the original Native encoder, including undefined.
-  return deps.nativeCut?.nativeInputPrefixSha256(cut)??nativeInputSha256(cut===events.length?events:events.slice(0,cut))
+  return deps.nativeCut?.nativeInputPrefixSha256(cut)??sessionNativeInputPrefixSha256(events,cut)
+    ??nativeInputSha256(cut===events.length?events:events.slice(0,cut))
 }
 type MaterialEvents=readonly SessionEvent[]|SessionHistoryCut<SessionEvent>
 const materialEventArray=(events:MaterialEvents):readonly SessionEvent[]=>

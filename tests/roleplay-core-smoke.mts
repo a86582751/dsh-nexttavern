@@ -1,31 +1,14 @@
 import assert from 'node:assert/strict'
 import { mock } from 'node:test'
 import { createHash } from 'node:crypto'
-import {registerHooks} from 'node:module'
-import {pathToFileURL} from 'node:url'
 import {installSchemaTestDependencies} from './mvu-schema-test-dependencies-fixture.mts'
-import {ownedPackages, mountMaintainedPeer} from './plugin-owned-packages-fixture.mts'
-import {sharedTypeScriptRuntimeFixture} from './shared-typescript-runtime-fixture.mts'
+import {openNativeTestPackages} from './plugin-owned-packages-fixture.mts'
 
-const releaseSchemaDependencies=installSchemaTestDependencies()
-const native=await ownedPackages(['session-format'],[],{localSession:true})
-let sharedTypeScript, peerHooks, queryHost
-try {
-await mountMaintainedPeer(native,'llm')
-await mountMaintainedPeer(native,'agent-loop')
-sharedTypeScript=await sharedTypeScriptRuntimeFixture({productRoot:native.directory})
-const generatedCore=new URL('../lib/core/',import.meta.url).href
-const nativePeers=new Set(['@deepseek-ai/dsh-agent-loop','@deepseek-ai/dsh-session',
-  '@deepseek-ai/dsh-session/surface','@deepseek-ai/dsh-llm','@deepseek-ai/dsh-tools',
-  'dsh-nexttavern-session-format/mvu-player-marker','dsh-nexttavern-typescript-runtime'])
-// Keep canonical Core and memory modules in one Node graph. Only bare peer
-// imports use this fixture's complete maintained packages; no bundled copies.
-peerHooks=registerHooks({resolve(specifier,context,next) {
-  if(nativePeers.has(specifier)&&context.parentURL?.startsWith(generatedCore)) {
-    return {url:pathToFileURL(native.require.resolve(specifier)).href,shortCircuit:true}
-  }
-  return next(specifier,context)
-}})
+await using dependencies=new AsyncDisposableStack()
+dependencies.defer(installSchemaTestDependencies())
+const native=await openNativeTestPackages(['session-format','session','llm','agent-loop','typescript-runtime'])
+dependencies.defer(native.close)
+
 const {createRoleplayInheritance}=await import('../lib/core/roleplay-inheritance.js')
 const {createRoleplayService}=await import('../lib/core/roleplay-service.js')
 const {directorNotesForBranch,legacyCadenceSlots,memoryNotesCadence,selectedStoryHistory}=
@@ -33,18 +16,37 @@ const {directorNotesForBranch,legacyCadenceSlots,memoryNotesCadence,selectedStor
 const {apply,recentWindowSince,readRoleplayActivity}=await import('../lib/core/roleplay-core.js')
 const {recordSha256}=await import('../lib/core/roleplay-data.js')
 const {createConversationCatalog}=await import('../lib/core/tavern-conversations.js')
-const {messageEditProjection,assertMessageEdit,editMessageText}=await native.load('dsh-nexttavern-session-format/projection')
-const {appendMessageEdit,latestMessageEdit,currentMessageEdits,projectMessageEditPrefix}=
-  await native.load('dsh-nexttavern-session-format')
+const format=await native.load('dsh-nexttavern-session-format')
 
-class Table extends Map {
+const domainObservers = []
+class Table extends Map<string, any> {
+  readonly name?: string
+  beforePut?: (key: string, value: unknown) => Promise<void>
+  beforeUpdate?: (key: string) => Promise<void>
+  constructor(name?: string) {
+    super()
+    this.name = name
+  }
+  set(key,value) {
+    super.set(key,value)
+    if (this.name) {
+      for (const changed of domainObservers) changed({domain:'roleplay',table:this.name,key,operation:'put',value})
+    }
+    return this
+  }
   // Core retains the Domain's writer identity. Faults/gates live behind that
   // stable writer, rather than replacing a method after consumers captured it.
   async put(key, value) {
     await this.beforePut?.(key, value)
     this.set(key, structuredClone(value))
   }
-  async delete(key) { return super.delete(key) }
+  delete(key: string) {
+    const deleted=super.delete(key)
+    if (this.name && deleted) {
+      for (const changed of domainObservers) changed({domain:'roleplay',table:this.name,key,operation:'deleted'})
+    }
+    return deleted
+  }
   async update(key, fn) {
     if (!this.has(key)) throw new Error('missing-key')
     await this.beforeUpdate?.(key)
@@ -56,7 +58,7 @@ class Table extends Map {
 
 const tables = new Map()
 const table = (name) => {
-  if (!tables.has(name)) tables.set(name, new Table())
+  if (!tables.has(name)) tables.set(name, new Table(name))
   return tables.get(name)
 }
 const domain = { table, close() {} }
@@ -68,10 +70,6 @@ const services = new Map()
 const sessions = new Map()
 const persistedSessions = new Map()
 const sessionEventObservers = []
-const nexttavernMessageEdits = {
-  append:appendMessageEdit,latest:latestMessageEdit,current:currentMessageEdits,
-  projectPrefix:projectMessageEditPrefix,assertMessageEdit,editMessageText,
-}
 const ctx = {
   storageDomain: { async open(options) {
     for (const [name, definition] of Object.entries(options?.tables ?? {})) {
@@ -83,9 +81,11 @@ const ctx = {
     return domain
   } },
   sessions: { get(id) { return sessions.get(id) }, async flush() { return true },
-    messageProjections: [messageEditProjection] },
-  nexttavernMessageEdits,
+    messageProjections: [],
+    registerMessageProjection(projection) { this.messageProjections.push(projection) },
+  },
   sessionController: {
+    registerOrdinaryForkPreparation() { return () => {} },
     async resolveAgent(id) {
       const session = sessions.get(id) ?? persistedSessions.get(id)
       if (!session) return { error: Object.assign(new Error('session not found'),{code:'session/not-found'}) }
@@ -102,14 +102,27 @@ const ctx = {
   connection: { fetch: { register(value) { routes.set(value.path, value); return () => {} } } },
   logger: { info() {}, warn() {} },
   fs: {}, subagents: {},
-  effect(fn) { return fn() },
-  on(name, callback) { if (name === 'session/event') sessionEventObservers.push(callback); return () => {} },
-  provide(name, value) { services.set(name, value) },
+  effect(fn) {
+    const release = fn()
+    if (typeof release === 'function') dependencies.defer(release)
+    return release
+  },
+  on(name, callback) {
+    if (name === 'session/event') sessionEventObservers.push(callback)
+    if (name === 'domain/changed') domainObservers.push(callback)
+    return () => {}
+  },
+  provide(name, value) {
+    services.set(name, value)
+    this[name] = value
+  },
   get(name) { return services.get(name) },
 }
+format.apply(ctx)
 const {Context}=await native.load('@deepseek-ai/cordis')
 const {SessionQueryEngine}=await native.load('@deepseek-ai/dsh-session-query')
-queryHost=new Context()
+const queryHost=new Context()
+dependencies.defer(()=>queryHost.fiber.dispose())
 queryHost.provide('sessions',ctx.sessions)
 await queryHost.plugin(SessionQueryEngine)
 ctx.sessionQuery=queryHost.sessionQuery
@@ -117,22 +130,27 @@ ctx.sessionQuery=queryHost.sessionQuery
 const text = (value) => [{ type: 'text', text: value }]
 const fixtureEvents = (events) => events.map(event => {
   event.time ??= 100 + event.seq
+  if (event.type === 'user/message' || event.type === 'assistant/message') event.surfaceOp ??= 'append'
   if (event.type === 'user/message') event.data.role ??= 'user'
   if (event.type === 'assistant/message') event.data.message.role ??= 'assistant'
   return event
 })
-const enableAppend = (session) => {
-  fixtureEvents(session.events)
+const enableAppend = ({events, ...session}) => {
+  // Native Sessions expose a cursor and snapshots. An events property would
+  // classify this fixture as a detached read model and bypass the live owner.
+  session.records = fixtureEvents(events)
+  session.eventAt = seq => session.records[seq]
   session.header.id = session.id
   session.inheritedEventCount ??= 0
   if (session.header.parentSession) session.header.isSeeded = true
-  session.snapshotEvents = (fromSeq = 0, toSeqExclusive = session.events.length) =>
-    Object.freeze(session.events.slice(fromSeq, toSeqExclusive))
+  session.snapshotEvents = (fromSeq = 0, toSeqExclusive = session.records.length) =>
+    Object.freeze(session.records.slice(fromSeq, toSeqExclusive))
   session.surface.contentGeneration ??= 0
   session.append = (type, data, opts = {}) => {
     const [event] = fixtureEvents([{
-      type, seq: session.events.length, time: Date.now(), data: structuredClone(data),
-      surfaceOp: structuredClone(opts.surfaceOp), sourceEventSeqs: [...(opts.sourceEventSeqs ?? [])],
+      type, seq: session.records.length, time: Date.now(), data: structuredClone(data),
+      ...(opts.surfaceOp ? {surfaceOp: structuredClone(opts.surfaceOp)} : {}),
+      ...(opts.sourceEventSeqs ? {sourceEventSeqs: [...opts.sourceEventSeqs]} : {}),
     }])
     const op = opts.surfaceOp
     if (op && typeof op === 'object' && op.op === 'replace') {
@@ -145,12 +163,13 @@ const enableAppend = (session) => {
     } else {
       session.surface.nodes.push(event.seq)
     }
-    session.events.push(event)
-    session.seq = session.events.length
+    session.records.push(event)
+    session.seq = session.records.length
+    for (const observe of sessionEventObservers) observe(session, event)
     return event
   }
   session.deriveEventMessage = (event) => {
-    const edit = nexttavernMessageEdits.latest(session.events, event.seq)
+    const edit = ctx.nexttavernMessageEdits.latest(session.records, event.seq)
     const message = event.type === 'assistant/message' ? event.data?.message : event.data
     if (!edit || !message || typeof message !== 'object') return message
     return {...message, content: text(edit.data.text)}
@@ -190,7 +209,7 @@ persistedSessions.set(failedChild.id, failedChild)
 // The hard-window projection is branch/surface scoped and never reads the
 // immutable sibling log directly.  A boundary excludes earlier story entries
 // while retaining the suffix in chronological order.
-const windowFixture = enableAppend({
+const windowFixture = {
   id: 'session-window-fixture', header: { agentPreset: 'roleplay' }, seq: 7,
   events: [
     { type: 'turn/start', seq: 0, data: { turn: 1 } },
@@ -202,7 +221,7 @@ const windowFixture = enableAppend({
     { type: 'assistant/message', seq: 6, data: { turn: 2, message: { id: 'wf-a2', content: text('new reply') } } },
   ],
   surface: { nodes: [1, 2, 5, 6] },
-})
+}
 assert.match(recentWindowSince(windowFixture, 3, 1000), /new story[\s\S]*new reply/)
 assert.doesNotMatch(recentWindowSince(windowFixture, 3, 1000), /old story|old reply/)
 
@@ -230,25 +249,26 @@ await apply(ctx, {})
  assert.deepEqual(snapshot.recordVersions.cards,{sparse:recordSha256({})})
  assert.deepEqual(snapshot.recordVersions.worldbook,{legacy:recordSha256({id:'legacy',name:'kept'})})
  assert.deepEqual(snapshot.surfaceNodes,[]);assert.equal(snapshot.cards.length,1)
- table('cards').get('foreign-state__card').content='foreign edit'
+ table('cards').set('foreign-state__card',{id:'foreign',content:'foreign edit'})
  assert.deepEqual((await (await request('/api/roleplay/state')).json()).recordVersions,snapshot.recordVersions)
  const sourceKey='original-owner__import-unavailable'
  table('branch').set(sourceKey,{importId:'unavailable',schemaVersion:999})
  const corrupt=await request('/api/roleplay/state')
  assert.equal(corrupt.status,500);assert.match(corrupt.headers.get('content-type'),/application\/json/);assert.equal((await corrupt.json()).ok,false)
  table('branch').delete(sourceKey)
- const cards=table('cards'),entries=cards.entries
+ const cards=table('cards'),get=cards.get
  try{
-  cards.entries=()=>{throw Error('fixture state read failed')}
+  cards.set(session.id+'__broken',{id:'broken'})
+  cards.get=()=>{throw Error('fixture state read failed')}
   const response=await request('/api/roleplay/state')
   assert.equal(response.status,500);assert.match((await response.json()).error,/fixture state read failed/)
- }finally{cards.entries=entries}
+ }finally{cards.get=get;await cards.delete(session.id+'__broken')}
  const preparation={schemaVersion:1,sessionId:session.id,turn:1,status:'preparing',createdAt:50,messages:[{id:'queued',role:'user',source:{kind:'user'},content:text('queued input')}]}
  table('branch').set(`${session.id}__task-preparation`,preparation)
- session.events.push({seq:0,type:'turn/start',time:100,data:{turn:1}});session.seq=1
+ session.records.push({seq:0,type:'turn/start',time:100,data:{turn:1}});session.seq=1
  const activity=await (await request('/api/roleplay/activity')).json()
  const expected=readRoleplayActivity(session,preparation,[],activity.observedAt)
- assert.deepEqual(activity,{ok:true,...expected},'activity route uses the same projection and deferred input as the runtime')
+ assert.deepEqual(activity,{ok:true,...expected,extensionFailures:[]},'activity route uses the same projection and deferred input as the runtime')
  assert.equal(activity.pendingPlayer.messageId,'queued')
 }
 
@@ -508,7 +528,7 @@ assert.equal(pendingOperation.body.status, 'pending')
 assert.equal(pendingOperation.body.registered, true)
 assert.equal(pendingOperation.body.requestAccepted, false)
 
-child.events.push(...fixtureEvents([
+child.records.push(...fixtureEvents([
   { type: 'turn/start', seq: 0, data: { turn: 1 } },
   { type: 'user/message', seq: 1, data: { id: 'u2', content: text('原始玩家消息'), source: { kind: 'user', rpcId: 'req-regen-1' } }, surfaceOp: 'append' },
   { type: 'assistant/message', seq: 2, data: { turn: 1, message: { id: 'a2', content: text('新分支回复') } }, surfaceOp: 'append' },
@@ -547,17 +567,17 @@ const savedUser = await callRoute('/api/roleplay/branch', {
 assert.equal(savedUser.status, 200, JSON.stringify(savedUser.body))
 assert.equal(savedUser.body.changed, 1)
 assert.equal(savedUser.body.matched, 1)
-assert.equal(root.events[root.surface.nodes[0]].data.content[0].text, '原始玩家消息')
-assert.equal(child.deriveEventMessage(child.events[child.surface.nodes[0]]).content[0].text, '原地修改后的玩家消息')
-assert.equal(child.events[child.surface.nodes[0]].data.id, 'u2')
-assert.deepEqual(child.events[child.surface.nodes[0]].data.source, { kind: 'user', rpcId: 'req-regen-1' })
+assert.equal(root.records[root.surface.nodes[0]].data.content[0].text, '原始玩家消息')
+assert.equal(child.deriveEventMessage(child.records[child.surface.nodes[0]]).content[0].text, '原地修改后的玩家消息')
+assert.equal(child.records[child.surface.nodes[0]].data.id, 'u2')
+assert.deepEqual(child.records[child.surface.nodes[0]].data.source, { kind: 'user', rpcId: 'req-regen-1' })
 assert.equal(child.surface.nodes[1], 2, 'saving the player message must retain the following Agent surface')
 sessions.set(root.id, root)
 const coldRootStateResponse = await stateRoute.fetch(new Request('https://example.test/api/roleplay/state?sessionId=session-root'))
 assert.equal(coldRootStateResponse.status, 200)
-assert.equal(root.deriveEventMessage(root.events[root.surface.nodes[0]]).content[0].text, '原地修改后的玩家消息')
-assert.equal(root.events[root.surface.nodes[0]].data.id, 'u1')
-assert.notEqual(root.events[root.surface.nodes[0]].data.id, child.events[child.surface.nodes[0]].data.id)
+assert.equal(root.deriveEventMessage(root.records[root.surface.nodes[0]]).content[0].text, '原地修改后的玩家消息')
+assert.equal(root.records[root.surface.nodes[0]].data.id, 'u1')
+assert.notEqual(root.records[root.surface.nodes[0]].data.id, child.records[child.surface.nodes[0]].data.id)
 const editedChildStateResponse = await stateRoute.fetch(new Request('https://example.test/api/roleplay/state?sessionId=session-child'))
 const editedChildState = await editedChildStateResponse.json()
 assert.equal(editedChildState.userActionsBySeq['1'].assistantMessageId, 'a2', 'the append-origin UI seq must remain actionable')
@@ -574,7 +594,7 @@ const editedAssistant = await callRoute('/api/roleplay/branch', {
   action: 'replace-message', sessionId: child.id, role: 'assistant', messageId: 'a2', text: '人工修订后的回复',
 })
 assert.equal(editedAssistant.status, 200)
-assert.equal(child.deriveEventMessage(child.events[child.surface.nodes[1]]).content[0].text, '人工修订后的回复')
+assert.equal(child.deriveEventMessage(child.records[child.surface.nodes[1]]).content[0].text, '人工修订后的回复')
 
 // A later descendant inherits this reply without becoming a direct member of
 // its group. Canonical player text must reconcile onto that cold projection;
@@ -584,14 +604,14 @@ assert.equal(child.deriveEventMessage(child.events[child.surface.nodes[1]]).cont
 const descendant = enableAppend({
   id: 'session-descendant',
   header: { agentPreset: 'roleplay', parentSession: child.id}, inheritedEventCount: 4,
-  events: structuredClone(child.events.slice(0, 4)),
+  events: structuredClone(child.records.slice(0, 4)),
   seq: 4,
   surface: { nodes: [1, 2] },
 })
 sessions.set(descendant.id, descendant)
 const descendantStateResponse = await stateRoute.fetch(new Request('https://example.test/api/roleplay/state?sessionId=session-descendant'))
 const descendantState = await descendantStateResponse.json()
-assert.equal(descendant.deriveEventMessage(descendant.events[descendant.surface.nodes[0]]).content[0].text, '原地修改后的玩家消息')
+assert.equal(descendant.deriveEventMessage(descendant.records[descendant.surface.nodes[0]]).content[0].text, '原地修改后的玩家消息')
 assert.deepEqual(descendantState.inheritedAssistantMessageIds, ['a2'])
 const descendantUserSeq = descendant.surface.nodes[0]
 const descendantSave = await callRoute('/api/roleplay/branch', {
@@ -599,16 +619,17 @@ const descendantSave = await callRoute('/api/roleplay/branch', {
   text: '继承分支再次修改的玩家消息',
 })
 assert.equal(descendantSave.status, 200)
-assert.equal(descendant.deriveEventMessage(descendant.events[descendant.surface.nodes[0]]).content[0].text, '继承分支再次修改的玩家消息')
-assert.equal(root.deriveEventMessage(root.events[root.surface.nodes[0]]).content[0].text, '继承分支再次修改的玩家消息')
-assert.equal(child.deriveEventMessage(child.events[child.surface.nodes[0]]).content[0].text, '继承分支再次修改的玩家消息')
+assert.equal(descendant.deriveEventMessage(descendant.records[descendant.surface.nodes[0]]).content[0].text, '继承分支再次修改的玩家消息')
+assert.equal(root.deriveEventMessage(root.records[root.surface.nodes[0]]).content[0].text, '继承分支再次修改的玩家消息')
+assert.equal(child.deriveEventMessage(child.records[child.surface.nodes[0]]).content[0].text, '继承分支再次修改的玩家消息')
 const childMemberBeforeInheritedEdit = [...table('branch').values()]
   .find((value) => value?.groupId && value?.members?.some((member) => member.sessionId === child.id))?.members
   .find((member) => member.sessionId === child.id)
 const inheritedAssistantEdit = await callRoute('/api/roleplay/branch', {
   action: 'replace-message', sessionId: descendant.id, role: 'assistant', messageId: 'a2', text: '不应静默分叉的历史编辑',
 })
-assert.equal(inheritedAssistantEdit.status, 500)
+assert.equal(inheritedAssistantEdit.status, 409)
+assert.match(inheritedAssistantEdit.body.error, /继承自祖先分支/)
 const childMemberAfterInheritedEdit = [...table('branch').values()]
   .find((value) => value?.groupId && value?.members?.some((member) => member.sessionId === child.id))?.members
   .find((member) => member.sessionId === child.id)
@@ -640,13 +661,13 @@ const deletedStateResponse = await stateRoute.fetch(new Request('https://example
 const deletedState = await deletedStateResponse.json()
 assert.equal(deletedStateResponse.status, 200, JSON.stringify(deletedState))
 assert.deepEqual(deletedState.deletedBranchMessageIds, ['a2'], JSON.stringify(deletedState))
-const deletedEventsBefore = structuredClone(child.events)
+const deletedEventsBefore = structuredClone(child.records)
 const deletedWrite = await callRoute('/api/roleplay/branch', {
   action: 'replace-message', sessionId: child.id, role: 'assistant', messageId: 'a2', text: '不得修改已删除分支',
 })
 assert.equal(deletedWrite.status, 500)
 assert.match(deletedWrite.body.error, /剧情分支已删除/)
-assert.deepEqual(child.events, deletedEventsBefore, 'reading a tombstone never reopens its write eligibility')
+assert.deepEqual(child.records, deletedEventsBefore, 'reading a tombstone never reopens its write eligibility')
 
 // A later-turn native fork must cut at the previous turn/end and inherit only
 // memory facts at or before the child's seedLength.
@@ -662,7 +683,7 @@ const laterEvents = [
 ]
 const later = enableAppend({ id: 'session-later', header: { agentPreset: 'roleplay' }, events: laterEvents, seq: 8, surface: { nodes: [1, 2, 5, 6] } })
 const laterChild = enableAppend({ id: 'session-later-child', header: { agentPreset: 'roleplay', parentSession: later.id},
-  inheritedEventCount: 4, events: structuredClone(later.events.slice(0,4)), seq: 4, surface: { nodes: [1,2] } })
+  inheritedEventCount: 4, events: structuredClone(later.records.slice(0,4)), seq: 4, surface: { nodes: [1,2] } })
 sessions.set(later.id, later)
 sessions.set(laterChild.id, laterChild)
 await table('cards').put('session-later__user', { id: 'user', name: '玩家', content: '设定' })
@@ -684,8 +705,8 @@ assert.equal(laterRegistered.status, 200)
 assert.equal(laterRegistered.body.playerTotal, 2)
 assert.deepEqual(table('memory').get('session-later-child__head').deltas.map((item) => item.summary), ['保留'])
 assert.deepEqual(table('memory').get('session-later-child__head').pendingConfirmations.map((item) => item.claim), ['保留'])
-laterChild.events = fixtureEvents([
-  ...structuredClone(later.events.slice(0, 4)),
+laterChild.records = fixtureEvents([
+  ...structuredClone(later.records.slice(0, 4)),
   { type: 'turn/start', seq: 4, data: { turn: 2 } },
   { type: 'user/message', seq: 5, data: { id: 'lu2-edited', content: text('修改后的第二轮'), source: { kind: 'user', rpcId: 'req-edit-2' } }, surfaceOp: 'append' },
   { type: 'assistant/message', seq: 6, data: { turn: 2, message: { id: 'la2-edited', content: text('修改消息产生的回复') } }, surfaceOp: 'append' },
@@ -709,7 +730,7 @@ const regenAfterPlayerEdit = await callRoute('/api/roleplay/branch', {
 const laterRegen = enableAppend({
   id: 'session-later-regen',
   header: { agentPreset: 'roleplay', parentSession: laterChild.id}, inheritedEventCount: 4,
-  events: structuredClone(laterChild.events.slice(0, 4)), seq: 4, surface: { nodes: [1, 2] },
+  events: structuredClone(laterChild.records.slice(0, 4)), seq: 4, surface: { nodes: [1, 2] },
 })
 sessions.set(laterRegen.id, laterRegen)
 const regenRegistered = await callRoute('/api/roleplay/branch', {
@@ -718,7 +739,7 @@ const regenRegistered = await callRoute('/api/roleplay/branch', {
 })
 assert.equal(regenRegistered.body.playerTotal, 2)
 assert.equal(regenRegistered.body.total, 3)
-laterRegen.events.push(...fixtureEvents([
+laterRegen.records.push(...fixtureEvents([
   { type: 'turn/start', seq: 4, data: { turn: 2 } },
   { type: 'user/message', seq: 5, data: { id: 'lu2-regen', content: text('修改后的第二轮'), source: { kind: 'user', rpcId: 'req-regen-after-edit' } }, surfaceOp: 'append' },
   { type: 'assistant/message', seq: 6, data: { turn: 2, message: { id: 'la2-regen', content: text('同一玩家消息的重生回复') } }, surfaceOp: 'append' },
@@ -736,7 +757,7 @@ assert.equal(regenState.branchGroupsByMessageId['la2-regen'].total, 2)
 const truncatedChild = enableAppend({
   id: 'session-truncated-child',
   header: { agentPreset: 'roleplay', parentSession: later.id}, inheritedEventCount: 4,
-  events: structuredClone(later.events.slice(0,4)), seq: 4, surface: { nodes: [1,2] },
+  events: structuredClone(later.records.slice(0,4)), seq: 4, surface: { nodes: [1,2] },
 })
 sessions.set(truncatedChild.id, truncatedChild)
 const truncatePrepared = await callRoute('/api/roleplay/branch', {
@@ -781,8 +802,8 @@ const saveOnly = await callRoute('/api/roleplay/branch', {
 })
 assert.equal(saveOnly.status, 200)
 assert.equal(saveOnly.body.changed, 1)
-assert.equal(saveRoot.events[saveRoot.surface.nodes[0]].data.id, 'save-u1')
-assert.equal(saveRoot.events[saveRoot.surface.nodes[1]].data.message.id, 'save-a1')
+assert.equal(saveRoot.records[saveRoot.surface.nodes[0]].data.id, 'save-u1')
+assert.equal(saveRoot.records[saveRoot.surface.nodes[1]].data.message.id, 'save-a1')
 const saveOnlyStateResponse = await stateRoute.fetch(new Request('https://example.test/api/roleplay/state?sessionId=session-save-root'))
 const saveOnlyState = await saveOnlyStateResponse.json()
 assert.equal(saveOnlyState.userActionsBySeq['1'].assistantMessageId, 'save-a1')
@@ -796,7 +817,7 @@ const registeredAfterSave = await callRoute('/api/roleplay/branch', {
 })
 assert.equal(registeredAfterSave.body.playerTotal, 1)
 assert.equal(registeredAfterSave.body.total, 2)
-saveRegen.events = fixtureEvents([
+saveRegen.records = fixtureEvents([
   { type: 'turn/start', seq: 0, data: { turn: 1 } },
   { type: 'user/message', seq: 1, data: { id: 'save-u2', content: text('无名客很生气'), source: { kind: 'user', rpcId: 'req-regen-after-save' } }, surfaceOp: 'append' },
   { type: 'assistant/message', seq: 2, data: { turn: 1, message: { id: 'save-a2', content: text('重生回复') } }, surfaceOp: 'append' },
@@ -884,14 +905,14 @@ const metadataRoot = enableAppend({ id: 'session-metadata-root', header: { agent
   { seq: 9, type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } },
 ], seq: 10, surface: { nodes: [1, 2, 7, 8] } })
 sessions.set(metadataRoot.id, metadataRoot)
-const metadataChild = enableAppend({ id: 'session-metadata-child', header: { agentPreset: 'roleplay', parentSession: metadataRoot.id}, inheritedEventCount: 6, events: structuredClone(metadataRoot.events.slice(0, 6)), seq: 6, surface: { nodes: [1, 2] } })
+const metadataChild = enableAppend({ id: 'session-metadata-child', header: { agentPreset: 'roleplay', parentSession: metadataRoot.id}, inheritedEventCount: 6, events: structuredClone(metadataRoot.records.slice(0, 6)), seq: 6, surface: { nodes: [1, 2] } })
 sessions.set(metadataChild.id, metadataChild)
 const metadataPrepare = await callRoute('/api/roleplay/branch', { action: 'prepare', sessionId: metadataRoot.id, messageId: 'meta-a2', kind: 'regenerate' })
 const metadataRegister = await callRoute('/api/roleplay/branch', { action: 'register', operationId: metadataPrepare.body.operationId, childSessionId: metadataChild.id, requestId: 'meta-request', promptText: 'metadata prompt' })
 assert.equal(metadataRegister.status, 200, JSON.stringify(metadataRegister.body))
 const badPrepare = await callRoute('/api/roleplay/branch', { action: 'prepare', sessionId: metadataRoot.id, messageId: 'meta-a2', kind: 'regenerate' })
 const badChild = enableAppend({ id: 'session-bad-seed', header: { agentPreset: 'roleplay', parentSession: metadataRoot.id},
-  inheritedEventCount: 4, events: structuredClone(metadataRoot.events.slice(0,4)), seq: 4, surface: { nodes: [1,2] } })
+  inheritedEventCount: 4, events: structuredClone(metadataRoot.records.slice(0,4)), seq: 4, surface: { nodes: [1,2] } })
 sessions.set(badChild.id, badChild)
 const badRegister = await callRoute('/api/roleplay/branch', { action: 'register', operationId: badPrepare.body.operationId, childSessionId: badChild.id, requestId: 'bad-request', promptText: 'metadata prompt' })
 assert.equal(badRegister.status, 500, 'async registration error must return JSON instead of escaping HTTP bridge')
@@ -924,9 +945,9 @@ assert.equal(table('status').get('session-metadata-root__panel').stale, true)
     const failed = await callRoute('/api/roleplay/branch', request)
     assert.equal(failed.status, 500)
     assert.match(failed.body.error, /fixture interrupted edit invalidation/)
-    const afterAppend = metadataRoot.events.length
+    const afterAppend = metadataRoot.records.length
     assert.equal((await callRoute('/api/roleplay/branch', request)).status, 200)
-    assert.equal(metadataRoot.events.length, afterAppend, 'retry reuses the committed text revision')
+    assert.equal(metadataRoot.records.length, afterAppend, 'retry reuses the committed text revision')
     assert.deepEqual(memory.get(memoryKey).deltas, [{ sessionId: metadataRoot.id, atSeq: 1 }])
     const version = memory.get(memoryKey).version
     assert.equal((await callRoute('/api/roleplay/branch', request)).status, 200)
@@ -962,7 +983,7 @@ assert.equal(table('status').get('session-metadata-root__panel').stale, true)
     const childId='world-internal'
     await beforePublish({sourceSessionId:request.sessionId,childSessionId:childId,seedLength:4})
     assert.equal(catalogDisk.worldlines[childId].conversationId,worldRoot.id,'book ownership commits before native publication')
-    const child=enableAppend({id:childId,header: {agentPreset:'roleplay',parentSession:worldRoot.id,cwd:'/fiction'}, inheritedEventCount: 4,events:structuredClone(worldRoot.events.slice(0,4)),seq:4,surface:{nodes:[1,2]}})
+    const child=enableAppend({id:childId,header: {agentPreset:'roleplay',parentSession:worldRoot.id,cwd:'/fiction'}, inheritedEventCount: 4,events:structuredClone(worldRoot.records.slice(0,4)),seq:4,surface:{nodes:[1,2]}})
     sessions.set(childId,child);return {sessionId:childId}
   }
   const preparation=await callRoute('/api/roleplay/branch',{action:'prepare',sessionId:worldRoot.id,messageId:'world-a2',kind:'regenerate'})
@@ -1004,7 +1025,7 @@ assert.equal(table('status').get('session-metadata-root__panel').stale, true)
   ctx.sessionController.forkPrepared=async(request,beforePublish)=>{
     const childId='world-register-failure'
     await beforePublish({sourceSessionId:request.sessionId,childSessionId:childId,seedLength:4})
-    sessions.set(childId,enableAppend({id:childId,header: {agentPreset:'roleplay',parentSession:worldRoot.id}, inheritedEventCount: 2,events:structuredClone(worldRoot.events.slice(0,2)),seq:2,surface:{nodes:[1]}}))
+    sessions.set(childId,enableAppend({id:childId,header: {agentPreset:'roleplay',parentSession:worldRoot.id}, inheritedEventCount: 2,events:structuredClone(worldRoot.records.slice(0,2)),seq:2,surface:{nodes:[1]}}))
     return {sessionId:childId}
   }
   const badPrep=await callRoute('/api/roleplay/branch',{action:'prepare',sessionId:worldRoot.id,messageId:'world-a2',kind:'regenerate'})
@@ -1084,7 +1105,7 @@ assert.equal(table('status').get('session-metadata-root__panel').stale, true)
   ctx.sessionController.forkPrepared=async(request,beforePublish)=>{
     const childId='cadence-player-edit'
     await beforePublish({sourceSessionId:request.sessionId,childSessionId:childId,seedLength:8})
-    sessions.set(childId,enableAppend({id:childId,header: {agentPreset:'roleplay',parentSession:parent.id}, inheritedEventCount: 8,events:structuredClone(parent.events.slice(0,8)),seq:8,surface:{nodes:[1,2,5,6]}}))
+    sessions.set(childId,enableAppend({id:childId,header: {agentPreset:'roleplay',parentSession:parent.id}, inheritedEventCount: 8,events:structuredClone(parent.records.slice(0,8)),seq:8,surface:{nodes:[1,2,5,6]}}))
     return {sessionId:childId}
   }
   const prepared=await callRoute('/api/roleplay/branch',{action:'prepare',sessionId:parent.id,messageId:'ca3',kind:'player-edit'})
@@ -1152,7 +1173,7 @@ assert.equal(table('status').get('session-metadata-root__panel').stale, true)
   assert.deepEqual(players.members.map(member => member.sourceOrdinal), Array.from({ length: variantCount }, (_, i) => i + 1))
   assert.equal(state.branchGroupsByMessageId['many-a'].total, 2, 'reply paging skips the empty pending reservation')
   assert.equal(sessions.size, loadedBefore, 'projecting variants must not load cold sibling sessions')
-  assert.equal(largeSession.events.length, 4, 'an already synchronized player variant needs no replacement')
+  assert.equal(largeSession.records.length, 4, 'an already synchronized player variant needs no replacement')
 }
 // Drive the inherited storage transaction directly, while the tests above
 // exercise its actual native fork/state callers.
@@ -1317,10 +1338,3 @@ for(const startSeq of [2,5]) {
  assert.deepEqual(svc.branchLineage(registered.get('0')).map(entry=>entry.sessionId),['0','1','2'])
 }
 console.log('roleplay-core native branch and shared service smoke: ok')
-} finally {
-  await queryHost?.fiber.dispose()
-  peerHooks?.deregister()
-  sharedTypeScript?.close()
-  native.close()
-  releaseSchemaDependencies()
-}

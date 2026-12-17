@@ -1,7 +1,8 @@
 // Frozen import evidence and source-span validation. No table writes, workflow
 // state or import locks live here; validation remains usable by export/readback.
 import { sha256, cloneRecord, stableJson, recordSha256 } from './roleplay-data.js';
-import { readCardSource, stageExternalCardSource, decodeTavernCard, readTavernExecutionCard, inspectTavernCardDocument, projectTavernCard, projectTavernCardCompact,
+import { readCardSource, stageExternalCardSource, decodeTavernCard, readTavernExecutionCard,
+  inspectTavernCardDocument, projectTavernCard, projectTavernCardCompact, projectedTavernFieldText,
   compileTavernFieldCoverage, compileTavernExtensionInventory, compileTavernExtensionInventoryV1,
   compileTavernExtensionInventoryV3, compileTavernExtensionBindingsV1, compileTavernCardAgentSourceIndexV1,
   compileTavernCapabilityReport, compileTavernCapabilityReportV1 } from './tavern-card.js';
@@ -10,7 +11,7 @@ import {extname} from 'node:path';
 import type {ArchivedOriginalFile} from './roleplay-card-attachment.js';
 import {projectNextTavernCard} from './nexttavern-card.js';
 import type {
-  ImportRecord,
+  ImportRecord, ImportSourceFields,
   ImportSourceEnvelope,
   ImportAssignment,
   SourceSpan,
@@ -108,12 +109,12 @@ const computeLineStarts = (normalizedSource: string) => {
   }
   return starts;
 };
-const lineStartsOf = (record: ImportRecord) => {
+const lineStartsOf = (record: ImportSourceFields) => {
   if (Array.isArray(record.lineStarts) && record.lineStarts.length === record.lineCount)
     return record.lineStarts;
   return computeLineStarts(String(record.normalizedSource ?? ''));
 };
-export const projectStructuredImport = (record: ImportRecord, decoded: DecodedTavernCard) => {
+export const projectStructuredImport = (record: ImportSourceFields, decoded: DecodedTavernCard) => {
   if (record.schemaVersion === 4 && record.normalizer === 'tavern-fields-v1') return projectTavernCard(decoded);
   if (record.schemaVersion === 5 && record.normalizer === 'tavern-fields-v2') return projectTavernCardCompact(decoded);
   if (record.schemaVersion === 6 && record.normalizer === NEXTTAVERN_IMPORT_NORMALIZER)
@@ -144,13 +145,9 @@ export function readAuthorCoreDataV1(record:ImportRecord|null|undefined,rules:Re
   const spans=record.assignments.filter(item=>item.target==='core-setting').flatMap(item=>item.sourceSpans)
     .sort((left,right)=>left.startLine-right.startLine);
   if(spanText(record,spans)!==text)return {kind:'legacy-edited-unsplit' as const,text};
-  const source=decoded??readStructuredImportDataV1(record).decoded;
-  return {kind:'legacy-projection' as const,text:independentCore?independentCore():projectIndependentAuthorCore(record,source)};
-}
-function projectIndependentAuthorCore(record:ImportRecord,source:DecodedTavernCard) {
-  const prefix=projectStructuredImport(record,{...source,data:{...source.data,character_book:{entries:[]}}});
-  const independent=prefix.assignments.filter(item=>item.target==='core-setting').flatMap(item=>item.sourceSpans);
-  return spanText(record,independent);
+  const scenario=independentCore?independentCore()
+    :projectedTavernFieldText((decoded??readStructuredImportDataV1(record).decoded).data.scenario);
+  return {kind:'legacy-projection' as const,text:scenario};
 }
 export const assertImportRecordIntegrity = (record: ImportRecord,
   onDecoded?:(decoded:DecodedTavernCard|undefined,data?:ReturnType<typeof readStructuredImportDataV1>,
@@ -395,27 +392,17 @@ export const normalizeSourceSpans = (spans: readonly SourceSpan[], lineCount: nu
   }
   return normalized;
 };
-const spanFragments = (record: ImportRecord, spans: readonly SourceSpan[]) => {
-  const starts = lineStartsOf(record);
-  return spans.map(
-    (span) => {
-      const startOffset = starts[span.startLine - 1];
-      const endOffset = span.endLine < record.lineCount ? starts[span.endLine] : record.normalizedSource.length;
-      const text = record.normalizedSource.slice(startOffset, endOffset);
-      return {
-        startLine: span.startLine,
-        endLine: span.endLine,
-        startOffset,
-        endOffset,
-        chars: text.length,
-        sha256: sha256(text),
-        text,
-      };
-    });
-};
-// Concatenate exact source fragments without inventing separator text. Each
-// non-final line fragment already owns its terminating LF.
-export const spanText = (record: ImportRecord, spans: readonly SourceSpan[]) => spanFragments(record, spans).map((fragment) => fragment.text).join('');
+function mapSpans<T>(record:ImportSourceFields,spans:readonly SourceSpan[],
+  project:(text:string,span:SourceSpan,startOffset:number,endOffset:number)=>T):T[] {
+  const starts=lineStartsOf(record);
+  return spans.map(span=>{
+    const startOffset=starts[span.startLine-1]!;
+    const endOffset=span.endLine<record.lineCount?starts[span.endLine]!:record.normalizedSource.length;
+    return project(record.normalizedSource.slice(startOffset,endOffset),span,startOffset,endOffset);
+  });
+}
+// Non-final lines own their LF. Only descriptors need per-fragment hashes.
+export const spanText=(record:ImportSourceFields,spans:readonly SourceSpan[])=>mapSpans(record,spans,text=>text).join('');
 export const assertReferenceBudget = (record: ImportRecord, assignments: readonly ImportAssignment[]) => {
   const starts = lineStartsOf(record);
   let referencedChars = 0;
@@ -432,12 +419,14 @@ export const assertReferenceBudget = (record: ImportRecord, assignments: readonl
   }
   return referencedChars;
 };
-export const sourceDescriptor = (record: ImportRecord, assignment: ImportAssignment): SourceDescriptor => ({
+export const sourceDescriptor = (record: ImportSourceFields, assignment: ImportAssignment): SourceDescriptor => ({
   schemaVersion: 1,
   importId: record.importId,
   target: assignment.target,
   sourceSpans: cloneRecord(assignment.sourceSpans),
-  fragments: spanFragments(record, assignment.sourceSpans).map(({ text: _text, ...fragment }) => fragment),
+  fragments: mapSpans(record,assignment.sourceSpans,(text,span,startOffset,endOffset)=>({
+    startLine:span.startLine,endLine:span.endLine,startOffset,endOffset,chars:text.length,sha256:sha256(text),
+  })),
   sourceSha256: assignment.sourceSha256,
   normalizedSourceSha256: record.normalizedSha256,
   ...(record.sourceEnvelope ? {
@@ -585,7 +574,7 @@ export const importSummary = (record: ImportRecord,authorRules?:Record<string,un
   }
   if(authorRules)authorCoreData=readAuthorCoreDataV1(record,authorRules,decoded,decoded?()=>{
     const derived=summaryDocuments.get(record)!;
-    return derived.independentCore??=projectIndependentAuthorCore(record,decoded!);
+    return derived.independentCore??=projectedTavernFieldText(decoded!.data.scenario);
   }:undefined);
   const coverage = importCoverage(record);
   const extensionEntries = record.extensionInventory?.entries ?? [];

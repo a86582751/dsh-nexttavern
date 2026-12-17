@@ -14,7 +14,7 @@ import type {TavernSourceFrozenRefV1,TavernSourceInheritanceRefV1,TavernSourcePr
   from './roleplay-tavern-source-inheritance-types.js'
 import type {MvuSchemaPrefixInputClosure,FrozenInputsReadContext,RetainFrozenInputs}
   from './roleplay-mvu-schema-frozen-prefix-input.js'
-import {createRoleplayMvuSchemaPrefixInputs,validateMvuSchemaPrefixInputClosure,visitMvuSchemaArchiveClosureFiles}
+import {prefixInputBinding,createRoleplayMvuSchemaPrefixInputs,validateMvuSchemaPrefixInputClosure,visitMvuSchemaArchiveClosureFiles}
   from './roleplay-mvu-schema-frozen-prefix-input.js'
 import {createMvuNumericalPublicationOwner} from './roleplay-mvu-numerical-publication.js'
 import {validateMvuSchemaDerivedPrepared,validateMvuSchemaDerivedBasis,resolveMvuSchemaDerivedBasis,
@@ -36,7 +36,7 @@ import type {ArchivedSourceRecord} from './roleplay-storage.js'
 import type {ForkAnchor,ForkPreparationOperation} from './roleplay-worldline-types.js'
 import type {ForkReservation} from './roleplay-branch-routes-types.js'
 import type {SchemaJournalReady,SchemaJournalRecordOwner,SchemaJournalRef} from './roleplay-mvu-schema-journal.js'
-import type {MvuSchemaPublishedRootProjectionV1} from './roleplay-mvu-schema-story-core.js'
+import type {MvuSchemaPublishedRootProjectionV2} from './roleplay-mvu-schema-story-core.js'
 import {isAuthorHostJournalReadyV5} from './roleplay-mvu-schema-journal.js'
 import type {AuthorNativeProgramV1} from './author-native-program.mjs'
 
@@ -80,8 +80,8 @@ export interface MvuSchemaDerivedDeps extends MvuLineageDeps {
     captureForkPrefix(sid:string,nativeCut:number):MvuSchemaForkCapture
     captureReservedRootForkPrefix?(sid:string,nativeCut:number,anchor?:ForkAnchor):MvuSchemaForkCapture|undefined
     rootForkCutCurrent?(sid:string,nativeCut:number,nativePrefixSha256:string):boolean
-    capturePublishedRootProjection?(prefix:MvuSchemaFrozenPrefix,ready:SchemaJournalReady):MvuSchemaPublishedRootProjectionV1|undefined
-    recoverPublishedRootProjection?(stored:MvuSchemaStoredFrozenPrefix,projection:MvuSchemaPublishedRootProjectionV1):
+    capturePublishedRootProjection?(prefix:MvuSchemaFrozenPrefix,ready:SchemaJournalReady):MvuSchemaPublishedRootProjectionV2|undefined
+    recoverPublishedRootProjection?(stored:MvuSchemaStoredFrozenPrefix,projection:MvuSchemaPublishedRootProjectionV2):
       {prefix:MvuSchemaFrozenPrefix;ready:SchemaJournalReady;publish():void}|undefined
     publishedRootProjectionCurrent?(prefix:MvuSchemaFrozenPrefix):boolean
     captureRevisionForkPrefix?(sid:string,nativeCut:number):MvuSchemaForkCapture
@@ -114,21 +114,17 @@ function samePrefixOrigin(selected:MvuSchemaFrozenPrefix,prior:MvuSchemaFrozenPr
     &&selected.sourceSha256===prior.sourceSha256&&isDeepStrictEqual(selected.original,prior.original)
     &&isDeepStrictEqual(selected.seed,prior.seed)&&isDeepStrictEqual(selected.initial,prior.initial)
 }
-const prefixInputBinding=(prefix:Pick<MvuSchemaStoredFrozenPrefix,'sessionId'|'inheritedEventCount'|'journal'|'sourceSha256'|'prefixSha256'>)=>
-  ({sessionId:prefix.sessionId,
-  inheritedEventCount:prefix.inheritedEventCount,nativeCut:prefix.journal.nativeCut,
-  nativePrefixSha256:prefix.journal.nativePrefixSha256,sourceSha256:prefix.sourceSha256,prefixSha256:prefix.prefixSha256})
 function fail(code:string):never {throw Error(code)}
-interface PublishedRootForkReceiptV1 {
-  schemaVersion:1
-  encoding:'native-mvu-schema-published-root-fork-v1'
+interface PublishedRootForkReceiptV2 {
+  schemaVersion:2
+  encoding:'native-mvu-schema-published-root-fork-v2'
   ownerSessionId:string
   nativeCut:number
   nativePrefixSha256:string
   sourceSha256:string
   prefixSha256:string
   basis:SchemaJournalRef
-  projection:MvuSchemaPublishedRootProjectionV1
+  projection:MvuSchemaPublishedRootProjectionV2
 }
 const rootForkReceiptKey=(sid:string)=>`${sid}__mvu-schema-published-root-fork`
 interface OrdinaryPrefixDonorV1 {
@@ -604,16 +600,16 @@ export function createRoleplayMvuSchemaDerived(deps:MvuSchemaDerivedDeps) {
     const projection=deps.history.capturePublishedRootProjection?.(prefix,ready)
     if(!projection)return
     const {nativeCut,nativePrefixSha256}=prefix.journal
-    const receipt:PublishedRootForkReceiptV1={schemaVersion:1,
-      encoding:'native-mvu-schema-published-root-fork-v1',ownerSessionId:sid,nativeCut,nativePrefixSha256,
+    const receipt:PublishedRootForkReceiptV2={schemaVersion:2,
+      encoding:'native-mvu-schema-published-root-fork-v2',ownerSessionId:sid,nativeCut,nativePrefixSha256,
       sourceSha256:prefix.sourceSha256,prefixSha256:prefix.prefixSha256,
       basis:{key:mvuSchemaDerivedBasisKey(prepared.childSessionId),sha256:basisSha256},projection}
     await deps.branch.put(rootForkReceiptKey(sid),receipt)
   }
   function readRootForkReceipt(sid:string,nativeCut:number):MvuSchemaForkCapture|undefined {
     try {
-      const row=deps.branch.get(rootForkReceiptKey(sid)) as PublishedRootForkReceiptV1|undefined
-      if(row?.schemaVersion!==1||row.encoding!=='native-mvu-schema-published-root-fork-v1'
+      const row=deps.branch.get(rootForkReceiptKey(sid)) as PublishedRootForkReceiptV2|undefined
+      if(row?.schemaVersion!==2||row.encoding!=='native-mvu-schema-published-root-fork-v2'
         ||row.ownerSessionId!==sid||row.nativeCut!==nativeCut
         ||deps.readSourceSha256(sid)!==row.sourceSha256)return
       const basis=readMvuSchemaDerivedRootPublication(deps.branch.get(row.basis.key),deps.branch)

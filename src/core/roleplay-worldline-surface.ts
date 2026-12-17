@@ -307,6 +307,10 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     if(!variant)return
     const receipts=playerProjectionScope(group.groupId,member.playerVariantId,variant.text)
     const row=receipts.read(sessionId,member.sessionId)
+    // An exact member can name its own Native slot before the first ACK.
+    // Inherited slots still need their projection. Recovery of a write
+    // additionally requires the resolved message ID.
+    if(!row&&sessionId===member.sessionId&&durableSeq(member.userSeq)!==null)return member
     // This is the address of the original message, including while the next
     // revision is being applied. The caller reads its current Native content.
     if(row&&(member.userSeq==null||row.userSeq===member.userSeq)
@@ -504,6 +508,15 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     }
   }
 
+  // V1 edits carry the new text for both a prose change and a result-only
+  // revision. Only a missing effects receipt needs the pre-edit projection.
+  function editChangedProse(session:BranchSession,editSeq:number,targetSeq:number,text:string) {
+    const before=eventsOf(session).slice(0,editSeq),target=before[targetSeq]!
+    const previous=messageEdits.projectPrefix(before).projectedMessageAt(targetSeq)
+      ??(target.type==='assistant/message'?target.data?.message:target.data)
+    return textOf(previous?.content)!==text
+  }
+
   /** Caller holds the fork lock. Receipts distinguish a durable edit from completed derived effects. */
   async function applyTextEdit(session: BranchSession, event: StoryEvent, text: string, reason: string,
     options:{repair?:boolean;schemaTaskEdit?:SchemaTaskEditOptionsV1;preparedTaskEdit?:SchemaTaskEditIntent|null;
@@ -536,9 +549,7 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     // requested text. Finish that edit's body effects before acknowledging it.
     const replayedBody=!changed&&priorEdit?.data?.bodyChanged!==false&&(options.repair||!patchChanged)?priorEdit:undefined
     const previousEffectsDone=!!replayedBody&&editEffectsCommitted(session,replayedBody)
-    const bodyEffects=changed||!!replayedBody&&(options.repair===true||!previousEffectsDone
-      ||options.retryNumericalEffects?.(replayedBody.seq)===true)
-    if(bodyEffects&&!taskIntent&&(changed||!previousEffectsDone)) {
+    if(!taskIntent&&(changed||replayedBody&&!previousEffectsDone)) {
       // Shared users are admitted before variant publication; task edits reuse
       // their prepared intent, and durable Native repair keeps its admission.
       if(role==='assistant'&&changed&&!options.repair&&!taskOptions&&!options.schemaTaskEdit)
@@ -547,11 +558,11 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
       beginNumericalEdit?.(session.id)
     }
     const append=()=>messageEdits.append(session,targetSeq,{role,messageId},text,undefined,options.author?.operation,patch,changed)
-    const edit = taskIntent
+    const taskAppend=taskIntent
       ?await deps.appendNumericalTextEdit!(session,taskIntent,append,options.author?.assertSourceCurrent)
-      :changed||patchChanged&&!options.repair
-      ? append()
-      : priorEdit
+      :undefined
+    const edit=taskAppend?taskAppend.event
+      :changed||patchChanged&&!options.repair?append():priorEdit
     if (!edit) return {changed: false, editSeq: null, recovered: false}
     if (edit.data?.targetSeq !== targetSeq || edit.data.role !== role ||
       edit.data.messageId !== messageId || edit.data.text !== text) {
@@ -564,21 +575,30 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
     // A flush/invalidation failure leaves the edit available for an idempotent retry.
     if(!committed&&!taskIntent)await flushEdits(session)
     let numericalFailure:{error:unknown}|undefined
-    // DATA-only edits have the same Native receipt and retry contract, while
-    // numerical invalidation belongs only to an actual body replacement.
-    try {if(bodyEffects)await persistNumericalEdit?.(session.id,editSeq)} catch(error) {numericalFailure={error}}
+    // A panel receipt cannot acknowledge numerical persistence. Only a
+    // shared player's exact revision ACK or a sealed task can decide which
+    // repeated saves may skip it. Unshared edits retry the same Native seq.
+    const retryWrite=!!replayedBody&&(!previousEffectsDone||options.repair===true
+      ||(options.retryNumericalEffects?.(replayedBody.seq)??!taskIntent))
+    const numericalEffects=changed||retryWrite||taskAppend?.numericalPending===true
+    try {if(numericalEffects)await persistNumericalEdit?.(session.id,editSeq)} catch(error) {numericalFailure={error}}
     // The accepted edit must retire stale cards even if its numerical denial
     // write is unknown. That unknown remains a separate fail-closed gate; a
     // state-entry repair can read panels without pretending the denial exists.
     if(!committed) {
-      if(bodyEffects)await invalidateDerivedStoryState(session, {fromSeq: targetSeq, reason})
+      if(changed||edit===replayedBody&&editChangedProse(session,editSeq,targetSeq,text))
+        await invalidateDerivedStoryState(session, {fromSeq: targetSeq, reason})
       await T.branch.put(receiptKey, {
         schemaVersion:1,state:'committed',role,targetSeq,editSeq,textSha256:sha256(text),committedAt:Date.now(),
       })
     }
     if(numericalFailure&&!options.repair)throw numericalFailure.error
-    const resolved=!numericalFailure&&bodyEffects?await reconcileNumericalEdit?.(session.id,editSeq):undefined
-    if(options.author&&!numericalFailure&&(!bodyEffects||resolved!==false)) {
+    // The invalidation receipt can precede a failed numerical publication.
+    // A retry must rejoin that edit, without writing its body or effects again.
+    const retryAssistant=role==='assistant'&&edit===replayedBody
+    const resolved=!numericalFailure&&(numericalEffects||retryAssistant)
+      ?await reconcileNumericalEdit?.(session.id,editSeq):undefined
+    if(options.author&&!numericalFailure&&(!numericalEffects||resolved!==false)) {
       const receipt=editReceipt(session,edit)
       // Preserve the revision owner's actual completion before a later edit
       // replaces its live view. Cold confirmation reads this same exact row.
@@ -625,7 +645,7 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
         throw new Error('这个回复版本已经删除，不能再编辑')
       }
       if (liveGroup && !exactLiveMember && nearestLiveMember) {
-        throw new Error('这是从祖先分支继承的历史回复；请先用分支箭头切换到该版本所属会话再直接编辑')
+        throw Object.assign(Error('这条回复继承自祖先分支。请用分支箭头切换到该版本所属会话，再直接编辑。'),{httpStatus:409})
       }
       const event = visibleSurfaceEvent(session, (candidate) =>
         candidate?.type === 'assistant/message' && assistantMessageId(candidate) === messageId)
@@ -1113,7 +1133,7 @@ export function createWorldlineSurface(deps: SurfaceDependencies, forks: ForkAcc
       const applyTarget=async(member:Target,targetSession:BranchSession,targetEvent:StoryEvent,deferTerminal=false)=>{
         const target={userMessageId:String(targetEvent.data?.id??''),userSeq:Number(targetEvent.seq)}
         const retryNumericalEffects=(editSeq:number)=>{
-          if(!receipts)return false
+          if(!receipts)return true
           // A selected retry reaches this path only when it lacks an ACK.
           // A new revision of the same text may reuse the old exact ACK.
           if(selected||variant?.text!==text)return true

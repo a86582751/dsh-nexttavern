@@ -1,11 +1,26 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import {openNativeTestPackages} from './plugin-owned-packages-fixture.mts'
+import {installSchemaTestDependencies} from './mvu-schema-test-dependencies-fixture.mts'
+import {createTestDirectory,cleanupTestDirectory} from '../lib/operations/test-temp.mjs'
 const recoveryOnly = process.argv.includes('--status-recovery-only')
+await using dependencies=new AsyncDisposableStack()
+let format,workspace:string
+if(!recoveryOnly) {
+  workspace=createTestDirectory('status-obligation-')
+  dependencies.defer(()=>cleanupTestDirectory(workspace))
+  const native=await openNativeTestPackages(['session-format','session','llm','agent-loop','typescript-runtime'])
+  dependencies.defer(native.close)
+  format=await native.load('dsh-nexttavern-session-format')
+}
+dependencies.defer(installSchemaTestDependencies())
 const { apply } = recoveryOnly ? {} : await import('../lib/core/roleplay-core.js')
+const {ensureSessionHistory}=await import('../lib/core/session-history.js')
 
 // Exercise the registered runtime hooks, tools and HTTP projection. No Phase-A
 // snapshot is supplied: status must survive missing preparation and restarts.
 class Table extends Map {
+  notify=(change:unknown)=>{}
   writes = []
   fail = null
   async put(key, value) {
@@ -13,9 +28,14 @@ class Table extends Map {
     const copy = structuredClone(value)
     this.set(key, copy)
     this.writes.push({ key, value: copy })
+    this.notify({key,operation:'put',value:copy})
   }
   async update(key, fn) { await this.put(key, fn(structuredClone(this.get(key)))); return this.get(key) }
-  async delete(key) { return super.delete(key) }
+  delete(key) {
+    const deleted=super.delete(key)
+    if(deleted)this.notify({key,operation:'deleted'})
+    return deleted
+  }
 }
 const text = value => [{ type: 'text', text: value }]
 const html = '<style>.author-status{color:plum}</style><section class="author-status">位置：庭院</section>'
@@ -25,29 +45,44 @@ const drain = async () => { await new Promise(resolve=>setImmediate(resolve));aw
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
 
 async function bench({ tables = new Map(), result = () => panel, otherResult = () => { throw new Error('unavailable memory worker') } } = {}) {
-  const table = name => { if (!tables.has(name)) tables.set(name, new Table()); return tables.get(name) }
+  const table=name=>{
+    let storage=tables.get(name)
+    if(!storage)tables.set(name,storage=new Table())
+    storage.notify=change=>{
+      for(const accept of hooks.get('domain/changed')??[])accept({domain:'roleplay',table:name,...change})
+    }
+    return storage
+  }
   const hooks = new Map(), tools = new Map(), routes = new Map(), services = new Map(), sessions = new Map(), sections = new Map()
   const cleanups = [], calls = []
   const ctx = {
     storageDomain: { async open() { return { table, close() {} } } },
-    sessions: { get: id => sessions.get(id) },
-    sessionController: { async resolveAgent(id) { return { agent: { session: sessions.get(id), status: 'idle' } } } },
+    sessions:{get:id=>sessions.get(id),messageProjections:[],registerMessageProjection(p){this.messageProjections.push(p)}},
+    sessionQuery:{async observeSession(id){
+      const s=sessions.get(id)
+      return {source:'live',header:s.header,cursor:s.seq-1,inheritedEventCount:s.inheritedEventCount??0,
+        events:s.snapshotEvents(),[Symbol.dispose](){}}
+    }},
+    sessionController:{registerOrdinaryForkPreparation(){return ()=>{}},
+      async resolveAgent(id){return {agent:{session:sessions.get(id),status:'idle'}}}},
     subagents: { async start(name, request) {
       assert.equal(name, 'spawn')
       assert.equal(request.agentOptions.provider, 'fixture-worker')
       assert.equal(request.agentOptions.model, 'fixture-worker')
       const payload = JSON.parse(request.prompt[0].text)
+      // Parent and signal are live handles outside the subagent payload.
+      const {parent,signal,...payloadOptions}=request
       if(payload.tasks) {
         const results=[],failures=[]
         await Promise.all(payload.tasks.map(async task=>{
-          const native={system:task.system,user:task.user,request:structuredClone({...request,signal:undefined})}
+          const native={system:task.system,user:task.user,request:structuredClone(payloadOptions)}
           calls.push(native)
           try {results.push({taskId:task.taskId,generation:task.generation,value:await (task.system.includes('状态栏渲染生成器')?result(native):otherResult(native))})}
           catch(error){failures.push({taskId:task.taskId,generation:task.generation,failure:{message:error.message}})}
         }))
         return {id:`native-${calls.length}`,result:Promise.resolve({stopReason:'completed',structured:{results,failures}}),async dispose(){}}
       }
-      const native = { system: payload.system, user: payload.user, request: structuredClone({ ...request, signal: undefined }) }
+      const native = { system: payload.system, user: payload.user, request: structuredClone(payloadOptions) }
       calls.push(native)
       const value = await (payload.system.includes('状态栏渲染生成器') ? result(native) : otherResult(native))
       return { id: `native-${calls.length}`, result: Promise.resolve({ stopReason: 'completed', structured: value, output: [{ type: 'text', text: JSON.stringify(value) }] }), async dispose() {} }
@@ -61,25 +96,24 @@ async function bench({ tables = new Map(), result = () => panel, otherResult = (
     logger: { info() {}, warn() {} }, fs: {},
     effect(fn) { const cleanup = fn(); if (typeof cleanup === 'function') cleanups.push(cleanup) },
     on(name, fn) { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(fn); return () => {} },
-    provide(name, value) { services.set(name, value) }, get: name => services.get(name),
+    provide(name, value) { services.set(name,value); this[name]=value }, get: name => services.get(name),
   }
-  // The owned session-format addon provides this service in production; the
-  // loaded view supplies the same contract so edit recovery can run.
-  ctx.nexttavernMessageEdits = {
-    append: (session, targetSeq, identity, message) => session.append('roleplay/message-edit', { schemaVersion: 1, targetSeq, ...identity, text: message }),
-    latest: (events, targetSeq) => events.filter(event => event?.type === 'roleplay/message-edit').findLast(event => event.data?.targetSeq === targetSeq) ?? null,
-    current: (_session, events) => [...new Map(events.filter(event => event?.type === 'roleplay/message-edit')
-      .map(event => [event.data.targetSeq, event])).values()],
-  }
+  format.apply(ctx)
   await apply(ctx, { statusRetryMs: 60_000, workerProvider: 'fixture-worker', workerModel: 'fixture-worker' })
-  const session = { id: 'status-fixture', header: { agentPreset: 'roleplay' }, events: [], surface: { nodes: [] }, seq: 0 }
+  // This synthetic event feed exercises the public history owner. Tests
+  // below can inject an edited prefix or an interrupted publication.
+  const session={id:'status-fixture',header:{id:'status-fixture',agentPreset:'roleplay',cwd:workspace},records:[],surface:{nodes:[]},seq:0,
+    inheritedEventCount:0,eventAt(seq:number){return this.records[seq]},snapshotEvents(){return this.records.slice()}}
   sessions.set(session.id, session)
-  const append = (type, data, surfaceOp) => {
-    const event = { seq: session.seq++, type, data, surfaceOp }
-    session.events.push(event)
-    if (surfaceOp === 'append') session.surface.nodes.push(event.seq)
+  session.append=function(type,data,surfaceOp) {
+    const event={seq:this.seq++,type,data,surfaceOp,
+      ...(surfaceOp?.op==='replace'?{sourceEventSeqs:[surfaceOp.startSeq]}:{})}
+    this.records.push(event)
+    if(surfaceOp==='append')this.surface.nodes.push(event.seq)
     return event
   }
+  const append=session.append.bind(session)
+  await ensureSessionHistory(session)
   const begin = (turn = 1) => {
     append('turn/start', { turn })
     append('user/message', { id: `u${turn}`, source: { kind: 'user' }, content: text(`走入庭院 ${turn}`) }, 'append')
@@ -88,7 +122,11 @@ async function bench({ tables = new Map(), result = () => panel, otherResult = (
     append('assistant/message', { turn, message: { id: `a${turn}`, content: text(`庭院剧情 ${turn}`) } }, 'append')
     return append('turn/end', { turn, reason: { kind } })
   }
-  const emit = async (name, ...args) => { for (const fn of hooks.get(name) ?? []) await fn(...args); await drain() }
+  const emit=async(name,...args)=>{
+    await ensureSessionHistory(name==='session/event'?args[0]:args[0].agent.session)
+    for(const fn of hooks.get(name)??[])await fn(...args)
+    await drain()
+  }
   const state = async () => {
     const response = await routes.get('/api/roleplay/state').fetch(new Request(`https://fixture.test/api/roleplay/state?sessionId=${session.id}`))
     assert.equal(response.status, 200)
@@ -214,6 +252,10 @@ for (const slot of ['{{好感}}','⟦好感⟧']) {
   } finally {b.dispose()}
 }
 
+function makeChild(parent,id,inheritedEventCount=parent.seq) {
+  return {...parent,id,inheritedEventCount,header:{...parent.header,id,isSeeded:true,parentSession:parent.id},
+    records:structuredClone(parent.records),surface:structuredClone(parent.surface)}
+}
 // Native explicit clones carry the same proven story prefix, but storage rows
 // must acquire the child's ownership before the selected-state reader uses them.
 for (const legacyReady of [false, true]) {
@@ -222,9 +264,7 @@ for (const legacyReady of [false, true]) {
     await b.table('cards').put(`${b.session.id}__npc`,{name:'管理员',content:'值守庭院'})
     b.begin(); await b.emit('session/event',b.session,b.finish())
     const parentRecord=structuredClone(b.current()), count=b.calls.length
-    // Alpha.7 states the inherited prefix length on the session itself; only the
-    // parent identity stays in the header.
-    const child={...b.session,id:`status-clone-${legacyReady}`,inheritedEventCount:b.session.seq,header:{agentPreset:'roleplay',parentSession:b.session.id},events:structuredClone(b.session.events),surface:structuredClone(b.session.surface)}
+    const child=makeChild(b.session,'status-clone-'+legacyReady)
     b.sessions.set(child.id,child)
     if(legacyReady) {
       await b.table('branch').put(`${child.id}__meta`,{inheritanceState:'ready',inheritedFrom:b.session.id,inheritedAtSeedLength:b.session.seq})
@@ -238,7 +278,7 @@ for (const legacyReady of [false, true]) {
     assert.deepEqual(state.statusPanel.panel,parentRecord.panel)
     assert.deepEqual(b.current(),parentRecord,'parent state is immutable')
     assert.equal(b.calls.length,count,'state inheritance does not regenerate status')
-    const add=(type,data,surfaceOp)=>{const e={seq:child.seq++,type,data,surfaceOp};child.events.push(e);if(surfaceOp==='append')child.surface.nodes.push(e.seq);return e}
+    const add=child.append.bind(child)
     add('turn/start',{turn:2})
     add('user/message',{id:'clone-user-2',source:{kind:'user'},content:text('查看门锁')},'append')
     add('assistant/message',{turn:2,message:{id:'clone-answer-2',content:text('门锁完好')}},'append')
@@ -254,11 +294,16 @@ for(const invalid of ['edited-prefix','outside-seed']) {
   const b=await bench()
   try {
     b.begin();await b.emit('session/event',b.session,b.finish())
-    const child={...b.session,id:`status-clone-${invalid}`,inheritedEventCount:invalid==='outside-seed'?2:b.session.seq,header:{agentPreset:'roleplay',parentSession:b.session.id},events:structuredClone(b.session.events),surface:structuredClone(b.session.surface)}
-    if(invalid==='edited-prefix')child.events[1].data.content=text('修改过的行动')
+    const child=makeChild(b.session,'status-clone-'+invalid,invalid==='outside-seed'?2:b.session.seq)
+    if(invalid==='edited-prefix')child.records[1].data.content=text('修改过的行动')
     b.sessions.set(child.id,child)
     const response=await b.routes.get('/api/roleplay/state').fetch(new Request(`https://fixture.test/api/roleplay/state?sessionId=${child.id}`))
-    assert.equal((await response.json()).statusPanel,null,'unproven or post-fork state cannot be inherited')
+    const state=await response.json()
+    if(invalid==='edited-prefix') {
+      assert.equal(state.ok,false)
+      assert.equal(state.error,'DERIVED_ANCESTRY_PREFIX_CHANGED')
+      assert.equal(state.statusPanel,undefined)
+    }else assert.equal(state.statusPanel,null,'post-fork state cannot be inherited')
   }finally{b.dispose()}
 }
 
@@ -291,7 +336,7 @@ for (const removeCheckpoints of [false, true]) {
   try {
     b.begin(); await b.emit('session/event', b.session, b.finish())
     b.begin(2); await b.emit('session/event', b.session, b.finish(2))
-    b.session.events[1].data.content = text('旧行动已改为留在门外')
+    b.session.records[1].data.content = text('旧行动已改为留在门外')
     b.begin(3); await b.emit('session/event', b.session, b.finish(3))
     const request=b.calls.at(-1).user
     const context=JSON.parse(request.match(/当前分支状态依据、已提交前置状态及待结算剧情：[\s\S]*?<rp-content:[a-f0-9]{36,64}>\n([^\n]+)/)[1])
@@ -321,7 +366,8 @@ for (const removeCheckpoints of [false, true]) {
       if(value.result?.provenance) delete value.result.provenance.historyHash
       if(value.provenance) delete value.provenance.historyHash
     }
-    const replacement=b.append('user/message',{id:'u1',source:{kind:'user'},content:text('早期行动改为不使用熔丝')},{op:'replace',start:1,end:1})
+    const replacement=b.append('user/message',{id:'u1',source:{kind:'user'},content:text('早期行动改为不使用熔丝')},
+      {op:'replace',startSeq:1,endSeq:1})
     b.session.surface.nodes=b.session.surface.nodes.map(seq=>seq===1?replacement.seq:seq)
     b.begin(3); await b.emit('session/event',b.session,b.finish(3))
     const changed=JSON.parse(b.calls.at(-1).user.match(/当前分支状态依据、已提交前置状态及待结算剧情：[\s\S]*?<rp-content:[a-f0-9]{36,64}>\n([^\n]+)/)[1])
@@ -348,7 +394,7 @@ for (const removeCheckpoints of [false, true]) {
     await b.table('branch').put(`${b.session.id}__fork-anchor-${hash}`, { groupId: 'delete-race' })
     await b.emit('session/event', b.session, end)
     assert.equal(b.calls.length, 1)
-    const audit = JSON.stringify(b.session.events)
+    const audit = JSON.stringify(b.session.records)
     const response = await b.routes.get('/api/roleplay/branch').fetch(new Request('https://fixture.test/api/roleplay/branch', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'delete', sessionId: b.session.id, messageId: 'a1' }),
@@ -357,7 +403,7 @@ for (const removeCheckpoints of [false, true]) {
     assert.equal((await response.json()).nextSessionId, 'surviving-sibling')
     pending.resolve(panel)
     await drain()
-    assert.equal(JSON.stringify(b.session.events), audit, 'delete retains the authoritative audit')
+    assert.equal(JSON.stringify(b.session.records), audit, 'delete retains the authoritative audit')
     assert.equal(b.current(), undefined, 'late status result must not publish into a deleted branch whose surface was retained')
   } finally { pending.resolve(panel); b.dispose() }
 }
@@ -409,11 +455,11 @@ for (const removeCheckpoints of [false, true]) {
   const b = await bench()
   try {
     const longRule = `取料完成：疲劳14，信任23。${'固定世界规则。'.repeat(2000)}不得把未选择的后续路线当成已发生。`
-    await b.table('worldbook').put(`${b.session.id}__route`, { content: longRule, alwaysOn:true })
+    await b.table('worldbook').put(`${b.session.id}__route`, { id:'route',name:'固定规则',keywords:[],content: longRule, alwaysOn:true })
     await b.table('worldbook').put(`${b.session.id}__passive`, {id:'passive',name:'遥远国家',keywords:['遥远国家'],content:'UNQUERIED_PASSIVE_LORE'})
     await b.table('worldbook').put(`${b.session.id}__courtyard`, {id:'courtyard',name:'庭院',keywords:['庭院'],content:'COURTYARD_ACCOUNTING_FACT'})
     await b.table('cards').put(`${b.session.id}__user`, { content: '钥匙使用后仍保留一把' })
-    await b.table('rules').put(`${b.session.id}__spec`, { narrative: [{content:'只结算正文实际完成的行为'}] })
+    await b.table('rules').put(`${b.session.id}__spec`, { narrative: '只结算正文实际完成的行为' })
     await b.table('worldbook').put('sibling__route', { content: 'SIBLING_SECRET_RULE' })
     b.begin(); await b.emit('session/event', b.session, b.finish())
     const prompt = JSON.stringify(b.calls[0])
@@ -443,26 +489,29 @@ for (const removeCheckpoints of [false, true]) {
   } finally {b.dispose()}
 }
 
-// Editing fixed rules while generation is in flight must fence its old result;
-// retry re-reads rules and records their hash before publishing.
-{
+// A fixed source can change with or without a prompt change (passive lore).
+// Fence the old result and settle once under the new source in both cases.
+for(const alwaysOn of [true,false]) {
   const pending = deferred()
   let ready = false
   const b = await bench({ result: () => ready ? panel : pending.promise })
   try {
-    await b.table('worldbook').put(`${b.session.id}__route`, { content: 'old rule' })
+    await b.table('worldbook').put(`${b.session.id}__route`, { id:'route',name:'远方',keywords:['高原'],alwaysOn,content: 'old rule' })
     b.begin(); const end = b.finish()
     await b.emit('session/event', b.session, end)
-    await b.table('worldbook').put(`${b.session.id}__route`, { content: 'new rule' })
+    await b.table('worldbook').put(`${b.session.id}__route`, { id:'route',name:'远方',keywords:['高原'],alwaysOn,content: 'new rule' })
     pending.resolve(panel); await drain()
     assert.equal(b.current(), undefined, 'old rule snapshot cannot publish after a rule edit')
     ready = true
     await b.emit('session/event', b.session, end)
     assert.ok(b.current())
     const hash = b.current().provenance.fixedContextHash
-    await b.table('worldbook').put(`${b.session.id}__route`, { content: 'newest rule' })
+    await b.table('worldbook').put(`${b.session.id}__route`, { id:'route',name:'远方',keywords:['高原'],alwaysOn,content: 'newest rule' })
     await b.emit('session/event', b.session, end)
     assert.notEqual(b.current().provenance.fixedContextHash, hash, 'completed result must refresh when fixed rules change')
+    assert.equal(b.calls.length,3,'one worker for each admitted version, without an intermediate stale retry')
+    assert.equal(b.calls[2].user.includes('newest rule'),alwaysOn)
+    assert.equal(b.generations().at(-1).state,'completed')
   } finally { pending.resolve(panel); await drain(); b.dispose() }
 }
 
@@ -615,7 +664,10 @@ for (const returnedHtml of [html.replace('plum','black'),html.replace(/<style>[\
     b.table('status').fail = null
     b.dispose()
     restored = await bench({ tables: b.tables })
-    Object.assign(restored.session, structuredClone(b.session))
+    restored.session.records=structuredClone(b.session.records)
+    restored.session.surface=structuredClone(b.session.surface)
+    restored.session.seq=b.session.seq
+    await ensureSessionHistory(restored.session)
     await restored.emit('agent/status', { agent: { session: restored.session }, status: 'idle' })
     assert.equal(restored.current().panel.html, html)
     assert.equal(restored.calls.length, 0, 'restart reuses the committed result')
@@ -630,12 +682,12 @@ for (const returnedHtml of [html.replace('plum','black'),html.replace(/<style>[\
   try {
     b.begin(); const end = b.finish()
     await b.emit('session/event', b.session, end)
-    const audit = structuredClone(b.session.events)
+    const audit = structuredClone(b.session.records)
     b.session.surface.nodes = [1]
     gate.resolve(panel); await drain()
     assert.equal(b.current(), undefined)
     assert.equal(b.generations()[0].state, 'stale')
-    assert.deepEqual(b.session.events, audit)
+    assert.deepEqual(b.session.records, audit)
   } finally { b.dispose() }
 }
 
@@ -737,7 +789,7 @@ console.log('status-obligation=ok (native hooks, tool input, author template, re
       b.begin(turn)
       const messages = [{ id: `u${turn}`, role: 'user', source: { kind: 'user' }, content: text(`走入庭院 ${turn}`) }]
       await b.emit('agent/pre-step', { agent: { session: b.session }, messages, turn, step: 1 }, async () => ({ kind: 'enter', messages }))
-      const user=b.session.events.findLast(e=>e.type==='user/message')
+      const user=b.session.records.findLast(e=>e.type==='user/message')
       await b.table('status').put(b.session.id+'__input-'+turn, {schemaVersion:1,sessionId:b.session.id,branchId:b.session.id,turnId:turn,userSeq:user.seq,userHash:createHash('sha256').update(user.data.message?.content?.[0]?.text??user.data.content?.[0]?.text??'').digest('hex'),panel:{...panel,options:[{label:'行动 '+turn}]},provenance:{actualRoute:{provider:'fixture-main',model:'fixture-main'},execution:'inline',inputKind:'tool'}})
       await b.emit('session/event', b.session, b.finish(turn))
       const decision = b.table('decision').get(`${b.session.id}__current`)
@@ -753,9 +805,7 @@ console.log('decision-turn-publication=ok (later turn replaces superseded decisi
   // Exercise the actual status transaction at its existing dependency boundary.
   // Model execution and storage failures are fixture inputs; Native permissions,
   // full Core hooks and Session ownership are qualified by the Native caller.
-  const { installSchemaTestDependencies } = await import('./mvu-schema-test-dependencies-fixture.mts')
   const { installMvuNativeDataTestDependencies } = await import('./mvu-native-data-test-dependencies-fixture.mts')
-  const releaseSchemaDependencies = installSchemaTestDependencies()
   const releaseNativeDataDependencies = await installMvuNativeDataTestDependencies()
   try {
   const { createRoleplayStatus } = await import('../lib/core/roleplay-status.js')
@@ -974,6 +1024,5 @@ console.log('decision-turn-publication=ok (later turn replaces superseded decisi
   console.log('status-recovery=ok (12 cases: schema-owned and missing legacy, historical pending, cold latest, current pending, latest/earlier edit completed/pending, multi-turn idle, pointer restart, pre-admission restart)')
   } finally {
     releaseNativeDataDependencies()
-    releaseSchemaDependencies()
   }
 }

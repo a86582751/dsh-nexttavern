@@ -37,7 +37,7 @@ export function readFrozenMvuEffectiveBookV1(branch:Pick<TavernLoreEditsDepsV1['
   const bookSha256=recordSha256(book??null),documentSha256=recordSha256(decoded.document)
   if(documentSha256!==cut.originalDocumentSha256)fail('SOURCE_IDENTITY_INVALID')
   const normalizer=record.schemaVersion===6?'nexttavern-fields-v1':record.schemaVersion===5?'tavern-fields-v2':'tavern-fields-v1'
-  const importRecordRef={table:'branch' as const,key:`${owner}__import-${record.importId}`,exists:true,sha256:recordSha256(record)}
+  const importRecordRef={table:'branch' as const,key:`${owner}__import-${record.importId}`,exists:true,sha256:input.importRecordSha256}
   const activePointerRef={table:'branch' as const,key:`${sessionId}__import-active`,exists:true,sha256:recordSha256(pointer)}
   const primary={value:book??null,entries:Object.entries(book?.entries??{}).map(([entryKey,value])=>({entryKey,
     value:value as Record<string,unknown>,ref:{entryPointer:'/data/character_book/entries/'+entryKey.replace(/~/g,'~0').replace(/\//g,'~1'),

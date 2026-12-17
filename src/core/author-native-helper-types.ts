@@ -4,7 +4,7 @@ import type {MvuJsonObject,MvuJsonValue} from './tavern-mvu-initvar.js'
 import type {MvuMessageTargetV1,MvuPlayerEditExpected} from './roleplay-mvu-player-types.js'
 import type {MvuScopeReadFrameV1} from './tavern-mvu-scope-read-types.js'
 import type {PromptCapturedMessageV1} from './tavern-author-prompt-types.mjs'
-import type {AuthorNamedWorldbookDataV3} from './roleplay-author-worldbook-data.js'
+import type {AuthorNamedWorldbookViewV3} from './roleplay-author-worldbook-data.js'
 import type {NativePersonaDataV1,NativeBrowserCharacterV1} from './roleplay-native-persona-types.js'
 import type {CanonicalAuthorChatStateV1} from './roleplay-author-chat-state.js'
 import type {AuthorNativeMvuHookRequest,AuthorNativeMvuHookResult} from './author-native-mvu-hook-types.js'
@@ -106,7 +106,7 @@ export interface AuthorNativeSnapshotDataV1 {
   readonly messages:readonly PromptCapturedMessageV1[]
   readonly numerical:AuthorNativeNumericalSnapshotV1
   readonly persona:{readonly name:string;readonly gender?:string;readonly avatar:string|null}
-  readonly worldbook?:AuthorNamedWorldbookDataV3
+  readonly worldbook?:AuthorNamedWorldbookViewV3
   readonly personas?:NativePersonaDataV1
   readonly character?:NativeBrowserCharacterV1
   readonly ordinaryChat:ReturnType<CanonicalAuthorChatStateV1['captureNamespaceV3']>

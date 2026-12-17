@@ -1,7 +1,10 @@
 import { keyOf, readUserInfo, writeUserInfo, recordSha256 } from './roleplay-data.js'
 import { surfaceTextForSeqs } from './roleplay-context.js'
+import { publishedRecordSha256 } from './roleplay-input-state.js'
 import { statusTemplateHtml, statusTemplateDiagnostics } from '../status-template.js'
 import type { ServiceDependencies, ServiceSession, VersionRecord, ServiceWaitResult, ServiceDecisionInput } from './roleplay-service-types.js'
+
+export class MemoryRevisionConflict extends Error {}
 
 export function createRoleplayService<N>(deps: ServiceDependencies<N>) {
   const { nativeTask, storyBranchIsActive, ensureState, ctx, T, lockedFactsOf, cloneBranchRecord, memorySettingsPolicy, normalizeDecisionRecord, contextWindowKey, cloneContextWindow, normalizeStatusOption } = deps
@@ -44,17 +47,34 @@ export function createRoleplayService<N>(deps: ServiceDependencies<N>) {
     memoryHead(branchId: string) {
       return T.memory.get(keyOf(branchId, 'head')) ?? null
     },
-    async memoryUpdate(branchId: string, patch: Record<string, unknown>) {
-      const key = keyOf(branchId, 'head')
-      if (!T.memory.get(key)) {
-        await T.memory.put(key, { schemaVersion: 1, deltas: [], lockedFacts: [], version: 1 })
+    async memoryUpdate(branchId: string, patch: Record<string, unknown>, expectedRevision?: unknown) {
+      const table = T.memory, key = keyOf(branchId, 'head')
+      const next = (current: Record<string, unknown> | null | undefined) => {
+        // Compare at the storage writer, after queued background notes and
+        // story commits. The panel lock cannot observe a pending publication.
+        if (expectedRevision !== undefined &&
+          publishedRecordSha256(current, table.versionOf?.(key, current)) !== expectedRevision) {
+          throw new MemoryRevisionConflict()
+        }
+        return {
+          ...(current ?? {deltas: [], lockedFacts: []}),
+          ...cloneBranchRecord(patch),
+          schemaVersion: 1,
+          version: (Number(current?.version) || 1) + 1,
+        }
       }
-      return T.memory.update(key, (current) => ({
-        ...current,
-        ...cloneBranchRecord(patch),
-        schemaVersion: 1,
-        version: (Number(current?.version) || 1) + 1,
-      }))
+      const head = table.get(key)
+      if (!head) {
+        // Publish the first revision as one record. The scoped storage owner
+        // can arbitrate concurrent first writes without installing an empty head.
+        const first = next(head)
+        if (!table.putIfAbsent) {
+          await table.put(key, first)
+          return first
+        }
+        if (await table.putIfAbsent(key, first)) return first
+      }
+      return table.update(key, next)
     },
     sceneCurrent(branchId: string) {
       return T.scene.get(keyOf(branchId, 'current')) ?? null

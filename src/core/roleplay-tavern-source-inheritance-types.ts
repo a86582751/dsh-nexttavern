@@ -527,6 +527,7 @@ export interface TavernSourceInheritanceOwnerV1 {
     captureAuthorScopes?:TavernSourceInheritanceDepsV1['captureAuthorChatScopeForkV1']):Promise<TavernSourceInheritancePreparationV1>
   readPreparedFrozenSourceRef(childSessionId:string):TavernSourceFrozenRefV1
   readPreparedSourceInheritance(childSessionId:string):TavernSourcePreparedV1
+  readInheritedScriptButtons(inheritance:TavernSourceInheritanceDescriptorV1):TavernSourcePreparedV1['authorScriptButtonsV1']
   readCommittedStaticSourceInheritance(childSessionId:string):TavernSourceStaticTransactionV1
   /** Historical configuration DATA from the published Source transaction. */
   readCommittedParentSessionId(childSessionId:string):string|undefined

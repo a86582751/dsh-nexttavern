@@ -354,7 +354,7 @@ export function createRoleplayOpeningVariantCore(deps:Dependencies) {
     if(owner.basis.inheritedReady)Object.defineProperty(scope,'inheritedReady',{value:owner.basis.inheritedReady})
     Object.defineProperty(scope,'captureJournal',{value:()=>captureJournal(owner)})
     owner.scope=scope
-    const result=await replay.execute(selector)
+    const result=await scopeBindings!.replay(ready.inheritedScope,()=>replay.execute(selector))
     check(owner)
     if(result.kind!=='completed')fail(result.code)
     if(result.output.kind!=='accepted')fail('OPENING_VARIANT_REPLACEMENT_REFUSED')

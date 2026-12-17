@@ -140,6 +140,7 @@ export interface BranchRoutesDependencies extends Pick<Worldlines,
   readInputRecoveryDiagnostic?(sessionId:string):RoleplayInputRecoveryDiagnosticV1|null
   readMainModelSelection?(session:BranchRouteSession):CleanBranchModelSelection
   captureCleanBranchSource?(session:BranchRouteSession):{revision:string;assertCurrent():void}
+  pendingOpeningClosing?(sessionId:string,operationId:string):(()=>Promise<string|undefined>)|undefined
   generateProgramOpening?(input:{sessionId:string;operation:StoredBranchOperation;messageId:string;instruction:string})
     :Promise<{kind:'committed'|'busy'|'unknown';turn?:number;reason?:string}|undefined>
 }

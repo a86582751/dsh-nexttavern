@@ -11,7 +11,7 @@ import { maintenancePrompt } from './tavern-task-context.js';
 import { keyOf, sha256, recordSha256, textOf, provenanceSeq, estimateTokens } from './roleplay-data.js';
 import { recordsAtPrefix } from './roleplay-storage.js';
 import { eventsOf, surfaceEntries, canonicalAssistantForTurn } from './roleplay-context.js';
-import { importedStoryProjection } from '../memory/memory-provenance.js';
+import { taskStoryOrigin } from './tavern-task-context.js';
 import { fenceCardContent } from './tavern-card.js';
 import { TaskValidationError, isInlinePending } from './tavern-tasks.js';
 import { isTaskRequestRejection, taskFailureDetails } from './tavern-task-support.js';
@@ -116,13 +116,11 @@ export function createRoleplayStatus(deps: StatusDependencies) {
             && item.seq < event.seq);
         if (!start)
             return null;
-        const opening = importedStoryProjection(eventsOf(session), [...(session.surface?.nodes ?? [])]);
-        const boundary = opening.prose.has(event.seq) ? opening.boundaries.findLast(item => item.turn === Number(event.data!.turn)
-            && item.storyPhaseSeq < event.seq) : undefined;
+        const {openingSeq} = taskStoryOrigin(session, event);
         // An imported opening has a program activation anchor, not a fictional
         // player action manufactured from the earlier authoring questionnaire.
-        const user = boundary ? {
-            seq: boundary.storyPhaseSeq, text: ''
+        const user = openingSeq !== undefined ? {
+            seq: openingSeq, text: ''
         } : surfaceEntries(session).filter(entry => entry.kind === 'user' && entry.seq > start.seq && entry.seq < event.seq).at(-1);
         if (!user)
             return null;
@@ -495,6 +493,7 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                                     };
                                 },
 
+                                statusFixedHash: fixedContextHash,
                                 generationKey: record.generationKey ?? undefined,
 
                                 validate: value => {

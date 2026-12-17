@@ -1,8 +1,9 @@
 /** Versioned schema story facts. These validators prove bounded integrity,
  * never Native history, Source currency or private execution permission. */
 import {recordSha256,sha256} from './roleplay-data.js'
-import {cloneSchemaValues} from './tavern-mvu-schema-data.js'
-import {freezeImmutableSchemaDescriptorDataV4,createImmutableDescriptorValidator} from './roleplay-mvu-schema-descriptor-data.js'
+import {cloneSchemaValues,schemaRecordSha256} from './tavern-mvu-schema-data.js'
+import {freezeImmutableSchemaDescriptorDataV4,sealImmutableSchemaDescriptorV4,createImmutableDescriptorValidator}
+  from './roleplay-mvu-schema-descriptor-data.js'
 import {validateMvuSchemaOpeningHead} from './roleplay-mvu-schema-opening-types.js'
 
 import type {AuthorNativeMvuHookRequest,AuthorNativeMvuContextWritesV1,AuthorNativeMvuCommandInfo}
@@ -368,12 +369,21 @@ export type MvuSchemaStoryPublication={kind:'acknowledged';settlement:MvuSchemaS
   |{kind:'blocked'|'unknown';code:string}
 
 export const MVU_SCHEMA_STORY_BOUNDS=Object.freeze({bytes:16777216,depth:66,nodes:131072,narrativeBytes:1048576})
+// Only a complete root sealed here has this exact budget and checksum.
+// Nested occurrences still pay their parent's budget. Shape, association and
+// current publication authority remain the responsibility of each caller.
+const storySeals=new WeakMap<object,string>()
 export function freezeMvuSchemaStoryData<T>(input:T):T {
+  if(input&&typeof input==='object'&&storySeals.has(input))return input
   return freezeImmutableSchemaDescriptorDataV4(input,MVU_SCHEMA_STORY_BOUNDS.bytes,
     {depth:MVU_SCHEMA_STORY_BOUNDS.depth,nodes:MVU_SCHEMA_STORY_BOUNDS.nodes})
 }
 // Journal inventory deliberately rejects non-journal rows in its namespace.
 // Numerical publication facts therefore stay under the state namespace.
+export function mvuSchemaStoryEventId(planSha256:string,revision=false):string {
+  return recordSha256({encoding:revision?'native-mvu-schema-story-revision-event-identity-v2':
+    'native-mvu-schema-story-event-identity-v2',planSha256})
+}
 export const mvuSchemaStoryEventKey=(sid:string,id:string)=>`${sid}__mvu-state-schema-story-event-${id}`
 export const mvuSchemaStorySettlementKey=(sid:string,id:string)=>`${sid}__mvu-state-schema-story-settlement-${id}`
 export const mvuSchemaStoryRevisionDescriptorKey=(sid:string,id:string)=>`${sid}__mvu-state-schema-revision-descriptor-${id}`
@@ -408,12 +418,14 @@ function exact(value:object,required:readonly string[],optional:readonly string[
   if(required.some(key=>!keys.includes(key))||keys.some(key=>!required.includes(key)&&!optional.includes(key)))fail()
 }
 export function sealMvuSchemaStoryFact<T extends object,K extends string>(body:T,field:K):T&Record<K,string> {
-  const value=freezeMvuSchemaStoryData(body)
-  return freezeMvuSchemaStoryData({...value,[field]:recordSha256(value)}) as T&Record<K,string>
+  const value=sealImmutableSchemaDescriptorV4(body,field,MVU_SCHEMA_STORY_BOUNDS)
+  storySeals.set(value,field)
+  return value
 }
 function fact(value:object,field:string) {
+  if(storySeals.get(value)===field)return
   const {[field]:checksum,...body}=value as Record<string,unknown>
-  if(!hash(checksum)||recordSha256(body)!==checksum)fail()
+  if(!hash(checksum)||schemaRecordSha256(body)!==checksum)fail()
 }
 export function validateMvuSchemaStoryRoot(input:MvuSchemaStoryRoot):MvuSchemaStoryRoot {
   const value=freezeMvuSchemaStoryData(input)
@@ -477,23 +489,23 @@ function validateNumericalSnapshotUncached(input:MvuSchemaNumericalSnapshotV2):M
   exact(value,['schemaVersion','encoding','sessionId','sourceSha256','root','currentHead','revision','headSha256',
     'values','valuesSha256','context','schemaFrontier','stateSnapshotSha256'])
   fact(value,'stateSnapshotSha256');root(value.root);frontier(value.schemaFrontier)
-  const head=validateMvuSchemaStoryHead(value.currentHead)
+  const head=validateMvuSchemaStoryHead(value.currentHead),headSha256=recordSha256(head)
   if(value.schemaVersion!==2||value.encoding!=='native-mvu-schema-state-snapshot-v2'||!id(value.sessionId,64)
     ||!hash(value.sourceSha256)||head.sessionId!==value.sessionId||head.revision!==value.revision
-    ||recordSha256(head)!==value.headSha256||head.valuesSha256!==value.valuesSha256
+    ||headSha256!==value.headSha256||head.valuesSha256!==value.valuesSha256
     ||recordSha256(cloneSchemaValues(value.values))!==value.valuesSha256)fail()
   cloneSchemaValues(value.context)
   if(head.encoding==='mvu-schema-opening-head-v3') {
     if(value.root.derived||head.eventId!==value.root.openingEventId||head.eventSha256!==value.root.openingEventSha256
-      ||recordSha256(head)!==value.root.openingHeadSha256||head.planSha256!==value.root.openingPlanSha256)fail()
+      ||headSha256!==value.root.openingHeadSha256||head.planSha256!==value.root.openingPlanSha256)fail()
   } else if(head.encoding==='native-opening-variant-activation-head-v1') {
     const activation=value.root.activation
     if(!activation||activation.eventId!==head.eventId||activation.eventSha256!==head.eventSha256
-      ||activation.headSha256!==recordSha256(head)||activation.packetSha256!==head.planSha256)fail()
+      ||activation.headSha256!==headSha256||activation.packetSha256!==head.planSha256)fail()
   } else if(head.encoding==='native-mvu-schema-derived-head-v1') {
     const derived=value.root.derived
     if(!derived||derived.eventId!==head.eventId||derived.eventSha256!==head.eventSha256
-      ||derived.headSha256!==recordSha256(head)||derived.basisSha256!==head.basisSha256)fail()
+      ||derived.headSha256!==headSha256||derived.basisSha256!==head.basisSha256)fail()
   } else if(!same(head.root,value.root))fail()
   return value
 }
@@ -857,8 +869,7 @@ function storyEvent(plan:MvuSchemaStoryPlan,phases:readonly MvuSchemaStoryPhaseF
   return sealMvuSchemaStoryFact({schemaVersion:2 as const,
     encoding:revision?'native-mvu-schema-story-revision-event-v2':'native-mvu-schema-story-event-v2',
     sessionId:execution.sessionId,sourceSha256:execution.sourceSha256,
-    eventId:recordSha256({encoding:revision?'native-mvu-schema-story-revision-event-identity-v2':
-      'native-mvu-schema-story-event-identity-v2',planSha256:plan.planSha256}),plan,phases,
+    eventId:mvuSchemaStoryEventId(plan.planSha256,revision),plan,phases,
     ...browser?{browser}:{},...!refused&&ordinaryScopes?{ordinaryScopes}:{},
     outcome,refusal:refused?'guest' as const:null,values,valuesSha256,context,frontier:final.frontier},'eventSha256') as
     MvuSchemaStoryEventV2|MvuSchemaStoryRevisionEventV2
@@ -885,8 +896,7 @@ function validateStoryEventUncached(input:MvuSchemaStoryEventV2|MvuSchemaStoryRe
   exact(event.frontier,['nativeCut','tailSha256','frontierSha256'])
   if(event.schemaVersion!==2||event.encoding!==(revision?'native-mvu-schema-story-revision-event-v2':'native-mvu-schema-story-event-v2')
     ||event.sessionId!==execution.sessionId||event.sourceSha256!==execution.sourceSha256
-    ||event.eventId!==recordSha256({encoding:revision?'native-mvu-schema-story-revision-event-identity-v2':
-      'native-mvu-schema-story-event-identity-v2',planSha256:plan.planSha256})
+    ||event.eventId!==mvuSchemaStoryEventId(plan.planSha256,revision)
     ||event.valuesSha256!==valuesSha256||recordSha256(event.values)!==valuesSha256||!same(event.context,context)
     ||event.outcome!==(refused?'refused':valuesSha256===plan.base.valuesSha256&&same(context,plan.base.context)&&!ordinaryWrite?'no-update':'accepted')
     ||event.refusal!==(refused?'guest':null)||!same(event.frontier,final.frontier))fail()

@@ -1,6 +1,38 @@
 import assert from 'node:assert/strict'
-import {readRoleplayActivity} from '../lib/core/roleplay-core.js'
-import {fetchRoleplayText, startActivityPolling, backgroundNotesPresentation} from '../lib/ui/client.js'
+import {after} from 'node:test'
+import {installSchemaTestDependencies} from './mvu-schema-test-dependencies-fixture.mts'
+import {installOwnedNativeTestDependencies} from './plugin-owned-packages-fixture.mts'
+
+after(installSchemaTestDependencies())
+after(await installOwnedNativeTestDependencies(['session']))
+const {readRoleplayActivity}=await import('../lib/core/roleplay-context.js')
+const {fetchRoleplayText, startActivityPolling}=await import('../lib/ui/panel-state.js')
+const {backgroundNotesPresentation,tavernActivityPresentation}=await import('../lib/ui/activity-view.js')
+{
+ const story={sessionId:'a',observedAt:10000,elapsedMs:4300,stage:'story',running:true}
+ assert.equal(tavernActivityPresentation(story,12000)?.seconds,6)
+ const stale=tavernActivityPresentation(story,30000)
+ assert.match(stale?.text??'',/重新确认/)
+ assert.equal(stale?.seconds,4,'the last confirmed time is shown when the server stops responding')
+ assert.equal(tavernActivityPresentation(story,70000)?.seconds,4)
+ assert.equal(tavernActivityPresentation({...story,observedAt:70100,elapsedMs:64100},71100)?.seconds,65)
+ assert.equal(tavernActivityPresentation({...story,running:false,stage:'paused'},30000)?.label,'已暂停')
+}
+{
+ const earlier=Promise.withResolvers<string>()
+ let status='空闲'
+ const updates:string[]=[]
+ const stop=startActivityPolling({eligible:()=>true,read:()=>status==='空闲'?earlier.promise:status,
+  receive:text=>updates.push(text),schedule:()=>1,cancel:()=>{}})
+ status='已提交'
+ stop.reschedule(true)
+ status='已停止'
+ stop.reschedule(true)
+ earlier.resolve('空闲')
+ await new Promise(resolve=>setImmediate(resolve))
+ stop()
+ assert.deepEqual(updates,['空闲','已停止'],'a Native transition during a slow read is visible without waiting for the next interval')
+}
 {
  const a={sessionId:'a',observedAt:10000,backgroundJobs:[{kind:'memory',status:'running',createdAt:2000}]}
  assert.equal(backgroundNotesPresentation(a,'a',12000).seconds,10)

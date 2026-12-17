@@ -7,7 +7,7 @@ import { taskHash, isInlinePending } from './tavern-task-primitives.js';
 import { taskValidationFailure } from './tavern-task-support.js';
 import { fenceCardContent } from './tavern-card.js';
 import type { StorySurfaceReplacement } from './roleplay-message-view.js';
-import {sessionEvents} from './session-history.js';
+import {sessionEvents,sessionHistoryCut} from './session-history.js';
 /** Optional transport description; full frozen input remains the audit/retry source. */
 export interface MaintenancePromptContext {
     schemaVersion: 1;
@@ -155,6 +155,8 @@ const internalProjectionCache = new WeakMap<object, {
     events: readonly TaskEvent[];
     surfaceKey: string;
     hidden: ReadonlySet<number>;
+    imports: ReturnType<typeof importedStoryProjection>;
+    importTurns: ReadonlySet<number>;
 }>();
 const storyProjectionCache = new WeakMap<object, {
     events: readonly TaskEvent[];
@@ -372,10 +374,10 @@ export function inlineTaskMessages(session: TaskContextSession, stage: string, j
     }), instructionHash = taskHash({
         stage, content
     });
-    // alpha.3 history adapter: inspect the current tail without copying the full log.
-    const events = force ? [] : sessionEvents(session);
+    // Only the tail of this turn can supersede the next instruction.
+    const events = force ? [] : session.events ?? sessionHistoryCut<TaskEvent>(session);
     for (let index = events.length - 1; index >= 0; index--) {
-        const event = events[index]!;
+        const event = events.at(index)!;
         if (event.type === 'turn/start' || event.type === 'turn/end')
             break;
         const source = event.type === 'user/message' ? event.data?.source : null;
@@ -506,21 +508,37 @@ export function createTaskHistoryClassification(eventAt:(seq:number)=>TaskEvent|
         },
     }
 }
-/** Durable step provenance, never keyword heuristics or a whole-turn ban. */
-export function internalTaskSeqs(session: TaskContextSession) {
-    const events = taskProjectionEvents(session), previous = internalProjectionCache.get(session), surfaceKey = [...(session.surface?.nodes ?? [])].join(',');
+// The same selected import receipt determines visibility, status provenance
+// and which openings must omit the earlier authoring instructions.
+function taskProjection(session: TaskContextSession) {
+    const events = taskProjectionEvents(session), previous = internalProjectionCache.get(session);
+    const surface = [...(session.surface?.nodes ?? [])], surfaceKey = surface.join(',');
     if (previous?.events === events && previous.surfaceKey === surfaceKey)
-        return new Set(previous.hidden);
-    const activity = createTaskActivityCursor();
-    for (const event of events) activity.advance(event);
-    const hidden = new Set(activity.internalSeqs);
-    const resumed = importedStoryProjection(events, [...(session.surface?.nodes ?? [])]).prose;
-    for (const e of events)
-        if (activity.isInternal(e, resumed.has(e.seq))) hidden.add(e.seq);
-    internalProjectionCache.set(session, {
-        events, surfaceKey, hidden
-    });
-    return hidden;
+        return previous;
+    const activity = createTaskActivityCursor(), importTurns = new Set<number>();
+    for (const event of events) {
+        activity.advance(event);
+        if (event.type === 'tool/call' && event.data?.name === 'rp_card_import_begin')
+            importTurns.add(Number(event.data.turn));
+    }
+    // Keep the explicit maintenance sequence order before adding inferred
+    // management rows. This cursor is local and will not advance again.
+    const hidden = activity.internalSeqs, imports = importedStoryProjection(events, surface);
+    for (const event of events)
+        if (activity.isInternal(event, imports.prose.has(event.seq))) hidden.add(event.seq);
+    const projection = {events, surfaceKey, hidden, imports, importTurns};
+    internalProjectionCache.set(session, projection);
+    return projection;
+}
+export function internalTaskSeqs(session: TaskContextSession) {
+    return new Set(taskProjection(session).hidden);
+}
+export function taskStoryOrigin(session: TaskContextSession, event: TaskEvent) {
+    const {hidden, imports, importTurns} = taskProjection(session);
+    const turn = Number(event.data?.turn);
+    const opening = imports.prose.has(event.seq) ? imports.boundaries.findLast(
+        item => item.turn === turn && item.storyPhaseSeq < event.seq) : undefined;
+    return {internal: hidden.has(event.seq), openingSeq: opening?.storyPhaseSeq, excludeUserText: !!opening || importTurns.has(turn)};
 }
 const keyOf = (id: string) => `tavern_job__${id}`;
 export function tavernTaskToolBoundary(table: {

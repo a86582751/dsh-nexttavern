@@ -6,11 +6,12 @@ import {nativeInputSha256} from 'dsh-nexttavern-native-agent-loop'
 import {foldSurface,deriveEventMessage} from 'dsh-nexttavern-native-session'
 import type {Session,SessionEvent,SessionMessageProjection} from 'dsh-nexttavern-native-session'
 import {recordSha256,textOf} from './roleplay-data.js'
+import {sessionNativeInputPrefixSha256} from './session-history.js'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
 
 type Row=Readonly<Record<string,unknown>>
 interface TableV1 {get(key:string):unknown;entries():Iterable<[string,unknown]>;
-  entriesPrefix?(prefix:string):Iterable<[string,unknown]>}
+  entriesPrefix?(prefix:string):Iterable<[string,unknown]>;keysPrefix?(prefix:string):Iterable<string>}
 export type ProgramAbsenceBranchControlKindV1='phase-b'|'task-steering'|'maintenance-timing'
 export interface ProgramAbsenceBranchControlRowFactV1 {
   readonly schemaVersion:1
@@ -32,7 +33,7 @@ export interface ProgramAbsenceBranchControlRowFactV1 {
   readonly executionAuthority:'none'
 }
 export interface ProgramAbsenceBranchControlFactsDependenciesV1 {
-  readonly tables:Record<'branch'|'status',TableV1>
+  readonly tables:{readonly branch:TableV1}
   readonly session:(id:string)=>Session|undefined
   /** The actual owner throws while history is unavailable. No synthesized
    * empty history, renamed ancestor or detached Session is accepted. */
@@ -56,7 +57,7 @@ export interface ProgramAbsenceBranchControlEvidenceV1 {
   readonly wholeRowWriterProvenance:'not-proven'
   readonly executionAuthority:'none'
 }
-interface NamespaceRowV1 {readonly table:'branch'|'status';readonly key:string;readonly value:unknown;readonly sha256:string}
+interface NamespaceRowV1 {readonly table:'branch';readonly key:string;readonly value:unknown;readonly sha256:string}
 interface ProjectionPinV1 {readonly definition:SessionMessageProjection;
   readonly type:string;readonly project:SessionMessageProjection['project']}
 function fail(code:string):never {throw Error(code)}
@@ -110,8 +111,8 @@ function namespaceEntry(entry:unknown):{key:string;raw:unknown} {
   }
   return {key:keyValue.value as string,raw:rawValue.value}
 }
-function controlCandidate(table:'branch'|'status',key:string,sessionId:string):boolean {
-  if(table!=='branch'||!key.startsWith(sessionId+'__'))return false
+function controlCandidate(key:string,sessionId:string):boolean {
+  if(!key.startsWith(sessionId+'__'))return false
   const suffix=key.slice(sessionId.length+2)
   return suffix==='task-preparation'||suffix==='context-window'||suffix.startsWith('phaseb-')
     ||suffix.startsWith('task-steering-')||suffix.startsWith('maintenance-timing-')
@@ -193,20 +194,26 @@ function timing(value:unknown,sid:string,turn:number):Row {
  * final absence Inventory checks all other actual branch/status bodies. */
 export function createRoleplayProgramAbsenceBranchControlsV1(deps:ProgramAbsenceBranchControlFactsDependenciesV1) {
   const tables=deps.tables,lookup=deps.session,readEvents=deps.events,readProjections=deps.projections,
-    tableObjects={branch:tables.branch,status:tables.status},
-    methods={branch:{get:tables.branch.get,entries:tables.branch.entries,entriesPrefix:tables.branch.entriesPrefix},
-      status:{get:tables.status.get,entries:tables.status.entries,entriesPrefix:tables.status.entriesPrefix}}
+    branch=tables.branch,{get,entries,entriesPrefix,keysPrefix}=branch
   function capture(session:Session) {
     const sid=session.id
-    const entriesFor=(table:'branch'|'status')=>methods[table].entriesPrefix?.call(tableObjects[table],sid+'__')
-      ??methods[table].entries.call(tableObjects[table])
+    function* candidates() {
+      // The live index owns membership. Filter keys before touching bodies,
+      // including the large prompt payloads and unrelated status documents.
+      if(keysPrefix) {
+        for(const key of keysPrefix.call(branch,sid+'__')) {
+          if(controlCandidate(key,sid))yield {key,raw:get.call(branch,key)}
+        }
+      }else for(const entry of entriesPrefix?.call(branch,sid+'__')??entries.call(branch)) {
+        const row=namespaceEntry(entry)
+        if(controlCandidate(row.key,sid))yield row
+      }
+    }
     const assertIdentity=()=>{
       if(deps.tables!==tables||deps.session!==lookup||deps.events!==readEvents||deps.projections!==readProjections
         ||!id(sid)||session.id!==sid||lookup(sid)!==session)fail('PROGRAM_ABSENCE_BRANCH_CONTROL_SESSION_CHANGED')
-      for(const table of ['branch','status'] as const)if(tables[table]!==tableObjects[table]
-        ||tableObjects[table].get!==methods[table].get||tableObjects[table].entries!==methods[table].entries
-        ||tableObjects[table].entriesPrefix!==methods[table].entriesPrefix)
-        fail('PROGRAM_ABSENCE_BRANCH_CONTROL_TABLE_CHANGED')
+      if(tables.branch!==branch||branch.get!==get||branch.entries!==entries
+        ||branch.entriesPrefix!==entriesPrefix||branch.keysPrefix!==keysPrefix)fail('PROGRAM_ABSENCE_BRANCH_CONTROL_TABLE_CHANGED')
     }
     assertIdentity()
     const events=readEvents(session),projections=projectionList(readProjections()),pins=projections.map(projectionPin),
@@ -216,20 +223,17 @@ export function createRoleplayProgramAbsenceBranchControlsV1(deps:ProgramAbsence
       ||events.some((event,index)=>!integer(event.seq)||Number(event.seq)!==index)
       ||(header.parentSession===undefined||header.parentSession===null?birth!==0:!id(header.parentSession)||header.parentSession===sid))
       fail('PROGRAM_ABSENCE_BRANCH_CONTROL_HISTORY_UNAVAILABLE')
-    const historySha256=nativeInputSha256(events)
+    const historySha256=sessionNativeInputPrefixSha256(events)??nativeInputSha256(events)
     if(new Set(pins.map(pin=>pin.type)).size!==pins.length)fail('PROGRAM_ABSENCE_BRANCH_CONTROL_PROJECTIONS_CHANGED')
     const namespace=()=>{
       const rows=new Map<string,NamespaceRowV1>(),budget={bytes:0,nodes:0}
-      for(const table of ['branch','status'] as const)for(const entry of entriesFor(table)) {
-        const {key,raw}=namespaceEntry(entry)
-        if(!controlCandidate(table,key,sid))continue
-        const address=table+':'+key
-        if(rows.has(address)||rows.size>=16_384)fail('PROGRAM_ABSENCE_BRANCH_CONTROL_NAMESPACE_BUDGET_OR_DUPLICATE')
-        const value=strictData(raw,budget),actual=methods[table].get.call(tableObjects[table],key)
+      for(const {key,raw} of candidates()) {
+        if(rows.has(key)||rows.size>=16_384)fail('PROGRAM_ABSENCE_BRANCH_CONTROL_NAMESPACE_BUDGET_OR_DUPLICATE')
+        const value=strictData(raw,budget),actual=keysPrefix?raw:get.call(branch,key)
         // Complete descriptor/data equality proves the same canonical SHA.
         // Hash only the accepted bounded, detached spelling saved below.
-        if(!sameData(actual,value))fail('PROGRAM_ABSENCE_BRANCH_CONTROL_NAMESPACE_CHANGED')
-        rows.set(address,{table,key,value,sha256:recordSha256(value)})
+        if(!keysPrefix&&!sameData(actual,value))fail('PROGRAM_ABSENCE_BRANCH_CONTROL_NAMESPACE_CHANGED')
+        rows.set(key,{table:'branch',key,value,sha256:recordSha256(value)})
       }
       return rows
     }
@@ -243,18 +247,15 @@ export function createRoleplayProgramAbsenceBranchControlsV1(deps:ProgramAbsence
     }
     function assertNamespaceCurrent():void {
       const seen=new Set<string>()
-      for(const table of ['branch','status'] as const)for(const entry of entriesFor(table)) {
-        // The legacy reader may also supply foreign tuples. The final
-        // absence Inventory owns classification of other local row families.
-        const {key,raw}=namespaceEntry(entry)
-        if(!controlCandidate(table,key,sid))continue
-        const address=table+':'+key
-        if(seen.has(address)||seen.size>=16_384)fail('PROGRAM_ABSENCE_BRANCH_CONTROL_NAMESPACE_BUDGET_OR_DUPLICATE')
-        seen.add(address)
-        const expected=namespaceRows.get(address)
+      for(const {key,raw} of candidates()) {
+        if(seen.has(key)||seen.size>=16_384)fail('PROGRAM_ABSENCE_BRANCH_CONTROL_NAMESPACE_BUDGET_OR_DUPLICATE')
+        seen.add(key)
+        const expected=namespaceRows.get(key)
         if(!expected||!sameData(raw,expected.value))changedNamespace()
-        const actual=methods[table].get.call(tableObjects[table],key)
-        if(!sameData(actual,expected.value))changedNamespace()
+        if(!keysPrefix) {
+          const actual=get.call(branch,key)
+          if(!sameData(actual,expected.value))changedNamespace()
+        }
       }
       if(seen.size!==namespaceRows.size)fail('PROGRAM_ABSENCE_BRANCH_CONTROL_NAMESPACE_CHANGED')
     }
@@ -263,7 +264,8 @@ export function createRoleplayProgramAbsenceBranchControlsV1(deps:ProgramAbsence
       const actualEvents=readEvents(session),actualProjections=projectionList(readProjections())
       if(Number(session.seq)!==cursor||Number(session.inheritedEventCount)!==birth||session.header!==header
         ||nativeInputSha256(session.header)!==headerSha256||actualEvents.length!==events.length
-        ||nativeInputSha256(actualEvents)!==historySha256||actualProjections.length!==pins.length
+        ||(sessionNativeInputPrefixSha256(actualEvents)??nativeInputSha256(actualEvents))!==historySha256
+        ||actualProjections.length!==pins.length
         ||actualProjections.some((definition,index)=>{
           const actual=projectionPin(definition),pin=pins[index]!
           return actual.definition!==pin.definition||actual.type!==pin.type||actual.project!==pin.project
@@ -277,24 +279,29 @@ export function createRoleplayProgramAbsenceBranchControlsV1(deps:ProgramAbsence
       // and owner identities again after the last table operation.
       assertNativeFrame()
     }
-    assertCurrent()
     const surface=foldSurface(events,projections),visible=new Set<number>(surface.nodes),
       associations=new Map<string,ProgramAbsenceBranchControlRowFactV1['nativeAssociation']>()
+    // Index the own suffix once. A fork may retain a parent's unfinished
+    // turn with the same number. Duplicate own boundaries prove no interval.
+    const starts=new Map<number,number>(),ends=new Map<number,number>(),ambiguous=new Set<number>()
+    for(let seq=birth;seq<cursor;seq++) {
+      const event=events[seq]!
+      if(event.type!=='turn/start'&&event.type!=='turn/end')continue
+      const index=event.type==='turn/start'?starts:ends,turn=event.data.turn
+      if(index.has(turn))ambiguous.add(turn)
+      index.set(turn,seq)
+    }
     function association(turn:number,requestedSeq?:number):ProgramAbsenceBranchControlRowFactV1['nativeAssociation'] {
       const cacheKey=turn+':'+(requestedSeq??'last'),previous=associations.get(cacheKey)
       if(previous)return previous
-      // Fork seeds may retain a parent's unfinished turn with this number.
-      // These child control rows belong to the actual own suffix. Phase B
-      // writes them while Native is stopping, before its turn/end publication.
-      const own=events.slice(birth),starts=own.filter(event=>event.type==='turn/start'&&event.data.turn===turn),
-        ends=own.filter(event=>event.type==='turn/end'&&event.data.turn===turn)
-      if(starts.length!==1||ends.length>1)fail('PROGRAM_ABSENCE_BRANCH_CONTROL_TURN_UNPROVEN')
-      const start=starts[0]!,end=ends[0],through=end?Number(end.seq):cursor
-      if(through<=Number(start.seq)
-        ||events.slice(Number(start.seq)+1,through).some(event=>event.type==='turn/start'||event.type==='turn/end'))
-        fail('PROGRAM_ABSENCE_BRANCH_CONTROL_TURN_UNPROVEN')
-      const assistants=events.slice(Number(start.seq)+1,through).filter(event=>
-        event.type==='assistant/message'&&event.data.turn===turn&&event.data.interrupted!==true&&event.surfaceOp!==undefined)
+      // Phase B may publish before turn/end. Preserve an open final turn,
+      // while rejecting any intervening start or end as before.
+      const start=starts.get(turn),end=ends.get(turn),through=end??cursor
+      if(start===undefined||through<=start||ambiguous.has(turn))fail('PROGRAM_ABSENCE_BRANCH_CONTROL_TURN_UNPROVEN')
+      const body=events.slice(start+1,through)
+      if(body.some(event=>event.type==='turn/start'||event.type==='turn/end'))fail('PROGRAM_ABSENCE_BRANCH_CONTROL_TURN_UNPROVEN')
+      const assistants=body.filter(event=>event.type==='assistant/message'&&event.data.turn===turn
+        &&event.data.interrupted!==true&&event.surfaceOp!==undefined)
       const assistant=requestedSeq===undefined?assistants.findLast(event=>{
         const message=deriveEventMessage(event,surface.projectedMessages)
         return !!message&&message.role==='assistant'&&!!textOf(message.content).trim()
@@ -302,7 +309,7 @@ export function createRoleplayProgramAbsenceBranchControlsV1(deps:ProgramAbsence
       if(!assistant||assistant.type!=='assistant/message')fail('PROGRAM_ABSENCE_BRANCH_CONTROL_ASSISTANT_UNPROVEN')
       const message=deriveEventMessage(assistant,surface.projectedMessages)
       if(!message||message.role!=='assistant'||!textOf(message.content).trim())fail('PROGRAM_ABSENCE_BRANCH_CONTROL_ASSISTANT_UNPROVEN')
-      const result=freeze({turn,startSeq:Number(start.seq),endSeq:end?Number(end.seq):null,assistantSeq:Number(assistant.seq),
+      const result=freeze({turn,startSeq:start,endSeq:end??null,assistantSeq:Number(assistant.seq),
         assistantEventSha256:nativeInputSha256(assistant),assistantMessageSha256:nativeInputSha256(message),
         assistantSurface:visible.has(Number(assistant.seq))?'current-node' as const:'retained-historical-node' as const,
         inheritedEventCount:birth})
@@ -312,7 +319,6 @@ export function createRoleplayProgramAbsenceBranchControlsV1(deps:ProgramAbsence
     const facts:ProgramAbsenceBranchControlRowFactV1[]=[],unsupportedMutableRows:
       ProgramAbsenceBranchControlEvidenceV1['unsupportedMutableRows'][number][]=[]
     for(const entry of namespaceRows.values()) {
-      if(entry.table!=='branch')continue
       const suffix=entry.key.slice(sid.length+2)
       if(suffix==='task-preparation'||suffix==='context-window') {
         unsupportedMutableRows.push({table:'branch',key:entry.key,sha256:entry.sha256,kind:suffix,

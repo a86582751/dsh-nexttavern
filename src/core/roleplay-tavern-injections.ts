@@ -943,11 +943,12 @@ export function createRoleplayTavernInjectionRegistryV1(deps:Dependencies) {
       phase:EjsCreation['phase']) {
       ownerCheckpoint()
       if(record.creation.kind!=='rendered'||!record.creation.output.injections.length
-        &&!record.creation.output.regexEffects?.length)return
+        &&!record.creation.output.regexEffects?.length)return false
       if(definitions.get(definition.logicalOwnerId)!==definition.definitionSha256)
         fail('INPUT_MATERIAL_INJECTION_SOURCE_DEFINITION_CHANGED')
       append({kind:'ejs-creation',programInstanceId,record,definition,phase})
       ownerCheckpoint()
+      return true
     },
     acceptNativeGeneration(output:BrowserGenerationOutputV3,definition:TavernInjectionDefinitionV1) {
       ownerCheckpoint()

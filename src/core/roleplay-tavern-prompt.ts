@@ -521,7 +521,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
           storyIds=new Set(storyRows.map(row=>row.id))
         if(storyIds.size!==storyRows.length)fail('INPUT_MATERIAL_STORY_SELECTION_DUPLICATE')
         const inputId=openingInputId??playerSnapshot?.userMessageId??player!.currency.preparationId,
-          namespace=promptProgramSourceOrdinaryNamespaceV3(author.captured.source,author.captured.record),
+          namespace=promptProgramSourceOrdinaryNamespaceV3(source,()=>author.captured.record.activation),
           contributionId=authorChatContributionIdV3(namespace,inputId),
           ordinaryBasis=deps.ejs.state.captureNamespaceWithoutContribution(namespace,contributionId),
           attemptId=openingOrdinaryAttemptId??`${player!.currency.preparationId}:${player!.currency.attemptGeneration}`,

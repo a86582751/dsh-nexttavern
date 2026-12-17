@@ -11,7 +11,7 @@ import {validateTavernLoreCompilationV1,resolveTavernLoreContentTextV1,tavernLor
 import {mapPromptProgramAuthorOriginsV1} from './roleplay-prompt-template-only-origins.js'
 import {PROMPT_TEMPLATE_ONLY_FIELDS_V1,PromptTemplateOnlyRefusalV1,partitionPromptTemplateOnlyTextV1}
   from './roleplay-prompt-template-only-data.js'
-import type {ImportRecord} from './roleplay-import-types.js'
+import type {ImportSourceFields} from './roleplay-import-types.js'
 import type {AuthorChatNamespaceV3} from './roleplay-author-chat-state-types.js'
 import type {TavernLoreSourceDataV1,TavernLoreSourceRowDataV1} from './roleplay-tavern-lore-source-types.js'
 import type {PromptProgramSourceCodeV1,PromptProgramSourceDepsV1,PromptProgramTextV1,
@@ -252,7 +252,7 @@ export function validatePromptProgramSourceInventoryV2(input:unknown):PromptProg
 
 /** The immutable import origin is shared by current author inventory and
  * completed-opening history. Current author/editor bytes are a separate fact. */
-export function promptProgramSourceImportTupleV1(source:TavernLoreSourceDataV1,record:ImportRecord)
+export function promptProgramSourceImportTupleV1(source:TavernLoreSourceDataV1,record:ImportSourceFields)
   :PromptProgramImportTupleV1 {
   const original=source.original
   return {ownerSessionId:source.sessionId,sourceRecordSessionId:source.sourceRecordSessionId,
@@ -266,12 +266,16 @@ export function promptProgramSourceImportTupleV1(source:TavernLoreSourceDataV1,r
 
 /** Current scripts share the actual import incarnation's chat variables.
  * Editor snapshots change execution permission while this address survives. */
-export function promptProgramSourceOrdinaryNamespaceV3(source:TavernLoreSourceDataV1,record:ImportRecord):AuthorChatNamespaceV3 {
+export function promptProgramSourceOrdinaryNamespaceV3(source:TavernLoreSourceDataV1,
+  readActivation:()=>ImportSourceFields['activation']):AuthorChatNamespaceV3 {
+  // The inherited binding already names the activation, even when its parent
+  // session has been purged. Only live imports need the Source observation.
   const original=source.inheritance?.originalBinding
   return {schemaVersion:3,sessionId:source.sessionId,importIncarnation:{
     sourceRecordSessionId:original?.sourceRecordSessionId??source.sourceRecordSessionId,
-    importId:original?.importId??record.importId,transactionId:original?.transactionId??source.original.transactionId,
-    activationSha256:original?.activationSha256??recordSha256(record.activation)}}
+    importId:original?.importId??source.original.activePointer.importId,
+    transactionId:original?.transactionId??source.original.transactionId,
+    activationSha256:original?.activationSha256??recordSha256(readActivation())}}
 }
 
 export function createRoleplayPromptProgramSourceV1(deps:PromptProgramSourceDepsV1) {
@@ -282,7 +286,7 @@ export function createRoleplayPromptProgramSourceV1(deps:PromptProgramSourceDeps
   function read(sessionId:string,includeCardStyle:boolean,assertOwnerCurrent:()=>void,
     saveCapture?:(data:PromptProgramSourceInventoryV2,live:LiveCapture)=>void,
     saveData?:(data:PromptProgramSourceInventoryV2,source:TavernLoreSourceDataV1,
-      record:ImportRecord,decoded:DecodedTavernCard)=>void):PromptProgramSourceInventoryV2 {
+      record:ImportSourceFields,decoded:DecodedTavernCard)=>void):PromptProgramSourceInventoryV2 {
     if(closed)fail('PROGRAM_SOURCE_CHANGED','/owner/disposed')
     const tables=deps.tables,sourceOwner=deps.source,editOwner=deps.edits,importReader=deps.readImportRecord,
       tableOwners=[tables.cards,tables.worldbook,tables.rules,tables.status],
@@ -311,8 +315,7 @@ export function createRoleplayPromptProgramSourceV1(deps:PromptProgramSourceDeps
       fail('PROGRAM_SOURCE_UNAVAILABLE','/source/'+captured.reason)
     }
     // The actual Source capture owns import integrity and decoded author DATA.
-    // Its detached record keeps the transport archive without charging that
-    // archive again as a Program inventory or repeating decode/projection.
+    // Project the normalized fields. Only the original row owns the transport.
     const {source,record,decoded}=captured
     const mapping=mapPromptProgramAuthorOriginsV1({decoded,record,source})
     const compilation=captured.compilation,plan=compilation.plan
@@ -424,8 +427,6 @@ export function createRoleplayPromptProgramSourceV1(deps:PromptProgramSourceDeps
       saveData(data,source,record,decoded)
       return data
     }
-    if('assertCurrent' in captured&&typeof captured.assertCurrent==='function')captured.assertCurrent()
-    if(!same(deps.readImportRecord(source.sourceRecordSessionId,record.importId),record))fail('PROGRAM_SOURCE_CHANGED','/importRecord')
     const importRecordSha256=source.original.importRecordRef.sha256
     // This closure stays with the exact producer-created capture. The caller
     // owns DATA invalidation; this check only brackets its actual owner and the
@@ -481,7 +482,7 @@ export function createRoleplayPromptProgramSourceV1(deps:PromptProgramSourceDeps
   }
   function captureDataWithCurrentSource(sessionId:string,includeCardStyle:boolean,assertOwnerCurrent:()=>void) {
     let result:{kind:'captured-program-source';data:PromptProgramSourceInventoryV2;source:TavernLoreSourceDataV1;
-      record:ImportRecord;decoded:DecodedTavernCard}|undefined
+      record:ImportSourceFields;decoded:DecodedTavernCard}|undefined
     try {
       read(sessionId,includeCardStyle,assertOwnerCurrent,undefined,(data,source,record,decoded)=>{
         result={kind:'captured-program-source',data,source,record,decoded}

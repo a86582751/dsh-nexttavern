@@ -116,7 +116,10 @@ function assertSnapshot(value:Record<string,unknown>,session:PhaseAActualSession
     }
   }
 }
-function assertAddress(session:PhaseAActualSessionV1,key:string,kind:PhaseABranchRowKindV1,value:Record<string,unknown>):void {
+/** Only for the material reader's already detached, frozen DATA. */
+export function assertRoleplayPhaseAAddressV1(session:PhaseAActualSessionV1,key:string,
+  kind:PhaseABranchRowKindV1,value:unknown):asserts value is Record<string,unknown> {
+  if(!object(value))fail()
   const prefix=session.id+'__',suffix=key.slice(prefix.length)
   if(!key.startsWith(prefix)||value['branchId']!==session.id)fail()
   if(kind==='context-window') {
@@ -168,8 +171,8 @@ export function validateRoleplayPhaseABranchRowDataV1(session:PhaseAActualSessio
   kind:PhaseABranchRowKindV1,raw:unknown):Readonly<Record<string,unknown>> {
   if(!['task-snapshot','task-input-snapshot','task-preparation','context-window'].includes(kind))fail()
   const value=freeze(cloneRoleplayTavernLoreDataV1(raw,16_777_216,{nodes:131072,depth:66}))
-  if(!object(value)||!sameData(raw,value))fail()
-  assertAddress(session,key,kind,value)
+  if(!sameData(raw,value))fail()
+  assertRoleplayPhaseAAddressV1(session,key,kind,value)
   return value
 }
 export function createRoleplayPhaseABranchRowFactsV1(deps:{readonly branch:TableV1;

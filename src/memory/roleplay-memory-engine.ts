@@ -73,7 +73,7 @@ export interface RoleplayMemoryHost extends NotesEngine {
     entries:{seq:number;text:string}[];agentPreset:unknown;subagent:boolean
   }|undefined
   retrieval?: {search(session: MemorySession, options?: Record<string,unknown>): Promise<unknown>;read(session: MemorySession, options?: Record<string,unknown>):unknown}
-  memoryUpdate: (sessionId: string, patch: Record<string, unknown>) => unknown | Promise<unknown>
+  memoryUpdate: (sessionId: string, patch: Record<string, unknown>, expectedRevision?: unknown) => unknown | Promise<unknown>
   isStoryBranchActive?: (session: MemorySession) => boolean
   ownsMemoryPreparation?: boolean
   ownsStoryMemoryCompletion?: (sessionId:string)=>boolean
@@ -172,8 +172,21 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
     }
   }
 
-  function effectiveHistory(session:MemorySession,view=captureMemoryStoryText(session,getEngine()?.captureStoryText)) {
-    return view.rows(selectedStoryHistorySnapshot(session))
+  // Only the history owner can reuse a selected snapshot. Settlement can
+  // replace its prose without changing the Native log, so also ask the
+  // previous text owner whether its capture is still current.
+  type History = ReturnType<typeof selectedStoryHistorySnapshot>
+  const settledHistory = new WeakMap<History, { view: MemoryStoryTextView; rows: History }>()
+  function effectiveHistory(session:MemorySession, supplied?:MemoryStoryTextView) {
+    const selected = selectedStoryHistorySnapshot(session)
+    if (supplied) return supplied.rows(selected)
+    const previous = settledHistory.get(selected)
+    const view = captureMemoryStoryText(session, getEngine()?.captureStoryText, previous?.view)
+    if (previous && previous.view.capture === view.capture) return previous.rows
+    const rows = view.rows(selected)
+    if (view.capture?.hasValues) settledHistory.set(selected, { view, rows })
+    else if (previous) settledHistory.delete(selected)
+    return rows
   }
   function notesForSession(session:MemorySession,record:unknown,
     entries?:ReturnType<typeof effectiveHistory>) {
@@ -311,8 +324,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       const checkpoint = checkpointSummaryFromSurface(session)
       const projected = memoryLedgerForSession(session,checkpoint)
       if (!projected) return null
-      const storyText=captureMemoryStoryText(session,getEngine()?.captureStoryText)
-      const history = effectiveHistory(session,storyText)
+      const history = effectiveHistory(session)
       const live = new Set([...surfaceSeqsOf(session), ...history.map(entry => entry.seq)])
       const scoped = (items: readonly Record<string, unknown>[]) => (Array.isArray(items) ? items : []).filter(item => {
         const seq = provenanceSeqOf(item)
@@ -463,7 +475,9 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       // Notifications must not block native append or start background work
       // before its history is ready. Observation failures leave work retryable.
       void ensureSessionHistory(session).then(() => {
-        captureMemoryStoryText(session,getEngine()?.captureStoryText)
+        // The timer will select its own history. Check settlement now
+        // without materializing a view that cannot be used after the wait.
+        getEngine()?.captureStoryText?.(session.id)
         scheduleNotes({ session })
       })
         .catch(error => ctx.logger?.warn?.(`roleplay-memory: history unavailable: ${String(error)}`))
@@ -472,7 +486,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       if (payload?.status !== 'idle') return
       void ensureSessionHistory(payload.agent?.session).then(() => {
         const session=payload.agent?.session
-        if(session&&isRoleplaySession(session))captureMemoryStoryText(session,getEngine()?.captureStoryText)
+        if(session&&isRoleplaySession(session))getEngine()?.captureStoryText?.(session.id)
         scheduleNotes(payload.agent)
       })
         .catch(error => ctx.logger?.warn?.(`roleplay-memory: history unavailable: ${String(error)}`))

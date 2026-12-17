@@ -10,9 +10,9 @@ import type {TavernLoreDataBudgetV1} from './roleplay-tavern-lore-data.js'
 import {CARD_LIMITS} from './tavern-card.js'
 import type {DecodedTavernCard} from './tavern-card.js'
 import {assertImportRecordIntegrity, assertAssignmentBudget, assertReferenceBudget,
-  assertReviewProof, importCoverage, normalizeSourceSpans, spanText,
+  assertReviewProof, importCoverage, normalizeSourceSpans, projectStructuredImport, spanText,
   textImportFormat, validateAssignmentIdentities} from './roleplay-import-record.js'
-import type {ImportPointer, ImportRecord} from './roleplay-import-types.js'
+import type {ImportPointer, ImportRecord, ImportSourceFields} from './roleplay-import-types.js'
 import type {MvuSourceTable} from './roleplay-mvu-source.js'
 import type {LegacyCurrentRowDataV1, LegacyRowRefDataV1} from './roleplay-tavern-lore-contributions.js'
 import type {TavernLoreBookAbsenceProofV1} from './tavern-lore-plan-types.mjs'
@@ -23,24 +23,50 @@ import type {TavernLoreSourceDepsV1, TavernLoreSourceDataV1, TavernLoreSourceRow
 export type * from './roleplay-tavern-lore-source-types.js'
 
 interface CapturedTavernCoverV1 {readonly base64:string;readonly sha256:string}
-// Reuse the decoder's accepted cover without putting its bytes in Source DATA
-// or re-reading the PNG. The weak key follows this exact live capture only.
-const capturedCovers=new WeakMap<DecodedTavernCard,CapturedTavernCoverV1>()
+type StructuredProjection=ReturnType<typeof projectStructuredImport>
+// The admission owns immutable facts for this exact document and field pair.
+// None of them become serialized Source data or confer current write rights.
+interface CapturedDocument {
+  record:ImportSourceFields
+  cover?:CapturedTavernCoverV1
+  facts:{
+    readonly projection:StructuredProjection
+    readonly projectionSha256:string
+    readonly bookSha256:string
+    readonly entries:readonly {readonly entrySha256:string}[]
+    readonly documentSha256:string
+    readonly dataSha256:string
+  }
+}
+const capturedDocuments=new WeakMap<DecodedTavernCard,CapturedDocument>()
+export function capturedImportFacts(record:ImportSourceFields,decoded:DecodedTavernCard) {
+  const saved=capturedDocuments.get(decoded)
+  return saved?.record===record?saved.facts:undefined
+}
+export function readTavernProjection(record:ImportSourceFields,decoded:DecodedTavernCard) {
+  return capturedImportFacts(record,decoded)?.projection??projectStructuredImport(record,decoded)
+}
 export function readCapturedTavernCoverV1(capture:TavernLoreSourceCaptureV1):CapturedTavernCoverV1|undefined {
-  return capture.kind==='captured-data'?capturedCovers.get(capture.contributionInput.rawDecoded):undefined
+  return capture.kind==='captured-data'?capturedDocuments.get(capture.contributionInput.rawDecoded)?.cover:undefined
 }
 
-/** Select already accepted image DATA from this exact Source capture. PNG
- * covers stay with their decoder owner; portable cards carry their own URI. */
+const pngPrefix='data:image/png;base64,'
+/** The decoder owns PNG covers. Portable cards select the last matching
+ * asset from the current execution document, never an archived upload. */
+function readDecodedTavernAvatarV1(decoded:DecodedTavernCard):{base64:string;sha256?:string}|undefined {
+  const cover=capturedDocuments.get(decoded)?.cover
+  if(cover)return cover
+  if(decoded.avatarBase64)return {base64:decoded.avatarBase64,sha256:decoded.avatarSha256}
+  const assets=decoded.data.assets
+  if(!Array.isArray(assets))return
+  const avatar=assets.findLast(asset=>asset?.type==='icon'&&asset.name==='avatar'&&asset.ext==='png'
+    &&typeof asset.uri==='string'&&asset.uri.startsWith(pngPrefix))
+  if(avatar)return {base64:avatar.uri.slice(pngPrefix.length)}
+}
 export function readCapturedTavernAvatarV1(capture:TavernLoreSourceCaptureV1):string|null {
   if(capture.kind!=='captured-data')return null
-  const cover=readCapturedTavernCoverV1(capture)
-  if(cover)return 'data:image/png;base64,'+cover.base64
-  const assets=capture.contributionInput.rawDecoded.data.assets,prefix='data:image/png;base64,'
-  if(!Array.isArray(assets))return null
-  const avatar=assets.findLast(asset=>asset?.type==='icon'&&asset.name==='avatar'&&asset.ext==='png'
-    &&typeof asset.uri==='string'&&asset.uri.startsWith(prefix))
-  return avatar?.uri??null
+  const avatar=readDecodedTavernAvatarV1(capture.contributionInput.rawDecoded)
+  return avatar?pngPrefix+avatar.base64:null
 }
 
 export const TAVERN_LORE_SOURCE_BOUNDS_V1 = Object.freeze({...TAVERN_LORE_DATA_BOUNDS_V1,rows:4096})
@@ -159,7 +185,13 @@ function validatedImportCoverage(record:ImportRecord,sourceRecordSessionId:strin
   return coverageSha256
 }
 
-function readLoreOriginal(rawRecord:unknown,sourceRecordSessionId:string,importId:string) {
+function outsideMergedSource():never {
+  outside('MERGE_PROVENANCE_UNPROVEN','/activeImport/mode',[
+    'complete prior import/contribution lineage for current merged fields',
+  ])
+}
+
+function readLoreOriginal(rawRecord:unknown,sourceRecordSessionId:string,importId:string,allowMerge:boolean) {
   const used={bytes:0,nodes:0}
   if(rawRecord===undefined)fail('IMPORT_RECORD_INVALID','/activeImport')
   const record=cloneData(rawRecord,'/activeImport',used,cloneRoleplayTavernLoreImportRecordV1) as ImportRecord
@@ -171,19 +203,28 @@ function readLoreOriginal(rawRecord:unknown,sourceRecordSessionId:string,importI
       : record.schemaVersion===5&&record.normalizer==='tavern-fields-v2' ? 'tavern-fields-v2'
       : record.schemaVersion===6&&record.normalizer==='nexttavern-fields-v1' ? 'nexttavern-fields-v1' : undefined
   if(!normalizer)outside('STRUCTURED_VERSION_OUTSIDE_DOMAIN','/activeImport/normalizer')
-  if(record.mode==='merge')outside('MERGE_PROVENANCE_UNPROVEN','/activeImport/mode',[
-    'complete prior import/contribution lineage for current merged fields',
-  ])
-  if(record.mode!==undefined&&record.mode!=='replace')fail('IMPORT_RECORD_INVALID','/activeImport/mode')
-  let decoded!:DecodedTavernCard
+  if(record.mode==='merge'&&!allowMerge)outsideMergedSource()
+  if(record.mode!==undefined&&record.mode!=='replace'&&record.mode!=='merge')fail('IMPORT_RECORD_INVALID','/activeImport/mode')
+  let decoded!:DecodedTavernCard,projection!:StructuredProjection
   let sourceProvenance!:ReturnType<typeof import('./roleplay-import-record.js').readStructuredImportDataV1>['provenance']
-  try {assertImportRecordIntegrity(record,(value,structured)=>{decoded=value!;sourceProvenance=structured!.provenance})}
+  try {
+    assertImportRecordIntegrity(record,(value,structured,verified)=>{
+      decoded=value!
+      sourceProvenance=structured!.provenance
+      projection=verified!
+    })
+  }
   catch(error) {importFailure(error,'/activeImport')}
   const importRecordRef:LegacyRowRefDataV1={table:'branch',key:`${sourceRecordSessionId}__import-${record.importId}`,
     exists:true,sha256:recordSha256(record)}
-  // Headerless V1 retains the table-backed author path; this Source owns /data cards.
-  if(decoded.format==='json-v1'||decoded.format==='png-v1')
-    outside('LEGACY_SOURCE_OUTSIDE_DOMAIN','/rawDecoded')
+  // These imports can own an avatar without establishing a current /data
+  // book. Keep only its binding and cover, never the entire transport.
+  if(record.mode==='merge'||decoded.format==='json-v1'||decoded.format==='png-v1') {
+    return freeze({used,importRecordRef,coverageSha256:recordSha256(record.coverage),
+      record:{mode:record.mode,rawSha256:record.rawSha256,normalizedSha256:record.normalizedSha256,
+        activation:record.activation,activatedAt:record.activatedAt},
+      avatar:readDecodedTavernAvatarV1(decoded)})
+  }
   if(!['json-v2','json-v3','png-v2','png-v3','json-nexttavern-v1'].includes(decoded.format)||decoded.document.data!==decoded.data) {
     outside('STRUCTURED_VERSION_OUTSIDE_DOMAIN','/rawDecoded')
   }
@@ -196,9 +237,6 @@ function readLoreOriginal(rawRecord:unknown,sourceRecordSessionId:string,importI
   const {document:decodedDocument,data:_decodedData,avatarBase64:_avatar,...decodedMetadata}=decoded
   const document=cloneData(decodedDocument,'/rawDecoded/document')
   const rawDecoded:DecodedTavernCard={...decodedMetadata,document,data:document.data as DecodedTavernCard['data']}
-  if(decoded.avatarBase64)capturedCovers.set(rawDecoded,Object.freeze({
-    base64:decoded.avatarBase64,sha256:decoded.avatarSha256!,
-  }))
   const hasBook=Object.hasOwn(rawDecoded.data,'character_book')
   const rawBook=rawDecoded.data.character_book
   // JSON null/arrays/nonobjects are malformed presence, not proof of absence.
@@ -214,16 +252,40 @@ function readLoreOriginal(rawRecord:unknown,sourceRecordSessionId:string,importI
     return {key,raw:value,entrySha256:recordSha256(value)}
   })
   const coverageSha256=validatedImportCoverage(record,sourceRecordSessionId)
-  return freeze({used,record,normalizer,sourceProvenance,importRecordRef,coverageSha256,rawDecoded,documentDataRootPointer,bookPointer,
-    hasBook,book,entries:originalEntries,bookSha256:recordSha256(book),documentSha256:recordSha256(document),
-    dataSha256:recordSha256(rawDecoded.data)})
+  // The digest above covers the complete import, including transport bytes.
+  // Retain only the inputs to projections, alongside the admitted document.
+  const fields:ImportSourceFields={
+    schemaVersion:record.schemaVersion,sessionId:record.sessionId,importId:record.importId,
+    mode:record.mode,status:record.status,normalizer:record.normalizer,rawSha256:record.rawSha256,
+    normalizedSha256:record.normalizedSha256,activation:record.activation,activatedAt:record.activatedAt,
+    fieldProof:record.fieldProof,assignments:record.assignments,normalizedSource:record.normalizedSource,
+    lineCount:record.lineCount,lineStarts:record.lineStarts,sourceEnvelope:{format:record.sourceEnvelope!.format},
+  }
+  const bookSha256=recordSha256(book),documentSha256=recordSha256(document),dataSha256=recordSha256(rawDecoded.data)
+  const original=freeze({used,record:fields,normalizer,sourceProvenance,importRecordRef,coverageSha256,rawDecoded,
+    documentDataRootPointer,bookPointer,hasBook,book,entries:originalEntries,bookSha256,documentSha256,dataSha256})
+  // Integrity admission already compared the complete projected text. Share
+  // the saved copy and only compute its audit digest if a contribution needs it.
+  const verified=freeze({...projection,text:fields.normalizedSource})
+  let digest:string|undefined
+  capturedDocuments.set(rawDecoded,{record:fields,
+    cover:decoded.avatarBase64?Object.freeze({base64:decoded.avatarBase64,sha256:decoded.avatarSha256!}):undefined,
+    facts:Object.freeze({projection:verified,bookSha256,entries:originalEntries,documentSha256,dataSha256,
+      get projectionSha256(){return digest??=recordSha256(verified)}})})
+  return original
 }
 
 type CapturedLore=Extract<TavernLoreSourceCaptureV1,{kind:'captured-data'}>
-type LoreOriginal=ReturnType<typeof readLoreOriginal>
+type ImportOriginal=ReturnType<typeof readLoreOriginal>
+type LoreOriginal=Extract<ImportOriginal,{rawDecoded:DecodedTavernCard}>
+type ImportObservation=Readonly<{original:ImportOriginal}>
 type LoreOriginalObservation=Readonly<{original:LoreOriginal}>
-type ObserveLoreOriginal=(sessionId:string,owner:string,importId:string)=>LoreOriginalObservation
+export type ObserveLoreOriginal=(sessionId:string,owner:string,importId:string)=>LoreOriginalObservation
 type LoreProjections=WeakMap<LoreOriginalObservation,WeakRef<CapturedLore>>
+
+function isLoreObservation(value:ImportObservation):value is LoreOriginalObservation {
+  return 'rawDecoded' in value.original
+}
 
 // Source owns the bounded JSON copy. Its lifetime follows live projections,
 // while the table's publication token changes on every successful replacement.
@@ -252,14 +314,14 @@ function currentRowValue(actual:unknown,publication:object|undefined,published:P
   return value
 }
 
-function createLoreOriginalObserver(deps:TavernLoreSourceDepsV1):ObserveLoreOriginal {
-  const published=new WeakMap<object,WeakRef<LoreOriginal>>()
-  return (sessionId,owner,importId)=>{
+function createLoreOriginalObserver(deps:TavernLoreSourceDepsV1) {
+  const published=new WeakMap<object,WeakRef<ImportOriginal>>()
+  function observeImport(sessionId:string,owner:string,importId:string,allowMerge=true):ImportObservation {
     const read=()=>{
       const raw=deps.readImportRecord(owner,importId)
       const version=deps.readOriginalVersion?.(owner,importId,raw),cached=version&&published.get(version)?.deref()
       if(cached)return {original:cached}
-      const original=readLoreOriginal(raw,owner,importId)
+      const original=readLoreOriginal(raw,owner,importId,allowMerge)
       if(version)published.set(version,new WeakRef(original))
       return {original}
     }
@@ -267,13 +329,29 @@ function createLoreOriginalObserver(deps:TavernLoreSourceDepsV1):ObserveLoreOrig
     // the immutable result of decoding that publication crosses worldlines.
     return deps.readOriginalData?deps.readOriginalData(sessionId,owner,importId,read):read()
   }
+  const observeOriginal:ObserveLoreOriginal=(sessionId,owner,importId)=>{
+    const observation=observeImport(sessionId,owner,importId,false)
+    if(!isLoreObservation(observation)) {
+      if(observation.original.record.mode==='merge')outsideMergedSource()
+      outside('LEGACY_SOURCE_OUTSIDE_DOMAIN','/rawDecoded')
+    }
+    return observation
+  }
+  // State may have crossed an await since selecting its import. Only reuse
+  // the decode if the table still identifies that exact record publication.
+  function publishedDocument(record:ImportRecord) {
+    const version=deps.readOriginalVersion?.(record.sessionId,record.importId,record)
+    const original=version&&published.get(version)?.deref()
+    return original&&'rawDecoded' in original?original.rawDecoded:undefined
+  }
+  return {observeOriginal,observeImport,publishedDocument}
 }
 
-function captured(deps:TavernLoreSourceDepsV1,sessionId:string,projections:LoreProjections,
-  observeOriginal:ObserveLoreOriginal,publishedRows:PublishedLoreRows):CapturedLore {
+function boundOriginal<T extends ImportObservation>(deps:TavernLoreSourceDepsV1,sessionId:string,
+  observeOriginal:(sessionId:string,owner:string,importId:string)=>T,selected?:unknown) {
   if(typeof sessionId!=='string'||!ID.test(sessionId))fail('REQUEST_INVALID','/sessionId')
   const used:TavernLoreDataBudgetV1={bytes:0,nodes:0}
-  const rawPointer=deps.readActivePointer(sessionId)
+  const rawPointer=selected??deps.readActivePointer(sessionId)
   if(rawPointer===undefined)outside('ACTIVE_SOURCE_MISSING','/activePointer')
   const pointer=cloneData(rawPointer,'/activePointer',used)
   if(!isObject(pointer)||typeof pointer.importId!=='string'||!IMPORT_ID.test(pointer.importId)
@@ -291,8 +369,6 @@ function captured(deps:TavernLoreSourceDepsV1,sessionId:string,projections:LoreP
   if(typeof sourceRecordSessionId!=='string'||!ID.test(sourceRecordSessionId)) {
     fail('ACTIVE_POINTER_INVALID','/activePointer/sourceRecordSessionId')
   }
-  const activePointerRef:LegacyRowRefDataV1={table:'branch',key:`${sessionId}__import-active`,
-    exists:true,sha256:recordSha256(pointer)}
   if(Object.hasOwn(pointer,'inheritedFrom')&&(typeof pointer.inheritedFrom!=='string'||!ID.test(pointer.inheritedFrom)
     ||pointer.inheritedFrom===sessionId))fail('ACTIVE_POINTER_INVALID','/activePointer/inheritedFrom')
   const isInherited=sourceRecordSessionId!==sessionId||Object.hasOwn(pointer,'inheritedFrom')
@@ -316,17 +392,27 @@ function captured(deps:TavernLoreSourceDepsV1,sessionId:string,projections:LoreP
   }
   const importId=pointer.importId
   const observation=observeOriginal(sessionId,sourceRecordSessionId,importId),{original}=observation
-  const {record,normalizer,sourceProvenance,importRecordRef,rawDecoded,documentDataRootPointer,bookPointer,
-    hasBook,book,entries,bookSha256,documentSha256,dataSha256}=original
+  const {record,importRecordRef}=original
   includeMeasuredData(used,original.used,'/activeImport')
   if(record.normalizedSha256!==pointer.normalizedSha256||record.activation?.transactionId!==pointer.transactionId)
     fail('IMPORT_RECORD_INVALID','/activeImport')
   if(inheritance&&!same(importRecordRef,{table:'branch',exists:true,...inheritance.originalBinding.importRecordRef}))
     fail('IMPORT_RECORD_REF_CHANGED','/importRecordRef/inheritance')
-  if(!record.sourceEnvelope||!record.activation||!isHash(record.rawSha256))fail('IMPORT_RECORD_INVALID','/activeImport')
+  if(!record.activation||!isHash(record.rawSha256))fail('IMPORT_RECORD_INVALID','/activeImport')
   if(pointer.activatedAt!==record.activatedAt)fail('ACTIVATION_INVALID','/activeImport/activatedAt')
   if(original.coverageSha256!==pointer.coverageSha256)fail('COVERAGE_INVALID','/activeImport/coverage')
-  const activation=record.activation.writeDigests
+  return {used,pointer,sourceRecordSessionId,lineage,inheritance,legacyInheritance,observation,activation:record.activation}
+}
+
+function captured(deps:TavernLoreSourceDepsV1,sessionId:string,projections:LoreProjections,
+  observeOriginal:ObserveLoreOriginal,publishedRows:PublishedLoreRows):CapturedLore {
+  const {used,pointer,sourceRecordSessionId,lineage,inheritance,legacyInheritance,observation,activation:binding}=
+    boundOriginal(deps,sessionId,observeOriginal)
+  const activePointerRef:LegacyRowRefDataV1={table:'branch',key:`${sessionId}__import-active`,
+    exists:true,sha256:recordSha256(pointer)}
+  const {record,normalizer,sourceProvenance,importRecordRef,rawDecoded,documentDataRootPointer,bookPointer,
+    hasBook,book,entries,bookSha256,documentSha256,dataSha256}=observation.original
+  const activation=binding.writeDigests
   let absenceProof:TavernLoreBookAbsenceProofV1|undefined
   if(!hasBook&&inheritance) {
     if(lineage?.kind!=='committed-data'||!lineage.originalAbsenceProof
@@ -414,7 +500,7 @@ function captured(deps:TavernLoreSourceDepsV1,sessionId:string,projections:LoreP
       coverageSha256:pointer.coverageSha256 as string,transactionId:pointer.transactionId as string,
       activatedAt:record.activatedAt??null,activePointer:pointer as unknown as ImportPointer,
       activePointerRef:{...activePointerRef,table:'branch' as const,exists:true as const},
-      importRecordRef:{...importRecordRef,table:'branch' as const,exists:true as const},activation:record.activation}
+      importRecordRef:{...importRecordRef,table:'branch' as const,exists:true as const},activation:binding}
     absenceProof={...proofBody,absenceProofSha256:recordSha256(proofBody)}
   }
   const rawEntryData:TavernLoreRawEntryDataV1[]=entries.map(({key,raw,entrySha256},entryOrdinal)=>{
@@ -475,7 +561,20 @@ export function createRoleplayTavernLoreSourceV1(deps:TavernLoreSourceDepsV1) {
   const admitted=new WeakMap<TavernLoreSourceDataV1,{result:Captured;check?:()=>void}>()
   const projections:LoreProjections=new WeakMap()
   const publishedRows:PublishedLoreRows=new WeakMap()
-  const observeOriginal=createLoreOriginalObserver(deps)
+  const {observeOriginal,observeImport,publishedDocument}=createLoreOriginalObserver(deps)
+  // The cover depends on the selected activation and inherited source, not on
+  // the current editable book. RC2 PNG pointers may use sourceSessionId.
+  function readAvatar(sessionId:string,selected:Record<string,unknown>) {
+    const {sourceSessionId,...pointer}=selected
+    if(sourceSessionId!==undefined)pointer.sourceRecordSessionId??=sourceSessionId
+    try {
+      const {observation:{original}}=boundOriginal(deps,sessionId,observeImport,pointer)
+      return 'rawDecoded' in original?readDecodedTavernAvatarV1(original.rawDecoded):original.avatar
+    }catch(error) {
+      if(error instanceof OutsideSource&&error.code==='LEGACY_SOURCE_OUTSIDE_DOMAIN')return
+      throw error
+    }
+  }
   function capture(sessionId:string):TavernLoreSourceCaptureV1 {
     try {
       const result=captured(deps,sessionId,projections,observeOriginal,publishedRows)
@@ -574,7 +673,7 @@ export function createRoleplayTavernLoreSourceV1(deps:TavernLoreSourceDepsV1) {
     // across awaits, including the lineage that owns an inherited original.
     return assertCurrent
   }
-  return {capture,current,captureCurrent,ownsCapture:(source:TavernLoreSourceDataV1)=>admitted.has(source)}
+  return {capture,current,captureCurrent,observeOriginal,publishedDocument,readAvatar,ownsCapture:(source:TavernLoreSourceDataV1)=>admitted.has(source)}
 }
 
 const SOURCE_COUNTER_FIELDS_V1=['lastTurn','lastSeq','surfaceTokens'] as const

@@ -1,7 +1,6 @@
 /** Pure fold for the existing lore journal's published membership mutations.
  * The journal owns admission, publication and recovery; this DATA creates no
  * second head and never follows a parent's current entries after a fork. */
-import {recordSha256} from './roleplay-data.js'
 import {materializeTavernLoreEntryFieldsV1,validateTavernLoreCurrentNativeFieldsV1} from './tavern-lore-compiler.mjs'
 import type {MvuJsonObject} from './tavern-mvu-initvar.js'
 import type {TavernLoreEditRefV1,TavernLoreJournalRequestV2} from './roleplay-tavern-lore-edits-types.js'
@@ -44,7 +43,12 @@ export type TavernLoreMembershipMutationV1=
   |{kind:'remove';targets:readonly TavernLoreMemberIdentityV1[]}
   |{kind:'replace';entries:readonly TavernLoreResolvedReplacementMemberV1[]}
 
-export const tavernLoreMemberIdentitySha256V1=(identity:TavernLoreMemberIdentityV1)=>recordSha256(identity)
+// This is a transient membership key. Digests have a fixed width and the
+// free-form pointer or event key is always last. UIDs can be reused.
+export function tavernLoreMemberKeyV1(identity:TavernLoreMemberIdentityV1):string {
+  return identity.kind==='original'?`o:${identity.rawEntrySha256}:${identity.rawEntryPointer}`
+    :`i:${identity.ordinal}:${identity.eventRef.sha256}:${identity.eventRef.key}`
+}
 
 /** Source has already admitted the original pointers, raw DATA and importer
  * identities. Their captured order is retained until an explicit mutation. */
@@ -86,45 +90,39 @@ export function originalTavernLoreMembershipFromSourceV1(source:TavernLoreMember
  * immutable event reference; planning never embeds a self-referential hash. */
 export function applyTavernLoreMembershipMutationV1(data:TavernLoreMembershipDataV1,
   mutation:TavernLoreMembershipMutationV1,eventRef:TavernLoreEditRefV1):TavernLoreMembershipDataV1 {
-  const members=new Map(data.members.map(member=>[tavernLoreMemberIdentitySha256V1(member.identity),member]))
-  const tombstones=[...data.tombstones]
   const introduce=(entry:TavernLoreResolvedNewMemberV1,ordinal:number):TavernLoreMemberV1=>({
     ...entry,identity:{kind:'introduced',eventRef,ordinal}})
-  const remove=(identity:TavernLoreMemberIdentityV1)=>{
-    const key=tavernLoreMemberIdentitySha256V1(identity),member=members.get(key)
-    if(!member)throw Error('TAVERN_LORE_MEMBER_TARGET_MISSING')
-    members.delete(key)
-    tombstones.push({identity:member.identity,eventRef})
-  }
-  if(mutation.kind==='append') {
-    for(const [ordinal,entry] of mutation.entries.entries()) {
-      const member=introduce(entry,ordinal)
-      members.set(tavernLoreMemberIdentitySha256V1(member.identity),member)
+  if(mutation.kind==='append')return {...data,members:[...data.members,...mutation.entries.map(introduce)]}
+  const members=new Map(data.members.map(member=>[tavernLoreMemberKeyV1(member.identity),member]))
+  const tombstones=[...data.tombstones]
+  if(mutation.kind==='remove') {
+    for(const identity of mutation.targets) {
+      const key=tavernLoreMemberKeyV1(identity),member=members.get(key)
+      if(!member)throw Error('TAVERN_LORE_MEMBER_TARGET_MISSING')
+      members.delete(key)
+      tombstones.push({identity:member.identity,eventRef})
     }
-  }else if(mutation.kind==='remove') {
-    for(const identity of mutation.targets)remove(identity)
-  }else {
-    const replacement=mutation.entries.map((entry,ordinal)=>{
-      if(!entry.identity)return introduce(entry,ordinal)
-      if(!members.has(tavernLoreMemberIdentitySha256V1(entry.identity)))throw Error('TAVERN_LORE_MEMBER_TARGET_MISSING')
-      return {...entry,identity:entry.identity}
-    })
-    const retained=new Set(replacement.map(member=>tavernLoreMemberIdentitySha256V1(member.identity)))
-    for(const member of data.members)if(!retained.has(tavernLoreMemberIdentitySha256V1(member.identity)))remove(member.identity)
-    members.clear()
-    for(const member of replacement)members.set(tavernLoreMemberIdentitySha256V1(member.identity),member)
+    return {...data,members:[...members.values()],tombstones}
   }
-  return {...data,members:[...members.values()],tombstones}
+  // Each surviving incarnation is consumed once. The remaining entries were
+  // omitted from the replacement and become tombstones in their original order.
+  const replacement=mutation.entries.map((entry,ordinal)=>{
+    if(!entry.identity)return introduce(entry,ordinal)
+    if(!members.delete(tavernLoreMemberKeyV1(entry.identity)))throw Error('TAVERN_LORE_MEMBER_TARGET_MISSING')
+    return {...entry,identity:entry.identity}
+  })
+  for(const member of members.values())tombstones.push({identity:member.identity,eventRef})
+  return {...data,members:replacement,tombstones}
 }
 
 /** V1 edits continue to identify their original entry. A later entry with the
  * same numeric UID cannot inherit or receive those historical field edits. */
 export function applyTavernLoreMemberFieldsV1(data:TavernLoreMembershipDataV1,
   identity:TavernLoreMemberIdentityV1,fields:TavernLoreCurrentNativeFieldsV1):TavernLoreMembershipDataV1 {
-  const key=tavernLoreMemberIdentitySha256V1(identity)
+  const key=tavernLoreMemberKeyV1(identity)
   let found=false
   const members=data.members.map(member=>{
-    if(tavernLoreMemberIdentitySha256V1(member.identity)!==key)return member
+    if(tavernLoreMemberKeyV1(member.identity)!==key)return member
     found=true
     return {...member,displayIndex:fields.displayIndex??member.displayIndex,
       rawEntry:materializeTavernLoreEntryFieldsV1(member.rawEntry,fields) as MvuJsonObject}
@@ -160,7 +158,7 @@ export function foldTavernLorePublishedMembershipV2(source:TavernLoreMembershipS
         if(uids.has(entry.uid))throw Error('TAVERN_LORE_MEMBER_UID_CONFLICT')
         uids.add(entry.uid)
         if('identity' in entry&&entry.identity) {
-          const key=tavernLoreMemberIdentitySha256V1(entry.identity)
+          const key=tavernLoreMemberKeyV1(entry.identity)
           if(identities.has(key))throw Error('TAVERN_LORE_MEMBER_IDENTITY_CONFLICT')
           identities.add(key)
         }

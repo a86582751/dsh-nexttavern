@@ -1,7 +1,7 @@
 /** Source-free, read-only interpretation of actual Core input control rows.
  * This catalog grants no writer, claim, readiness, execution or stop ACK. */
 import {types as nodeTypes} from 'node:util'
-import {inspectNativeInboxHistory,nativeInputSha256} from 'dsh-nexttavern-native-agent-loop'
+import {inspectNativeClosedInputReceipts,nativeInputSha256} from 'dsh-nexttavern-native-agent-loop'
 import type {NativeDurableInputWorkReceiptV1,NativeInputRef,NativePreparationReceiptV1} from 'dsh-nexttavern-native-agent-loop'
 import type {Session,SessionEvent} from 'dsh-nexttavern-native-session'
 import type {captureRoleplayTavernMaterialHistoryV1} from './roleplay-tavern-material-history.js'
@@ -192,8 +192,10 @@ export function readColdNonNumericalInputBranchRowFactsV1(session:Session,deps:C
   const actualEvents=Reflect.apply(snapshotEvents,session,[]) as readonly SessionEvent[]
   if(!Array.isArray(actualEvents)||actualEvents.length!==seq||birth>seq
     ||actualEvents.some((event,index)=>Number(event.seq)!==index||Object.is(event.seq,-0)))fail('INPUT_COLD_HISTORY_INVALID')
-  const events=Object.freeze([...actualEvents]),historySha=nativeInputSha256(events)
-  const native=inspectNativeInboxHistory(sid,events,birth),nativePrefix=deps.prefix(sid),promptPrefix=sid+'__tavern-prompt-v1-'
+  // Native publishes a deeply immutable full view until append. Keep the
+  // detached reader's content check when it produces a different view.
+  const events=actualEvents,historySha=nativeInputSha256(events)
+  const nativePrefix=deps.prefix(sid),promptPrefix=sid+'__tavern-prompt-v1-'
   const captureRows=()=>{
     const values=new Map<string,Readonly<Row>>(),budget={nodes:0,bytes:0}
     const entries=tableEntriesPrefix
@@ -229,7 +231,6 @@ export function readColdNonNumericalInputBranchRowFactsV1(session:Session,deps:C
     ||publicationsDescriptor.value.length>4096)
     fail('INPUT_COLD_MATERIAL_CATALOG_INVALID')
   const guard=guardDescriptor.value as ()=>void,publications=publicationsDescriptor.value as ColdInputMaterialHistoryV1['publications']
-  callGuard(history,guard)
   const assertNativeFrame=()=>{
     deps.assertNotDisposed()
     if(session.id!==sid||deps.sessionForRowFacts(sid)!==session||session.snapshotEvents!==snapshotEvents
@@ -243,7 +244,8 @@ export function readColdNonNumericalInputBranchRowFactsV1(session:Session,deps:C
       ||!('value' in currentDescriptors.publications)||currentDescriptors.publications.value!==publications)
       fail('INPUT_COLD_MATERIAL_CATALOG_CHANGED')
     const current=Reflect.apply(snapshotEvents,session,[]) as readonly SessionEvent[]
-    if(current.length!==events.length||nativeInputSha256(current)!==historySha)fail('INPUT_COLD_HISTORY_CHANGED')
+    if(current!==events&&(current.length!==events.length||nativeInputSha256(current)!==historySha))
+      fail('INPUT_COLD_HISTORY_CHANGED')
   }
   const assertCurrent=()=>{
     assertNativeFrame()
@@ -255,13 +257,18 @@ export function readColdNonNumericalInputBranchRowFactsV1(session:Session,deps:C
     // A synchronous read callback cannot hide an append or owner replacement.
     assertNativeFrame()
   }
-  assertCurrent()
-  const ends=new Map<number,number>(),starts=new Map<number,number>(),prefixes=new Map<number,ReturnType<typeof inspectNativeInboxHistory>>()
-  for(const [index,event] of events.entries()) {
-    if(event.type==='turn/start')starts.set(event.data.turn,index)
-    if(event.type==='turn/end')ends.set(event.data.turn,index+1)
+  const receipts=inspectNativeClosedInputReceipts(sid,events,birth)
+  const lastStart=events.findLast(event=>event.type==='turn/start')?.seq
+  const materialTurns=new Set<number>(),byTurn=new Map<number,Array<typeof publications[number]>>()
+  for(const event of events)if(event.type==='request/material')materialTurns.add(event.data.turn)
+  for(const publication of publications) {
+    const turn=publication.snapshot.turn
+    if(typeof turn!=='number')continue
+    const associated=byTurn.get(turn)
+    if(associated)associated.push(publication)
+    else byTurn.set(turn,[publication])
   }
-  const lastStart=[...starts.values()].at(-1),workFacts=new Map<string,{value:Readonly<Row>;
+  const workFacts=new Map<string,{value:Readonly<Row>;
     receipt?:NativeDurableInputWorkReceiptV1;association:ColdNonNumericalInputBranchRowFactV1['nativeAssociation'];materialFields:readonly string[]}>()
   const result:ColdNonNumericalInputBranchRowFactV1[]=[],journalOwners=new Map<string,{
     workKey:string;owner:Readonly<Row>
@@ -318,38 +325,22 @@ export function readColdNonNumericalInputBranchRowFactsV1(session:Session,deps:C
       continue
     }
     const checkpoint=value.checkpoint as NativeDurableInputWorkReceiptV1
-    if(checkpoint.startSeq<birth||starts.get(checkpoint.actualTurn)!==checkpoint.startSeq
-      ||!same(checkpoint.preparation,value.preparation)||!same(checkpoint.refs,originalRefs))fail('INPUT_COLD_WORK_ADDRESS_INVALID')
-    const end=ends.get(checkpoint.actualTurn)
-    if(end===undefined||end<=checkpoint.firstStepStartSeq)fail('INPUT_COLD_CLOSED_TURN_UNPROVEN')
-    let folded=prefixes.get(end)
-    if(!folded) {
-      if(prefixes.size>=256)fail('INPUT_COLD_TURN_BUDGET')
-      folded=end===events.length?native:inspectNativeInboxHistory(sid,events.slice(0,end),birth)
-      prefixes.set(end,folded)
-    }
-    const lookup=folded.durableWork({preparation:value.preparation as NativePreparationReceiptV1,refs:originalRefs})
-    if(lookup.status==='unknown'||lookup.status==='refused-before-first-step'||!same(lookup.receipt,checkpoint)
-      ||originalRefs.some(ref=>{
-        const status=folded.ownership(ref).status
-        return status==='unknown'||status==='pending'
-      }))
-      fail('INPUT_COLD_NATIVE_ASSOCIATION_UNPROVEN')
+    if(!same(checkpoint.preparation,value.preparation)||!same(checkpoint.refs,originalRefs))fail('INPUT_COLD_WORK_ADDRESS_INVALID')
+    const receipt=receipts.get(checkpoint.actualTurn)
+    if(!receipt||!same(receipt,checkpoint))fail('INPUT_COLD_NATIVE_ASSOCIATION_UNPROVEN')
     const materialFields:string[]=[]
     if((value.source as Row).kind==='story') {
       const currency=deps.currencyOfStored(value as Row)
-      const matchingPublications=publications.filter(publication=>{
+      const matchingPublications=(byTurn.get(checkpoint.actualTurn)??[]).filter(publication=>{
         const snapshot=publication.snapshot,plan=publication.plan,event=publication.event
         if(snapshot.encoding!=='core-input-material-record-v1'||plan.encoding!=='core-input-material-record-v1')return false
         if(event.type!=='request/material'||Number(event.seq)<birth||snapshot.sessionId!==sid||snapshot.branchId!==sid
-          ||plan.sessionId!==sid||plan.branchId!==sid||snapshot.turn!==checkpoint.actualTurn
-          ||plan.turn!==checkpoint.actualTurn)return false
+          ||plan.sessionId!==sid||plan.branchId!==sid||plan.turn!==checkpoint.actualTurn)return false
         return same(snapshot.currency,currency)&&same(plan.currency,currency)
           &&same(snapshot.preparation,value.preparation)&&same(plan.preparation,value.preparation)
           &&same(snapshot.originalInputRefs,originalRefs)&&same(plan.originalInputRefs,originalRefs)
       })
-      if(!matchingPublications.length&&events.some(event=>event.type==='request/material'
-        &&event.data.turn===checkpoint.actualTurn))fail('INPUT_COLD_SOURCE_PUBLICATION_UNPROVEN')
+      if(!matchingPublications.length&&materialTurns.has(checkpoint.actualTurn))fail('INPUT_COLD_SOURCE_PUBLICATION_UNPROVEN')
       // Material capture already checks real request reconstruction. Pin both
       // actual rows and the actual event again; never accept a copied catalog.
       for(const publication of matchingPublications) {

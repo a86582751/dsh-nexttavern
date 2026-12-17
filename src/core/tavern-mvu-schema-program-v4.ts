@@ -1,7 +1,7 @@
 /** V4 data contract. Checksums describe bytes, never Source/Native
  * authority. Full AST plan recomputation remains in the bounded owned worker. */
 import {recordSha256} from './roleplay-data.js'
-import {cloneSchemaData, cloneSchemaEnvelopeV4, schemaTextSha256} from './tavern-mvu-schema-data.js'
+import {cloneSchemaData, cloneSchemaEnvelopeV4, schemaRecordSha256, schemaTextSha256} from './tavern-mvu-schema-data.js'
 import {MVU_SCHEMA_BOUNDS} from './tavern-mvu-schema-types.js'
 import {PINNED_C_SCHEMA_IMPORT_POLICY_V1}
   from './tavern-mvu-schema-import-policy.js'
@@ -71,7 +71,9 @@ function text(value: unknown, max: number, empty = false): value is string {
   return typeof value === 'string' && (empty || value.length > 0) && Buffer.byteLength(value, 'utf8') <= max
 }
 function freezeData<T>(value: T): T {
-  if (value && typeof value === 'object') {
+  // Only detached codec output and local identities reach here. Material
+  // supplied by the codec is already deeply frozen.
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     for (const child of Object.values(value)) freezeData(child)
     Object.freeze(value)
   }
@@ -150,7 +152,7 @@ function source(value: unknown): asserts value is MvuSchemaSourceBinding {
   if (!text(value.ownerSessionId, 256) || !text(value.importId, 256) || !hash(value.sourceSha256)
     || !hash(value.importRecordSha256) || !hash(value.sourceSnapshotSha256)
     || !hash(value.materialSha256) || !object(value.material)
-    || recordSha256(value.material) !== value.materialSha256) fail('SCHEMA_V4_SOURCE_INVALID')
+    || schemaRecordSha256(value.material) !== value.materialSha256) fail('SCHEMA_V4_SOURCE_INVALID')
 }
 function binding(value: unknown, libraries: readonly MvuSchemaLibraryIdentity[], bridge: MvuSchemaImplementationIdentity,
   stateLoader: MvuSchemaImplementationIdentity): asserts value is ImportBindingV4 {
@@ -201,7 +203,7 @@ function span(value: unknown, sourceLength: number): asserts value is {start: nu
 }
 function checksum(value: RecordData, key: string, code: string): void {
   const {[key]: digest, ...body} = value
-  if (!hash(digest) || recordSha256(body) !== digest) fail(code)
+  if (!hash(digest) || schemaRecordSha256(body) !== digest) fail(code)
 }
 function executionPlan(raw: unknown, scripts: readonly RawAuthorScriptV4[],
   stateLoader: MvuSchemaImplementationIdentity, compiled: boolean): asserts raw is AuthorExecutionPlanV1 {

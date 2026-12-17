@@ -89,6 +89,72 @@ const childResult = value => ({ stopReason: 'completed', output: [{ type: 'text'
   assert.equal(engine.list(session)[0].status, 'completed')
 }
 
+// A storage failure leaves the same validation contract available. Once
+// committed, repeated submissions and cold consumers read the saved result.
+{
+ const table=new Table(),route=agent.options
+ const policy={resolve:()=>({execution:'inline',actualRoute:route,main:route})}
+ const engine=createTavernTasks({table,policy})
+ const spec={...makeRequest('retry-write',value=>{
+   if(typeof value.title!=='string')throw Error('title required')
+   return {title:value.title.trim()}
+ }),format:'json'}
+ await assert.rejects(engine.request(spec),InlinePending)
+ const {id,generation}=engine.pending(session)[0]
+ const submit=title=>engine.submit({session,id,generation,value:JSON.stringify({title})})
+ const put=table.put.bind(table)
+ table.put=async(key,value)=>{
+   if(value.status==='completed')throw Error('commit failed')
+   return put(key,value)
+ }
+ await assert.rejects(submit('first'),/commit failed/)
+ table.put=put
+ await assert.rejects(submit(123),/title required/)
+ assert.deepEqual(await submit('  saved  '),{title:'saved'})
+ assert.deepEqual(await submit('later'),{title:'saved'})
+ assert.deepEqual(await engine.request(spec),{title:'saved'})
+ const cold=createTavernTasks({table,policy})
+ assert.deepEqual(await cold.request(spec),{title:'saved'})
+ assert.deepEqual(cold.pending(session),[])
+}
+
+// A rejected attachment cannot change what the original inline retry accepts.
+for(const action of ['cancel','invalidate']) {
+ const table=new Table(),main=agent.options
+ let current=true
+ const engine=createTavernTasks({table,policy:{resolve:()=>({execution:'inline',actualRoute:main,main})},
+   isCurrent:()=>current})
+ const spec=makeRequest('retry-after-'+action,value=>({title:value.title.trim()}))
+ await assert.rejects(engine.request(spec),InlinePending)
+ const {id,generation}=engine.pending(session)[0]
+ if(action==='cancel')await engine.cancel(session,id)
+ else {
+   current=false
+   await engine.invalidate(session)
+   current=true
+ }
+ await assert.rejects(engine.request({...spec,validate:()=>({title:'unrelated'})}),/取消|失效/)
+ const retry=await engine.retry(session,id)
+ await assert.rejects(engine.submit({session,id,generation,value:{title:'late'}}),/取消|失效/)
+ assert.deepEqual(await engine.submit({session,id,generation:retry.generation,value:{title:'  actual  '}}),{title:'actual'})
+}
+
+// Reopening a Session with the same durable id needs its own task owner.
+{
+ const table=new Table(),main=agent.options
+ const engine=createTavernTasks({table,policy:{resolve:()=>({execution:'inline',actualRoute:main,main})}})
+ const spec=makeRequest('reopen-owner',()=>({title:'first owner'}))
+ await assert.rejects(engine.request(spec),InlinePending)
+ const {id,generation}=engine.pending(session)[0]
+ const reopened={...session}
+ const submit=()=>engine.submit({session:reopened,id,generation,value:{title:'input'}})
+ await assert.rejects(submit(),/尚未恢复来源校验/)
+ assert.equal(engine.pending(reopened)[0].generation,generation)
+ await assert.rejects(engine.request({...spec,session:reopened,agent:{...agent,session:reopened},
+   validate:()=>({title:'current owner'})}),InlinePending)
+ assert.deepEqual(await submit(),{title:'current owner'})
+}
+
 // A cancelled native child arriving late cannot submit and cannot create a fake inline task.
 {
   const table = new Table(), pending = deferred(), children = []
@@ -353,7 +419,14 @@ for(const background of [false,true]) {
  const session={id:'host-adapter',events:[],surface:{nodes:[]}},route={provider:'fixture',model:'main'}
  const agent={session,options:route,status:'idle',steer:message=>inbox.push(message)}
  let resolves=0,active=true,fixed={setting:'one'},instruction='first',resumeFailure=true,statusResult
- const engine={storyEvidence:()=>[{seq:0,text:'old'},{seq:4,text:'archived'}],async resumeTask(a,signal,stage){assert.equal(a,agent);assert.equal(stage,'notes');if(resumeFailure)throw Error('resume failed')}}
+ const notesResult={kind:'notes',changed:true,batches:1,entries:2,chars:5}
+ const engine={storyEvidence:()=>[{seq:0,text:'old'},{seq:4,text:'archived'}],async resumeTask(a,signal,stage){
+  assert.equal(a,agent)
+  if(stage==='compaction')return {kind:'compaction'}
+  assert.equal(stage,'notes')
+  if(resumeFailure)throw Error('resume failed')
+  return notesResult
+ }}
  const host=createRoleplayTaskHost({T:{branch,cards},ctx:{
   effect(work){const cleanup=work();if(typeof cleanup==='function')cleanups.push(cleanup)},
   sessions:{get:()=>session},sessionController:{async resolveAgent(){resolves++;return {agent}}},
@@ -413,7 +486,17 @@ for(const background of [false,true]) {
  assert.deepEqual(branch.get(resumeKey),saved);assert.equal(maintenance.get(session.id).state,'waiting-main')
  resumeFailure=false;await host.resumeMemoryWork(session,agent)
  assert.equal(branch.get(resumeKey).status,'completed');assert.equal(maintenance.get(session.id).state,'completed')
+ assert.deepEqual(maintenance.get(session.id).result,notesResult,'main-loop recovery keeps the organizer receipt')
  const memoryRecord=structuredClone(branch.get(resumeKey))
+ const completedNotes=maintenance.get(session.id)
+ for(const [taskStage,state] of [['compaction','waiting-main'],['notes','failed']]){
+  await branch.put(resumeKey,{...saved,taskStage})
+  maintenance.set(session.id,{kind:'notes',state})
+  await host.resumeMemoryWork(session,agent)
+  assert.deepEqual(maintenance.get(session.id),{kind:'notes',state},'unrelated recovery cannot mark notes as saved')
+ }
+ await branch.put(resumeKey,memoryRecord)
+ maintenance.set(session.id,completedNotes)
  const delivered=[],backgroundAdmissions=[]
  const backgroundResult=await host.nativeTask({session,system:'memory-system',user:'background',format:'text',taskStage:'background-notes',background:true,
   selection:{execution:'inline',main:route,actualRoute:route},maxTokens:321,tools:['rp_history'],timeoutMs:1000,

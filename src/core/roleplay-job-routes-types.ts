@@ -40,7 +40,7 @@ export interface JobRouteRecord {
   failure?: unknown
   validationFailures?: number
   resourceId?: unknown
-  result?: {resourceId?: unknown}
+  result?: {importId?: string; resourceId?: unknown}
   createdAt?: number
   completedAt?: number
   failedAt?: number
@@ -64,11 +64,12 @@ export interface JobRoutesDependencies {
   modelPolicy: TaskHost['modelPolicy']
   tavernTasks: TaskHost['tavernTasks']
   taskAgents: Map<string, JobRouteAgent>
+  deferJobWake: TaskHost['deferJobWake']
   beginCardWorkflow: CardWorkflows['beginCardWorkflow']
   resumeCardWorkflows: CardWorkflows['resumeCardWorkflows']
   controlCardWorkflow: CardWorkflows['controlCardWorkflow']
   cardWorkflows: CardWorkflows['cardWorkflows']
-  cardWorkflowKey: CardWorkflows['cardWorkflowKey']
+  findCardWorkflow: CardWorkflows['findCardWorkflow']
   libraryFor: Resources['libraryFor']
   migrateResources: Resources['migrateResources']
   originalCardResource?(session:CardWorkflowSession):Promise<{id:string;originalFilename?:string;originalContentType?:string}>
@@ -86,7 +87,6 @@ export interface MaintenanceEngine {
 export interface MaintenanceRouteJob extends MaintenanceJob {
   id: string
   startedAt: number
-  result?: unknown
 }
 export interface MaintenanceRoutesDependencies {
   ctx: Pick<JobRoutesDependencies['ctx'], 'effect' | 'connection'> & {

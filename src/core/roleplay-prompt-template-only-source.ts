@@ -156,7 +156,7 @@ export function createRoleplayPromptTemplateOnlySourceV1(deps:PromptTemplateOnly
       fail('PROMPT_TEMPLATE_SOURCE_OUTSIDE_DOMAIN','/source')
     }
     const {source,contributionInput}=captured,record=contributionInput.activeImport
-    const decoded=readStructuredImportDataV1(record).decoded
+    const decoded=contributionInput.rawDecoded
     // Own author rows use the dynamic program Source domain. Keep this old
     // NoBook proof and its six-field normalization contract unchanged.
     if(decoded.format==='json-nexttavern-v1')return {kind:'not-applicable'}
@@ -288,7 +288,7 @@ export function createRoleplayPromptTemplateOnlySourceV1(deps:PromptTemplateOnly
     const saved=freezePromptTemplateOnlyDataV1(validatePromptTemplateOnlySourceProofV1(input)),
       sid=saved.sourceSnapshot.source.sessionId,actualSession=deps.session(sid),live=lore.captureCurrent(sid)
     if(live.captured.kind!=='captured-data')fail('PROMPT_TEMPLATE_SOURCE_CHANGED','/source')
-    const candidates=compileTavernOpeningCandidates(readStructuredImportDataV1(live.captured.contributionInput.activeImport).decoded,
+    const candidates=compileTavernOpeningCandidates(live.captured.contributionInput.rawDecoded,
       live.captured.source.current.openingContext.context),candidate=candidates.find(row=>row.index===saved.sourceSnapshot.selected.index)
     if(!candidate)fail('PROMPT_TEMPLATE_SOURCE_CHANGED','/selected')
     // The retained source identity anchors the import; ordinary current rows

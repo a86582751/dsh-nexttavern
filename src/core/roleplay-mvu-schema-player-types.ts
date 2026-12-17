@@ -3,7 +3,7 @@
 import {recordSha256} from './roleplay-data.js'
 import {readMvuPlayerRequest,mvuPlayerRequestValues} from './roleplay-mvu-player-facts.js'
 import {cloneMvuPlayerReplacement} from './roleplay-mvu-player-records.js'
-import {cloneSchemaValues} from './tavern-mvu-schema-data.js'
+import {cloneSchemaValues,schemaRecordSha256} from './tavern-mvu-schema-data.js'
 import {schemaEmptyPhaseInput} from './roleplay-mvu-schema-executor-types.js'
 import type {SchemaEvaluationInput,SchemaGuestOutput} from './roleplay-mvu-schema-executor-types.js'
 import {validateSchemaEvaluationInputV4,validateSchemaGuestOutputV4} from './tavern-mvu-schema-runner-v4.js'
@@ -181,7 +181,7 @@ function exact(input:object,keys:readonly string[]) {
 }
 function fact(input:object,key:string) {
   const {[key]:checksum,...body}=input as Record<string,unknown>
-  if(!hash(checksum)||checksum!==recordSha256(body))fail()
+  if(!hash(checksum)||checksum!==schemaRecordSha256(body))fail()
 }
 function root(input:MvuSchemaStoryRoot) {
   try {validateMvuSchemaStoryRoot(input)}catch {fail()}

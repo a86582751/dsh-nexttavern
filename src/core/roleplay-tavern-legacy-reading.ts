@@ -44,41 +44,36 @@ function passiveLegacyEntrySummary(input:PassiveLegacyEntrySummaryV1):Record<str
   }
   return summary
 }
-/** Only immutable compilation/provenance DATA is needed for one target.
- * No passive-reader filtering or another live capture belongs in this lookup. */
-function classifyCapturedWriteTarget(captured:CapturedWriteData,sessionId:string,id:string):LegacyWorldbookWriteTargetV1 {
-  const entries=captured.compilation.plan.entries
-  const compiled=entries.filter(entry=>entry.entryId===id)
-  if(compiled.length>1)fail('LEGACY_WRITE_SOURCE_ENTRY_UNPROVEN')
-  let managed=compiled[0]
-  if(!managed) {
-    const linked=captured.contributions.overlays.filter(row=>row.kind==='exact-current-row-data'
-      &&row.row.ref.key===keyOf(sessionId,id))
-    if(linked.length>1)fail('LEGACY_WRITE_SOURCE_ENTRY_UNPROVEN')
-    const row=linked[0]
-    if(row?.kind==='exact-current-row-data') {
-      const matches=entries.filter(entry=>entry.sourcePointer===row.rawEntry.entryPointer
-        &&entry.rawEntrySha256===row.rawEntry.entrySha256)
-      if(matches.length!==1)fail('LEGACY_WRITE_SOURCE_ENTRY_UNPROVEN')
-      managed=matches[0]
+/** The current directory and the imported storage row have distinct
+ * addresses. An exact row already carries its verified archive pointer,
+ * even after membership edits replace or remove the compiled entry. */
+function classifyCapturedWriteTargets(captured:CapturedWriteData,sessionId:string,ids:readonly string[])
+  :LegacyWorldbookWriteTargetV1 {
+  const entries=captured.compilation.plan.entries,overlays=captured.contributions.overlays
+  const compiled=ids.length>1?new Map(entries.map(entry=>[entry.entryId,entry])):undefined
+  const linked=ids.length>1?new Map<string,string>():undefined
+  if(linked)for(const row of overlays) {
+    if(row.kind==='exact-current-row-data')linked.set(row.row.ref.key,row.rawEntry.entryPointer)
+  }
+  for(const id of ids) {
+    const entry=compiled?compiled.get(id):entries.find(item=>item.entryId===id)
+    if(entry)return Object.freeze({kind:'source-managed-data',entryId:entry.entryId,sourcePointer:entry.sourcePointer})
+    const key=keyOf(sessionId,id)
+    if(linked) {
+      const sourcePointer=linked.get(key)
+      if(sourcePointer!==undefined)return Object.freeze({kind:'source-managed-data',sourcePointer})
+    }else {
+      const row=overlays.find(item=>item.kind==='exact-current-row-data'&&item.row.ref.key===key)
+      if(row)return Object.freeze({kind:'source-managed-data',sourcePointer:row.rawEntry.entryPointer})
     }
   }
-  return managed?Object.freeze({kind:'source-managed-data',entryId:managed.entryId,sourcePointer:managed.sourcePointer})
-    :Object.freeze({kind:'legacy-write-data'})
+  return Object.freeze({kind:'legacy-write-data'})
 }
 /** Writers classify the whole imported book, including disabled/constant rows.
  * Do not reuse the passive reader: authoring supplemental EJS remains permitted. */
 export function classifyRoleplayTavernLegacyWriteTargetV1(deps:Dependencies,sessionId:string,
   id:string,assertOwnerCurrent:()=>void):LegacyWorldbookWriteTargetV1 {
-  const captured=captureRoleplayTavernPromptSourceV1(deps,sessionId,false,assertOwnerCurrent)
-  if(captured.kind==='outside-declared-domain') {
-    if(!['ACTIVE_SOURCE_MISSING','LEGACY_SOURCE_OUTSIDE_DOMAIN'].includes(captured.reason))fail(captured.reason)
-    assertOwnerCurrent()
-    return Object.freeze({kind:'legacy-write-data'})
-  }
-  const target=classifyCapturedWriteTarget(captured,sessionId,id)
-  captured.assertCurrent()
-  return target
+  return classifyRoleplayTavernLegacyWriteTargetsV1(deps,sessionId,[id],assertOwnerCurrent)
 }
 /** Bulk preflight already owns the actual Source FIFO and performs no awaits or
  * writes while classifying. Capture once, retain target-order short circuit,
@@ -92,11 +87,7 @@ export function classifyRoleplayTavernLegacyWriteTargetsV1(deps:Dependencies,ses
     assertOwnerCurrent()
     return Object.freeze({kind:'legacy-write-data'})
   }
-  let target:LegacyWorldbookWriteTargetV1=Object.freeze({kind:'legacy-write-data'})
-  for(const id of ids) {
-    target=classifyCapturedWriteTarget(captured,sessionId,id)
-    if(target.kind==='source-managed-data')break
-  }
+  const target=classifyCapturedWriteTargets(captured,sessionId,ids)
   captured.assertCurrent()
   return target
 }
