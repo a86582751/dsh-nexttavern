@@ -9,7 +9,7 @@ import {validateMvuExecutableProgramV4,deriveOwnedStateLoaderIdentityV4,schemaPh
   from './tavern-mvu-schema-program-v4.js'
 import type {MvuSchemaExecutionProgramV4} from './tavern-mvu-schema-program-v4.js'
 import type {MvuExecutableProgramV4} from './tavern-mvu-owned-state-types-v1.mjs'
-import {createSchemaMaterialBudgetV4,schemaMaterialBudgetDeltaV4} from './tavern-mvu-schema-data.js'
+import {createSchemaMaterialBudgetV4,schemaMaterialBudgetDeltaV4,schemaRecordSha256} from './tavern-mvu-schema-data.js'
 import type {SchemaMaterialEnvelopeV4,SchemaMaterialBudgetV4,SchemaMaterialBudgetDeltaV4} from './tavern-mvu-schema-data.js'
 import {MVU_SCHEMA_BOUNDS,MVU_SCHEMA_LIBRARY_PINS} from './tavern-mvu-schema-types.js'
 import {validateMvuScopeReadFrameV1} from './tavern-mvu-scope-read.js'
@@ -102,7 +102,7 @@ function traceRecord(step:MvuSchemaTraceRequestedStepV4,ordinal:number,previous:
   output:MvuSchemaGuestOutputV4):MvuSchemaTraceEvaluationStepV4 {
   const body={ordinal,eventId:step.eventId,frame:step.frame,previousStepSha256:previous,output}
   return {ordinal,eventId:step.eventId,previousStepSha256:previous,output,
-    frameSha256:recordSha256(step.frame),stepSha256:recordSha256(body)}
+    frameSha256:schemaRecordSha256(step.frame),stepSha256:schemaRecordSha256(body)}
 }
 function exact(value:object,keys:readonly string[]):void {
   if(!same(Object.keys(value).sort(),[...keys].sort()))throw Error('SCHEMA_DATA_INVALID')
@@ -374,7 +374,7 @@ function traceInputData(program:MvuExecutableProgramV4,input:unknown,deadline?:n
     if(initial.scopeReadRef.sourceNativeCutSha256!==load.sourceNativeCutSha256)throw Error('SCHEMA_SCOPE_BINDING_MISMATCH')
   }
   const ids=new Set<string>()
-  const loadAnchorSha256=recordSha256({programSha256:program.programSha256,realmEpoch:value.realmEpoch,loadFrame:load})
+  const loadAnchorSha256=schemaRecordSha256({programSha256:program.programSha256,realmEpoch:value.realmEpoch,loadFrame:load})
   let previous=loadAnchorSha256
   const prefix:MvuSchemaTraceStepRecordV4[]=[]
   for(const [index,raw] of schemaSequenceItemsV4(parts.fields.prefix).entries()) {
@@ -389,7 +389,7 @@ function traceInputData(program:MvuExecutableProgramV4,input:unknown,deadline?:n
     if(!references&&step.frame.input.encoding==='native-mvu-author-schema-phase-input-v4-scope-ref-v2')throw Error('SCHEMA_TRACE_INPUT_INVALID')
     step.output=validateSchemaGuestOutputForParsedProgramV4(step.output,program,step.frame.input)
     const {stepSha256,...body}=step
-    if(recordSha256(body)!==stepSha256)throw Error('SCHEMA_TRACE_PREFIX_INVALID')
+    if(schemaRecordSha256(body)!==stepSha256)throw Error('SCHEMA_TRACE_PREFIX_INVALID')
     previous=stepSha256
     prefix.push(step)
   }
@@ -594,11 +594,11 @@ export function createMvuSchemaRunnerV4(deps:MvuSchemaRunnerDepsV4):MvuSchemaRun
       if(disposed)return unavailable('SCHEMA_RUNNER_DISPOSED')
       // Every historical output was just checked in the actual realm. Reuse
       // those owned records rather than returning and reparsing all guest JSON.
-      const records=frozenInput.prefix.map(({frame,...record})=>({...record,frameSha256:recordSha256(frame)}))
+      const records=frozenInput.prefix.map(({frame,...record})=>({...record,frameSha256:schemaRecordSha256(frame)}))
       records.push(result.record)
       const body={schemaVersion:4 as const,encoding:'native-mvu-author-schema-trace-evaluation-v4' as const,
-        programSha256:frozenProgram.programSha256,runner:identity,input:frozenInput,inputSha256:recordSha256(frozenInput),records}
-      const evaluation={...body,evaluationSha256:recordSha256(body)}
+        programSha256:frozenProgram.programSha256,runner:identity,input:frozenInput,inputSha256:schemaRecordSha256(frozenInput),records}
+      const evaluation={...body,evaluationSha256:schemaRecordSha256(body)}
       if(performance.now()>=deadline)return unavailable('SCHEMA_COLD_REPLAY_TIMEOUT')
       return {kind:'evaluated-trace',evaluation}
     } catch(error) {return unavailable(safeCode(error instanceof Error?error.message:undefined,'SCHEMA_TRACE_OUTPUT_INVALID'))}
@@ -1054,10 +1054,10 @@ export function createMvuSchemaRunnerV4(deps:MvuSchemaRunnerDepsV4):MvuSchemaRun
         const {evaluationSha256,...body}=stored
         if(stored.schemaVersion!==4||stored.encoding!=='native-mvu-author-schema-trace-evaluation-v4'
           ||stored.programSha256!==program.programSha256||!same(stored.runner,identity)
-          ||stored.inputSha256!==recordSha256(stored.input)||evaluationSha256!==recordSha256(body))return false
+          ||stored.inputSha256!==schemaRecordSha256(stored.input)||evaluationSha256!==schemaRecordSha256(body))return false
         const steps=[...input.prefix,input.requestedStep]
         if(!Array.isArray(stored.records)||stored.records.length!==steps.length)return false
-        let previous=recordSha256({programSha256:program.programSha256,realmEpoch:input.realmEpoch,loadFrame:input.loadFrame})
+        let previous=schemaRecordSha256({programSha256:program.programSha256,realmEpoch:input.realmEpoch,loadFrame:input.loadFrame})
         for(const [index,step] of steps.entries()) {
           const row=stored.records[index]!
           exact(row,['ordinal','eventId','previousStepSha256','output','frameSha256','stepSha256'])

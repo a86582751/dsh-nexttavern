@@ -3,7 +3,7 @@
  * a valid hash is data integrity and does not prove historical execution. */
 import {createHash} from 'node:crypto'
 import {types} from 'node:util'
-import {recordSha256,stableJson} from './roleplay-data.js'
+import {hashRecord,stableJson} from './roleplay-data.js'
 import {MVU_SCHEMA_BOUNDS} from './tavern-mvu-schema-types.js'
 import type {MvuJsonObject,MvuJsonValue} from './tavern-mvu-initvar.js'
 
@@ -33,27 +33,23 @@ function cloneBudget(maxBytes:number,recordBounds:SchemaRecordBounds|undefined,
 }
 
 interface SchemaCloneSummary {bytes:number;nodes:number}
-interface SchemaMaterialCloneSummary extends SchemaCloneSummary {sha256:string}
+interface MaterialCapture {nodes:number;previous?:MvuJsonObject}
 interface SchemaMaterialClone {
-  replace(value:unknown):MvuJsonValue
+  replace(value:unknown):string
 }
-type DataDescriptors=Record<string,PropertyDescriptor>
 const codeSourceEncoding=new Set(['native-mvu-author-compilation-input-v2','native-mvu-author-schema-program-v2'])
-function sourceSlot(descriptors:DataDescriptors,key:string):boolean {
-  const encoding=descriptors.encoding?.value
-  return key==='source'&&typeof encoding==='string'&&codeSourceEncoding.has(encoding)
+function sourceSlot(record:object,key:string):boolean {
+  return key==='source'&&codeSourceEncoding.has(Object.getOwnPropertyDescriptor(record,'encoding')?.value)
 }
-function materialSlot(descriptors:DataDescriptors,source:boolean):boolean {
-  if(source)return true
-  if(descriptors.encoding?.value==='native-mvu-schema-story-source-frame-v1')return true
-  if(descriptors.schemaVersion?.value===4&&descriptors.ownerSessionId&&descriptors.sourceNativeCutSha256
-    &&descriptors.values&&descriptors.context)return true
-  const input=descriptors.input?.value
+function materialSlot(record:object,source:boolean):boolean {
+  if(source||Object.getOwnPropertyDescriptor(record,'encoding')?.value==='native-mvu-schema-story-source-frame-v1')return true
+  if(!own(record,'ownerSessionId')||!own(record,'sourceNativeCutSha256'))return false
+  if(Object.getOwnPropertyDescriptor(record,'schemaVersion')?.value===4&&own(record,'values')&&own(record,'context'))return true
+  const input=Object.getOwnPropertyDescriptor(record,'input')?.value
   if(input&&typeof input==='object'&&!types.isProxy(input)) {
     const encoding=Object.getOwnPropertyDescriptor(input,'encoding')?.value
-    return (encoding==='native-mvu-author-schema-phase-input-v4'
-      ||encoding==='native-mvu-author-schema-phase-input-v4-scope-ref-v2')
-      &&descriptors.ownerSessionId!==undefined&&descriptors.sourceNativeCutSha256!==undefined
+    return encoding==='native-mvu-author-schema-phase-input-v4'
+      ||encoding==='native-mvu-author-schema-phase-input-v4-scope-ref-v2'
   }
   return false
 }
@@ -64,21 +60,66 @@ function authorDataSlot(key:string):boolean {
   // fields remain ordinary JSON and cannot become Source material references.
   return authorDataSlots.has(key)
 }
+interface TextSize {raw:number;extra:number}
+interface PacketMeasure {bytes:number;longText:Map<string,TextSize>}
+
+// Raw UTF-8 is charged during validation. Only the final JSON size includes
+// quotes and escapes. Count both without allocating the encoded text.
+function measureText(value:string):TextSize {
+  let raw=value.length,extra=2
+  for(let index=0;index<value.length;index++) {
+    const code=value.charCodeAt(index)
+    if(code<128) {
+      if(code===34||code===92)extra++
+      else if(code<32)extra+=code===8||code===9||code===10||code===12||code===13?1:5
+    } else if(code<2048)raw++
+    else {
+      raw+=2
+      if(code>=0xd800&&code<=0xdfff) {
+        // Two code units now count four bytes together. A lone surrogate
+        // encodes as a three-byte replacement in UTF-8 and six bytes in JSON.
+        const low=value.charCodeAt(index+1)
+        if(code<=0xdbff&&low>=0xdc00&&low<=0xdfff)index++
+        else extra+=3
+      }
+    }
+  }
+  return {raw,extra}
+}
 function clone(input:unknown,maxBytes:number,maxDepth:number,maxNodes:number,
-  materials?:SchemaMaterialClone,summary?:SchemaMaterialCloneSummary,maxArrayLength:number=MVU_SCHEMA_BOUNDS.arrayLength):MvuJsonValue {
+  materials?:SchemaMaterialClone,capture?:MaterialCapture,maxArrayLength:number=MVU_SCHEMA_BOUNDS.arrayLength,
+  measured?:PacketMeasure):MvuJsonValue {
   const ancestors=new Set<object>()
-  let nodes=0,bytes=0
+  // The raw byte limit applies during validation. The escaped limit applies
+  // afterwards, so an invalid descriptor still wins over JSON punctuation.
+  let nodes=0,bytes=0,syntax=0
   const count=(value:string)=>{
-    bytes+=Buffer.byteLength(value,'utf8')
+    if(capture)bytes+=Buffer.byteLength(value,'utf8')
+    else {
+      // Repeated templates dominate the bytes. Short keys and labels cost
+      // less to measure directly than to keep in the packet batch.
+      const reusable=value.length>=256?measured?.longText:undefined
+      let size=reusable?.get(value)
+      if(!size) {
+        size=measureText(value)
+        reusable?.set(value,size)
+      }
+      bytes+=size.raw
+      syntax+=size.extra
+    }
     if(bytes>maxBytes)fail('SCHEMA_DATA_BYTE_LIMIT')
   }
-  function visit(value:unknown,depth:number,source=false,sourceData=true):MvuJsonValue {
+  function visit(value:unknown,depth:number,source=false,sourceData=true,prior?:MvuJsonValue):MvuJsonValue {
     if(++nodes>maxNodes)fail('SCHEMA_DATA_NODE_LIMIT')
     if(depth>maxDepth)fail('SCHEMA_DATA_DEPTH_LIMIT')
-    if(value===null||typeof value==='boolean')return value
+    if(value===null||typeof value==='boolean') {
+      if(!capture)syntax+=value===false?5:4
+      return value
+    }
     if(typeof value==='string'){count(value);return value}
     if(typeof value==='number') {
       if(!Number.isFinite(value)||Math.abs(value)>Number.MAX_SAFE_INTEGER)fail('SCHEMA_NUMBER_LIMIT')
+      if(!capture)syntax+=String(value).length
       return Object.is(value,-0)?0:value
     }
     if(typeof value!=='object')fail('SCHEMA_NON_JSON_VALUE')
@@ -87,52 +128,75 @@ function clone(input:unknown,maxBytes:number,maxDepth:number,maxNodes:number,
     if(ancestors.has(value))fail('SCHEMA_CYCLIC_VALUE')
     const array=Array.isArray(value),prototype=Object.getPrototypeOf(value)
     if(array?prototype!==Array.prototype:prototype!==Object.prototype&&prototype!==null)fail('SCHEMA_OBJECT_PROTOTYPE')
-    // Count keys before allocating one descriptor object per key. Proxy traps
-    // have already been excluded, and a giant flat object cannot amplify here.
-    if(Object.getOwnPropertyNames(value).length>maxNodes-nodes+1)fail('SCHEMA_DATA_NODE_LIMIT')
-    if(Object.getOwnPropertySymbols(value).length)fail('SCHEMA_NON_JSON_VALUE')
-    const descriptors=Object.getOwnPropertyDescriptors(value),keys=Object.keys(descriptors)
+    // Include non-enumerable names. Read one descriptor at a time so a wide
+    // record never requires a second full table of property descriptors.
+    const keys=Object.getOwnPropertyNames(value)
     if(keys.length>maxNodes-nodes+1)fail('SCHEMA_DATA_NODE_LIMIT')
+    if(Object.getOwnPropertySymbols(value).length)fail('SCHEMA_NON_JSON_VALUE')
     ancestors.add(value)
     let result:MvuJsonValue
+    if(!capture) {
+      // Brackets or braces, separators, and one colon per object key.
+      const length=array?value.length:keys.length
+      syntax+=2+Math.max(0,length-1)
+      if(!array)syntax+=length
+    }
     if(array) {
-      const length:unknown=descriptors.length?.value
-      if(typeof length!=='number'||!Number.isSafeInteger(length)||length<0||length>maxArrayLength) {
-        fail('SCHEMA_ARRAY_LIMIT')
-      }
+      const length=value.length
+      if(length>maxArrayLength)fail('SCHEMA_ARRAY_LIMIT')
       if(keys.some(key=>key!=='length'&&(!/^(0|[1-9]\d*)$/.test(key)||Number(key)>=length)))fail('SCHEMA_ARRAY_PROPERTY')
-      result=[]
+      const base=Array.isArray(prior)&&prior.length===length?prior:undefined
+      result=base??[]
       for(let index=0;index<length;index++) {
-        const descriptor=descriptors[String(index)]
+        const descriptor=Object.getOwnPropertyDescriptor(value,index)
         if(!descriptor||!own(descriptor,'value')||!descriptor.enumerable)fail('SCHEMA_NON_JSON_VALUE')
-        result.push(visit(descriptor.value,depth+1,false,sourceData))
+        const child=visit(descriptor.value,depth+1,false,sourceData,base?.[index])
+        if(result===base) {
+          if(child===base[index])continue
+          result=base.slice(0,index)
+        }
+        result.push(child)
       }
     } else {
-      result={}
-      const hasMaterial=sourceData&&materials!==undefined&&materialSlot(descriptors,source)
+      // Independent persisted frames often contain the same full author document.
+      // Compare during the required DATA walk. The stable digest sorts keys,
+      // but an author can observe their original enumeration order.
+      const priorKeys=object(prior)?Object.keys(prior):undefined
+      const base=priorKeys?.length===keys.length&&keys.every((key,i)=>key===priorKeys[i])
+        ?prior as MvuJsonObject:undefined
+      result=base??{}
       for(const key of keys) {
         count(key)
-        const descriptor=descriptors[key]!
+        const descriptor=Object.getOwnPropertyDescriptor(value,key)!
         if(!own(descriptor,'value')||!descriptor.enumerable)fail('SCHEMA_NON_JSON_VALUE')
-        const child=hasMaterial&&key==='material'?materials!.replace(descriptor.value)
-          :visit(descriptor.value,depth+1,sourceData&&materials!==undefined&&sourceSlot(descriptors,key),
-            sourceData&&(materials===undefined||!authorDataSlot(key)))
+        let child:MvuJsonValue
+        if(sourceData&&materials&&key==='material'&&materialSlot(value,source)) {
+          child=materials.replace(descriptor.value)
+          syntax+=child.length+2 // quoted material digest
+        } else {
+          child=visit(descriptor.value,depth+1,sourceData&&materials!==undefined&&sourceSlot(value,key),
+            sourceData&&(materials===undefined||!authorDataSlot(key)),base?.[key])
+        }
+        if(result===base) {
+          if(child===base[key])continue
+          result={...base}
+        }
         Object.defineProperty(result,key,{value:child,enumerable:true,writable:true,configurable:true})
       }
     }
     ancestors.delete(value)
+    // Source is immutable only after its children have been detached. Reused
+    // subtrees are already frozen, and no raw object enters this branch.
+    if(capture&&result!==prior)Object.freeze(result)
     return result
   }
-  const result=visit(input,0)
-  // Source capture needs both its exact JSON budget and stable record hash.
-  // Ordering changes no JSON byte count; reuse the full canonical encoding
-  // for those two facts instead of serializing the Source a second time.
-  const serialized=summary?stableJson(result)!:JSON.stringify(result)
-  const serializedBytes=Buffer.byteLength(serialized,'utf8')
-  if(serializedBytes>maxBytes)fail('SCHEMA_DATA_BYTE_LIMIT')
-  if(summary) {
-    summary.bytes=serializedBytes;summary.nodes=nodes
-    summary.sha256=createHash('sha256').update(serialized,'utf8').digest('hex')
+  const result=visit(input,0,false,true,capture?.previous)
+  // Frozen captures charge their exact encoding at the canonical writer.
+  if(capture)capture.nodes=nodes
+  else {
+    const wireBytes=bytes+syntax
+    if(wireBytes>maxBytes)fail('SCHEMA_DATA_BYTE_LIMIT')
+    if(measured)measured.bytes=wireBytes
   }
   return result
 }
@@ -143,6 +207,39 @@ export function cloneSchemaData<T>(input:T,maxBytes:number,recordBounds?:SchemaR
   const {depth,nodes,arrayLength}=cloneBudget(maxBytes,recordBounds,executionCloneBounds)
   return clone(input,maxBytes,depth,nodes,undefined,undefined,arrayLength) as T
 }
+
+/** Share only immutable string lengths between sibling packets. Each packet
+ * owns its detached objects, validation, node budget and full wire charge. */
+export function createSchemaPacketBatch(maxBytes:number,recordBounds?:SchemaRecordBounds) {
+  const {depth,nodes,arrayLength}=cloneBudget(maxBytes,recordBounds,executionCloneBounds)
+  const measured:PacketMeasure={bytes:0,longText:new Map()}
+  return <T>(input:T)=>{
+    const value=clone(input,maxBytes,depth,nodes,undefined,undefined,arrayLength,measured) as T
+    return {value,bytes:measured.bytes}
+  }
+}
+/** Capture the same bounded tree for consumers that also need its canonical
+ * representation. The two writers below own the final escaped byte limit.
+ * Validated DATA has no holes, accessors, omitted keys or non-JSON scalars;
+ * sorting keys therefore preserves its serialized byte count. */
+function frozenExecutionData<T>(input:T,maxBytes:number,recordBounds:SchemaRecordBounds) {
+  const {depth,nodes,arrayLength}=cloneBudget(maxBytes,recordBounds,executionCloneBounds)
+  const capture={nodes:0}
+  const value=clone(input,maxBytes,depth,nodes,undefined,capture,arrayLength) as T
+  return {value,nodes:capture.nodes}
+}
+export function captureSchemaDigest<T>(input:T,maxBytes:number,recordBounds:SchemaRecordBounds) {
+  const {value}=frozenExecutionData(input,maxBytes,recordBounds),measured={bytes:0}
+  const sha256=hashRecord(value,undefined,measured)
+  if(measured.bytes>maxBytes)fail('SCHEMA_DATA_BYTE_LIMIT')
+  return {value,sha256}
+}
+export function captureSchemaJson<T>(input:T,maxBytes:number,recordBounds:SchemaRecordBounds) {
+  const {value,nodes}=frozenExecutionData(input,maxBytes,recordBounds),json=stableJson(value)!
+  if(Buffer.byteLength(json)>maxBytes)fail('SCHEMA_DATA_BYTE_LIMIT')
+  return {value,nodes,json}
+}
+
 /** Persisted host descriptors aggregate multiple execution records. Their fixed
  * ceiling does not enlarge execution envelopes; every repeated child occurrence
  * is still traversed and charged by the same clone implementation. */
@@ -179,26 +276,55 @@ export function schemaMaterialBudgetDeltaV4(budget:SchemaMaterialBudgetV4,materi
 }
 // Only DATA parsed and deeply frozen by this owner can bypass another JSON
 // traversal. Neither this cache nor a material SHA grants Source/Native authority.
-const ownedMaterialsV4=new WeakMap<object,SchemaMaterialDataV4>()
-function freezeDataV4(input:unknown,seen=new Set<object>()):void {
-  if(!input||typeof input!=='object'||seen.has(input))return
-  seen.add(input)
-  for(const child of Object.values(input))freezeDataV4(child,seen)
-  Object.freeze(input)
+interface OwnedMaterial {
+  data:SchemaMaterialDataV4
+  encoding:{bytes:WeakRef<Buffer>}
+}
+const ownedMaterialsV4=new WeakMap<object,OwnedMaterial>()
+// One adjacent capture, with no strong ownership of any session or history.
+let lastMaterial:WeakRef<OwnedMaterial>|undefined
+function materialBytes(item:object):Buffer|undefined {
+  const encoding=ownedMaterialsV4.get(item)?.encoding
+  if(!encoding)return
+  let bytes=encoding.bytes.deref()
+  if(!bytes) {
+    // A later read may outlive the encoding. Rebuild it on first use for
+    // this group of equal snapshots, without pinning it to history.
+    bytes=Buffer.from(stableJson(item)!,'utf8')
+    encoding.bytes=new WeakRef(bytes)
+  }
+  return bytes
+}
+/** Parent records hash the full DATA, including every occurrence. Reuse
+ * only this codec's exact bytes while live, never a record's claimed SHA. */
+export function schemaRecordSha256(value:unknown):string {
+  const owned=value&&typeof value==='object'?ownedMaterialsV4.get(value):undefined
+  return owned?.data.sha256??hashRecord(value,materialBytes)
 }
 /** The actual Source producer uses this same bounded immutable DATA result as
  * later envelopes. Capturing material does not establish Source permission. */
 export function captureSchemaMaterialV4(input:unknown):Readonly<SchemaMaterialDataV4> {
   const owned=input&&typeof input==='object'?ownedMaterialsV4.get(input):undefined
-  if(owned)return owned
-  const summary={bytes:0,nodes:0,sha256:''}
+  if(owned)return owned.data
+  const previous=lastMaterial?.deref(),capture={nodes:0,previous:previous?.data.value}
   const value=clone(input,sourceMaterialBounds.bytes,sourceMaterialBounds.depth,sourceMaterialBounds.nodes,
-    undefined,summary)
+    undefined,capture,sourceMaterialBounds.arrayLength)
   if(!object(value))fail('SCHEMA_ROOT_OBJECT_REQUIRED')
-  const data=Object.freeze({...summary,value})
-  freezeDataV4(value)
-  if(value&&typeof value==='object')ownedMaterialsV4.set(value,data)
-  return data
+  let next:OwnedMaterial
+  if(previous&&value===previous.data.value) {
+    // Manual runs compare material root identity. A detached capture is still
+    // a distinct frame even when its entire immutable contents are shared.
+    next={data:Object.freeze({...previous.data,value:Object.freeze({...value})}),encoding:previous.encoding}
+  }else {
+    const text=stableJson(value)!
+    if(Buffer.byteLength(text,'utf8')>sourceMaterialBounds.bytes)fail('SCHEMA_DATA_BYTE_LIMIT')
+    const canonical=Buffer.from(text,'utf8'),sha256=createHash('sha256').update(canonical).digest('hex')
+    next={data:Object.freeze({bytes:canonical.length,nodes:capture.nodes,sha256,value}),
+      encoding:{bytes:new WeakRef(canonical)}}
+  }
+  ownedMaterialsV4.set(next.data.value,next)
+  lastMaterial=new WeakRef(next)
+  return next.data
 }
 /** Code/numerical metadata keeps its original budget. Full author DATA has
  * the existing host descriptor budget and is charged once per material SHA. */
@@ -251,14 +377,15 @@ function restoreMaterialsV4<T>(data:T,materials:ReadonlyMap<string,MvuJsonValue>
   function restore(input:unknown,source=false,sourceData=true):void {
     if(!input||typeof input!=='object')return
     if(Array.isArray(input)){for(const child of input)restore(child,false,sourceData);return}
-    const descriptors=Object.getOwnPropertyDescriptors(input),record=input as Record<string,unknown>
-    const hasMaterial=sourceData&&materialSlot(descriptors,source)
-    for(const [key,descriptor] of Object.entries(descriptors)) {
-      if(hasMaterial&&key==='material') {
-        const material=typeof descriptor.value==='string'?materials.get(descriptor.value):undefined
+    // Only detached DATA from clone reaches restoration.
+    const record=input as Record<string,unknown>
+    for(const key of Object.keys(record)) {
+      const child=record[key]
+      if(sourceData&&key==='material'&&materialSlot(record,source)) {
+        const material=typeof child==='string'?materials.get(child):undefined
         if(material===undefined)fail('SCHEMA_MATERIAL_REFERENCE_MISSING')
         record[key]=material
-      }else restore(descriptor.value,sourceData&&sourceSlot(descriptors,key),sourceData&&!authorDataSlot(key))
+      }else restore(child,sourceData&&sourceSlot(record,key),sourceData&&!authorDataSlot(key))
     }
   }
   restore(data)

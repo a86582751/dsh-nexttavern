@@ -88,27 +88,49 @@ export function cloneRecord<T>(value: T): T {
 export {stableJson} from './roleplay-record-json.js'
 
 export function recordSha256(value: unknown) {
+  return hashRecord(value)
+}
+
+/** Only the immutable DATA owner can supply the complete canonical UTF-8
+ * encoding of an embedded object. Its digest cannot replace those bytes. */
+export function hashRecord(value: unknown, encoded?: (item: object) => Uint8Array | undefined,
+  measured?: { bytes: number }) {
+  if (measured) measured.bytes = 0
   if (value === undefined) return 'missing'
   const hash = createHash('sha256')
+  // Charge the exact UTF-8 fragments consumed by the digest, including
+  // JSON escaping and every occurrence of any embedded record.
+  const update = (part: string | Uint8Array) => {
+    if (measured) measured.bytes += Buffer.byteLength(part)
+    hash.update(part)
+  }
   const fragments: string[] = []
-  let length = 0
+  let length = 0, used = 0
   const flush = () => {
     if (!length) return
-    hash.update(fragments.join(''))
-    fragments.length = 0
+    // Keep the backing storage for the next batch, excluding older slots.
+    fragments.length = used
+    update(fragments.join(''))
+    used = 0
     length = 0
   }
   appendStableJson(value, fragment => {
     // Whole fragments preserve UTF-8 encoding; 64 Ki code units bound small-fragment batching.
     if (fragment.length >= 65536) {
       flush()
-      hash.update(fragment)
+      update(fragment)
       return
     }
     if (length + fragment.length > 65536) flush()
-    fragments.push(fragment)
+    fragments[used++] = fragment
     length += fragment.length
-  })
+  }, false, encoded && (item => {
+    const bytes = encoded(item)
+    if (!bytes) return false
+    flush()
+    update(bytes)
+    return true
+  }))
   flush()
   return hash.digest('hex')
 }

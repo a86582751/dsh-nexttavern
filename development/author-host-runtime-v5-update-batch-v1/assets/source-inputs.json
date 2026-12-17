@@ -11,7 +11,7 @@
     "esbuildVersion": "0.24.2",
     "lock": {
       "artifact": "inventory-runtime-alpha3-build-tools-package-lock-json",
-      "sha256": "74f850945a52604259088721391f2ee4d09b403846543fdecb1a5b487ab50e04"
+      "sha256": "0420ad708edd6633541994a7d79c414768eeb59ea456d002819a51636f9949c8"
     }
   },
   "dependencyClosure": "bundled-owned-host-source-only",
@@ -35,7 +35,7 @@
       {
         "artifact": "roleplay-data-typescript",
         "path": "src/core/roleplay-data.ts",
-        "sha256": "c08583700360294efe8f0cd702f894e4f2da8a974fc0accbed0d761bce2b99c2"
+        "sha256": "a4bdc8600be5616c8f083ad822f1fdb42ce1a0a5d452ae6071b85f404ced6cce"
       },
       {
         "artifact": "roleplay-mvu-schema-executor-types-typescript",
@@ -45,17 +45,17 @@
       {
         "artifact": "roleplay-mvu-schema-journal-typescript",
         "path": "src/core/roleplay-mvu-schema-journal.ts",
-        "sha256": "fdb7aa11872feca73ccb7a9e8601db4fd70a3fc3cb56fae59c0881dbcc8c1aff"
+        "sha256": "d04003b1278c6bba0e6da4b3bb2250142faf55023f40406fe1091ec77b04b73d"
       },
       {
         "artifact": "roleplay-mvu-schema-replay-typescript",
         "path": "src/core/roleplay-mvu-schema-replay.ts",
-        "sha256": "0876bfa743ee26b8cca761e42aeab257f67850c576de77bd3679dadf075c16f8"
+        "sha256": "76b5875515afa00333bf2c0eae02f57bb9f4265168ddb86220ec0fd2014fb1c0"
       },
       {
         "artifact": "roleplay-record-json-typescript",
         "path": "src/core/roleplay-record-json.ts",
-        "sha256": "0e28cf1af82e289af0fbf2cc5b5da4520381f394ff2ddd794c76b0ed2c84f444"
+        "sha256": "4633af9597b1dea9d94175b51b12b51db7da4aa0b9e7e7602c11992ec51fc099"
       },
       {
         "artifact": "roleplay-userinfo-typescript",
@@ -70,7 +70,7 @@
       {
         "artifact": "tavern-author-combined-data-v8-typescript",
         "path": "src/core/tavern-author-combined-data-v8.mts",
-        "sha256": "d4c3ac0a14c3d34a46d3d28c8219d53d8c3532365d8e72c3ae5505378683fdd1"
+        "sha256": "21e85546895e68016ef95c838b7f858bc92729c42c58fb31e0e9a4a5bbbf4d30"
       },
       {
         "artifact": "tavern-author-combined-data-typescript",
@@ -95,7 +95,7 @@
       {
         "artifact": "tavern-mvu-schema-data-typescript",
         "path": "src/core/tavern-mvu-schema-data.ts",
-        "sha256": "9d3e8a29e982fe2d9a8349014a5e60dbcdf8635a8b5f44af2f223576b245eb02"
+        "sha256": "82132c216e03a5bea864238390b0892847f1b0c70d42a28c55fbfe1ca9b58a73"
       },
       {
         "artifact": "tavern-mvu-schema-import-policy-typescript",
@@ -105,12 +105,12 @@
       {
         "artifact": "tavern-mvu-schema-program-v4-typescript",
         "path": "src/core/tavern-mvu-schema-program-v4.ts",
-        "sha256": "4fbabbd0e7f0ec1cb9ac2c976bbf03e2d4d554c894aad75c207d3bfee653d359"
+        "sha256": "c50a1c9e1ff0da02ddcf20b3002ac55a28223fa7b1aff08b2f08e43db637d779"
       },
       {
         "artifact": "tavern-mvu-schema-runner-v4-typescript",
         "path": "src/core/tavern-mvu-schema-runner-v4.ts",
-        "sha256": "a174278764f2b66d3e01e8cce32244a8036b44a1f4459a556df706b74565520c"
+        "sha256": "26af4782bbffbcdfd8a5469b85662d9e46e26773ade1fda47689c410f2ca1846"
       },
       {
         "artifact": "tavern-mvu-schema-types-typescript",

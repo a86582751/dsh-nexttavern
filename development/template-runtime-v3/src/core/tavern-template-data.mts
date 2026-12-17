@@ -1,4 +1,4 @@
-import {recordSha256} from './roleplay-data.js'
+import {hashRecord,recordSha256,sha256,stableJson} from './roleplay-data.js'
 import {cloneSchemaData,schemaTextSha256} from './tavern-mvu-schema-data.js'
 import type {TavernTemplateDiagnosticV1,TavernTemplateReadV1,TavernTemplateActivationProposalV1,
   TavernTemplateFrozenSnapshotV1,TavernTemplateInjectionEffectV1} from './tavern-template-types.mjs'
@@ -53,7 +53,17 @@ const scopes=['card','chat','message','script','global','initial','cache','prese
 const integer=(value:unknown):value is number=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0
 const pointer=(value:unknown):value is string=>typeof value==='string'&&value.startsWith('/')
   &&Buffer.byteLength(value,'utf8')<=4096&&!/~(?![01])/.test(value)
-export function validateTemplateSnapshotV1(input:unknown):TavernTemplateFrozenSnapshotV1 {
+/** The caller owns a fixed lore array for this synchronous batch. Its bytes
+ * feed both hashes in full. A Worker makes its own encoding from the detached
+ * snapshot, never from a supplied digest or a previous execution. */
+export function createTemplateLoreHashesV1(lore:TavernTemplateFrozenSnapshotV1['lore']) {
+  const bytes=Buffer.from(stableJson(lore)!)
+  return {loreSha256:sha256(bytes),
+    snapshotSha256:(body:Omit<TavernTemplateFrozenSnapshotV1,'snapshotSha256'>)=>
+      hashRecord(body,value=>value===lore?bytes:undefined)}
+}
+
+function readSnapshotData(input:unknown):TavernTemplateFrozenSnapshotV1 {
   const value=cloneTemplateEnvelopeV1(input,{bytes:'snapshotBytes',nodes:'snapshotNodes',depth:'snapshotDepth'})
   templateExact(value,['schemaVersion','encoding','authority','sessionId','branchId','revision','turnId','attemptId',
     'packageSha256','sourceSnapshotSha256','stateSnapshotSha256','defaultVariableScope','scopes','scopesSha256',
@@ -130,12 +140,25 @@ export function validateTemplateSnapshotV1(input:unknown):TavernTemplateFrozenSn
     ||!templateId(value.randomSeed)||schemaTextSha256(value.randomSeed)!==value.randomSeedSha256) {
     templateFail('TEMPLATE_DETERMINISM_INVALID')
   }
-  if(recordSha256(value.scopes)!==value.scopesSha256||recordSha256(value.lore)!==value.loreSha256) {
-    templateFail('TEMPLATE_SNAPSHOT_COMPONENT_HASH')
-  }
-  const {snapshotSha256,...body}=value
-  if(recordSha256(body)!==snapshotSha256)templateFail('TEMPLATE_SNAPSHOT_HASH')
-  return freezeTemplateData(value as unknown as TavernTemplateFrozenSnapshotV1)
+  return value as unknown as TavernTemplateFrozenSnapshotV1
+}
+
+// Hash the prompt owner's fields once. Stream this first projection because
+// its size is still unknown until the complete envelope is detached below.
+export function captureTemplateSnapshotV1(fields:Omit<TavernTemplateFrozenSnapshotV1,
+  'loreSha256'|'scopesSha256'|'snapshotSha256'> & {snapshotSha256?:never}):TavernTemplateFrozenSnapshotV1 {
+  const body={...fields,scopesSha256:recordSha256(fields.scopes),loreSha256:recordSha256(fields.lore)}
+  return freezeTemplateData(readSnapshotData({...body,snapshotSha256:recordSha256(body)}))
+}
+
+export function validateTemplateSnapshotV1(input:unknown):TavernTemplateFrozenSnapshotV1 {
+  const snapshot=readSnapshotData(input)
+  if(recordSha256(snapshot.scopes)!==snapshot.scopesSha256)templateFail('TEMPLATE_SNAPSHOT_COMPONENT_HASH')
+  const hashes=createTemplateLoreHashesV1(snapshot.lore)
+  if(hashes.loreSha256!==snapshot.loreSha256)templateFail('TEMPLATE_SNAPSHOT_COMPONENT_HASH')
+  const {snapshotSha256,...body}=snapshot
+  if(hashes.snapshotSha256(body)!==snapshotSha256)templateFail('TEMPLATE_SNAPSHOT_HASH')
+  return freezeTemplateData(snapshot)
 }
 /** Expected dependencies are derived from the frozen scope, never the guest's
  * claimed hash or a textual source label. Reads still require actual owner proof. */

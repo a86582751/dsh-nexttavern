@@ -1,7 +1,7 @@
 import {parentPort,workerData,receiveMessageOnPort} from 'node:worker_threads'
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
-import {createReplayableTavernEjsHost,restoreReplayableTavernEjsHost} from './tavern-template-ejs-replay.mjs'
+import {startTavernEjsWorkerProgram} from './tavern-template-ejs-replay.mjs'
 import type {TavernEjsCompilerLibrary} from './tavern-template-ejs-compiler.mjs'
 import type {EjsWorkerStart,EjsWorkerCommand,EjsWorkerReply,EjsWorkerReadReply} from './tavern-template-ejs-runtime-types.mjs'
 import type {TavernEjsCapturedReadRequestV1} from './tavern-template-ejs-host-types.mjs'
@@ -25,7 +25,7 @@ const start=workerData as EjsWorkerStart,dependencies={quickjs,compiler,
   // Trusted dependency bytes are read once per actor; each isolated VM loads
   // them only when an executable preset helper needs its real merge semantics.
   lodashGuestSource:readFileSync(require.resolve('nexttavern-mvu-lodash/lodash.min.js'),'utf8')}
-const programs=new Map<number,ReturnType<typeof createReplayableTavernEjsHost>>()
+const programs=new Map<number,ReturnType<typeof startTavernEjsWorkerProgram>>()
 const post=(reply:EjsWorkerReply)=>parentPort!.postMessage(reply)
 parentPort!.on('message',(command:EjsWorkerCommand)=>{
   let ordinal=0
@@ -48,9 +48,7 @@ parentPort!.on('message',(command:EjsWorkerCommand)=>{
     if(command.kind==='profile-configuration') {
       post({...response,kind:'profile-configuration',output:evaluateCommunityProfileModuleV1(quickjs,command.input)})
     }else if(command.kind==='prepare'||command.kind==='restore') {
-      session=command.kind==='prepare'
-        ?createReplayableTavernEjsHost(dependencies,start.identity,command.input.capture,command.input.resource,command.input.consumer)
-        :restoreReplayableTavernEjsHost(dependencies,start.identity,command.record)
+      session=startTavernEjsWorkerProgram(dependencies,start.identity,command)
       programs.set(command.programId,session)
       post({...response,kind:'created',creation:session.prepare(),creationReads:session.creationReads()})
     }else if(command.kind==='dispose') {

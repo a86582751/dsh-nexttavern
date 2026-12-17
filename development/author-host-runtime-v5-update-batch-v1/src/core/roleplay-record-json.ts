@@ -1,7 +1,8 @@
 // Persisted record hashes use UTF-16 key order, omit undefined object fields and
 // encode undefined array values as null. Do not replace this with export JSON's
 // locale-aware ordering: that would invalidate existing record CAS hashes.
-export function appendStableJson(item: unknown, write: (fragment: string) => void, objectField = false): void {
+export function appendStableJson(item: unknown, write: (fragment: string) => void, objectField = false,
+  writeEncoded?: (item: object) => boolean): void {
   if (item === undefined) {
     write('null')
     return
@@ -11,26 +12,42 @@ export function appendStableJson(item: unknown, write: (fragment: string) => voi
     write(scalar === undefined ? (objectField ? 'undefined' : '') : scalar)
     return
   }
+  if (writeEncoded?.(item)) return
   if (Array.isArray(item)) {
     write('[')
     const length = item.length
     for (let index = 0; index < length; index++) {
       if (index) write(',')
       // map/join leaves holes empty, but explicit undefined becomes null.
-      if (index in item) appendStableJson(item[index], write)
+      if (index in item) appendStableJson(item[index], write, false, writeEncoded)
     }
     write(']')
     return
   }
   const record = item as Record<string, unknown>
-  const keys = Object.keys(record).filter(key => record[key] !== undefined).sort()
-  write('{')
-  for (let index = 0; index < keys.length; index++) {
-    if (index) write(',')
+  const keys = Object.keys(record)
+  // Most persisted rows have only a handful of fields. Order those keys
+  // in place without allocating a sort buffer for every nested object.
+  if (keys.length > 32) keys.sort()
+  else for (let index = 1; index < keys.length; index++) {
     const key = keys[index]!
+    let slot = index
+    while (slot && keys[slot - 1]! > key) {
+      keys[slot] = keys[slot - 1]!
+      slot--
+    }
+    keys[slot] = key
+  }
+  write('{')
+  let first = true
+  for (const key of keys) {
+    const value = record[key]
+    if (value === undefined) continue
+    if (!first) write(',')
+    first = false
     write(JSON.stringify(key))
     write(':')
-    appendStableJson(record[key], write, true)
+    appendStableJson(value, write, true, writeEncoded)
   }
   write('}')
 }

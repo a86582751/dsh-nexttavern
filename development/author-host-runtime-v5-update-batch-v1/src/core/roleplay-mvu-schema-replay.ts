@@ -1,11 +1,12 @@
 /** The only schema execution owner. Persisted descriptors are facts; only this
  * factory's private WeakMap can associate replay with current publication. */
 import {recordSha256} from './roleplay-data.js'
+import {schemaRecordSha256} from './tavern-mvu-schema-data.js'
 import type {SessionHistoryReader} from './session-history.js'
 import {MVU_SCHEMA_BOUNDS} from './tavern-mvu-schema-types.js'
 import {schemaTraceRequestedStep} from './roleplay-mvu-schema-executor-types.js'
 import {createRoleplayMvuSchemaJournal,freezeSchemaJournalData,sealSchemaJournalRecord,schemaNativeCutSha256,
-  validateSchemaAnchor,schemaEpochExecution,schemaEpochAuthorIdentity,
+  validateSchemaAnchor,schemaEpochExecution,schemaEpochAuthorIdentity,schemaJournalRequest,
   schemaJournalServerTailSha256,schemaJournalHostFrontierSha256} from './roleplay-mvu-schema-journal.js'
 import type {CombinedAuthorCompiler,CombinedCompilationInput,CombinedAuthorProgram}
   from './tavern-author-combined-types.mjs'
@@ -253,10 +254,10 @@ export function createRoleplayMvuSchemaReplay(deps:SchemaReplayDeps) {
   let disposed=false,generation=0
   const ownerGeneration=(owner:object)=>ownerGenerations.get(owner)??0
   function closeOwner(owner:object):Promise<void> {
-    const prior=liveClosures.get(owner)
-    if(prior)return prior
     const live=liveRuns.get(owner)
-    if(!live)return Promise.resolve()
+    // Concurrent closers share this run's result. A later run for the same
+    // owner must release its own VM, even if the previous close has settled.
+    if(!live)return liveClosures.get(owner)??Promise.resolve()
     // Remove the executable resource before awaiting cleanup. Evidence keeps
     // its separate durable joins and can still authorize final publication.
     liveRuns.delete(owner)
@@ -325,7 +326,7 @@ export function createRoleplayMvuSchemaReplay(deps:SchemaReplayDeps) {
       const stepFrame=current.requestedStep.frame
       if(stepFrame.sourceNativeCutSha256!==recordSha256(current.sourceNativeCut)
         ||stepFrame.ownerSessionId!==selector.sessionId
-        ||current.sourceNativeCut.materialSha256!==recordSha256(stepFrame.material))fail('SCHEMA_SOURCE_CUT_INVALID')
+        ||current.sourceNativeCut.materialSha256!==schemaRecordSha256(stepFrame.material))fail('SCHEMA_SOURCE_CUT_INVALID')
       {
         // The runner owns the complete guest ABI parse. Replay binds these
         // Core-supplied facts to this publication owner before any execution.
@@ -413,12 +414,12 @@ export function createRoleplayMvuSchemaReplay(deps:SchemaReplayDeps) {
           ?'native-mvu-schema-epoch-v5-scope-ref-v2' as const:'native-mvu-schema-epoch-v5' as const,
         sessionId:selector.sessionId,realmEpoch:scope.realmEpoch,host:host.identity,program:combined,
         server:{executor:host.server,loadFrame:scope.loadFrame as import('./tavern-mvu-schema-types-v4.js').MvuSchemaRealmLoadFrameV4,
-          loadAnchorSha256:recordSha256({programSha256:program.programSha256,realmEpoch:scope.realmEpoch,loadFrame:scope.loadFrame})}}):
+          loadAnchorSha256:schemaRecordSha256({programSha256:program.programSha256,realmEpoch:scope.realmEpoch,loadFrame:scope.loadFrame})}}):
         sealSchemaJournalRecord({
         schemaVersion:executorVersion,encoding:'native-mvu-schema-epoch-v4' as const,
         sessionId:selector.sessionId,
         realmEpoch:scope.realmEpoch,program,runner:deps.runner.identity,loadFrame:scope.loadFrame,
-        loadAnchorSha256:recordSha256({programSha256:program.programSha256,realmEpoch:scope.realmEpoch,loadFrame:scope.loadFrame})}) as SchemaEpochRecord
+        loadAnchorSha256:schemaRecordSha256({programSha256:program.programSha256,realmEpoch:scope.realmEpoch,loadFrame:scope.loadFrame})}) as SchemaEpochRecord
       const execution=schemaEpochExecution(epoch)
       const requestedInput=scope.requestedStep.frame.input
       if(requestedInput.schemaVersion===4&&requestedInput.scopeReadRef) {
@@ -437,7 +438,7 @@ export function createRoleplayMvuSchemaReplay(deps:SchemaReplayDeps) {
       if(original.kind==='ready'&&(schemaEpochAuthorIdentity(epoch).programSha256
         !==(combined?.combinedProgramSha256??program.programSha256)
         ||scope.loadFrame!==execution.loadFrame
-          &&execution.loadAnchorSha256!==recordSha256({programSha256:program.programSha256,
+          &&execution.loadAnchorSha256!==schemaRecordSha256({programSha256:program.programSha256,
             realmEpoch:scope.realmEpoch,loadFrame:scope.loadFrame}))) {
         fail('SCHEMA_AUTHOR_SOURCE_MISMATCH')
       }
@@ -474,7 +475,8 @@ export function createRoleplayMvuSchemaReplay(deps:SchemaReplayDeps) {
         sessionId:selector.sessionId,realmEpoch:scope.realmEpoch,
         batchId:selector.batchId,ordinal:localLength+1,epoch:epochRef,
         previousTailSha256:original.kind==='ready'?schemaJournalServerTailSha256(original):execution.loadAnchorSha256,
-        requestedStep:scope.requestedStep,sourceNativeCut:scope.sourceNativeCut,
+        requestedStep:schemaJournalRequest(scope.requestedStep,execution.loadFrame),
+        sourceNativeCut:scope.sourceNativeCut,
         ...combined?{combinedProgramSha256:combined.combinedProgramSha256,serverProgramSha256:program.programSha256}:{}}) as SchemaDispatchRecord
       dispatchRef=await deps.withSourceBoundary(scope,async()=>{
         check('epoch-written')
