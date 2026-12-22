@@ -43,11 +43,11 @@ function find(rows: readonly EntryOptions[], id: string): ProviderIntent | undef
  * claim that a running Loader has already adopted it.
  */
 export function captureNextTavernProfilePlan(context: ProfileContext, api: ProfileReader) {
-  const launch = structuredClone(context)
-  const profile = api.loadProfileDirectory(NEXTTAVERN_BUNDLE, launch.dir, launch.installAnchor)
+  const profile = api.loadProfileDirectory(NEXTTAVERN_BUNDLE, context.dir, context.installAnchor)
   const productLayers = profile.layers.filter(layer => layer.packageName === NEXTTAVERN_BUNDLE)
   if (productLayers.length > 1) throw Error('NextTavern appears more than once in the profile bundle list')
-  const complete = api.readProfilePatches(NEXTTAVERN_BUNDLE, launch, profile)
+  // Desktop launchers can supply a readPatches callback. Harness clones the patches it returns.
+  const complete = api.readProfilePatches(NEXTTAVERN_BUNDLE, context, profile)
   const withoutProduct: typeof complete = []
   let offset = 0
   for (const layer of profile.layers) {
@@ -61,7 +61,7 @@ export function captureNextTavernProfilePlan(context: ProfileContext, api: Profi
   const configuredRows = api.composeEntries([complete])
   const originalRows = api.composeEntries([withoutProduct])
   const version = createHash('sha256').update(JSON.stringify({
-    profile: launch.dir, installAnchor: launch.installAnchor,
+    profile: context.dir, installAnchor: context.installAnchor,
     bundles: profile.layers.map(layer => ({name: layer.packageName, directory: layer.packageDir})),
     complete, withoutProduct,
   })).digest('hex')

@@ -69,6 +69,25 @@ test('product-free baseline retains lower disabled and every higher config layer
   } finally {f.close()}
 })
 
+test('desktop patch reader supplies the same launch overrides to both compositions', () => {
+  const f = fixture()
+  try {
+    let reads = 0
+    const context = {...f.context, readPatches() {
+      reads++
+      return [{id: 'meter', config: {from: 'desktop'}}]
+    }}
+    const plan = captureNextTavernProfilePlan(context, {
+      ...api,
+      readProfilePatches: (name: string, launch: typeof context, profile: unknown) =>
+        [...api.readProfilePatches(name, f.context, profile), ...launch.readPatches()],
+    })
+    assert.equal(reads, 1)
+    assert.deepEqual(plan.rows.find(row => row.id === 'group')!.config[0].config, {from: 'desktop'})
+    assert.deepEqual(plan.provider(provider)!.row.config, {from: 'desktop'})
+  } finally {f.close()}
+})
+
 test('disabled parents and user expressions remain native-evaluator inputs', () => {
   const f = fixture()
   try {
