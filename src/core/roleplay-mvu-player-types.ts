@@ -1,7 +1,7 @@
 import type {MvuJsonObject} from './tavern-mvu-initvar.js'
 import type {MvuNumericalSnapshot, MvuStateRoot} from './roleplay-mvu-state.js'
 import type {MvuSchemaNumericalSnapshotV2,MvuSchemaStoryRoot} from './roleplay-mvu-schema-story-types.js'
-import type {MvuAcceptedDisplayUpdate} from './roleplay-mvu-display-facts.js'
+import type {MvuAcceptedDisplayUpdate,MvuStructuredProtocol} from './roleplay-mvu-display-facts.js'
 import type {CombinedPlanRowV4} from './tavern-author-combined-types.mjs'
 import type {MvuSchemaPhase} from './tavern-mvu-schema-types.js'
 import type {MvuSchemaDiagnosticV4} from './tavern-mvu-schema-types-v4.js'
@@ -25,13 +25,14 @@ export type MvuStateObservation = {
   | {kind: 'ready'; snapshot: MvuNumericalSnapshot; canEdit: boolean; editBlockCode?: string;
     displayUpdates?:readonly MvuAcceptedDisplayUpdate[]}
   | {kind:'schema-ready';values:MvuJsonObject;valuesSha256:string;sourceSha256:string;eventId:string;
+    displayProtocol?:MvuStructuredProtocol;
     hasFinalizedMessages?:boolean;
     storyTextBlockCode?:string;
     snapshot:MvuSchemaNumericalSnapshotV2;canEdit:boolean;editBlockCode?:string;
     displayUpdates?:readonly MvuAcceptedDisplayUpdate[];
     unavailableExternalAddons?:readonly Extract<CombinedPlanRowV4,{disposition:'external-addon-unavailable'}>[];
     commandDiagnostics?:readonly MvuDiscardedCommandObservation[]}
-  | {kind: 'blocked' | 'unknown'; code: string; canEdit: false}
+  | {kind: 'blocked' | 'unknown'; code: string; canEdit: false;displayProtocol?:MvuStructuredProtocol}
 )
 
 export interface MvuPlayerEditExpected {

@@ -118,7 +118,8 @@ export function createRoleplayMvuSchemaStory(deps:MvuSchemaStoryDeps) {
   function makePlan(scope:InputCompletionScope,canonical:MvuSchemaStoryCanonical,base:MvuSchemaNumericalSnapshotV2,
     currentFrame:SchemaStorySourceFrame,realmEpoch:string,programSha256:string,initialCut:SourceNativeCutFacts,
     clockEpochMs=0,executorVersion:4=4,scopeReadFrame:undefined=undefined,
-    hostEpoch?:{epoch:SchemaJournalRef;serverProgramSha256:string;errorPolicy?:Exclude<MvuSchemaPhaseErrorPolicyV4,'atomic-refusal'>},
+    hostEpoch?:{epoch:SchemaJournalRef;serverProgramSha256:string;guest:MvuSchemaStoryPlanV13['candidate']['kind'];
+       errorPolicy?:Exclude<MvuSchemaPhaseErrorPolicyV4,'atomic-refusal'>},
     maintenance?:MvuSchemaMaintenanceCandidateSourceV1,scopeReadRef?:MvuScopeReadRefV2,
     executionStartData?:{ref:SchemaJournalRef;start:MvuSchemaStoryStartV1}):MvuSchemaStoryPlanV13 {
     if(scopeReadFrame!==undefined)fail('SCHEMA_SCOPE_REFERENCE_REQUIRED')
@@ -138,7 +139,7 @@ export function createRoleplayMvuSchemaStory(deps:MvuSchemaStoryDeps) {
       execution=started
     }
     return validateMvuSchemaStoryPlan(sealMvuSchemaStoryFact({...execution,schemaVersion:13 as const,
-      encoding:'native-mvu-196-story-plan-v1' as const,scope,candidate:{schemaVersion:1 as const,kind:'mvu-196' as const},
+      encoding:'native-mvu-196-story-plan-v1' as const,scope,candidate:{schemaVersion:1 as const,kind:hostEpoch.guest},
       ...maintenance?{maintenance}:{},...executionStartData?{executionStart:executionStartData.ref}:{}},'planSha256'))
   }
   function read(key:string):unknown {

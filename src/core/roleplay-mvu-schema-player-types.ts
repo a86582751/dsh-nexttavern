@@ -64,7 +64,7 @@ import type {SchemaExecutionAssociation,SchemaExecutionSelector,SchemaExecutionR
 import type {SchemaNativeMarkerRef,SchemaJournalRef} from './roleplay-mvu-schema-journal.js'
 import type {MvuScopeReadFrameV1} from './tavern-mvu-scope-read-types.js'
 import type {MvuSchemaPhaseErrorPolicyV4} from './tavern-mvu-schema-types-v4.js'
-import type {NumericalOrdinaryPublicationV1} from './roleplay-mvu-ordinary-scope-bases.js'
+import type {NumericalOrdinaryPublication} from './roleplay-mvu-ordinary-scope-bases.js'
 
 export type MvuSchemaPlayerRequest=MvuPlayerEditRequest & {
   expected:Omit<MvuPlayerEditExpected,'root'> & {root:MvuSchemaStoryRoot}
@@ -74,7 +74,7 @@ export interface MvuSchemaPlayerOperationV1 {
   sessionId:string;operationId:string;request:MvuSchemaPlayerRequest;requestSha256:string
   base:MvuSchemaNumericalSnapshotV2;operationSha256:string
   /** Captured with the actual read basis, before the Native player marker. */
-  ordinaryScopes?:NumericalOrdinaryPublicationV1
+  ordinaryScopes?:NumericalOrdinaryPublication
 }
 export const MVU_SCHEMA_PLAYER_PHASES=Object.freeze(
   ['manual-replacement'] as const)
@@ -105,7 +105,7 @@ export interface MvuSchemaPlayerRevisionPlanV1 extends Omit<MvuSchemaPlayerPlanV
   execution:{sessionId:string;sourceSha256:string;root:MvuSchemaStoryRoot}
   revision:{descriptor:SchemaJournalRef;index:number;publicationRevision:number}
   logicalNativeCut:number
-  ordinaryScopes?:NumericalOrdinaryPublicationV1
+  ordinaryScopes?:NumericalOrdinaryPublication
 }
 export interface MvuSchemaPlayerPhaseFact {
   phase:MvuSchemaPlayerPhase;input:SchemaEvaluationInput
@@ -116,7 +116,7 @@ export interface MvuSchemaPlayerEventV1 {
   plan:MvuSchemaPlayerPlanV1;phases:readonly MvuSchemaPlayerPhaseFact[]
   outcome:'accepted'|'refused'|'no-update';refusal:'guest'|null
   values:MvuJsonObject;valuesSha256:string;context:MvuJsonObject;frontier:MvuSchemaStoryFrontier;eventSha256:string
-  ordinaryScopes?:NumericalOrdinaryPublicationV1
+  ordinaryScopes?:NumericalOrdinaryPublication
 }
 export interface MvuSchemaPlayerRevisionEventV1 extends Omit<MvuSchemaPlayerEventV1,'encoding'|'plan'> {
   encoding:'native-mvu-schema-player-revision-event-v1'
@@ -195,7 +195,7 @@ export function readMvuSchemaPlayerRequest(input:unknown):MvuSchemaPlayerRequest
   return freezeMvuSchemaStoryData(request)
 }
 export function makeMvuSchemaPlayerOperation(input:unknown,base:MvuSchemaNumericalSnapshotV2,
-  ordinaryScopes?:NumericalOrdinaryPublicationV1):MvuSchemaPlayerOperationV1 {
+  ordinaryScopes?:NumericalOrdinaryPublication):MvuSchemaPlayerOperationV1 {
   const request=readMvuSchemaPlayerRequest(input)
   return validateMvuSchemaPlayerOperation(sealMvuSchemaStoryFact({schemaVersion:1 as const,
     encoding:'native-mvu-schema-player-operation-v1' as const,sessionId:request.sessionId,operationId:request.operationId,
@@ -370,8 +370,8 @@ export function mvuSchemaPlayerEvent(plan:MvuSchemaPlayerPlanV1,phases:readonly 
     eventId:recordSha256({encoding:'native-mvu-schema-player-event-identity-v1',planSha256:plan.planSha256}),
     plan,phases,...result,...result.outcome!=='refused'&&ordinaryScopes?{ordinaryScopes}:{}},'eventSha256')
 }
-function mvuSchemaPlayerOrdinaryPublication(basis:NumericalOrdinaryPublicationV1|undefined,
-  phases:readonly MvuSchemaPlayerPhaseFact[]):NumericalOrdinaryPublicationV1|undefined {
+function mvuSchemaPlayerOrdinaryPublication(basis:NumericalOrdinaryPublication|undefined,
+  phases:readonly MvuSchemaPlayerPhaseFact[]):NumericalOrdinaryPublication|undefined {
   if(!basis)return
   let replace=false
   const keys=new Set<string>()
@@ -380,12 +380,12 @@ function mvuSchemaPlayerOrdinaryPublication(basis:NumericalOrdinaryPublicationV1
     if(writes?.kind==='replace')replace=true
     else for(const key of writes?.keys??[])keys.add(key)
   }
-  return {schemaVersion:1,scopes:basis.scopes.map(scope=>scope.kind==='replace'||replace
+  return {schemaVersion:basis.schemaVersion,scopes:basis.scopes.map(scope=>scope.kind==='replace'||replace
     ?{...scope,kind:'replace' as const}
     :{...scope,keys:[...new Set([...scope.keys??[],...keys])]})}
 }
 function mvuSchemaPlayerResult(base:MvuSchemaNumericalSnapshotV2,phases:readonly MvuSchemaPlayerPhaseFact[],
-  request:MvuSchemaPlayerRequest,ordinaryScopes?:NumericalOrdinaryPublicationV1) {
+  request:MvuSchemaPlayerRequest,ordinaryScopes?:NumericalOrdinaryPublication) {
   if(!phases.length)fail()
   const last=phases.at(-1)!
   const refusal=last.output.kind==='refused'?'guest' as const:null

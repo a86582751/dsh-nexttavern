@@ -25,7 +25,7 @@ import { mvuSchemaOpeningPhaseSelector } from './roleplay-mvu-schema-opening-typ
 import { executeRoleplayMvuBrowserHook } from './roleplay-mvu-browser-hook.js';
 import { createAuthorNativeMvuHookGraph } from './author-native-mvu-hook-graph.js';
 import { mvuSchemaStoryVariables, mvuSchemaStoryVariableParts } from './roleplay-mvu-schema-story-types.js';
-import { verifyMvuSchemaOpeningExecution, verifyMvuSchemaOpeningInitialization } from './roleplay-mvu-schema-opening-execution.js';
+import { openingHookCoordinates, verifyMvuSchemaOpeningExecution, verifyMvuSchemaOpeningInitialization } from './roleplay-mvu-schema-opening-execution.js';
 import { untilAborted } from './tavern-task-primitives.js';
 const NATIVE_OPENING_IDLE_WAIT_MS = 5000;
 const same = (a, b) => recordSha256(a) === recordSha256(b);
@@ -89,7 +89,7 @@ export function createRoleplayMvuSchemaCore(deps) {
         // Fresh compilation binds fixed C aliases to its own versioned bridge.
         // Historical paths use epoch.program imports; unknown/computed imports
         // still receive the compiler's explicit refusal.
-        const bindings = runtime.libraries.filter(library => library.kind !== 'mvu-196').map(library => ({
+        const bindings = runtime.libraries.filter(library => library.kind === 'zod' || library.kind === 'lodash').map(library => ({
             specifier: library.kind, kind: library.kind,
             implementationSha256: library.bundleSha256
         }));
@@ -864,7 +864,8 @@ export function createRoleplayMvuSchemaCore(deps) {
         });
         const before = await executeOpeningHook(owner, { sessionId: sid, planSha256: preparation.preparationSha256,
             target: openingTarget(owner), stage: 'before-message-update',
-            payload: { context: { variables: mvuSchemaStoryVariables(values, context), message_content: message } } }, signal);
+            payload: { context: { variables: mvuSchemaStoryVariables(values, context), message_content: message,
+                    ...openingHookCoordinates(preparation, serverProgram.libraries) } } }, signal);
         let finalizedMessage = message;
         if (before?.fact.result.stage === 'before-message-update') {
             const accepted = before.variables;

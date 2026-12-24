@@ -29,14 +29,6 @@ const entryComment=({raw}:TavernSourceRenderCatalogV1['entries'][number])=>typeo
 
 /** Only a tagged entry in the current primary book establishes capability.
  * Enabled and lookup state remain the lore evaluator's responsibility. */
-export function hasMvuAnalysisLore(captured:CapturedSource,catalog:TavernSourceRenderCatalogV1):boolean {
-  const primary=primaryBook(captured,catalog)
-  return primary!==undefined&&catalog.entries.some(row=>{
-    if(row.bookId!==primary)return false
-    const comment=entryComment(row)
-    return updateLabel.test(comment)||plotLabel.test(comment)
-  })
-}
 export function mvuAnalysisLorePartition(captured:CapturedSource,catalog:TavernSourceRenderCatalogV1) {
   const primary=primaryBook(captured,catalog)
   if(primary===undefined)return

@@ -71,7 +71,7 @@ import type {AuthorNativeMvuHookRequest,AuthorNativeMvuOpeningTargetV1}
 import {createAuthorNativeMvuHookGraph} from './author-native-mvu-hook-graph.js'
 import {mvuSchemaStoryVariables,mvuSchemaStoryVariableParts} from './roleplay-mvu-schema-story-types.js'
 import type {Mvu196HookStage,Mvu196UpdateInputV1} from './tavern-mvu-update-protocol-v1.js'
-import {verifyMvuSchemaOpeningExecution,verifyMvuSchemaOpeningInitialization}
+import {openingHookCoordinates,verifyMvuSchemaOpeningExecution,verifyMvuSchemaOpeningInitialization}
   from './roleplay-mvu-schema-opening-execution.js'
 import {untilAborted} from './tavern-task-primitives.js'
 
@@ -222,7 +222,7 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
     // Fresh compilation binds fixed C aliases to its own versioned bridge.
     // Historical paths use epoch.program imports; unknown/computed imports
     // still receive the compiler's explicit refusal.
-    const bindings=runtime.libraries.filter(library=>library.kind!=='mvu-196').map(library=>({
+    const bindings=runtime.libraries.filter(library=>library.kind==='zod'||library.kind==='lodash').map(library=>({
       specifier:library.kind as 'zod'|'lodash',kind:library.kind as 'zod'|'lodash',
       implementationSha256:library.bundleSha256}))
     const cBindings=pinnedCSchemaImportBindingsV4(runtime.bridge)
@@ -893,7 +893,8 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
     })
     const before=await executeOpeningHook(owner,{sessionId:sid,planSha256:preparation.preparationSha256,
       target:openingTarget(owner),stage:'before-message-update',
-      payload:{context:{variables:mvuSchemaStoryVariables(values,context),message_content:message}}},signal)
+      payload:{context:{variables:mvuSchemaStoryVariables(values,context),message_content:message,
+        ...openingHookCoordinates(preparation,serverProgram.libraries)}}},signal)
     let finalizedMessage=message
     if(before?.fact.result.stage==='before-message-update') {
       const accepted=before.variables!

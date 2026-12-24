@@ -14,7 +14,8 @@ import {schemaExecutionProgramSha256} from './roleplay-mvu-schema-replay.js'
 import {sealMvuSchemaStoryFact,validateMvuSchemaNumericalSnapshot,validateMvuSchemaStoryPlan,
   mvuSchemaStoryPhaseInput,mvuSchemaStoryEvent,mvuSchemaStoryEventKey,mvuSchemaStoryEventId,
   mvuSchemaStorySettlement,mvuSchemaStorySettlementKey,validateMvuSchemaStoryEvent,
-  validateMvuSchemaStorySettlement,mvuSchemaStorySelector,mvuSchemaStoryVariables,mvuSchemaStoryExecutionId} from './roleplay-mvu-schema-story-types.js'
+  validateMvuSchemaStorySettlement,mvuSchemaStorySelector,mvuSchemaStoryVariables,mvuSchemaStoryExecutionId,
+  storyHookCoordinates} from './roleplay-mvu-schema-story-types.js'
 import {validateMvuSchemaPlayerPlan,readMvuSchemaPlayerPlanFacts,mvuSchemaPlayerPlanKey,
   mvuSchemaPlayerPhaseInput,mvuSchemaPlayerEvent,mvuSchemaPlayerEventKey,
   mvuSchemaPlayerSettlement,mvuSchemaPlayerSettlementKey,mvuSchemaPlayerCompletionKey,
@@ -24,6 +25,7 @@ import type {SessionEvent} from 'dsh-nexttavern-native-session'
 import type {SchemaJournalReady,SchemaJournalLiveReady,SchemaJournalStepFacts,SourceNativeCutFacts} from './roleplay-mvu-schema-journal.js'
 import type {SchemaFrozenOriginal,SchemaStorySourceFrame} from './roleplay-mvu-schema-source.js'
 import type {SchemaExecutionAssociation,SchemaExecutionSelector} from './roleplay-mvu-schema-replay.js'
+import {mvuSchemaGuest} from './tavern-mvu-schema-types.js'
 import type {MvuSchemaNumericalSnapshotV2,MvuSchemaStoryPlanV13,MvuSchemaStoryPhaseFact,
   MvuSchemaStoryBrowserExecutionV1,MvuSchemaStoryBrowserHookFact} from './roleplay-mvu-schema-story-types.js'
 import type {MvuSchemaPlayerPlanV1,MvuSchemaPlayerPhaseFact} from './roleplay-mvu-schema-player-types.js'
@@ -254,7 +256,9 @@ function verifyDynamicStoryTail(request:MvuSchemaUnpublishedTailRequest,deps:Mvu
       }else if(previous.update.kind==='complete'){
         if(requestData.stage!=='before-message-update'||requestData.yieldOrdinal!==undefined
           ||!same(payload,{context:{variables:mvuSchemaStoryVariables(previous.values,previous.context),
-            message_content:plan.canonical.narrative}})||result.stage!=='before-message-update')fail()
+            message_content:plan.canonical.narrative,
+            ...storyHookCoordinates(mvuSchemaGuest(schemaEpochExecution(request.ready.epoch).program.libraries),
+              requestData.payload.context)}})||result.stage!=='before-message-update')fail()
         finalizedMessage=result.output.context.message_content
       }else fail()
       // The existing journal join already proved each incremental Native prefix.
@@ -315,6 +319,7 @@ export function verifyMvuSchemaUnpublishedTail(request:MvuSchemaUnpublishedTailR
       ||ready.epoch.schemaVersion!==5||execution.program.compiler.version!==version
       ||execution.program.bridge.version!==version||execution.runner.version!==version
       ||!deps.verifyFrozenFrame(original,plan.currentFrame))fail()
+    if(candidate.kind==='story'&&candidate.plan.candidate.kind!==mvuSchemaGuest(execution.program.libraries))fail()
     if(!same(plan.epoch,ready.epochRef)
       ||plan.serverProgramSha256!==execution.program.programSha256
       ||plan.serverProgramSha256!==original.serverProgramSha256

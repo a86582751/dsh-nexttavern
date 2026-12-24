@@ -95,15 +95,16 @@ import type {AuthorChatNamespaceV3,AuthorChatRefV1,AuthorChatScopeBasesV1}
 import type {AuthorChatScopeForkBaseV1,AuthorChatScopeBirthEntryV1,AuthorChatScopeBirthRecordV1}
   from './roleplay-tavern-source-inheritance-types.js'
 import {applyNumericalOrdinaryScopePublication,applyMessageEditOrdinaryScopePublication,
-  createMessageEditOrdinaryReader} from './roleplay-mvu-ordinary-scope-bases.js'
-import type {NumericalOrdinaryPublicationV1} from './roleplay-mvu-ordinary-scope-bases.js'
+  createMessageEditOrdinaryReader,numericalChatContext} from './roleplay-mvu-ordinary-scope-bases.js'
+import type {NumericalOrdinaryPublication} from './roleplay-mvu-ordinary-scope-bases.js'
 import type {AuthorPromptOpeningFactsV1} from './roleplay-author-prompt-capture.js'
 import {authorOrdinaryMessageSelectionV1,authorOrdinaryMessageVariablesV1} from './roleplay-author-prompt-capture.js'
 import {captureAuthorMessageViewV1} from './roleplay-author-message-capture.js'
 import type {AuthorMessageViewV1} from './roleplay-author-message-capture.js'
 import type {AuthorBrowserPreparationFactsV3} from './roleplay-author-browser-generation-types.js'
 import type {PromptCapturedMessageV1} from './tavern-author-prompt-types.mjs'
-import type {MvuScopeVariablesV1,MvuScopeReadFrameV1,MvuScopedMessageV1} from './tavern-mvu-scope-read-types.js'
+import type {MvuScopeVariablesV1,MvuScopeReadFrameV1,MvuScopedMessageV1,
+  MvuScopeSourceIdentityV1,MvuScopeStateRefV1,MvuScopeReadMessageV2,MvuScopeReadViewV2} from './tavern-mvu-scope-read-types.js'
 import type {MvuSchemaRealmLoadFrameV4} from './tavern-mvu-schema-types-v4.js'
 import {readMvuSchemaInheritedStoryFacts,verifyMvuSchemaInheritedOpeningFacts,schemaInheritedStoryInputKeys,
   schemaInheritedStoryPhaseCurrent,schemaInheritedStoryStopRows}
@@ -163,7 +164,8 @@ import type {SchemaJournalFrozenCut} from './roleplay-mvu-schema-journal.js'
 import type {ForkAnchor,WorldlineMessageEdits} from './roleplay-worldline-types.js'
 import type {MvuInheritedMessageEditProtocol} from './roleplay-mvu-prefix-facts.js'
 import type {MvuEditInvalidation} from './roleplay-mvu-edit-facts.js'
-import {acceptedMvuDisplayUpdate,formatMvuDisplayUpdates} from './roleplay-mvu-display-facts.js'
+import {mvuSchemaGuest} from './tavern-mvu-schema-types.js'
+import {acceptedMvuDisplayUpdate,formatMvuDisplayUpdates,mvuStructuredProtocol,type MvuStructuredProtocol} from './roleplay-mvu-display-facts.js'
 import type {MvuAcceptedDisplayUpdate} from './roleplay-mvu-display-facts.js'
 import type {RoleplayInputStateOwner,RoleplayInputStateRead} from './roleplay-input-state.js'
 import type {RoleplayMvuScopeStoreV2} from './roleplay-mvu-scope-store-v2.js'
@@ -172,7 +174,6 @@ import {createMvuScopeProjectionV2} from './roleplay-mvu-scope-projection-v2.js'
 import type {MvuScopeProjectedMessageV2} from './roleplay-mvu-scope-projection-v2.js'
 import type {MvuScopeReadRefV2} from './tavern-mvu-scope-view-v2.js'
 import {validateMvuScopeObjectV2,createMvuScopeViewResolverV2} from './tavern-mvu-scope-view-v2.js'
-import type {MvuScopeReadMessageV2,MvuScopeReadViewV2,MvuScopeSourceIdentityV1} from './tavern-mvu-scope-read-types.js'
 import type {MvuPromptScopeReadDataV1,MvuSelectedPromptScopeDataV2} from './tavern-mvu-scope-read-types.js'
 import type {NativeMaterialSelectedBaseV1} from 'dsh-nexttavern-native-agent-loop'
 
@@ -184,24 +185,25 @@ export interface SchemaPromptScopeSelection {
    * own EJS publications. Schema consumes only this captured immutable cut. */
   ordinaryChat?:ReturnType<CanonicalAuthorChatStateV1['captureNamespaceV3']>
 }
-export interface SchemaPromptScopeCaptureV1 {
-  data:MvuPromptScopeReadDataV1
+interface SchemaPromptScopeCapture {
+  /** The same view supplies the current stat_data digest and the published
+   * scopes. Keep the live comparison outside the persisted read packet. */
+  readonly currentValuesSha256:string
   current():boolean
-  authorBrowserV3?:AuthorBrowserPreparationFactsV3
   ordinaryMessageView?():SchemaOrdinaryMessageViewV1
+}
+export interface SchemaPromptScopeCaptureV1 extends SchemaPromptScopeCapture {
+  data:MvuPromptScopeReadDataV1
+  authorBrowserV3?:AuthorBrowserPreparationFactsV3
 }
 export type SchemaOrdinaryMessageViewV1=AuthorMessageViewV1
-export interface SchemaPromptScopeCaptureV2 {
+export interface SchemaPromptScopeCaptureV2 extends SchemaPromptScopeCapture {
   data:MvuSelectedPromptScopeDataV2
-  current():boolean
-  ordinaryMessageView?():SchemaOrdinaryMessageViewV1
 }
-export interface SchemaPromptScopeCaptureV3 {
+export interface SchemaPromptScopeCaptureV3 extends SchemaPromptScopeCapture {
   data:import('./tavern-mvu-scope-read-types.js').MvuPromptVariableScopeDataV3
   messageAt(index:number):import('./tavern-mvu-scope-read-types.js').MvuScopedMessageV1|undefined
-  current():boolean
   authorBrowserV3?:AuthorBrowserPreparationFactsV3
-  ordinaryMessageView?():SchemaOrdinaryMessageViewV1
 }
 import type {ReaderDisplayScopes} from './roleplay-reader-display.js'
 import type {ReaderRegexDocumentReadFactsV1,ReaderRegexDocumentSnapshotV1} from './reader-regex-document-types.mjs'
@@ -273,6 +275,7 @@ export interface SettledStoryMessage {
   eventSha256:string
 }
 export interface SchemaSettledStoryMessagesCapture {
+  protocolAt(seq:number):MvuStructuredProtocol|undefined
   read(target:{seq:number;messageId:string;versionSha256:string}):SettledStoryMessage|undefined
   current():boolean
   hasValues:boolean
@@ -317,6 +320,7 @@ interface History<Ready extends JournalRead=JournalRead> {
 }
 interface ScopeFacts {
   /** The original numerical publication, independent of later inheritance cuts. */
+  readonly openingSeq:number
   readonly openingEndSeq:number
   chat:MvuScopeVariablesV1
   messages:ReadonlyMap<string,MvuScopeVariablesV1>
@@ -345,7 +349,7 @@ interface StoredOrdinaryScopeFacts {
   references:readonly (readonly [string,StoredOrdinaryScopeBases])[]
 }
 export interface MvuSchemaPublishedRootProjectionV2 {
-  scopes:Omit<ScopeFacts,'openingEndSeq'|'previous'|'publishedMessages'|'messages'|'ordinary'>&{
+  scopes:Omit<ScopeFacts,'openingSeq'|'openingEndSeq'|'previous'|'publishedMessages'|'messages'|'ordinary'>&{
     messages:readonly (readonly [string,MvuScopeVariablesV1])[];ordinary?:StoredOrdinaryScopeFacts
   }
   ordinaryCursor?:StoredOrdinaryScopeFacts
@@ -374,6 +378,7 @@ interface AuthorReadMessageProjection {
   readonly messages:readonly BrowserChatMessageSnapshotV1[]
   readonly scoped:readonly MvuScopedMessageV1[]
   opening?:AuthorPromptOpeningFactsV1
+  ordinaryTargetSetIdentity?:string
 }
 interface ScopeResumeAnchor {
   reference:MvuScopeReadRefV2
@@ -486,6 +491,24 @@ function suffixHead(event:SuffixEvent) {
 function manualChatAtBase(chat:MvuScopeVariablesV1,base:MvuSchemaNumericalSnapshotV2):boolean {
   return chat.kind==='available'&&chat.provenance.kind==='published-state'
     &&chat.provenance.state.kind==='manual'&&chat.provenance.state.revision===base.revision
+}
+// A message-only operation changes its own numerical snapshot, including
+// stat_data. It cannot advance the chat scope used by the next schema call.
+function publishedChatScope(event:HistoricalEvent,previous:MvuScopeVariablesV1,updateChat:boolean,
+  source:MvuScopeSourceIdentityV1,state:Omit<MvuScopeStateRefV1,'snapshotSha256'>):MvuScopeVariablesV1 {
+  const manual=isManualEvent(event)
+  if(!manual&&!updateChat)return previous
+  const prior=previous.kind==='available'?previous.variables:{}
+  let context:MvuJsonObject|undefined
+  if(isOpeningVariantEvent(event))context=event.context
+  else if(isManualRevision(event)&&event.outcome==='refused'&&event.plan.ordinaryScopes?.schemaVersion===2) {
+    // A refusal has no published scopes of its own. Rebind only the chat
+    // already at this base, never the numerical envelope of another target.
+    const {stat_data:_old,...retained}=prior
+    context=retained
+  }else context=numericalChatContext(event.ordinaryScopes,prior,event.context,
+    manual&&previous.kind==='available'&&previous.provenance.kind==='initialized-empty')
+  return context===undefined?previous:schemaScopePublished(schemaScopeOwner(source,'chat'),state,event.values,context)
 }
 const same=(a:unknown,b:unknown)=>a===b||schemaRecordSha256(a)===schemaRecordSha256(b)
 const openingPhaseCount=(plan:FrozenMvuOpeningInitializationV3)=>plan.phases.length
@@ -613,7 +636,7 @@ function ordinaryScopeIndex(initial?:NumericalOrdinaryScopeFacts,forkBases:reado
     through('logicalNativeCut' in event.plan?event.plan.logicalNativeCut:event.plan.initialCut.nativeCut)
     if(event.outcome==='refused'||!('ordinaryScopes' in event)||!event.ordinaryScopes)return facts
     const publication=event.ordinaryScopes,variables={...event.context,stat_data:event.values}
-    if(publication.schemaVersion!==1)fail('MVU_ORDINARY_SCOPE_VERSION_UNSUPPORTED')
+    if(publication.schemaVersion!==1&&publication.schemaVersion!==2)fail('MVU_ORDINARY_SCOPE_VERSION_UNSUPPORTED')
     for(const scope of publication.scopes) {
       const key=ordinaryNamespaceKey(scope.namespace),previous=current.view().get(key)??emptyOrdinaryScopeBases
       // A child address may fence the ancestor raw root captured at its logical
@@ -1186,7 +1209,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       updateChat=schemaScopeConfiguration(snapshot,material).updateChat,
       chat=updateChat?schemaScopePublished(schemaScopeOwner(source,'chat'),stateRef,opening.plan.values,opening.plan.context)
         :load.scopeReadFrame!.scopes.chat
-    const scopes:ScopeFacts={chat,messages,openingEndSeq:native.turnEndSeq,
+    const scopes:ScopeFacts={chat,messages,openingSeq:native.assistantSeq,openingEndSeq:native.turnEndSeq,
       currentMessageCarrier:{kind:'message',ownerSessionId:seed.intent.sessionId,nativeSeq:seq,
         messageId:native.messageId,messageVersionSha256:versionSha256},
       owners:[{sessionId:seed.intent.sessionId,fromSeq:0,throughSeq:null}],
@@ -1195,7 +1218,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     // message hash and receipt's text hash with its display consumer.
     const display=includeDisplay
       ?acceptedMvuDisplayUpdate(seed.intent.sessionId,{seq,messageId:native.messageId,
-        versionSha256,narrativeSha256:native.renderedSha256},'mvu-196-d03'):undefined
+        versionSha256,narrativeSha256:native.renderedSha256},mvuStructuredProtocol(mvuSchemaGuest(opening.plan.server.libraries))):undefined
     return {scopes,displayUpdates:display?[display]:[],settledMessage:settledOpeningMessage(opening,
       {seq,messageId:native.messageId,versionSha256})}
   }
@@ -1245,7 +1268,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     const fork=deps.readOrdinaryScopeFork?.(seed.sessionId,subjectSessionId),
       ordinary=ordinaryScopeIndex(undefined,fork?.bases,{at:()=>[],resolveFork:(namespace,ref)=>
         birthScopeBases(fork?.birth,namespace,ref)??resolveOrdinaryScopeBases(namespace,ref)}).snapshot()
-    return {chat,ordinary,openingEndSeq:native.turnEndSeq,
+    return {chat,ordinary,openingSeq:native.assistantSeq,openingEndSeq:native.turnEndSeq,
       currentMessageCarrier:{kind:'message',ownerSessionId:seed.sessionId,nativeSeq:native.assistantSeq,
         messageId:native.messageId,messageVersionSha256:versionSha256},
       messages:new Map([[schemaScopeMessageKey(seed.sessionId,native.assistantSeq,native.messageId,versionSha256),values]]),
@@ -1347,6 +1370,8 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       ||prefix!==saved.nativePrefixSha256)fail('OPENING_VARIANT_NATIVE_UNPROVEN')
   }
   function verifyStoryBrowserJournal(event:HistoricalEvent,ready:JournalRead):void {
+    if('candidate' in event.plan&&event.plan.candidate.kind!==mvuSchemaGuest(identityTuple(ready).libraries))
+      fail('SCHEMA_IMPLEMENTATION_CHANGED')
     if(!('browser' in event)||!event.browser)return
     const entries=ready.entries??ready.steps
     for(const hook of event.browser.hooks) {
@@ -2125,7 +2150,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
         eventRecordSha256=schemaRecordSha256(event)
         const stateRef={kind:manual?'manual' as const:'story' as const,ownerSessionId:sid,
           recordKey:key,recordSha256:eventRecordSha256,valuesSha256:event.valuesSha256,revision:state.revision}
-        if(manual||scopeSeed.updateChat)chat=schemaScopePublished(schemaScopeOwner(source,'chat'),stateRef,event.values,event.context)
+        chat=publishedChatScope(event,chat!,scopeSeed.updateChat,source,stateRef)
         const target=publishedMessageTarget(scopeSeed,event)
         if(target&&event.outcome!=='refused') {
           const variables=schemaScopePublished(schemaScopeOwner(source,'message',target.messageId,sid),stateRef,event.values,event.context),
@@ -2187,7 +2212,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       }
       if(displayUpdates&&!isManualEvent(event)
         &&event.outcome!=='refused') {
-        const item=acceptedMvuDisplayUpdate(sid,event.plan.canonical,'mvu-196-d03')
+        const item=acceptedMvuDisplayUpdate(sid,event.plan.canonical,mvuStructuredProtocol(event.plan.candidate.kind))
         if(item)displayUpdates.push(item)
       }
     }
@@ -2533,7 +2558,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       const source=schemaScopeSource(plan.currentFrame.snapshot),manual=isManualEvent(event),
         stateRef={kind:manual?'manual' as const:'story' as const,ownerSessionId:sid,recordKey:row.key,
           recordSha256:schemaRecordSha256(event),valuesSha256:event.valuesSha256,revision:state.revision},
-        chat=manual||readScopes.updateChat?schemaScopePublished(schemaScopeOwner(source,'chat'),stateRef,event.values,event.context):readScopes.chat
+        chat=publishedChatScope(event,readScopes.chat,readScopes.updateChat,source,stateRef)
       const changed:number[]=[]
       const target=publishedMessageTarget(readScopes,event)
       if(target) {
@@ -2549,7 +2574,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     const through=cursor.keys.length
     let keys:readonly string[]|undefined
     const display=event.encoding==='native-mvu-schema-story-event-v2'&&event.outcome!=='refused'
-      ?acceptedMvuDisplayUpdate(sid,event.plan.canonical,'mvu-196-d03'):undefined
+      ?acceptedMvuDisplayUpdate(sid,event.plan.canonical,mvuStructuredProtocol(event.plan.candidate.kind)):undefined
     for(const step of ready.steps.range(ordinal,ordinal+mvuSchemaStoryExecutionPhases(event).length)) {
       cursor.diagnostics.push(...commandDiagnosticsForStep(step))
     }
@@ -3211,7 +3236,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
         [key,{...scope,keys:[...scope.keys]}] as const)
       return {...facts,namespaces:[...facts.namespaces],current:store(facts.current),references:store(facts.references)}
     }
-    const {openingEndSeq:_end,previous:_previous,publishedMessages:_changed,messages,ordinary,...scopes}=checked.scopes
+    const {openingSeq:_opening,openingEndSeq:_end,previous:_previous,publishedMessages:_changed,messages,ordinary,...scopes}=checked.scopes
     return {scopes:{...scopes,messages:[...messages],ordinary:storeOrdinary(ordinary)},
       ordinaryCursor:checked.ordinaryCursor===ordinary?undefined:storeOrdinary(checked.ordinaryCursor),
       displayUpdates:checked.displayUpdates,lastTaskResultCanonicalSeq:checked.lastTaskResultCanonicalSeq,
@@ -3243,8 +3268,9 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
           [key,{...scope,keys:new Map(scope.keys)}]))
         return {...facts,namespaces:new Map(facts.namespaces),current:restore(facts.current),references:restore(facts.references)}
       }
-      const ordinary=restoreOrdinary(saved.scopes.ordinary),scopes:ScopeFacts={...saved.scopes,
-        openingEndSeq:schemaOpeningNativeAnchor(root.native).turnEndSeq,messages:new Map(saved.scopes.messages),ordinary}
+      const ordinary=restoreOrdinary(saved.scopes.ordinary),opening=schemaOpeningNativeAnchor(root.native),
+        scopes:ScopeFacts={...saved.scopes,openingSeq:opening.assistantSeq,openingEndSeq:opening.turnEndSeq,
+          messages:new Map(saved.scopes.messages),ordinary}
       recoveredPrefixes.set(ready,{original,verifiedPrefix:prefix,scopes,
         ordinaryCursor:saved.ordinaryCursor?restoreOrdinary(saved.ordinaryCursor):ordinary,
         displayUpdates:saved.displayUpdates,resolvedEdits:new Set(),userEditAuthorizations:new Map(),
@@ -3725,7 +3751,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       const readScopes={...facts,messages,currentMessageCarrier:null,
         ordinary:ordinary.advance(event,{key:stateRef.recordKey,sha256:stateRef.recordSha256}),
         chat:event.outcome==='refused'&&!manualChatAtBase(facts.chat,event.plan.base)?facts.chat
-          :schemaScopePublished(schemaScopeOwner(source,'chat'),stateRef,event.values,event.context)}
+          :publishedChatScope(event,facts.chat,facts.updateChat,source,stateRef)}
       const next={...history,snapshot:state,readScopes}
       if(history.inheritedReady)Object.defineProperty(next,'inheritedReady',{value:history.inheritedReady})
       return next
@@ -3739,8 +3765,8 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     messages.set(schemaScopeMessageKey(messageOwner,canonical.seq,canonical.messageId,canonical.versionSha256),
       schemaScopePublished(schemaScopeOwner(source,'message',canonical.messageId,event.sessionId),stateRef,event.values,event.context))
     const next={...history,snapshot:state,readScopes:{...facts,messages,currentMessageCarrier:null,
-      ordinary:ordinary.advance(event,{key:stateRef.recordKey,sha256:stateRef.recordSha256}),chat:facts.updateChat
-      ?schemaScopePublished(schemaScopeOwner(source,'chat'),stateRef,event.values,event.context):facts.chat}}
+      ordinary:ordinary.advance(event,{key:stateRef.recordKey,sha256:stateRef.recordSha256}),
+      chat:publishedChatScope(event,facts.chat,facts.updateChat,source,stateRef)}}
     if(history.inheritedReady)Object.defineProperty(next,'inheritedReady',{value:history.inheritedReady})
     return next
   }
@@ -4189,17 +4215,26 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
             const scopeReadFrame=scopeFrameAt(owner?.basis.readScopes??basis.readScopes!,prior.original,frame,cut,nativeEvents,
               original.plan.initialCut.nativeCut,projection)
             const readScopes=owner?.basis.readScopes??basis.readScopes!,
-              target=original.encoding==='native-mvu-schema-player-event-v1'?original.plan.operation.request.target??null
+              isPlayer=original.encoding==='native-mvu-schema-player-event-v1',
+              target=isPlayer?original.plan.operation.request.target??null
                 :{kind:'message' as const,ownerSessionId:scopeOwnerForSeq(readScopes,original.plan.canonical.seq),
                   nativeSeq:original.plan.canonical.seq,messageId:original.plan.canonical.messageId,
                   messageVersionSha256:canonical[index]!.versionSha256},
-              writes:AuthorNativeMvuContextWritesV1=original.encoding==='native-mvu-schema-player-event-v1'
-                &&original.plan.operation.request.action==='replace-envelope'?{schemaVersion:1,kind:'replace'}
-                  :{schemaVersion:1,kind:'keys',keys:['stat_data']},
+              writes:AuthorNativeMvuContextWritesV1=isPlayer&&original.plan.operation.request.action==='replace-envelope'
+                ?{schemaVersion:1,kind:'replace'}
+                :{schemaVersion:1,kind:'keys',keys:['stat_data']},
+              // A rejected edit has no publication. The immutable player
+              // operation still records the intended destinations and version.
+              originalScopes=isPlayer?original.plan.operation.ordinaryScopes:original.ordinaryScopes,
+              // Correcting a refused Story creates its first publication. Use
+              // today's default. Only a prior legacy publication implies v1.
+              publicationVersion=!isPlayer&&original.outcome==='refused'?undefined:originalScopes?.schemaVersion??1,
+              writesChat=isPlayer
+                ?!originalScopes||originalScopes.scopes.some(scope=>!scope.namespace.target)
+                :readScopes.updateChat,
               ordinaryScopes=ordinaryPublicationAt({session,frame,history:{original:prior.original,snapshot:base,readScopes}},
-                target,writes,original.encoding==='native-mvu-schema-player-event-v1'||readScopes.updateChat===true,
-                original.plan.initialCut.nativeCut)
-            if(original.encoding==='native-mvu-schema-player-event-v1') {
+                target,writes,writesChat,original.plan.initialCut.nativeCut,publicationVersion)
+            if(isPlayer) {
               const {planSha256:_oldPlayer,scopeReadRef:_scopeReadRef,...originalPlayerPlan}=
                 original.plan as typeof original.plan&{scopeReadRef?:MvuScopeReadRefV2}
               plan=validateMvuSchemaPlayerRevisionPlan(sealMvuSchemaStoryFact({...originalPlayerPlan,
@@ -4211,7 +4246,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
                 ...ordinaryScopes?{ordinaryScopes}:{}},'planSha256'))
             }else {
               const {planSha256:_planSha256,schemaVersion:_schemaVersion,encoding:_encoding,
-                scopeReadRef:_scopeReadRef,candidate:_candidate,selectors:_selectors,randomSeed:_randomSeed,
+                scopeReadRef:_scopeReadRef,selectors:_selectors,randomSeed:_randomSeed,
                 maintenance:_maintenance,executionStart:_executionStart,
                 ...originalPlan}=original.plan
               const taskEdit=next.schemaVersion===4?next.taskEdits.find(item=>item.index===index)?.selection:undefined,
@@ -4646,8 +4681,24 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
   function currentStoryBlockCode(view:View):string|undefined {
     return settledStoryTextBlockCode(view.session,view.history,latestCompletedStory(view.session))
   }
+  /** A failed presentation has no writable view. A variant still owns its donor
+   * epoch; a derived branch may borrow only its already recovered genesis. */
+  function branchDisplayProtocol(sid:string):MvuStructuredProtocol|undefined {
+    if(deps.branch.get(openingVariantActivationSeedKey(sid))!==undefined) {
+      try {
+        const activation=openingArchivesFor(sid).readSeed(sid)
+        if(activation)return mvuStructuredProtocol(mvuSchemaGuest(schemaEpochExecution(activation.donor.epoch).program.libraries))
+      }catch {return undefined}
+      return
+    }
+    const captured=deps.inputState.reuseSource<{genesis:MvuSchemaDerivedGenesis}|undefined>(
+      sid,'schema-derived-genesis',()=>true)
+    const original=captured?.data?.genesis.original
+    return original?mvuStructuredProtocol(mvuSchemaGuest(schemaOriginalCompilationInput(original).libraries)):undefined
+  }
   function readSchemaObservation(sid:string):{snapshot:MvuSchemaNumericalSnapshotV2;
     displayUpdates:readonly MvuAcceptedDisplayUpdate[];
+    displayProtocol:MvuStructuredProtocol;
     hasFinalizedMessages?:boolean;
     storyTextBlockCode?:string;
     lastTaskResultCanonicalSeq?:number;
@@ -4659,6 +4710,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       storyTextBlockCode=currentStoryBlockCode(view!)
     const unavailableExternalAddons=program?.executionPlan.scripts.filter(row=>row.disposition==='external-addon-unavailable')
     return {snapshot:structuredClone(history.snapshot),displayUpdates:history.displayUpdates??[],
+      displayProtocol:mvuStructuredProtocol(mvuSchemaGuest(identityTuple(history.ready).libraries)),
       hasFinalizedMessages:(history.settledMessages?.size??0)>0,
       ...storyTextBlockCode?{storyTextBlockCode}:{},
       ...history.lastTaskResultCanonicalSeq!==undefined?{lastTaskResultCanonicalSeq:history.lastTaskResultCanonicalSeq}:{},
@@ -4726,6 +4778,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     }
     return {source,bindings,versionSha256:recordSha256({source,state:view.history.snapshot.stateSnapshotSha256,
       scopes:bindings.map(({scope,ownerId,versionSha256,valuesSha256})=>({scope,ownerId,versionSha256,valuesSha256}))}),
+      displayProtocol:mvuStructuredProtocol(mvuSchemaGuest(identityTuple(view.history.ready).libraries)),
       displayUpdates:view.history.displayUpdates??[]}
   }
   function capturePromptScopes(sid:string):SchemaPromptScopeCaptureV1|undefined
@@ -4738,7 +4791,8 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     if(selection&&(!hasHelper||selection.purpose==='prompt-variable-selection-v3')) {
       const cut=deps.inputState.nativeHistory?.cut?.<SessionEvent>(view.session),projections=deps.projections?.()
       if(cut?.source==='native'&&projections) {
-        const source=schemaScopeSource(view.frame.snapshot),basis=Object.freeze({schemaVersion:1 as const,
+        const currentValuesSha256=view.history.snapshot.valuesSha256,
+          source=schemaScopeSource(view.frame.snapshot),basis=Object.freeze({schemaVersion:1 as const,
           encoding:'native-mvu-prompt-scope-read-basis-v1' as const,authority:'consumer-data-only' as const,
           sessionId:sid,sourceSnapshotSha256:view.frame.snapshotSha256,materialSha256:view.frame.materialSha256,
           numericalSnapshotSha256:view.history.snapshot.stateSnapshotSha256,nativeCut:cut.length,
@@ -4759,10 +4813,11 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
           const {messages:_messages,readDataSha256:_sha,...body}=selectedData,
             small={...body,schemaVersion:3 as const,encoding:'native-mvu-prompt-variable-scope-data-v3' as const},
             data=Object.freeze({...small,readDataSha256:recordSha256(small)})
-          return {...full,data,messageAt:point,current:()=>current()&&(!full||full.current()),
+          return {...full,data,currentValuesSha256,messageAt:point,current:()=>current()&&(!full||full.current()),
             ordinaryMessageView:full?.ordinaryMessageView??lazyOrdinaryMessageView(view,facts,source,cut,basis.nativePrefixSha256,selection.ordinaryChat)}
         }
-        return {data:selectedData,current,ordinaryMessageView:lazyOrdinaryMessageView(view,facts,source,cut,basis.nativePrefixSha256,selection.ordinaryChat)}
+        return {data:selectedData,currentValuesSha256,current,
+          ordinaryMessageView:lazyOrdinaryMessageView(view,facts,source,cut,basis.nativePrefixSha256,selection.ordinaryChat)}
       }
     }
     return captureFullPromptScopes(view,selection!==undefined,selection?.ordinaryChat)
@@ -4794,10 +4849,10 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     let ordinary:ReturnType<typeof captureOrdinaryChat>|undefined
     const current=()=>viewCurrent(view)&&ordinary?.current?.()!==false
     if(!current())return undefined
-    const native=browserPromptProgram(view)
+    const native=browserPromptProgram(view),currentValuesSha256=view.history.snapshot.valuesSha256
     const ordinaryMessageView=lazyOrdinaryMessageView(view,facts,source,
       cut??sessionHistoryCut<SessionEvent>(view.session),frame.frameSha256,ordinaryChat)
-    if(!native)return {data,current,ordinaryMessageView}
+    if(!native)return {data,current,currentValuesSha256,ordinaryMessageView}
     // Every helper callback consumes the same actual opening and ordinary
     // namespace cut. Its browser registry decides which events are registered.
     // Generation callbacks retain this exact read after completion. Include
@@ -4816,7 +4871,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
         persona:{name:context.user,...context.user_gender!==undefined?{gender:context.user_gender}:{},avatar:null},
         ordinaryChat:ordinary.data.ordinaryChat,ordinaryMessages:ordinary.data.ordinaryMessages}
     if(!current())return undefined
-    return {data,current,authorBrowserV3,ordinaryMessageView}
+    return {data,current,currentValuesSha256,authorBrowserV3,ordinaryMessageView}
   }
   function lazyOrdinaryMessageView(view:View,facts:ScopeFacts,source:ReturnType<typeof schemaScopeSource>,
     cut:SessionHistoryCut<SessionEvent>,targetSetIdentity:string,ordinaryChat?:SchemaPromptScopeSelection['ordinaryChat']) {
@@ -4983,7 +5038,8 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
   function ordinaryPublicationAt(view:{session:{id:string};frame:SchemaStorySourceFrame;
     history:Pick<History,'original'|'snapshot'|'readScopes'>},
     target:MvuMessageTargetV1|null,
-    writes:AuthorNativeMvuContextWritesV1,updateChat:boolean,logicalNativeCut?:number):NumericalOrdinaryPublicationV1|undefined {
+    writes:AuthorNativeMvuContextWritesV1,updateChat:boolean,logicalNativeCut?:number,
+    schemaVersion:NumericalOrdinaryPublication['schemaVersion']=2):NumericalOrdinaryPublication|undefined {
     const state=deps.authorChat,source=deps.captureOrdinaryChatNamespace?.(view.session.id)
     if(!state||!source)return
     if(!source.current())fail('AUTHOR_CHAT_BINDING_CHANGED')
@@ -5003,7 +5059,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
         nativeSeq:target.nativeSeq,messageId:target.messageId,variant}}})
     }
     const current=view.history.readScopes?.ordinary?.current
-    return {schemaVersion:1,scopes:namespaces.map(namespace=>({namespace,
+    return {schemaVersion,scopes:namespaces.map(namespace=>({namespace,
       previous:current?.get(ordinaryNamespaceKey(namespace))?.ref??null,
       fenceRoot:logicalNativeCut===undefined?state.captureNamespaceRootV3(namespace)
         :state.captureNamespaceRootAtNativeCut(namespace,{session:view.session,length:logicalNativeCut}),kind:writes.kind,
@@ -5038,12 +5094,12 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       currentMessageCarrier:currentPlayerCarrier(view),
       ordinaryPublication:(request:Pick<import('./roleplay-mvu-player-types.js').MvuPlayerEditRequest,'action'|'target'>)=>
         ordinaryPublicationAt(view,request.target??null,request.action==='replace-envelope'
-          ?{schemaVersion:1,kind:'replace'}:{schemaVersion:1,kind:'keys',keys:['stat_data']},true),
+          ?{schemaVersion:1,kind:'replace'}:{schemaVersion:1,kind:'keys',keys:['stat_data']},!request.target),
       // The Player owner already guards the numerical head, Source and Native
       // frontier. Reading that same numerical basis through ordinary scopes
       // would encounter this operation's own pending marker. Only the actual
       // ordinary contribution roots can independently revoke these fences.
-      ordinaryPublicationCurrent:(publication:NumericalOrdinaryPublicationV1)=>
+      ordinaryPublicationCurrent:(publication:NumericalOrdinaryPublication)=>
         publication.scopes.every(scope=>same(deps.authorChat!.captureNamespaceRootV3(scope.namespace),scope.fenceRoot)),
       frame:view.frame,inheritedCut:view.history.inheritedCut,
       scopeReadRef:(cut:SourceNativeCutFacts)=>{
@@ -5170,9 +5226,14 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     const original=view.history.original,activation=view.history.snapshot.root.activation?.eventSha256,
       projection:AuthorReadMessageProjection={session:view.session,realm:original.realmEpoch,original,activation,
       sourceRecordSessionId:source.sourceRecordSessionId,importId:source.importId,facts,
-      canonical:{owner:canonical.owner,nativeCut:canonical.view.nativeCut},rows,messages,scoped,
-      ...!cold&&!canonical.changes.length&&previous?.original===original&&previous.activation===activation
-        ?{opening:previous.opening}:{}}
+      canonical:{owner:canonical.owner,nativeCut:canonical.view.nativeCut},rows,messages,scoped}
+    if(!cold&&!canonical.changes.length&&previous?.original===original&&previous.activation===activation) {
+      projection.opening=previous.opening
+      // A chat root advances the Native cut without changing message addresses.
+      // The ordinary reader keys variants separately and tracks each root.
+      if(previous.messages===messages&&previous.facts.owners===facts.owners)
+        projection.ordinaryTargetSetIdentity=previous.ordinaryTargetSetIdentity
+    }
     authorReadMessages.set(sid,projection)
     return {canonical,projection,previousCanonical:previous?.canonical}
   }
@@ -5214,7 +5275,8 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     }
     const current=()=>ownerCurrent()&&deps.source.frameCurrent(original,frame)
     if(!current())fail('SCHEMA_BROWSER_FACTS_CHANGED')
-    const opening=projection.opening??=captureAuthorOpening(view,scopeFrame,seq=>events[seq])
+    const opening=projection.opening??=captureAuthorOpening(view,scopeFrame,seq=>events[seq]),
+      ordinaryTargetSetIdentity=projection.ordinaryTargetSetIdentity??=scopeFrame.frameSha256
     // Match the generation capture's opening-zero author history. Native
     // import dialogue remains in its own scope frame, outside this projection.
     const start=messages.findIndex(message=>message.messageId===opening.messageId)
@@ -5249,7 +5311,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       return row
     })
     const context=frame.material.openingContext as {user:string;user_gender?:string},
-      ordinary=captureOrdinaryChat(sid,undefined,capturedMessages,opening,seq=>scopeOwnerForSeq(facts,seq),scopeFrame.frameSha256),
+      ordinary=captureOrdinaryChat(sid,undefined,capturedMessages,opening,seq=>scopeOwnerForSeq(facts,seq),ordinaryTargetSetIdentity),
       ordinaryFor=authorOrdinaryMessageSelectionV1(ordinary.data.ordinaryMessages,opening),
       ordinaryCapturedMessages=capturedMessages.map(row=>{const own=ordinaryFor(row);return own?{...row,ordinary:own}:row})
     // This is the currently selected import's decoded Native DATA, already
@@ -5322,10 +5384,11 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
         current:()=>current()&&read.current?.()!==false,
         captureOrdinarySuccessor:()=>{
           if(!current())return undefined
-          // This independent writer has a real ACK while the numerical hook's
-          // journal pair is still open. Refresh only its current namespace DATA;
-          // the accepted numerical state and message cut above remain exact.
-          const next=captureOrdinaryChat(sid,undefined,capturedMessages,opening,seq=>scopeOwnerForSeq(facts,seq),scopeFrame.frameSha256)
+          // A committed ordinary root advances the Native cut used by the
+          // next numerical edit. An active Story hook still owns an open
+          // journal pair and must retain its accepted numerical/message cut.
+          if(session.seq!==basis.nativeCut&&!owners.has(sid))return captureAuthorReadFacts(sid,false)
+          const next=captureOrdinaryChat(sid,undefined,capturedMessages,opening,seq=>scopeOwnerForSeq(facts,seq),ordinaryTargetSetIdentity)
           return next.current?.()!==false?capture(next):undefined
         },
       })
@@ -5425,7 +5488,8 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     // Preparation may await the next Reader poll. Fill this owned payload only
     // once the dispatch lease is held, so callbacks read the same ordinary cut
     // recorded by their durable dispatch without holding Source while waiting.
-    const payload:{readVariables?:AuthorNativeMvuHookReadVariablesV1}={...request.payload}
+    const payload:{readVariables?:AuthorNativeMvuHookReadVariablesV1;
+      context?:Extract<AuthorNativeMvuHookRequest,{stage:'before-message-update'}>['payload']['context']}={...request.payload}
     request={...request,payload} as AuthorNativeMvuHookRequest
     const signal=AbortSignal.any([owner.view.signal,owner.abort.signal]),session=owner.view.session as Session
     return executeRoleplayMvuBrowserHook(request,{
@@ -5452,6 +5516,15 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
             ...appliedWrites?{appliedWrites}:{}}
         }
         if(request.stage==='before-message-update') {
+          if('candidate' in plan&&plan.candidate.kind==='mvu-201') {
+            // Author chat starts with the selected opening. Native import dialogue
+            // precedes it and journal markers have no position in that chat.
+            const cut=deps.inputState.nativeHistory!.cut!<SessionEvent>(session)
+            const selected=readTavernCanonicalChatChangesV1(session.id,cut,deps.projections!())
+            const opening=selected.position(owner.readScopes!.openingSeq),current=selected.position(plan.canonical.seq)
+            if(opening===undefined||current===undefined||current<=opening)fail('SCHEMA_SCOPE_MESSAGE_UNPROVEN')
+            payload.context={...request.payload.context,message_id:current-opening,swipe_id:0}
+          }
           const live=owner.lastLive
           if(!live)fail('SCHEMA_STORY_EXECUTION_UNPROVEN')
           owner.associations.pop()
@@ -5655,6 +5728,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       const plan=transaction.makePlan(scope,canonical,start.base,start.currentFrame,start.realmEpoch,
         start.programSha256,start.initialCut,start.clockEpochMs,4,undefined,
         {epoch:start.epoch,serverProgramSha256:start.serverProgramSha256,
+          guest:mvuSchemaGuest(schemaOriginalCompilationInput(owner.original).libraries),
           ...start.errorPolicy?{errorPolicy:start.errorPolicy}:{}},maintenance,start.scopeReadRef,
         {ref:reference,start})
       // Native has now supplied its real completed receipt. The running turn's
@@ -5695,7 +5769,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       const makePlan=(reference?:MvuScopeReadRefV2)=>transaction.makePlan(scope,canonical,base,frame,
         history.original.realmEpoch,schemaOriginalProgramSha256(history.original),
         initialCut,events.at(scope.receipt.turnEndSeq)!.time,4,undefined,
-        {epoch:ready.epochRef,
+        {epoch:ready.epochRef,guest:mvuSchemaGuest(ready.epoch.server.executor.libraries),
           serverProgramSha256:ready.epoch.program.serverProgram!.programSha256,
           ...errorPolicy!=='atomic-refusal'?{errorPolicy}:{}},undefined,reference)
       if(owners.has(sid))fail('SCHEMA_STORY_OWNER_EXISTS')
@@ -5799,6 +5873,9 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     if(session.inheritedEventCount&&(inherited||deps.derivedRequired?.(sid))
       &&(!inherited||inherited.inheritedCut.nativeCut!==session.inheritedEventCount||!recovered))
       fail('SCHEMA_DERIVED_GENESIS_UNPROVEN')
+    // A historical cut can span several imports. Collect each protocol while
+    // its existing publication owner visits the row, including bodies with no hook.
+    const protocols=new Map<number,MvuStructuredProtocol>()
     const index=new Map(recovered?.settledMessages),closed=new Set<string>(),
       inventory=deps.inputState.readDataInventory(()=>eventRows(sid,nativeCut)),
       realms=new Set(inventory.map(row=>row.event.plan.realmEpoch)),
@@ -5821,6 +5898,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     const accept=(event:OriginalStoryEvent|SuffixEvent)=>{
       if(isManualRevision(event))return
       const target=event.plan.canonical
+      protocols.set(target.seq,mvuStructuredProtocol(event.plan.candidate.kind))
       closed.add(settledMessageKey({seq:target.seq,messageId:target.messageId,versionSha256:target.versionSha256}))
       const body=settledStoryMessage(event)
       if(body)index.set(settledMessageKey(body.target),body)
@@ -5878,6 +5956,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       const native=activation.seed.event.native,target={seq:native.assistantSeq,messageId:native.messageId,
         versionSha256:recordSha256(activation.message.data.message)},key=settledMessageKey(target)
       closed.add(key)
+      protocols.set(target.seq,mvuStructuredProtocol(mvuSchemaGuest(schemaOriginalCompilationInput(activation.original).libraries)))
       index.set(key,{target,message_content:activation.packet.renderedText,eventSha256:activation.seed.event.eventSha256})
       floor??=native.assistantSeq
     }
@@ -5890,6 +5969,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       const target={seq:anchor.assistantSeq,messageId:anchor.messageId,versionSha256:recordSha256(message.data.message)},
         key=settledMessageKey(target)
       closed.add(key)
+      protocols.set(target.seq,mvuStructuredProtocol(mvuSchemaGuest(root.event.plan.server.libraries)))
       index.set(key,settledOpeningMessage(root.event,target))
     }
     if(floor===undefined&&candidates.size) {
@@ -5915,11 +5995,20 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
         fail(completion.code??(completion.status==='pending'?'SCHEMA_STORY_TERMINAL_PENDING':'SCHEMA_STORY_TERMINAL_UNRESOLVED'))
       fail('SCHEMA_STORY_TERMINAL_UNRESOLVED')
     }
-    return index
+    // Recovery checks every inherited generation against the same original
+    // and epoch. Its scanner cannot describe Native rows before that opening.
+    const inheritedProtocol=recovered?mvuStructuredProtocol(mvuSchemaGuest(schemaOriginalCompilationInput(recovered.original).libraries)):undefined
+    const inheritedStart=recovered?.scopes?.openingSeq??session.inheritedEventCount
+    return {index,protocolAt:(seq:number)=>protocols.get(seq)
+      ??(seq>=inheritedStart&&seq<session.inheritedEventCount?inheritedProtocol:undefined)}
   }
   function capturePublishedStoryText(session:Session,nativeCut:number) {
     return deps.inputState.captureHistoricalFacts(session.id,`published-story-text:${nativeCut}`,
       ()=>publishedStoryText(session,nativeCut))
+  }
+  function protocolForHistory(history:History,past?:{protocolAt(seq:number):MvuStructuredProtocol|undefined}) {
+    const start=history.readScopes?.openingSeq,protocol=mvuStructuredProtocol(mvuSchemaGuest(identityTuple(history.ready).libraries))
+    return (seq:number)=>start!==undefined&&seq>=start?protocol:past?.protocolAt(seq)
   }
   function captureStoryMessages(sessionId:string,selection?:{nativeCut:number;historical?:true},reader=false):SchemaSettledStoryMessagesCapture|undefined {
     const session=deps.session(sessionId)
@@ -5927,9 +6016,10 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     if(selection?.historical&&selection.nativeCut>=session.inheritedEventCount) {
       if(!Number.isSafeInteger(selection.nativeCut)||selection.nativeCut>actualNative(session).length)
         fail('SCHEMA_NATIVE_CUT_INVALID')
-      const read=capturePublishedStoryText(session,selection.nativeCut),index=read.data
-      if(!index)return
-      return {read:target=>settledTextAt(session,index,target,selection.nativeCut),hasValues:index.size>0,
+      const read=capturePublishedStoryText(session,selection.nativeCut)
+      if(!read.data)return
+      const {index,protocolAt}=read.data
+      return {protocolAt,read:target=>settledTextAt(session,index,target,selection.nativeCut),hasValues:index.size>0,
         current:()=>read.current()&&currentSession(session),stamp:index}
     }
     const known=views.get(sessionId),head=prefixInputs.status.get(mvuInitializationHeadKey(sessionId)) as {encoding?:string}|undefined
@@ -5942,7 +6032,8 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
         ()=>({history:factual(session,selection.nativeCut,true),last:latestCompletedStory(session,selection.nativeCut)})),
         index=read.data.history.settledMessages
       assertSettledStoryTextReady(session,read.data.history,read.data.last)
-      return {read:target=>settledTextAt(session,index,target,selection.nativeCut),hasValues:(index?.size??0)>0,
+      return {protocolAt:protocolForHistory(read.data.history),
+        read:target=>settledTextAt(session,index,target,selection.nativeCut),hasValues:(index?.size??0)>0,
         current:()=>read.current()&&currentSession(session),stamp:index??read.data}
     }
     let view=known
@@ -5952,13 +6043,14 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     }
     const selected=view,currentIndex=view.history.settledMessages,nativeCut=actualNative(session).length,
       pastCut=view.history.seed.kind==='opening'?schemaOpeningNativeAnchor(view.history.seed.native).turnStartSeq:0,
-      past=pastCut?capturePublishedStoryText(session,pastCut):undefined,pastIndex=past?.data,
+      past=pastCut?capturePublishedStoryText(session,pastCut):undefined,pastIndex=past?.data?.index,
       index=currentIndex&&pastIndex?{
         get:(key:string)=>currentIndex.get(key)??pastIndex.get(key),size:currentIndex.size+pastIndex.size,
       }:currentIndex??pastIndex
     const latest=latestCompletedStory(session),terminalCode=reader?settledStoryTextBlockCode(session,selected.history,latest):undefined
     if(!reader)assertSettledStoryTextReady(session,selected.history,latest)
-    return {read:target=>settledTextAt(session,index,target,nativeCut),hasValues:(index?.size??0)>0,
+    return {protocolAt:protocolForHistory(selected.history,past?.data),
+      read:target=>settledTextAt(session,index,target,nativeCut),hasValues:(index?.size??0)>0,
       ...reader?{diagnostic:(target:SettledStoryMessage['target'])=>latest&&target.seq===latest.row.seq
         &&target.messageId===latest.row.messageId&&target.versionSha256===latest.messageFacts?.messageVersionSha256
         ?terminalCode:undefined}:{},
@@ -6043,7 +6135,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
   const playerTables={branch:prefixInputs.branch,status:prefixInputs.status}
   return {playerTables,preflight,preflightPresentation,readCompletedOpening,adoptPublishedPlayer,captureAuthorDataPublicationBasis,
     captureOrdinaryScopeBases,resolveOrdinaryScopeBases,captureOrdinaryScopeFork,
-    observation,readSnapshot,readSchemaObservation,supportsMaintenance,checkTextEdit,
+    observation,readSnapshot,readSchemaObservation,branchDisplayProtocol,supportsMaintenance,checkTextEdit,
     taskEditFacts,requirePreparedSuffixRuntime,taskArtifact,taskEditResolved,
     readSchemaDisplayUpdates,captureReaderDisplayScopes,capturePromptScopes,requiresBrowserGeneration,
     captureBrowserFacts,captureReaderDocumentFacts,

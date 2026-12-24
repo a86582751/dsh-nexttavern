@@ -483,6 +483,10 @@ export function createRoleplayMvuSchemaPlayerCore(deps) {
             const block = busy(sid);
             if (block)
                 return response(request, block === 'MVU_PLAYER_BUSY' ? 'refused' : 'unknown', false, block);
+            // A caller with expired DATA can still recover an existing receipt.
+            // It cannot admit a new edit, so no write preflight is needed.
+            if (attachmentCurrent === false)
+                return response(request, 'refused', false, 'SCHEMA_PLAYER_PERMISSION_REVOKED');
             await deps.story.preflight(sid);
             // Read-only verification can await the worker. Recheck before the
             // synchronous reservation so two HTTP callers cannot replace a lease.

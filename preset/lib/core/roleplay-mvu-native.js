@@ -1,6 +1,6 @@
 // Generated from runtime/alpha3/src/core/roleplay-mvu-native.ts; edit the TypeScript source.
 import { recordSha256, sha256 } from './roleplay-data.js';
-import { sessionEvents } from './session-history.js';
+import { sessionEvents, sessionRecordPrefixSha256 } from './session-history.js';
 import { validatePromptTemplateOnlyOpeningIntentV6 } from './roleplay-prompt-template-only-data.js';
 import { verifyProgrammaticCardCopySpanV1 } from './roleplay-program-copy-span.js';
 const unknown = () => ({ status: 'unknown' });
@@ -144,13 +144,13 @@ export function createRoleplayMvuNative(deps) {
                 return unknown();
             if (row.schemaVersion === 6)
                 validatePromptTemplateOnlyOpeningIntentV6(row);
-            const events = observation?.events ?? sessionEvents(session), prefix = events.slice(0, cut.inheritedEventCount), surfaceNodes = observation?.surfaceNodes ?? session?.surface?.nodes, deleted = observation?.deletedMessageIds ?? (session ? deps.deletedMessageIds(session) : []);
+            const events = observation?.events ?? sessionEvents(session), surfaceNodes = observation?.surfaceNodes ?? session?.surface?.nodes, deleted = observation?.deletedMessageIds ?? (session ? deps.deletedMessageIds(session) : []);
             if (!integer(cut.inheritedEventCount) || cut.inheritedEventCount > events.length
-                || events.some((event, index) => event.seq !== index) || !observation && session?.seq !== undefined && session.seq !== events.length
-                || recordSha256(prefix) !== cut.childPrefixSha256 || cut.childPrefixSha256 !== cut.cut.prefixSha256
-                || receipt.turnEndSeq >= prefix.length)
+                || !observation && session?.seq !== undefined && session.seq !== events.length
+                || sessionRecordPrefixSha256(events, cut.inheritedEventCount) !== cut.childPrefixSha256
+                || cut.childPrefixSha256 !== cut.cut.prefixSha256 || receipt.turnEndSeq >= cut.inheritedEventCount)
                 return unknown();
-            const start = prefix[receipt.turnStartSeq], assistant = prefix[receipt.assistantSeq], end = prefix[receipt.turnEndSeq];
+            const start = events[receipt.turnStartSeq], assistant = events[receipt.assistantSeq], end = events[receipt.turnEndSeq];
             const expectedMarker = { schemaVersion: 1, operationId: row.operationId, messageId: row.messageId,
                 producer: 'dsh-nexttavern', origin: `card-opening:${row.source.importId}`, textSha256: row.renderedSha256 };
             const expectedSource = { kind: 'programmatic', schemaVersion: 1, producer: 'dsh-nexttavern',
@@ -163,10 +163,26 @@ export function createRoleplayMvuNative(deps) {
                 || end?.type !== 'turn/end' || end.data?.turn !== receipt.turn || !same(end.data?.reason, { kind: 'completed' })
                 || cut.openingEventSeq !== assistant.seq || cut.openingEventSha256 !== recordSha256(assistant)
                 || cut.originalMessageVersionSha256 !== receipt.messageVersion.eventSha256
-                || receipt.messageVersion.kind !== 'original' || receipt.messageVersion.eventSha256 !== recordSha256(assistant)
+                || receipt.messageVersion.kind !== 'original' || receipt.messageVersion.eventSha256 !== cut.openingEventSha256
                 || !(start.seq < assistant.seq && assistant.seq < end.seq))
                 return unknown();
-            const span = prefix.slice(start.seq, end.seq + 1), stepStarts = span.filter(event => event.type === 'step/start');
+            // The verified opening already accounts for the one allowed match.
+            // Detect duplicate identities in the same pass as the event sequence.
+            for (let index = 0; index < events.length; index++) {
+                const event = events[index];
+                if (event.seq !== index)
+                    return unknown();
+                if (event.type === 'turn/start' && index !== receipt.turnStartSeq) {
+                    const marker = programmaticOf(event);
+                    if (marker?.['operationId'] === row.operationId || marker?.['messageId'] === row.messageId
+                        || index < cut.inheritedEventCount && event.data?.turn === receipt.turn)
+                        return unknown();
+                }
+                if (event.type === 'assistant/message' && index !== receipt.assistantSeq
+                    && (event.data?.message?.id === row.messageId || sourceOf(event)?.['operationId'] === row.operationId))
+                    return unknown();
+            }
+            const span = events.slice(start.seq, end.seq + 1), stepStarts = span.filter(event => event.type === 'step/start');
             const stepEnds = span.filter(event => event.type === 'step/end'), stepStart = stepStarts[0], stepEnd = stepEnds[0];
             if (span.filter(event => event.type === 'turn/start').length !== 1 || span.filter(event => event.type === 'turn/end').length !== 1
                 || span.filter(event => event.type === 'assistant/message').length !== 1 || stepStarts.length !== 1 || stepEnds.length !== 1
@@ -174,11 +190,6 @@ export function createRoleplayMvuNative(deps) {
                 || stepStart.data?.step !== 1 || stepEnd.data?.step !== 1
                 || !(start.seq < stepStart.seq && stepStart.seq < assistant.seq && assistant.seq < stepEnd.seq && stepEnd.seq < end.seq)
                 || span.some(event => !['turn/start', 'step/start', 'system/message', 'assistant/message', 'step/end', 'turn/end'].includes(event.type))
-                || events.filter(event => event.type === 'turn/start' && (programmaticOf(event)?.['operationId'] === row.operationId
-                    || programmaticOf(event)?.['messageId'] === row.messageId)).length !== 1
-                || events.filter(event => event.type === 'assistant/message' && (event.data?.message?.id === row.messageId
-                    || sourceOf(event)?.['operationId'] === row.operationId)).length !== 1
-                || prefix.filter(event => event.type === 'turn/start' && event.data?.turn === receipt.turn).length !== 1
                 || !Array.isArray(surfaceNodes) || surfaceNodes.filter(seq => seq === assistant.seq).length !== 1
                 || deps.messageEdits.latest(events, assistant.seq) !== null || deleted.includes(row.messageId)
                 || (observation ? !same(observation.deriveEventMessage(assistant), message)
@@ -190,10 +201,5 @@ export function createRoleplayMvuNative(deps) {
             return unknown();
         }
     }
-    function readInheritedFrozen(input) {
-        if (!input?.sourceInheritance || !same(input.actualChildCut?.cut, input.sourceInheritance.nativeCut))
-            return unknown();
-        return readInheritedOpeningSpan(input);
-    }
-    return { read, current, verify, readInheritedFrozen, readInheritedOpeningSpan };
+    return { read, current, verify, readInheritedOpeningSpan };
 }

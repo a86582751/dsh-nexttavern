@@ -15,7 +15,7 @@ export interface MvuSchemaImplementationIdentity {
   implementationSha256:string
 }
 export interface MvuSchemaLibraryIdentity {
-  kind:'zod'|'lodash'|'mvu-196'
+  kind:keyof typeof MVU_SCHEMA_LIBRARY_PINS
   packageName:string
   version:string
   bundleSha256:string
@@ -26,8 +26,19 @@ export interface MvuSchemaLibraryBytes extends MvuSchemaLibraryIdentity {code:st
 export const MVU_SCHEMA_LIBRARY_PINS=Object.freeze({
   zod:{packageName:'zod',version:'4.4.3',globalName:'z'},
   lodash:{packageName:'lodash',version:'4.18.1',globalName:'_'},
+  'mvu-201':{packageName:'nexttavern-mvu-201-core',version:'0.201.0-008f1551',globalName:'NextTavernMvu201'},
   'mvu-196':{packageName:'nexttavern-mvu-196-core',version:'0.196.0-d03b7dc8',globalName:'NextTavernMvu196'},
 })
+/** The two computational guests occupy the same slot. Only zod and
+ * lodash can be bound as named imports in an author program. */
+export function schemaLibrarySlot({kind}:MvuSchemaLibraryIdentity) {
+  return kind==='mvu-196'||kind==='mvu-201'?'mvu':kind
+}
+export function mvuSchemaGuest(libraries:readonly MvuSchemaLibraryIdentity[]) {
+  const kind=libraries.find(library=>schemaLibrarySlot(library)==='mvu')?.kind
+  if(kind!=='mvu-196'&&kind!=='mvu-201')throw Error('SCHEMA_LIBRARY_UNAVAILABLE')
+  return kind
+}
 export interface MvuSchemaImportBinding {
   specifier:string
   kind:MvuSchemaDependencyKind

@@ -2,7 +2,7 @@
  * authority. Full AST plan recomputation remains in the bounded owned worker. */
 import {recordSha256} from './roleplay-data.js'
 import {cloneSchemaData, cloneSchemaEnvelopeV4, schemaRecordSha256, schemaTextSha256} from './tavern-mvu-schema-data.js'
-import {MVU_SCHEMA_BOUNDS} from './tavern-mvu-schema-types.js'
+import {MVU_SCHEMA_BOUNDS, MVU_SCHEMA_LIBRARY_PINS, schemaLibrarySlot} from './tavern-mvu-schema-types.js'
 import {PINNED_C_SCHEMA_IMPORT_POLICY_V1}
   from './tavern-mvu-schema-import-policy.js'
 import {FIXED_STATE_LOADER_POLICY_V1, FIXED_STATE_LOADER_POLICY_SHA256}
@@ -141,7 +141,7 @@ export function pinnedCSchemaImportBindingsV4(rawBridge: MvuSchemaImplementation
 
 function library(value: unknown): asserts value is MvuSchemaLibraryIdentity {
   exact(value, ['kind', 'packageName', 'version', 'bundleSha256', 'globalName'])
-  if (!['zod', 'lodash', 'mvu-196'].includes(String(value.kind)) || !text(value.packageName, 256)
+  if (!Object.hasOwn(MVU_SCHEMA_LIBRARY_PINS, String(value.kind)) || !text(value.packageName, 256)
     || !text(value.version, 128) || !hash(value.bundleSha256) || typeof value.globalName !== 'string'
     || !/^[A-Za-z_$][\w$]{0,127}$/.test(value.globalName)
     || ['__proto__', 'constructor', 'prototype'].includes(value.globalName)) fail('SCHEMA_V4_LIBRARY_INVALID')
@@ -385,8 +385,8 @@ function compilationCode(value: RecordData, compiled: boolean): void {
   const kinds = new Set<string>(), globals = new Set<string>(), libraries: MvuSchemaLibraryIdentity[] = []
   for (const item of value.libraries) {
     library(item)
-    if (kinds.has(item.kind) || globals.has(item.globalName)) fail('SCHEMA_V4_LIBRARY_DUPLICATE')
-    kinds.add(item.kind);globals.add(item.globalName);libraries.push(item)
+    if (kinds.has(schemaLibrarySlot(item)) || globals.has(item.globalName)) fail('SCHEMA_V4_LIBRARY_DUPLICATE')
+    kinds.add(schemaLibrarySlot(item));globals.add(item.globalName);libraries.push(item)
   }
   if (!Array.isArray(value.scripts) || compiled&&!value.scripts.length || value.scripts.length > MVU_SCHEMA_BOUNDS.scripts) {
     fail('SCHEMA_V4_SCRIPT_LIMIT')
@@ -458,8 +458,8 @@ export function validateOwnedMvuStateProgramV1(input:unknown):OwnedMvuStateProgr
   const kinds=new Set<string>(),globals=new Set<string>()
   for(const item of value.libraries) {
     library(item)
-    if(kinds.has(item.kind)||globals.has(item.globalName))fail('SCHEMA_V4_LIBRARY_DUPLICATE')
-    kinds.add(item.kind);globals.add(item.globalName)
+    if(kinds.has(schemaLibrarySlot(item))||globals.has(item.globalName))fail('SCHEMA_V4_LIBRARY_DUPLICATE')
+    kinds.add(schemaLibrarySlot(item));globals.add(item.globalName)
   }
   const plan=value.executionPlan
   exact(plan,['schemaVersion','encoding','numericalProfile','dependencyGroup','phaseAbi','errorPolicy',

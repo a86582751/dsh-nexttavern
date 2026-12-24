@@ -1,6 +1,8 @@
 import {recordSha256,sha256} from './roleplay-data.js'
 import {IMPORT_NORMALIZER} from './roleplay-import-record.js'
 import {eventsOf} from './roleplay-context.js'
+import {tavernSourcePreparedKeyV1} from './roleplay-storage.js'
+import type {TavernSourcePreparedV1} from './roleplay-tavern-source-inheritance-types.js'
 import {createRoleplayMvuSource} from './roleplay-mvu-source.js'
 import {createRoleplayMvuBasis} from './roleplay-mvu-basis.js'
 import {createRoleplayMvuNative} from './roleplay-mvu-native.js'
@@ -10,6 +12,8 @@ import {openingIntentKey,readRetainedPlainOpeningV4} from './roleplay-opening-se
 import {createRoleplayTavernLoreSourceV1} from './roleplay-tavern-lore-source.js'
 import {createRoleplayMvuSchemaCore} from './roleplay-mvu-schema-core.js'
 import {createRoleplayMvuSchemaOpening} from './roleplay-mvu-schema-opening.js'
+import {mvuStructuredProtocol,type MvuStructuredProtocol} from './roleplay-mvu-display-facts.js'
+import {mvuSchemaGuest} from './tavern-mvu-schema-types.js'
 import {createRoleplayMvuSchemaSource} from './roleplay-mvu-schema-source.js'
 import {createRoleplayMvuSchemaStoryCore} from './roleplay-mvu-schema-story-core.js'
 import {createRoleplayMvuSchemaPlayerCore} from './roleplay-mvu-schema-player-core.js'
@@ -42,8 +46,7 @@ import type {MvuNumericalAuthority,VerifiedMvuGenesis} from './roleplay-mvu-stat
 import type {MvuSchemaDerivedGenesis} from './roleplay-mvu-schema-derived-types.js'
 import {describeRoleplayInputSourceV1} from './roleplay-input-source-data.js'
 import {createRoleplayPromptTemplateOnlySourceV1} from './roleplay-prompt-template-only-source.js'
-import {createRoleplayPromptInheritedSourceV2,readPromptNonNumericalInventoryV2,
-  validatePromptInheritedSourceProofV2} from './roleplay-prompt-template-inherited-source.js'
+import {createRoleplayPromptInheritedSourceV2,readPromptNonNumericalInventoryV2} from './roleplay-prompt-template-inherited-source.js'
 import type {TavernLoreSourceDepsV1} from './roleplay-tavern-lore-source-types.js'
 import {PROMPT_TEMPLATE_ONLY_CODES_V1,clonePromptTemplateOnlyDataV1,freezePromptTemplateOnlyDataV1,
   validatePromptTemplateOnlyOpeningIntentV6,validatePromptTemplateOnlySourceProofV1} from './roleplay-prompt-template-only-data.js'
@@ -140,8 +143,7 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     readInheritedPromptTemplateSource:deps.readInheritedPromptTemplateSource,readSourceInheritance:deps.readSourceInheritance}
   const promptTemplateSource=createRoleplayPromptTemplateOnlySourceV1(promptDomainDeps)
   const legacyPlainSource=createRoleplayTavernLoreSourceV1(promptDomainDeps)
-  const inheritedPromptSource=createRoleplayPromptInheritedSourceV2(promptDomainDeps,
-    input=>native.readInheritedFrozen(input).status==='committed')
+  const inheritedPromptSource=createRoleplayPromptInheritedSourceV2(promptDomainDeps)
   const observedIntent=(id:string)=>deps.readOpeningIntentForObservation
     ?deps.readOpeningIntentForObservation(id):deps.readOpeningIntent?.(deps.catalog(id).source)
   const templateCaptures=new Map<string,{session:ReadBranchSession;intentKey:string;intentSha256:string;
@@ -313,12 +315,24 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
       const pointer=deps.tables.branch.get(deps.importActiveKey(sessionId)) as {importId?:string}|undefined,
         intent=pointer?.importId?deps.tables.branch.get(openingIntentKey(sessionId,pointer.importId)) as
           OpeningIntent|OpeningIntentV7|undefined:undefined
-      if(intent?.schemaVersion===5||intent?.schemaVersion===7&&intent.schemaOpening)
-        return {index:intent.index,pending:intent.status!=='completed'}
+      if(intent?.schemaVersion===5||intent?.schemaVersion===7&&intent.schemaOpening) {
+        const preparation=intent.schemaVersion===5?intent.preparation:intent.schemaOpening!.preparation
+        let displayProtocol:MvuStructuredProtocol|undefined
+        // The selected compiler input precedes both streaming and publication.
+        // An unreadable identity must not hide the selection or guess a scanner.
+        try {displayProtocol=mvuStructuredProtocol(mvuSchemaGuest(preparation.compilation.original.libraries))}
+        catch {displayProtocol=undefined}
+        return {index:intent.index,pending:intent.status!=='completed',displayProtocol}
+      }
       return undefined
     }
     return deps.session(sessionId)
       ?deps.inputState.captureClosedHistoricalFacts(sessionId,'schema-opening-selection',read).data:read()
+  }
+  function selectedDisplayProtocol(sid:string) {
+    if(deps.tables.branch.get(openingVariantActivationSeedKey(sid))!==undefined||deps.schemaDerivedRequired?.(sid))
+      return schemaStory?.branchDisplayProtocol(sid)
+    return browserOpeningSelection(sid)?.displayProtocol
   }
   async function readSchemaInitialization(sessionId:string) {
     if(!schemaSelection)return {kind:'blocked' as const,code:'SCHEMA_RUNTIME_UNAVAILABLE'}
@@ -476,7 +490,8 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
       return {intent,intentRef,sourceSha256,absenceScopeRef,current}
     }catch{return undefined}
   }
-  function readInputObservation(sessionId:string):InputObservation {
+  type InheritedRead={capture?:Extract<ReturnType<typeof inheritedPromptSource.produce>,{kind:'ready'}>}
+  function readInputObservation(sessionId:string,inheritedRead?:InheritedRead):InputObservation {
     const {kind,sourceSha256,activeRecordKey}=inputSource(sessionId)
     const management = (reason:string):InputObservation => ({kind:'management',sourceSha256,reason})
     const program=deps.readProgramOpeningObservation?.(sessionId,sourceSha256)
@@ -499,10 +514,13 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     if(kind==='text')return {kind:'legacy',sourceSha256,reason:'LEGACY_TEXT_IMPORT'}
     // Non-numerical inheritance has its own frozen opening domain. Its child
     // cannot request a fresh opening or borrow a numerical derived genesis.
-    const inherited=deps.readInheritedPromptTemplateSource?.(sessionId)
+    const held=inheritedRead?.capture
+    const inherited=held??deps.readInheritedPromptTemplateSource?.(sessionId)
     if(inherited?.kind==='ready') {
-      const found=inheritedPromptSource.produce(sessionId)
+      const found='proof' in inherited?inherited:inheritedPromptSource.produce(sessionId,inherited)
       if(found.kind!=='ready')return management(found.code)
+      if(held&&!held.current())return management('PROMPT_TEMPLATE_SOURCE_CHANGED')
+      if(inheritedRead)inheritedRead.capture=found
       const proof=found.proof
       if(proof.mode==='prompt-template-only'&&!inheritedPromptRuntimeObserved(proof)) {
         return management('PROMPT_TEMPLATE_RUNTIME_REQUIRED')
@@ -591,26 +609,36 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     }catch{return false}
   }
   async function preflightInheritedPrompt(sessionId:string,signal?:AbortSignal):Promise<void> {
-    if(deps.readInheritedPromptTemplateSource?.(sessionId).kind!=='ready')return
-    const initial=await deps.withSourceLock(sessionId,async()=>inheritedPromptSource.produce(sessionId))
+    const read=deps.readInheritedPromptTemplateSource
+    if(!read||!deps.session(sessionId)?.inheritedEventCount)return
+    // The prepared row only routes this preflight. Capture the actual owner
+    // once, after any queued Source edit, and use it for the same proof.
+    const prepared=deps.tables.branch.get(tavernSourcePreparedKeyV1(sessionId)) as TavernSourcePreparedV1|undefined
+    const packet=prepared?.frozenNonNumericalOpeningV1
+    if(!packet||packet.kind==='not-inherited')return
+    const initial=await deps.withSourceLock(sessionId,async()=>{
+      const owner=read(sessionId)
+      if(owner.kind==='ready')return inheritedPromptSource.produce(sessionId,owner)
+    })
+    if(!initial)return
     if(initial.kind!=='ready')throw Error(initial.code)
-    const saved=validatePromptInheritedSourceProofV2(initial.proof)
+    const saved=initial.proof
     if(saved.mode==='plain')return
     signal?.throwIfAborted()
     if(!deps.promptTemplateRuntime)throw Error('PROMPT_TEMPLATE_RUNTIME_REQUIRED')
     await deps.promptTemplateRuntime.preflight(inheritedPromptRuntimeRequest(saved),signal)
     signal?.throwIfAborted()
     await deps.withSourceLock(sessionId,async()=>{
-      if(!inheritedPromptSource.current(saved))throw Error('PROMPT_TEMPLATE_SOURCE_CHANGED')
+      if(!initial.current())throw Error('PROMPT_TEMPLATE_SOURCE_CHANGED')
       if(!inheritedPromptRuntimeCurrent(saved))throw Error('PROMPT_TEMPLATE_PROTOCOL_UNAVAILABLE')
     })
   }
-  function captureInheritedPromptScopeFacts(sessionId:string,captured?:InputObservation) {
+  function captureInheritedPromptScopeFacts(sessionId:string,read:InheritedRead={},known?:InputObservation) {
     try {
-      const observation=captured??readInputObservation(sessionId)
+      const observation=known??readInputObservation(sessionId,read)
       if(observation.kind!=='story'||observation.absenceScopeRef?.kind!=='inherited-prompt-domain')return
-      const found=inheritedPromptSource.produce(sessionId)
-      if(found.kind!=='ready'||!inheritedPromptRuntimeObserved(found.proof))return
+      const found=read.capture
+      if(!found)return
       const proof=found.proof,body={schemaVersion:2 as const,encoding:'native-prompt-inherited-scope-facts-v2' as const,
         authority:'consumer-data-only' as const,sessionId,sourceSha256:observation.sourceSha256,mode:proof.mode,
         domainRef:{kind:'inherited-prompt-domain' as const,sha256:observation.absenceScopeRef.sha256},
@@ -619,11 +647,13 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
           script:'unavailable-no-executing-script' as const,messages:'readonly-uninitialized-selected-cut' as const}}
       const data:PromptInheritedScopeFactsV2=freezePromptTemplateOnlyDataV1({...body,factsSha256:recordSha256(body)})
       const current=()=>{
-        try {const now=readInputObservation(sessionId)
-          return inheritedPromptSource.current(proof)&&inheritedPromptRuntimeObserved(proof)&&now.kind==='story'
-            &&now.sourceSha256===data.sourceSha256&&same(now.absenceScopeRef,data.domainRef)}catch{return false}
+        // Keep this specific observation only for its lifetime. Source,
+        // Native, routing and runtime remain live at every handoff.
+        try {const now=readInputObservation(sessionId,read)
+          return now.kind==='story'&&now.sourceSha256===data.sourceSha256
+            &&same(now.absenceScopeRef,data.domainRef)}catch{return false}
       }
-      return current()?{data,current}:undefined
+      return {data,current}
     }catch{return undefined}
   }
   function capturePromptTemplateOnlyScopeFacts(sessionId:string,known?:InputObservation) {
@@ -684,10 +714,10 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     try {
       // All three domains share the same Source observation. Only the
       // selected domain builds a proof. Its current() reads fresh facts.
-      const observation=readInputObservation(id)
+      const read:InheritedRead={},observation=readInputObservation(id,read)
       if(observation.kind==='story') {
         if(observation.absenceScopeRef?.kind==='inherited-prompt-domain')
-          return captureInheritedPromptScopeFacts(id,observation)
+          return captureInheritedPromptScopeFacts(id,read,observation)
         if(observation.absenceScopeRef?.kind==='prompt-template-only-domain')
           return capturePromptTemplateOnlyScopeFacts(id,observation)
       }
@@ -701,10 +731,11 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     return schemaStory?.capturePromptScopes(id,selection)
   }
   return {callbacks,sourceCurrent,readInitialization:initialization.read,nativeCurrent:native.current,
-    readNative:(identity:MvuOpeningIdentity,turn?:number) => native.read(identity,turn),readInputObservation,
+    readNative:(identity:MvuOpeningIdentity,turn?:number) => native.read(identity,turn),
+    readInputObservation:(id:string)=>readInputObservation(id),
     readGenesis,hasLegacyNumericalOpening,readSourceSha256:(sessionId:string)=>inputSource(sessionId).sourceSha256,
     readSourceDescriptor:(sessionId:string)=>inputSource(sessionId).descriptor,
-    inheritedPromptSource,readInheritedNative:(input:Parameters<typeof native.readInheritedFrozen>[0])=>native.readInheritedFrozen(input),
+    inheritedPromptSource,
     readInheritedOpeningSpan:(input:Parameters<typeof native.readInheritedOpeningSpan>[0])=>native.readInheritedOpeningSpan(input),
     preflightInheritedPrompt,captureNonnumericalPromptScopeFacts,
     captureInheritedPromptScopeFacts:(id:string)=>captureInheritedPromptScopeFacts(id),
@@ -730,7 +761,7 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
       if(!schemaCore)throw Error('SCHEMA_RUNTIME_UNAVAILABLE')
       return schemaCore.prepareTrialSource(...args)
     },
-    createSchemaSelection,hasSchemaOpening,browserOpeningSelection,readSchemaInitialization,
+    createSchemaSelection,hasSchemaOpening,browserOpeningSelection,selectedDisplayProtocol,readSchemaInitialization,
     generatedOpening:schemaCore?{
       catalog:deps.catalog,
       prepareGeneratedSource:schemaCore.prepareGeneratedSource,beginGeneratedOpening:schemaCore.beginGeneratedOpening,
@@ -772,7 +803,7 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
     readSchemaEditBasis:(id:string)=>schemaStory?.readEditBasis(id),
     reconcileSchemaStoryEdit:(id:string,editSeq:number)=>hasSchemaOpening(id)
       ?schemaStory?.reconcileAcceptedEdit(id,editSeq)??Promise.resolve(false):Promise.resolve(true),
-    submitSchemaPlayer:(input:unknown,current?:()=>boolean)=>schemaPlayer?.submit(input,current)??Promise.resolve({ok:false,
+    submitSchemaPlayer:(input:unknown,current?:false|(()=>boolean))=>schemaPlayer?.submit(input,current)??Promise.resolve({ok:false,
       code:'SCHEMA_PLAYER_UNAVAILABLE',error:'SCHEMA_PLAYER_UNAVAILABLE'}),
     confirmSchemaPlayer:(input:unknown)=>schemaPlayer?.confirm(input)??Promise.resolve({ok:false,
       code:'SCHEMA_PLAYER_UNAVAILABLE',error:'SCHEMA_PLAYER_UNAVAILABLE'}),

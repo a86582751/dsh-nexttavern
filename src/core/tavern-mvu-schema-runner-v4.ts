@@ -450,7 +450,7 @@ export function createMvuSchemaRunnerV4(deps:MvuSchemaRunnerDepsV4):MvuSchemaRun
     for(const library of libraries) {
       exact(library,['kind','packageName','version','bundleSha256','globalName','code'])
       const pin=MVU_SCHEMA_LIBRARY_PINS[library.kind]
-      if(!pin||library.packageName!==pin.packageName||library.version!==pin.version||library.globalName!==pin.globalName
+      if(!pin||library.kind==='mvu-196'||library.packageName!==pin.packageName||library.version!==pin.version||library.globalName!==pin.globalName
         ||schemaTextSha256(library.code)!==library.bundleSha256)throw Error('SCHEMA_LIBRARY_UNAVAILABLE')
       const {code:_code,...libraryIdentity}=library
       libraryIdentities.push(libraryIdentity)

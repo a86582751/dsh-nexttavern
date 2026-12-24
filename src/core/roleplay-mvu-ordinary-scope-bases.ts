@@ -2,7 +2,7 @@
  * The numerical owner validates descriptors and supplies immutable final DATA. */
 import type {AuthorChatNamespaceV3,AuthorChatNamespaceRootV3,AuthorChatRefV1,AuthorChatScopeBasesV1}
   from './roleplay-author-chat-state-types.js'
-import type {MvuJsonValue} from './tavern-mvu-initvar.js'
+import type {MvuJsonObject,MvuJsonValue} from './tavern-mvu-initvar.js'
 import type {MessageEditOrdinaryReplacementV3} from 'dsh-nexttavern-session-format'
 import type {SessionHistoryCut} from './session-history.js'
 
@@ -111,9 +111,36 @@ export interface NumericalOrdinaryScopePublicationV1 {
   readonly keys?:readonly string[]
 }
 
-export interface NumericalOrdinaryPublicationV1 {
-  readonly schemaVersion:1
+export interface NumericalOrdinaryPublication {
+  /** V1 published the entire numerical envelope into chat. V2 follows scope intent. */
+  readonly schemaVersion:1|2
   readonly scopes:readonly NumericalOrdinaryScopePublicationV1[]
+}
+export type NumericalOrdinaryPublicationV1=NumericalOrdinaryPublication&{readonly schemaVersion:1}
+
+/** An absent result preserves the prior chat facts, including their owner and stat_data. */
+export function numericalChatContext(publication:NumericalOrdinaryPublication|undefined,previous:MvuJsonObject,
+  context:MvuJsonObject,firstPanel:boolean):MvuJsonObject|undefined {
+  // The next stored schema read is bound to this exact chat. RC1/RC2
+  // projected the whole envelope even on a values-only panel edit.
+  if(!publication||publication.schemaVersion===1)return context
+  const chat=publication.scopes.find(scope=>!scope.namespace.target)
+  if(!chat)return
+  if(chat.kind==='replace')return context
+  const {stat_data:_old,...next}=previous
+  if(firstPanel) {
+    // The panel starts with MVU-owned metadata. A preceding Story may
+    // have used a message envelope with unrelated author fields.
+    for(const key of ['initialized_lorebooks','schema','display_data','delta_data']) {
+      if(Object.hasOwn(context,key))next[key]=context[key]!
+    }
+  }
+  for(const key of chat.keys??[]) {
+    if(key==='stat_data')continue
+    if(Object.hasOwn(context,key))next[key]=context[key]!
+    else delete next[key]
+  }
+  return next
 }
 
 export interface NumericalOrdinaryKeyIndexV1 {

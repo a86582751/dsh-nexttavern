@@ -446,7 +446,7 @@ export function createRoleplayMvuSchemaPlayerCore(deps:Dependencies) {
       return response(request,'unknown',true,code)
     }
   }
-  async function submit(input:unknown,attachmentCurrent?:()=>boolean):Promise<MvuPlayerEditResponse> {
+  async function submit(input:unknown,attachmentCurrent?:false|(()=>boolean)):Promise<MvuPlayerEditResponse> {
     let request:MvuPlayerEditRequest
     try {request=readMvuSchemaPlayerRequest(input)}catch(error){
       const original=codeOf(error),code=original==='SCHEMA_PLAYER_RECORD_INVALID'?'MVU_PLAYER_DATA_INVALID':original
@@ -462,6 +462,9 @@ export function createRoleplayMvuSchemaPlayerCore(deps:Dependencies) {
       }
       const block=busy(sid)
       if(block)return response(request,block==='MVU_PLAYER_BUSY'?'refused':'unknown',false,block)
+      // A caller with expired DATA can still recover an existing receipt.
+      // It cannot admit a new edit, so no write preflight is needed.
+      if(attachmentCurrent===false)return response(request,'refused',false,'SCHEMA_PLAYER_PERMISSION_REVOKED')
       await deps.story.preflight(sid)
       // Read-only verification can await the worker. Recheck before the
       // synchronous reservation so two HTTP callers cannot replace a lease.
