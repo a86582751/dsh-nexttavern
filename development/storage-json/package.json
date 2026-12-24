@@ -29,9 +29,9 @@
   ],
   "license": "MIT",
   "peerDependencies": {
-    "@deepseek-ai/dsh-storage": ">=0.2.2-rc.5",
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/schemastery": "^3.19.0"
+    "@deepseek-ai/dsh-storage": ">=0.3.0-rc.5",
+    "@deepseek-ai/cordis": "^4.2.1",
+    "@deepseek-ai/schemastery": "^3.20.1"
   },
   "dependencies": {},
   "private": true

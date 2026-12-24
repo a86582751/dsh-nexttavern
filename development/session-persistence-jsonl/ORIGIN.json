@@ -75,6 +75,7 @@
   ],
   "changes": [
     "Shared edit vocabulary/catalog in both main and verification worker",
+    "Start the verifier with the official profile resolution bootstrap so it sees the same host peers as the installed plugin",
     "Official SessionPersistence base class, errors and handle contracts retain their shared instances",
     "Strict emitted .js imports and ESM worker path; independent provider diagnostic name",
     "Reject malformed or unsupported required events and replay edit-containing batches before writing bytes; unchanged streaming batches avoid extra history reads"

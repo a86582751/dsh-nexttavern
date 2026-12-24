@@ -291,10 +291,16 @@ export interface SurfaceFoldResult {
   contentGeneration: number
 }
 
+export interface SystemSurfaceNode {
+  readonly seq: SessionSeq
+  readonly isEmpty: boolean
+}
+
 /** Readonly live projection of the message-producing session events. */
 export interface SessionSurface {
   /** Current surface event sequences in model-visible order. */
   readonly nodes: readonly SessionSeq[]
+  readonly systemNodes: readonly SystemSurfaceNode[]
   /** Monotonic count of committed positional replacements. */
   readonly replaceGeneration: number
   /** Monotonic count of committed replacements and plugin-owned message changes. */
@@ -820,9 +826,8 @@ export class SurfaceManager implements SessionSurface {
     }
   }
 
-  /** Fork only the current selected output and bounded candidate writes. The
-   * same canonical plans are later consumed by validateNext on exact events. */
-  previewAppends(events:readonly SessionEvent[]):SurfaceAppendPreview {
+  /** Borrow history and stage only retained nodes and pending message writes. */
+  private stageAppends(events:readonly SessionEvent[]) {
     this._assertProjections()
     if(this._lastProcessedSeq<this.baseSeq+this.log.length-1)this._processDelta()
     const baseLength=this.log.length,baseSeq=this.baseSeq,baseEnd=baseSeq+baseLength,
@@ -845,6 +850,21 @@ export class SurfaceManager implements SessionSurface {
       projections.set(event.type,plan?.kind==='project'?plan.projection:undefined)
       applySurfacePlan(state,plan)
     }
+    return { baseLength, events, plans, projections, state, eventAt }
+  }
+
+  /** Commit only after all candidates and dispatch callbacks are accepted. */
+  prepareBatch(events: readonly SessionEvent[]): () => void {
+    const { plans } = this.stageAppends(events)
+    return () => {
+      for (const plan of plans) applySurfacePlan(this._state, plan)
+      this._lastProcessedSeq = SessionSeq(this.baseSeq + this.log.length - 1)
+    }
+  }
+
+  /** A request additionally needs the proposed messages before committing. */
+  previewAppends(events:readonly SessionEvent[]):SurfaceAppendPreview {
+    const { baseLength, plans, projections, state, eventAt } = this.stageAppends(events)
     const messageNodes:{readonly seq:SessionSeq;readonly message:Message}[]=[]
     for(const seq of state.nodes) {
       const message=deriveEventMessage(eventAt(seq)!,state.projectedMessages)
@@ -910,6 +930,15 @@ export class SurfaceManager implements SessionSurface {
     this._assertProjections()
     if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1) this._processDelta()
     return this._state.nodes
+  }
+
+  get systemNodes(): readonly SystemSurfaceNode[] {
+    const systems: SystemSurfaceNode[] = []
+    for (const seq of this.nodes) {
+      const event = this.log[seq - this.baseSeq]
+      if (event?.type === 'system/message') systems.push({ seq, isEmpty: event.data.message.content.length === 0 })
+    }
+    return systems
   }
 
   /** Fold events appended since the previous access. */

@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "package": "dsh-nexttavern-session-data-persisted",
+  "upstreamPackage": "@deepseek-ai/dsh-session-data-persisted",
+  "upstreamVersion": "0.3.0-rc.5",
+  "repository": "https://github.com/deepseek-ai/deepseek-harness",
+  "commit": "42235f1263a2e7bd2e07617d27f498dcbb77a261",
+  "license": "MIT",
+  "files": [
+    {
+      "source": "src/data.ts",
+      "upstream": "packages/session/session-data-persisted/src/data.ts",
+      "upstreamSha256": "77e9ae44f02693f786f16093348f38ba2a5a5ef9f791d69d22f1fd00231d1087"
+    },
+    {
+      "source": "src/index.ts",
+      "upstream": "packages/session/session-data-persisted/src/index.ts",
+      "upstreamSha256": "042b280922f5678d403ae0291aa36b408310d5c15ed779adad7466e408b92975"
+    }
+  ],
+  "changes": [
+    "Retain programmatic source and NextTavern message edits through the Native Session validation and surface owner.",
+    "Preserve the upstream state registry, bound service and persistence handles. Fork creation retains the real parent prefix and cancels inherited inbox work."
+  ]
+}

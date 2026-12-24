@@ -12,6 +12,7 @@ import { brandString } from '@deepseek-ai/dsh-brand';
 import { assertNever, deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values';
 import { scopeOf, scopeTarget } from '@deepseek-ai/dsh-scope';
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.js';
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data';
 import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.js';
 import { foldRequestHeader } from './request-header.js';
 import { ToolHistoryProjection } from './tool-history.js';
@@ -20,13 +21,13 @@ import { createSessionRequestCandidateEvents, createSessionRequestPreview } from
 import { validateNativeStoryResponseMaterial, assertNativeStoryResponseFinalizationBindingV2 } from './response-material.js';
 export { applyNativeStoryResponseOperationsV1, planNativeStoryResponseMaterialV1, reconstructNativeStoryResponseMaterialV1, validateNativeStoryResponseMaterialV1, nativeStoryResponseSha256V1, nativeStoryVisibleTextV1 } from './response-material.js';
 export { validateNativeStoryResponseMaterial, reconstructNativeStoryResponseMaterial, assertNativeStoryResponseFinalizationBindingV2 } from './response-material.js';
-export { buildForkSeed } from './fork.js';
+export { buildForkSeed, appendForkInboxCancellations } from './fork.js';
 export * from './types.js';
 export { SessionPreparation } from './preparation.js';
 export { interruptedTurnClosers, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from './repair.js';
 export { deriveEventMessage, foldSurface, isAppendSurfaceEvent, isReplacementSurfaceEvent, isSurfaceEvent, isSurfaceEligibleType } from './surface.js';
 export { canonicalHeader, foldRequestHeader, headerEquals } from './request-header.js';
-export { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.js';
+export { KNOWN_SESSION_EVENT_TYPES, MESSAGE_PROJECTION_EVENT_TYPES } from './known-event-types.js';
 /** Validate and freeze one detached creation header in place. */
 function validateSessionHeader(id, input) {
     if (input === null || typeof input !== 'object' || Array.isArray(input)) {
@@ -60,8 +61,8 @@ function validateSessionHeader(id, input) {
     if (typeof record.isSeeded !== 'boolean') {
         throw new Error('session header isSeeded must be a boolean');
     }
-    if (record.origin !== undefined && record.origin !== 'subagent') {
-        throw new Error('session header origin must be "subagent"');
+    if (record.origin !== undefined && record.origin !== 'subagent' && record.origin !== 'side' && record.origin !== 'rewind') {
+        throw new Error('session header has an invalid origin');
     }
     if (record.delegationDepth !== undefined
         && (typeof record.delegationDepth !== 'number' || !Number.isSafeInteger(record.delegationDepth) || record.delegationDepth < 0)) {
@@ -248,6 +249,64 @@ const MESSAGE_ROLE_BY_TYPE = {
     'assistant/message': 'assistant',
     'tool/result': 'tool',
 };
+/** Validate source attribution without rejecting unrelated metadata fields. */
+function assertSystemSectionMetadata(sourceRecord, content, subject) {
+    for (const marker of ['complete', 'reset']) {
+        if (sourceRecord[marker] !== undefined && sourceRecord[marker] !== true) {
+            throw new Error(`${subject} has invalid ${marker} system prompt marker`);
+        }
+    }
+    const sections = sourceRecord['sections'];
+    if (sections === undefined) {
+        if (sourceRecord['reset'] !== undefined) {
+            throw new Error(`${subject} requires system section attribution`);
+        }
+        return;
+    }
+    if (!Array.isArray(sections) || !Array.isArray(content)
+        || content.some((block) => typeof block !== 'object' || block === null
+            || !('type' in block) || block.type !== 'text' || !('text' in block) || typeof block.text !== 'string')) {
+        throw new Error(`${subject} has invalid system section attribution`);
+    }
+    const names = new Set();
+    const indices = new Set();
+    const entries = sections;
+    for (const section of entries) {
+        if (typeof section !== 'object' || section === null
+            || !('name' in section) || typeof section.name !== 'string' || section.name.length === 0) {
+            throw new Error(`${subject} has invalid system section attribution`);
+        }
+        if (!('state' in section) || (section.state !== 'active' && section.state !== 'retired')) {
+            throw new Error(`${subject} has invalid system section attribution`);
+        }
+        if (section.state === 'active'
+            && (!('order' in section) || typeof section.order !== 'number' || !Number.isFinite(section.order))) {
+            throw new Error(`${subject} has invalid system section attribution`);
+        }
+        const contentIndex = 'contentIndex' in section ? section.contentIndex : undefined;
+        if (section.state === 'retired' && contentIndex !== undefined) {
+            throw new Error(`${subject} has invalid system section attribution`);
+        }
+        const references = section.state === 'active' ? [contentIndex] : [];
+        const noticeIndex = 'noticeIndex' in section ? section.noticeIndex : undefined;
+        if (noticeIndex !== undefined) {
+            if (!Array.isArray(noticeIndex))
+                throw new Error(`${subject} has invalid system section attribution`);
+            const notices = noticeIndex;
+            references.push(...notices);
+        }
+        if (names.has(section.name))
+            throw new Error(`${subject} has invalid system section attribution`);
+        names.add(section.name);
+        for (const index of references) {
+            if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= content.length
+                || indices.has(index)) {
+                throw new Error(`${subject} has invalid system section attribution`);
+            }
+            indices.add(index);
+        }
+    }
+}
 /** Validate only the event-specific invariants needed to safely replay a message. */
 function assertMessageEventShape(event, subject) {
     const type = event['type'];
@@ -282,6 +341,7 @@ function assertMessageEventShape(event, subject) {
         if (sourceRecord['kind'] !== 'system-prompt') {
             throw new Error(`${subject} message must have system-prompt source`);
         }
+        assertSystemSectionMetadata(sourceRecord, messageRecord['content'], subject);
         return;
     }
     if (type === 'assistant/message') {
@@ -345,6 +405,10 @@ function invokeContainedSessionObservers(ctx, name, id, args, callbacks) {
 }
 /** Store attachment for the append path; module-private to keep Session store-agnostic publicly. */
 const attachments = new WeakMap();
+// The checked log and its Native surface are created together. The write
+// handoff and a prepared read reuse that surface, without replaying a second
+// Session or reinterpreting programmatic messages as model generations.
+const checkedSessions = new WeakMap();
 /**
  * An event-sourced session: an append-only log of {@link SessionEvent}s.
  *
@@ -355,6 +419,8 @@ const attachments = new WeakMap();
  */
 export class Session {
     log = [];
+    data;
+    sharesDataLog = false;
     /** The latest accepted material is the request that may settle next. */
     responseRequestMaterial;
     /** Single incremental owner of surface acceptance and projection state. */
@@ -393,13 +459,15 @@ export class Session {
      * count keeps the durable fork cut. Consumers needing complete canonical
      * history start at seq 0.
      */
-    firstLiveSeq;
+    initialLength;
+    get firstLiveSeq() { return this.initialLength; }
     /**
      * First event produced for this object lifecycle. A new fork includes its
      * child-owned seed marker and closers; a restored Session starts after its
      * complete stored prefix. This in-process capture offset is not persisted.
      */
-    firstLifecycleSeq;
+    lifecycleStart;
+    get firstLifecycleSeq() { return this.lifecycleStart; }
     /**
      * Create a detached session by validating and snapshotting borrowed seed
      * events and storage metadata.
@@ -432,7 +500,45 @@ export class Session {
     static fromRestore(id, seed, header, inheritedEventCount, eventState, projections) {
         return new Session(id, seed, header, eventState, inheritedEventCount, projections);
     }
-    constructor(id, seed, header, mode = 'snapshot', suppliedInheritedEventCount, projections = []) {
+    /** Validate the entire cut before storage takes a fork or a repair. Only a
+     * fork of our own data can borrow an already immutable parent prefix. */
+    static prepareDataLog(id, header, seed, inheritedEventCount, mode, projections = [], frozenPrefix = 0) {
+        const session = new Session(id, seed, header, mode, inheritedEventCount, projections, true, frozenPrefix);
+        const log = {
+            header: session.header, inheritedEventCount: session.inheritedEventCount, events: session.log,
+        };
+        return {
+            log,
+            bind(data) {
+                checkedSessions.set(data, session);
+                return data;
+            },
+        };
+    }
+    static fromData(data, options, projections) {
+        const checked = checkedSessions.get(data);
+        const creating = options.mode === 'create';
+        const session = checked ?? new Session(data.header.id, data.snapshotEvents(), data.header, 'shared-frozen', data.inheritedEventCount, projections, true);
+        checkedSessions.delete(data);
+        session.data = data;
+        session.sharesDataLog = checked !== undefined;
+        session.initialLength = session.seq;
+        session.lifecycleStart = creating && session.header.isSeeded ? session.inheritedEventCount : session.seq;
+        if (creating && session.header.isSeeded) {
+            if (session.inheritedEventCount === session.seq)
+                session.append('session/end-seed', { inherited: true });
+        }
+        else if ((!creating || !data.isEmpty) && session.log.at(-1)?.type !== 'session/end-seed') {
+            session.append('session/end-seed', {});
+        }
+        return session;
+    }
+    static projectObservation(data, events, projections) {
+        // Prepared observations retain the surface checked by the data provider.
+        // Live data can grow after the observation cut, so use the pinned events.
+        return checkedSessions.get(data) ?? new Session(data.header.id, events, data.header, 'shared-frozen', data.inheritedEventCount, projections, true);
+    }
+    constructor(id, seed, header, mode = 'snapshot', suppliedInheritedEventCount, projections = [], deferMarker = false, frozenPrefix = 0) {
         this.surfaceManager = new SurfaceManager(this.log, SessionLogOffset(0), projections);
         const restoredHeader = mode === 'snapshot' ? undefined : validateRestoredSessionHeader(id, header);
         if (seed !== undefined) {
@@ -446,7 +552,8 @@ export class Session {
             for (const [index, source] of seed.entries()) {
                 // The seed is a persistence/replay boundary: validate and detach the
                 // complete event in one lossless-JSON pass.
-                const snapshot = mode === 'snapshot' ? snapshotJsonValue(source) : source;
+                const borrow = mode !== 'snapshot' || index < frozenPrefix;
+                const snapshot = borrow ? source : snapshotJsonValue(source);
                 if (snapshot === undefined) {
                     throw new Error(`seed event at index ${index} is not losslessly JSON-serializable`);
                 }
@@ -464,12 +571,12 @@ export class Session {
                 catch (error) {
                     throw new Error(`invalid seed event at index ${index}: ${error instanceof Error ? error.message : 'invalid surface metadata'}`);
                 }
-                this.log.push(mode === 'snapshot' ? deepFreeze(snapshot) : snapshot);
+                this.log.push(borrow ? snapshot : deepFreeze(snapshot));
                 if (snapshot.type === 'request/material')
                     this.responseRequestMaterial = snapshot;
             }
         }
-        this.firstLiveSeq = SessionLogOffset(this.log.length);
+        this.initialLength = SessionLogOffset(this.log.length);
         this.header = restoredHeader ?? snapshotSessionHeader(id, header);
         if (this.header.isSeeded && seed === undefined) {
             throw new Error('seeded session requires an explicit constructor seed');
@@ -493,7 +600,9 @@ export class Session {
             throw new Error('session inherited event count must identify the final inherited marker');
         }
         this.inheritedEventCount = inheritedEventCount;
-        this.firstLifecycleSeq = mode === 'snapshot' && this.header.isSeeded ? inheritedEventCount : this.firstLiveSeq;
+        this.lifecycleStart = mode === 'snapshot' && this.header.isSeeded ? inheritedEventCount : this.firstLiveSeq;
+        if (deferMarker)
+            return;
         // A fresh seeded child always owns one tagged marker at its inherited cut,
         // even when the copied prefix already ends in an ancestor marker. Restore
         // retains that durable marker and appends only the ordinary resume marker.
@@ -506,6 +615,25 @@ export class Session {
     }
     /** Cached immutable full snapshot of the private append-only log. */
     eventsSnapshot;
+    /** Direct SessionStore.create callers have no write handle. They still need
+     * a stable view bound to the State Map of the original service generation. */
+    bindMemoryData(ctx) {
+        const service = ctx.get('sessionData');
+        if (this.data || !service)
+            return;
+        this.data = new ArraySessionData({
+            header: this.header, inheritedEventCount: this.inheritedEventCount, events: this.log,
+        }, service);
+        this.sharesDataLog = true;
+    }
+    readonlyView() {
+        if (!this.data)
+            throw new Error(`session "${this.id}" has no Session data service`);
+        return this.data.readonlyView();
+    }
+    readEvents(fromSeq, toSeqExclusive) {
+        return Promise.resolve(this.snapshotEvents(fromSeq, toSeqExclusive));
+    }
     /**
      * Return the immutable event stored at one exact sequence number.
      * @deprecated Existing logic may remain unmigrated for now, but new calls are prohibited.
@@ -527,6 +655,8 @@ export class Session {
      * @returns a frozen array of the selected deeply frozen events.
      */
     snapshotEvents(fromSeq = SessionLogOffset(0), toSeqExclusive = this.seq) {
+        if (this.data)
+            return this.data.snapshotEvents(fromSeq, toSeqExclusive);
         if (fromSeq === 0 && toSeqExclusive === this.log.length) {
             this.eventsSnapshot ??= Object.freeze([...this.log]);
             return this.eventsSnapshot;
@@ -621,45 +751,16 @@ export class Session {
         }
         this.surfaceManager.assertPreviewCommitted(state.surface);
     }
-    /**
-     * Append one typed event to the log and synchronously notify observers via
-     * the store-owned, module-private publication hooks. The hot path never blocks
-     * on I/O — persistence plugins buffer asynchronously. Once the event enters
-     * the log, the append is committed: observer failures are logged and
-     * contained per listener, so they do not change the return value or prevent
-     * later listeners from observing the same accepted event.
-     *
-     * @param type - The event type (key of {@link SessionEventMap}).
-     * @param data - The event payload; must be JSON-serializable.
-     * @param opts - Surface metadata: `surfaceOp` controls how the event enters
-     *   the ordered surface; `sourceEventSeqs` lists the seq numbers of earlier
-     *   events this one derives from. REQUIRED for
-     *   {@link SurfaceEventType} events (every message-producing event must
-     *   declare how it joins the surface, the sole source of derived model
-     *   history) and
-     *   rejected by the compiler for non-surface types like `turn/start` or
-     *   `assistant/attempt`. Assistant messages embed their exact provider
-     *   stream and cannot cite top-level source events.
-     * @returns the logged event — its assigned `seq`/`time` plus the SNAPSHOT of
-     *   `data` that entered the log, so reading `event.data` back sees the logged
-     *   value, never the caller's still-mutable input.
-     * @throws if `data` or surface metadata is not losslessly JSON-serializable
-     *   (BigInt, function, symbol, undefined, negative zero, non-finite number,
-     *   circular reference, sparse array, or an exotic object such as
-     *   Map/Set/Date/class instance), or when the candidate violates the
-     *   request-header empty-field or tool-error consistency rules, or the
-     *   canonical surface contract (marker shape and eligibility, unique
-     *   earlier source-event references, positional replacement validity, and complete
-     *   shadowed-node coverage). One iterative pass reads, validates, and
-     *   copies each nested value once, so a stateful getter cannot supply one value
-     *   to validation and another to storage. The event log is the durable source
-     *   of truth, so a bad event fails at the append site rather than later during
-     *   a backend flush. A synchronous internal dispatch validation failure or an
-     *   append reentered while this acceptance/publication boundary is open also
-     *   rejects before the log changes.
-     */
     append(type, data, ...opts) {
-        const surfaceOpts = opts[0];
+        this.publicationEntry();
+        if (typeof type !== 'string')
+            return this.appendBatch(type);
+        const snapshot = this.snapshotAppend(type, data, opts[0]);
+        const event = deepFreeze({ ...snapshot, seq: SessionSeq(this.log.length), time: Date.now() });
+        this.publishAppend(event);
+        return event;
+    }
+    snapshotAppend(type, data, surfaceOpts) {
         const surfaceMetadata = {
             ...surfaceOpts?.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: surfaceOpts.sourceEventSeqs },
             ...surfaceOpts?.surfaceOp === undefined ? {} : { surfaceOp: surfaceOpts.surfaceOp },
@@ -672,27 +773,80 @@ export class Session {
         if (surfaceMetadataSnapshot === undefined) {
             throw new Error(`session event "${type}" carries non-JSON-serializable surface metadata`);
         }
-        const entry = attachments.get(this);
-        if (entry?.appending) {
-            throw new Error('session append cannot reenter while another append is being published');
-        }
-        const event = deepFreeze({
+        return {
             type,
-            seq: SessionSeq(this.log.length),
-            time: Date.now(),
             data: dataSnapshot,
             ...surfaceMetadataSnapshot,
+        };
+    }
+    publicationEntry() {
+        const entry = attachments.get(this);
+        if (entry === null)
+            throw new Error(`session "${this.id}" cannot append outside a SessionStore`);
+        if (entry && (!entry.announced || entry.announcing)) {
+            throw new Error(`session "${this.id}" cannot append before session/created completes`);
+        }
+        if (entry?.appending)
+            throw new Error('session append cannot reenter while another append is being published');
+        return entry;
+    }
+    batchPublication;
+    get currentBatchPublication() {
+        return this.batchPublication;
+    }
+    /** Observers see the entire accepted log, in publication order. */
+    appendBatch(inputs) {
+        if (inputs.length === 0)
+            return [];
+        const snapshots = Array.from(inputs, ([type, data, intent]) => this.snapshotAppend(type, data, intent));
+        const entry = this.publicationEntry();
+        let request = this.responseRequestMaterial;
+        const events = snapshots.map((snapshot, index) => {
+            const event = deepFreeze({ ...snapshot, seq: SessionSeq(this.log.length + index), time: Date.now() });
+            validateSessionEventData(event, `session event "${event.type}" at seq ${event.seq}`);
+            this.assertResponseFinalizationBinding(event, request);
+            if (event.type === 'request/material')
+                request = event;
+            return event;
         });
-        this.publishAppend(event);
-        return event;
+        const acceptSurface = this.surfaceManager.prepareBatch(events);
+        if (entry)
+            entry.appending = true;
+        try {
+            const publications = !entry ? [] : events.map(event => {
+                const args = [this, event];
+                const callbacks = collectSessionCallbacks(entry.emitCtx, [entry.carrier, 'session/event', ...args]);
+                return { event, args, callbacks };
+            });
+            this.data?.append(events);
+            if (!this.sharesDataLog)
+                for (const event of events)
+                    this.log.push(event);
+            this.responseRequestMaterial = request;
+            this.eventsSnapshot = undefined;
+            acceptSurface();
+            if (entry) {
+                for (const { event, args, callbacks } of publications) {
+                    this.batchPublication = event;
+                    invokeContainedSessionObservers(entry.emitCtx, 'session/event', entry.id, args, callbacks);
+                }
+            }
+            return events;
+        }
+        finally {
+            this.batchPublication = undefined;
+            if (entry) {
+                entry.appending = false;
+                if (entry.detachRequested)
+                    entry.detach();
+            }
+        }
     }
     /** One shared acceptance/publication path for ordinary and planned events. */
     publishAppend(event, preview) {
         if (event.seq !== this.log.length)
             throw Error('session append sequence changed');
-        const entry = attachments.get(this);
-        if (entry?.appending)
-            throw Error('session append cannot reenter while another append is being published');
+        const entry = this.publicationEntry();
         // The private preview owns already snapshotted/local-validated exact events.
         // Raw appends still validate here; neither path can supply a caller boolean.
         if (preview === undefined)
@@ -707,7 +861,9 @@ export class Session {
             if (entry !== undefined) {
                 callbacks = collectSessionCallbacks(entry.emitCtx, [entry.carrier, 'session/event', ...callbackArgs]);
             }
-            this.log.push(event);
+            this.data?.append([event]);
+            if (!this.sharesDataLog)
+                this.log.push(event);
             if (event.type === 'request/material')
                 this.responseRequestMaterial = event;
             this.eventsSnapshot = undefined;
@@ -723,16 +879,16 @@ export class Session {
             }
         }
     }
-    assertResponseFinalizationBinding(event) {
+    assertResponseFinalizationBinding(event, request = this.responseRequestMaterial) {
         if (event.type !== 'assistant/message')
             return;
         const source = event.data.message.source, material = source.kind === 'model' ? source.responseMaterial : undefined;
         if (material?.schemaVersion !== 2)
             return;
-        if (this.responseRequestMaterial?.seq !== material.finalization.requestMaterialRef.seq)
+        if (request?.seq !== material.finalization.requestMaterialRef.seq)
             throw Error('STORY_RESPONSE_MATERIAL_INVALID');
         assertNativeStoryResponseFinalizationBindingV2(material, { turn: event.data.turn, step: event.data.step,
-            assistantSeq: event.seq, requestMaterial: this.log[material.finalization.requestMaterialRef.seq] });
+            assistantSeq: event.seq, requestMaterial: request });
     }
     /** Cached fold of the request-header events — see {@link requestHeader}. */
     headerFold;
@@ -885,6 +1041,9 @@ export class SessionStore extends Service {
     get messageProjections() {
         return this.projections;
     }
+    projectObservation(data, events) {
+        return Session.projectObservation(data, events, this.projections);
+    }
     /**
      * Register one event interpreter for live creation, restore, and fork.
      * Disposing the contribution makes sessions that used it refuse further derivation.
@@ -907,6 +1066,7 @@ export class SessionStore extends Service {
             typeCtx.typert.lookups.register('session', {
                 parameter: 'session',
                 wire: 'sessionId',
+                resource: 'session',
                 hostTypeSymbol: '@deepseek-ai/dsh-session#Session',
                 wireTypeSymbol: '@deepseek-ai/dsh-session/types#SessionId',
                 resolve: sessionId => this.get(sessionId),
@@ -946,26 +1106,16 @@ export class SessionStore extends Service {
         }.bind(this), 'sessions.create()');
         return session;
     }
-    /**
-     * Build a session WITHOUT entering it into the store — validate the id/cwd and
-     * construct the {@link Session} (with its immutable {@link SessionHeader}).
-     * Pairs with {@link enter} + {@link announce}: a caller that owns a composite
-     * `ctx.effect` (the agent factory) folds the session lifecycle into that ONE
-     * effect so a fiber unload tears the session + agent down as a single ORDERED
-     * chain rather than as racing sibling effects — which would remove the publication hooks
-     * before the driver's closing events commit, dropping them.
-     *
-     * @param id - the session id; omitted, the store mints `session-<n>`.
-     * @param options - seed events and/or creation metadata for the header. With
-     *   `eventState`, every seed event is either independently owned or any
-     *   shared value is deeply frozen; {@link Session.fromRestore} validates and
-     *   adopts those values without copying or freezing them.
-     * @returns the constructed session, NOT yet in the store.
-     * @throws if a session with `id` already exists, metadata is not a plain
-     *   lossless-JSON record with valid scalar fields, or `meta.cwd` is a
-     *   non-absolute path.
-     */
     prepare(id, options) {
+        if (typeof id === 'object' && options && 'mode' in options) {
+            if (this.store.has(id.header.id))
+                throw new Error(`session "${id.header.id}" already exists`);
+            const session = Session.fromData(id, options, this.projections);
+            attachments.set(session, null);
+            return session;
+        }
+        if (typeof id === 'object' || options && 'mode' in options)
+            throw new TypeError('invalid Session construction mode');
         let sessionId;
         if (id === undefined) {
             do
@@ -1029,12 +1179,13 @@ export class SessionStore extends Service {
      */
     enter(session) {
         const id = session.id;
+        session.bindMemoryData(this.ctx);
         const carrier = scopeTarget(session, scopeOf(this.ctx));
         // This is the authoritative collision boundary after arbitrary unpublished
         // preparation. Only one exact same-id transaction can publish.
         if (this.store.has(id))
             throw new Error(`session "${id}" already exists`);
-        if (attachments.has(session))
+        if (attachments.get(session))
             throw new Error(`session "${id}" is already attached to a store`);
         const entry = {
             id,
@@ -1074,7 +1225,7 @@ export class SessionStore extends Service {
         if (this.store.get(entry.id) !== entry)
             return;
         this.store.delete(entry.id);
-        attachments.delete(entry.session);
+        attachments.set(entry.session, null);
         if (entry.announced)
             this.emitDisposed(entry);
     }
@@ -1158,12 +1309,12 @@ export class SessionStore extends Service {
         const failure = results.find((result) => result.status === 'rejected');
         if (failure !== undefined)
             throw failure.reason;
-        return callbacks.length > 0;
+        return results.some(result => result.status === 'fulfilled' && result.value !== false);
     }
     /** Return the exact live entry; detached/prepared objects reject. */
     liveEntryFor(session) {
         const entry = attachments.get(session);
-        if (entry === undefined || this.store.get(entry.id) !== entry) {
+        if (!entry || this.store.get(entry.id) !== entry) {
             throw new Error(`session "${session.id}" is not live in this store`);
         }
         return entry;

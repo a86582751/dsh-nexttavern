@@ -634,22 +634,25 @@ function withOverrides(overrides) {
         fs: { ...defaultFileSystem, ...overrides.fs },
     };
 }
-async function publishPreparedMigration(options, suffix, artifact, sourceIdentity, internals) {
+async function publishPreparedMigration(options, suffix, artifact, sourceIdentity, internals, signal) {
     await scheduler.yield();
     const { sourcePath, currentPath, compression, verifyCurrentFile } = options;
     const eventCount = artifact.events.length;
-    let staged = await writeSyncedTemp(currentPath, suffix, compression, artifact, options.format, undefined, internals);
+    let staged = await writeSyncedTemp(currentPath, suffix, compression, artifact, options.format, signal, internals);
     try {
-        const verifiedStage = await verifyCurrentFile(staged.path, compression, artifact.header.id, eventCount);
+        const verifiedStage = await verifyCurrentFile(staged.path, compression, artifact.header.id, eventCount, undefined, signal);
         if (verifiedStage.bytes !== staged.bytes || verifiedStage.digest !== staged.digest) {
             throw new Error('staged session generation changed during verification');
         }
         await internals.barrier('before-source-check', 1);
-        await options.validateRelatedSources?.();
+        await options.validateRelatedSources?.(signal);
         const beforePublish = await internals.fs.stat(sourcePath);
         if (identity(beforePublish) !== identity(sourceIdentity)) {
             throw new JsonlGenerationSourceChangedError(sourcePath);
         }
+        // Once the exclusive filesystem operation starts, finish durability and
+        // winner verification even if the caller no longer wants the response.
+        signal?.throwIfAborted();
         const published = await publishCurrentExclusive(staged.path, currentPath, internals);
         if (published && internals.platform === 'win32')
             staged = { ...staged, path: '' };
@@ -702,15 +705,15 @@ async function prepareMigration(options, internals) {
     if (artifact.header.version !== format.currentVersion) {
         throw new Error(`format migration returned v${artifact.header.version}, expected v${format.currentVersion}`);
     }
-    await options.validateRelatedSources?.();
+    await options.validateRelatedSources?.(signal);
     const sourceIdentity = source.identity;
     let publication;
     return {
         sourceIdentity,
         artifact,
-        publish() {
+        publish(signal) {
             if (publication === undefined) {
-                publication = publishPreparedMigration(options, suffix, artifact, sourceIdentity, internals);
+                publication = publishPreparedMigration(options, suffix, artifact, sourceIdentity, internals, signal);
             }
             return publication;
         },

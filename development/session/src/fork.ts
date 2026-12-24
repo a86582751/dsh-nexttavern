@@ -28,11 +28,19 @@ export function buildForkSeed(events: readonly SessionEvent[], boundary: Session
     data: { inherited: true },
   })
   const seed = prefix.concat(openTurnClosers(prefix, { kind: 'forked' }))
+  appendForkInboxCancellations(seed, boundary)
+  return seed
+}
+
+/** Extend the upstream fork seed in place, before it crosses into storage. */
+export function appendForkInboxCancellations(events: readonly SessionEvent[], boundary: SessionSeqType): void {
+  const seed = events as SessionEvent[]
   // A prepared cut can include queued parent input after its completed turn.
   // Preserve those source events as provenance, then cancel the pending queues
   // in the child's own suffix. Inherited refs must never become child claims.
   const pending: Record<'next-turn' | 'next-step', UserMessage[]> = {'next-turn': [], 'next-step': []}
-  for (const event of prefix) {
+  for (const event of events) {
+    if (event.seq > boundary) break
     if (event.type !== 'agent/inbox/spliced') continue
     const splice = event.data, count = splice.removedCount ?? 0
     if (!Object.hasOwn(pending, splice.target) || !Array.isArray(splice.inserted)
@@ -51,5 +59,4 @@ export function buildForkSeed(events: readonly SessionEvent[], boundary: Session
       time: events[boundary]!.time,
       data: {target, start: 0, removedCount: pending[target].length, inserted: [], outcome: 'canceled'}})
   }
-  return seed
 }

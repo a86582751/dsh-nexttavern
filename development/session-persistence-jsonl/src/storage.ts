@@ -12,7 +12,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { isDeepStrictEqual } from 'node:util'
 import { errorChain } from 'dsh-nexttavern-native-llm'
-import type { Session, SessionEvent, SessionHeader, SessionId, SessionLogOffset } from 'dsh-nexttavern-native-session'
+import { SessionLogOffset, type Session, type SessionEvent, type SessionHeader, type SessionId } from 'dsh-nexttavern-native-session'
 import {
   assertContiguous,
   SessionAlreadyExistsError,
@@ -127,6 +127,11 @@ export class JsonlSessionHandle implements SessionHandle {
   /** Exact fork-inherited prefix length stored with this session's log. */
   get inheritedEventCount(): SessionLogOffset {
     return this.state.inheritedEventCount
+  }
+
+  /** Excludes live events buffered behind the writer's durability barrier. */
+  get persistedEventCount(): SessionLogOffset {
+    return SessionLogOffset(this.state.cursor)
   }
 
   /**
@@ -288,12 +293,12 @@ export class JsonlSessionHandle implements SessionHandle {
   /**
    * Buffer one published live session event and arm the bounded batching
    * window when it is idle. The routing installer is the only caller.
-   * @param event - the live event, retained as a persistence-owned copy.
+   * @param event - the immutable event already accepted by the publishing Session.
    * @param reportBackgroundFailure - observes a deadline-driven drain failure
    *   (the events stay buffered; the next {@link drainLive} retries loudly).
    */
   enqueueLive(event: SessionEvent, reportBackgroundFailure: (error: unknown) => void): void {
-    this.buffered.push(structuredClone(event))
+    this.buffered.push(event)
     if (this.batchTimer !== undefined || this.drainPaused) return
     this.batchTimer = setTimeout(() => {
       this.batchTimer = undefined
@@ -326,7 +331,9 @@ export class JsonlSessionHandle implements SessionHandle {
         // while-guard saw is still here when the chained turn runs.
         const batch = this.buffered.splice(0)
         try {
-          await this.persistContiguous(materializeAppendBatch(batch))
+          // The Session owns payload snapshots. Raw handle.append still
+          // materializes borrowed inputs before queueing a write.
+          await this.persistContiguous(batch)
         } catch (error: unknown) {
           this.buffered = batch.concat(this.buffered)
           this.drainPaused = true
@@ -358,9 +365,11 @@ export class JsonlSessionHandle implements SessionHandle {
       const cut=path===undefined?undefined:await this.storage.readStoredLogCut(path,this.id,this.durableCut)
       this.durableCut=cut
       let marker=this.markerPrefix
-      let logical:SessionEvent[]|undefined
       if(changesSurface||!marker||!cut||marker.cut?.owner!==cut.owner||cut.length!==this.state.cursor) {
-        logical=[...cut?.materialize()??[]]
+        // A surface check needs a contiguous array. Build it once from the
+        // bounded cut without materializing a second, frozen history snapshot.
+        const logical:SessionEvent[]=[]
+        if(cut)for(let seq=0;seq<cut.length;seq++)logical.push(cut.at(seq)!)
         // The initial decoder already includes recovered events. After truncate
         // succeeds but their rewrite fails, a retry sees a shorter physical log;
         // fill only its verified missing suffix, never duplicate a recovered row.
@@ -371,7 +380,10 @@ export class JsonlSessionHandle implements SessionHandle {
           else throw Error('SESSION_RECOVERY_PREFIX_MISMATCH')
         }
         if(logical.length!==this.state.cursor)throw Error('SESSION_RECOVERY_PREFIX_MISMATCH')
-        if(!changesSurface) {
+        if(changesSurface) {
+          for(const event of batch)logical.push(event)
+          validateMessageEditHistory(logical)
+        }else {
           const validator=createMvuSchemaHistoryValidator(logical)
           // A recovered logical suffix belongs to this handle, even while its
           // repair has not republished physical bytes. Never adopt a short cut.
@@ -381,9 +393,7 @@ export class JsonlSessionHandle implements SessionHandle {
       }
       // Log-only schema markers cannot change an accepted surface or player
       // edit. Their owner checks marker references without replaying both.
-      if(changesSurface) {
-        validateMessageEditHistory([...logical!,...batch])
-      }else {
+      if(!changesSurface) {
         const validator=marker!.validator
         staged=validator.stage((function*(){
           for(let seq=validator.length;seq<(cut?.length??0);seq++)yield cut!.at(seq)!
@@ -410,7 +420,9 @@ export class JsonlSessionHandle implements SessionHandle {
         this.state.inheritedEventCount,this.durableCut)
       staged?.commit()
       this.durableCut=durable
-      if(!changesSurface&&this.markerPrefix&&durable)this.markerPrefix.cut=durable
+      // Edits append facts without rewriting the marker prefix. The next
+      // marker stages the suffix from validator.length, including those edits.
+      if(this.markerPrefix&&durable&&(staged||this.markerPrefix.cut?.owner===durable.owner))this.markerPrefix.cut=durable
       else this.markerPrefix=undefined
       this.state.materialized = true
       this.state.cursor += batch.length
@@ -605,40 +617,44 @@ export class JsonlBackendTracker {
    * sessions' events by id; the teardown effect closes every open handle —
    * close drains the routed buffer — and aggregates failures. This provider
    * owns no separate storage connection, so closing handles is the complete
-   * teardown. Registrations are effects of the current fiber.
-   * @param ctx - the backend's context.
+   * teardown. The returned effect removes listeners before closing handles.
+   * @param ctx - the backend's resource-owning context.
+   * @returns the disposer to run after persistence consumers finish unloading.
    */
-  install(ctx: Context): void {
-    ctx.on('session/event', (session: Session, event) => {
-      this.writers.get(session.id)?.enqueueLive(event, (error) => {
-        ctx.logger.warn(`session-persistence: background write for session "${session.id}" failed (buffered events retained): ${String(error)}`)
-      })
-    })
-    ctx.on('session/flush', (session: Session) => {
-      const writer = this.writers.get(session.id)
-      if (writer === null || writer === undefined) return undefined
-      return (async () => {
-        await writer.drainLive()
-        await writer.flush()
-      })()
-    })
-    ctx.on('session/disposed', (session: Session) => {
-      const writer = this.writers.get(session.id)
-      if (writer === null || writer === undefined) return
-      writer.close().catch((error: unknown) => {
-        ctx.logger.warn(`session-persistence: final drain for session "${session.id}" failed: ${String(error)}`)
-      })
-    })
-    ctx.effect(() => async () => {
-      const errors: unknown[] = []
-      for (const handle of [...this.openHandles]) {
-        try {
-          await handle.close()
-        } catch (error: unknown) {
-          errors.push(error)
+  install(ctx: Context): () => Promise<void> {
+    const { writers, openHandles, name } = this
+    return ctx.effect(function* () {
+      yield async () => {
+        const errors: unknown[] = []
+        for (const handle of [...openHandles]) {
+          try {
+            await handle.close()
+          } catch (error: unknown) {
+            errors.push(error)
+          }
         }
+        if (errors.length > 0) throw new AggregateError(errors, `${name} dispose failed`)
       }
-      if (errors.length > 0) throw new AggregateError(errors, `${this.name} dispose failed`)
-    }, `${this.name} open handles`)
+      yield ctx.on('session/event', (session: Session, event) => {
+        writers.get(session.id)?.enqueueLive(event, (error) => {
+          ctx.logger.warn(`session-persistence: background write for session "${session.id}" failed (buffered events retained): ${String(error)}`)
+        })
+      })
+      yield ctx.on('session/flush', (session: Session) => {
+        const writer = writers.get(session.id)
+        if (writer === null || writer === undefined) return false
+        return (async () => {
+          await writer.drainLive()
+          await writer.flush()
+        })()
+      })
+      yield ctx.on('session/disposed', (session: Session) => {
+        const writer = writers.get(session.id)
+        if (writer === null || writer === undefined) return
+        writer.close().catch((error: unknown) => {
+          ctx.logger.warn(`session-persistence: final drain for session "${session.id}" failed: ${String(error)}`)
+        })
+      })
+    }, `${this.name} live routing and open handles`)
   }
 }

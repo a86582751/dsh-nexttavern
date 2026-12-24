@@ -1,6 +1,6 @@
 import {createHash, type Hash} from 'node:crypto'
 import {untilAborted} from './tavern-task-primitives.js'
-import {stableJson} from './roleplay-data.js'
+import {recordSha256, stableJson} from './roleplay-data.js'
 
 interface HistoryEvent {seq: number; type: string}
 /** Current accepted Native DATA; consumers retain their own preset/origin policy. */
@@ -185,6 +185,14 @@ function boundedCut<E>(owner: object, source: 'native' | 'loaded', events: reado
 export function sessionNativeInputPrefixSha256(events: readonly unknown[], cut = events.length): string | undefined {
   const owned = nativePrefixes.get(events)
   return owned && cut <= owned.length ? owned.nativeInputPrefixes?.[cut] : undefined
+}
+
+/** One inherited cut uses the same canonical record encoder as the feed.
+ * Detached history has no feed entry and must supply the exact prefix. */
+export function sessionRecordPrefixSha256(events: readonly unknown[], cut: number): string {
+  const owned = nativePrefixes.get(events)
+  return (owned && cut <= owned.length ? owned.prefixes[cut] : undefined)
+    ?? recordSha256(cut === events.length ? events : events.slice(0, cut))
 }
 
 /** Exact recordSha256(array-prefix) DATA from the accepted Native feed.

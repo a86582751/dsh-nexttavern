@@ -129,7 +129,9 @@ function isHeaderLine(value) {
             || typeof value.parentSession === 'string')
         && typeof value.isSeeded === 'boolean'
         && (value.origin === undefined
-            || value.origin === 'subagent')
+            || value.origin === 'subagent'
+            || value.origin === 'side'
+            || value.origin === 'rewind')
         && (value.agentPreset === undefined
             || typeof value.agentPreset === 'string'));
 }

@@ -66,8 +66,9 @@ export async function prepareCatalogFacts(parentId, sources, compression, signal
     return {
         facts,
         failures,
-        async validate() {
+        async validate(checkSignal) {
             for (const witness of witnesses) {
+                checkSignal?.throwIfAborted();
                 const current = await stat(witness.path, { bigint: true });
                 if (current.dev !== witness.identity.dev || current.ino !== witness.identity.ino
                     || current.size !== witness.identity.size || current.mtimeNs !== witness.identity.mtimeNs

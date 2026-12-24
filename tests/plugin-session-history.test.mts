@@ -10,7 +10,7 @@ import {createTestDirectory, cleanupTestDirectory} from '../src/operations/test-
 import {ownedPackages} from './plugin-owned-packages-fixture.mts'
 
 const require = createRequire(new URL('../build-tools/package.json', import.meta.url))
-const nativePeers=await ownedPackages(['session'])
+const nativePeers=await ownedPackages(['session', 'session-data-persisted'])
 const generatedCore=new URL('../lib/core/',import.meta.url).href
 const isNativeSession=(name:string)=>name==='dsh-nexttavern-native-session'||name.startsWith('dsh-nexttavern-native-session/')
 const nativeHook=registerHooks({resolve(specifier,context,next){
@@ -47,7 +47,8 @@ function assertNativePrefixes(session:object) {
 }
 const load = (name: string) => import(pathToFileURL(require.resolve(`@deepseek-ai/${name}`)).href)
 const {Context} = await load('cordis')
-const {default: Sessions} = await load('dsh-session')
+const {default: Sessions} = await nativePeers.load('dsh-nexttavern-native-session')
+const {default: SessionData} = await nativePeers.load('dsh-nexttavern-session-data-persisted')
 const {default: Query} = await load('dsh-session-query')
 const persistence = await load('dsh-session-persistence-jsonl')
 const {default: Projections} = await load('dsh-session-projection')
@@ -64,6 +65,7 @@ async function fixture() {
   let reads = 0, releases = 0
   try {
     await ctx.plugin(Sessions)
+    await ctx.plugin(SessionData)
     await ctx.plugin(Projections)
     await ctx.plugin(persistence, {root: directory, compression: 'none'})
     await ctx.plugin(PointQuery)

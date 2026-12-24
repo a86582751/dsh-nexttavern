@@ -15,6 +15,9 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { Message } from 'dsh-nexttavern-native-llm'
 import { SESSION_FORMAT_VERSION, SessionLogOffset, SessionSeq } from './types.js'
 import type { TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
+import type { ReadonlySessionData, SessionData } from '@deepseek-ai/dsh-session-data'
+import type { CheckSessionLogResult, SessionConstructionOptions, SessionEventInput } from './types.js'
 import type { CreateSessionOptions, EpochHeader, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SessionId, SessionSeedEventState, SurfaceIntent, SurfaceEventType } from './types.js'
 import { SurfaceManager, validateSessionEventData, validateSurfaceMetadata } from './surface.js'
 import type { SessionSurface, SessionMessageProjection, SurfaceAppendPreview } from './surface.js'
@@ -31,7 +34,7 @@ export {applyNativeStoryResponseOperationsV1,planNativeStoryResponseMaterialV1,r
 export {validateNativeStoryResponseMaterial,reconstructNativeStoryResponseMaterial,
   assertNativeStoryResponseFinalizationBindingV2} from './response-material.js'
 
-export { buildForkSeed } from './fork.js'
+export { buildForkSeed, appendForkInboxCancellations } from './fork.js'
 export * from './types.js'
 export type {NativeRequestMaterialRecordV1,NativeRequestMaterialRecordV2,NativeRequestMaterialRecordV3,NativeRequestMaterialRecord,
   NativeMaterialMessageTextEditV2,NativeMaterialMessageTextProjectionV2,NativeMaterialDataRefV1,NativeMaterialMessageRefV1,
@@ -41,10 +44,10 @@ export { SessionPreparation } from './preparation.js'
 export type { SessionPreparationOptions } from './preparation.js'
 export type { AssistantMessage, DeveloperMessage, SystemMessage, ToolResultMessage, UserMessage } from 'dsh-nexttavern-native-llm'
 export { interruptedTurnClosers, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from './repair.js'
-export type { SessionSurface, SurfaceFoldReplacement, SurfaceFoldResult, SessionMessageProjection, SessionMessageProjectionContext } from './surface.js'
+export type { SessionSurface, SystemSurfaceNode, SurfaceFoldReplacement, SurfaceFoldResult, SessionMessageProjection, SessionMessageProjectionContext } from './surface.js'
 export { deriveEventMessage, foldSurface, isAppendSurfaceEvent, isReplacementSurfaceEvent, isSurfaceEvent, isSurfaceEligibleType } from './surface.js'
 export { canonicalHeader, foldRequestHeader, headerEquals } from './request-header.js'
-export { KNOWN_SESSION_EVENT_TYPES } from './known-event-types.js'
+export { KNOWN_SESSION_EVENT_TYPES, MESSAGE_PROJECTION_EVENT_TYPES } from './known-event-types.js'
 export type {SessionRequestAppendInput, SessionRequestPreview, SessionRequestPlannedEvent, SessionRequestBoundary} from './request-preview.js'
 
 declare module '@deepseek-ai/cordis' {
@@ -95,7 +98,7 @@ declare module '@deepseek-ai/cordis' {
      * @dshScopeScan unsupported
      * @mode parallel
      */
-    'session/flush'(this: Scoped<Session>, session: Session): Promise<void> | void
+    'session/flush'(this: Scoped<Session>, session: Session): Promise<void | false> | void | false
   }
 }
 
@@ -137,8 +140,8 @@ function validateSessionHeader(id: SessionId, input: unknown): SessionHeader {
   if (typeof record.isSeeded !== 'boolean') {
     throw new Error('session header isSeeded must be a boolean')
   }
-  if (record.origin !== undefined && record.origin !== 'subagent') {
-    throw new Error('session header origin must be "subagent"')
+  if (record.origin !== undefined && record.origin !== 'subagent' && record.origin !== 'side' && record.origin !== 'rewind') {
+    throw new Error('session header has an invalid origin')
   }
   if (record.delegationDepth !== undefined
     && (typeof record.delegationDepth !== 'number' || !Number.isSafeInteger(record.delegationDepth) || record.delegationDepth < 0)) {
@@ -344,6 +347,65 @@ const MESSAGE_ROLE_BY_TYPE: Record<SurfaceEventType, Message['role']> = {
   'tool/result': 'tool',
 }
 
+/** Validate source attribution without rejecting unrelated metadata fields. */
+function assertSystemSectionMetadata(
+  sourceRecord: Record<string, unknown>, content: unknown, subject: string,
+): void {
+  for (const marker of ['complete', 'reset']) {
+    if (sourceRecord[marker] !== undefined && sourceRecord[marker] !== true) {
+      throw new Error(`${subject} has invalid ${marker} system prompt marker`)
+    }
+  }
+  const sections = sourceRecord['sections']
+  if (sections === undefined) {
+    if (sourceRecord['reset'] !== undefined) {
+      throw new Error(`${subject} requires system section attribution`)
+    }
+    return
+  }
+  if (!Array.isArray(sections) || !Array.isArray(content)
+    || content.some((block: unknown) => typeof block !== 'object' || block === null
+      || !('type' in block) || block.type !== 'text' || !('text' in block) || typeof block.text !== 'string')) {
+    throw new Error(`${subject} has invalid system section attribution`)
+  }
+  const names = new Set<string>()
+  const indices = new Set<number>()
+  const entries: readonly unknown[] = sections
+  for (const section of entries) {
+    if (typeof section !== 'object' || section === null
+      || !('name' in section) || typeof section.name !== 'string' || section.name.length === 0) {
+      throw new Error(`${subject} has invalid system section attribution`)
+    }
+    if (!('state' in section) || (section.state !== 'active' && section.state !== 'retired')) {
+      throw new Error(`${subject} has invalid system section attribution`)
+    }
+    if (section.state === 'active'
+      && (!('order' in section) || typeof section.order !== 'number' || !Number.isFinite(section.order))) {
+      throw new Error(`${subject} has invalid system section attribution`)
+    }
+    const contentIndex = 'contentIndex' in section ? section.contentIndex : undefined
+    if (section.state === 'retired' && contentIndex !== undefined) {
+      throw new Error(`${subject} has invalid system section attribution`)
+    }
+    const references: unknown[] = section.state === 'active' ? [contentIndex] : []
+    const noticeIndex = 'noticeIndex' in section ? section.noticeIndex : undefined
+    if (noticeIndex !== undefined) {
+      if (!Array.isArray(noticeIndex)) throw new Error(`${subject} has invalid system section attribution`)
+      const notices: readonly unknown[] = noticeIndex
+      references.push(...notices)
+    }
+    if (names.has(section.name)) throw new Error(`${subject} has invalid system section attribution`)
+    names.add(section.name)
+    for (const index of references) {
+      if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= content.length
+        || indices.has(index)) {
+        throw new Error(`${subject} has invalid system section attribution`)
+      }
+      indices.add(index)
+    }
+  }
+}
+
 /** Validate only the event-specific invariants needed to safely replay a message. */
 function assertMessageEventShape(event: Record<string, unknown>, subject: string): void {
   const type = event['type']
@@ -377,6 +439,7 @@ function assertMessageEventShape(event: Record<string, unknown>, subject: string
     if (sourceRecord['kind'] !== 'system-prompt') {
       throw new Error(`${subject} message must have system-prompt source`)
     }
+    assertSystemSectionMetadata(sourceRecord, messageRecord['content'], subject)
     return
   }
   if (type === 'assistant/message') {
@@ -460,7 +523,11 @@ interface SessionEntry {
 }
 
 /** Store attachment for the append path; module-private to keep Session store-agnostic publicly. */
-const attachments = new WeakMap<Session, SessionEntry>()
+const attachments = new WeakMap<Session, SessionEntry | null>()
+// The checked log and its Native surface are created together. The write
+// handoff and a prepared read reuse that surface, without replaying a second
+// Session or reinterpreting programmatic messages as model generations.
+const checkedSessions = new WeakMap<ReadonlySessionData, Session>()
 
 /**
  * An event-sourced session: an append-only log of {@link SessionEvent}s.
@@ -472,6 +539,8 @@ const attachments = new WeakMap<Session, SessionEntry>()
  */
 export class Session {
   private log: SessionEvent[] = []
+  private data?: SessionData
+  private sharesDataLog = false
   /** The latest accepted material is the request that may settle next. */
   private responseRequestMaterial:SessionEvent<'request/material'>|undefined
   /** Single incremental owner of surface acceptance and projection state. */
@@ -515,14 +584,16 @@ export class Session {
    * count keeps the durable fork cut. Consumers needing complete canonical
    * history start at seq 0.
    */
-  readonly firstLiveSeq: SessionLogOffset
+  private initialLength: SessionLogOffset
+  get firstLiveSeq(): SessionLogOffset { return this.initialLength }
 
   /**
    * First event produced for this object lifecycle. A new fork includes its
    * child-owned seed marker and closers; a restored Session starts after its
    * complete stored prefix. This in-process capture offset is not persisted.
    */
-  readonly firstLifecycleSeq: SessionLogOffset
+  private lifecycleStart: SessionLogOffset
+  get firstLifecycleSeq(): SessionLogOffset { return this.lifecycleStart }
 
   /**
    * Create a detached session by validating and snapshotting borrowed seed
@@ -578,6 +649,53 @@ export class Session {
     )
   }
 
+  /** Validate the entire cut before storage takes a fork or a repair. Only a
+   * fork of our own data can borrow an already immutable parent prefix. */
+  static prepareDataLog(
+    id: SessionId, header: SessionHeader, seed: readonly SessionEvent[] | undefined,
+    inheritedEventCount: SessionLogOffset | undefined, mode: 'snapshot' | SessionSeedEventState,
+    projections: readonly SessionMessageProjection[] = [], frozenPrefix = 0,
+  ) {
+    const session = new Session(id, seed, header, mode, inheritedEventCount, projections, true, frozenPrefix)
+    const log: CheckSessionLogResult = {
+      header: session.header, inheritedEventCount: session.inheritedEventCount, events: session.log,
+    }
+    return {
+      log,
+      bind<T extends ReadonlySessionData>(data: T): T {
+        checkedSessions.set(data, session)
+        return data
+      },
+    }
+  }
+
+  static fromData(data: SessionData, options: SessionConstructionOptions, projections: readonly SessionMessageProjection[]): Session {
+    const checked = checkedSessions.get(data)
+    const creating = options.mode === 'create'
+    const session = checked ?? new Session(data.header.id, data.snapshotEvents(), data.header,
+      'shared-frozen', data.inheritedEventCount, projections, true)
+    checkedSessions.delete(data)
+    session.data = data
+    session.sharesDataLog = checked !== undefined
+    session.initialLength = session.seq
+    session.lifecycleStart = creating && session.header.isSeeded ? session.inheritedEventCount : session.seq
+    if (creating && session.header.isSeeded) {
+      if (session.inheritedEventCount === session.seq) session.append('session/end-seed', { inherited: true })
+    } else if ((!creating || !data.isEmpty) && session.log.at(-1)?.type !== 'session/end-seed') {
+      session.append('session/end-seed', {})
+    }
+    return session
+  }
+
+  static projectObservation(
+    data: ReadonlySessionData, events: readonly SessionEvent[], projections: readonly SessionMessageProjection[],
+  ): Pick<Session, 'surface' | 'deriveEventMessage'> {
+    // Prepared observations retain the surface checked by the data provider.
+    // Live data can grow after the observation cut, so use the pinned events.
+    return checkedSessions.get(data) ?? new Session(data.header.id, events, data.header,
+      'shared-frozen', data.inheritedEventCount, projections, true)
+  }
+
   private constructor(
     id: SessionId,
     seed?: readonly SessionEvent[],
@@ -585,6 +703,8 @@ export class Session {
     mode: 'snapshot' | SessionSeedEventState = 'snapshot',
     suppliedInheritedEventCount?: SessionLogOffset,
     projections: readonly SessionMessageProjection[] = [],
+    deferMarker = false,
+    frozenPrefix = 0,
   ) {
     this.surfaceManager = new SurfaceManager(this.log, SessionLogOffset(0), projections)
     const restoredHeader = mode === 'snapshot' ? undefined : validateRestoredSessionHeader(id, header)
@@ -599,7 +719,8 @@ export class Session {
       for (const [index, source] of seed.entries()) {
         // The seed is a persistence/replay boundary: validate and detach the
         // complete event in one lossless-JSON pass.
-        const snapshot = mode === 'snapshot' ? snapshotJsonValue(source) : source
+        const borrow = mode !== 'snapshot' || index < frozenPrefix
+        const snapshot = borrow ? source : snapshotJsonValue(source)
         if (snapshot === undefined) {
           throw new Error(`seed event at index ${index} is not losslessly JSON-serializable`)
         }
@@ -616,11 +737,11 @@ export class Session {
         } catch (error: unknown) {
           throw new Error(`invalid seed event at index ${index}: ${error instanceof Error ? error.message : 'invalid surface metadata'}`)
         }
-        this.log.push(mode === 'snapshot' ? deepFreeze(snapshot) : snapshot)
+        this.log.push(borrow ? snapshot : deepFreeze(snapshot))
         if(snapshot.type==='request/material')this.responseRequestMaterial=snapshot
       }
     }
-    this.firstLiveSeq = SessionLogOffset(this.log.length)
+    this.initialLength = SessionLogOffset(this.log.length)
     this.header = restoredHeader ?? snapshotSessionHeader(id, header)
     if (this.header.isSeeded && seed === undefined) {
       throw new Error('seeded session requires an explicit constructor seed')
@@ -644,7 +765,8 @@ export class Session {
       throw new Error('session inherited event count must identify the final inherited marker')
     }
     this.inheritedEventCount = inheritedEventCount
-    this.firstLifecycleSeq = mode === 'snapshot' && this.header.isSeeded ? inheritedEventCount : this.firstLiveSeq
+    this.lifecycleStart = mode === 'snapshot' && this.header.isSeeded ? inheritedEventCount : this.firstLiveSeq
+    if (deferMarker) return
     // A fresh seeded child always owns one tagged marker at its inherited cut,
     // even when the copied prefix already ends in an ancestor marker. Restore
     // retains that durable marker and appends only the ordinary resume marker.
@@ -657,6 +779,26 @@ export class Session {
 
   /** Cached immutable full snapshot of the private append-only log. */
   private eventsSnapshot: readonly SessionEvent[] | undefined
+
+  /** Direct SessionStore.create callers have no write handle. They still need
+   * a stable view bound to the State Map of the original service generation. */
+  bindMemoryData(ctx: Context): void {
+    const service = ctx.get('sessionData')
+    if (this.data || !service) return
+    this.data = new ArraySessionData({
+      header: this.header, inheritedEventCount: this.inheritedEventCount, events: this.log,
+    }, service)
+    this.sharesDataLog = true
+  }
+
+  readonlyView(): ReadonlySessionData {
+    if (!this.data) throw new Error(`session "${this.id}" has no Session data service`)
+    return this.data.readonlyView()
+  }
+
+  readEvents(fromSeq?: SessionLogOffset, toSeqExclusive?: SessionLogOffset): Promise<readonly SessionEvent[]> {
+    return Promise.resolve(this.snapshotEvents(fromSeq, toSeqExclusive))
+  }
 
   /**
    * Return the immutable event stored at one exact sequence number.
@@ -683,6 +825,7 @@ export class Session {
     fromSeq: SessionLogOffset = SessionLogOffset(0),
     toSeqExclusive: SessionLogOffset = this.seq,
   ): readonly SessionEvent[] {
+    if (this.data) return this.data.snapshotEvents(fromSeq, toSeqExclusive)
     if (fromSeq === 0 && toSeqExclusive === this.log.length) {
       this.eventsSnapshot ??= Object.freeze([...this.log])
       return this.eventsSnapshot
@@ -815,12 +958,26 @@ export class Session {
    *   append reentered while this acceptance/publication boundary is open also
    *   rejects before the log changes.
    */
+  append(inputs: readonly SessionEventInput[]): readonly SessionEvent[]
   append<T extends SessionEventType>(
     type: T,
     data: SessionEventMap[T],
     ...opts: T extends SurfaceEventType ? [opts: SurfaceIntent<T>] : []
-  ): SessionEvent<T> {
-    const surfaceOpts: SurfaceIntent | undefined = opts[0]
+  ): SessionEvent<T>
+  append(
+    type: SessionEventType | readonly SessionEventInput[],
+    data?: SessionEventMap[SessionEventType],
+    ...opts: [opts?: SurfaceIntent]
+  ): SessionEvent | readonly SessionEvent[] {
+    this.publicationEntry()
+    if (typeof type !== 'string') return this.appendBatch(type)
+    const snapshot = this.snapshotAppend(type, data, opts[0])
+    const event = deepFreeze({ ...snapshot, seq: SessionSeq(this.log.length), time: Date.now() } as SessionEvent)
+    this.publishAppend(event)
+    return event
+  }
+
+  private snapshotAppend(type: SessionEventType, data: unknown, surfaceOpts?: SurfaceIntent) {
     const surfaceMetadata = {
       ...surfaceOpts?.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: surfaceOpts.sourceEventSeqs },
       ...surfaceOpts?.surfaceOp === undefined ? {} : { surfaceOp: surfaceOpts.surfaceOp },
@@ -833,26 +990,75 @@ export class Session {
     if (surfaceMetadataSnapshot === undefined) {
       throw new Error(`session event "${type}" carries non-JSON-serializable surface metadata`)
     }
-    const entry = attachments.get(this)
-    if (entry?.appending) {
-      throw new Error('session append cannot reenter while another append is being published')
-    }
-    const event = deepFreeze({
+    return {
       type,
-      seq: SessionSeq(this.log.length),
-      time: Date.now(),
       data: dataSnapshot,
       ...(surfaceMetadataSnapshot as { surfaceOp?: unknown; sourceEventSeqs?: unknown }),
-    } as unknown as SessionEvent<T>)
-    this.publishAppend(event as SessionEvent)
-    return event
+    }
+  }
+
+  private publicationEntry(): SessionEntry | undefined {
+    const entry = attachments.get(this)
+    if (entry === null) throw new Error(`session "${this.id}" cannot append outside a SessionStore`)
+    if (entry && (!entry.announced || entry.announcing)) {
+      throw new Error(`session "${this.id}" cannot append before session/created completes`)
+    }
+    if (entry?.appending) throw new Error('session append cannot reenter while another append is being published')
+    return entry
+  }
+
+  private batchPublication: SessionEvent | undefined
+
+  get currentBatchPublication(): SessionEvent | undefined {
+    return this.batchPublication
+  }
+
+  /** Observers see the entire accepted log, in publication order. */
+  private appendBatch(inputs: readonly SessionEventInput[]): readonly SessionEvent[] {
+    if (inputs.length === 0) return []
+    const snapshots = Array.from(inputs, ([type, data, intent]) => this.snapshotAppend(type, data, intent))
+    const entry = this.publicationEntry()
+    let request = this.responseRequestMaterial
+    const events = snapshots.map((snapshot, index) => {
+      const event = deepFreeze({ ...snapshot, seq: SessionSeq(this.log.length + index), time: Date.now() } as SessionEvent)
+      validateSessionEventData(event, `session event "${event.type}" at seq ${event.seq}`)
+      this.assertResponseFinalizationBinding(event, request)
+      if (event.type === 'request/material') request = event
+      return event
+    })
+    const acceptSurface = this.surfaceManager.prepareBatch(events)
+    if (entry) entry.appending = true
+    try {
+      const publications = !entry ? [] : events.map(event => {
+        const args: unknown[] = [this, event]
+        const callbacks = collectSessionCallbacks(entry.emitCtx, [entry.carrier, 'session/event', ...args])
+        return { event, args, callbacks }
+      })
+      this.data?.append(events)
+      if (!this.sharesDataLog) for (const event of events) this.log.push(event)
+      this.responseRequestMaterial = request
+      this.eventsSnapshot = undefined
+      acceptSurface()
+      if (entry) {
+        for (const { event, args, callbacks } of publications) {
+          this.batchPublication = event
+          invokeContainedSessionObservers(entry.emitCtx, 'session/event', entry.id, args, callbacks)
+        }
+      }
+      return events
+    } finally {
+      this.batchPublication = undefined
+      if (entry) {
+        entry.appending = false
+        if (entry.detachRequested) entry.detach()
+      }
+    }
   }
 
   /** One shared acceptance/publication path for ordinary and planned events. */
   private publishAppend(event:SessionEvent,preview?:SurfaceAppendPreview):void {
     if(event.seq!==this.log.length)throw Error('session append sequence changed')
-    const entry=attachments.get(this)
-    if(entry?.appending)throw Error('session append cannot reenter while another append is being published')
+    const entry=this.publicationEntry()
     // The private preview owns already snapshotted/local-validated exact events.
     // Raw appends still validate here; neither path can supply a caller boolean.
     if(preview===undefined)validateSessionEventData(event, `session event "${event.type}" at seq ${event.seq}`)
@@ -866,7 +1072,8 @@ export class Session {
       if (entry !== undefined) {
         callbacks = collectSessionCallbacks(entry.emitCtx, [entry.carrier, 'session/event', ...callbackArgs])
       }
-      this.log.push(event)
+      this.data?.append([event])
+      if (!this.sharesDataLog) this.log.push(event)
       if(event.type==='request/material')this.responseRequestMaterial=event
       this.eventsSnapshot = undefined
       if (callbacks !== undefined && entry !== undefined) {
@@ -880,14 +1087,14 @@ export class Session {
     }
   }
 
-  private assertResponseFinalizationBinding(event:SessionEvent):void {
+  private assertResponseFinalizationBinding(event:SessionEvent, request = this.responseRequestMaterial):void {
     if(event.type!=='assistant/message')return
     const source=event.data.message.source,material=source.kind==='model'?source.responseMaterial:undefined
     if(material?.schemaVersion!==2)return
-    if(this.responseRequestMaterial?.seq!==material.finalization.requestMaterialRef.seq)
+    if(request?.seq!==material.finalization.requestMaterialRef.seq)
       throw Error('STORY_RESPONSE_MATERIAL_INVALID')
     assertNativeStoryResponseFinalizationBindingV2(material,{turn:event.data.turn,step:event.data.step,
-      assistantSeq:event.seq,requestMaterial:this.log[material.finalization.requestMaterialRef.seq]})
+      assistantSeq:event.seq,requestMaterial:request})
   }
 
   /** Cached fold of the request-header events — see {@link requestHeader}. */
@@ -1064,6 +1271,10 @@ export class SessionStore extends Service {
     return this.projections
   }
 
+  projectObservation(data: ReadonlySessionData, events: readonly SessionEvent[]) {
+    return Session.projectObservation(data, events, this.projections)
+  }
+
   /**
    * Register one event interpreter for live creation, restore, and fork.
    * Disposing the contribution makes sessions that used it refuse further derivation.
@@ -1087,6 +1298,7 @@ export class SessionStore extends Service {
       typeCtx.typert.lookups.register('session', {
         parameter: 'session',
         wire: 'sessionId',
+        resource: 'session',
         hostTypeSymbol: '@deepseek-ai/dsh-session#Session',
         wireTypeSymbol: '@deepseek-ai/dsh-session/types#SessionId',
         resolve: sessionId => this.get(sessionId),
@@ -1147,7 +1359,16 @@ export class SessionStore extends Service {
    *   lossless-JSON record with valid scalar fields, or `meta.cwd` is a
    *   non-absolute path.
    */
-  prepare(id?: SessionId, options?: PrepareSessionOptions): Session {
+  prepare(id?: SessionId, options?: PrepareSessionOptions): Session
+  prepare(data: SessionData, options: SessionConstructionOptions): Session
+  prepare(id?: SessionId | SessionData, options?: PrepareSessionOptions | SessionConstructionOptions): Session {
+    if (typeof id === 'object' && options && 'mode' in options) {
+      if (this.store.has(id.header.id)) throw new Error(`session "${id.header.id}" already exists`)
+      const session = Session.fromData(id, options, this.projections)
+      attachments.set(session, null)
+      return session
+    }
+    if (typeof id === 'object' || options && 'mode' in options) throw new TypeError('invalid Session construction mode')
     let sessionId: SessionId
     if (id === undefined) {
       do sessionId = brandString<SessionId>(`session-${++this.counter}`)
@@ -1216,11 +1437,12 @@ export class SessionStore extends Service {
    */
   enter(session: Session): () => void {
     const id = session.id
+    session.bindMemoryData(this.ctx)
     const carrier = scopeTarget(session, scopeOf(this.ctx))
     // This is the authoritative collision boundary after arbitrary unpublished
     // preparation. Only one exact same-id transaction can publish.
     if (this.store.has(id)) throw new Error(`session "${id}" already exists`)
-    if (attachments.has(session)) throw new Error(`session "${id}" is already attached to a store`)
+    if (attachments.get(session)) throw new Error(`session "${id}" is already attached to a store`)
     const entry: SessionEntry = {
       id,
       session,
@@ -1258,7 +1480,7 @@ export class SessionStore extends Service {
     /* v8 ignore next -- enter() rejects replacement while this single-shot detach capability is live. */
     if (this.store.get(entry.id) !== entry) return
     this.store.delete(entry.id)
-    attachments.delete(entry.session)
+    attachments.set(entry.session, null)
     if (entry.announced) this.emitDisposed(entry)
   }
 
@@ -1339,13 +1561,13 @@ export class SessionStore extends Service {
     }))
     const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failure !== undefined) throw failure.reason
-    return callbacks.length > 0
+    return results.some(result => result.status === 'fulfilled' && result.value !== false)
   }
 
   /** Return the exact live entry; detached/prepared objects reject. */
   private liveEntryFor(session: Session): SessionEntry {
     const entry = attachments.get(session)
-    if (entry === undefined || this.store.get(entry.id) !== entry) {
+    if (!entry || this.store.get(entry.id) !== entry) {
       throw new Error(`session "${session.id}" is not live in this store`)
     }
     return entry

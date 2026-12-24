@@ -17,6 +17,7 @@ import type {
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { TypertResource } from '@deepseek-ai/dsh-typert-protocol'
 import type {NativeRequestMaterialRecord} from './request-material-types.js'
+export type { SessionMessageProjection, SessionMessageProjectionContext, SessionSurface, SystemSurfaceNode } from './surface.js'
 
 /** Identifies one session in the store (and its persistence artifacts). */
 export type SessionId = Branded<'SessionId'>
@@ -116,7 +117,7 @@ export interface SessionHeader {
    * Coarse product classification for a session created as a subagent child.
    * This is presentation metadata, not proof that the child is continuable.
    */
-  readonly origin?: 'subagent'
+  readonly origin?: SessionOrigin
   /**
    * Delegation depth: absent (zero) for a top-level session, parent depth + 1
    * for a subagent child. Persisted so a recursion budget survives restart and
@@ -150,15 +151,20 @@ export interface CreateSessionOptions {
    * Storage metadata read once before publication. `isSeeded` marks fork
    * lineage; supplying replay history alone does not make it inherited.
    */
-  readonly meta?: {
-    readonly cwd?: string
-    readonly parentSession?: SessionId
-    readonly createdAt?: number
-    readonly isSeeded?: boolean
-    readonly origin?: 'subagent'
-    readonly delegationDepth?: number
-    readonly agentPreset?: string
-  }
+  readonly meta?: SessionHeaderMeta
+}
+
+export type SessionOrigin = 'subagent' | 'side' | 'rewind'
+export type SessionHeaderMeta = Partial<Omit<SessionHeader, 'version' | 'id'>>
+export interface SessionConstructionOptions {
+  readonly mode: 'create' | 'restore'
+}
+
+/** Validated log transferred directly to the host's array-backed data. */
+export interface CheckSessionLogResult {
+  readonly header: SessionHeader
+  readonly inheritedEventCount: SessionLogOffset
+  readonly events: SessionEvent[]
 }
 
 /**
@@ -652,6 +658,10 @@ export interface SessionEventMap {
 
 /** The appendable event-type keys of {@link SessionEventMap}, plugin-merged extensions included. */
 export type SessionEventType = keyof SessionEventMap
+
+export type SessionEventInput = {
+  [K in SessionEventType]: readonly [type: K, data: SessionEventMap[K], ...opts: K extends SurfaceEventType ? [opts: SurfaceIntent<K>] : []]
+}[SessionEventType]
 
 /**
  * The subset of {@link SessionEventType} values whose events produce LLM

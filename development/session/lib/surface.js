@@ -661,9 +661,8 @@ export class SurfaceManager {
             plan,
         };
     }
-    /** Fork only the current selected output and bounded candidate writes. The
-     * same canonical plans are later consumed by validateNext on exact events. */
-    previewAppends(events) {
+    /** Borrow history and stage only retained nodes and pending message writes. */
+    stageAppends(events) {
         this._assertProjections();
         if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1)
             this._processDelta();
@@ -684,6 +683,20 @@ export class SurfaceManager {
             projections.set(event.type, plan?.kind === 'project' ? plan.projection : undefined);
             applySurfacePlan(state, plan);
         }
+        return { baseLength, events, plans, projections, state, eventAt };
+    }
+    /** Commit only after all candidates and dispatch callbacks are accepted. */
+    prepareBatch(events) {
+        const { plans } = this.stageAppends(events);
+        return () => {
+            for (const plan of plans)
+                applySurfacePlan(this._state, plan);
+            this._lastProcessedSeq = SessionSeq(this.baseSeq + this.log.length - 1);
+        };
+    }
+    /** A request additionally needs the proposed messages before committing. */
+    previewAppends(events) {
+        const { baseLength, plans, projections, state, eventAt } = this.stageAppends(events);
         const messageNodes = [];
         for (const seq of state.nodes) {
             const message = deriveEventMessage(eventAt(seq), state.projectedMessages);
@@ -753,6 +766,15 @@ export class SurfaceManager {
         if (this._lastProcessedSeq < this.baseSeq + this.log.length - 1)
             this._processDelta();
         return this._state.nodes;
+    }
+    get systemNodes() {
+        const systems = [];
+        for (const seq of this.nodes) {
+            const event = this.log[seq - this.baseSeq];
+            if (event?.type === 'system/message')
+                systems.push({ seq, isEmpty: event.data.message.content.length === 0 });
+        }
+        return systems;
     }
     /** Fold events appended since the previous access. */
     _processDelta() {

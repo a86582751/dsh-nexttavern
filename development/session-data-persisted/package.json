@@ -1,0 +1,21 @@
+{
+  "name": "dsh-nexttavern-session-data-persisted",
+  "version": "0.3.0-dev.1",
+  "private": true,
+  "description": "NextTavern SessionData provider for the Native message and fork vocabulary",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["src", "lib", "LICENSE", "LICENSE.upstream", "ORIGIN.json"],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.2.1",
+    "@deepseek-ai/dsh-error": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-session-data": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-session-persistence": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-session-projection-cache": ">=0.3.0-rc.5",
+    "dsh-nexttavern-native-session": "0.3.0-dev.1"
+  }
+}

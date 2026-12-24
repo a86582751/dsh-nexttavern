@@ -72,7 +72,7 @@ export interface JsonlGenerationFormatAdapter {
 /** Inputs for preparing one historical generation and publishing its current successor later. */
 export interface PrepareJsonlMigrationOptions {
   /** Revalidate related source facts before preparation returns and immediately before publication. */
-  readonly validateRelatedSources?: () => Promise<void>
+  readonly validateRelatedSources?: (signal?: AbortSignal) => Promise<void>
   /** Immutable generation selected by the backend resolver. */
   readonly sourcePath: string
   /** Version selected from the source filename and independently checked against its header. */
@@ -124,8 +124,8 @@ export class JsonlGenerationSourceChangedError extends Error {
 export interface PreparedJsonlMigration {
   readonly sourceIdentity: JsonlPhysicalIdentity
   readonly artifact: SessionFormatArtifact
-  /** Encode, verify, and exclusively publish once; every call shares the same success or failure. */
-  publish(): Promise<JsonlPhysicalIdentity>
+  /** The publishing writer owns cancellation. Preparation may have served unrelated readers. */
+  publish(signal?: AbortSignal): Promise<JsonlPhysicalIdentity>
 }
 
 /** A historical artifact is intact, but the format edge refuses its contents. */
@@ -900,27 +900,33 @@ async function publishPreparedMigration(
   artifact: SessionFormatArtifact,
   sourceIdentity: JsonlPhysicalIdentity,
   internals: JsonlGenerationInternals,
+  signal?: AbortSignal,
 ): Promise<JsonlPhysicalIdentity> {
   await scheduler.yield()
   const { sourcePath, currentPath, compression, verifyCurrentFile } = options
   const eventCount = artifact.events.length
-  let staged = await writeSyncedTemp(currentPath, suffix, compression, artifact, options.format, undefined, internals)
+  let staged = await writeSyncedTemp(currentPath, suffix, compression, artifact, options.format, signal, internals)
   try {
     const verifiedStage = await verifyCurrentFile(
       staged.path,
       compression,
       artifact.header.id,
       eventCount,
+      undefined,
+      signal,
     )
     if (verifiedStage.bytes !== staged.bytes || verifiedStage.digest !== staged.digest) {
       throw new Error('staged session generation changed during verification')
     }
     await internals.barrier('before-source-check', 1)
-    await options.validateRelatedSources?.()
+    await options.validateRelatedSources?.(signal)
     const beforePublish = await internals.fs.stat(sourcePath)
     if (identity(beforePublish) !== identity(sourceIdentity)) {
       throw new JsonlGenerationSourceChangedError(sourcePath)
     }
+    // Once the exclusive filesystem operation starts, finish durability and
+    // winner verification even if the caller no longer wants the response.
+    signal?.throwIfAborted()
     const published = await publishCurrentExclusive(staged.path, currentPath, internals)
     if (published && internals.platform === 'win32') staged = { ...staged, path: '' }
     await internals.barrier('after-publication', 1)
@@ -991,13 +997,13 @@ async function prepareMigration(
   if (artifact.header.version !== format.currentVersion) {
     throw new Error(`format migration returned v${artifact.header.version}, expected v${format.currentVersion}`)
   }
-  await options.validateRelatedSources?.()
+  await options.validateRelatedSources?.(signal)
   const sourceIdentity = source.identity
   let publication: Promise<JsonlPhysicalIdentity> | undefined
   return {
     sourceIdentity,
     artifact,
-    publish() {
+    publish(signal) {
       if (publication === undefined) {
         publication = publishPreparedMigration(
           options,
@@ -1005,6 +1011,7 @@ async function prepareMigration(
           artifact,
           sourceIdentity,
           internals,
+          signal,
         )
       }
       return publication
