@@ -31,6 +31,7 @@ export interface ServiceTables {
 export interface ServiceDecisionInput extends Record<string, unknown> { options?: unknown[] }
 export interface ServiceDependencies<N> {
   nativeTask: N
+  withDecisionMutationLock<T>(branchId: string, work: () => Promise<T>): Promise<T>
   storyBranchIsActive(session: ServiceSession): boolean
   ensureState(id: string): {commitChain?: Promise<unknown>}
   ctx: {

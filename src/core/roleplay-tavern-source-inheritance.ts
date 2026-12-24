@@ -1,7 +1,7 @@
 /** Frozen Source inheritance owns one reservation's static writer and recovery.
  * Parent capture and child apply use the same Source FIFO in separate phases. */
 import {recordSha256} from './roleplay-data.js'
-import {sessionNativePrefixSha256} from './session-history.js'
+import {sessionRecordPrefixSha256} from './session-history.js'
 import {genesis,parseHead,identityOfAcceptedSource} from './roleplay-tavern-lore-edits-data.js'
 import {createSourceInheritanceStorageV1,sourceReadBudgetV1} from './roleplay-tavern-source-inheritance-storage.js'
 import type {TavernSourceReadBudgetV1} from './roleplay-tavern-source-inheritance-storage.js'
@@ -59,9 +59,6 @@ interface SourceClosedRowsV1 {
 type SourceClosedConsumerV1=(facts:TavernSourceOwnedRowFactsV1,state:SourceClosedStateV1,
   opening:TavernSourceProgramAbsenceObservationV1|undefined)=>unknown
 
-function sourceNativePrefixSha256(events:readonly unknown[],cut:number):string {
-  return sessionNativePrefixSha256(events,[cut])?.get(cut)??recordSha256(events.slice(0,cut))
-}
 const sourceLineageReadV1=(subjectSessionId:string,dependencyOnly=false):SourceLineageReadV1=>
   ({subjectSessionId,dependencyOnly,budget:sourceReadBudgetV1(),closed:new Map(),active:new Set()})
 
@@ -194,10 +191,10 @@ export function createRoleplayTavernSourceInheritanceV1(deps:TavernSourceInherit
     if(p.editLayers.reduce((sum,layer)=>sum+layer.events.length,0)>TAVERN_SOURCE_INHERITANCE_BOUNDS_V1.events)
       inheritanceFailV1('SOURCE_INHERITANCE_BUDGET')
     store.validatePublications(p.materialPublications)
-    assertPreparedOpening(p,budget)
+    const opening=assertPreparedOpening(p,budget)
     if(p.materialPublications.some(pub=>pub.nativeSeq>=p.nativeCut.seedLength))
       inheritanceFailV1('SOURCE_INHERITANCE_MATERIAL_INVALID')
-    let previous:string|undefined
+    let previous:string|undefined,openingParent:string|undefined
     const seen=new Set([p.childSessionId])
     for(const ancestor of p.ancestors) {
       if(seen.has(ancestor.childSessionId)||previous&&ancestor.parentSessionId!==previous)
@@ -214,10 +211,20 @@ export function createRoleplayTavernSourceInheritanceV1(deps:TavernSourceInherit
         ||!inheritanceSameV1(closed.inheritance.readyRef,ancestor.readyRef)
         ||prior.operationId!==ancestor.operationId||!inheritanceSameV1(prior.nativeCut,ancestor.nativeCut)
         ||!inheritanceSameV1(prior.originalBinding,p.originalBinding))inheritanceFailV1('SOURCE_INHERITANCE_INVALID')
+      // A zero-cut branch may own the opening independently of the original
+      // import. Resolve that parent while closing the existing lineage once.
+      if(prior.childSessionId===opening?.ownerSessionId&&prior.nativeCut.seedLength===0)
+        openingParent=prior.parentSessionId
       if(ancestor===p.ancestors.at(-1)&&!inheritanceSameV1(p.editLayers.slice(0,-1),closed.editBaseline.layers))
         inheritanceFailV1('SOURCE_INHERITANCE_JOURNAL_INVALID')
     }
     if(previous&&previous!==p.parentSessionId)inheritanceFailV1('SOURCE_INHERITANCE_INVALID')
+    if(opening&&!binding.legacyCopy) {
+      const expected=opening.ownerSessionId===binding.sourceRecordSessionId?binding.originalPointer:
+        openingParent&&{...binding.originalPointer,inheritedFrom:openingParent,sourceRecordSessionId:binding.sourceRecordSessionId}
+      if(!expected||!inheritanceSameV1(opening.intent.source.pointer,expected))
+        inheritanceFailV1('SOURCE_INHERITANCE_OPENING_INVALID')
+    }
     if(!p.ancestors.length&&p.editLayers.length!==1)inheritanceFailV1('SOURCE_INHERITANCE_JOURNAL_INVALID')
     if(p.parentSource.original.primary.binding==='proven-absence') {
       if(!inheritanceSameV1(p.originalAbsenceProof,p.parentSource.original.primary.absenceProof))
@@ -260,6 +267,7 @@ export function createRoleplayTavernSourceInheritanceV1(deps:TavernSourceInherit
       ||opening.noNumericalInventory.sessionId!==p.parentSessionId
       ||opening.noNumericalInventory.inheritedEventCount!==p.nativeCut.parentInheritedEventCount)
       inheritanceFailV1('SOURCE_INHERITANCE_OPENING_INVALID')
+    return opening
   }
   function readPreparedInternal(sid:string,reading:SourceLineageReadV1) {
     assertNoRowFactsReentry()
@@ -291,14 +299,14 @@ export function createRoleplayTavernSourceInheritanceV1(deps:TavernSourceInherit
     const child=store.native(p.childSessionId),events=child.snapshotEvents(),cut=p.nativeCut
     if(cut.kind==='native-fork') {
       if(child.header.parentSession!==p.parentSessionId||child.inheritedEventCount!==cut.seedLength
-        ||events.length<cut.seedLength||sourceNativePrefixSha256(events,cut.seedLength)!==cut.prefixSha256)
+        ||events.length<cut.seedLength||sessionRecordPrefixSha256(events,cut.seedLength)!==cut.prefixSha256)
         inheritanceFailV1('SOURCE_INHERITANCE_NATIVE_CHANGED')
     }else {
       if(child.header.parentSession||Number(child.inheritedEventCount)!==0)
         inheritanceFailV1('SOURCE_INHERITANCE_NATIVE_CHANGED')
       if(apply?.nativeSetup) {
         if(events.length<apply.nativeSetup.eventCount
-          ||sourceNativePrefixSha256(events,apply.nativeSetup.eventCount)!==apply.nativeSetup.prefixSha256)
+          ||sessionRecordPrefixSha256(events,apply.nativeSetup.eventCount)!==apply.nativeSetup.prefixSha256)
           inheritanceFailV1('SOURCE_INHERITANCE_NATIVE_CHANGED')
       }else if(events.some(event=>!setupOnly.has(event.type)))inheritanceFailV1('SOURCE_INHERITANCE_NATIVE_CHANGED')
     }
@@ -369,7 +377,7 @@ export function createRoleplayTavernSourceInheritanceV1(deps:TavernSourceInherit
         ?{kind:'reserved-fresh-branch',seedLength:0,parentInheritedEventCount:inherited,
           prefixEncoding:'record-sha256-native-events-prefix-v1',prefixSha256:recordSha256([])}
         :{kind:'native-fork',seedLength,parentInheritedEventCount:inherited,
-          prefixEncoding:'record-sha256-native-events-prefix-v1',prefixSha256:sourceNativePrefixSha256(events,seedLength)}
+          prefixEncoding:'record-sha256-native-events-prefix-v1',prefixSha256:sessionRecordPrefixSha256(events,seedLength)}
       if(nativeCut.seedLength!==seedLength)inheritanceFailV1('SOURCE_INHERITANCE_NATIVE_CHANGED')
       const scopeFork=captureAuthorScopes?.(parent,child,operation.operationId,nativeCut,source),
         authorChatScopeForkBasesV1=scopeFork?.bases
@@ -695,8 +703,11 @@ export function createRoleplayTavernSourceInheritanceV1(deps:TavernSourceInherit
     return result
     }finally {reading.active.delete(sid)}
   }
-  function captureClosedSource(sid:string,requireReady:boolean) {
-    return deps.captureClosedRead!(sid,()=>{
+  function consumeClosedSource<T>(sid:string,consume:(capture:SourceClosedCaptureV1,
+    opening:TavernSourceProgramAbsenceObservationV1|undefined,read:{assertCurrent():void})=>T,requireReady=true):T {
+    assertNoRowFactsReentry()
+    let fresh=false
+    const read=deps.captureClosedRead!(sid,()=>{
       // Dependency mode retains the immutable publication and original closure;
       // the current child namespace belongs to the outer observation frame.
       const {prepared,rows,ancestors}=capturePreparedSource(sid),
@@ -706,17 +717,18 @@ export function createRoleplayTavernSourceInheritanceV1(deps:TavernSourceInherit
         facts=Object.freeze({...rows,purpose:'subject' as const});opening=observed
       },prepared)
       const lineage=Object.freeze(prepared.ancestors.map(ref=>ancestors.get(ref.childSessionId)!))
+      fresh=true
       return Object.freeze({state,ancestors:lineage,facts,opening}) satisfies SourceClosedCaptureV1
     })
-  }
-  function consumeClosedSource<T>(sid:string,consume:(capture:SourceClosedCaptureV1,
-    opening:TavernSourceProgramAbsenceObservationV1|undefined,read:{assertCurrent():void})=>T,requireReady=true):T {
-    assertNoRowFactsReentry()
-    const read=captureClosedSource(sid,requireReady),capture=read.data,{state,facts}=capture,p=state.prepared
+    const capture=read.data,{state,facts}=capture,p=state.prepared
     if(requireReady&&facts.phase!=='closed-ready')inheritanceFailV1('SOURCE_INHERITANCE_NOT_READY')
-    assertNativeCut(p,state.applyIntent)
-    if(p.frozenNonNumericalOpeningV1!==undefined)
-      deps.assertNonNumericalOpening!(sid,p.frozenNonNumericalOpeningV1,p.nativeCut)
+    // A synchronous miss has just checked both in assertChildNative. A retained
+    // publication still needs the live cut and opening for this consumer.
+    if(!fresh) {
+      assertNativeCut(p,state.applyIntent)
+      if(p.frozenNonNumericalOpeningV1!==undefined)
+        deps.assertNonNumericalOpening!(sid,p.frozenNonNumericalOpeningV1,p.nativeCut)
+    }
     return withActiveRowFacts(facts,()=>{
       const observed=p.frozenProgramAbsenceOpeningV1===undefined?undefined:
         deps.assertProgramAbsenceOpening!(sid,p.frozenProgramAbsenceOpeningV1,p.nativeCut,facts,capture.opening)
@@ -826,7 +838,7 @@ export function createRoleplayTavernSourceInheritanceV1(deps:TavernSourceInherit
         a=validateApplyInheritanceV1(sealInheritanceDataV1({schemaVersion:1,
           encoding:'native-tavern-source-inheritance-apply-intent-v1',childSessionId:sid,preparedRef:pRef,createdAt:Date.now(),
           nativeSetup:p.nativeCut.kind==='reserved-fresh-branch'
-            ?{eventCount:events.length,prefixSha256:sourceNativePrefixSha256(events,events.length)}:null,
+            ?{eventCount:events.length,prefixSha256:sessionRecordPrefixSha256(events,events.length)}:null,
           priorMeta,priorPointer,writes,...references?{worldbookStorage:worldbookReferenceStorage}:{},
           childInventorySha256:recordSha256(writes.map(write=>write.next))},'applyIntentSha256'))
         await store.putExact('branch',tavernSourceApplyKeyV1(sid),a)

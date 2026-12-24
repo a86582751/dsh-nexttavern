@@ -18,6 +18,9 @@ export const TAVERN_NATIVE_LAYOUT_SLOTS_V1=Object.freeze([
   Object.freeze({name:'roleplay:examples',order:164}),
   Object.freeze({name:'roleplay:lore-after-examples',order:165}),
 ])
+export const TAVERN_NATIVE_AUTHOR_SECTION_ORDERS_V1=Object.freeze({'roleplay:cards':150,'roleplay:rules':160})
+const sectionOrders:Readonly<Record<string,number>>=Object.freeze({...TAVERN_NATIVE_AUTHOR_SECTION_ORDERS_V1,
+  ...Object.fromEntries(TAVERN_NATIVE_LAYOUT_SLOTS_V1.map(({name,order})=>[name,order]))})
 export const TAVERN_NATIVE_OWNED_SECTION_NAMES_V1=Object.freeze([
   'roleplay:lore-before-character','roleplay:cards','roleplay:lore-after-character','roleplay:rules',
   'roleplay:lore-before-examples','roleplay:examples','roleplay:lore-after-examples',
@@ -98,10 +101,11 @@ export function produceRoleplayTavernLayoutV1(input:LayoutInput) {
     const matches=native.finalAssembly.sections.map((section,index)=>({section,index})).filter(row=>row.section.name===name)
     if(matches.length!==1)fail('INPUT_MATERIAL_LAYOUT_SECTION_MISSING')
     const {section,index}=matches[0]!,empty=Object.hasOwn(originalTexts,name)===false
-    const expected={name,text:empty?'':originalTexts[name]!,...empty?{interpolate:false}:{}}
-    if(nativeInputSha256(section)!==nativeInputSha256(expected))fail('INPUT_MATERIAL_LAYOUT_SECTION_PREIMAGE')
+    const expected={name,order:sectionOrders[name],text:empty?'':originalTexts[name]!,...empty?{interpolate:false}:{}}
+    const hash=nativeInputSha256(section)
+    if(hash!==nativeInputSha256(expected))fail('INPUT_MATERIAL_LAYOUT_SECTION_PREIMAGE')
     positions.push(index)
-    const hash=nativeInputSha256(section);sectionHashes.set(name,hash);requiredSections.push({name,sha256:hash})
+    sectionHashes.set(name,hash);requiredSections.push({name,sha256:hash})
   }
   if(positions.some((value,index)=>index>0&&value<=positions[index-1]!))fail('INPUT_MATERIAL_LAYOUT_ORDER_CHANGED')
   const byId=new Map(input.finalLore.map(row=>[row.entryId,row]))

@@ -940,6 +940,7 @@ export function createWorldlineSurface(deps, forks) {
         let schemaTaskEdit = typeof editOptions === 'number' ? undefined : validateSchemaTaskEditOptionsV1(editOptions);
         const lockAttempt = typeof editOptions === 'number' ? editOptions : attempt;
         const initial = userForkContext(session, seq);
+        let sharedSaveProgress;
         const lockKey = initial.group?.anchor
             ? forkAnchorLockKey(initial.group.anchor)
             : initial.followingAssistant
@@ -982,6 +983,8 @@ export function createWorldlineSurface(deps, forks) {
                         messageId: String(live.event.data?.id ?? '') }, text, options: schemaTaskEdit
                 }) : undefined;
             const selected = sharedSave?.current ? variant?.schemaTaskEdit : undefined;
+            if (sharedSave)
+                sharedSaveProgress = sharedSave.current ? 'published' : 'unpublished';
             if (sharedSave?.current && !selected)
                 throw Error('SCHEMA_TASK_EDIT_INTENT_UNPROVEN');
             const originalTargets = sharedSave?.targetSessionIds ? new Set(sharedSave.targetSessionIds) : undefined;
@@ -1092,7 +1095,12 @@ export function createWorldlineSurface(deps, forks) {
                 // The published variant makes mismatched siblings pending, including
                 // after restart. Each actual Native body edit starts its own transaction.
                 group.updatedAt = Date.now();
+                // A lost write response proves neither outcome. Only report progress
+                // witnessed by this operation or its existing exact receipt.
+                sharedSaveProgress = undefined;
                 await T.branch.put(forkGroupKey(group.groupId), group);
+                if (sharedSaveRef)
+                    sharedSaveProgress = 'published';
             }
             else if (sharedSave?.current)
                 canonicalRevision = variant.revision;
@@ -1163,6 +1171,8 @@ export function createWorldlineSurface(deps, forks) {
                     const settledIntentSha256 = applied.settledOrdinaryOperationId === currentVariant?.options.operationId
                         ? currentVariant?.targets[member.sessionId]?.sha256 : undefined;
                     await receipts.write(targetSession.id, sourceMemberId(member), target, canonicalRevision, applied.editSeq, settledIntentSha256);
+                    if (sharedSaveProgress)
+                        sharedSaveProgress = 'partial';
                     if (sharedSaveRef && settledIntentSha256 && targetSession.id === session.id && !member.projectionOnly && !member.pending
                         && target.userSeq >= (session.inheritedEventCount ?? 0))
                         onCurrentSaved?.({ sessionId: session.id, total: targets.length });
@@ -1203,6 +1213,7 @@ export function createWorldlineSurface(deps, forks) {
             else
                 for (const member of targets) {
                     if (completed(member)) {
+                        sharedSaveProgress = 'partial';
                         matched++;
                         continue;
                     }
@@ -1237,6 +1248,10 @@ export function createWorldlineSurface(deps, forks) {
             if (matched === 0)
                 throw new Error('玩家消息编辑未能写入当前分支');
             return { changed, matched, replayed: changed === 0 };
+        }).catch((error) => {
+            if (sharedSaveProgress && error instanceof Error && error.message === 'AUTHOR_HOST_HISTORY_UNAVAILABLE')
+                throw Object.assign(new Error(error.message, { cause: error }), { sharedSaveProgress });
+            throw error;
         });
         if (retryWithCanonicalLock) {
             if (lockAttempt >= 4)

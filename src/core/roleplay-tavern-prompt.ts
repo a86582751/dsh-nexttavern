@@ -366,8 +366,14 @@ function captureAuthorSource(deps:Dependencies,sessionId:string) {
         .map(([key,value])=>({identity:`cards:${key}`,value}))}
     const sourceCatalog=createTavernSourceRenderCatalogV1({source:captured.source,plan:captured.compilation.plan})
     const authorFields=captureAuthorFields(captured,policy,accountPersona)
+    // Keep an untagged result for this source revision too. Inline prompts never need the partition.
+    let mvuLore:{partition:ReturnType<typeof mvuAnalysisLorePartition>}|undefined
     return {kind:'author-data' as const,includeCardStyle,authorPolicy,authorPolicySha256,captured,
-      accountPersona,personas,sourceCatalog,authorFields}
+      accountPersona,personas,sourceCatalog,authorFields,
+      mvuAnalysisLore() {
+        mvuLore??={partition:mvuAnalysisLorePartition(captured,sourceCatalog)}
+        return mvuLore.partition
+      }}
   })
 }
 function captureAuthorMetadata(deps:Dependencies,sessionId:string) {
@@ -1057,7 +1063,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
       }
       const authorsNoteDepth=noteIndex<0?0:native.selected.messages.length-noteIndex-1
       const mvuLore=player&&deps.extraMvuAnalysis?.(scope.session.id,player.currency.preparationId)
-        ?mvuAnalysisLorePartition(captured,sourceCatalog):undefined
+        ?inputData.mvuAnalysisLore():undefined
       let generateLoader:ReturnType<typeof createRoleplayTavernGenerateLoaderV1>|undefined
       const {render,initialCatalog,variables,bindings,evaluated,composition,finalLore:unexpandedLore,authorMacros}=
         await prepareRoleplayTavernContentV1({captured,ownsSource:deps.source.ownsCapture,scopeData:{...scopeData,bindings:initialBindings},

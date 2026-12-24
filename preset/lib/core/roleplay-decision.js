@@ -55,7 +55,8 @@ export function createRoleplayDecision(deps) {
             if (current && Number.isFinite(currentTurn) && currentTurn > requestedTurn)
                 return false;
             if (current && currentTurn === requestedTurn) {
-                if (current.answered === true || current.superseded === true)
+                // A tool question can offer free input without listing options.
+                if (current.source === 'tool' || current.answered === true || current.superseded === true)
                     return false;
                 if (Array.isArray(current.options) && current.options.length > 0)
                     return false;

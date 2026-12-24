@@ -13,7 +13,7 @@ import type {ForkLookup} from './roleplay-worldline-types.js'
 import type {TaskSubmissionBindings} from './roleplay-task-tools-types.js'
 import type {GenerateOptions,LlmFailure,ResolvedRetryPolicy,StreamChunk} from 'dsh-nexttavern-native-llm'
 import type {RequestErrorAction} from '@deepseek-ai/dsh-agent'
-import type {ToolDefinition} from '@deepseek-ai/dsh-tools'
+import type {ObjectJsonSchema,ToolDefinition} from '@deepseek-ai/dsh-tools'
 import type {SessionMessageProjection} from 'dsh-nexttavern-native-session/surface'
 
 export interface LoopSession extends HostSession {
@@ -59,7 +59,7 @@ export interface PromptPresentation {
   sections: PromptPart[]
   [key: string]: unknown
 }
-type StepToolDefinitions = ReadonlyMap<string, ToolDefinition>
+type StepToolProjection = (definition:ToolDefinition)=>ToolDefinition|{description:string;parameters:ObjectJsonSchema & ToolDefinition['parameters']}|undefined
 /** Fields consumed from the pinned native assistant stream contract. */
 export type LoopAssistantStreamFrame =
   | {type:'start';attemptId:string;turn:number;step:number}
@@ -78,11 +78,10 @@ export interface LoopContext {
   on(name:'agent/assistant-stream',hook:(payload:{agent:LoopAgent;frame:LoopAssistantStreamFrame})=>void,options:{global:true}):unknown
   on(name:'nexttavern/request-first-output',hook:(payload:{agent:LoopAgent;attemptId:string})=>void,options:{global:true}):unknown
   on(name:'session/event',hook:(session:ContextSession,event:ContextEvent)=>void,options:{global:true}):unknown
-  on(name: 'nexttavern/project-step-tools', hook: (agent: LoopAgent, definitions: StepToolDefinitions,
-    next: () => StepToolDefinitions) => StepToolDefinitions, options: {global: true}): unknown
+  on(name: 'nexttavern/project-step-tools', hook: (agent:LoopAgent)=>StepToolProjection|undefined): unknown
   on(name: 'system-prompt/assemble', hook: (assembly: PromptPresentation,
-    context: {agent?: LoopAgent; toolSet?: {view(agent: LoopAgent): StepToolDefinitions}},
-    next: () => Promise<PromptPresentation>) => Promise<PromptPresentation>, options: {global: boolean}): unknown
+    context: {agent?: LoopAgent; toolStep?: {declarations:readonly ToolDefinition[]}},
+    next: () => Promise<PromptPresentation>) => Promise<PromptPresentation>): unknown
   on(name: 'agent/pre-step', hook: (payload: LoopPayload, next: () => Promise<StepDecision>) => Promise<StepDecision>): unknown
   on(name: 'agent/turn-stopping', hook: (payload: {agent?: LoopAgent; turn: number; signal?: AbortSignal}) => Promise<void>): unknown
   effect(work: () => unknown, label: string): unknown

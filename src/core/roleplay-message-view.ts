@@ -26,14 +26,12 @@ export interface StoryViewHeader {
 export interface StoryObservationServices<E extends MessageEvent> {
   sessionQuery: {
     observeSession(id: string, options: {projectionMode: 'none'; signal?: AbortSignal}): Promise<Disposable & {
-      header: StoryViewHeader; events: readonly E[]; inheritedEventCount: number
+      header: StoryViewHeader; data: unknown; events: readonly E[]; inheritedEventCount: number
       source: 'live' | 'prepared'; cursor: number
     }>
   }
   sessions: {
-    prepare(id: string, options: {
-      seed: readonly E[]; meta: StoryViewHeader; inheritedEventCount: number; eventState: 'shared-frozen'
-    }): {
+    projectObservation(data: unknown, events: readonly E[]): {
       surface: {nodes: readonly number[]; contentGeneration: number}
       deriveEventMessage(event: E): unknown
     }
@@ -41,18 +39,15 @@ export interface StoryObservationServices<E extends MessageEvent> {
 }
 
 /**
- * Restore a cold read through the host's registered interpreters. The temporary
- * Session is never attached or published, and the observation lease is always
- * released. The returned immutable cut owns its events and derived messages.
+ * The data provider has already projected a prepared observation. Live reads
+ * borrow only events at this cursor, never a mutable future surface.
  */
 export async function readProjectedStory<E extends MessageEvent>(ctx: StoryObservationServices<E>, id: string) {
   using observation = await ctx.sessionQuery.observeSession(id, {projectionMode: 'none'})
-  const prepared = ctx.sessions.prepare(id, {
-    seed: observation.events, meta: observation.header,
-    inheritedEventCount: observation.inheritedEventCount, eventState: 'shared-frozen',
-  })
+  const events = observation.events
+  const prepared = ctx.sessions.projectObservation(observation.data, events)
   return {
-    id, header: observation.header, events: observation.events, surface: prepared.surface,
+    id, header: observation.header, events, surface: prepared.surface,
     inheritedEventCount: observation.inheritedEventCount,
     deriveEventMessage: prepared.deriveEventMessage.bind(prepared),
   }

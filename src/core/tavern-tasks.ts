@@ -1067,8 +1067,10 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         await saveOutcome(session,{...job,status:'failed',error:failure.label,failure,failedAt:now,updatedAt:now})
       })))
     },
-    read(session: S,id: string,offset=0,maxChars=64000) {
-      const job=publicRecord(session,id), text=JSON.stringify(job.input)
+    read(session: S,id: string,offset=0,maxChars=64000,generation?:string) {
+      const job=publicRecord(session,id)
+      if(generation!==undefined&&generation!==job.generation)throw new Error('维护任务已替换')
+      const text=JSON.stringify(job.input)
       if(text===undefined)throw new Error('任务记录缺少来源输入')
       const start=Number(offset), cap=Math.max(256,Math.min(128000,Number(maxChars)||64000))
       if(!Number.isSafeInteger(start)||start<0||start>text.length)throw new Error('任务读取游标无效')

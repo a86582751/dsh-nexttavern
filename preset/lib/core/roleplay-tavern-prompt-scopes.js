@@ -411,9 +411,10 @@ export function captureRoleplayTavernPromptScopesV1(input) {
         for (const scope of ['global', 'chat', 'card', 'script'])
             missing(scope, 'actual current variable scope supplier');
     }
-    const currentManualChat = scopeData?.scopes.chat.kind === 'available'
-        && scopeData.scopes.chat.provenance.kind === 'published-state' && scopeData.scopes.chat.provenance.state.kind === 'manual'
-        ? scopeData.scopes.chat : undefined;
+    // With chat updates disabled a later story leaves the manual chat intact.
+    // Only a manual stat_data matching this view may supersede the message.
+    const schemaChat = scopeData?.scopes.chat.kind === 'available' ? scopeData.scopes.chat : undefined, manual = schemaChat?.provenance.kind === 'published-state' && schemaChat.provenance.state.kind === 'manual'
+        ? schemaChat.provenance.state : undefined, currentManualChat = manual && manual.valuesSha256 === input.schema?.currentValuesSha256 ? schemaChat : undefined;
     const numericalStories = numerical ? [...numerical.local.storyPublications, ...(numerical.inherited?.storyPublications ?? [])] : [], numericalManuals = numerical ? [...numerical.local.manualPublications, ...(numerical.inherited?.manualPublications ?? [])] : [], latestManual = numericalManuals.filter(row => row.resultSnapshotSha256 === stateSnapshotSha256)
         .sort((left, right) => right.marker.seq - left.marker.seq)[0], manualAfterStory = latestManual && latestManual.marker.seq > Math.max(-1, ...numericalStories.map(row => row.canonical.seq));
     if (currentManualChat || manualAfterStory) {
@@ -429,6 +430,7 @@ export function captureRoleplayTavernPromptScopesV1(input) {
         });
         scopes.push({ scope: 'cache', fact: { kind: 'values', values, valuesSha256: recordSha256(values), provenance } });
     }
+    let ordinaryCache;
     if (input.ordinaryChat) {
         const ordinary = input.ordinaryChat, chatIndex = scopes.findIndex(row => row.scope === 'chat'), prior = chatIndex < 0 ? undefined : scopes[chatIndex].fact, values = applyAuthorChatOverlayV3(prior?.kind === 'values' ? prior.values : {}, ordinary), valuesSha256 = recordSha256(values), provenance = ref(`${owner}:chat`, recordSha256({ ordinaryRoot: ordinary.root, prior }), {
             schemaVersion: 1, encoding: 'native-ordinary-chat-prompt-scope-ref-v1',
@@ -439,13 +441,8 @@ export function captureRoleplayTavernPromptScopesV1(input) {
         else
             scopes[chatIndex] = chat;
         evidence.push(ordinary);
-        if ((ordinary.root.head || ordinary.root.base) && !currentManualChat && !manualAfterStory) {
-            const cacheIndex = scopes.findIndex(row => row.scope === 'cache'), cache = { scope: 'cache', fact: chat.fact };
-            if (cacheIndex < 0)
-                scopes.push(cache);
-            else
-                scopes[cacheIndex] = cache;
-        }
+        if ((ordinary.root.head || ordinary.root.base) && !currentManualChat && !manualAfterStory)
+            ordinaryCache = chat.fact;
     }
     const latestVariables = { message: null, absence: [] };
     // Retain all exact matches: duplicate publications remain ambiguous.
@@ -651,6 +648,13 @@ export function captureRoleplayTavernPromptScopesV1(input) {
             values: active?.kind === 'values' ? active.values : {},
             valuesSha256: active?.kind === 'values' ? active.valuesSha256 : recordSha256({})
         };
+    if (ordinaryCache) {
+        // InitialVariables runs before the final cache merge. A newer message
+        // supplies its published pack here too. EJS reads the ordinary namespace
+        // separately, while an explicit chat read keeps the original manual pack.
+        const fact = manual && active?.kind === 'values' && Object.hasOwn(active.values, 'stat_data') ? active : ordinaryCache;
+        scopes.push({ scope: 'cache', fact });
+    }
     const selectedFact = selectedMessage?.selected;
     if (selectedFact)
         scopes.push({ scope: 'message', fact: selectedFact });

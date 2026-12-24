@@ -76,6 +76,7 @@ export async function ownedPackages(units: readonly string[], extraPeers: readon
         ? path.join(modules, 'dsh-nexttavern-native-storage-json') : path.join(scope, 'dsh-storage-json'),
         options.storageJson === 'maintained' ? 'maintained' : 'installed')
       await copyMaintainedPackage(directory, 'session')
+      await copyMaintainedPackage(directory, 'session-data-persisted')
     } else {
       await symlink(path.join(peers, '@deepseek-ai'), path.join(modules, '@deepseek-ai'), 'junction')
     }
@@ -139,8 +140,8 @@ export async function installOwnedNativeTestDependencies(units:readonly string[]
   return fixture.close
 }
 
-export async function openNativeTestPackages(units:readonly string[], readerLibraries=false) {
-  const packages=await ownedPackages(units)
+export async function openNativeTestPackages(units:readonly string[], readerLibraries=false, extraPeers: readonly string[] = []) {
+  const packages=await ownedPackages(units, extraPeers)
   const generated=new URL('../',new URL('../lib/core/roleplay-data.js',import.meta.url)).href
   const libraryImporter=new URL('../lib/ui/reader-native-document-libraries.js',import.meta.url).href
   // Match build-client's Source/Public mapping selection. Text imports carry

@@ -541,6 +541,10 @@ export function taskStoryOrigin(session: TaskContextSession, event: TaskEvent) {
     return {internal: hidden.has(event.seq), openingSeq: opening?.storyPhaseSeq, excludeUserText: !!opening || importTurns.has(turn)};
 }
 const keyOf = (id: string) => `tavern_job__${id}`;
+const delegationTools = new Set(['subagent', 'spawn', 'fork', 'send_message', 'list_agents', 'wait_agent', 'interrupt_agent']);
+export function admitsTaskTool(name: unknown): name is string {
+    return typeof name === 'string' && name !== 'rp_status_set' && !delegationTools.has(name);
+}
 export function tavernTaskToolBoundary(table: {
     get(key: string): unknown;
 }, agent: {
@@ -561,8 +565,7 @@ export function tavernTaskToolBoundary(table: {
     const match = /^Tavern:([a-f0-9]{64}):/.exec(descriptor?.data?.label ?? '');
     const earlyId = Number(agent.options?.subagentDepth) > 0 && /^[a-f0-9]{64}$/.test(agent.options?.tavernTaskId ?? '') ? agent.options?.tavernTaskId : null;
     const id = earlyId ?? match?.[1], job = id ? taskContextRecord(table.get(keyOf(id))) : undefined;
-    return job ? new Set((Array.isArray(job.allowedTools) ? job.allowedTools : []).filter((name: unknown): name is string => typeof name === 'string'
-        && !['subagent', 'spawn', 'fork', 'send_message', 'list_agents', 'interrupt_agent'].includes(name))) : null;
+    return job ? new Set((Array.isArray(job.allowedTools) ? job.allowedTools : []).filter(admitsTaskTool)) : null;
 }
 // Old imports share the same projection owner and append-only retirement implementation.
 export const { retireCompletedTaskContexts, retireSettledInlineContexts, retireUsedStoryReads } = createTaskRetirement({

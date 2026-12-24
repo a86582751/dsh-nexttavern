@@ -1,6 +1,7 @@
 /** Consumption text is separate from Native message/proof identity. The schema
  * owner supplies accepted bodies; this adapter owns their one text-block mapping
  * for Reader, prompt material and memory consumers. */
+import type {MvuStructuredProtocol} from './roleplay-mvu-display-facts.js'
 import {recordSha256,textOf} from './roleplay-data.js'
 
 export interface SettledStoryMessageText {
@@ -10,6 +11,7 @@ export interface SettledStoryMessageText {
 }
 export interface SettledStoryMessageCapture {
   readonly hasValues:boolean
+  protocolAt?(seq:number):MvuStructuredProtocol|undefined
   read(target:SettledStoryMessageText['target']):SettledStoryMessageText|undefined
   current():boolean
   diagnostic?(target:SettledStoryMessageText['target']):string|undefined
@@ -21,6 +23,7 @@ interface TextMessage {
 }
 export interface RoleplayStoryTextCapture {
   readonly hasValues:boolean
+  protocolAt?(seq:number):MvuStructuredProtocol|undefined
   text(seq:number,message:TextMessage,originalText?:string,originalVersionSha256?:string):string
   blocks(seq:number,message:TextMessage,originalVersionSha256?:string):ReadonlyMap<number,string>|undefined
   current():boolean
@@ -42,7 +45,7 @@ export function createRoleplayStoryTextReader(capture:(sessionId:string,options?
       return accepted.read({seq,messageId:message.id,versionSha256})
     }
     return {
-      hasValues:accepted.hasValues,
+      hasValues:accepted.hasValues,protocolAt:accepted.protocolAt,
       text:(seq,message,originalText=textOf(message.content),versionSha256)=>
         read(seq,message,versionSha256)?.message_content??originalText,
       blocks:(seq,message,versionSha256)=>{

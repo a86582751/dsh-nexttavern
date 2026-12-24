@@ -121,9 +121,12 @@ const ctx = {
 format.apply(ctx)
 const {Context}=await native.load('@deepseek-ai/cordis')
 const {SessionQueryEngine}=await native.load('@deepseek-ai/dsh-session-query')
+const {ReadonlyArraySessionData}=await native.load('@deepseek-ai/dsh-session-data')
 const queryHost=new Context()
 dependencies.defer(()=>queryHost.fiber.dispose())
 queryHost.provide('sessions',ctx.sessions)
+await queryHost.plugin((await native.load('@deepseek-ai/dsh-session-data-persisted')).default)
+await queryHost.plugin((await native.load('@deepseek-ai/dsh-session-projection')).default)
 await queryHost.plugin(SessionQueryEngine)
 ctx.sessionQuery=queryHost.sessionQuery
 
@@ -142,6 +145,8 @@ const enableAppend = ({events, ...session}) => {
   session.eventAt = seq => session.records[seq]
   session.header.id = session.id
   session.inheritedEventCount ??= 0
+  session.readonlyView=()=>new ReadonlyArraySessionData({header:session.header,events:session.records,
+    inheritedEventCount:session.inheritedEventCount},queryHost.sessionData)
   if (session.header.parentSession) session.header.isSeeded = true
   session.snapshotEvents = (fromSeq = 0, toSeqExclusive = session.records.length) =>
     Object.freeze(session.records.slice(fromSeq, toSeqExclusive))
@@ -322,6 +327,18 @@ const callRoute = async (path, body) => {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   }))
   return { status: response.status, body: await response.json() }
+}
+
+// A published Session can temporarily have no Agent. Only an attached
+// Native inbox can authoritatively report that a prompt was never accepted.
+async function withPromptInbox(sessionId,requests,work) {
+  ctx.agents={get(id) {
+    const session=sessions.get(id)
+    if(session&&id===sessionId)return {session,inbox:{
+      hasPending:requests.length>0,hasPromptRequest:requestId=>requests.includes(requestId),
+    }}
+  }}
+  try {return await work()} finally {delete ctx.agents}
 }
 
 const prepared = await callRoute('/api/roleplay/branch', {
@@ -521,9 +538,9 @@ assert.equal(registered.status, 200, JSON.stringify(registered.body))
 assert.equal(registered.body.total, 2)
 assert.equal(table('cards').get('session-child__user').content, '完整人设')
 assert.equal(table('worldbook').get('session-child__world').content, '完整世界书')
-const pendingOperation = await callRoute('/api/roleplay/branch', {
+const pendingOperation = await withPromptInbox(child.id,[],()=>callRoute('/api/roleplay/branch', {
   action: 'operation-status', operationId: prepared.body.operationId,
-})
+}))
 assert.equal(pendingOperation.body.status, 'pending')
 assert.equal(pendingOperation.body.registered, true)
 assert.equal(pendingOperation.body.requestAccepted, false)
@@ -556,6 +573,12 @@ const completedOperation = await callRoute('/api/roleplay/branch', {
 })
 assert.equal(completedOperation.body.status, 'completed')
 assert.equal(completedOperation.body.requestAccepted, true)
+sessions.delete(child.id)
+const lateOperation = action=>callRoute('/api/roleplay/branch',{action,operationId:prepared.body.operationId})
+assert.equal((await lateOperation('abort')).body.alreadyAccepted,true)
+assert.equal((await lateOperation('operation-status')).body.status,'completed')
+assert.equal(sessions.has(child.id),false,'a durable completion receipt protects a cold branch without waking it')
+sessions.set(child.id,child)
 
 // Saving a player edit is a surface replacement, not a new branch.  Every
 // loaded assistant version receives the edit immediately; cold siblings keep
@@ -1013,8 +1036,13 @@ assert.equal(table('status').get('session-metadata-root__panel').stale, true)
   await callRoute('/api/roleplay/branch',{action:'register',operationId:preparation.body.operationId,childSessionId:'world-internal',requestId:'world-request',promptText:'second'})
   assert.equal(catalog.snapshot().conversations['world-root'].activeSessionId,worldRoot.id,'register replay cannot steal selection')
   await callRoute('/api/roleplay/branch',{action:'select-worldline',sessionId:'world-internal'})
-  const aborted=await callRoute('/api/roleplay/branch',{action:'abort',operationId:preparation.body.operationId})
+  persistedSessions.set('world-internal',sessions.get('world-internal'))
+  sessions.delete('world-internal')
+  const aborted=await withPromptInbox('world-internal',[],()=>
+    callRoute('/api/roleplay/branch',{action:'abort',operationId:preparation.body.operationId}))
   assert.equal(aborted.body.ok,true)
+  assert.equal(sessions.get('world-internal'),persistedSessions.get('world-internal'),'a cold unaccepted request can still be cancelled')
+  persistedSessions.delete('world-internal')
   assert.equal(catalog.snapshot().worldlines['world-internal'].status,'failed')
   assert.equal(catalog.snapshot().conversations['world-root'].activeSessionId,worldRoot.id)
   const abortedSnapshot=structuredClone(catalogDisk)
@@ -1072,15 +1100,67 @@ assert.equal(table('status').get('session-metadata-root__panel').stale, true)
   const firstRegistered=await callRoute('/api/roleplay/branch',{action:'register',operationId:firstPrep.body.operationId,childSessionId:firstCreated.body.childSessionId,requestId:'accepted-first',promptText:'first prompt'})
   assert.equal(firstRegistered.status,200,JSON.stringify(firstRegistered.body))
   const acceptedChild=sessions.get(firstCreated.body.childSessionId)
+  const firstOperation=action=>callRoute('/api/roleplay/branch',{action,operationId:firstPrep.body.operationId})
+  await withPromptInbox(acceptedChild.id,['accepted-first'],async()=>{
+    assert.equal((await firstOperation('operation-status')).body.requestAccepted,true,'queued Native input is already accepted')
+    assert.equal((await firstOperation('abort')).body.alreadyAccepted,true)
+  })
+  for(const action of ['operation-status','abort']) {
+    const unknown=await firstOperation(action)
+    assert.equal(unknown.status,503,'an empty Session during Agent setup cannot exclude queued input')
+    assert.equal(unknown.body.code,'BRANCH_ADMISSION_UNKNOWN')
+    assert.equal(unknown.body.requestAccepted,undefined)
+  }
   acceptedChild.append('turn/start',{turn:1},{})
   acceptedChild.append('user/message',{id:'accepted-u',source:{kind:'user',rpcId:'accepted-first'},content:text('first prompt')},{surfaceOp:'append'})
   const operationKey='fork-op-'+firstPrep.body.operationId,groupKey='fork-group-'+firstRegistered.body.groupId
   const beforeAccepted={operation:structuredClone(table('branch').get(operationKey)),group:structuredClone(table('branch').get(groupKey)),catalog:structuredClone(catalogDisk)}
   const acceptedAbort=await callRoute('/api/roleplay/branch',{action:'abort',operationId:firstPrep.body.operationId})
   assert.equal(acceptedAbort.body.alreadyAccepted,true);assert.equal(acceptedAbort.body.aborted,false)
+  const pendingKey=acceptedChild.id+'__fork-pending-'+firstRegistered.body.groupId
+  const pending=structuredClone(table('branch').get(pendingKey))
+  assert.equal(pending.requestId,'accepted-first')
+  sessions.delete(acceptedChild.id)
+  for(const action of ['operation-status','abort']) {
+    const unknown=await firstOperation(action)
+    assert.equal(unknown.status,503)
+    assert.equal(unknown.body.code,'BRANCH_ADMISSION_UNKNOWN')
+    assert.equal(unknown.body.requestAccepted,undefined)
+    assert.deepEqual(table('branch').get(pendingKey),pending)
+  }
+  persistedSessions.set(acceptedChild.id,acceptedChild)
+  assert.equal((await firstOperation('abort')).body.alreadyAccepted,true,'a late abort resumes the exact child before cancelling')
+  sessions.delete(acceptedChild.id)
+  assert.equal((await firstOperation('operation-status')).body.requestAccepted,true)
+  persistedSessions.delete(acceptedChild.id)
+  assert.deepEqual(table('branch').get(pendingKey),pending)
   assert.deepEqual(table('branch').get(operationKey),beforeAccepted.operation)
   assert.deepEqual(table('branch').get(groupKey),beforeAccepted.group)
   assert.deepEqual(catalogDisk,beforeAccepted.catalog)
+  acceptedChild.append('turn/end',{turn:1,reason:{kind:'error',error:{message:'upstream unavailable'}}})
+  const readFailedChild=async()=> (await stateRoute.fetch(new Request(
+    'https://example.test/api/roleplay/state?sessionId='+acceptedChild.id))).json()
+  assert.equal((await readFailedChild()).failedTurnRecoveryByTurn?.['1'],1,'a crash before the failure receipt still permits recovery')
+  // Restore the durable group written by failPendingNativeFork, with no
+  // assistant message. The late abort must use that receipt even while cold.
+  const ended=structuredClone(beforeAccepted.group)
+  Object.assign(ended.members.find(member=>member.sessionId===acceptedChild.id),{
+    pending:false,failed:true,deleted:false,failureReason:'turn 1 未以 completed 正常结束',failedAt:Date.now(),
+  })
+  await table('branch').put(groupKey,ended)
+  await table('branch').delete(pendingKey)
+  sessions.delete(acceptedChild.id)
+  persistedSessions.set(acceptedChild.id,acceptedChild)
+  const lateAbort=await firstOperation('abort')
+  assert.equal(lateAbort.status,409)
+  assert.equal(lateAbort.body.code,'BRANCH_ALREADY_ENDED')
+  assert.equal((await firstOperation('operation-status')).body.status,'failed')
+  assert.equal(sessions.has(acceptedChild.id),false,'a terminal receipt does not need to resume the child')
+  assert.deepEqual(table('branch').get(groupKey),ended)
+  assert.deepEqual(table('branch').get(operationKey),beforeAccepted.operation)
+  assert.deepEqual(catalogDisk,beforeAccepted.catalog)
+  assert.equal((await readFailedChild()).failedTurnRecoveryByTurn?.['1'],1,'late abort preserves the original recovery anchor')
+  persistedSessions.delete(acceptedChild.id)
   const preparedOnly=await callRoute('/api/roleplay/branch',{action:'prepare',sessionId:worldRoot.id,messageId:'world-a2',kind:'regenerate'})
   await table('branch').update('fork-op-'+preparedOnly.body.operationId,value=>({...value,state:'registering'}))
   assert.equal((await callRoute('/api/roleplay/branch',{action:'operation-status',operationId:preparedOnly.body.operationId})).body.status,'pending')
@@ -1268,6 +1348,7 @@ for(const startSeq of [2,5]) {
  const rows=Object.fromEntries(['branch','memory','scene','status','rules','opening','decision','cards','worldbook'].map(name=>[name,new Table()]))
  const warnings=[],registered=new Map(),runtime={commitChain:Promise.resolve()},nativeTask=async()=>({done:true})
  const svc=createRoleplayService({T:rows,nativeTask,storyBranchIsActive:()=>true,ensureState:()=>runtime,
+  withDecisionMutationLock:async(_id,work)=>work(),
   ctx:{logger:{warn:message=>warnings.push(message)},sessions:{get:id=>registered.get(id)}},
   lockedFactsOf:()=>[],cloneBranchRecord:structuredClone,memorySettingsPolicy:()=>({effective:{archiveTokens:12000}}),
   normalizeDecisionRecord:record=>record??null,contextWindowKey:id=>`${id}__context-window`,cloneContextWindow:structuredClone,

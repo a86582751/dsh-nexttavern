@@ -15,6 +15,7 @@ export interface SchemaTaskEditIntent {
 
 interface ActionError extends Error {status?: number; payload?: unknown; operationStateUnknown?: boolean; safeToAbort?: boolean}
 const errorDetails = (value: unknown): Partial<ActionError> => value && typeof value === 'object' ? value : {}
+const branchAlreadyEnded = (error: unknown) => (errorDetails(error).payload as BranchResult | undefined)?.code === 'BRANCH_ALREADY_ENDED'
 interface SaveReply extends Record<string, unknown> {ok?: boolean; error?: string}
 interface SetReply extends SaveReply {recordVersions:Record<string,unknown> & {cards?:Record<string,unknown>;worldbook?:Record<string,unknown>}}
 interface BranchRequest<A extends string> extends Record<string, unknown> {action: A; childSessionId?: string; sessionId?: string}
@@ -590,6 +591,30 @@ export function createRoleplayActions({sessionsService,
             throw error
           }
 
+          const abortAfterDispatch=async (failure:unknown,abandon:boolean) => {
+            let aborted:BranchResult
+            try {
+              aborted=await branchRequest({action:'abort',operationId:prepared.operationId})
+            } catch (abortError) {
+              await openSessionPreservingView(sourceSessionId,childId)
+              if(branchAlreadyEnded(abortError))throw abortError
+              throw Error('暂时无法确认分支接纳或撤销结果。请稍后查看原分支。')
+            }
+            if(aborted.alreadyAccepted) {
+              try {
+                await waitForBranchOperation(prepared.operationId)
+                invalidateState(sourceSessionId)
+                invalidateState(childId)
+                return childId
+              } catch (acceptedError) {
+                await openSessionPreservingView(sourceSessionId,childId)
+                throw Error('发送已被服务器接纳，但未能确认最终结果：'+String(errorDetails(acceptedError).message??acceptedError))
+              }
+            }
+            if(abandon)submission.abandon()
+            await openSessionPreservingView(sourceSessionId,childId)
+            throw failure
+          }
           let result
           try {
             const dispatch = () => {
@@ -615,31 +640,13 @@ export function createRoleplayActions({sessionsService,
               invalidateState(childId)
               return childId
             } catch (observedError) {
-              if (errorDetails(observedError).safeToAbort) {
-                let abortResult = null
-                try { abortResult = await branchRequest({ action: 'abort', operationId: prepared.operationId }) } catch {}
-                if (abortResult?.alreadyAccepted) {
-                  try {
-                    await waitForBranchOperation(prepared.operationId)
-                    invalidateState(sourceSessionId)
-                    invalidateState(childId)
-                    return childId
-                  } catch (acceptedError) {
-                    await openSessionPreservingView(sourceSessionId, childId)
-                    throw new Error('发送已被服务器接纳，但未能确认最终结果：' + String(errorDetails(acceptedError).message ?? acceptedError))
-                  }
-                }
-                submission.abandon()
-              }
+              if (errorDetails(observedError).safeToAbort) return abortAfterDispatch(observedError,true)
               await openSessionPreservingView(sourceSessionId, childId)
-              if (errorDetails(observedError).safeToAbort) throw observedError
               throw new Error(`${String(errorDetails(error).message ?? error)}；且未能确认分支最终状态：${String(errorDetails(observedError).message ?? observedError)}`)
             }
           }
           if (!result?.ok) {
-            try { await branchRequest({ action: 'abort', operationId: prepared.operationId }) } catch {}
-            await openSessionPreservingView(sourceSessionId, childId)
-            throw remoteFailure(kind === 'player-edit' ? '修改后发送失败' : '重新生成失败', result)
+            return abortAfterDispatch(remoteFailure(kind === 'player-edit' ? '修改后发送失败' : '重新生成失败', result),false)
           }
           try {
             await waitForBranchOperation(prepared.operationId)
@@ -657,7 +664,8 @@ export function createRoleplayActions({sessionsService,
         let aborted: BranchResult
         try {
           aborted=await branchRequest({action:'abort',operationId,sessionId:sourceSessionId})
-        } catch {
+        } catch (abortError) {
+          if(branchAlreadyEnded(abortError))throw abortError
           throw Error(String(errorDetails(error).message??error)+'；分支清理结果未确认，原操作已保留。')
         } finally {
           // A failed selection can leave the source mounted. Refresh its

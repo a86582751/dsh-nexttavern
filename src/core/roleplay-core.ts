@@ -177,7 +177,7 @@ import {normalizeOpeningVariantRequest,openingVariantId} from './roleplay-openin
 import type {OpeningIntent, OpeningRejectionCode,OpeningSelectionDeps} from './roleplay-opening-selection.js'
 import {createRoleplayMvuOpening} from './roleplay-mvu-opening.js'
 import {createRoleplayMvuSchemaMaintenance} from './roleplay-mvu-schema-maintenance.js'
-import {createRoleplayMvuAnalysis,hasMvuAnalysisLore} from './roleplay-mvu-analysis.js'
+import {createRoleplayMvuAnalysis} from './roleplay-mvu-analysis.js'
 import {createRoleplayMvuState} from './roleplay-mvu-state.js'
 import {acceptedMvuDisplayUpdate,formatMvuDisplayUpdates,indexMvuDisplayUpdates,matchMvuDisplayUpdate} from './roleplay-mvu-display-facts.js'
 import {createReaderMvuDisplayScope,projectReaderNarrativeDisplay} from './roleplay-reader-narrative-display.js'
@@ -1129,47 +1129,43 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     if(!events||cut.kind!=='native-fork'||actual?.inheritedEventCount!==cut.seedLength
       ||frozen.scopeFactsRecord.childSessionId!==child
       ||recordSha256(events[span.turnStartSeq])!==span.turnStartSha256
-      ||recordSha256(events[span.assistantSeq])!==span.assistantSha256
       ||recordSha256(events[span.turnEndSeq])!==span.turnEndSha256)
       throw Error('SOURCE_INHERITANCE_OPENING_INVALID')
     const result=mvuOpening.readInheritedOpeningSpan({childSessionId:child,parentSessionId:parent,frozenOpening:frozen,
       actualChildCut:{sessionId:child,parentSessionId:parent,inheritedEventCount:cut.seedLength,cut,
-        childPrefixSha256:recordSha256(events.slice(0,cut.seedLength)),openingEventSeq:span.assistantSeq,
+        childPrefixSha256:cut.prefixSha256,openingEventSeq:span.assistantSeq,
         openingEventSha256:span.assistantSha256,originalMessageVersionSha256:frozen.nativeReceipt.messageVersion.eventSha256}})
-    if(result.status!=='committed'||recordSha256(result.receipt)!==recordSha256(frozen.nativeReceipt))
+    if(result.status!=='committed')
       throw Error('SOURCE_INHERITANCE_OPENING_INVALID')
   }
   const readInheritedPromptTemplateSource:PromptTemplateOnlyInheritedReadOwnerV2['read']=id=>{
     try {
-      const transaction=tavernSourceInheritance.readCommittedStaticSourceInheritance(id),
-        packet=transaction.prepared.frozenNonNumericalOpeningV1,session=liveSession(id)
-      if(!packet||packet.kind==='not-inherited'||!session||typeof session.inheritedEventCount!=='number')
+      const session=liveSession(id)
+      if(!session?.inheritedEventCount)
         return {kind:'unavailable',missingEvidence:['actual positive-cut frozen nonnumerical Source/opening']}
-      const captured=tavernSource.capture(id)
-      if(captured.kind!=='captured-data')
+      // The Source capture already closed the child's Native cut and opening.
+      // Its attached lineage belongs to this read, including on cold recovery.
+      const {captured,assertCurrent}=tavernSource.captureCurrent(id)
+      const transaction=captured.kind==='captured-data'?captured.sourceLineage?.current:undefined
+      const packet=transaction?.prepared.frozenNonNumericalOpeningV1
+      if(captured.kind!=='captured-data'||!transaction||!packet||packet.kind==='not-inherited')
         return {kind:'unavailable',missingEvidence:['actual positive-cut frozen nonnumerical Source/opening']}
-      assertNonNumericalOpening(id,packet,transaction.prepared.nativeCut)
-      const cut=transaction.prepared.nativeCut,events=mvuAncestry.readNativeObservation(id)!.snapshotEvents(),
-        prefixSha256=recordSha256(events.slice(0,cut.seedLength)),frozen=packet.frozenOpening,
+      const cut=transaction.prepared.nativeCut,frozen=packet.frozenOpening,
         body={schemaVersion:2 as const,encoding:'native-prompt-template-only-inherited-source-input-v2' as const,
           authority:'consumer-data-only' as const,childSessionId:id,parentSessionId:transaction.prepared.parentSessionId,
           sourceInheritance:transaction.inheritance,childSource:captured.source,frozenOpening:frozen,
           actualChildCut:{sessionId:id,parentSessionId:transaction.prepared.parentSessionId,
-            inheritedEventCount:session.inheritedEventCount,cut,childPrefixSha256:prefixSha256,
+            inheritedEventCount:session.inheritedEventCount,cut,childPrefixSha256:cut.prefixSha256,
             openingEventSeq:packet.openingEventSpan.assistantSeq,openingEventSha256:packet.openingEventSpan.assistantSha256,
             originalMessageVersionSha256:frozen.nativeReceipt.messageVersion.eventSha256}},
-        data:PromptTemplateOnlyInheritedSourceInputV2={...body,inputSha256:recordSha256(body)},
-        refs=[transaction.inheritance.preparedRef,transaction.inheritance.applyIntentRef,transaction.inheritance.commitRef,
-          transaction.inheritance.readyRef,transaction.inheritance.originalBinding.importRecordRef,
-          frozen.scopeFactsRef,frozen.intentRef]
+        data:PromptTemplateOnlyInheritedSourceInputV2={...body,inputSha256:recordSha256(body)}
       const current=()=>{
-        if(sourceReadOwnerClosed||liveSession(id)!==session||!tavernSource.current(captured.source))return false
-        const actual=mvuAncestry.readNativeObservation(id)
-        return !!actual&&actual.inheritedEventCount===cut.seedLength
-          &&recordSha256(actual.snapshotEvents().slice(0,cut.seedLength))===prefixSha256
-          &&refs.every(ref=>recordSha256(T.branch.get(ref.key))===ref.sha256)
+        if(sourceReadOwnerClosed||liveSession(id)!==session)return false
+        // The Source owner also tracks frozen intent/scope refs, original import
+        // and the committed lineage. Do not re-hash those records here.
+        try {assertCurrent();return true}catch{return false}
       }
-      return current()?{kind:'ready',data,current}:{kind:'unavailable',missingEvidence:['actual Source/Native owner changed']}
+      return {kind:'ready',data,current,contributionInput:captured.contributionInput}
     }catch{return {kind:'unavailable',missingEvidence:['frozen Source/Native opening or complete inventory unavailable']}}
   }
   const originalTable=T.branch as import('./roleplay-tavern-source-inheritance-types.js').TavernSourceInheritanceTableV1
@@ -2455,6 +2451,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
   // ── 对外服务（供记忆引擎 / 未来 UI 半）─────────────────────────────────────
 
   const svc = createRoleplayService({
+    withDecisionMutationLock,
     nativeTask,
     storyBranchIsActive,
     ensureState,
@@ -3743,12 +3740,14 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     if(!mvuOpening.hasSchemaOpening(id))return mvuPlayer.observe(id)
     const session=liveSession(id),observedNativeSeq=session?sessionHistoryCut(session).length-1:-1
     const basis={schemaVersion:1 as const,sessionId:id,observedNativeSeq}
+    const blocked=(code:string):MvuStateObservation=>({...basis,kind:'blocked',code,canEdit:false,
+      displayProtocol:mvuOpening.selectedDisplayProtocol(id)})
     try {await mvuOpening.preflightSchema(id)}catch(error) {
       const code=error instanceof Error&&/^[A-Z][A-Z0-9_]{0,95}$/.test(error.message)?error.message:'SCHEMA_STORY_UNPROVEN'
-      return {...basis,kind:'blocked',code,canEdit:false}
+      return blocked(code)
     }
     const observation=mvuOpening.readSchemaObservation(id),snapshot=observation?.snapshot
-    if(!snapshot)return {...basis,kind:'blocked',code:'SCHEMA_STORY_UNPROVEN',canEdit:false}
+    if(!snapshot)return blocked('SCHEMA_STORY_UNPROVEN')
     const currentSession=liveSession(id)
     const currentNativeSeq=currentSession?sessionHistoryCut(currentSession).length-1:-1
     // Version deletion keeps numerical audit facts readable, but revokes live
@@ -3757,7 +3756,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
       ?'MVU_PLAYER_SESSION_INACTIVE':observation!.storyTextBlockCode??mvuOpening.schemaPlayerEditBlockCode(id)
     return {...basis,observedNativeSeq:currentNativeSeq,kind:'schema-ready',values:structuredClone(snapshot.values),
       valuesSha256:snapshot.valuesSha256,sourceSha256:snapshot.sourceSha256,eventId:snapshot.currentHead.eventId,
-      snapshot,displayUpdates:observation!.displayUpdates,
+      snapshot,displayUpdates:observation!.displayUpdates,displayProtocol:observation!.displayProtocol,
       ...observation!.storyTextBlockCode?{storyTextBlockCode:observation!.storyTextBlockCode}:{},
       ...(observation!.lastTaskResultCanonicalSeq!==undefined
         ?{lastTaskResultCanonicalSeq:observation!.lastTaskResultCanonicalSeq}:{}),
@@ -4037,10 +4036,13 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
         throw Error('SCHEMA_TASK_EDIT_FLUSH_UNKNOWN')
       }
     }})
+  function supportsExtraMvuLore(id:string) {
+    const {data}=tavernMaterial.captureAuthorSource(id)
+    return data.kind==='author-data'&&data.mvuAnalysisLore()!==undefined
+  }
   function mvuAnalysisAvailability(id:string) {
     if(schemaStory?.supportsMaintenance(id)!==true)return {available:false as const,reason:'当前对话还没有可用的 MVU Schema'}
-    const {data}=tavernMaterial.captureAuthorSource(id)
-    return data.kind==='author-data'&&hasMvuAnalysisLore(data.captured,data.sourceCatalog)
+    return supportsExtraMvuLore(id)
       ?{available:true as const}:{available:false as const,reason:'当前卡的主世界书缺少 MVU 分流标签'}
   }
   const mvuAnalysis=createRoleplayMvuAnalysis({table:T.branch,
@@ -4058,7 +4060,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
   }
   schemaMaintenance=createRoleplayMvuSchemaMaintenance({table:T.branch,
     eligible:id=>schemaStory?.supportsMaintenance(id)===true,
-    extraSelection:id=>mvuAnalysis.mode(id)==='extra'?resolveMvuAnalysisModel(id):undefined,
+    extraSelection:id=>mvuAnalysis.mode(id)==='extra'&&supportsExtraMvuLore(id)?resolveMvuAnalysisModel(id):undefined,
     extraMaterial:({sessionId,canonical,source,playerInput,selection,current,signal})=>{
       const captured=captureOrdinaryChatNamespace(sessionId)
       return authorDialogContent.captureMvuUpdateLore(sessionId,{namespace:captured.namespace,canonical,source,playerInput},
@@ -4344,12 +4346,16 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
       ||source.normalizedSha256!==original.normalizedSha256||source.transactionId!==original.transactionId)return
     const selected=candidates.findIndex(candidate=>candidate.index===intent.index)
     const candidate=candidates[selected],event=session.eventAt(native.assistantSeq as import('dsh-nexttavern-native-session').SessionSeq)
-    if(!candidate||candidate.sourceSha256!==intent.sourceSha256||sha256(candidate.renderedText)!==intent.renderedSha256
+    if(!candidate||candidate.sourceSha256!==intent.sourceSha256||candidate.sourcePointer!==intent.sourcePointer
       ||event?.type!=='assistant/message'||event.data.message.id!==native.messageId
       ||recordSha256(event)!==native.messageVersion.eventSha256)return
     const opening={ownerSessionId:mvuAncestry.ownerForSeq(session,native.assistantSeq),nativeSeq:native.assistantSeq,
       messageId:native.messageId,messageVersionSha256:readTavernSelectedMessageFactsV1(event.data.message).messageVersionSha256}
-    return {session,intent,source,candidates,selected,opening,current:()=>catalog.current()&&scopes.current()}
+    // The selected swipe is already committed. A later persona change only
+    // affects the preview of candidates that have not been selected yet.
+    const shown=candidate.renderedText===intent.renderedText?candidates:
+      candidates.map(row=>row===candidate?{...row,renderedText:intent.renderedText}:row)
+    return {session,intent,source,candidates:shown,selected,opening,current:()=>catalog.current()&&scopes.current()}
   }
   function openingVariantModelSelection(sid:string) {
     const session=liveSession(sid)
@@ -4862,8 +4868,8 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
   function captureAuthorMvuEnvironment(author:AuthorPresentationData,schemaMvu:boolean,
     extra:ReturnType<typeof captureAuthorExtraMvuSelection>) {
     const card=author.kind==='author-data'?author.captured.cardData:undefined
-    if(extra&&author.kind==='author-data'&&'sourceCatalog' in author
-      &&hasMvuAnalysisLore(author.captured,author.sourceCatalog))return {card,mode:'extra' as const,frozen:extra.frozen}
+    if(extra&&author.kind==='author-data'&&'mvuAnalysisLore' in author&&author.mvuAnalysisLore())
+      return {card,mode:'extra' as const,frozen:extra.frozen}
     return {card,mode:schemaMvu?'inline' as const:undefined,frozen:undefined}
   }
   async function captureAuthorBrowserMetadata(id:string,
@@ -5547,6 +5553,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     selectedMessageFacts:readTavernSelectedMessageFactsV1,
     captureStoryText:createRoleplayStoryTextReader(id=>mvuOpening.captureReaderStoryMessages(id),
       message=>readTavernSelectedMessageFactsV1(message).messageVersionSha256),
+    selectedDisplayProtocol:mvuOpening.selectedDisplayProtocol,
     nativeParentOrigins:async groups=>Object.fromEntries(await Promise.all(groups.map(async group=>
       [group,(await readerNativeOrigin.acquire()).url]))),
     authorSource:tavernMaterial.captureAuthorSource,
@@ -5696,7 +5703,8 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
         const numericalCode=numerical&&'code' in numerical?numerical.code:null,
           storyTextCode=numerical?.kind==='schema-ready'?numerical.storyTextBlockCode:null
         return {memory:null,directorNotes:null,schemaStory,displayContext:includeReaderDisplay
-          ?recordSha256({kind:numerical?.kind??null,numericalCode,storyTextCode,worldbookBudgetRevision}):null}
+          ?recordSha256({kind:numerical?.kind??null,numericalCode,storyTextCode,worldbookBudgetRevision,
+            displayProtocol:numerical&&'displayProtocol' in numerical?numerical.displayProtocol??null:null}):null}
       }
       // Reuse notes from the scoped projection's owner. The table fallback
       // continues through the notes service's branch filter.

@@ -3,6 +3,7 @@ import { keyOf, durableSeq, recordSha256, textOf } from './roleplay-data.js'
 import { eventsOf, surfaceEvents, isCompletedTurnEnd } from './roleplay-context.js'
 import { jsonResponse } from './roleplay-state.js'
 import { activeOpeningSource } from './roleplay-import.js'
+import type {ForkGroup,ForkMember} from './roleplay-worldline-types.js'
 import type { BranchRouteSession, StoredBranchOperation, BranchRouteBody, BranchRouteError, ForkReservation,
   BranchRoutesDependencies,CleanBranchInspection,CleanBranchRequest,CleanBranchPreparation,
   CleanBranchPreparationSummary } from './roleplay-branch-routes-types.js'
@@ -53,7 +54,8 @@ function branchFailure(error:unknown):Response {
       status = 409
       break
   }
-  return jsonResponse(status, { ok: false, error: message,...cleanBusinessCode?{code:cleanBusinessCode}:{} })
+  return jsonResponse(status, { ok: false, error: message,...cleanBusinessCode?{code:cleanBusinessCode}:{},
+    ...failure?.sharedSaveProgress?{sharedSaveProgress:failure.sharedSaveProgress}:{} })
 }
 
 // The request stays open until every target finishes. A client that opts in
@@ -97,6 +99,32 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
   const readOperation=(key: string)=>cloneBranchRecord(T.branch.get(key)) as StoredBranchOperation | undefined
   const updateOperation=(key: string,work: (current: StoredBranchOperation | undefined) => object)=>T.branch.update(key,current=>work(current as StoredBranchOperation | undefined)) as PromiseLike<StoredBranchOperation>
   const routeError=(message:string,httpStatus=409,code?:string)=>Object.assign(Error(message),{httpStatus,...code?{code}:{}})
+  function registeredFork(operation:StoredBranchOperation,forWrite=false) {
+    const stored=T.branch.get(forkGroupKey(operation.groupId))
+    const group=forWrite?hydrateForkGroup(stored):stored as ForkGroup|undefined
+    const member=group?.members?.find(item=>item.sessionId===operation.childSessionId
+      &&Number(item.ordinal)===Number(operation.ordinal)&&item.operationId===operation.operationId)
+    if(!group||!member)throw routeError('分支成员索引缺失')
+    return {group,member}
+  }
+  function requestAccepted(operation:StoredBranchOperation,member:ForkMember,child:BranchRouteSession|null|undefined) {
+    if(member.assistantMessageId)return true
+    // A programmatic opening has no player message. Its own dispatcher
+    // records an explicit refusal as waiting-agent.
+    if(operation.kind==='opening-regenerate'&&operation.state==='generating')return true
+    // A failed turn can close without an assistant id. Its retained player
+    // message is still a recovery anchor, never a pending cancellation.
+    if(!member.pending)throw routeError('分支已结束，不能撤销。',409,'BRANCH_ALREADY_ENDED')
+    const unavailable=()=>routeError('暂时无法确认分支请求是否已接纳，原操作已保留。',503,'BRANCH_ADMISSION_UNKNOWN')
+    if(!child||!operation.requestId||member.requestId!==operation.requestId)throw unavailable()
+    const agent=ctx.agents?.get(child.id)
+    if(agent&&agent.session!==child)throw unavailable()
+    if(agent?.inbox.hasPromptRequest)return agent.inbox.hasPromptRequest(operation.requestId)
+    // Session publication precedes Agent setup. A matching Native event proves
+    // admission, but a missing event cannot exclude an input still in the inbox.
+    if(ctx.sessions.get(child.id)===child&&requestUserEvent(child,operation.requestId))return true
+    throw unavailable()
+  }
   // Both ordinary branch routes and clean recovery reserve through this one
   // Native/Source coordinator. Replays retain the exact reserved child and DATA.
   async function createWorldline(operationId:string,callerCurrent?:()=>void,beforeReserve?:()=>void,
@@ -854,28 +882,23 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                 if (operation.abortedAt) return { ok: true, alreadyAborted: true,conversations:await failCatalog() }
                 if (operation.groupId && operation.childSessionId) {
                   const childSessionId = operation.childSessionId
-                  let requestAlreadyAccepted = false
-                  const initialGroup = hydrateForkGroup(T.branch.get(forkGroupKey(operation.groupId)))
-                  const abortLockKey = initialGroup?.anchor
-                    ? forkAnchorLockKey(initialGroup.anchor)
-                    : forkAnchorLockKey(operation.anchor)
-                  await withForkMutationLock(abortLockKey, async () => {
-                    const group = hydrateForkGroup(T.branch.get(forkGroupKey(operation.groupId)))
-                    const member = group?.members?.find((item) =>
-                      item.sessionId === operation.childSessionId && Number(item.ordinal) === Number(operation.ordinal))
-                    const child = ctx.sessions.get(childSessionId)
-                    requestAlreadyAccepted = Boolean(child && operation.requestId && requestUserEvent(child, String(operation.requestId)))
-                    if (requestAlreadyAccepted) return
-                    if (group && member && member.pending) {
-                      member.deleted = true
-                      member.pending = false
-                      member.failed = true
-                      member.failureReason = '客户端放弃等待'
-                      member.deletedAt = Date.now()
-                      group.updatedAt = Date.now()
-                      await T.branch.put(forkGroupKey(group.groupId), group)
-                    }
+                  // Resume outside the anchor lock: reconciliation and player
+                  // saves use this same lock. Re-read the receipt under it.
+                  const initial=registeredFork(operation)
+                  const child=initial.member.pending&&!initial.member.assistantMessageId
+                    ?await resolveRoleplaySession(childSessionId):null
+                  const requestAlreadyAccepted=await withForkMutationLock(forkAnchorLockKey(initial.group.anchor), async () => {
+                    const {group,member}=registeredFork(operation,true)
+                    if(requestAccepted(operation,member,child))return true
+                    member.deleted = true
+                    member.pending = false
+                    member.failed = true
+                    member.failureReason = '客户端放弃等待'
+                    member.deletedAt = Date.now()
+                    group.updatedAt = Date.now()
+                    await T.branch.put(forkGroupKey(group.groupId), group)
                     await T.branch.delete(forkPendingKey(childSessionId, operation.groupId))
+                    return false
                   })
                   if (requestAlreadyAccepted) {
                     return {
@@ -935,12 +958,13 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                   requestAccepted: false,
                 })
               }
-              const child = await resolveRoleplaySession(operation.childSessionId)
-              if (child) await reconcileNativeFork(child)
-              const group = hydrateForkGroup(T.branch.get(forkGroupKey(operation.groupId)))
-              const member = group?.members?.find((item) =>
-                item.sessionId === operation.childSessionId && Number(item.ordinal) === Number(operation.ordinal))
-              if (!member) return jsonResponse(409, { ok: false, error: '分支成员索引缺失' })
+              let {member}=registeredFork(operation)
+              let child:BranchRouteSession|null|undefined
+              if(member.pending||T.branch.get(forkPendingKey(operation.childSessionId,operation.groupId))) {
+                child=await resolveRoleplaySession(operation.childSessionId)
+                if(child)await reconcileNativeFork(child)
+                member=registeredFork(operation).member
+              }
               const status = member.failed || (member.deleted && !member.assistantMessageId)
                 ? 'failed'
                 : member.pending
@@ -953,7 +977,7 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                 status,
                 operationState: operation.state ?? 'registered',
                 registered: true,
-                requestAccepted: child ? Boolean(requestUserEvent(child, String(operation.requestId ?? ''))) : false,
+                ...(status==='failed'?{}:{requestAccepted:requestAccepted(operation,member,child)}),
                 childSessionId: operation.childSessionId,
                 assistantMessageId: member.assistantMessageId ?? null,
                 error: status === 'failed' ? String(member.failureReason ?? '分支生成失败') : undefined,

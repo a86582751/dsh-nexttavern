@@ -52,20 +52,17 @@ var __disposeResources = (this && this.__disposeResources) || (function (Suppres
     return e.name = "SuppressedError", e.error = error, e.suppressed = suppressed, e;
 });
 /**
- * Restore a cold read through the host's registered interpreters. The temporary
- * Session is never attached or published, and the observation lease is always
- * released. The returned immutable cut owns its events and derived messages.
+ * The data provider has already projected a prepared observation. Live reads
+ * borrow only events at this cursor, never a mutable future surface.
  */
 export async function readProjectedStory(ctx, id) {
     const env_1 = { stack: [], error: void 0, hasError: false };
     try {
         const observation = __addDisposableResource(env_1, await ctx.sessionQuery.observeSession(id, { projectionMode: 'none' }), false);
-        const prepared = ctx.sessions.prepare(id, {
-            seed: observation.events, meta: observation.header,
-            inheritedEventCount: observation.inheritedEventCount, eventState: 'shared-frozen',
-        });
+        const events = observation.events;
+        const prepared = ctx.sessions.projectObservation(observation.data, events);
         return {
-            id, header: observation.header, events: observation.events, surface: prepared.surface,
+            id, header: observation.header, events, surface: prepared.surface,
             inheritedEventCount: observation.inheritedEventCount,
             deriveEventMessage: prepared.deriveEventMessage.bind(prepared),
         };

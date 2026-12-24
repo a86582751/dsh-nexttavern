@@ -91,7 +91,12 @@ export interface ForkReservation {
   childSessionId: string
   seedLength: number
 }
-export interface BranchRouteError {message?: unknown; code?: string; httpStatus?: number}
+export interface BranchRouteError {
+  message?: unknown
+  code?: string
+  httpStatus?: number
+  sharedSaveProgress?:'unpublished'|'published'|'partial'
+}
 type Worldlines = ReturnType<typeof createRoleplayWorldlines>
 type Catalog = ReturnType<typeof createConversationCatalog> & {ready?: PromiseLike<unknown>}
 export interface BranchRoutesDependencies extends Pick<Worldlines,
@@ -106,6 +111,7 @@ export interface BranchRoutesDependencies extends Pick<Worldlines,
     effect(work: () => unknown, label: string): unknown
     connection: {fetch: {register(route: ConnectionFetchRoute): unknown}}
     sessions: {get(id: string): BranchRouteSession | null | undefined; flush(session: BranchRouteSession): PromiseLike<boolean>}
+    agents?:{get(id:string):{session:BranchRouteSession;inbox:{readonly hasPending:boolean;hasPromptRequest?(id:string):boolean}}|undefined}
     get(name: 'tavernConversations'): Catalog | null | undefined
     get(name: 'tavernArchivePurge'): Pick<ReturnType<typeof import('./tavern-conversations.js').createArchivedConversationPurge>, 'withForkSource'> | undefined
     sessionController: {

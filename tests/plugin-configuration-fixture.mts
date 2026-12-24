@@ -1,4 +1,4 @@
-/** Real alpha.7 profile editor and Settings forms; no installed Harness or user home. */
+/** Real profile editor and Settings forms with the product Session Store. */
 import fs from 'node:fs'
 import path from 'node:path'
 import {createRequire} from 'node:module'
@@ -11,9 +11,8 @@ const {boot, initProfile, readProfilePatches} = await load('dsh-app-boot')
 const {default: ConfigEditor} = await load('dsh-config-editor')
 const {default: Settings} = await load('dsh-settings')
 const {default: Llm} = await load('dsh-llm')
-const {default: Sessions} = await load('dsh-session')
 
-export async function configurationFixture(plugin: object, config: object, prepare?: (ctx: any) => void) {
+export async function configurationFixture(plugin: object, config: object, Sessions: object, prepare?: (ctx: any) => void) {
   const home = createTestDirectory('plugin-configuration-')
   const dir = path.join(home, 'profiles/web')
   const bundle = path.join(dir, 'node_modules/configuration-fixture')
@@ -37,7 +36,7 @@ export async function configurationFixture(plugin: object, config: object, prepa
     save(path.join(dir, 'cordis.yml'), [])
     const profile = {name: 'web', startedBundles: ['configuration-fixture'], dir,
       patchPath: path.join(dir, 'cordis.patch.yml'), installAnchor: path.join(home, 'package.json'),
-      cwd: home, home, overlays: [], telemetryDisabledEnv: undefined}
+      cwd: home, home, overlayPaths: [], telemetryDisabledEnv: undefined}
     ctx = await boot('web', path.join(dir, 'cordis.yml'), readProfilePatches('web', profile), (host: any) => {
       host.provide('profileContext', profile)
       host.provide('appReady', {onReady: (listener: () => void) => {listener(); return () => {}}})

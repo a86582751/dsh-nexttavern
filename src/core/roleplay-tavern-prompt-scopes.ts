@@ -78,6 +78,7 @@ export const TAVERN_PROGRAM_INHERITED_ABSENCE_SCOPE_ADAPTER_POLICY_V1=Object.fre
   variables:'readonly-empty-global-chat-card; selected-message-uninitialized; no-genesis-or-numerical-state',
   script:'no-actual-executing-script-supplier',schemaExecution:'none'})
 export interface TavernActualSchemaPromptScopesV1 {
+  readonly currentValuesSha256:string
   readonly data:{readonly schemaVersion:1;readonly encoding:'native-mvu-prompt-scope-read-data-v1';
     readonly authority:'consumer-data-only';readonly basis:{readonly sessionId:string;readonly numericalSnapshotSha256:string};
     readonly frame:MvuScopeReadFrameV1;readonly readDataSha256:string}
@@ -462,9 +463,12 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
   }else {
     for(const scope of ['global','chat','card','script'] as const)missing(scope,'actual current variable scope supplier')
   }
-  const currentManualChat=scopeData?.scopes.chat.kind==='available'
-    &&scopeData.scopes.chat.provenance.kind==='published-state'&&scopeData.scopes.chat.provenance.state.kind==='manual'
-    ?scopeData.scopes.chat:undefined
+  // With chat updates disabled a later story leaves the manual chat intact.
+  // Only a manual stat_data matching this view may supersede the message.
+  const schemaChat=scopeData?.scopes.chat.kind==='available'?scopeData.scopes.chat:undefined,
+    manual=schemaChat?.provenance.kind==='published-state'&&schemaChat.provenance.state.kind==='manual'
+      ?schemaChat.provenance.state:undefined,
+    currentManualChat=manual&&manual.valuesSha256===input.schema?.currentValuesSha256?schemaChat:undefined
   const numericalStories=numerical?[...numerical.local.storyPublications,...(numerical.inherited?.storyPublications??[])]:[],
     numericalManuals=numerical?[...numerical.local.manualPublications,...(numerical.inherited?.manualPublications??[])]:[],
     latestManual=numericalManuals.filter(row=>row.resultSnapshotSha256===stateSnapshotSha256)
@@ -483,6 +487,7 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
         snapshotSha256:stateSnapshotSha256,origin,valuesSha256:recordSha256(values)})
     scopes.push({scope:'cache',fact:{kind:'values',values,valuesSha256:recordSha256(values),provenance}})
   }
+  let ordinaryCache:TavernPromptVariableObjectFactV1|undefined
   if(input.ordinaryChat) {
     const ordinary=input.ordinaryChat,chatIndex=scopes.findIndex(row=>row.scope==='chat'),
       prior=chatIndex<0?undefined:scopes[chatIndex]!.fact,
@@ -494,10 +499,7 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
       chat={scope:'chat' as const,fact:{kind:'values' as const,values,valuesSha256,provenance}}
     if(chatIndex<0)scopes.push(chat);else scopes[chatIndex]=chat
     evidence.push(ordinary)
-    if((ordinary.root.head||ordinary.root.base)&&!currentManualChat&&!manualAfterStory) {
-      const cacheIndex=scopes.findIndex(row=>row.scope==='cache'),cache={scope:'cache' as const,fact:chat.fact}
-      if(cacheIndex<0)scopes.push(cache);else scopes[cacheIndex]=cache
-    }
+    if((ordinary.root.head||ordinary.root.base)&&!currentManualChat&&!manualAfterStory)ordinaryCache=chat.fact
   }
   const latestVariables:{message:TavernPromptMessageVariablesFactV1|null;absence:TavernPromptVariableRefV1[]}=
     {message:null,absence:[]}
@@ -669,6 +671,13 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
       publication:active?.kind==='values'?active.provenance:null,laterAbsence:latestVariables.absence}),
     values:active?.kind==='values'?active.values:{},
     valuesSha256:active?.kind==='values'?active.valuesSha256:recordSha256({})}
+  if(ordinaryCache) {
+    // InitialVariables runs before the final cache merge. A newer message
+    // supplies its published pack here too. EJS reads the ordinary namespace
+    // separately, while an explicit chat read keeps the original manual pack.
+    const fact=manual&&active?.kind==='values'&&Object.hasOwn(active.values,'stat_data')?active:ordinaryCache
+    scopes.push({scope:'cache',fact})
+  }
   const selectedFact=selectedMessage?.selected
   if(selectedFact)scopes.push({scope:'message',fact:selectedFact})
   else missing('message','no actual selected message-variable fact')

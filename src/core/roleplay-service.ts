@@ -162,7 +162,7 @@ export function createRoleplayService<N>(deps: ServiceDependencies<N>) {
       const value = T.branch.get(contextWindowKey(branchId))
       return value ? cloneContextWindow(value) : null
     },
-    async askDecision(branchId: string, record: ServiceDecisionInput | null | undefined) {
+    async askDecision(branchId: string, record: ServiceDecisionInput | null | undefined, assertActive?:()=>void) {
       const rec = {
         source: record?.source ?? 'tool',
         seq: Number.isSafeInteger(record?.seq) ? record!.seq : 0,
@@ -185,8 +185,18 @@ export function createRoleplayService<N>(deps: ServiceDependencies<N>) {
         choiceIndex: null,
         time: Date.now(),
       }
-      await T.decision.put(keyOf(branchId, 'current'), rec)
-      return rec
+      const key = keyOf(branchId, 'current')
+      return deps.withDecisionMutationLock(branchId, async () => {
+        if (assertActive) {
+          // A previous call, an answer or the next turn may have acquired the
+          // same branch lock while this tool was waiting to publish.
+          assertActive()
+          const current = T.decision.get(key)
+          if (current && Number(current.turnId) >= Number(rec.turnId)) throw Error('本轮已有决策卡')
+        }
+        await T.decision.put(key, rec)
+        return rec
+      })
     },
   }
   return svc
