@@ -59,7 +59,7 @@ function hooks(){
   return {React,get tree(){return tree},mount(fn,p){component=fn;props=p;render()},async flush(){for(let i=0;i<20;i++){await Promise.resolve();if(dirty)render()}},render,unmount(){cells.forEach(cell=>cell?.cleanup?.())}}
 }
 async function fixture(initial={}){
-  const runner=hooks();let sid='a',reads=0,seat=null,activity={sessionId:'a',stage:'story',running:true,storySeq:1},hold=false,release
+  const runner=hooks(),toasts=[];let sid='a',reads=0,seat=null,activity={sessionId:'a',stage:'story',running:true,storySeq:1},hold=false,release
   let data={ok:true,sessionId:'a',preset:'roleplay',decision:{seq:1,options:[{label:'Go'}]},...initial}
   const store=createRoleplayStateStore({isRoleplaySession:()=>true,fetchRoleplayText:async()=>{reads++;const reply={response:{ok:true,status:200},raw:JSON.stringify(data)};if(hold){hold=false;return new Promise(resolve=>{release=()=>resolve(reply)})}return reply}})
   globalThis.fetch=async url=>{
@@ -70,9 +70,10 @@ async function fixture(initial={}){
   const {useTavernActivity}=createActivityComponents({React:runner.React,isRoleplaySession:()=>true,
     peekState:store.peekState,invalidateState:store.invalidateState})
   const surface=createStatusSurface({React:runner.React,createRoot:()=>({render:node=>{seat=node},unmount(){}}),resolveActiveSessionId:()=>sid,isRoleplaySession:()=>true,
-    useTavernActivity,BackgroundNotesBanner:()=>null,...store,applyImmersive(){},readImmersive:()=>false,runMaintenance:async()=>{},toast(){}})
+    useTavernActivity,BackgroundNotesBanner:()=>null,...store,applyImmersive(){},readImmersive:()=>false,runMaintenance:async()=>{},
+    toast:message=>toasts.push(message)})
   runner.mount(surface.StatusOverlay,{sessionId:sid});await runner.flush()
-  return {...runner,numericalSeat:surface.numericalSeat,get tree(){return runner.tree},get reads(){return reads},get seat(){return seat},
+  return {...runner,toasts,numericalSeat:surface.numericalSeat,get tree(){return runner.tree},get reads(){return reads},get seat(){return seat},
     update(patch,scope='full'){data={...data,...patch};store.invalidateState(sid,scope)},
     switchSession(next,patch){sid=next;data={ok:true,sessionId:sid,preset:'roleplay',...patch};activity={sessionId:sid};runner.mount(surface.StatusOverlay,{sessionId:sid})},
     oldRead(){hold=true;void store.fetchState('a',true);return ()=>release()},
@@ -105,9 +106,32 @@ try {
   f.seat.props.onDismiss();await f.flush();assert.equal(f.seat,null)
   window.dispatchEvent(new Event('dsh-roleplay-view-activated'));await f.flush()
   assert.equal(f.seat?.props.decision.seq,2,'switching conversation views must restore a dismissed decision immediately')
+  assert.equal(f.seat.props.decisionMinimized,true)
+  window.dispatchEvent(new Event('dsh-roleplay-decision-toggle'));await f.flush()
+  assert.equal(f.seat?.props.decisionMinimized,false,'first click expands the minimized decision')
   window.dispatchEvent(new Event('dsh-roleplay-decision-toggle'));await f.flush();assert.equal(f.seat,null)
   window.dispatchEvent(new Event('dsh-roleplay-decision-toggle'));await f.flush();assert.equal(f.seat?.props.decision.seq,2)
+  assert.equal(f.seat.props.decisionMinimized,false,'a dismissed decision reopens expanded')
+  f.switchSession('b',{decision:{seq:2,options:[{label:'Another'}]}});await f.flush()
+  assert.equal(f.seat?.props.decisionMinimized,true,'another session starts minimized even at the same sequence')
   f.seat.props.onDismiss();await f.flush();f.close()
+  const question={seq:3,source:'tool',question:'接下来去哪？',options:[]}
+  const free=await fixture({decision:question})
+  assert.equal(free.seat.props.decision.question,question.question)
+  window.dispatchEvent(new Event('dsh-roleplay-decision-toggle'));await free.flush()
+  assert.equal(free.seat.props.decisionMinimized,false)
+  assert.deepEqual(free.seat.props.decision.options,[])
+  free.update({decision:{...question,answered:true}});await free.flush()
+  assert.equal(free.seat,null)
+  free.close()
+  for(const decision of [{options:[]},{...question,question:' '},{...question,superseded:true},
+    {options:[{label:'Old'}],superseded:true},{options:[{label:'Taken'}],answered:true}]){
+    const unavailable=await fixture({decision:{seq:1,...decision}})
+    window.dispatchEvent(new Event('dsh-roleplay-decision-toggle'));await unavailable.flush()
+    assert.equal(unavailable.seat,null)
+    assert.deepEqual(unavailable.toasts,['当前没有可显示的决策选项'])
+    unavailable.close()
+  }
   storage.set('dsh-roleplay-ui.decisionDismissed.a','999')
   const reopened=await fixture();assert.equal(reopened.seat?.props.decision.seq,1,'reload ignores obsolete persistent dismissal records');reopened.close()
   storage.set('dsh-roleplay-ui.statusCollapsed','0')
