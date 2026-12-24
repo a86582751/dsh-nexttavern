@@ -20,6 +20,17 @@
   cursor: pointer;
 }
 .icon { display: inline-flex; flex: none; color: var(--dsw-alias-label-tertiary); }
+.continuation {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  overflow-wrap: anywhere;
+}
 .title { flex: none; font: var(--dsw-font-xs-13); }
 .time { flex: none; margin-left: auto; color: var(--dsw-alias-label-caption); font: var(--dsw-font-xxs-12); }
 .chevron, .openChevron { flex: none; color: var(--dsw-alias-label-tertiary); }

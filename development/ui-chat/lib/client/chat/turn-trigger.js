@@ -16,6 +16,10 @@ export function turnTriggerDetails(node) {
     let title = 'message.trigger.request';
     let icon = 'request';
     switch (kind) {
+        case 'retry':
+            if (node.content.length === 0)
+                return { title: 'message.continuation.requested', icon: 'continue', compact: true };
+            break;
         case 'goal': {
             title = 'message.trigger.goal';
             icon = 'goal';

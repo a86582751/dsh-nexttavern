@@ -28,7 +28,7 @@ export function localPathMediaUrl(base, value) {
     return fileMediaUrl(base, path);
 }
 /** Reasoning block as the Think variant summary row (figma 39:28304). */
-export const AssistantMarkdown = memo(function AssistantMarkdown({ blocks, streaming, interrupted, renderMessageImages, groupPart, useDisclosure, reasoningHidden = false, usePresentation, revealProcess, mentions, t, }) {
+export const AssistantMarkdown = memo(function AssistantMarkdown({ blocks, streaming, interrupted, loadImage, renderSlot, groupPart, useDisclosure, reasoningHidden = false, usePresentation, revealProcess, mentions, t, }) {
     // Stable per locale revision (t identity changes on switch): a fresh object
     // per render would rebuild MarkdownText's component table every chunk.
     const labels = useMemo(() => markdownLabels(t), [t]);
@@ -76,8 +76,8 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({ blocks, strea
                     group.push(next);
                     i += 1;
                 }
-                rendered.push(_jsx(Fragment, { children: renderMessageImages({
-                        images: group.map(({ attachment }) => ({ attachment })),
+                rendered.push(_jsx(Fragment, { children: renderSlot('conversation.chat.message.images', {
+                        images: group.map(({ attachment }) => ({ attachment })), loadImage,
                         align: 'start',
                     }) }, start));
                 break;

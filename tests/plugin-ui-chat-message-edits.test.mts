@@ -2,24 +2,32 @@
 import assert from 'node:assert/strict'
 import {after, test} from 'node:test'
 import {createRequire} from 'node:module'
-import {readFile, writeFile} from 'node:fs/promises'
+import {writeFile} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
 import {fileURLToPath, pathToFileURL} from 'node:url'
 import path from 'node:path'
 import {createTestDirectory, cleanupTestDirectory} from '../src/operations/test-temp.mts'
+import {loadLockedUiClient} from './locked-ui-client-fixture.mts'
 
 const require = createRequire(new URL('../build-tools/package.json', import.meta.url))
 const directory = createTestDirectory('ui-chat-projections-')
 after(() => cleanupTestDirectory(directory))
 const {build} = require('esbuild')
 const compat = fileURLToPath(new URL(existsSync(new URL('../compat/',import.meta.url)) ? '../compat/' : '../development/', import.meta.url))
+// Resolve subpaths through each actual package's exports, including native session types.
+const local = new Map(['session-format','session','llm','token-meter'].map(folder => {
+  const owner = createRequire(path.join(compat, folder, 'package.json'))
+  return [owner('./package.json').name, owner]
+}))
 async function loadOwned(entry: string) {
   const result = await build({entryPoints:[path.join(compat,'ui-chat/lib/client',entry+'.js')],
     bundle:true,format:'esm',platform:'node',write:false,
     plugins:[{name:'single-locked-peer',setup(b: any) {
       b.onResolve({filter:/^@deepseek-ai\//}, (args: any) => ({path:pathToFileURL(require.resolve(args.path)).href,external:true}))
-      b.onResolve({filter:/^dsh-nexttavern-session-format\/projection$/}, () => ({path:path.join(compat,'session-format/lib/projection.js')}))
-      b.onResolve({filter:/^dsh-nexttavern-token-meter\/client$/}, () => ({path:path.join(compat,'token-meter/lib/client.js')}))
+      b.onResolve({filter:/^dsh-nexttavern-/}, ({path}: {path: string}) => {
+        const owner = local.get(path.split('/')[0])
+        if (owner) return {path: owner.resolve(path)}
+      })
     }}]})
   const output = path.join(directory,path.basename(entry)+'.mjs')
   await writeFile(output,result.outputFiles[0].text)
@@ -29,14 +37,10 @@ const modules = await Promise.all(['message','message-edits','assistant','turn-p
   .map(name => loadOwned('conversation-nodes/'+name)))
 const [message, edits, assistant, processNodes, tail, chat] = modules
 const rail = await loadOwned('chat/turn-rail-items')
-let registration: any
-const nativeBundle = await readFile(require.resolve('@deepseek-ai/dsh-client-ui-conversation/client'),'utf8')
-new Function('window',nativeBundle)({__ModuleLoader__:{load(value: any) {registration=value}}})
-const native = registration.factory((name: string) => {
-  // Only visual primitives are absent. Any invocation would fail; the real
-  // assembler, locations, stores, definitions and publication are untouched.
-  if (name === '@deepseek-ai/dsh-client-ui-primitives') return {}
-  return require(name)
+const native = loadLockedUiClient('conversation', {
+  '@deepseek-ai/dsh-client-ui-slots/client': loadLockedUiClient('slots'),
+  // UI rendering is outside this assembler test.
+  '@deepseek-ai/dsh-client-ui-primitives/client': {},
 })
 const definitions = [message.messageDefinition, edits.messageEditDefinition, assistant.assistantDefinition,
   processNodes.turnProcessDefinition, tail.turnTailDefinition]
@@ -69,6 +73,25 @@ const records = (journal: any[]) => journal.map(event => ({type:'event',event}))
 const get = (snapshot: any, kind: string) => snapshot.nodes.values().find((node: any) => node.kind === kind)
 const prose = (node: any) => (node.data.content ?? node.data.blocks).filter((block: any) =>
   block.type === 'text' || block.kind === 'text').map((block: any) => block.text).join('')
+
+test('a continuation from the session controller shows a compact request instead of an empty notice', async () => {
+  const {journal} = fixture()
+  journal[1] = event(1, 'user/message', {
+    id:'continue', role:'user', source:{kind:'retry',rpcId:'resume-1'}, content:[],
+  }, {surfaceOp:'append'})
+  const actual = engine()
+  actual.replaceWindow(records(journal),false)
+  actual.flush()
+  const snapshot = actual.snapshot('chat')
+  const trigger = get(snapshot,'turn-trigger')
+  assert.ok(trigger)
+  const {turnTriggerDetails} = await loadOwned('chat/turn-trigger')
+  const details = turnTriggerDetails(trigger.data)
+  assert.equal(details.title,'message.continuation.requested')
+  assert.equal(details.compact,true)
+  assert.equal(get(snapshot,'user'),undefined)
+  assert.equal(prose(get(snapshot,'assistant-step')),'old answer')
+})
 
 test('native programmatic opening assembles the chat and turn tail without billed usage', () => {
   const {journal} = fixture()

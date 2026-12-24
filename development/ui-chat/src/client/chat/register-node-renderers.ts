@@ -1,7 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { PerformanceUsageMode } from '../../chat-settings.ts'
-import type { ChatPresentationPolicy } from '../presentation-policy.ts'
 import { NS } from '../locale.ts'
 import { AssistantNodeView } from './AssistantNodeView.tsx'
 import { CommandNodeView, ManualCompactionNodeView } from './CommandNodeView.tsx'
@@ -16,16 +15,13 @@ import { TurnTriggerNodeView } from './TurnTriggerNodeView.tsx'
 
 /**
  * Register this package's business renderers behind the keyed Chat Node seat.
- * Renderers whose output depends on the work-details mode receive the policy
- * through their own registration; the seat and the other renderers do not.
+ * The seat supplies the same presentation hook to Assistant and external Tool nodes.
  * @param ctx - owning UI Conversation context.
  * @param performanceUsage - live statistics detail preference.
- * @param presentation - live presentation policy.
  */
 export function registerChatNodeRenderers(
   ctx: Context,
   performanceUsage: ObservableSnapshot<PerformanceUsageMode>,
-  presentation: ObservableSnapshot<ChatPresentationPolicy>,
 ): void {
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register(
     {
@@ -50,7 +46,7 @@ export function registerChatNodeRenderers(
     name: 'conversation.chat.node',
     key: 'assistant-step',
     locale: NS,
-    inject: () => ({ hooks: { presentation } }),
+    children: { 'conversation.chat.message.images': { kind: 'single', scope: 'session' } },
   }, AssistantNodeView))
   ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
     name: 'conversation.chat.node',

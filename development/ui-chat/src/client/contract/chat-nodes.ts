@@ -1,8 +1,11 @@
 import type {
-  AssistantBlock, AssistantMessageNode, CommandNode, CompactionSummaryNode,
+  AssistantBlock, AssistantMessageNode, CommandNode, CompactionSummaryNode as SummaryMarker,
   ConversationLocation, ConversationViewNode, ModelRetryNode, RunningToolCall,
   ToolCallBlock,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
+
+/** Both local compaction renderers can expand the text from this loaded window. */
+export interface CompactionSummaryNode extends SummaryMarker { readonly summary: string | null }
 
 /** Final Chat render unit produced by a Chat business Definition. */
 export interface ChatConversationViewNode extends ConversationViewNode {

@@ -1,8 +1,9 @@
+import type { CompactionSummaryNode } from './chat-nodes.ts'
 /** Chat-owned Slot declarations and composed component props. */
 import type { MessageId } from 'dsh-nexttavern-native-llm/brand'
 import type { SessionId, SessionSeq } from 'dsh-nexttavern-native-session/types'
 import type {
-  CommandNode, CompactionSummaryNode, ConversationLocationDataStore, ConversationTurnDataMap,
+  CommandNode, ConversationLocationDataStore, ConversationTurnDataMap,
   ConversationGroupData, GroupSnapshot,
   MessageImageLoader, MessageImagesOwnerProps, TurnLocation,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -11,7 +12,7 @@ import type {
   PropsStore, SlotHookFactory, SnapshotSelectorHook,
 } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import type { FileDragActions, MarkdownFileMentions } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { createChatStore } from '../stores.ts'
@@ -39,6 +40,9 @@ export type UseChatNodeProcess = KeyedSnapshotSelectorHook<ChatTurnProcessPresen
  * only components whose selected value changed.
  */
 export type UsePresentation = SnapshotSelectorHook<ChatPresentationPolicy>
+
+/** Hide a process group while keeping browser search and focus working. */
+export type UseGroupAction = (hidden: boolean, reveal: () => void) => RefObject<HTMLDivElement | null>
 
 /** Where in a file an open should land. */
 export interface OpenFileOptions {
@@ -127,6 +131,10 @@ export interface ChatFileMentions {
   forClosing(owner: TurnTailOwnerProps, sessionId: SessionId): MarkdownFileMentions | undefined
 }
 
+declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
+  interface ConversationFocusMap { 'author-source': Record<never, never> }
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     /** Optional prose file-mention provider. */
@@ -155,6 +163,8 @@ export type UseDisclosure = () => {
 export interface ChatNodeHookContext {
   readonly turnData: ConversationLocationDataStore<ConversationTurnDataMap> | undefined
   readonly disclosureReset: ObservableSnapshot<number>
+  readonly useGroupAction: UseGroupAction
+  readonly usePresentation: UsePresentation
 }
 
 /** Slot-level Hook factories for keyed Chat renderers. */
@@ -162,6 +172,8 @@ export interface ChatNodeInjected {
   hooks: {
     turnData: SlotHookFactory<'conversation.chat.node', UseChatNodeTurnData>
     disclosure: SlotHookFactory<'conversation.chat.node', UseDisclosure>
+    groupAction: SlotHookFactory<'conversation.chat.node', UseGroupAction>
+    presentation: SlotHookFactory<'conversation.chat.node', UsePresentation>
   }
 }
 
@@ -277,13 +289,14 @@ export interface ChatViewInjected {
 export type ChatViewSlotProps =
   PropsRuntime<'conversation.view'>
   & PropsRenderFactories
-  & PropsRenderSlots<'conversation.chat.node' | 'conversation.message.images' | 'conversation.chat.roleplay-progress'>
+  & PropsRenderSlots<'conversation.chat.node' | 'conversation.chat.user.images' | 'conversation.chat.roleplay-progress'>
   & PropsStore<ChatStore>
   & InjectFace<ChatViewInjected>
   & PropsLocale<'chat'>
 
 /** Full props of the durable-message image renderer. */
-export type MessageImagesProps = PropsRuntime<'conversation.message.images'> & PropsLocale<'conversation'>
+export type MessageImagesProps =
+  PropsRuntime<'conversation.chat.user.images' | 'conversation.chat.message.images'> & PropsRenderFactories
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SessionStandardProps {
@@ -315,7 +328,9 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
      * supplies image references, an authorized loader, and alignment. A
      * registration replaces the shipped gallery; without one, images are omitted.
      */
-    'conversation.message.images': { kind: 'single'; scope: 'session'; owner: MessageImagesOwnerProps }
+    'conversation.chat.message.images': { kind: 'single'; scope: 'session'; owner: MessageImagesOwnerProps }
+    /** Includes pending and local-echo previews, independent of Assistant images. */
+    'conversation.chat.user.images': { kind: 'single'; scope: 'session'; owner: MessageImagesOwnerProps }
     /**
      * Command row keyed by the command name. The component receives the folded
      * command lifecycle and linked compaction when present. Reusing a key
@@ -338,7 +353,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'conversation.chat.user-actions': { kind: 'list'; scope: 'session'; owner: UserActionOwnerProps }
     'conversation.chat.roleplay-progress': { kind: 'list'; scope: 'session'; owner: {
       hasNativePending: boolean
-      openView?(view:string,focus:string):void
+      openView?(view: string, focus: {kind: 'author-source'}): void
     } }
     /** A failed Turn has no durable assistant message identity to give ordinary message plugins. */
     'conversation.chat.roleplay-failure-actions': { kind: 'list'; scope: 'session'; owner: {turn: number; text: string} }

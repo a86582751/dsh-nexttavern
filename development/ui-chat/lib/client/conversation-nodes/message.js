@@ -78,7 +78,8 @@ export const messageDefinition = {
             return null;
         const waking = context.state.kind === 'context'
             && context.start?.event.type === 'user/message'
-            && context.state.waking === true;
+            && (context.state.waking === true
+                || (context.start.event.data.source.kind === 'retry' && context.start.event.data.content.length === 0));
         return chatNode(context, waking ? 'turn-trigger' : context.state.kind, context.state.seq, context.state);
     },
 };

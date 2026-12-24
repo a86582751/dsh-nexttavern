@@ -13,7 +13,8 @@ import { assertNever } from '@deepseek-ai/dsh-util-values';
 import { TurnNavigator } from "./TurnNavigator.js";
 import { mergeTurnRailItems } from "./turn-rail-items.js";
 import { useChatScroll } from "./use-chat-scroll.js";
-import { fileMediaUrl, resolveWorkspacePath } from '@deepseek-ai/dsh-util-workspace-path';
+import { fileMediaUrl, resolveWorkspacePath, sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path';
+import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories';
 import css from './ChatView.module.css';
 /** Host/OS refusal text for the file-open dialog; empty throws keep a locale fallback. */
 function openFailureMessage(error, fallback) {
@@ -87,14 +88,17 @@ export function ChatView({ useSession, useChat, useChatNode, useChatNodeProcess,
     const inbox = useProjection('inbox');
     // Workspace root off the session list row: path summaries display relative to it.
     const cwd = useSessions(s => s.byId[sessionId]?.cwd);
+    // The workspace label stays at the initial root. Relative links and images follow directory changes.
+    const directory = useSessions(s => selectSessionDirectory(s, sessionId));
     const fileImages = useMemo(() => ({
         fileDrag,
-        resolve: (path) => fileMediaUrl(document.baseURI, resolveWorkspacePath(cwd, path)),
+        resolve: (path) => fileMediaUrl(document.baseURI, resolveWorkspacePath(directory, path)),
+        resourceAddress: (path) => sessionFileAddress(sessionId, resolveWorkspacePath(directory, path)),
         labels: {
             open: t('image.open'), loading: t('image.loading'), failed: t('image.failed'),
             dialog: t('image.dialog'), close: t('image.close'),
         },
-    }), [cwd, fileDrag, t]);
+    }), [directory, fileDrag, sessionId, t]);
     const running = useSession(s => s.running);
     const openState = useSession(s => s.openState);
     const openError = useSession(s => s.openError);
@@ -156,7 +160,7 @@ export function ChatView({ useSession, useChat, useChatNode, useChatNodeProcess,
         });
         return [...pending, ...local.values()];
     }, [inboxSteering, pendingSubmissions, visibleSubmissions]);
-    const renderMessageImages = useCallback(owner => renderFactorySlot('conversation.images.content', { ...owner, loadImage }), [loadImage, renderFactorySlot]);
+    const renderMessageImages = useCallback(owner => renderSlot('conversation.chat.user.images', { ...owner, loadImage }), [loadImage, renderSlot]);
     const firstKey = order[0];
     const firstSeq = firstKey === undefined ? null : nodeStore.get(firstKey)?.anchorSeq ?? null;
     const lastKey = order.at(-1) ?? null;

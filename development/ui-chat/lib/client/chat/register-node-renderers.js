@@ -9,13 +9,11 @@ import { TurnTailNodeView } from "./TurnTailNodeView.js";
 import { TurnTriggerNodeView } from "./TurnTriggerNodeView.js";
 /**
  * Register this package's business renderers behind the keyed Chat Node seat.
- * Renderers whose output depends on the work-details mode receive the policy
- * through their own registration; the seat and the other renderers do not.
+ * The seat supplies the same presentation hook to Assistant and external Tool nodes.
  * @param ctx - owning UI Conversation context.
  * @param performanceUsage - live statistics detail preference.
- * @param presentation - live presentation policy.
  */
-export function registerChatNodeRenderers(ctx, performanceUsage, presentation) {
+export function registerChatNodeRenderers(ctx, performanceUsage) {
     ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
         name: 'conversation.chat.node',
         key: 'user',
@@ -34,7 +32,7 @@ export function registerChatNodeRenderers(ctx, performanceUsage, presentation) {
         name: 'conversation.chat.node',
         key: 'assistant-step',
         locale: NS,
-        inject: () => ({ hooks: { presentation } }),
+        children: { 'conversation.chat.message.images': { kind: 'single', scope: 'session' } },
     }, AssistantNodeView));
     ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({
         name: 'conversation.chat.node',

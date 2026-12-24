@@ -89,7 +89,7 @@ export const ChatNodeSeat = memo(function ChatNodeSeat({ nodeKey, groupPart, use
     const wrapperRef = useSearchableHidden(processHidden, revealProcess);
     const [disclosureReset] = useState(() => createSnapshotStore(0));
     const turnData = turnDataOf(routedNode);
-    const hookContext = useMemo(() => ({ turnData, disclosureReset }), [turnData, disclosureReset]);
+    const hookContext = useMemo(() => ({ turnData, disclosureReset, useGroupAction: useSearchableHidden, usePresentation }), [turnData, disclosureReset, usePresentation]);
     useEffect(() => {
         if (processMember && processHidden && wrapperRef.current?.hasAttribute('hidden')) {
             disclosureReset.set(disclosureReset.getSnapshot() + 1);
