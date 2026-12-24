@@ -265,12 +265,24 @@ function run(data) {
             const replacementSpans = [];
             const original = result, prior = displayReplacements, next = [];
             const trim = current.trimStrings.length ? (capture) => filter(capture, current) : undefined;
-            let cursor = 0, outputCursor = 0;
+            let cursor = 0, outputCursor = 0, priorIndex = 0;
+            let interrupted;
             const unchanged = (end) => {
-                if (prior)
-                    for (const item of prior)
-                        if (item.start >= cursor && item.end <= end)
-                            next.push({ ...item, start: item.start + outputCursor - cursor, end: item.end + outputCursor - cursor });
+                // Matches and earlier replacements are ordered. Carry each earlier
+                // span once, even when a global rule matches thousands of times.
+                while (prior && priorIndex < prior.length && prior[priorIndex].end <= end) {
+                    const item = prior[priorIndex++];
+                    if (interrupted) {
+                        const { start, end, erasures, priorCut } = interrupted;
+                        const earlier = item.erasures ?? [];
+                        for (let i = priorCut; i < earlier.length; i++)
+                            erasures.push(earlier[i]);
+                        next.push({ ...item, start, end, erasures });
+                    }
+                    else if (item.start >= cursor)
+                        next.push({ ...item, start: item.start + outputCursor - cursor, end: item.end + outputCursor - cursor });
+                    interrupted = undefined;
+                }
                 outputCursor += end - cursor;
             };
             result = replace(original, c.regex, m => {
@@ -328,11 +340,36 @@ function run(data) {
                 const value = macros(substituted, null, undefined, prior ? { sourceText: current.replaceString, parts: initialParts,
                     complete: value => { parts = value; } } : undefined);
                 if (prior) {
-                    next.push({ ruleId: current.id,
-                        sourcePointer: current.sourcePointer, sourceSnapshotSha256: current.sourceSnapshotSha256,
-                        start: outputCursor, end: outputCursor + value.length, parts });
+                    const owner = prior[priorIndex], length = m[0].length;
+                    if (!value && length && owner && (interrupted || owner.start >= cursor)
+                        && m.index > owner.start && m.index + length < owner.end) {
+                        // Keep canonical regex output untouched. A cleanup rule can
+                        // also see examples embedded in an earlier script literal.
+                        const cut = interrupted ??= { start: outputCursor - (m.index - owner.start), end: 0, erasures: [], priorCut: 0, removed: 0 };
+                        cut.end = outputCursor + owner.end - m.index - length;
+                        // Match offsets refer to the input of *this* rule. Merge earlier
+                        // deletions once in source order to recover original coordinates.
+                        let start = m.index - owner.start + cut.removed, end = start + length;
+                        const earlier = owner.erasures ?? [];
+                        while (cut.priorCut < earlier.length && earlier[cut.priorCut].start < end) {
+                            const old = earlier[cut.priorCut++], size = old.end - old.start;
+                            if (old.start <= start) {
+                                cut.erasures.push(old);
+                                start += size;
+                            }
+                            end += size;
+                            cut.removed += size;
+                        }
+                        cut.erasures.push({ start, end });
+                    }
+                    else {
+                        interrupted = undefined;
+                        next.push({ ruleId: current.id,
+                            sourcePointer: current.sourcePointer, sourceSnapshotSha256: current.sourceSnapshotSha256,
+                            start: outputCursor, end: outputCursor + value.length, parts });
+                    }
                     outputCursor += value.length;
-                    cursor = m.index + m[0].length;
+                    cursor = m.index + length;
                 }
                 return value;
             }, true);

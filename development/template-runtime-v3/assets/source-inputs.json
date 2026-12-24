@@ -5,13 +5,13 @@
   "version": "0.1.0",
   "package": {
     "artifact": "tavern-template-runtime-v3-package",
-    "sha256": "d248672039f623ac59e733702e083749bb61e8e670a84da022061ffbda1eb164"
+    "sha256": "2063f8113607e7c441cf967b0e7ad51148df505c9b3fceea2351efc60dd48db5"
   },
   "builder": {
     "esbuildVersion": "0.24.2",
     "lock": {
       "artifact": "inventory-runtime-alpha3-build-tools-package-lock-json",
-      "sha256": "0420ad708edd6633541994a7d79c414768eeb59ea456d002819a51636f9949c8"
+      "sha256": "5e3a3c549798a64c9b6e0ea93cf3630485bfba06288301c56dc71f2104bd61fe"
     }
   },
   "graphs": {
@@ -39,12 +39,17 @@
       {
         "artifact": "tavern-mvu-schema-types-typescript",
         "path": "src/core/tavern-mvu-schema-types.ts",
-        "sha256": "edcf900f979d9eecc8d8c6ffe7250361ebfa1ffaa7a15d1a2d1361346c820b77"
+        "sha256": "8ac83b5fca856c2df0550566554e38560e9a661808e5e448e9b679f94a783105"
       },
       {
         "artifact": "tavern-template-data-typescript",
         "path": "src/core/tavern-template-data.mts",
         "sha256": "9a744d835f5eff9e51ad74865dbe350ca6330f058c1113644d09aaa51c1e753b"
+      },
+      {
+        "artifact": "tavern-template-ejs-compiler-typescript",
+        "path": "src/core/tavern-template-ejs-compiler.mts",
+        "sha256": "e91f28b835845ab00e431b8de0ffbf698554862a7e9efd0c635ec930c9afc5c3"
       },
       {
         "artifact": "tavern-template-ejs-runtime-controller-typescript",
@@ -59,7 +64,7 @@
       {
         "artifact": "tavern-template-ejs-runtime-types-typescript",
         "path": "src/core/tavern-template-ejs-runtime-types.mts",
-        "sha256": "c498aa1e6e40ee43f8b3679967fe347ae7f9138d84d44e376cff780c1c0a6ef8"
+        "sha256": "17b741ad1b400ff198ff1185fc482e929e3767c2a74cbb051351e81201232b70"
       }
     ],
     "worker": [
@@ -96,7 +101,7 @@
       {
         "artifact": "tavern-mvu-schema-types-typescript",
         "path": "src/core/tavern-mvu-schema-types.ts",
-        "sha256": "edcf900f979d9eecc8d8c6ffe7250361ebfa1ffaa7a15d1a2d1361346c820b77"
+        "sha256": "8ac83b5fca856c2df0550566554e38560e9a661808e5e448e9b679f94a783105"
       },
       {
         "artifact": "tavern-prompt-text-kernel-typescript",
@@ -106,7 +111,7 @@
       {
         "artifact": "tavern-prompt-transform-execution-typescript",
         "path": "src/core/tavern-prompt-transform-execution.mts",
-        "sha256": "46b49c5b4abaa5f78dc529207a897ab8c072197e5aa02d58df72aa3805b67d93"
+        "sha256": "42ce5e16bc99cebc30e07192affb4ca97392c8cd4a4c9f5526db185717d999bd"
       },
       {
         "artifact": "tavern-prompt-transform-output-typescript",
@@ -116,7 +121,7 @@
       {
         "artifact": "tavern-prompt-transform-types-typescript",
         "path": "src/core/tavern-prompt-transform-types.mts",
-        "sha256": "32ae4e6c2a467edbc50e88c2f73d2a0f1794ed2e66f9ec82c08823a8a659edd1"
+        "sha256": "91c0bda257a4e14f7d7b9331d788c644d2dca71fcedcfb2e20fc950bb88a7573"
       },
       {
         "artifact": "tavern-template-data-typescript",
@@ -126,7 +131,7 @@
       {
         "artifact": "tavern-template-ejs-compiler-typescript",
         "path": "src/core/tavern-template-ejs-compiler.mts",
-        "sha256": "4bd65e222e4f9c34c60ab84f3043ada9befc138cd55020bbcdc5913c7f4ffedf"
+        "sha256": "e91f28b835845ab00e431b8de0ffbf698554862a7e9efd0c635ec930c9afc5c3"
       },
       {
         "artifact": "tavern-template-ejs-host-guest-typescript",
@@ -146,12 +151,12 @@
       {
         "artifact": "tavern-template-ejs-runtime-types-typescript",
         "path": "src/core/tavern-template-ejs-runtime-types.mts",
-        "sha256": "c498aa1e6e40ee43f8b3679967fe347ae7f9138d84d44e376cff780c1c0a6ef8"
+        "sha256": "17b741ad1b400ff198ff1185fc482e929e3767c2a74cbb051351e81201232b70"
       },
       {
         "artifact": "tavern-template-ejs-runtime-worker-typescript",
         "path": "src/core/tavern-template-ejs-runtime-worker.mts",
-        "sha256": "23ce4da869b3b5c398896ac93a15a99b07e458296b5e28167dce06044d220ace"
+        "sha256": "678ddcbec47c7118f328781f640b833b1c5cf91501a718cf48d625f88de1e696"
       }
     ]
   }

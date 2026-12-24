@@ -11,7 +11,8 @@ import {evaluateCommunityProfileModuleV1} from './community-preset-profile-runti
 // One module instance serves isolated runtimes/contexts. The actor processes
 // each command synchronously, preserving every resident's live closure cells.
 const root=new URL('../',import.meta.url),require=createRequire(new URL('package.json',root))
-const compiler=require('./node_modules/ejs/lib/ejs.js') as TavernEjsCompilerLibrary
+// Resolve the admitted package's CJS entry, without searching ancestor dependencies.
+const compiler=require('./node_modules/ejs') as TavernEjsCompilerLibrary
 const core=await import(new URL('node_modules/quickjs-emscripten-core/dist/index.mjs',root).href)
 const variant=await import(new URL('node_modules/@jitl/quickjs-wasmfile-release-sync/dist/index.mjs',root).href)
 const quickjs:QuickJSWASMModule=await core.newQuickJSWASMModuleFromVariant(variant.default)

@@ -5,6 +5,7 @@ import type {MessagePort} from 'node:worker_threads'
 import type {TavernEjsReplayEngine,TavernEjsReplayRecord,TavernEjsReplayDelta} from './tavern-template-ejs-replay.mjs'
 import {recordSha256} from './roleplay-data.js'
 import {TEMPLATE_LIMITS_V1} from './tavern-template-data.mjs'
+import {TAVERN_EJS_COMPILER_PROFILE} from './tavern-template-ejs-compiler.mjs'
 import type {CommunityProfileModuleInputV1,CommunityProfileEvaluatorV1} from './community-preset-profiles.js'
 
 export type TavernEjsConsumer='reader-render-v1'|'reader-regex-phase-v1'
@@ -23,7 +24,7 @@ export const EJS_READER_REGEX_PHASE_POLICY_SHA256=recordSha256(EJS_READER_REGEX_
 export const EJS_RUNTIME_PACKAGE='dsh-nexttavern-template-runtime-v3'
 export const EJS_RUNTIME_VERSION='0.1.0'
 export const EJS_RUNTIME_POLICY=Object.freeze({schemaVersion:1,factory:'template-ejs-v1',
-  compiler:'ejs-3.1.10',quickjs:'0.32.0',execution:'retained-actor-realms',
+  compiler:'ejs-'+TAVERN_EJS_COMPILER_PROFILE.version,quickjs:'0.32.0',execution:'retained-actor-realms',
   maxActors:4,actorOldGenerationMiB:128,programCapacity:'registry-owner',
   replay:'creation-and-ordered-action-deltas',publication:'consumer-data-only'})
 export interface TavernEjsRuntimeIdentity extends TavernEjsReplayEngine {

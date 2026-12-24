@@ -7,12 +7,12 @@
     "worker": "dist/tavern-template-ejs-runtime-worker.mjs"
   },
   "dependencies": {
-    "ejs": "3.1.10",
+    "ejs": "7.0.2",
     "quickjs-emscripten-core": "0.32.0",
     "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
     "@jitl/quickjs-ffi-types": "0.32.0",
     "yaml": "2.9.1",
     "nexttavern-mvu-lodash": "4.18.1"
   },
-  "policySha256": "86c464df827366d1120686663cbb035df5283fb064fdf3003324130c56ff38b3"
+  "policySha256": "35a642b3627468ad4b23a14ff6822b1d378112c46e09113686ba41c637aff6dd"
 }

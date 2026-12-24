@@ -6,11 +6,11 @@ export interface TavernEjsSourceGenerator {
   generateSource():void
 }
 export interface TavernEjsCompilerLibrary {
-  readonly VERSION:string
   readonly Template:new (text:string,options:Readonly<Record<string,unknown>>)=>TavernEjsSourceGenerator
 }
+const version='7.0.2'
 export const TAVERN_EJS_COMPILER_PROFILE=Object.freeze({
-  encoding:'st-template-ejs-3.1.10-source-v1',version:'3.1.10',
+  encoding:`st-template-ejs-${version}-source-v1`,version,
   async:true,client:true,_with:true,localsName:'locals',outputFunctionName:'print',
   compileDebug:true,rmWhitespace:false,delimiter:'%',openDelimiter:'<',closeDelimiter:'>',
 })
@@ -37,9 +37,8 @@ export class TavernEjsCompileError extends Error {
 }
 
 export function createTavernEjsSourceCompiler(library:TavernEjsCompilerLibrary) {
-  // Admission belongs to the component owner. A version mismatch here means
-  // the owner supplied a different compiler contract, not an author failure.
-  if(library.VERSION!==TAVERN_EJS_COMPILER_PROFILE.version)throw Error('TEMPLATE_EJS_COMPILER_VERSION')
+  // The component owner pins the package via its verified dependency closure.
+  // EJS 7 exposes Template without a runtime VERSION property.
   const Template=library.Template
   return (template:string,sourcePointer:string):TavernEjsCompiledSource=>{
     let generator:TavernEjsSourceGenerator
