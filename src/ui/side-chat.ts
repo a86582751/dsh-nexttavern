@@ -34,7 +34,8 @@ export interface SideChatReference {
   release(): void
 }
 export interface SideChatSessions {
-  retain(id: string, options: {source: 'nexttavernSideChat'}): SideChatReference
+  prepareOpen(id: string, signal: AbortSignal): true | Promise<boolean>
+  retain(id: string, options: {source: 'nexttavernSideChat', facets: {conversation: true}}): SideChatReference
 }
 export interface SideChatRenderScope {
   SessionProvider: ReactAPI.ComponentType<{session: SideChatReference; children?: ReactAPI.ReactNode}>
@@ -209,13 +210,26 @@ export function createSideChat({React, Menu, sessions, jsonFetch, confirm, recor
     const [ready, setReady] = React.useState<{binding: SideChatNativeBinding; reference: SideChatReference} | null>(null)
     const [error, setError] = React.useState('')
     React.useEffect(() => {
-      let active = true
-      const reference = sessions.retain(sessionId, {source: 'nexttavernSideChat'})
-      void reference.ready.then(binding => {if (active) setReady({binding, reference})}, error => {if (active) setError(failure(error))})
-      return () => {active = false; reference.release()}
+      const controller = new AbortController()
+      const {signal} = controller
+      let reference: SideChatReference | undefined
+      const open = async () => {
+        setError('')
+        const prepared = sessions.prepareOpen(sessionId, signal)
+        if (prepared !== true && !await prepared) {
+          if (!signal.aborted) setError('已取消迁移。重新打开侧聊可再次确认。')
+          return
+        }
+        if (signal.aborted) return
+        reference = sessions.retain(sessionId, {source: 'nexttavernSideChat', facets: {conversation: true}})
+        const binding = await reference.ready
+        if (!signal.aborted) setReady({binding, reference})
+      }
+      void open().catch(error => {if (!signal.aborted) setError(failure(error))})
+      return () => {controller.abort(); reference?.release()}
     }, [sessionId])
     if (error) return h('div', {className: 'dsh-rp-side-error', role: 'alert'}, error)
-    return ready ? h(scope.SessionProvider, {session: ready.reference}, scope.renderSession(ready.binding, controls))
+    return ready?.reference.sessionId === sessionId ? h(scope.SessionProvider, {session: ready.reference}, scope.renderSession(ready.binding, controls))
       : h('div', {className: 'dsh-rp-side-loading', role: 'status'}, '正在连接侧聊…')
   }
 

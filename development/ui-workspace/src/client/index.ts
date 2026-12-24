@@ -17,7 +17,6 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { ClientRemote, RemoteHostFacts, RemoteResult } from '@deepseek-ai/dsh-api-remotes/client'
-import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {
   IWorkspaces, SessionActivity, WorkspaceArchiveError, WorkspaceSnapshot,
 } from '@deepseek-ai/dsh-api-workspace-controller/client'
@@ -42,7 +41,7 @@ import {
   type WorkspaceBrowserInjected, type WorkspacePickerInjected,
 } from './contract/slots.ts'
 import { createWorkspaceShortcutControls, installWorkspaceShortcuts } from './shortcuts.ts'
-import { UiWorkspaceService } from './navigation.ts'
+import { UiWorkspaceService, type WorkspaceSessions } from './navigation.ts'
 import { createWorkspaceViewStore } from './stores.ts'
 import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
 import {
@@ -127,7 +126,7 @@ export const inject = [
  * @param ctx - client root context.
  */
 export function apply(ctx: Context): void {
-  const sessions = ctx.get('sessions') as ISessions
+  const sessions = ctx.get('sessions') as WorkspaceSessions
   const workspaces = ctx.get('workspaces') as IWorkspaces
   // One viewing-store instance, created here as ui-layout does for its layout
   // store: the browser declares the handle, and the UiWorkspace service writes

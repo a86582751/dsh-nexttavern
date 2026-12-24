@@ -69,7 +69,7 @@ class UiWorkspaceService extends Service {
         const sessions = this.sessions.list.getSnapshot();
         for (const id of sessions.ids) {
             const summary = sessions.byId[id];
-            if (summary === undefined || !summary.blank || summary.cwd !== workspace.path
+            if (summary === undefined || summary.formatStatus === 'migration-required' || !summary.blank || summary.cwd !== workspace.path
                 || !workspace.sessionIds.includes(id) || archived.includes(id))
                 continue;
             return this.reuseBlank(workspace.workspaceId, id);
@@ -87,7 +87,8 @@ class UiWorkspaceService extends Service {
         }
     }
     openSession(target) {
-        this.replaceMain(target, this.lifetime.signal, 'reveal');
+        const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal]);
+        void this.replaceMain(target, navigation, 'reveal');
     }
     async openWorkspace(workspaceId, beforeOpen) {
         const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal]);
@@ -104,10 +105,12 @@ class UiWorkspaceService extends Service {
         }
         if (navigation.aborted)
             return;
-        this.replaceMain(sessionId, navigation, 'reveal', beforeOpen);
+        await this.replaceMain(sessionId, navigation, 'reveal', beforeOpen);
     }
     async forkSession(sessionId) {
-        await this.sessions.fork({ sessionId, increaseTitle: true });
+        if (!await this.sessions.prepareOpen(sessionId, this.lifetime.signal))
+            return;
+        await this.sessions.fork({ sessionId, increaseTitle: true, allowMigration: false });
     }
     startSession(workspaceId) {
         const workspace = this.workspaces.list.getSnapshot();
@@ -196,18 +199,18 @@ class UiWorkspaceService extends Service {
     }
     async restoreSelection(workspaces, sessions) {
         const saved = this.selection.getSnapshot();
+        const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal]);
         if (saved.subagentAddress !== undefined) {
-            this.replaceMain(saved.subagentAddress, this.lifetime.signal, 'preserve');
+            await this.replaceMain(saved.subagentAddress, navigation, 'preserve');
             return;
         }
         const summary = saved.sessionId === undefined ? undefined : sessions.byId[saved.sessionId];
         const workspace = summary === undefined ? undefined
             : workspaces.items.find(item => item.sessionIds.includes(summary.id));
-        if (summary !== undefined && (!summary.blank || workspace === undefined)) {
-            this.replaceMain(summary.id, this.lifetime.signal, 'preserve');
+        if (summary !== undefined && (!summary.blank || workspace === undefined || summary.formatStatus === 'migration-required')) {
+            await this.replaceMain(summary.id, navigation, 'preserve');
             return;
         }
-        const navigation = AbortSignal.any([this.ctx.layout.beginNavigation(), this.lifetime.signal]);
         let sessionId;
         if (summary !== undefined && workspace !== undefined && summary.cwd === workspace.path
             && !workspaces.archivedSessionIds.includes(summary.id)) {
@@ -223,7 +226,7 @@ class UiWorkspaceService extends Service {
         if (sessionId === undefined && target !== undefined)
             sessionId = await this.connectWorkspace(target);
         if (sessionId !== undefined && !navigation.aborted) {
-            this.replaceMain(sessionId, navigation, 'preserve');
+            await this.replaceMain(sessionId, navigation, 'preserve');
         }
     }
     async initializeDefaultWorkspace(signal) {
@@ -252,9 +255,22 @@ class UiWorkspaceService extends Service {
         previous?.release();
         this.ctx.layout.selectPanel(null);
     }
-    replaceMain(target, signal, panel, beforeOpen) {
+    async replaceMain(target, signal, panel, beforeOpen) {
         signal.throwIfAborted();
-        const reference = this.sessions.retain(target, { source: 'mainView' });
+        const sessionId = typeof target === 'string' ? target : target.childSessionId;
+        try {
+            const ready = this.sessions.prepareOpen(sessionId, signal);
+            if (ready !== true && !await ready)
+                return;
+        }
+        catch (error) {
+            if (!signal.aborted)
+                this.notify({ kind: 'openFailed', message: creationFailureMessage(error) });
+            return;
+        }
+        if (signal.aborted)
+            return;
+        const reference = this.sessions.retain(target, { source: 'mainView', facets: { conversation: true } });
         try {
             signal.throwIfAborted();
             beforeOpen?.(reference.sessionId);

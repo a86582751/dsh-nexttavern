@@ -35,8 +35,8 @@ export function RowActionToast({ useToast, useStore, dismissToast, undoArchive, 
                 ],
             ], onDone: dismissToast }, `toast-${String(toast.seq)}`));
     }
-    if (toast.kind === 'createFailed') {
-        return (_jsx(Toast, { text: t('toast.createFailed', { message: toast.message }), icon: _jsx(IconWarningOutlineRegular, {}), holdMs: LONG_TOAST_HOLD_MS, onDone: dismissToast }, `toast-${String(toast.seq)}`));
+    if (toast.kind === 'createFailed' || toast.kind === 'openFailed') {
+        return (_jsx(Toast, { text: t(toast.kind === 'createFailed' ? 'toast.createFailed' : 'toast.openFailed', { message: toast.message }), icon: _jsx(IconWarningOutlineRegular, {}), holdMs: LONG_TOAST_HOLD_MS, onDone: dismissToast }, `toast-${String(toast.seq)}`));
     }
     return (_jsx(Toast, { text: plainNoticeText(toast, t), icon: _jsx(IconWarningOutlineRegular, {}), onDone: dismissToast }, `toast-${String(toast.seq)}`));
 }
