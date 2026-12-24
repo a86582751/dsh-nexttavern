@@ -1,6 +1,7 @@
 // Generated from runtime/alpha3/compat/llm-deepseek/src/transport.ts; edit the TypeScript source.
 /** Normalize HTTP and in-band Messages errors into provider-neutral failures. */
-import { isContextWindowExceededError, isQuotaExceededError, LlmError, ProviderRequestId } from 'dsh-nexttavern-native-llm';
+import { brandString } from '@deepseek-ai/dsh-brand';
+import { isContextWindowExceededError, isQuotaExceededError, LlmError } from 'dsh-nexttavern-native-llm';
 /** Read only provider error fields used by bounded Files recovery.
  * @param raw - decoded HTTP error response.
  * @returns code, type, and message text, without unrelated response fields.
@@ -11,6 +12,15 @@ export function providerErrorDetail(raw) {
         return '';
     const fields = error;
     return [fields.code, fields.type, fields.message].filter((value) => typeof value === 'string').join(' ');
+}
+/** Provider-requested wait, in milliseconds, for an HTTP retry.
+ * @param headers - headers from the rejected response.
+ * @returns a positive delay for a numeric or HTTP-date Retry-After.
+ */
+export function retryAfterMs(headers) {
+    const retry = headers?.get('retry-after');
+    const delay = retry == null ? NaN : /^\d+(?:\.\d+)?$/u.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now();
+    return Number.isFinite(delay) && delay > 0 ? delay : undefined;
 }
 /** Classify a provider error without trusting arbitrary response fields.
  * @param raw - decoded response or in-band error event.
@@ -39,12 +49,11 @@ export function providerError(raw, status, headers) {
         code = 'SERVER';
     else
         code = status === undefined ? 'SERVER' : `HTTP_${status}`;
-    const retry = headers?.get('retry-after');
-    const delay = retry == null ? NaN : /^\d+(?:\.\d+)?$/u.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now();
+    const delay = retryAfterMs(headers);
     const id = headers?.get('request-id') ?? headers?.get('x-request-id') ?? headers?.get('x-deepseek-request-id');
     return new LlmError(message, code, {
         ...status === undefined ? {} : { status },
-        ...id ? { requestId: ProviderRequestId(id) } : {},
-        ...Number.isFinite(delay) && delay > 0 ? { providerRetryAfterMs: delay } : {},
+        ...id ? { requestId: brandString(id) } : {},
+        ...delay !== undefined ? { providerRetryAfterMs: delay } : {},
     });
 }

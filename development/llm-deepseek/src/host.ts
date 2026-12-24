@@ -6,9 +6,9 @@ import type {} from '@deepseek-ai/dsh-fs'
 import { resolveImageAttachmentAccess } from 'dsh-nexttavern-native-llm'
 import { getOrCreateAnonymousUserId, type AnonymousUserId } from '@deepseek-ai/dsh-anonymous-user-id'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
-import { createNativeHttpTransport } from 'dsh-nexttavern-native-http'
 import { DeepSeekAdapter } from './adapter.js'
 import type { DeepSeekAdapterOptions, DeepSeekConnectionOptions } from './types.js'
+import { createNativeHttpTransport } from 'dsh-nexttavern-native-http'
 
 /**
  * Register one provider with request-local transport services and live retry policy.
@@ -18,20 +18,36 @@ import type { DeepSeekAdapterOptions, DeepSeekConnectionOptions } from './types.
  */
 export function registerDeepSeekProvider<C extends DeepSeekConnectionOptions>(
   ctx: Context, provider: string, dependencies: Pick<DeepSeekAdapterOptions<C>,
-  'options' | 'resolveAuth' | 'providerName' | 'discoverModels'>): void {
+  'options' | 'resolveAuth' | 'missingCredential' | 'providerName' | 'discoverModels' | 'connect' | 'admit'>): void {
   const transport = createNativeHttpTransport()
   ctx.effect(() => () => transport.close(), 'llm-deepseek.http()')
   ctx.inject(['settings'], (child) => { child.effect(() => child.settings.configure({ auto: false }, ctx.fiber)) })
   let userId: AnonymousUserId | undefined
+  // These conditions repeat on every request of a route; log each first occurrence only.
+  const degradedReplays = new Set<string>()
+  const omittedRoutes = new Set<string>()
+  const unacceptedRoutes = new Set<string>()
   const adapter = new DeepSeekAdapter({
     ...dependencies,
     fetch: transport.fetch,
     resolveUserId: () => userId ??= getOrCreateAnonymousUserId(),
     onReplayDegrade: ({ provider, model, reason }) => {
+      const key = `${provider}/${model}\u0000${reason}`
+      if (degradedReplays.has(key)) return
+      degradedReplays.add(key)
       ctx.logger.warn(`llm-deepseek: unusable Messages replay state on assistant history for route "${provider}/${model}"; sending provider-neutral content (${reason})`)
     },
     onExtensionsOmitted: ({ provider, model, fields, error }) => {
-      ctx.logger.warn(`llm-deepseek: sending route "${provider}/${model}" without request extension fields ${fields.join(', ')} because they failed to serialize: %o`, error)
+      const route = `${provider}/${model}`
+      if (omittedRoutes.has(route)) return
+      omittedRoutes.add(route)
+      ctx.logger.warn(`llm-deepseek: sending route "${route}" without request extension fields ${fields.join(', ')} because they failed to serialize: %o`, error)
+    },
+    onExtensionsUnaccepted: ({ provider, model, error }) => {
+      const route = `${provider}/${model}`
+      if (unacceptedRoutes.has(route)) return
+      unacceptedRoutes.add(route)
+      ctx.logger.warn(`llm-deepseek: route "${route}" request extension acceptance failed; contributors resend on a later request: %o`, error)
     },
     resolveAttachments: () => ctx.get('attachments'),
     resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(
@@ -39,6 +55,7 @@ export function registerDeepSeekProvider<C extends DeepSeekConnectionOptions>(
     ),
     prepareExtensions: request => ctx.get('deepseekLlmApiExtensions')?.prepare(request)
       ?? Promise.resolve({ fields: {}, accept: () => Promise.resolve() }),
+    resolveHeaders: request => ctx.get('deepseekLlmApiExtensions')?.headers(request) ?? {},
   })
   const registration = ctx.llm.registerAdapter([provider], adapter)
   let registeredPolicy = dependencies.options().retryPolicy

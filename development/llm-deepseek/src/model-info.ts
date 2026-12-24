@@ -1,13 +1,13 @@
 /** Protocol-independent model capabilities and reasoning choices. */
-import { ReasoningEffortId } from 'dsh-nexttavern-native-llm'
-import type { LlmResolvedModelInfo } from 'dsh-nexttavern-native-llm'
-import { catalogModelInfo } from '@deepseek-ai/dsh-llm-deepseek'
-import type { DeepSeekConnectionOptions } from './types.js'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import type { ReasoningEffortId } from 'dsh-nexttavern-native-llm/types'
+import type { LlmModelBadge, LlmModelInfo, LlmResolvedModelInfo } from 'dsh-nexttavern-native-llm'
+import type { DeepSeekCatalogModel, DeepSeekConnectionOptions } from './types.js'
 
-const OFF_REASONING_EFFORT = ReasoningEffortId('off')
-const LOW_REASONING_EFFORT = ReasoningEffortId('low')
-const HIGH_REASONING_EFFORT = ReasoningEffortId('high')
-const MAX_REASONING_EFFORT = ReasoningEffortId('max')
+const OFF_REASONING_EFFORT = brandString<ReasoningEffortId>('off')
+const LOW_REASONING_EFFORT = brandString<ReasoningEffortId>('low')
+const HIGH_REASONING_EFFORT = brandString<ReasoningEffortId>('high')
+const MAX_REASONING_EFFORT = brandString<ReasoningEffortId>('max')
 const REASONING_EFFORTS = [
   {
     id: OFF_REASONING_EFFORT,
@@ -38,12 +38,8 @@ const OFF_ONLY_REASONING_EFFORTS = [
   },
 ] as const
 
-/** Resolve model capabilities against one configuration generation.
- * @param connection - validated connection facts.
- * @param provider - registered provider id.
- * @param model - requested wire model id.
- * @returns effective model metadata for this operation.
- */
+import { catalogModelInfo } from '@deepseek-ai/dsh-llm-deepseek'
+
 export function modelInfo(
   connection: DeepSeekConnectionOptions,
   provider: string,
@@ -63,8 +59,7 @@ export function modelInfo(
     defaultMaxTokens: configured?.maxTokens ?? connection.maxTokens,
     ...configured?.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: configured.systemPromptUpdate },
     ...configured?.toolUpdate === undefined ? {} : { toolUpdate: configured.toolUpdate },
-    // The serializer flushes pending system/tool updates before request-only
-    // user text, preserving its role and position in every Messages mode.
+    // The maintained Messages serializer flushes pending updates before request-only text.
     requestMaterialText: {
       schemaVersion: 1,
       user: 'role-and-position',

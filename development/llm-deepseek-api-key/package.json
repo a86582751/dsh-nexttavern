@@ -27,13 +27,15 @@
   ],
   "license": "MIT",
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-llm-deepseek-api-key": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-launch-environment": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-credentials": ">=0.2.2-rc.5",
-    "@deepseek-ai/cordis-plugin-loader": "^1.1.0",
+    "@deepseek-ai/cordis": "^4.2.1",
+    "@deepseek-ai/dsh-launch-environment": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-credentials": ">=0.3.0-rc.5",
+    "@deepseek-ai/cordis-plugin-loader": "^1.2.1",
     "dsh-nexttavern-native-llm": "0.3.0-dev.1",
-    "dsh-nexttavern-native-llm-deepseek": "0.3.0-dev.1"
+    "dsh-nexttavern-native-llm-deepseek": "0.3.0-dev.1",
+    "@deepseek-ai/dsh-deepseek-auth": ">=0.3.0-rc.5",
+    "@deepseek-ai/schemastery": "^3.20.1",
+    "@deepseek-ai/dsh-llm-deepseek": ">=0.3.0-rc.5"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis-plugin-loader": {

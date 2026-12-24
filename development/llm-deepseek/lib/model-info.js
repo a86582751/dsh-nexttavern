@@ -1,11 +1,10 @@
 // Generated from runtime/alpha3/compat/llm-deepseek/src/model-info.ts; edit the TypeScript source.
 /** Protocol-independent model capabilities and reasoning choices. */
-import { ReasoningEffortId } from 'dsh-nexttavern-native-llm';
-import { catalogModelInfo } from '@deepseek-ai/dsh-llm-deepseek';
-const OFF_REASONING_EFFORT = ReasoningEffortId('off');
-const LOW_REASONING_EFFORT = ReasoningEffortId('low');
-const HIGH_REASONING_EFFORT = ReasoningEffortId('high');
-const MAX_REASONING_EFFORT = ReasoningEffortId('max');
+import { brandString } from '@deepseek-ai/dsh-brand';
+const OFF_REASONING_EFFORT = brandString('off');
+const LOW_REASONING_EFFORT = brandString('low');
+const HIGH_REASONING_EFFORT = brandString('high');
+const MAX_REASONING_EFFORT = brandString('max');
 const REASONING_EFFORTS = [
     {
         id: OFF_REASONING_EFFORT,
@@ -35,12 +34,7 @@ const OFF_ONLY_REASONING_EFFORTS = [
         description: 'Use for simple tasks that do not need reasoning.',
     },
 ];
-/** Resolve model capabilities against one configuration generation.
- * @param connection - validated connection facts.
- * @param provider - registered provider id.
- * @param model - requested wire model id.
- * @returns effective model metadata for this operation.
- */
+import { catalogModelInfo } from '@deepseek-ai/dsh-llm-deepseek';
 export function modelInfo(connection, provider, model) {
     const configured = connection.models.find(entry => entry.id === model);
     const contextWindow = configured?.contextWindow
@@ -56,8 +50,7 @@ export function modelInfo(connection, provider, model) {
         defaultMaxTokens: configured?.maxTokens ?? connection.maxTokens,
         ...configured?.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: configured.systemPromptUpdate },
         ...configured?.toolUpdate === undefined ? {} : { toolUpdate: configured.toolUpdate },
-        // The serializer flushes pending system/tool updates before request-only
-        // user text, preserving its role and position in every Messages mode.
+        // The maintained Messages serializer flushes pending updates before request-only text.
         requestMaterialText: {
             schemaVersion: 1,
             user: 'role-and-position',

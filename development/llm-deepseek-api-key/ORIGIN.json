@@ -20,5 +20,22 @@
       "upstreamSha256": "b6db143c0ccb3d61af975b48779f5d9e0ec9eed3b27a81048c0104a7d667b503",
       "exportedBy": "@deepseek-ai/dsh-llm-deepseek-api-key@0.1.7-rc.2"
     }
-  ]
+  ],
+  "hostUpgrade": {
+    "tag": "dsh-v0.3.0-rc.5",
+    "commit": "42235f1263a2e7bd2e07617d27f498dcbb77a261",
+    "files": [
+      {
+        "source": "src/index.ts",
+        "sha256": "83fc6b01871e631faa01b045f297dde5fdb8aa5cedb791d4ebcce213f4394e29"
+      },
+      {
+        "source": "src/config.ts",
+        "sha256": "f4c15f5bfbdd61dffde76538d8b6fd4bd154112290fc2ce059ab4a7838a6d287"
+      }
+    ],
+    "changes": [
+      "Use the official auth binding, catalog and credential snapshot with the private Messages transport."
+    ]
+  }
 }

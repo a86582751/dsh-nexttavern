@@ -1,8 +1,13 @@
 /** Model catalog and request-local dependencies for DeepSeek Messages. */
-import type { LlmModelInfo, ModelModality, SystemPromptUpdate, ToolUpdate, ResolvedRetryPolicy, ImageAttachmentAccess } from 'dsh-nexttavern-native-llm'
+import type {
+  ImageAttachmentAccess, LlmError, LlmModelInfo, ModelModality, ResolvedRetryPolicy,
+  SystemPromptUpdate, ToolUpdate,
+} from 'dsh-nexttavern-native-llm'
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { AnonymousUserId } from '@deepseek-ai/dsh-anonymous-user-id'
-import type { DeepSeekLlmApiExtensionRequest, PreparedDeepSeekLlmApiExtensions } from '@deepseek-ai/dsh-deepseek-llm-api-extensions'
+import type {
+  DeepSeekLlmApiExtensionRequest, DeepSeekLlmApiHeaderRequest, PreparedDeepSeekLlmApiExtensions,
+} from '@deepseek-ai/dsh-deepseek-llm-api-extensions'
 import type { DeepSeekFileStore, DeepSeekFilePolicy } from '@deepseek-ai/dsh-llm-deepseek'
 
 /** One optional model entry advertised by the direct-fetch adapter. */
@@ -26,7 +31,7 @@ export interface DeepSeekCatalogModel {
    */
   imagePixelBudget?: number | 'low'
   /** Encoded-byte target for one deterministic request preview; the smallest quality-ladder output is used when no quality fits. */
-  imageMaxBytes?: number
+  imageTargetBytes?: number
   /**
    * `'in-history'` declares that the endpoint reads the latest `system`
    * message at any position of the conversation as the complete effective
@@ -81,30 +86,62 @@ export interface DeepSeekConnectionOptions {
   retryPolicy: ResolvedRetryPolicy
 }
 
-/** Authentication captured by the provider for one request and its file operations. */
+/**
+ * Authentication the provider plugin releases for one request and its file operations, with the request-failure
+ * classification bound to that credential.
+ */
 export interface DeepSeekRequestAuth {
-  /** Credential headers sent unchanged to the resolved endpoint. */
-  headers: Readonly<Record<string, string>>
-  /** Classify a failure using the captured credential; callback failure preserves the original error. */
+  /** Request headers ready to send. */
+  readonly headers: Readonly<Record<string, string>>
+  /** Headers to use for credential scopes, when {@link headers} includes more than credentials. */
+  readonly credentialHeaders?: Readonly<Record<string, string>> | undefined
+  /**
+   * Aborts when the owner withdraws the credential while the request may carry it, as an account sign-out does. It
+   * ends the request and its file operations as the caller's cancellation does. Absent for credentials that are
+   * never withdrawn.
+   */
+  readonly revoked?: AbortSignal
+  /**
+   * Classify a failure using the captured credential; callback failure preserves the original error. The end a
+   * withdrawn credential causes arrives here too, for the provider plugin to name.
+   */
   onRequestError?: (error: unknown) => Promise<unknown>
 }
 
 /** Constructor options for {@link DeepSeekAdapter}: the operation-local resolution hooks the plugin owns. */
 export interface DeepSeekAdapterOptions<Connection extends DeepSeekConnectionOptions = DeepSeekConnectionOptions> {
-  /** Provider-lifetime transport for Messages and default Files clients. */
   fetch?: typeof globalThis.fetch
   /** Report unusable native Messages replay metadata without exposing content or signatures. */
   onReplayDegrade?: (detail: { provider: string; model: string; reason: string }) => void
   /** Report extension fields omitted from one request because the merged request failed to serialize. */
   onExtensionsOmitted?: (detail: { provider: string; model: string; fields: readonly string[]; error: unknown }) => void
+  /** Report an extension acceptance failure after HTTP 2xx; the request continues. */
+  onExtensionsUnaccepted?: (detail: { provider: string; model: string; error: unknown }) => void
   /** Provider label for selectors; omission uses the protocol family name. */
   providerName?: string
   /** Provider-owned catalog availability; omission exposes no discovery entries. */
   discoverModels?: (provider: string) => Promise<LlmModelInfo[]>
   /** Current validated connection facts; called once per operation. */
   options: () => Connection
-  /** Resolve authentication from this request's connection snapshot; never re-read the endpoint. */
-  resolveAuth: (connection: Connection) => Promise<DeepSeekRequestAuth>
+  /**
+   * Resolve the connection for one exact-model lookup or prepared call, for
+   * example after a provider-owned catalog load; must settle promptly after
+   * `signal` aborts. Omission uses {@link options}.
+   */
+  connect?: (signal?: AbortSignal) => Promise<Connection>
+  /** Refuse a model before any network I/O by throwing an `LlmError`; omission admits every model. */
+  admit?: (connection: Connection, model: string) => void
+  /**
+   * Release authentication for `endpoint` from this request's connection
+   * snapshot, or `undefined` when the route has no credential for it; never
+   * re-read the endpoint. Model requests pass the connection's own base URL.
+   */
+  resolveAuth: (connection: Connection, endpoint: string) => Promise<DeepSeekRequestAuth | undefined>
+  /**
+   * The failure a model request reports when {@link resolveAuth} releases no
+   * credential for the route's own endpoint; omission reports `MISSING_CREDENTIAL`.
+   */
+  missingCredential?: (connection: Connection, provider: string) => LlmError
   /** Resolve the harness-home anonymous id shared with telemetry and feedback. */
   resolveUserId: () => AnonymousUserId
   /** Resolve the current durable attachment service; absence rejects image input. */
@@ -115,6 +152,8 @@ export interface DeepSeekAdapterOptions<Connection extends DeepSeekConnectionOpt
   resolveFiles?: () => DeepSeekFileStore
   /** Prepare the official API's plugin-contributed top-level fields for one exact wire request. */
   prepareExtensions: (request: DeepSeekLlmApiExtensionRequest) => Promise<PreparedDeepSeekLlmApiExtensions>
+  /** Resolve the plugin-registered `x-deepseek-harness-` headers for one model request; omission sends none. */
+  resolveHeaders?: (request: DeepSeekLlmApiHeaderRequest) => Readonly<Record<string, string>>
 }
 
 
