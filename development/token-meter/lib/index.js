@@ -6,12 +6,12 @@
  */
 import { Context, Service } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
-import { assembleAssistantStream } from 'dsh-nexttavern-native-llm';
+import { advanceMeasurement, measurementProjectionDefinition } from './measurement-projection.js';
 import { deepFreeze } from '@deepseek-ai/dsh-util-values';
 import { canonicalHeader, headerEquals, isSurfaceEvent, SessionLogOffset, SessionSeq, } from 'dsh-nexttavern-native-session';
 import { contextBreakdownProjectionDefinition } from './breakdown-projection.js';
 import { contextPressureProjectionDefinition, tokenUsageProjectionDefinition } from './usage-projection.js';
-import { estimateContent, estimateMessage, estimateToolsTokens, ROLE_OVERHEAD } from './estimate.js';
+import { estimateMessage, estimateToolsTokens } from './estimate.js';
 import { commitSurfaceTokens, planSurfaceTokens } from './surface-fold.js';
 import { priceRequest, priceSurface } from './route-pricing.js';
 import { isMessageEdit } from 'dsh-nexttavern-session-format/projection';
@@ -42,9 +42,18 @@ export class TokenMeter extends Service {
     static Config = z.object({});
     static inject = ['sessionProjections'];
     states = new WeakMap();
+    measurementProjectionHandle;
+    contextPressureProjectionHandle;
     constructor(ctx, config = {}) {
         super(ctx, 'tokenMeter');
         validateConfigKeys(config);
+    }
+    async [Service.init]() {
+        const ctx = this.ctx;
+        this.measurementProjectionHandle = await ctx.sessionProjections.register(measurementProjectionDefinition);
+        await ctx.sessionProjections.register(tokenUsageProjectionDefinition);
+        this.contextPressureProjectionHandle = await ctx.sessionProjections.register(contextPressureProjectionDefinition);
+        await ctx.sessionProjections.register(contextBreakdownProjectionDefinition);
         // Readers catch up independently, while eager observation bounds ordinary
         // read latency without creating state for sessions no consumer has read.
         ctx.on('session/event', (session) => {
@@ -52,11 +61,17 @@ export class TokenMeter extends Service {
                 this._sync(session);
         });
     }
-    async [Service.init]() {
-        const projections = this.ctx.sessionProjections;
-        await projections.register(tokenUsageProjectionDefinition);
-        await projections.register(contextPressureProjectionDefinition);
-        await projections.register(contextBreakdownProjectionDefinition);
+    /**
+     * Read the latest logged provider prompt size and route capacity.
+     * @param session - Session whose committed usage and request capacity are read.
+     * @returns context pressure; fields remain absent until their source events are recorded.
+     */
+    contextPressure(session) {
+        const { pressureTokens, contextWindow } = this.contextPressureProjectionHandle.stateOf(session);
+        return {
+            ...pressureTokens === undefined ? {} : { pressureTokens },
+            ...contextWindow === undefined ? {} : { contextWindow },
+        };
     }
     /**
      * Measure current request pressure and surface through the durable tail.
@@ -80,27 +95,27 @@ export class TokenMeter extends Service {
      * @returns a detached deeply immutable pressure and surface measurement.
      */
     measure(session, requestHeader) {
-        const state = this._sync(session);
+        const { prices: state, measurement } = this._sync(session);
         const header = requestHeader === undefined
-            ? state.header
+            ? this._cachedHeader(state, measurement.headerSeq)
             : canonicalHeader(requestHeader);
         const pricing = this._routeImagePricing(header);
         const fileText = this._fileRequestText();
         const surface = priceSurface(state.surface, pricing, fileText);
-        const anchor = state.anchor;
+        const anchor = measurement.anchor;
         let baseline;
         let surfaceDeltaTokens;
-        if (anchor !== undefined && optionalHeaderEquals(anchor.header, header)) {
+        if (anchor !== null && optionalHeaderEquals(this._cachedHeader(state, anchor.headerSeq), header)) {
             // Matching headers share one route, so the anchored snapshot reprices
             // under the same pricing as the current surface and the signed delta
             // compares like with like.
-            const anchorSurfaceTokens = priceSurface(anchor.nodes, pricing, fileText).surfaceTokens
+            const anchorSurfaceTokens = priceSurface(state.anchorNodes, pricing, fileText).surfaceTokens
                 + anchor.assistantTokens;
             const estimatedAnchorTokens = estimateToolsTokens(header) + anchorSurfaceTokens;
             const usage = anchor.usage;
             // Signed heuristic deltas remain conservative only from an anchor
             // that is at least as large as the matching full heuristic price.
-            baseline = usage !== undefined && usageTokens(usage) >= estimatedAnchorTokens
+            baseline = usage !== null && usageTokens(usage) >= estimatedAnchorTokens
                 ? { kind: 'usage', tokens: usageTokens(usage), usage }
                 : { kind: 'estimated', tokens: estimatedAnchorTokens };
             surfaceDeltaTokens = surface.surfaceTokens - anchorSurfaceTokens;
@@ -150,119 +165,83 @@ export class TokenMeter extends Service {
     estimateMessage(message) {
         return estimateMessage(message);
     }
-    /** Catch one session's fold up to the current durable tail. */
-    _sync(session) {
+    /** Resolve one of the two header payloads retained by the rebuildable price cache. */
+    _cachedHeader(state, seq) {
+        if (seq === null)
+            return undefined;
+        if (state.header?.seq === seq)
+            return state.header.value;
+        return state.anchorHeader?.value;
+    }
+    /** Catch rebuildable prices up to the current durable tail. */
+    _sync(session, useProjection = true) {
         let state = this.states.get(session);
         if (state === undefined) {
             state = {
                 consumedEvents: SessionLogOffset(0),
-                header: undefined,
                 surface: [],
-                stepStart: undefined,
-                anchor: undefined,
+                header: undefined,
+                anchorHeader: undefined,
+                anchorNodes: [],
+                pendingMeasurement: measurementProjectionDefinition.init(),
             };
             this.states.set(session, state);
         }
+        const projected = useProjection ? this.measurementProjectionHandle?.stateOf(session) : undefined;
         while (state.consumedEvents < session.seq) {
-            // Contiguous session seqs index the durable log; existing Session history read, migration deferred.
+            // Cold price caches may replay resident history.
             // oxlint-disable-next-line typescript/no-non-null-assertion, typescript/no-deprecated
             const event = session.eventAt(SessionSeq(state.consumedEvents));
+            const next = projected !== undefined
+                ? undefined
+                : measurementProjectionDefinition.apply(state.pendingMeasurement, event);
+            const measurement = next ?? projected;
+            if (measurement?.invalidSeq === event.seq) {
+                // Match the original assistant validation order before committing any prices.
+                if (event.type === 'assistant/message')
+                    planSurfaceTokens(state.surface, event);
+                advanceMeasurement(measurement, event);
+            }
             this._foldEvent(state, event);
+            if (next !== undefined)
+                state.pendingMeasurement = next;
             state.consumedEvents = SessionLogOffset(state.consumedEvents + 1);
         }
-        return state;
-    }
-    /**
-     * Run every fallible step — surface plan and anchor validation — before
-     * mutating replay state, so a malformed event remains unread on every
-     * retry instead of half-applying.
-     */
-    _foldEvent(state, event) {
-        let nextHeader = state.header;
-        let nextStepStart = state.stepStart;
-        let nextAnchor = state.anchor;
-        switch (event.type) {
-            case 'image/offload': {
-                const offloaded = new Map(event.data.targets.map(target => [target.seq, new Set(target.imageIndexes)]));
-                state.surface = state.surface.map((node) => {
-                    const indexes = offloaded.get(node.seq);
-                    if (indexes === undefined)
-                        return node;
-                    return {
-                        ...node,
-                        images: node.images.map((image, index) => (indexes.has(index) ? { ...image, offloaded: true } : image)),
-                    };
-                });
-                break;
-            }
-            case 'request/header':
-                nextHeader = canonicalHeader(event.data.header);
-                break;
-            case 'step/start':
-                if (state.stepStart !== undefined) {
-                    throw new Error(`token meter: step/start at seq ${event.seq} arrived before turn ${state.stepStart.turn}/step ${state.stepStart.step} ended`);
-                }
-                nextStepStart = { ...event.data };
-                break;
-            case 'step/end':
-                if (state.stepStart === undefined
-                    || state.stepStart.turn !== event.data.turn
-                    || state.stepStart.step !== event.data.step) {
-                    throw new Error(`token meter: step/end at seq ${event.seq} has no matching step/start event`);
-                }
-                nextStepStart = undefined;
-                break;
-            default:
-                break;
+        if (projected !== undefined && (projected.headerSeq !== (state.header?.seq ?? null)
+            || (projected.anchor !== null && projected.anchor.headerSeq !== (state.anchorHeader?.seq ?? null)))) {
+            // A checkpoint reference must match the original journal. Discard the
+            // rebuildable cache and use the same calculation from the beginning.
+            this.states.delete(session);
+            return this._sync(session, false);
         }
-        // A separate edit decision adjusts current prices only. Immutable anchor
-        // nodes still describe the request that actually incurred the usage.
+        // An initialized registration supplies `projected`; earlier reads keep the same pure fold locally.
+        return { prices: state, measurement: projected ?? state.pendingMeasurement };
+    }
+    /** Update only discardable positional prices and the pre-assistant view. */
+    _foldEvent(state, event) {
+        if (event.type === 'request/header')
+            state.header = { seq: event.seq, value: canonicalHeader(event.data.header) };
+        if (event.type === 'image/offload') {
+            const offloaded = new Map(event.data.targets.map(target => [target.seq, new Set(target.imageIndexes)]));
+            state.surface = state.surface.map((node) => {
+                const indexes = offloaded.get(node.seq);
+                if (indexes === undefined)
+                    return node;
+                return {
+                    ...node,
+                    images: node.images.map((image, index) => (indexes.has(index) ? { ...image, offloaded: true } : image)),
+                };
+            });
+        }
         const plan = isMessageEdit(event)
             ? planMessageEdit(state.surface, event)
             : isSurfaceEvent(event) ? planSurfaceTokens(state.surface, event) : undefined;
         if (event.type === 'assistant/message') {
-            const stepStart = state.stepStart;
-            if (stepStart === undefined
-                || stepStart.turn !== event.data.turn
-                || stepStart.step !== event.data.step) {
-                throw new Error(`token meter: assistant/message at seq ${event.seq} has no matching step/start event`);
-            }
-            // assistant/message is surface-mandatory at every append/seed boundary.
-            // oxlint-disable-next-line typescript/no-non-null-assertion
-            const eventTokens = plan.tokens;
-            // The loop admits prompts and user messages after step/start; retries may
-            // replace them before succeeding. Only the pre-assistant surface is priced
-            // by this call. Provider output stays separate from durable output rewrites.
-            if (event.data.usage !== undefined && nextHeader !== undefined) {
-                nextAnchor = {
-                    header: nextHeader,
-                    nodes: [...state.surface],
-                    assistantTokens: this._estimateProviderAssistant(event),
-                    usage: event.data.usage,
-                };
-            }
-            else {
-                nextAnchor = {
-                    header: nextHeader,
-                    nodes: [...state.surface],
-                    assistantTokens: eventTokens,
-                    usage: undefined,
-                };
-            }
+            state.anchorNodes = [...state.surface];
+            state.anchorHeader = state.header;
         }
-        state.header = nextHeader;
-        state.stepStart = nextStepStart;
-        if (plan !== undefined) {
+        if (plan !== undefined)
             commitSurfaceTokens(state.surface, plan);
-        }
-        state.anchor = nextAnchor;
-    }
-    /**
-     * Reassemble provider output from the message's exact embedded stream.
-     */
-    _estimateProviderAssistant(event) {
-        const providerContent = assembleAssistantStream(event.data.stream).blocks();
-        return providerContent.length === 0 ? 0 : estimateContent(providerContent) + ROLE_OVERHEAD;
     }
 }
 export default TokenMeter;

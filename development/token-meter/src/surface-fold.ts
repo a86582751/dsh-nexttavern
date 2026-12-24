@@ -1,8 +1,7 @@
 /**
- * Positional pricing shared by measurement and the context-breakdown fold:
- * measurement retains attachment details for route pricing; breakdown keeps
- * only retained node identities, heuristic prices, and system classification.
- * The occupancy projection uses the scalar shadow-price protocol instead.
+ * Positional pricing shared by measurement and the pressure/breakdown folds.
+ * Measurement retains attachment details for route pricing; both projections
+ * keep only retained prices, edit identities, and system classification.
  *
  * The fold is a plan/commit pair: {@link planSurfaceTokens} runs every
  * fallible step read-only and {@link commitSurfaceTokens} mutates in place,
@@ -161,6 +160,14 @@ export function planRetainedSurface(
     system: event.type === 'system/message',
     ...(plan.node.edit === undefined ? {} : {edit: plan.node.edit}),
   }}
+}
+
+/** A pure projection keeps its previous checkpoint intact. Allocate the final
+ * length directly, without growing or splicing a freshly copied array. */
+export function nextRetainedPrices(nodes: readonly RetainedPrice[], {target, node}: SurfaceTokenPlan<RetainedPrice>) {
+  return target === 'append'
+    ? nodes.toSpliced(nodes.length, 0, node)
+    : nodes.toSpliced(target.startIdx, target.endIdx - target.startIdx + 1, node)
 }
 
 /**

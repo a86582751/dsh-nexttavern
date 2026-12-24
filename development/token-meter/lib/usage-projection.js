@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { lastAssistantStreamChunk } from 'dsh-nexttavern-native-llm';
 import { SessionSeq } from 'dsh-nexttavern-native-session';
 import { foldSurfaceProjection } from './surface-projection.js';
-import { commitSurfaceTokens, planRetainedSurface, retainedPriceSchema } from './surface-fold.js';
+import { nextRetainedPrices, planRetainedSurface, retainedPriceSchema } from './surface-fold.js';
 const zeroBuckets = () => ({
     uncachedInputTokens: 0,
     outputTokens: 0,
@@ -173,8 +173,7 @@ export const contextPressureProjectionDefinition = {
             }
         }
         if (plan !== undefined) {
-            const nodes = [...state.nodes];
-            commitSurfaceTokens(nodes, plan);
+            const nodes = nextRetainedPrices(state.nodes, plan);
             next = { ...next, nodes, surfaceTokens: next.surfaceTokens + plan.deltaTokens };
         }
         // A defined fold.claim is always freshly built, so presence decides claim

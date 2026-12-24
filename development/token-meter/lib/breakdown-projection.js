@@ -7,7 +7,7 @@
 import { z } from 'zod';
 import { canonicalHeader } from 'dsh-nexttavern-native-session';
 import { estimateToolsTokens } from './estimate.js';
-import { commitSurfaceTokens, planRetainedSurface, retainedPriceSchema } from './surface-fold.js';
+import { nextRetainedPrices, planRetainedSurface, retainedPriceSchema } from './surface-fold.js';
 const tokenCount = z.number().int().nonnegative();
 const breakdownSchema = z.object({
     systemTokens: tokenCount,
@@ -20,16 +20,16 @@ const contextBreakdownStateSchema = z.object({
     breakdown: breakdownSchema,
 }).strict();
 /**
- * Context composition with the last nonempty surviving system in surface
- * order classified as system tokens; all other visible prices are messages.
+ * Context composition counts each retained system section as system tokens.
  * Replacements use the measurement planner, not shadow-price claims. State
  * and surface transitions cost O(current retained surface), not O(log length).
  * Tools are priced from the latest request header. No route pricing applies.
  */
 export const contextBreakdownProjectionDefinition = {
     key: 'contextBreakdown',
-    // Harness rc.5 uses version 6 for a different, systems-based state schema.
-    stateVersion: 7,
+    // Version 7 is shared by the old single-system fold and Harness's distinct
+    // systems-based schema. Recompute both from the original events once.
+    stateVersion: 8,
     stateSchema: contextBreakdownStateSchema,
     init: () => ({
         nodes: [],
@@ -45,9 +45,15 @@ export const contextBreakdownProjectionDefinition = {
         const plan = planRetainedSurface(state.nodes, event);
         if (plan === undefined)
             return state;
-        const nodes = [...state.nodes];
-        commitSurfaceTokens(nodes, plan);
-        const systemTokens = nodes.findLast(node => node.system && node.heuristicTokens > 0)?.heuristicTokens ?? 0;
+        const nodes = nextRetainedPrices(state.nodes, plan);
+        let systemTokens = state.breakdown.systemTokens + (plan.node.system ? plan.tokens : 0);
+        if (plan.target !== 'append') {
+            for (let i = plan.target.startIdx; i <= plan.target.endIdx; i++) {
+                const previous = state.nodes[i];
+                if (previous.system)
+                    systemTokens -= previous.heuristicTokens;
+            }
+        }
         const messageTokens = state.breakdown.systemTokens + state.breakdown.messageTokens + plan.deltaTokens - systemTokens;
         const breakdown = systemTokens === state.breakdown.systemTokens && messageTokens === state.breakdown.messageTokens
             ? state.breakdown

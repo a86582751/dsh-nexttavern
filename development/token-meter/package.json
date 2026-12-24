@@ -22,14 +22,14 @@
     "zod": "4.6.6"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-token-meter": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-compaction": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm-retry": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-session-projection": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-util-values": ">=0.2.2-rc.5",
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/schemastery": "^3.19.0",
-    "@deepseek-ai/dsh-compaction-image-offload": ">=0.2.2-rc.5",
+    "@deepseek-ai/dsh-token-meter": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-compaction": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-llm-retry": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-session-projection": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-util-values": ">=0.3.0-rc.5",
+    "@deepseek-ai/cordis": "^4.2.1",
+    "@deepseek-ai/schemastery": "^3.20.1",
+    "@deepseek-ai/dsh-compaction-image-offload": ">=0.3.0-rc.5",
     "dsh-nexttavern-session-format": "0.3.0-dev.1",
     "dsh-nexttavern-native-llm": "0.3.0-dev.1",
     "dsh-nexttavern-native-session": "0.3.0-dev.1"

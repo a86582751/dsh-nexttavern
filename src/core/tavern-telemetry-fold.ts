@@ -66,9 +66,10 @@ export function createSessionCallFold(session: TelemetrySession) {
     if(!current)return
     if(current.source.startSeq! >= seed)changed.add(current)
     current.source.evidenceSeq=e.seq
-    if(e.type==='tool/call'&&['rp_task_read','rp_task_submit'].includes(d.name!)) {
+    // Nested PTC calls settle under the same Native step as their run_code root.
+    if((e.type==='tool/call'||e.type==='tool/ptc-dispatch')&&['rp_task_read','rp_task_submit'].includes(d.name!)) {
       try { const args=(typeof d.arguments==='string'?JSON.parse(d.arguments):d.arguments) as {id?: unknown;kind?:unknown} | null | undefined
-        const matches=d.name==='rp_task_submit'&&(args?.kind==='status'||args?.kind==='decision')
+        const matches=typeof args?.kind==='string'
           ?taskPhase.filter(task=>task?.kind===args.kind):[]
         const id=args?.id??(matches.length===1?matches[0]!.id:undefined)
         if(typeof id==='string'&&/^[a-f0-9]{64}$/.test(id))current.source.taskIds=[...new Set([...(current.source.taskIds??[]),id])]

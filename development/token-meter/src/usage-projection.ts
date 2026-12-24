@@ -10,7 +10,7 @@ import type { SessionEvent } from 'dsh-nexttavern-native-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { ContextPressureProjection, TokenUsageProjection } from './projection.js'
 import { foldSurfaceProjection } from './surface-projection.js'
-import { commitSurfaceTokens, planRetainedSurface, retainedPriceSchema } from './surface-fold.js'
+import { nextRetainedPrices, planRetainedSurface, retainedPriceSchema } from './surface-fold.js'
 
 const zeroBuckets = (): TokenUsageProjection => ({
   uncachedInputTokens: 0,
@@ -103,7 +103,7 @@ const contextPressureStateSchema = z.object({
   }).optional(),
 }).strict()
 
-type ContextPressureState = z.infer<typeof contextPressureStateSchema>
+export type ContextPressureState = z.infer<typeof contextPressureStateSchema>
 
 /**
  * Token-meter's session projection unit.
@@ -199,8 +199,7 @@ export const contextPressureProjectionDefinition = {
       }
     }
     if (plan !== undefined) {
-      const nodes = [...state.nodes]
-      commitSurfaceTokens(nodes, plan)
+      const nodes = nextRetainedPrices(state.nodes, plan)
       next = { ...next, nodes, surfaceTokens: next.surfaceTokens + plan.deltaTokens }
     }
     // A defined fold.claim is always freshly built, so presence decides claim
