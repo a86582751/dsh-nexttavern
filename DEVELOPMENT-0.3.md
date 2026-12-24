@@ -2,13 +2,31 @@
 
 [返回首页](README.md) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
-**0.3.0-rc.2。** 本页保留各阶段的实现、验收与兼容性记录。RC2 的当前安装与迁移说明见[项目首页](README.md)，发行页：[v0.3.0-rc.2](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)。
+**公开发行仍为 0.3.0-rc.2。** 本页保留各阶段的实现、验收与兼容性记录。RC2 的当前安装与迁移说明见[项目首页](README.md)，发行页：[v0.3.0-rc.2](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)。
 
-12 月的未发布桌面稳定性候选随附基于 pi-ai 1.3.0 的 SDK，已核对归档来源与协议适配器。上游来源和精确输入见[第三方声明](NOTICE.md)。
+**截至 2026-12-24 的开发状态。** 维护源码已对齐 DeepSeek Harness `0.3.0-rc.5`。NextTavern 仍只发行到 `0.3.0-rc.2`，其最低宿主为 `0.2.2-rc.5`。Windows x64 已验证隔离 Web 环境从公开 RC2 升级和读回，以及既有官方 Desktop 中的插件升级、激活和窗口启动。未测试新安装器或其他平台。公开 RC2 的依赖和发行记录保持不变。当前开发线的来源与修改见[第三方声明](NOTICE.md)。
 
-测试者拿到 0.3 候选归档后，可在 Web 环境运行 `dsh plugin --profile web add "file:<候选归档路径>"`。官方 Windows 桌面版用应用随附的 `resources/runtime/cli/bin/dsh.cmd plugin --profile desktop add "file:<候选归档路径>"`。命令使用已核对的本地候选文件，关闭宿主后安装，再启动并检查插件和会话。
+**Development status as of 2026-12-24.** The maintained source is aligned with DeepSeek Harness `0.3.0-rc.5`. NextTavern remains published only at `0.3.0-rc.2`, which requires Harness `0.2.2-rc.5` or newer. On Windows x64 we upgraded an isolated Web profile from RC2 and checked the saved state. We also upgraded the plugin in an existing official Desktop installation and verified startup and plugin activation. New installers and other platforms remain untested.
 
-已发布 RC2 随附的 AnyDoc 解析引擎及原生绑定保留 Firecrawl AnyDoc 0.2.4 的原始 MIT 许可证；其 Pi AI SDK 基于 0.85.1。后续候选的来源与修改记录见[第三方声明](NOTICE.md)。
+**七张原卡的网页实测。** 用 Chromium 操作作者页面和输入框，每张卡完成三轮 DeepSeek Flash 真实对话，再核对重生成、前后切换、刷新及相应状态栏。六张卡在本次候选完成对话。一张重型前端卡在前一候选以鼠标建角并完成对话，升级后又核对了头像、人物页、世界书和两个分支。另有一张卡首次重生成返回的状态 JSON 无效，作者面板显示了示例值。这个分支被保留，再次重生成后状态与消息一致。面板可见本身不能证明数据正确。
+
+**Seven original cards in Chromium.** Each card completed three live DeepSeek Flash turns. We checked the author's interface, regenerated a reply, switched both ways and reloaded the selected branch. Six cards ran on the latest candidate. On a card with an extensive creation form, we used the mouse to create the character and completed the turns on the preceding build. After upgrading we checked the avatar, character sheet, worldbook and both branches again. On another card the first regenerated reply contained invalid JSON. Its panel showed the author's sample values. We kept that branch, regenerated the reply again and confirmed that the displayed values matched the saved message.
+
+**会话迁移边界。** 当前维护源码只对能识别并完整校验的旧格式开放只读检查。玩家取消时不创建新代；确认仅对检查时的档案 revision 有效，源文件发生变化时必须重新检查并确认。成功迁移在同一会话目录生成新的 v4 文件并保留旧文件。旧文件是迁移时点的原件，不含新代后续进度，也不构成自动回滚。未知、损坏或语义不受支持的档案不会自动获得写入权限。迁移由程序处理，不调用模型。该边界不承诺所有历史档案都可迁入。
+
+**为何还保留一份旧版数值计算器？** 迁移解决会话文件的读写。旧剧情里的数值操作仍需要按当时的规则回放，否则同一条记录可能算出不同的结果。公开 RC1 和 RC2 使用同一份 `mvu-196`，现在只保留一份用于回放。新的计算使用 MVU `0.201.0`。
+
+**Opening an older save.** The development build asks before converting a supported session to v4. Canceling leaves the original alone. If the source changes, the app asks you to review it again. The conversion runs locally without a model request. It keeps the original file and writes subsequent progress to the new file. The old file cannot restore later progress. Unsupported or damaged saves remain protected from conversion.
+
+**Replaying older values.** RC1 and RC2 shipped the same MVU engine. One copy of `mvu-196` is retained to replay their recorded updates, since applying new rules to old events can change the result. New calculations use MVU `0.201.0`.
+
+**兼容修复与上游贡献。** 开发源码修正了 issue [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) 中普通酒馆旁白和强制另起一行对话的对齐，同时保留作者自有页面与编辑器的样式行为。感谢 [SachaHu 的 PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29)。我们适配了其中两项改动，让作者脚本能显示通知，并让收起的决策卡在首次点击时显示当前选项。其余相近问题在维护线独立处理，PR 未整体合并。基于 Harness 0.3.0-rc.5 的 NextTavern 仍处于开发阶段。
+
+**Compatibility fix and upstream contribution.** The maintenance source fixes the alignment in [issue #27](https://github.com/a86582751/dsh-nexttavern/issues/27) for ordinary Tavern narration and forced new-line dialogue, while preserving styles on author-owned pages and in the editor. Thanks to [SachaHu](https://github.com/SachaHu) for [PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29). We adapted its author notifications and the change that opens the current decision card on the first click. We addressed the other issues independently and did not merge the full branch.
+
+测试者应按候选归档随附的版本说明选择匹配的宿主。公开 RC2 的安装步骤见[项目首页](README.md)。验证 Harness 0.3.0-rc.5 开发候选时请使用对应源码的安装说明。若宿主提示重启，请完全退出并重开应用，让已保存的插件配置生效。旧版安装器留下的客户端占位行会在准备阶段自动补齐名称，禁用状态保持不变。
+
+已发布 RC2 随附的 AnyDoc 解析引擎及原生绑定保留 Firecrawl AnyDoc 0.2.4 的原始 MIT 许可证；其 Pi AI SDK 基于 0.85.1。当前开发线依赖更新的 SDK，公开 RC2 的实际内容不因此改变。各版本的来源与修改记录见[第三方声明](NOTICE.md)。
 
 ## 桌面稳定性开发（2026-12-10）
 

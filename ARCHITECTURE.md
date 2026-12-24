@@ -4,7 +4,7 @@
 
 NextTavern 在 DeepSeek Harness 的原生 Agent Loop 上组织长篇角色扮演。角色卡、剧情、记忆、角色协作、分支和导出共享同一套 Session 来源与任务生命周期。它的设计目标是让长篇叙事既能持续演进，也能解释“当前看到的内容从哪里来”。
 
-本页描述 0.3 的角色扮演设计。统一插件通过官方 profile 挂载自有组件，最低宿主为 `0.2.2-rc.5`。编辑后的正文、记忆与导出共享原生持久事件。作者兼容机制见[社区卡与世界书](COMMUNITY-CARDS.md)、[原生卡与 EJS](NATIVE-CARD-FORMAT.md)及[原生状态、MVU 与 Ruby](NATIVE-STATE.md)。
+本页描述已发布 `0.3.0-rc.2` 的角色扮演设计。该公开版本通过官方 profile 挂载自有组件，最低宿主为 `0.2.2-rc.5`。编辑后的正文、记忆与导出共享原生持久事件。作者兼容机制见[社区卡与世界书](COMMUNITY-CARDS.md)、[原生卡与 EJS](NATIVE-CARD-FORMAT.md)及[原生状态、MVU 与 Ruby](NATIVE-STATE.md)。
 
 ## 1. 程序准备上下文，Agent 决定如何行动
 

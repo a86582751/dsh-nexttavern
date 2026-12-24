@@ -1,9 +1,26 @@
 # Contributing
 
-NextTavern `0.3.0-rc.2` requires Harness `0.2.2-rc.5` or newer and covers Web and
-official Windows Desktop. Use the complete public source archive or tag
-`v0.3.0-rc.2` for a release rebuild; the `main` branch continues to change. See
-[CHANGELOG](CHANGELOG.md) for version details.
+The published NextTavern release remains `0.3.0-rc.2` and requires Harness
+`0.2.2-rc.5` or newer. The maintained source is aligned with Harness
+`0.3.0-rc.5`, but this work is unreleased and does not change RC2's requirements.
+Use the complete public source archive or tag `v0.3.0-rc.2` for an RC2 release
+rebuild. The `main` branch continues to change. See the [CHANGELOG](CHANGELOG.md)
+for dated release and development scope.
+
+Development checks covered an in-place upgrade, readback and seven original
+cards in an isolated Windows x64 Web profile. The [development log](DEVELOPMENT-0.3.md)
+records the tested interactions and remaining limits. We tested the plugin upgrade,
+activation and startup separately on an existing Windows x64 Desktop installation.
+New installers and other platforms remain untested. Match the host to the source
+revision when reviewing unreleased changes. The release checks for NextTavern RC2 cover the host documented for that release.
+
+Issue [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) concerns the
+alignment of ordinary Tavern narration and forced new-line dialogue. The fix
+preserves author-owned pages and editor styling. Thanks to [SachaHu](https://github.com/SachaHu)
+for [PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29). We
+adapted its author notifications and the change that opens the current decision
+card on the first click. We addressed the other issues independently and did
+not merge the full branch.
 
 This package carries TypeScript/MTS sources and their generated JavaScript/MJS so contributors can verify the files it ships. Its local mapping is `tools/build-map.json`; the quality registry and projection map are `tools/check-registry.json` and `tools/check-map.json`.
 

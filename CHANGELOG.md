@@ -4,6 +4,22 @@
 
 本页合并重复流水，保留用户可见变化、迁移要求和验证限制。完整清理前记录见 [2026-10-24 历史快照](https://github.com/a86582751/dsh-nexttavern/blob/d84a35c41189846faaca5643a88a1949fcff776d/CHANGELOG.md)，可追溯原始测试数字、失败记录和候选演变。
 
+## 2026-12-24
+
+### 开发源码更新（未发布）
+
+- 维护源码已对齐 DeepSeek Harness `0.3.0-rc.5`，但尚未发布。NextTavern 仍只发行到 `0.3.0-rc.2`，最低宿主为 `0.2.2-rc.5`；没有新的插件包、安装器或宿主升级发布。在 Windows x64 隔离 Web 环境中完成原位升级和读回，七张原卡各实测三轮对话、重生成、分支切换和刷新。既有官方 Windows x64 Desktop 已验证插件原位升级和启动。修复了同版本依赖仍指向旧目录的问题，并为早期安装器生成的客户端占位项补齐名称。测试范围和已知限制见[开发日志](DEVELOPMENT-0.3.md)。
+- 修正 issue [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) 涉及的普通酒馆旁白与强制另起一行对话的对齐，作者自有页面和编辑器保留原有样式行为。
+- 感谢 [SachaHu 的 PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29)。我们适配了其中两项改动，让作者脚本能显示通知，并让收起的决策卡在首次点击时显示当前选项。其余相近问题在维护线独立处理，PR 未整体合并。
+- 当前维护源码中的 Session 迁移路径要求显式确认并核对来源 revision。取消不创建新代，确认时来源若已变化则拒绝发布并要求重新确认。发布后保留迁移前档案作为原件，新进度写入同目录的 v4 新代。旧档不含新代后续进度，也不是自动回滚机制。未知或不受支持的档案保持只读或被拒绝。具体兼容范围和未完成验收见[开发日志](DEVELOPMENT-0.3.md)。
+
+### Source update (unreleased)
+
+- Maintained source is aligned with DeepSeek Harness `0.3.0-rc.5`, but remains unreleased. NextTavern is still published only at `0.3.0-rc.2`, which requires Harness `0.2.2-rc.5` or newer. In an isolated Windows x64 Web profile we tested an in-place upgrade, three live turns per card on seven original cards, regeneration, branch switching and reload. We tested plugin upgrades and startup on an existing Windows x64 Desktop installation. The upgrade repairs stale local package references and adds missing names to entries created by earlier installers. See the [development log](DEVELOPMENT-0.3.md) for scope and limitations. No new plugin archive, installer, or host upgrade has been published.
+- Fixed the alignment reported in [issue #27](https://github.com/a86582751/dsh-nexttavern/issues/27) for ordinary Tavern narration and forced new-line dialogue. Author-owned pages and the editor retain their existing styling behavior.
+- Thanks to [SachaHu](https://github.com/SachaHu) for [PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29). We adapted its author notifications and the change that opens the current decision card on the first click. We addressed the other issues independently and did not merge the full branch.
+- The Session migration path in the current maintenance source requires explicit confirmation against the source revision. Cancellation creates no new generation. If the source changes before confirmation, publication is rejected and the player must review and confirm again. After publication, the pre-migration file remains as the original, while new progress goes to a same-directory v4 generation. The old file does not include later progress and is not an automatic rollback. Unknown or unsupported archives remain read-only or are rejected. See the [development log](DEVELOPMENT-0.3.md) for compatibility scope and unfinished validation.
+
 ## 2026-12-10
 
 ### 桌面稳定性开发（未发布）

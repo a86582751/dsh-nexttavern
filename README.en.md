@@ -6,6 +6,8 @@
 
 **0.3.0-rc.2** · **DeepSeek Harness 0.2.2-rc.5** or newer · Web / official Windows Desktop · GPL-3.0-only
 
+**Development status.** The current maintenance candidate, `0.3.0-rc.2.dev.1`, has not been released. The installation steps below remain for published `0.3.0-rc.2`, including its Harness `0.2.2-rc.5` and historical installer Node `24.16.0` pin. The new candidate targets Harness `0.3.0-rc.5`, whose Node engine is `^24.22.3 || >=26.13.1`. Candidate installer recipes use Node `24.24.0`.
+
 [RC2 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2) · [Install](#one-click-install) · [What’s new](#whats-new-in-03) · [Capabilities](#capabilities) · [Get started](#getting-started) · [Website](https://a86582751.github.io/dsh-nexttavern/) · [Changelog](CHANGELOG.md) · [Screenshots](SCREENSHOTS.md) · [Report an issue](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
 ![NextTavern 0.3 home with the bundled skin enabled](screenshots/v03-cover.webp)
@@ -323,11 +325,13 @@ Reading presentation improved in the same pass: the author's status HTML/CSS is 
 
 ## The bundled skin
 
-0.3 bundles the Amber skin with warm paper, the NT emblem, and day and night themes. Enable it in Settings.
+Published 0.3.0-rc.2 bundles the Amber skin with warm paper, the NT emblem, and day and night themes. Enable it in Settings.
 
 The project provides its **first own skin, `dsh-nexttavern-amber`**: the whole interface redrawn from one design-token set, with **day and night themes** that change the mood in one switch; a chibi tavern keeper sits in the sidebar with a different illustration per theme; the tavern reading mode in the night theme lies on aged parchment while the author's own ink colours are untouched.
 
-The skin is installed with the package but **off by default**, so your interface stays as it was. To switch it on: **Settings → Plugin market → Installed**, find `dsh-nexttavern-amber` and toggle it. It writes to the profile's `cordis.patch.yml` and hot-loads in about a second, **without a restart**; toggle it back whenever you like, and the choice survives restarts. The toggle comes from a third-party plugin market; an existing market is reused and an upstream market is installed only when missing — see [patch and dependency sources](#patch-and-dependency-sources) for its origin, outbound requests and how to turn it off.
+**The published RC2 instructions** describe the skin as off by default and enabled through **Settings → Plugin market → Installed**, using the `dsh-nexttavern-amber` toggle. Those instructions and that release package's behavior remain historical.
+
+**Internal preview for Harness 0.3.0-rc.5 (tested in an isolated Web profile).** Package and component toggles are separate in this preview. First choose preset “标准模式” → “NextTavern”. Then use sidebar “插件” → “已安装” → `dsh-nexttavern-amber` → “包含的组件” and enable the component with the same name. Seeing the package in the list does not enable the component. The native switch is also available under “酒馆管理” → “用户信息” → “界面 · 内置皮肤”. Turning it off unloads the skin immediately. Turning it back on enables both the skin API and component. If the page says the appearance has not updated, refresh it. Testing confirmed that the sidebar art and styles return after refresh. This NextTavern build is unreleased.
 
 ![The own skin, day theme](screenshots/skin-day.png)
 
@@ -477,7 +481,7 @@ The release includes Google SDK / protobuf runtime dependencies and the prebuilt
 - [pi](https://github.com/a86582751/pi) derives from [earendil-works/pi](https://github.com/earendil-works/pi), preserving MIT attribution; the compatibility layer handles stream completion and cleanup across four protocols.
 - Official uploads, attachments and sidebar replace the retired upload tools and `better-sidebar`.
 
-The independent third-party [dsh-market](https://github.com/dsh-market/dsh-market) (`dshmarket`, MIT) browses community plugins and toggles the [skin](#the-bundled-skin). An existing market is reused unchanged. Only when missing does the product resolve and install an upstream version, recording its version and verification information in the profile. It no longer pins 1.39.0 or requires a market fork. Its directory and comments can access [awesome-dsh-plugin.com](https://awesome-dsh-plugin.com), giscus and GitHub. Disable the market in settings to turn off those market features; NextTavern's own controls do not depend on it.
+The independent third-party [dsh-market](https://github.com/dsh-market/dsh-market) (`dshmarket`, MIT) browses community plugins. The published RC2 skin instructions are above. In the internal preview for Harness 0.3.0-rc.5, the market package toggle and skin component toggle are separate operations. An existing market is reused unchanged. Only when missing does the product resolve and install an upstream version, recording its version and verification information in the profile. It does not require a market fork. Its directory and comments can access [awesome-dsh-plugin.com](https://awesome-dsh-plugin.com), giscus and GitHub. Disable the market in settings to turn off those market features; NextTavern's own controls do not depend on it.
 
 For public access, explicitly configure the bundled auth plugin, your Cloudflare Access, domain and identity according to the [public access guide](PUBLIC-ACCESS.md). Local installs do not expose the network. Review old public-access settings separately for the new host; they are not a session-migration mechanism.
 

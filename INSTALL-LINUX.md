@@ -2,6 +2,8 @@
 
 **NextTavern 0.3.0-rc.2 Linux 便携安装。** 脚本准备独立的 Harness 0.2.2-rc.5 Web 环境。从 0.2.x 迁移时请导出需要的资料并选用新目录。
 
+**版本范围** 本页保留已发行 `0.3.0-rc.2` 的安装步骤和历史安装器 pin。旧配方包含 Node `24.16.0`。当前维护候选尚未发布，目标 Harness `0.3.0-rc.5` 的 Node engine 为 `^24.22.3 || >=26.13.1`，候选 Linux 安装器使用 Node `24.24.0`。
+
 首次启动默认等待最多 600 秒。若提示“still preparing”，进程仍保留，重新运行 `NextTavern.sh` 或安装器的 `--action start` 可继续等待同一个进程；需要停止时使用 `NextTavern.sh stop` 或安装器的 `--action stop`。更慢的存储可在启动前设置 `NEXTTAVERN_READY_TIMEOUT_MS` 为正整数毫秒，例如 `900000`；它只控制安装器就绪等待，与模型首响应设置分别生效。
 
 [返回首页](README.md) · [Windows 安装](INSTALL-WINDOWS.md) · [手动安装](README.md#安装) · [反馈问题](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)

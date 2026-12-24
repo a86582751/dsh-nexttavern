@@ -6,6 +6,8 @@
 
 **0.3.0-rc.2** · 最低 **DeepSeek Harness 0.2.2-rc.5** · Web / 官方 Windows Desktop · GPL-3.0-only
 
+**开发状态** 当前维护候选 `0.3.0-rc.2.dev.1` 尚未发布。下方安装说明继续记录已发行的 `0.3.0-rc.2`，其 Harness `0.2.2-rc.5` 与安装器历史 Node `24.16.0` 均按该发行物保留。新候选面向 Harness `0.3.0-rc.5`，其 Node engine 为 `^24.22.3 || >=26.13.1`，候选安装器配方使用 Node `24.24.0`。
+
 [RC2 发行页](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2) · [下载安装](#一键安装) · [0.3 新变化](#03-有什么新变化) · [核心能力](#核心能力) · [开始体验](#开始体验) · [官网](https://a86582751.github.io/dsh-nexttavern/) · [更新日志](CHANGELOG.md) · [截图集](SCREENSHOTS.md) · [Android 路线](#android) · [反馈问题](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
 ![NextTavern 0.3 的酒馆主页，启用自有皮肤](screenshots/v03-cover.webp)
@@ -354,11 +356,13 @@ flowchart TD
 
 ## 全新自有皮肤
 
-0.3 随包提供暖纸、NT 徽记和昼夜主题的自有琥珀皮肤，首次安装后可在设置中选用。
+公开的 0.3.0-rc.2 随包提供暖纸、NT 徽记和昼夜主题的自有琥珀皮肤，首次安装后可在设置中选用。
 
 项目提供**第一套自有皮肤 `dsh-nexttavern-amber`**：整套界面用同一套设计 token 重绘，**日间与夜间两套主题**切换一次就是两种气氛；侧栏坐着一位 Q 版酒馆看板娘，日夜各是一张不同的画；夜间主题下的酒馆阅读模式铺在陈旧羊皮纸上，作者自己写的墨色一点没动——喜欢安静地读完一篇长文的人，会喜欢这一版。
 
-皮肤随安装包一起装好，但**默认不开**，所以你的界面还是原来的样子。想换上它：打开 **设置 → 插件市场 → 已安装**，找到 `dsh-nexttavern-amber`，把开关打开。它写进 profile 的 `cordis.patch.yml`，热加载大约一秒生效，**不用重启**；看腻了拨回去就行，你的选择在重启后依然保留。这个开关由第三方插件市场提供；已有市场会复用，缺少时才由产品安装上游市场，来源、出站请求与关闭方法见[补丁与依赖来源](#补丁与依赖来源)。
+**公开 RC2 的发行说明**是皮肤默认关闭，并通过 **设置 → 插件市场 → 已安装** 中的 `dsh-nexttavern-amber` 开关启用；既有说明和该发行包的行为保持原样。
+
+**基于 Harness 0.3.0-rc.5 的内部预览（仅 Web 环境验证）**使用分开的包与组件开关。先在「预设」选择「标准模式」→「NextTavern」，再从侧栏「插件」→「已安装」→ `dsh-nexttavern-amber` →「包含的组件」启用同名组件。包出现在列表中不表示组件已启用。也可从「酒馆管理」→「用户信息」→「界面 · 内置皮肤」切换：关闭会即时卸载，重新开启后皮肤 API 与组件均启用。页面提示外观尚未更新时刷新，实测侧栏插画和样式随刷新恢复。该版本的 NextTavern 尚未公开发行。
 
 ![自有皮肤 · 日间主题](screenshots/skin-day.png)
 
@@ -544,7 +548,7 @@ PNG／JSON 人物卡解析由产品内置；文件上传和附件使用宿主的
 - [pi](https://github.com/a86582751/pi) 基于 [earendil-works/pi](https://github.com/earendil-works/pi)，保留 MIT 署名；兼容层统一处理四条协议的流终止与释放。
 - 官方上传、附件和侧栏替代旧社区上传工具与 `better-sidebar`，不需要额外安装这些退休组件。
 
-第三方 [dsh-market](https://github.com/dsh-market/dsh-market)（npm 名 `dshmarket`，MIT）用于浏览社区插件和开关[自有皮肤](#全新自有皮肤)。已有市场会原样复用；缺少时产品才解析并安装上游版本，将解析版本与校验信息留在当前 profile，不再固定旧 1.39.0，也不使用市场 fork。它仍是独立的第三方项目；市场目录和评论可能访问 [awesome-dsh-plugin.com](https://awesome-dsh-plugin.com)、giscus 与 GitHub。在设置里停用市场即可关闭这些市场功能；酒馆本身的启停不依赖市场。
+第三方 [dsh-market](https://github.com/dsh-market/dsh-market)（npm 名 `dshmarket`，MIT）用于浏览社区插件。公开 RC2 的皮肤开关说明见[上文](#全新自有皮肤)；基于 Harness 0.3.0-rc.5 的内部预览中，市场包开关与皮肤组件开关是两项独立操作。已有市场会原样复用；缺少时产品才解析并安装上游版本，将解析版本与校验信息留在当前 profile，不使用市场 fork。它仍是独立的第三方项目；市场目录和评论可能访问 [awesome-dsh-plugin.com](https://awesome-dsh-plugin.com)、giscus 与 GitHub。在设置里停用市场即可关闭这些市场功能；酒馆本身的启停不依赖市场。
 
 公网玩家可按[手机电脑公网访问指南](PUBLIC-ACCESS.md)显式配置随包提供的鉴权插件、自己的 Cloudflare Access、域名和登录身份。默认安装只监听本机，模型 Key、私人地址和会话不随包分发。旧公网配置请单独核对新宿主兼容情况，不当作旧会话迁移工具。
 

@@ -232,6 +232,10 @@ registerMvuSchema(z.object({
 
 原生页面也可用同步的 `nextTavern.getNumericalState()` 读取当前状态。只有 `ready`／`schema-ready` 且 `canEdit` 时，才用完整 `values` 配套本次 `expected` 调用 `await nextTavern.replaceNumericalValues(values, expected)` 并检查实际成功回执。页面广播、旧截图或普通变量副本不能替代本次读依据。对应 SDK 见 [author-native-mvu-sdk.ts](https://github.com/a86582751/dsh-nexttavern/blob/main/src/ui/author-native-mvu-sdk.ts)。
 
+### 对话变量与消息变量
+
+消息范围的写入只作用于选中的消息，不会自动把消息里的变量发布到对话变量。Story 是否同步到对话变量由卡片的“更新到聊天变量”设置决定；关闭时 Story 不改对话变量。数值面板展示当前已保存的数值状态。空对话首次通过面板明确保存时，只建立 MVU 所需的状态信息，不复制任意消息字段。
+
 ## 5. 世界线、编辑、重生成与手动修改
 
 | 操作 | 对状态的含义 |
