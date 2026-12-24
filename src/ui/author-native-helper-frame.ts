@@ -917,6 +917,17 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       element.textContent=library.javascript
       document.head.appendChild(element)
     }
+    if(realm.toastr==null){
+      let nextId=0
+      const notify=(level:string)=>(message:unknown,title?:unknown)=>{
+        if(!active)return
+        const id=++nextId
+        send({op:'toast',id,level,title:String(title??'').slice(0,200),message:String(message??'').slice(0,2000)})
+        return id
+      }
+      const remove=(id?:number)=>{if(active)send({op:'toast-remove',id})}
+      realm.toastr={info:notify('info'),success:notify('success'),warning:notify('warning'),error:notify('error'),clear:remove,remove}
+    }
     for(const source of scripts){
       if(!active)return
       const url=URL.createObjectURL(new Blob([source.javascript],{type:'text/javascript'}));sourceUrls.push(url)
@@ -1269,6 +1280,52 @@ export function authorNativeHelperHtml(program:AuthorNativeProgramV1,binding:Aut
     +',('+legacyLorebookEntriesV1.toString()+')'+bootstrapEnd+'</script>'
 }
 
+// A pending opening can mount its whole session inside an invisible element.
+// Only the layout belongs to the visible document. Handles and timers stay
+// with the helper that created them, even if other helpers reuse the same IDs.
+const authorToastRegions=new WeakMap<Document,HTMLDivElement>()
+const authorToastColors=new Map([['success','#17633f'],['info','#23577b'],['warning','#80541d'],['error','#942f3a']])
+function createAuthorToasts(doc:Document){
+  const view=doc.defaultView!
+  const notices=new Map<number,{node:HTMLDivElement;timer:number}>()
+  function remove(id:number){
+    const notice=notices.get(id)
+    if(!notice)return
+    view.clearTimeout(notice.timer)
+    notice.node.remove()
+    notices.delete(id)
+    const region=authorToastRegions.get(doc)
+    if(region&&!region.childElementCount){
+      region.remove()
+      authorToastRegions.delete(doc)
+    }
+  }
+  function clear(){for(const id of notices.keys())remove(id)}
+  function show({level,id,title,message}:{level:string;id:number;title:string;message:string}){
+    const color=authorToastColors.get(level)
+    if(!color||!Number.isSafeInteger(id)||typeof title!=='string'||typeof message!=='string')return
+    remove(id)
+    if(notices.size>=4)remove(notices.keys().next().value!)
+    let region=authorToastRegions.get(doc)
+    if(!region){
+      region=doc.createElement('div')
+      region.className='nexttavern-author-toasts'
+      region.style.cssText='position:fixed;inset:1rem 1rem auto auto;z-index:10000;pointer-events:none;display:grid;gap:.5rem;'
+        +'max-width:min(24rem,calc(100vw - 2rem));max-height:calc(100vh - 2rem);overflow:hidden'
+      doc.body.appendChild(region)
+      authorToastRegions.set(doc,region)
+    }
+    const node=doc.createElement('div')
+    node.setAttribute('role',level==='error'?'alert':'status')
+    node.style.cssText='padding:.65rem .9rem;border-radius:.4rem;color:white;white-space:pre-wrap;overflow-wrap:anywhere;max-height:20vh;overflow:hidden'
+    node.style.backgroundColor=color
+    node.textContent=[title,message].filter(Boolean).join('\n')
+    region.appendChild(node)
+    notices.set(id,{node,timer:view.setTimeout(()=>remove(id),5000)})
+  }
+  return {show,remove,clear}
+}
+
 export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNativeProgramV1,
   binding:AuthorNativeHelperRealmBindingV1,initial:{snapshot:AuthorNativeHelperSnapshotV1;readScope:string},
   host:AuthorNativeHelperHostV1,options:AuthorNativeHelperFrameOptionsV1&{scene?:AuthorDomScene;
@@ -1300,6 +1357,7 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
     mounted={snapshot,readScope}
   }
   const current=()=>active&&options.current()
+  let toasts:ReturnType<typeof createAuthorToasts>|undefined
   const reportFailure=(code:string,impact:RoleplayExtensionFailureV1['impact'],location?:{line?:number;column?:number})=>{
     if(impact==='partial'&&['AUTHOR_GENERATION_CANCELLED','AUTHOR_NATIVE_INVOCATION_ABORTED','ABORTED'].includes(code))return
     if(code==='AUTHOR_NATIVE_BINDING_REVOKED')impact='story-paused'
@@ -1351,6 +1409,11 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
       if(mounted?.snapshot!==snapshot||mounted.readScope!==readScope)publishSnapshot()
       send({op:'layout-config',revision:layoutRevision,config:layoutConfig()})}
     else if(data.op==='source-error'){reportFailure(data.code,'story-paused');rejectStarted(Error(data.code));options.failed?.(data.code)}
+    else if(data.op==='toast')(toasts??=createAuthorToasts(outer.ownerDocument)).show(data)
+    else if(data.op==='toast-remove'){
+      if(data.id===undefined)toasts?.clear()
+      else toasts?.remove(data.id)
+    }
     else if(data.op==='layout-height'){
       if(data.revision!==layoutRevision){send({op:'layout-height-ack',id:data.id,error:'AUTHOR_NATIVE_LAYOUT_SUPERSEDED'});return}
       if(frame)frame.style.height=`${Math.ceil(data.height)}px`
@@ -1453,7 +1516,12 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
     retireFilterCallbacks:ids=>{if(current())send({op:'retire-filters',ids})},
     async invokeMvuHook(invocation,signal){await control('flush-preset',{},signal)
       return control('invoke-mvu-hook',{invocation},signal) as Promise<AuthorNativeHelperMvuHookResultV1>},
-    dispose(){if(!active)return;active=false;eventEndpoint?.dispose();abort.abort();unsubscribeLayout?.();ports.port1.close();ports.port2.close();sceneChild?.dispose();frame?.remove()
+    dispose(){
+      if(!active)return
+      active=false
+      toasts?.clear()
+      eventEndpoint?.dispose();abort.abort();unsubscribeLayout?.()
+      ports.port1.close();ports.port2.close();sceneChild?.dispose();frame?.remove()
       rejectStarted(Error('AUTHOR_NATIVE_BINDING_REVOKED'))
       for(const entry of controls.values())entry.reject(Error('AUTHOR_NATIVE_BINDING_REVOKED'))
       controls.clear()
