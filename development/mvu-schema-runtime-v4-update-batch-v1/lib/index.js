@@ -107,7 +107,7 @@ export async function createMvuSchemaRuntimeV4(deps) {
         const libraries = descriptor.guests.map(guest => {
             const expected = guest.kind === 'zod' ? { name: 'zod', version: '4.4.3', global: 'z' }
                 : guest.kind === 'lodash' ? { name: 'lodash', version: '4.18.1', global: '_' }
-                    : guest.kind === 'mvu-196' ? { name: 'nexttavern-mvu-196-core', version: '0.196.0-d03b7dc8', global: 'NextTavernMvu196' } : undefined;
+                    : guest.kind === 'mvu-201' ? { name: 'nexttavern-mvu-201-core', version: '0.201.0-008f1551', global: 'NextTavernMvu201' } : undefined;
             if (!expected || guest.packageName !== expected.name || guest.version !== expected.version
                 || guest.globalName !== expected.global)
                 throw failure();
