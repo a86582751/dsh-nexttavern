@@ -7701,7 +7701,7 @@
     },
     {
       "id": "tavern-telemetry-test",
-      "source": "tests/tavern-telemetry.test.mjs"
+      "source": "tests/tavern-telemetry.test.mts"
     },
     {
       "id": "tavern-telemetry-time-range-js",

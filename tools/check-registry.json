@@ -8575,6 +8575,8 @@
         "compiler"
       ],
       "inputs": [
+        "plugin-owned-packages-fixture",
+        "roleplay-core-process-storage-fixture",
         "test-temp-helper-typescript",
         "ask-user-decision-pr",
         "ask-user-decision-pr-typescript",
@@ -8583,8 +8585,7 @@
         "roleplay-service",
         "roleplay-service-types",
         "roleplay-service-types-typescript",
-        "roleplay-service-typescript",
-        "locked-ui-client-fixture"
+        "roleplay-service-typescript"
       ]
     },
     {
@@ -9191,7 +9192,7 @@
       }
     },
     {
-      "id": "test:tavern-telemetry.test.mjs",
+      "id": "test:tavern-telemetry.test.mts",
       "action": "test",
       "artifact": "tavern-telemetry-test",
       "modules": [

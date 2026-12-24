@@ -1,10 +1,10 @@
 import {after as afterNativeDependencies,test} from 'node:test'
 import assert from 'node:assert/strict'
-import {ownedPackages,installOwnedNativeTestDependencies} from './plugin-owned-packages-fixture.mts'
+import {openNativeTestPackages} from './plugin-owned-packages-fixture.mts'
 import {createTestDirectory,cleanupTestDirectory} from '../src/operations/test-temp.mts'
 
-const removeOwnedNativeDependencies=await installOwnedNativeTestDependencies(['session'])
-afterNativeDependencies(removeOwnedNativeDependencies)
+const native=await openNativeTestPackages(['session'])
+afterNativeDependencies(native.close)
 const { foldSessionCalls, aggregateUsage, createTelemetry, timeRange, queryUsageRequests }=await import('../lib/core/tavern-telemetry.js')
 const {registerTelemetryRoutes}=await import('../lib/core/roleplay-telemetry-routes.js')
 const {createTavernTasks}=await import('../lib/core/tavern-tasks.js')
@@ -19,8 +19,8 @@ class IdentityTable extends Map {
 // exercise the automatic consumer. The detached public parser remains the
 // reference for full-history output and final turn/step attribution.
 {
- const directory=createTestDirectory('telemetry-native-domain-'),native=await ownedPackages([],[],{localSession:true})
- const {Session,SessionId}=await native.load('@deepseek-ai/dsh-session')
+ const directory=createTestDirectory('telemetry-native-domain-')
+ const {Session,SessionId}=await native.load('dsh-nexttavern-native-session')
  const {DomainFacility}=await native.load('@deepseek-ai/dsh-storage-domain')
  const {z}=await native.load('zod')
  const {JsonStorageBackend}=await native.load('@deepseek-ai/dsh-storage-json')
@@ -231,7 +231,7 @@ class IdentityTable extends Map {
   assert.equal(childCalls[0].ownerSessionId,parent.id)
   api.dispose();api=create();await check()
   console.log('telemetry-native-domain=ok (retry/seed/external/delete/ACK/tail/active/cold)')
- }finally{api?.dispose();tasks?.dispose();history?.dispose();input.dispose();await domain?.close();native.close();cleanupTestDirectory(directory)}
+ }finally{api?.dispose();tasks?.dispose();history?.dispose();input.dispose();await domain?.close();cleanupTestDirectory(directory)}
 }
 const event=(seq,type,data,time=1000+seq*100)=>({seq,type,data,time})
 const usage={inputTokens:100,outputTokens:20,cacheReadTokens:900,cacheWriteTokens:0}

@@ -21894,7 +21894,7 @@
         },
         {
           "artifact": "tavern-telemetry-test",
-          "path": "tests/tavern-telemetry.test.mjs"
+          "path": "tests/tavern-telemetry.test.mts"
         },
         {
           "artifact": "toast-confirm-contract",

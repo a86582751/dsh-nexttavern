@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {apply} from '../lib/core/ask-user-decision-pr.js'
-import {loadChatCardSource} from './chat-card-controller-fixture.mts'
-import {ownedPackages} from './plugin-owned-packages-fixture.mts'
+import {installOwnedNativeTestDependencies} from './plugin-owned-packages-fixture.mts'
 
 test('only the first durable decision concludes a turn, including free-input questions',async()=>{
-  const packages=await ownedPackages(['llm'],[],{localSession:true})
+  const release=await installOwnedNativeTestDependencies(['session'])
   try{
-    const {createRoleplayService}=await loadChatCardSource('src/core/roleplay-service.ts',packages.directory,packages.require)
-    const {createRoleplayDecision}=await loadChatCardSource('src/core/roleplay-decision.ts',packages.directory,packages.require)
+    const {createRoleplayService}=await import('../lib/core/roleplay-service.js')
+    const {createRoleplayDecision}=await import('../lib/core/roleplay-decision.js')
     let turn=1,concluded=0,fail=false,tool:any
     const rows=new Map()
     const decision={
@@ -67,5 +66,5 @@ test('only the first durable decision concludes a turn, including free-input que
     assert.equal(service.decision('session-a').question,'自由回答')
     assert.deepEqual(service.decision('session-a').options,[])
     assert.equal(concluded,2)
-  }finally{packages.close()}
+  }finally{release()}
 })
