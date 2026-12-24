@@ -41,9 +41,34 @@ export interface ToolMessageSource {
   callId: ToolCallId
 }
 
+export type SystemPromptSectionState = {
+  /** Stable registration name. */
+  readonly name: string
+  /** Indexes of source-associated replacement or retirement notices, disjoint from all other attributed blocks. */
+  readonly noticeIndex?: readonly number[]
+} & ({
+  /** This record supplies effective instructions. */
+  readonly state: 'active'
+  /** Ascending prompt order, with code-unit name order breaking ties. */
+  readonly order: number
+  /** Index of the source's actual text in message.content, including empty text. */
+  readonly contentIndex: number
+} | {
+  /** This record retires the source. */
+  readonly state: 'retired'
+  /** Retirement carries no canonical instruction text. */
+  readonly contentIndex?: never
+})
+
 /** Required source of a system-role message produced by the system-prompt plugin. */
 export interface SystemPromptMessageSource {
   kind: 'system-prompt'
+  /** Exclusive guidance from this message onward; earlier messages keep their positions. */
+  readonly complete?: true
+  /** Original admission supersedes all previously admitted sources; omission applies a delta. */
+  readonly reset?: true
+  /** Source states referencing instruction and notice blocks; absent on legacy whole-prompt messages. */
+  readonly sections?: readonly SystemPromptSectionState[]
 }
 
 /**
@@ -330,4 +355,11 @@ export function createToolResultMessage(input: ToolResultMessageInput): ToolResu
     content: input.content,
     isError: input.isError,
   })
+}
+
+/** Match the host's text-only projection, preserving block whitespace by default. */
+export function extractTextContent(content: readonly ContentBlock[], options?: { separator?: string; trim?: boolean }): string {
+  let texts = content.filter(block => block.type === 'text').map(block => block.text)
+  if (options?.trim === true) texts = texts.map(text => text.trim()).filter(Boolean)
+  return texts.join(options?.separator ?? '')
 }

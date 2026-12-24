@@ -9,6 +9,8 @@ import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-att
 import type { MessageId, ToolCallId, ProviderRequestId, ReasoningEffortId } from './brand.js'
 import type { Message, UserMessage } from './message.js'
 
+export type { MessageId, ToolCallId, ProviderRequestId, LlmAttemptId, ReasoningEffortId } from './brand.js'
+
 /** Numeric estimate of one complete projected request. The token-meter service
  * computes this shared DTO; Native consumes it without importing the plugin. */
 export interface TokenRequestMeasurement {
@@ -37,6 +39,7 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'llm/adapters-updated'(): void
+    'llm/models-updated'(provider: string): void
   }
 }
 
@@ -324,6 +327,10 @@ export interface LlmConfigurableProvider {
    * from outside.
    */
   declared?: boolean
+  /** Endpoint defaults and authentication exposed to the Models editor. */
+  defaultBaseURL?: string
+  baseURLEnv?: readonly string[]
+  nativeAuth?: LlmNativeAuth
   /** Configuration diagnostic for repair; unaffected models may remain serviceable. */
   error?: string
 }

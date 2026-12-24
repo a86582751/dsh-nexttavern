@@ -1,11 +1,4 @@
 // Generated from runtime/alpha3/compat/llm/src/index.ts; edit the TypeScript source.
-/**
- * LLM service: adapter registry with a waterfall-interceptable streaming call
- * API. Exports the `LlmRuntime` default, the abstract `LlmAdapter` for
- * provider backends, and `BlockAssembler` for chunk assembly.
- *
- * @module @deepseek-ai/dsh-llm
- */
 var __runInitializers = (this && this.__runInitializers) || function (thisArg, initializers, value) {
     var useValue = arguments.length > 2;
     for (var i = 0; i < initializers.length; i++) {
@@ -40,13 +33,20 @@ var __esDecorate = (this && this.__esDecorate) || function (ctor, descriptorIn, 
     if (target) Object.defineProperty(target, contextIn.name, descriptor);
     done = true;
 };
+/**
+ * LLM service: adapter registry with a waterfall-interceptable streaming call
+ * API. Exports the `LlmRuntime` default, the abstract `LlmAdapter` for
+ * provider backends, and `BlockAssembler` for chunk assembly.
+ *
+ * @module @deepseek-ai/dsh-llm
+ */
 import { Context } from '@deepseek-ai/cordis';
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { deepFreeze } from '@deepseek-ai/dsh-util-values';
 import { freezeMessage } from './message.js';
 import { resolveRetryPolicy } from './retry-policy.js';
 import { callConfigEquals, assertAgentLoopRequestCurrent, forwardAgentLoopRequestGuard } from './call-config.js';
-import { INVALID_CREDENTIAL_CODE, TOOL_INPUT_INVALID_JSON_CODE } from './error.js';
+import { INVALID_CREDENTIAL_CODE, INVALID_TOOL_ARGUMENTS_CODE } from './error.js';
 import { LlmError } from './host-abi.js';
 export { LlmError } from './host-abi.js';
 import { normalizeLlmFailure } from './adapter-failure.js';
@@ -128,6 +128,9 @@ export class LlmAdapter {
      * @param _model - exact model id passed to {@link GenerateOptions.model}.
      * @returns route-owned image pricing, or `undefined` when the route declares none.
      */
+    imageRequestTarget(_provider, _model, image) {
+        return { width: image.width, height: image.height, maxImageBytes: image.bytes, imageTargetBytes: image.bytes };
+    }
     imageRequestPricing(_provider, _model) {
         return undefined;
     }
@@ -296,9 +299,9 @@ let LlmRuntime = (() => {
                 // Keep explicit policies and their shared count for both error codes.
                 const retryPolicy = configuredRetry.mode === 'normal'
                     && configuredRetry.retryableCodes.includes('MALFORMED_RESPONSE')
-                    && !configuredRetry.retryableCodes.includes(TOOL_INPUT_INVALID_JSON_CODE)
+                    && !configuredRetry.retryableCodes.includes(INVALID_TOOL_ARGUMENTS_CODE)
                     ? Object.freeze({ ...configuredRetry,
-                        retryableCodes: Object.freeze([...configuredRetry.retryableCodes, TOOL_INPUT_INVALID_JSON_CODE]) })
+                        retryableCodes: Object.freeze([...configuredRetry.retryableCodes, INVALID_TOOL_ARGUMENTS_CODE]) })
                     : configuredRetry;
                 registrations.push({
                     adapter,
@@ -364,7 +367,7 @@ let LlmRuntime = (() => {
                         || detached.some(seen => seen.provider === entry.provider)) {
                         throw new LlmError(`configurable provider "${entry.provider}" is already declared`, 'DUPLICATE_DIRECTORY');
                     }
-                    detached.push({ ...entry, settingsPath: [...entry.settingsPath] });
+                    detached.push(detachDirectoryEntry(entry));
                 }
                 for (const entry of held)
                     this.directory.delete(entry.provider);
@@ -400,7 +403,7 @@ let LlmRuntime = (() => {
          * @returns detached directory entries in declaration order.
          */
         listConfigurableProviders() {
-            return [...this.directory.values()].map(entry => ({ ...entry, settingsPath: [...entry.settingsPath] }));
+            return [...this.directory.values()].map(detachDirectoryEntry);
         }
         /**
          * Offer to interrogate provider endpoints on behalf of the settings
@@ -502,6 +505,9 @@ let LlmRuntime = (() => {
          * @param model - exact model id named by the same header.
          * @returns the owning adapter's image pricing for the route, when declared.
          */
+        imageRequestTarget(provider, model, image) {
+            return this.registration(provider).adapter.imageRequestTarget(provider, model, image);
+        }
         imageRequestPricing(provider, model) {
             return this.adapters.get(provider)?.adapter.imageRequestPricing(provider, model);
         }
@@ -991,6 +997,16 @@ function adapterFailureChunk(error, signal) {
         reason: signal?.aborted || failure.code === 'ABORTED'
             ? { kind: 'aborted', failure }
             : { kind: 'error', failure },
+    };
+}
+/** Directory snapshots and adapter registrations have independent lifetimes. */
+function detachDirectoryEntry(entry) {
+    const { nativeAuth } = entry;
+    return {
+        ...entry,
+        settingsPath: [...entry.settingsPath],
+        ...entry.baseURLEnv === undefined ? {} : { baseURLEnv: [...entry.baseURLEnv] },
+        ...nativeAuth === undefined ? {} : { nativeAuth: { ...nativeAuth, env: [...nativeAuth.env] } },
     };
 }
 export default LlmRuntime;

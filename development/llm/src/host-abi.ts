@@ -22,7 +22,10 @@ export interface LlmError extends HarnessError {
 
 interface HostLlmAbi {
   HarnessError: new (message: string, code: string, options?: ErrorOptions) => HarnessError
-  LlmError: new (message: string, code: string, options?: LlmErrorOptions) => LlmError
+  LlmError: {
+    new (message: string, code: string, options?: LlmErrorOptions): LlmError
+    fromFailure(failure: LlmFailure, options?: ErrorOptions): LlmError
+  }
   markAgentLoopRequest<T extends GenerateOptions>(request: T): T
   isAgentLoopRequest(request: GenerateOptions): boolean
 }

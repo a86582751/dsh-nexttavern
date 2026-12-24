@@ -9,11 +9,8 @@
 
 import { createRequire } from 'node:module'
 
-// The package's own manifest is the single source of the version so the
-// User-Agent cannot drift from what is published (`./package.json` is an
-// export of this package; the relative path resolves from both `src/` and
-// the bundled `lib/`).
-const { version } = createRequire(import.meta.url)('../package.json') as { version: string }
+// Catalog admission uses the installed Harness version, independent of the private package release.
+const { version } = createRequire(import.meta.url)('@deepseek-ai/dsh-llm/package.json') as { version: string }
 
 /**
  * Static public application identity sent to LLM providers.

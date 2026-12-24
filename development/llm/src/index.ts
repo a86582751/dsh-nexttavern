@@ -1,3 +1,4 @@
+import type { ImageAttachmentRef, ImageRequestTarget } from '@deepseek-ai/dsh-attachment'
 /**
  * LLM service: adapter registry with a waterfall-interceptable streaming call
  * API. Exports the `LlmRuntime` default, the abstract `LlmAdapter` for
@@ -32,7 +33,7 @@ import { resolveRetryPolicy } from './retry-policy.js'
 import type { ResolvedRetryPolicy } from './retry-policy.js'
 import { callConfigEquals,assertAgentLoopRequestCurrent,forwardAgentLoopRequestGuard } from './call-config.js'
 import type { LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.js'
-import { INVALID_CREDENTIAL_CODE, TOOL_INPUT_INVALID_JSON_CODE } from './error.js'
+import { INVALID_CREDENTIAL_CODE, INVALID_TOOL_ARGUMENTS_CODE } from './error.js'
 import { LlmError } from './host-abi.js'
 export { LlmError, type LlmErrorOptions } from './host-abi.js'
 import { normalizeLlmFailure } from './adapter-failure.js'
@@ -196,6 +197,10 @@ export abstract class LlmAdapter {
    * @param _model - exact model id passed to {@link GenerateOptions.model}.
    * @returns route-owned image pricing, or `undefined` when the route declares none.
    */
+  imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): ImageRequestTarget {
+    return { width: image.width, height: image.height, maxImageBytes: image.bytes, imageTargetBytes: image.bytes }
+  }
+
   imageRequestPricing(_provider: string, _model: string): LlmImageRequestPricing | undefined {
     return undefined
   }
@@ -411,9 +416,9 @@ export class LlmRuntime extends TypertRemoteService {
       // Keep explicit policies and their shared count for both error codes.
       const retryPolicy = configuredRetry.mode === 'normal'
         && configuredRetry.retryableCodes.includes('MALFORMED_RESPONSE')
-        && !configuredRetry.retryableCodes.includes(TOOL_INPUT_INVALID_JSON_CODE)
+        && !configuredRetry.retryableCodes.includes(INVALID_TOOL_ARGUMENTS_CODE)
         ? Object.freeze({ ...configuredRetry,
-          retryableCodes: Object.freeze([...configuredRetry.retryableCodes, TOOL_INPUT_INVALID_JSON_CODE]) })
+          retryableCodes: Object.freeze([...configuredRetry.retryableCodes, INVALID_TOOL_ARGUMENTS_CODE]) })
         : configuredRetry
       registrations.push({
         adapter,
@@ -482,7 +487,7 @@ export class LlmRuntime extends TypertRemoteService {
           || detached.some(seen => seen.provider === entry.provider)) {
           throw new LlmError(`configurable provider "${entry.provider}" is already declared`, 'DUPLICATE_DIRECTORY')
         }
-        detached.push({ ...entry, settingsPath: [...entry.settingsPath] })
+        detached.push(detachDirectoryEntry(entry))
       }
       for (const entry of held) this.directory.delete(entry.provider)
       for (const entry of detached) this.directory.set(entry.provider, entry)
@@ -519,7 +524,7 @@ export class LlmRuntime extends TypertRemoteService {
    */
   @Remote
   listConfigurableProviders(): LlmConfigurableProvider[] {
-    return [...this.directory.values()].map(entry => ({ ...entry, settingsPath: [...entry.settingsPath] }))
+    return [...this.directory.values()].map(detachDirectoryEntry)
   }
 
   /**
@@ -644,6 +649,10 @@ export class LlmRuntime extends TypertRemoteService {
    * @param model - exact model id named by the same header.
    * @returns the owning adapter's image pricing for the route, when declared.
    */
+  imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef): ImageRequestTarget {
+    return this.registration(provider).adapter.imageRequestTarget(provider, model, image)
+  }
+
   imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined {
     return this.adapters.get(provider)?.adapter.imageRequestPricing(provider, model)
   }
@@ -1209,6 +1218,17 @@ function adapterFailureChunk(error: unknown, signal?: AbortSignal): StreamChunk 
     reason: signal?.aborted || failure.code === 'ABORTED'
       ? { kind: 'aborted', failure }
       : { kind: 'error', failure },
+  }
+}
+
+/** Directory snapshots and adapter registrations have independent lifetimes. */
+function detachDirectoryEntry(entry: LlmConfigurableProvider): LlmConfigurableProvider {
+  const { nativeAuth } = entry
+  return {
+    ...entry,
+    settingsPath: [...entry.settingsPath],
+    ...entry.baseURLEnv === undefined ? {} : { baseURLEnv: [...entry.baseURLEnv] },
+    ...nativeAuth === undefined ? {} : { nativeAuth: { ...nativeAuth, env: [...nativeAuth.env] } },
   }
 }
 

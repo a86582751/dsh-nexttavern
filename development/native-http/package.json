@@ -20,12 +20,12 @@
     "LICENSE"
   ],
   "dependencies": {
-    "undici": "8.11.2"
+    "undici": "8.14.1"
   },
   "bundleDependencies": [
     "undici"
   ],
   "peerDependencies": {
-    "@deepseek-ai/dsh-http-proxy": ">=0.2.2-rc.5"
+    "@deepseek-ai/dsh-http-proxy": ">=0.3.0-rc.5"
   }
 }

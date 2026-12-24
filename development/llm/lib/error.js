@@ -12,6 +12,72 @@
  */
 import { HarnessError } from './host-abi.js';
 export { HarnessError } from './host-abi.js';
+/**
+ * Every failure code the built-in providers and the LLM runtime raise. An entry
+ * marked `retryChoice` is offered as a choice for a provider retry policy's
+ * `retryableCodes`; being a choice does not make a code retried by default.
+ */
+export const LLM_FAILURE_CODES = {
+    ABORTED: {},
+    ACCOUNT_QUOTA: {},
+    ACCOUNT_SIGN_IN_REQUIRED: {},
+    ACCOUNT_TOKEN_INVALID: {},
+    AUTH: {},
+    CLIENT_UPGRADE_REQUIRED: {},
+    CONTENT_REFUSED: {},
+    CONTEXT_WINDOW_EXCEEDED: {},
+    DISCOVERY_FAILED: {},
+    DISCOVERY_UNSUPPORTED: {},
+    DUPLICATE_ADAPTER: {},
+    DUPLICATE_DIRECTORY: {},
+    DUPLICATE_DISCOVERY: {},
+    EMPTY_RESPONSE: { retryChoice: true },
+    FILES_API: {},
+    IMAGE_OFFLOAD_REQUIRED: {},
+    INVALID_ADAPTER: {},
+    INVALID_CATALOG: {},
+    INVALID_CONFIG: {},
+    INVALID_CREDENTIAL: {},
+    INVALID_DIRECTORY: {},
+    INVALID_DISCOVERY: {},
+    INVALID_MODEL_CONTEXT: {},
+    INVALID_MODEL_INFO: {},
+    INVALID_MODEL_MAX_TOKENS: {},
+    INVALID_MODEL_REASONING: {},
+    INVALID_PREPARED_CALL: {},
+    INVALID_REPLAY_STATE: {},
+    INVALID_REQUEST: {},
+    INVALID_RESPONSE: {},
+    // Completed tool-call arguments are invalid JSON or not an object. The attempt fails before
+    // any tool runs; a new request samples fresh output. Protocol violations stay MALFORMED_RESPONSE.
+    INVALID_TOOL_ARGUMENTS: { retryChoice: true },
+    MALFORMED_RESPONSE: { retryChoice: true },
+    MISSING_CREDENTIAL: {},
+    MODEL_SWITCH_COMPACTION_FAILED: {},
+    MODEL_UNSUPPORTED: {},
+    NO_ADAPTER: {},
+    NO_CREDENTIAL_STORE: {},
+    NO_DISCOVERY: {},
+    PI_AI_ERROR: {},
+    QUOTA: { retryChoice: true },
+    RATE_LIMIT: { retryChoice: true },
+    REGISTRATION_DISPOSED: {},
+    REQUEST_EXTENSION: {},
+    REQUEST_HEADERS: {},
+    SERVER: { retryChoice: true },
+    STREAM_CLOSED: { retryChoice: true },
+    TIMEOUT: { retryChoice: true },
+    TRANSPORT: { retryChoice: true },
+    UNKNOWN: {},
+    UNKNOWN_MODEL: {},
+    UNSTORABLE_PROVIDER_ID: {},
+    UNSUPPORTED_CONTENT: {},
+    UNSUPPORTED_OPTION: {},
+    UNSUPPORTED_REASONING_EFFORT: {},
+};
+/** The {@link LLM_FAILURE_CODES} entries marked as retry-policy choices, in definition order. */
+export const RETRY_CODE_CHOICES = Object.freeze(Object.keys(LLM_FAILURE_CODES)
+    .filter(code => 'retryChoice' in LLM_FAILURE_CODES[code]));
 /** Canonical provider-neutral code for a model request rejected because its context window was exceeded. */
 export const CONTEXT_WINDOW_EXCEEDED_CODE = 'CONTEXT_WINDOW_EXCEEDED';
 /** Canonical provider-neutral code for an exhausted account quota or balance. */
@@ -28,8 +94,8 @@ export const ACCOUNT_QUOTA_EXCEEDED_CODE = 'ACCOUNT_QUOTA';
  * to repeat.
  */
 export const EMPTY_RESPONSE_CODE = 'EMPTY_RESPONSE';
-/** A completed provider response contained a tool argument block with invalid JSON. */
-export const TOOL_INPUT_INVALID_JSON_CODE = 'TOOL_INPUT_INVALID_JSON';
+/** Completed tool arguments were invalid JSON or not an object. */
+export const INVALID_TOOL_ARGUMENTS_CODE = 'INVALID_TOOL_ARGUMENTS';
 /**
  * Canonical provider-neutral code for a credential that was supplied but
  * cannot be used — malformed rather than absent. Distinct from
