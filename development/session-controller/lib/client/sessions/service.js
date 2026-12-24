@@ -4,6 +4,7 @@ import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path';
 import { SESSION_SEARCH_RESULT_LIMIT } from '../../types.js';
 import { createSnapshotStore, notifySubscribers, } from '@deepseek-ai/dsh-client-store';
 import { createScope, scopeIdentityOf, scopeOf as scopeTagOf } from '../scope.js';
+import { EMPTY_RETAIN_INFO, heldFacets, shiftRetention } from './facets.js';
 import { SessionManager } from './manager.js';
 /** Structured session-create failure. */
 export class SessionCreateError extends Error {
@@ -54,12 +55,24 @@ function displayTitleOf(title, cwd, id) {
     return id;
 }
 /**
- * Increment a trailing fork number while preserving its half-width or
- * full-width parentheses; an unnumbered title starts with ` (1)`.
+ * Increment the fork number until the candidate is not taken.
  * @param title - source session's durable title.
+ * @param taken - durable titles of Host-listed sessions.
  * @returns the title assigned to the fork child.
  */
-function increasedForkTitle(title) {
+function increasedForkTitle(title, taken) {
+    let next = incrementedTitle(title);
+    while (taken.has(next))
+        next = incrementedTitle(next);
+    return next;
+}
+/**
+ * Increment a trailing fork number while preserving its half-width or
+ * full-width parentheses; an unnumbered title starts with ` (1)`.
+ * @param title - title to increment.
+ * @returns the title with the next fork number.
+ */
+function incrementedTitle(title) {
     const ascii = /^(.*?)\((\d+)\)$/u.exec(title);
     if (ascii?.[1] !== undefined && ascii[2] !== undefined) {
         return `${ascii[1]}(${BigInt(ascii[2]) + 1n})`;
@@ -70,12 +83,18 @@ function increasedForkTitle(title) {
     }
     return `${title} (1)`;
 }
-/** Source labels are dictionary keys, including names also present on Object.prototype. */
-function freezeRetainedBy(counts) {
-    Object.setPrototypeOf(counts, null);
-    return Object.freeze(counts);
+/**
+ * Drop what no remaining reference keeps: the connection when none keeps it, otherwise the older window pages
+ * when no facet computes over them any longer.
+ */
+function releaseConnectionWork(session, before, after) {
+    if ((before.connectionCount ?? 0) > 0 && after.connectionCount === undefined) {
+        void session.disconnect();
+        return;
+    }
+    if (before.retainedFacets !== undefined && after.retainedFacets === undefined)
+        session.bufferOlder();
 }
-const EMPTY_RETAIN_INFO = Object.freeze({ referenceCount: 0, retainedBy: freezeRetainedBy({}) });
 /** A cancelled waiter releases only its own reference, not the shared opening. */
 async function waitForOpen(opening, signal) {
     if (signal === undefined)
@@ -140,6 +159,7 @@ class ClientSessionReference {
 /** Host catalog and local reference allocator; view selection remains outside the Controller. */
 export class ClientSessions {
     rootCtx;
+    remote;
     /**
      * The wire schema's own result bound, re-exposed for presentation plugins as
      * injected data. Not per-connection state: the `session.search` response
@@ -162,6 +182,7 @@ export class ClientSessions {
      */
     constructor(rootCtx, remote) {
         this.rootCtx = rootCtx;
+        this.remote = remote;
         this.manager = new SessionManager(remote);
         this.list = createSnapshotStore({
             ids: [], byId: {}, phase: 'pending', pullState: 'idle', projectionsBySession: {},
@@ -186,15 +207,54 @@ export class ClientSessions {
         }, 'session-controller.client.sessions');
         rootCtx.reflect.provide('sessions', this, undefined);
     }
+    /** Current rows open synchronously. An address absent from the list needs a read-only inspection. */
+    prepareOpen(sessionId, signal) {
+        const row = this.list.getSnapshot().byId[sessionId];
+        if (row?.formatStatus === 'current')
+            return true;
+        return this.prepareLegacySession(sessionId, row?.displayTitle ?? sessionId, signal);
+    }
+    async prepareLegacySession(sessionId, title, signal) {
+        const inspected = await this.remote.session.migrateLegacySession({ sessionId }, signal);
+        if (signal.aborted || this.closed)
+            return false;
+        if (!inspected.ok)
+            throw new Error(inspected.error.message);
+        if (inspected.value.status === 'current')
+            return true;
+        // A cancelled selection has no Session reference, so its views cannot trigger activation via REST.
+        const confirmed = globalThis.confirm(`“${title}”使用旧版会话格式。\n\n确定后会在原文件旁生成新版存档，保留原文件。之后的进度只写入新版。\n取消将保留当前界面，不迁移这个存档。`);
+        if (!confirmed || signal.aborted || this.closed)
+            return false;
+        const migrated = await this.remote.session.migrateLegacySession({
+            sessionId, expectedRevision: inspected.value.revision,
+        }, signal);
+        if (signal.aborted || this.closed)
+            return false;
+        if (!migrated.ok) {
+            const { error } = migrated;
+            if (error.code === 'remote-access/denied')
+                throw new Error('请让宿主所有者确认并迁移此存档。');
+            if (error.code === 'session/migration-failed' && error.details.reason === 'source-changed') {
+                throw new Error('确认期间旧档发生变化，请重新打开并确认。');
+            }
+            throw new Error(`旧档迁移未完成，请重新打开会话。\n${error.message}`);
+        }
+        if (migrated.value.status !== 'current')
+            throw new Error('旧档已变化，请重新打开并确认。');
+        void this.refresh();
+        return true;
+    }
     retain(target, options) {
-        const { source, signal } = options;
+        const { source, signal, facets } = options;
+        const connected = options.connection !== false;
         signal?.throwIfAborted();
         if (this.closed)
             throw new Error('Session Controller is disposed');
         const id = this.manager.resolveTarget(target);
-        const reference = this.retainScope(id, source);
+        const reference = this.retainScope(id, source, heldFacets(facets), connected);
         try {
-            reference.attachOpening(this.manager.get(id).open(), signal);
+            reference.attachOpening(connected ? this.manager.get(id).open() : Promise.resolve(), signal);
             return reference;
         }
         catch (error) {
@@ -235,13 +295,13 @@ export class ClientSessions {
      * Resolve an already discovered direct-parent address without opening it.
      * Feature plugins use this to avoid Agent-bound RPCs in persisted child views.
      * @param id - possible addressed child id.
-     * @returns A retained or loaded-catalog address, without retaining a new selection or scope.
+     * @returns A retained, catalog-derived, or unknown-mode listed address, without retaining a new selection or scope.
      */
     subagentAddress(id) {
         return this.manager.subagentAddress(id);
     }
     /**
-     * Load all Session projections once per connection; retry an unsuccessful initial read.
+     * Read projections without starting migration; retry failed or migration-deferred reads.
      * @param sessionId - Session to inspect without opening its conversation.
      */
     refreshProjections(sessionId) {
@@ -313,8 +373,8 @@ export class ClientSessions {
     /**
      * Create a Host Session and publish its catalog row before resolving.
      * Callers retain the returned identity before borrowing its binding.
-     * @param opts - target workspace or directory and an optional preallocated id.
-     * @returns the new session id.
+     * @param opts - target workspace or directory, an optional blank Session to reuse, and an optional Agent preset.
+     * @returns the created or reused session id.
      * @throws {SessionCreateError} with the requested id.
      */
     async create(opts = {}) {
@@ -332,7 +392,9 @@ export class ClientSessions {
      *   seq (a real event seq the caller already knows; a cut inside an open
      *   turn is balanced Host-side with synthetic closers, and omission selects
      *   the latest completed-turn prefix), and whether to increment an
-     *   inherited durable title before resolving.
+     *   inherited durable title, skipping numbers Host-listed titles already use,
+     *   before resolving, plus permission to start source migration and the child origin.
+     *   `onCreated` also observes a child published before Workspace attachment failed.
      * @returns the child session id.
      * @throws {SessionForkError} with the source id.
      * @throws {Error} when a requested child-title rename fails after creation.
@@ -344,14 +406,28 @@ export class ClientSessions {
         const result = await this.manager.fork({
             sessionId: opts.sessionId,
             ...(opts.atSeq === undefined ? {} : { atSeq: SessionSeq(opts.atSeq) }),
+            allowMigration: opts.allowMigration ?? false,
+            ...(opts.origin === undefined ? {} : { origin: opts.origin }),
         });
-        if (!result.ok)
+        if (!result.ok) {
+            // A Workspace attachment failure still published the child, so the caller can open it.
+            if (result.error.code === 'session/workspace-attach-failed') {
+                this.projectList();
+                if (opts.origin !== 'side')
+                    this.rootCtx.emit('session-controller/client-forked', result.error.details.sessionId);
+                opts.onCreated?.(result.error.details.sessionId);
+            }
             throw new SessionForkError(result.error, opts.sessionId);
+        }
         this.projectList();
         const childId = result.value.sessionId;
-        this.rootCtx.emit('session-controller/client-forked', childId);
+        if (opts.origin !== 'side')
+            this.rootCtx.emit('session-controller/client-forked', childId);
+        opts.onCreated?.(childId);
         if (sourceTitle !== undefined) {
-            const renamed = await this.manager.rename(childId, increasedForkTitle(sourceTitle));
+            const list = this.list.getSnapshot();
+            const taken = new Set(list.ids.flatMap(id => list.byId[id]?.title ?? []));
+            const renamed = await this.manager.rename(childId, increasedForkTitle(sourceTitle, taken));
             if (!renamed.ok)
                 throw new Error(`fork child rename failed: ${renamed.error.code}: ${renamed.error.message}`);
         }
@@ -373,7 +449,7 @@ export class ClientSessions {
     retainAgentScope(id) {
         if (this.closed)
             throw new Error('Session Controller is disposed');
-        return this.retainScope(id, 'gateway');
+        return this.retainScope(id, 'gateway', [], false);
     }
     /**
      * Read the Agent scope tag off a context. Service-method boundary: fetch
@@ -412,26 +488,21 @@ export class ClientSessions {
     binding(id) {
         return this.scopes.get(id)?.binding;
     }
-    retainScope(id, source) {
+    retainScope(id, source, facets, connected) {
         const record = this.scopes.get(id) ?? this.materializeScope(id);
-        const previous = record.retention;
-        record.retention = Object.freeze({
-            referenceCount: previous.referenceCount + 1,
-            retainedBy: freezeRetainedBy({ ...previous.retainedBy, [source]: (previous.retainedBy[source] ?? 0) + 1 }),
-        });
+        const use = { source, facets, connected };
+        record.retention = shiftRetention(record.retention, use, 1);
         const reference = new ClientSessionReference(id, record, () => {
             if (!record.live)
                 return;
-            const count = record.retention.referenceCount - 1;
-            const { [source]: sourceCount = 0, ...otherSources } = record.retention.retainedBy;
-            const retainedBy = sourceCount > 1 ? { ...otherSources, [source]: sourceCount - 1 } : otherSources;
-            record.retention = count === 0
-                ? EMPTY_RETAIN_INFO
-                : Object.freeze({ referenceCount: count, retainedBy: freezeRetainedBy(retainedBy) });
-            if (count === 0)
+            const before = record.retention;
+            record.retention = shiftRetention(before, use, -1);
+            if (record.retention.referenceCount === 0) {
                 this.retireScope(id, record);
-            else
-                this.publishRetention(id);
+                return;
+            }
+            this.publishRetention(id);
+            releaseConnectionWork(record.session, before, record.retention);
         });
         if (this.list.getSnapshot().byId[id] === undefined && this.manager.subagentAddress(id) !== undefined) {
             this.projectList();
@@ -503,6 +574,7 @@ export class ClientSessions {
                 retainedBy: this.retentionSnapshot(entry.sessionId).retainedBy,
                 blank: entry.blank,
                 updatedAt: entry.updatedAt,
+                formatStatus: entry.formatStatus,
                 ...(entry.projectionValues === undefined
                     ? {}
                     : { projectionValues: entry.projectionValues }),
@@ -514,6 +586,8 @@ export class ClientSessions {
         }
         for (const [parentId, projection] of Object.entries(projectionsBySession)) {
             for (const child of projection.values.subagentCatalog ?? []) {
+                if (child.mode === 'external')
+                    continue;
                 const childId = child.id;
                 const summary = byId[childId];
                 const projectionValues = summary?.projectionValues ?? this.manager.projectionValues(childId);

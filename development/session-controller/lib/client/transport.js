@@ -2,7 +2,8 @@
 /** Session-specific adapters for Gateway-owned Remote stream lifecycles. */
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol';
 import { RemoteJournalStream, RemoteSnapshotStream, RemoteStreamCarrierError, } from '@deepseek-ai/dsh-api-gateway/client';
-import { historyEntries, historyRecordFirstSeq, historyRecordLastSeq, } from './sessions/history-records.js';
+import { tailPageStart } from './sessions/buffered-pages.js';
+import { historyEntries, historyRecordFirstSeq, historyRecordLastSeq, historyRecords, } from './sessions/history-records.js';
 import { assertSessionWireEvent } from './session-wire-event.js';
 export { SESSION_SEARCH_RESULT_LIMIT, SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS, } from '../types.js';
 function toSessionJournalChange(change) {
@@ -43,7 +44,10 @@ export function createSessionControlStream(remote, options) {
         failed: options.failed,
     });
 }
-/** Gateway-owned event journal bound to one ordinary or direct-subagent Session address. */
+/**
+ * Gateway-owned event journal bound to one ordinary or direct-subagent Session address. Pages before the published
+ * window come from buffered records first and from the Host after they run out; a replaced window drops the buffer.
+ */
 export class SessionEventStream extends RemoteJournalStream {
     remote;
     address;
@@ -53,6 +57,7 @@ export class SessionEventStream extends RemoteJournalStream {
      * @param options - Session event-window destinations.
      */
     constructor(remote, address, options) {
+        const buffered = { records: [], hostHasMore: false };
         super(remote, {
             name: 'session event stream',
             emptyCursor: -1,
@@ -62,7 +67,11 @@ export class SessionEventStream extends RemoteJournalStream {
             last: historyRecordLastSeq,
             compare: (left, right) => left - right,
             follows: (left, right) => right === left + 1,
-            publish: (change) => { options.publish(toSessionJournalChange(change)); },
+            publish: (change) => {
+                if (change.type === 'replace')
+                    buffered.records = [];
+                options.publish(toSessionJournalChange(change));
+            },
             ...(options.carrierFailed === undefined
                 ? {}
                 : { carrierFailed: options.carrierFailed }),
@@ -70,13 +79,28 @@ export class SessionEventStream extends RemoteJournalStream {
         });
         this.remote = remote;
         this.address = address;
+        this.buffered = buffered;
+    }
+    buffered;
+    /**
+     * Release the start of the published window into memory; later pages before the window return it without a
+     * request.
+     * @param entries - durable entries at the window's start, oldest first, that the window no longer shows.
+     * @param firstSeq - seq of the first entry the window still shows.
+     * @param hostHasMore - whether the Host has history before `entries`; ignored while older entries are buffered.
+     */
+    bufferOlder(entries, firstSeq, hostHasMore) {
+        if (this.buffered.records.length === 0)
+            this.buffered.hostHasMore = hostHasMore;
+        this.buffered.records = [...this.buffered.records, ...historyRecords(entries)];
+        this.releaseBefore(firstSeq);
     }
     /** @inheritdoc */
     async *follow(request, signal) {
         let assistantRevision;
         for await (const frame of this.remote.session.follow({
             address: this.address,
-            activate: this.address.kind === 'session',
+            activate: true,
             assistantStream: true,
             ...this.repairRequest(request),
         }, signal)) {
@@ -114,6 +138,13 @@ export class SessionEventStream extends RemoteJournalStream {
     }
     /** @inheritdoc */
     async readPage(request, throughSeq, signal) {
+        const buffered = this.buffered.records;
+        // Only a page before the window reads the buffer; a gap repair without beforeSeq reads the Host.
+        if (request.beforeSeq !== undefined && buffered.length > 0) {
+            const start = tailPageStart(buffered, request.turnWindow);
+            this.buffered.records = buffered.slice(0, start);
+            return { records: buffered.slice(start), hasMore: start > 0 || this.buffered.hostHasMore };
+        }
         const result = await this.remote.session.page({ address: this.address, throughSeq, ...request }, signal);
         if (!result.ok)
             throw result.error;

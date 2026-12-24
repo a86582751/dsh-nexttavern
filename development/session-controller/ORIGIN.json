@@ -189,5 +189,124 @@
     "Respect opt-in content search and resolve Session visibility only for actual hits, including after a stale cursor restart.",
     "Project the SessionManager pull state with the native list so a failed first pull can be retried without treating pending as empty."
   ],
-  "formalForkSynchronized": false
+  "formalForkSynchronized": false,
+  "clientUpgrade": {
+    "tag": "dsh-v0.3.0-rc.5",
+    "commit": "42235f1263a2e7bd2e07617d27f498dcbb77a261",
+    "files": [
+      {
+        "source": "src/client/index.ts",
+        "upstream": "packages/api/session-controller/src/client/index.ts",
+        "upstreamSha256": "768499357970664488f37a2db49deebd1ac9aefe565b69a3beebe835f2c2a27e"
+      },
+      {
+        "source": "src/client/ordered-baseline.ts",
+        "upstream": "packages/api/session-controller/src/client/ordered-baseline.ts",
+        "upstreamSha256": "0a7903af3ccce78150fed0d82d1eeab1784da4b434ab8db4f89edb1805678066"
+      },
+      {
+        "source": "src/client/scope.ts",
+        "upstream": "packages/api/session-controller/src/client/scope.ts",
+        "upstreamSha256": "b28c4b20cd640de8ee369aa5f60672c866d0ea6cce8190f849b7a62347f8649c"
+      },
+      {
+        "source": "src/client/session-wire-event.ts",
+        "upstream": "packages/api/session-controller/src/client/session-wire-event.ts",
+        "upstreamSha256": "4545735423f3a1dd3e29ce51a6735dd4f67fe0718bdd121bb2b43a1386b76cec"
+      },
+      {
+        "source": "src/client/time-zone.ts",
+        "upstream": "packages/api/session-controller/src/client/time-zone.ts",
+        "upstreamSha256": "f050fc997ef97c8e2d6ebbc964933f30f6140978487bec993642016bc8724d6a"
+      },
+      {
+        "source": "src/client/transport.ts",
+        "upstream": "packages/api/session-controller/src/client/transport.ts",
+        "upstreamSha256": "ce1224f9db3e7692bd1e3feec87201e3e555c0bf28660a246679bc84982e56db"
+      },
+      {
+        "source": "src/client/contract/events.ts",
+        "upstream": "packages/api/session-controller/src/client/contract/events.ts",
+        "upstreamSha256": "64acca2457e9853a5a0159e13a335412ab622e55b88f4a0ab71eb6d9c8430d8d"
+      },
+      {
+        "source": "src/client/contract/session.ts",
+        "upstream": "packages/api/session-controller/src/client/contract/session.ts",
+        "upstreamSha256": "3d946d1e906ad507f7752d3b9cf946f195a926c680960f232d2ab3a7c5fcd5c3"
+      },
+      {
+        "source": "src/client/contract/sessions.ts",
+        "upstream": "packages/api/session-controller/src/client/contract/sessions.ts",
+        "upstreamSha256": "73548703c7a65b06b6e83cdc4955727f0e304f252bec9cb8e62858dd5afc983c"
+      },
+      {
+        "source": "src/client/contract/snapshot.ts",
+        "upstream": "packages/api/session-controller/src/client/contract/snapshot.ts",
+        "upstreamSha256": "4cad9f4ade40cc1260eae290c3845a51550a1a5b1526a3c1e1a8b5fdb5161fa6"
+      },
+      {
+        "source": "src/client/sessions/assistant-stream.ts",
+        "upstream": "packages/api/session-controller/src/client/sessions/assistant-stream.ts",
+        "upstreamSha256": "4433f1b5256c886ee2a80469a2fff77c6b45826e2ef43af79835c93d8a1c4a63"
+      },
+      {
+        "source": "src/client/sessions/buffered-pages.ts",
+        "upstream": "packages/api/session-controller/src/client/sessions/buffered-pages.ts",
+        "upstreamSha256": "af1abf30f317800918b94123be34fed185226256cd1f90768258336bffc7bb35"
+      },
+      {
+        "source": "src/client/sessions/directories.ts",
+        "upstream": "packages/api/session-controller/src/client/sessions/directories.ts",
+        "upstreamSha256": "83955c1a5fdae34823932adf043f18179d02811d8b50a82fc6c344fcee4bf045"
+      },
+      {
+        "source": "src/client/sessions/facets.ts",
+        "upstream": "packages/api/session-controller/src/client/sessions/facets.ts",
+        "upstreamSha256": "7ded42b0558cc524c2ff734efb5a45a98c10095a069ce8a7d49bac768b48786f"
+      },
+      {
+        "source": "src/client/sessions/history-records.ts",
+        "upstream": "packages/api/session-controller/src/client/sessions/history-records.ts",
+        "upstreamSha256": "bee489eceea67f8b3eef0b00115bf1f07a1f12e37495ef86590ebb2249323ed0"
+      },
+      {
+        "source": "src/client/sessions/lineage.ts",
+        "upstream": "packages/api/session-controller/src/client/sessions/lineage.ts",
+        "upstreamSha256": "8965c938cf63c5bc8deb36ee20a0cb3de5cb838e1977774eeebf6b3dc1c73710"
+      },
+      {
+        "source": "src/client/sessions/manager.ts",
+        "upstream": "packages/api/session-controller/src/client/sessions/manager.ts",
+        "upstreamSha256": "a7816fc904eb7b7f56f7a76c8c203f7d3296340c1941247b37153cdb16b8765b"
+      },
+      {
+        "source": "src/client/sessions/notifier.ts",
+        "upstream": "packages/api/session-controller/src/client/sessions/notifier.ts",
+        "upstreamSha256": "34a7984f65b30363dde994f60b0b3a775955d4596dc60ab53cc6a043355be74e"
+      },
+      {
+        "source": "src/client/sessions/projection-store.ts",
+        "upstream": "packages/api/session-controller/src/client/sessions/projection-store.ts",
+        "upstreamSha256": "2eeaaca02cef9166abec92253d5840d302deea3187b541a32655d7733590bc5a"
+      },
+      {
+        "source": "src/client/sessions/remotes.ts",
+        "upstream": "packages/api/session-controller/src/client/sessions/remotes.ts",
+        "upstreamSha256": "63feb382aaa22433f40c68f633b4123f6807eeee0708e59f26141c56cd30c8ab"
+      },
+      {
+        "source": "src/client/sessions/service.ts",
+        "upstream": "packages/api/session-controller/src/client/sessions/service.ts",
+        "upstreamSha256": "ce28480a0443fc891057a9ea0709c1f083aa6602356765dd71fd9521d1c5925d"
+      },
+      {
+        "source": "src/client/sessions/session.ts",
+        "upstream": "packages/api/session-controller/src/client/sessions/session.ts",
+        "upstreamSha256": "d253018bf2132f34e6441ecfb3dffc1f68c97f1e3a126c0b16813801ed00c8c8"
+      }
+    ],
+    "changes": [
+      "Retain private source names, controller purge registration, session event validation, and first-pull retry state. Use the official connection and facet lifetimes."
+    ]
+  }
 }

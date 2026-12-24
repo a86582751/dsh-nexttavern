@@ -30,7 +30,9 @@ export interface SessionSubagentsRemote {
     request: SubagentPromptRequest,
     signal?: AbortSignal,
   ): Promise<RemoteResult<SubagentPromptReceipt>>
-  interruptByUser(childSessionId: SessionId): Promise<RemoteResult<SubagentInterruptReceipt>>
+  interruptByUser(
+    childSessionId: SessionId,
+  ): Promise<RemoteResult<SubagentInterruptReceipt>>
 }
 
 /** Generated Remote namespaces consumed by the Client Session object layer. */

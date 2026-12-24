@@ -1,4 +1,5 @@
 // Generated from runtime/alpha3/compat/session-controller/src/client/index.ts; edit the TypeScript source.
+/** Client Session object layer, Agent scopes, and Remote lifecycle wiring. */
 import { typertOwnedValue } from '@deepseek-ai/dsh-typert-protocol';
 import { createSessionControlStream } from './transport.js';
 import { ClientSessions } from './sessions/service.js';
@@ -7,7 +8,6 @@ export { createSessionControlStream, SessionEventStream, SESSION_SEARCH_RESULT_L
 export { createScope, scopeOf } from './scope.js';
 export { SessionCreateError, SessionForkError } from './sessions/service.js';
 export { MutableSessionEventSource } from './contract/events.js';
-// Keep the official shared Context contract; the owned implementation must satisfy it.
 /** Required Remote and Context projection services. */
 export const inject = [
     'connection',

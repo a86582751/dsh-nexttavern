@@ -49,7 +49,9 @@ export class SessionControlController {
     projectionBaseline(sessions) {
         const blocks = Object.create(null);
         for (const session of sessions) {
-            const snapshot = this.ctx.sessionProjections.snapshot(session);
+            const snapshot = this.ctx.sessionProjections.getProjections(session);
+            if ('error' in snapshot)
+                throw snapshot.error;
             blocks[session.id] = {
                 asOfSeq: snapshot.asOfSeq,
                 // Every projection definition validates its value before snapshot publication.

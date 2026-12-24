@@ -5,6 +5,15 @@ import type {ContentBlock,MessageSource} from 'dsh-nexttavern-native-llm'
 import type {NativeAuthorMessageDataV1, SessionId} from 'dsh-nexttavern-native-session/types'
 import type {MessageSourceMaterialV1} from '../../llm/src/types.js'
 
+export interface SessionMigrateLegacySessionRequest {
+  readonly sessionId: SessionId
+  readonly expectedRevision?: string
+}
+
+export type SessionMigrateLegacySessionValue =
+  | {readonly status: 'current'}
+  | {readonly status: 'migration-required'; readonly revision: string}
+
 export interface SessionPurgeArchivedConversationRequest {
   readonly sessionId: SessionId
 }
@@ -21,6 +30,7 @@ export interface TavernArchivePurgeService {
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
+    'session/migration-failed': {readonly sessionId: SessionId; readonly reason?: 'source-changed' | 'unavailable'}
     'session/purge-unavailable': Record<string, never>
     'session/purge-failed': { readonly reason?: string }
   }

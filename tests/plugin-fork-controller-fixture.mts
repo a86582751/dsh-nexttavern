@@ -9,7 +9,10 @@ const require = createRequire(new URL('../build-tools/package.json', import.meta
 const load = (name: string) => import(pathToFileURL(require.resolve(`@deepseek-ai/${name}`)).href)
 const {Context} = await load('cordis')
 const {default: Loader} = await load('cordis-plugin-loader')
-const {default: SessionStore, buildForkSeed, SessionSeq} = await load('dsh-session')
+const {buildForkSeed, SessionSeq, buildSessionHeader} = await load('dsh-session')
+const {default: SessionStore} = await load('dsh-session-store')
+const {ArraySessionData} = await load('dsh-session-data')
+const {default: PersistedSessionData} = await load('dsh-session-data-persisted')
 const {default: SessionProjectionRegistry} = await load('dsh-session-projection')
 const persistence = await load('dsh-session-persistence-jsonl')
 const JsonlSessionPersistence = persistence.default ?? persistence
@@ -20,8 +23,7 @@ const {default: TypertRegistry} = await load('dsh-typert-registry')
 const {default: RemoteAccess} = await load('dsh-api-remote-access')
 const {default: SystemPrompt, renderPrompt} = await load('dsh-system-prompt')
 const {default: ToolRuntime} = await load('dsh-tools')
-const toolExecutor = await load('dsh-tool-executor-native')
-const NativeToolExecutor = toolExecutor.default ?? toolExecutor
+const NativeToolRegistry = await load('dsh-tool-registry-native')
 const {default: LlmRuntime} = await load('dsh-llm')
 const {default: LocalFileSystem} = await load('dsh-fs-local')
 const {default: AgentDefaultModel} = await load('dsh-agent-default-model')
@@ -39,6 +41,7 @@ class PointQuery extends SessionQueryEngine {
 /** Explicit modules from one owned graph. Omission retains the official host. */
 export interface ControllerNativeServices {
   session: {default: any; buildForkSeed: typeof buildForkSeed; SessionSeq: typeof SessionSeq}
+  sessionData: {default: any}
   llm: {default: any}
   agentLoop: {default: any}
 }
@@ -48,8 +51,9 @@ export async function prepareControllerHost(ctx: any, options: {
   Projection?: any
   Format?: any
   Persistence?: any
+  compression?: 'none' | 'zstd'
   workspaces?: any[]
-  deferPersistence?: boolean
+  deferSessionProviders?: boolean
   nativeFileUploads?: boolean
   includeRuntimeContext?: boolean
   nativeServices?: ControllerNativeServices
@@ -57,22 +61,27 @@ export async function prepareControllerHost(ctx: any, options: {
   const uploadResolvers = new Set<unknown>()
   let declaration: any
 
-  async function writePreset(duplicate = false) {
+  async function writePreset(invalid = false) {
     const row = {id: 'persona', name: '@deepseek-ai/dsh-persona', config: {
       prefix: 'Cold probe {{provider}}/{{model}}', complete: true,
       includeRuntimeContext: options.includeRuntimeContext ?? false,
     }}
-    const rows = duplicate ? [row, {...row, id: 'conflicting-persona'}] : [row]
+    // RC5 allows stacked personas. A missing required prefix still fails
+    // during the native preset mount, after the Session has been reserved.
+    const rows = invalid ? [row, {...row, id: 'invalid-persona', config: {}}] : [row]
     await declaration?.dispose()
     declaration = await ctx.plugin(AgentPreset, {id: 'probe', plugins: rows})
   }
 
-  await ctx.plugin(options.nativeServices?.session.default ?? SessionStore)
+  if (!options.deferSessionProviders) {
+    await ctx.plugin(options.nativeServices?.session.default ?? SessionStore)
+    await ctx.plugin(options.nativeServices?.sessionData.default ?? PersistedSessionData)
+  }
   if (options.Format) await ctx.plugin(options.Format)
   await ctx.plugin(options.Projection ?? SessionProjectionRegistry)
-  if (!options.deferPersistence) {
+  if (!options.deferSessionProviders) {
     await ctx.plugin(options.Persistence ?? JsonlSessionPersistence, {
-      root: path.join(options.directory, 'sessions'), compression: 'none',
+      root: path.join(options.directory, 'sessions'), compression: options.compression ?? 'none',
     })
   }
   await ctx.plugin(PointQuery)
@@ -81,7 +90,7 @@ export async function prepareControllerHost(ctx: any, options: {
   await ctx.plugin(SystemPrompt, {includeHarnessIdentity: false,
     includeRuntimeContext: options.includeRuntimeContext ?? false, persona: ''})
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(options.nativeServices?.llm.default ?? LlmRuntime)
   await ctx.plugin(LocalFileSystem, {cwd: options.directory})
   await ctx.plugin(AgentRegistry)
@@ -90,7 +99,7 @@ export async function prepareControllerHost(ctx: any, options: {
     config: {provider: 'fixture-default', model: 'before'}})
   await ctx.loader.await()
   assert.ok(ctx.agentDefaultModel, 'fixture default model must be active')
-  await ctx.plugin(options.nativeServices?.agentLoop.default ?? AgentLoop, {agents: []})
+  if (!options.deferSessionProviders) await ctx.plugin(options.nativeServices?.agentLoop.default ?? AgentLoop, {agents: []})
   await ctx.plugin(AgentPresets, {default: 'probe'})
   await writePreset()
   // Cold projection reads image policy, but this fixture must never touch
@@ -131,6 +140,7 @@ export async function controllerFixture(options: {
   Projection?: any
   Format?: any
   Persistence?: any
+  compression?: 'none' | 'zstd'
   controllerPackage?: {name: string; baseUrl: string}
   workspaces?: any[]
   nativeFileUploads?: boolean
@@ -142,7 +152,7 @@ export async function controllerFixture(options: {
   ctx.baseUrl = options.controllerPackage?.baseUrl ?? new URL('../build-tools/', import.meta.url).href
   const published: string[] = []
   const registrations: {event: string}[] = []
-  let writePreset: (duplicate?: boolean) => Promise<void>
+  let writePreset: (invalid?: boolean) => Promise<void>
   let uploadResolverCount = () => 0
   let saveDefaultModel: (selection: object) => Promise<unknown>
   let controllerFiber: any
@@ -150,11 +160,11 @@ export async function controllerFixture(options: {
   async function startController() {
     if (options.controllerPackage) {
       await ctx.loader.create({
-        id: 'session-controller', name: options.controllerPackage.name, config: {nativeOpen: false},
+        id: 'session-controller', name: options.controllerPackage.name, config: {},
       })
       await ctx.loader.await()
     } else {
-      controllerFiber = await ctx.plugin(Controller, {nativeOpen: false})
+      controllerFiber = await ctx.plugin(Controller, {})
     }
   }
 
@@ -176,6 +186,7 @@ export async function controllerFixture(options: {
       Projection: options.Projection,
       Format: options.Format,
       Persistence: options.Persistence,
+      compression: options.compression,
       workspaces: options.workspaces,
       nativeFileUploads: options.nativeFileUploads,
       includeRuntimeContext: options.includeRuntimeContext,
@@ -184,7 +195,7 @@ export async function controllerFixture(options: {
     writePreset = preparedHost.writePreset
     uploadResolverCount = preparedHost.uploadResolverCount
     saveDefaultModel = preparedHost.saveDefaultModel
-    if (Controller === SessionController && !options.controllerPackage) await ctx.plugin(Gateway)
+    await ctx.plugin(Gateway)
     await startController()
     registrations.length = 0
   } catch (error) {
@@ -197,21 +208,32 @@ export async function controllerFixture(options: {
     const events = source.snapshotEvents()
     const sessionModule = options.nativeServices?.session ?? {buildForkSeed, SessionSeq}
     const seed = sessionModule.buildForkSeed(events, sessionModule.SessionSeq(events.length - 1))
-    const child = ctx.sessions.prepare(id, {seed, inheritedEventCount: events.length, meta: {
+    const data = await ctx.sessionData.create(id, {
       cwd: dir, parentSession: source.id, isSeeded: true, agentPreset: 'probe',
-    }})
-    const handle = await ctx.sessionPersistence.create(child.header, {inheritedEventCount: child.inheritedEventCount})
-    try {await handle.append(child.snapshotEvents()); await handle.flush()} finally {await handle.close()}
-    assert.equal(ctx.sessions.get(id), undefined)
-    return child
+    }, {seed, inheritedEventCount: events.length, parentSource: {sessionId: source.id, endSeq: 0}})
+    try {
+      const child = ctx.sessions.prepare(data, {mode: 'create'})
+      await data.flush()
+      assert.equal(ctx.sessions.get(id), undefined)
+      return child
+    } finally {await data.close()}
   }
 
-  return {ctx, dir, published, registrations, writePreset, stageFrom,
+  function createSource(id: string) {
+    const header = buildSessionHeader(id, {cwd: dir, agentPreset: 'probe'})
+    const data = new ArraySessionData({header, inheritedEventCount: 0, events: []}, ctx.sessionData)
+    const source = ctx.sessions.prepare(data, {mode: 'create'})
+    ctx.effect(() => ctx.sessions.enter(source), 'fixture source')
+    ctx.sessions.announce(source)
+    return source
+  }
+
+  return {ctx, dir, published, registrations, writePreset, stageFrom, createSource,
     saveDefaultModel,
     uploadResolverCount,
     stopController, startController,
     async stage(id: string, selection?: {provider: string; model: string; reasoningEffort?: string}) {
-      const source = ctx.sessions.create(`source-${id}`, {meta: {cwd: dir, agentPreset: 'probe'}})
+      const source = createSource(`source-${id}`)
       source.append('turn/start', {turn: 1})
       source.append('turn/end', {turn: 1, reason: {kind: 'completed'}})
       if (selection) source.append('model/selection', selection)

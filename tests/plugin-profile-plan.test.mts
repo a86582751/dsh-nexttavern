@@ -43,10 +43,11 @@ function fixture() {
   const patchPath = path.join(dir, 'cordis.patch.yml')
   write(patchPath, [{id: 'meter', config: {from: 'profile'}}])
   write(path.join(home, 'cordis.patch.yml'), [{id: 'meter', config: {from: 'home'}}])
+  const overlayPath = path.join(root, 'command-line.patch.yml')
+  write(overlayPath, [{id: 'meter', config: {from: 'launch'}}])
   const context = {name: 'web', dir, home, installAnchor, patchPath, cwd: root,
-    startedBundles: ['fixture-base', product], telemetryDisabledEnv: undefined,
-    overlays: [{id: 'meter', config: {from: 'launch'}}] as any[]}
-  return {context, baseFile, productFile, profileManifest, base, write,
+    startedBundles: ['fixture-base', product], overlayPaths: [overlayPath], telemetryDisabledEnv: undefined}
+  return {context, baseFile, productFile, profileManifest, base, overlayPath, write,
     bytes: () => [...files].map(file => [file, fs.readFileSync(file,'utf8')]),
     close: () => cleanupTestDirectory(root)}
 }
@@ -72,16 +73,17 @@ test('product-free baseline retains lower disabled and every higher config layer
 test('disabled parents and user expressions remain native-evaluator inputs', () => {
   const f = fixture()
   try {
-    f.context.overlays.push({id:'group',disabled:true}, {id:'meter',disabled:{__jsExpr:'userChoice(ctx)'}})
+    const patches = [{id:'group',disabled:true}, {id:'meter',disabled:{__jsExpr:'userChoice(ctx)'}}]
+    f.write(f.overlayPath, patches)
     const plan = captureNextTavernProfilePlan(f.context,api)
     const intent = plan.provider(provider)!
     assert.equal(intent.ancestors[0]!.disabled,true)
     assert.deepEqual(intent.row.disabled,{__jsExpr:'userChoice(ctx)'})
     // A user expression equal to a product expression is still a user layer.
-    f.context.overlays.push({id:'meter',disabled:{__jsExpr:'owned(ctx)'}})
+    f.write(f.overlayPath, [...patches, {id:'meter',disabled:{__jsExpr:'owned(ctx)'}}])
     const copied = captureNextTavernProfilePlan(f.context,api)
     assert.deepEqual(copied.provider(provider)!.row.disabled,{__jsExpr:'owned(ctx)'})
-    f.context.overlays.push({id:'meter',disabled:false})
+    f.write(f.overlayPath, [...patches, {id:'meter',disabled:false}])
     assert.equal(captureNextTavernProfilePlan(f.context,api).provider(provider)!.row.disabled,false)
   } finally {f.close()}
 })
@@ -92,7 +94,7 @@ test('one captured generation is immutable and does not silently adopt later fil
     const first = captureNextTavernProfilePlan(f.context,api)
     assert.throws(()=>{first.provider(provider)!.row.config.from='corrupt'},TypeError)
     assert.throws(()=>{first.originalPatches.push({})},TypeError)
-    f.context.overlays[0].config.from='later-launch'
+    f.write(f.overlayPath, [{id:'meter',config:{from:'later-launch'}}])
     f.base[0]!.insert[0]!.config[0]!.disabled=false
     f.write(f.baseFile,f.base)
     const second = captureNextTavernProfilePlan(f.context,api)
@@ -113,7 +115,7 @@ test('ownership guards reject substituted and ambiguous providers and tolerate a
     const plan = captureNextTavernProfilePlan(f.context,api)
     assert.equal(plan.provider({id:'not-installed',module:'optional'}),undefined)
     assert.throws(()=>plan.provider({id:'meter',module:'different-module'}),/belongs to official-meter/)
-    f.context.overlays.push({insert:[{id:'meter',name:'other-meter'}]})
+    f.write(f.overlayPath, [{insert:[{id:'meter',name:'other-meter'}]}])
     const duplicate = captureNextTavernProfilePlan(f.context,api)
     assert.throws(()=>duplicate.provider(provider),/Ambiguous profile row/)
   } finally {f.close()}

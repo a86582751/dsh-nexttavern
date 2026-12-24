@@ -58,7 +58,16 @@ export class ApiSessionPresetConflict extends Error {
 }
 
 /** Failures produced while resolving one ordinary Session identity to its live Agent. */
-export type ApiSessionAgentError = RemoteError<'session/not-found' | 'session/agent-busy' | 'session/writer-held' | 'gateway/internal'>
+export type ApiSessionAgentError = RemoteError<
+  'session/not-found' | 'session/agent-busy' | 'session/writer-held' | 'session/migration-required' | 'gateway/internal'
+>
+
+/** Adoption and activation share the same storage write boundary. */
+export function sessionWriteRefusal(sessionId: SessionId, error: unknown): ApiSessionAgentError | undefined {
+  if (!(error instanceof Error)) return
+  if (error.name === 'SessionAlreadyOwnedError') return new RemoteError('session/writer-held', error.message, {sessionId})
+  if (error.name === 'SessionMigrationRequiredError') return new RemoteError('session/migration-required', error.message, {sessionId})
+}
 
 /** Result of resolving one ordinary Session identity to its live Agent. */
 export type ApiSessionAgentResult =
@@ -326,9 +335,8 @@ export class ApiSessionAgentController {
       if (racedSession !== undefined && hasApiSessionSubagentOwner(this.ctx, racedSession, undefined)) {
         return { error: apiSessionSubagentOwnershipError(sessionId) }
       }
-      if (error instanceof Error && error.name === 'SessionAlreadyOwnedError') {
-        return { error: new RemoteError('session/writer-held', error.message, { sessionId }) }
-      }
+      const refusal = sessionWriteRefusal(sessionId, error)
+      if (refusal) return {error: refusal}
       return {
         error: new RemoteError(
           'gateway/internal',

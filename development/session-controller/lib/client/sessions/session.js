@@ -1,7 +1,8 @@
 // Generated from runtime/alpha3/compat/session-controller/src/client/sessions/session.ts; edit the TypeScript source.
 // Sessions remain resident after creation so their open Remote sources keep running off-screen.
-import { randomUUID } from '@deepseek-ai/dsh-util-crypto';
+import { base64ToBytes, randomUUID } from '@deepseek-ai/dsh-util-crypto';
 import { SessionLogOffset, SessionSeq } from 'dsh-nexttavern-native-session/types';
+import { isDurableEntry, tailPageStart } from './buffered-pages.js';
 import { SessionEventStream } from '../transport.js';
 import { MutableSessionEventSource } from '../contract/events.js';
 import { Notifier } from './notifier.js';
@@ -49,7 +50,6 @@ export class Session {
     historyLoadStatus = 'idle';
     olderRequest = null;
     /** Shared low-water target of the running jump loop; null when no jump is paging. */
-    /** Shared low-water target of the running jump loop; null when no jump is paging. */
     jumpTargetSeq = null;
     /** The running jump loop's completion, shared by retargeting callers. */
     jumpPromise = null;
@@ -58,11 +58,10 @@ export class Session {
     assistantStream = new ClientAssistantStream();
     running = false;
     address;
-    parentAvailable;
     /**
      * Sticky send marker, private input of the composerPhase derivation: set
-     * synchronously before prompt()'s first await, never reset — the blank →
-     * engaging edge of the phase machine (see ComposerPhase).
+     * when the Host accepts a prompt, never reset — the blank → engaging edge of
+     * the phase machine (see ComposerPhase).
      */
     promptAttempted = false;
     /** A first accepted prompt stays in the engaging phase until its turn is observable. */
@@ -72,8 +71,10 @@ export class Session {
     removed = false;
     promptError = null;
     lastAgentError = null;
-    /** Local submission echoes, insertion-ordered (see SessionSnapshot.pendingSubmissions). */
+    /** Local submission echoes, insertion-ordered, including those the Host has not accepted yet. */
     pendingSubmissions = [];
+    /** The accepted echoes, published as SessionSnapshot.pendingSubmissions; rebuilt when one is accepted or removed. */
+    acceptedSubmissions = [];
     /** Per-echo settlement state; `retiring` latches the first observation so a
      *  Inbox projection and its durable event cannot both retire one echo. */
     submissionSettlements = new Map();
@@ -116,7 +117,6 @@ export class Session {
         this.options = options;
         this.projections = options.projections ?? new ProjectionValueStore();
         this.address = options.address;
-        this.parentAvailable = options.parentAvailable;
         this.notifier = new Notifier(() => {
             this.snapshotCache = this.buildSnapshot();
         });
@@ -144,9 +144,10 @@ export class Session {
     }
     // ---- Operations ----
     /**
-     * Register one local submission echo (see the ISession declaration).
-     * Synchronous through markDirty: the echo is in the very next snapshot, so
-     * the conversation can paint it before the caller starts serializing.
+     * Register one local submission echo (see the ISession declaration). The
+     * echo reconciles against Host events from now on, but it enters the
+     * snapshot only once the prompt receipt or an Inbox row carrying its
+     * request id shows that the Host accepted it.
      * @param input - echo content and the optional settlement callback.
      * @returns the minted identity for {@link prompt} plus the pre-prompt abandon path.
      */
@@ -160,15 +161,16 @@ export class Session {
                 text: input.text,
                 attachments: input.attachments,
             }];
-        this.submissionSettlements.set(requestId, { placement, onRetire: input.onRetire, retiring: false });
-        // The blank → engaging edge flips here, ahead of prompt(): the composer
-        // docks and the echo renders on the click's own frame.
-        this.promptAttempted = true;
-        this.notifier.markDirty();
+        this.submissionSettlements.set(requestId, {
+            placement, accepted: false, onAccept: input.onAccept, onRetire: input.onRetire, retiring: false,
+        });
         return { requestId, abandon: () => { this.retireFailedSubmission(requestId); } };
     }
     /**
-     * Send (queue/steer passed through 1:1); failures land in the snapshot's promptError.
+     * Send (queue/steer passed through 1:1); failures land in the snapshot's
+     * promptError. The Host can hold the prompt at its admission stage, so the
+     * call can stay open; the echo appears and the blank → engaging edge flips
+     * only once the Host accepts the prompt.
      * @param content - text, browser-owned temporary image uploads, and staged-file receipts.
      * @param mode - queue appends after the current turn; steer interrupts it.
      * @param signal - optional caller cancellation for the complete admission round-trip.
@@ -178,13 +180,10 @@ export class Session {
     async prompt(content, mode, signal, requestId) {
         this.promptError = null;
         this.lastAgentError = null;
-        // Synchronous, before the first await: the blank → engaging edge must be
-        // visible on the session area's very first frame when a caller sends
-        // ahead of navigation (first-send flow).
-        this.promptAttempted = true;
-        if (this.blankBit)
+        // Before the first await, so a turn observed ahead of the receipt clears it.
+        const firstPrompt = this.blankBit && !this.firstPromptPendingTurn;
+        if (firstPrompt)
             this.firstPromptPendingTurn = true;
-        this.notifier.markDirty();
         let result;
         if (this.address === undefined) {
             const clientTimeZone = resolvedClientTimeZone();
@@ -216,24 +215,44 @@ export class Session {
             result = routed.ok ? { ok: true, value: { accepted: true } } : routed;
         }
         if (!result.ok) {
+            // Rejection must leave a first prompt blank and eligible for workspace reuse.
+            if (firstPrompt)
+                this.firstPromptPendingTurn = false;
             if (requestId !== undefined)
                 this.retireFailedSubmission(requestId);
             this.promptError = { op: 'send', error: result.error };
             this.notifier.markDirty();
             return result;
         }
-        // Rejection must leave a first prompt blank and eligible for workspace reuse.
-        if (this.blankBit) {
-            this.blankBit = false;
-            this.notifier.markDirty();
-        }
-        this.options.onEngaged?.(this);
+        this.acceptPrompt(requestId);
         return result;
     }
     /**
-     * Resolve one image referenced by this session into browser-consumable bytes.
-     * @param attachment - complete image reference found in the folded session log.
-     * @returns the authenticated reference and decoded bytes.
+     * Apply the Host's acceptance of one prompt: publish its echo, move a blank
+     * Session to engaging, and tell the submitter. The prompt receipt and an
+     * Inbox row carrying the prompt's request id both prove acceptance.
+     * Whichever arrives first publishes the echo; a later proof for an echo
+     * still pending changes nothing.
+     * @param requestId - identity from {@link beginSubmission}; absent for a prompt sent without an echo.
+     */
+    acceptPrompt(requestId) {
+        const settlement = requestId === undefined ? undefined : this.submissionSettlements.get(requestId);
+        if (settlement?.accepted === true)
+            return;
+        if (settlement !== undefined) {
+            settlement.accepted = true;
+            this.refreshAcceptedSubmissions();
+        }
+        this.promptAttempted = true;
+        this.blankBit = false;
+        this.notifier.markDirty();
+        this.options.onEngaged?.(this);
+        settlement?.onAccept?.();
+    }
+    /**
+     * Resolve one stored image into browser-consumable bytes using this Session's gateway permission scope.
+     * @param attachment - complete image reference from the folded session log.
+     * @returns the supplied reference after storage verification, and decoded bytes.
      */
     async readAttachment(attachment) {
         const result = await this.remote.session.attachment({
@@ -242,9 +261,7 @@ export class Session {
         });
         if (!result.ok)
             return result;
-        const binary = atob(result.value.data);
-        const data = Uint8Array.from(binary, char => char.charCodeAt(0));
-        return { ok: true, value: { attachment: result.value.attachment, data } };
+        return { ok: true, value: { attachment: result.value.attachment, data: base64ToBytes(result.value.data) } };
     }
     /** Apply one operation to a still-pending queue occurrence. */
     async updateQueue(itemId, action) {
@@ -252,7 +269,9 @@ export class Session {
     }
     /**
      * Stop the active turn while the Host preserves pending inbox work; failures
-     * land in promptError. The subagent RPC authorizes the target child session.
+     * land in promptError (same error-strip display slot). A subagent address
+     * routes through `subagents.interruptByUser`, authorized on the target Session
+     * without requiring a live parent Agent.
      * @returns the cancel result.
      */
     async cancel() {
@@ -490,11 +509,14 @@ export class Session {
     async resync() {
         if (this.openState === 'cold')
             return; // never opened: no window to rebuild (doOpen flips to 'loading' synchronously, so cold implies no in-flight open)
-        this.openGeneration++;
+        const generation = ++this.openGeneration;
         this.clearOlderHistory();
         const events = this.events;
         this.events = undefined;
         await events?.dispose();
+        // A disconnect during teardown ends this rebuild; the Session stays cold.
+        if (generation !== this.openGeneration)
+            return;
         this.openPromise = null;
         this.openState = 'cold';
         this.openError = null;
@@ -541,28 +563,16 @@ export class Session {
      * Install or clear the catalog-discovered transport address. A changed
      * address rebuilds an already-open window through its new history route.
      * @param address - direct parent/child address, or undefined for ordinary transport.
-     * @param parentAvailable - latest exact-parent availability hint, or undefined before a catalog read.
      */
-    configureSubagent(address, parentAvailable) {
+    configureSubagent(address) {
         const same = this.address?.parentSessionId === address?.parentSessionId
             && this.address?.childSessionId === address?.childSessionId
             && this.address?.mode === address?.mode;
         this.address = address;
-        this.parentAvailable = parentAvailable;
         if (!same && this.openState !== 'cold')
             void this.resync();
         else
             this.notifier.markDirty();
-    }
-    /**
-     * Update only the parent availability hint from a catalog refresh.
-     * @param available - whether the exact direct parent is live.
-     */
-    handleSubagentParentAvailable(available) {
-        if (this.parentAvailable === available)
-            return;
-        this.parentAvailable = available;
-        this.notifier.markDirty();
     }
     /**
      * Apply the Manager's effective display blank, further reconciled with the
@@ -581,9 +591,14 @@ export class Session {
         this.blankBit = blank;
         this.notifier.markDirty();
     }
-    /** `api-session/removed` relay: flag the snapshot while retaining the resident instance. */
-    handleRemoved() {
-        this.removed = true;
+    /**
+     * Set `SessionSnapshot.removed`; the resident instance is retained.
+     * @param removed - whether the Host Session list omits this Session.
+     */
+    handleRemoved(removed) {
+        if (this.removed === removed)
+            return;
+        this.removed = removed;
         this.notifier.markDirty();
     }
     /**
@@ -593,6 +608,50 @@ export class Session {
     handleAgentError(message) {
         this.lastAgentError = message;
         this.notifier.markDirty();
+    }
+    /**
+     * Keep only the last page visible and buffer the older entries in the event stream, so paging back returns them
+     * without a request. Applies only to an open window longer than one page with no paging in progress.
+     */
+    bufferOlder() {
+        // A page that arrived but was not consumed joins the window first, so no remounted view finds it waiting.
+        this.consumeOlder();
+        const events = this.events;
+        if (this.openState !== 'open' || events === undefined || this.olderRequest !== null || this.pendingHistory !== null)
+            return;
+        const { entries } = this.eventSource.getSnapshot();
+        const start = tailPageStart(entries, HISTORY_PAGE_OPTIONS.turnWindow);
+        const first = entries[start];
+        const older = entries.slice(0, start);
+        if (first === undefined || older.length === 0 || !older.every(isDurableEntry))
+            return;
+        events.bufferOlder(older, first.event.seq, this.hasMore);
+        this.baseSeq = SessionLogOffset(first.event.seq);
+        this.hasMore = true;
+        this.historyWasPartial = true;
+        this.eventSource.replace(entries.slice(start), true);
+        this.notifier.markDirty();
+    }
+    /**
+     * Close the event connection and drop the window while keeping the Session object, including pending
+     * submission echoes; the next `open()` connects as the first open did.
+     * @returns when the Remote iterator has completed teardown.
+     */
+    async disconnect() {
+        if (this.openState === 'cold')
+            return;
+        this.openGeneration++;
+        this.clearOlderHistory();
+        const events = this.events;
+        this.events = undefined;
+        this.openPromise = null;
+        this.openState = 'cold';
+        this.openError = null;
+        this.baseSeq = SessionLogOffset(0);
+        this.hasMore = false;
+        this.eventSource.replace([], false);
+        this.notifier.markDirty();
+        await events?.dispose();
     }
     /**
      * Stop the Session's live Remote source.
@@ -743,8 +802,8 @@ export class Session {
                 this.notifier.markDirty();
         }
         else if (result?.type === 'transient') {
+            // A live chunk changes no SessionSnapshot field; the event feed alone publishes it.
             this.eventSource.append(result.entry);
-            this.notifier.markDirty();
         }
     }
     /** Prepend one stream-validated history page. */
@@ -795,8 +854,11 @@ export class Session {
                     };
             }
             this.observeSubmissionInsertions(target, inserted, start, event.seq);
+            // A queued echo waits for the inbox projection the queue dock renders, which can arrive after this
+            // event; retiring it here would empty the dock for a frame. A claim in the same projection notification
+            // still retires it through the durable user message.
             for (const message of inserted)
-                this.observeSubmissionMessage(message, false);
+                this.observeSubmissionMessage(message, false, false);
             return;
         }
         if (event.type === 'request/context' || event.type === 'turn/end') {
@@ -816,13 +878,16 @@ export class Session {
             if (source.kind !== 'user' || !('rpcId' in source))
                 continue;
             const settlement = this.submissionSettlements.get(source.rpcId);
-            if (settlement === undefined || settlement.placement === 'queued'
-                || settlement.retiring || (settlement.receipt?.seq ?? -1) > seq)
+            if (settlement === undefined || settlement.retiring || (settlement.receipt?.seq ?? -1) > seq)
                 continue;
+            // Either proof accepts a prompt; an Inbox row can reach the Client before the prompt receipt. Later splices
+            // move the recorded position, so a canceled splice that removes the row retires its echo, queued ones
+            // included; a queued echo otherwise leaves once the queue dock renders its row or its message is admitted.
             settlement.receipt = { target, seq, index: start + index, attachments: attachmentRefsIn(message.content) };
+            this.acceptPrompt(source.rpcId);
         }
     }
-    observeSubmissionMessage(message, admitted) {
+    observeSubmissionMessage(message, admitted, retireQueued = true) {
         const source = message.source;
         if (source.kind !== 'user' || !('rpcId' in source))
             return;
@@ -830,8 +895,9 @@ export class Session {
         if (settlement === undefined || settlement.retiring)
             return;
         if (!admitted) {
-            if (settlement.placement === 'queued')
+            if (settlement.placement === 'queued' && retireQueued) {
                 this.scheduleObservedRetirement(source.rpcId, attachmentRefsIn(message.content));
+            }
             return;
         }
         settlement.admitted = attachmentRefsIn(message.content);
@@ -886,6 +952,10 @@ export class Session {
         settlement.retiring = true;
         this.finishSubmission(requestId, { reason: 'failed' });
     }
+    refreshAcceptedSubmissions() {
+        this.acceptedSubmissions = this.pendingSubmissions
+            .filter(echo => this.submissionSettlements.get(echo.requestId)?.accepted === true);
+    }
     /** Single removal point: drop the echo, publish, then notify the owner. */
     finishSubmission(requestId, retirement) {
         const settlement = this.submissionSettlements.get(requestId);
@@ -894,6 +964,8 @@ export class Session {
             return;
         this.submissionSettlements.delete(requestId);
         this.pendingSubmissions = this.pendingSubmissions.filter(echo => echo.requestId !== requestId);
+        if (settlement.accepted)
+            this.refreshAcceptedSubmissions();
         this.notifier.markDirty();
         settlement.onRetire?.(retirement);
     }
@@ -916,7 +988,7 @@ export class Session {
         const identity = this.projections.values().subagent;
         return {
             sessionId: this.sessionId,
-            pendingSubmissions: this.pendingSubmissions,
+            pendingSubmissions: this.acceptedSubmissions,
             running: this.running,
             subagent: this.address === undefined
                 ? null
@@ -924,7 +996,6 @@ export class Session {
                     address: this.address.mode === 'unknown' && identity != null
                         ? { ...this.address, mode: identity.mode }
                         : this.address,
-                    ...(this.parentAvailable === undefined ? {} : { parentAvailable: this.parentAvailable }),
                 },
             removed: this.removed,
             openState: this.openState,
@@ -937,7 +1008,8 @@ export class Session {
             blank: this.blankBit,
             lastAgentError: this.lastAgentError,
             promptAttempted: this.promptAttempted,
-            awaitingFirstTurn: this.firstPromptPendingTurn,
+            // The flag is set before the receipt; the Session leaves blank only once the Host accepted the prompt.
+            awaitingFirstTurn: this.firstPromptPendingTurn && !this.blankBit,
         };
     }
     sessionAddress() {
