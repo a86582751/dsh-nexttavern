@@ -38,7 +38,7 @@ export interface MarketManager {
   registries?(): Promise<{resolved: string | null}>
 }
 
-/** What this product recorded about the market it installed for one profile. */
+/** The saved installation in this profile. Live activation belongs to the host. */
 export interface MarketRecord {
   schemaVersion: number
   profile: string
@@ -53,6 +53,8 @@ export interface MarketRecord {
   integrity: string | null
 }
 
+type RelinkMode = 'reconcile' | 'restart'
+
 export interface MarketFacts {
   productRoot: string
   hostAnchor: string
@@ -60,10 +62,10 @@ export interface MarketFacts {
   profile: string
   /** Read late: a host may publish this service after this product already loaded. */
   manager: () => MarketManager | undefined
-  /** This product's own durable references; the market's pnpm run is what relinks them. */
+  /** Owned references must be prepared before the market's pnpm operation. */
   references: Pick<PackagePreparationScheduler, 'settle' | 'state'>
-  /** Complete the profile graph when there is no upstream market install to relink it. */
-  relink?: () => Promise<'current' | 'linked' | 'lock-busy'>
+  /** A saved change awaiting restart cannot be published by another live reload. */
+  relink?: (installedLock: string | undefined, mode: RelinkMode) => Promise<'current' | 'linked' | 'lock-busy'>
   resolvePeerManifest?: PeerManifestResolver
   logger?: PreparationLogger
   now?: () => Date
@@ -82,6 +84,8 @@ const DEFER_RETRY_DELAY_MS = 250
 const DEFER_MAX_RETRY_DELAY_MS = 2_000
 const DEFER_RETRY_LIMIT = 24
 
+type MarketOutcome = PreparationOutcome & {installedLock?: string; relinkMode?: RelinkMode}
+
 /**
  * The deferred round itself. Results are stated by this module, so the shared
  * scheduler's line about durable references is never printed for the market.
@@ -90,7 +94,8 @@ export function createOwnedMarketInstallation(facts: MarketFacts): PackagePrepar
   // A manager may already have applied pnpm's edits when another profile owns
   // the home. Keep this exact install's acceptance context until
   // the scheduler can finish it, including across an exhausted timer budget.
-  let finishApplied: (() => PreparationOutcome) | undefined
+  let finishApplied: (() => MarketOutcome) | undefined
+  let relinkMode: RelinkMode | undefined
   return createPackagePreparation({
     retryDelayMs: facts.retryDelayMs ?? DEFER_RETRY_DELAY_MS,
     maxRetryDelayMs: facts.maxRetryDelayMs ?? DEFER_MAX_RETRY_DELAY_MS,
@@ -98,30 +103,33 @@ export function createOwnedMarketInstallation(facts: MarketFacts): PackagePrepar
     inspect: () => ({installedVersion: readInstalledMarketVersion(facts.home, facts.profile)}),
     prepare: async (): Promise<PreparationOutcome> => {
       try {
-        const outcome = finishApplied ? finishApplied()
-          : await round(facts, finish => {finishApplied = finish})
-        if (outcome.state !== 'lock-busy') finishApplied = undefined
+        let outcome: MarketOutcome = {state: 'current'}
+        if (!relinkMode) {
+          outcome = finishApplied ? finishApplied()
+            : await round(facts, finish => {finishApplied = finish})
+          if (outcome.state === 'lock-busy' || outcome.state === 'failed') return outcome
+          // A later uninstall belongs to the user. Retry only the file references
+          // against a fresh lock, without replaying the installation or its receipt.
+          finishApplied = undefined
+          relinkMode = outcome.relinkMode ?? 'reconcile'
+        }
+        if (await facts.relink?.(outcome.installedLock, relinkMode) === 'lock-busy') return {state: 'lock-busy'}
         return outcome
       } catch (error) {
-        const applied = finishApplied !== undefined
+        let message = 'NextTavern did not install the upstream market'
+        if (relinkMode) message = 'NextTavern could not relink the prepared packages or refresh the profile'
+        else if (finishApplied) message = 'NextTavern applied the upstream market installation but could not verify it'
         finishApplied = undefined
-        facts.logger?.warn(applied
-          ? 'NextTavern applied the upstream market installation but could not verify it'
-          : 'NextTavern did not install the upstream market', error)
+        facts.logger?.warn(message, error)
         throw error
       }
     },
   })
 }
 
-/**
- * A profile whose references were just prepared is relinked by the market's own
- * pnpm run, so a missing market is installed after them and never before them:
- * the other order would leave the shipped skin and those references unlinked
- * until some later package-manager operation.
- */
+/** Prepare the shared profile before letting the host install a missing market. */
 async function round(facts: MarketFacts,
-  retainApplied: (finish: () => PreparationOutcome) => void): Promise<PreparationOutcome> {
+  retainApplied: (finish: () => MarketOutcome) => void): Promise<MarketOutcome> {
   await facts.references.settle()
   const references = facts.references.state()
   if (references.state === 'inspect-only') return {state: 'lock-busy'}
@@ -132,8 +140,6 @@ async function round(facts: MarketFacts,
   }
   const installed = installedMarketVersion(facts.home, facts.profile)
   if (installed !== null) {
-    // Preserve the installed market and complete the product's own package graph.
-    if (await facts.relink?.() === 'lock-busy') return {state: 'lock-busy'}
     facts.logger?.info(`NextTavern keeps the ${MARKET_PACKAGE} already installed at ${installed}`)
     return {state: 'current'}
   }
@@ -141,7 +147,7 @@ async function round(facts: MarketFacts,
 }
 
 async function installMarket(facts: MarketFacts,
-  retainApplied: (finish: () => PreparationOutcome) => void): Promise<PreparationOutcome> {
+  retainApplied: (finish: () => MarketOutcome) => void): Promise<MarketOutcome> {
   const manager = facts.manager()
   if (!manager) throw Error('NextTavern cannot resolve the upstream market without the host plugin manager')
   const resolution = await manager.inspect(MARKET_PACKAGE)
@@ -160,20 +166,29 @@ async function installMarket(facts: MarketFacts,
   // version and the registry asked first is the one that answered for it.
   const source = await resolveRegistrySource(manager, resolution.registry)
   const result = await manager.installBundle(spec, {enabled: true, registry: resolution.registry})
-  if (result.application !== 'applied') {
+  // RC5 can save the profile but defer activation when a package moved.
+  // The disk graph still needs the same verification and relink this round.
+  if (result.application !== 'applied' && result.application !== 'restart-required') {
     const detail = describeChange(result)
     // A profile another process still holds is busy, not rejected; the
     // scheduler's bounded deferral retries exactly this case.
     if (isWriterLockBusy(Error(detail))) return {state: 'lock-busy'}
     throw Error(`Installing ${spec} did not apply: ${detail}`)
   }
-  const finish = (): PreparationOutcome => {
+  const finish = (): MarketOutcome => {
     const verification = verifyInstalledMarket(facts, version)
     if (verification.state === 'pending-home-transaction') return {state: 'lock-busy'}
     if (verification.state === 'changed') {
       // The manager owns installation and its rollback. After it returns applied,
       // this product can report acceptance but cannot undo its or a later user's edits.
       throw Error(`The host manager applied ${spec}, but post-install verification failed: ${verification.problem}`)
+    }
+    const lockfile = path.join(profileDirectory(facts.home, facts.profile), 'pnpm-lock.yaml')
+    let installedLock: string | undefined
+    try {
+      installedLock = fs.readFileSync(lockfile, 'utf8')
+    } catch {
+      // Integrity is optional. A successful install still gets its receipt.
     }
     const record: MarketRecord = {
       schemaVersion: RECORD_SCHEMA_VERSION,
@@ -183,12 +198,16 @@ async function installMarket(facts: MarketFacts,
       package: MARKET_PACKAGE,
       version,
       registry: source,
-      integrity: readLockfileIntegrity(facts.home, facts.profile, version),
+      integrity: readLockfileIntegrity(installedLock, version),
     }
     writeMarketRecord(facts.home, record)
     facts.logger?.info(`NextTavern installed the upstream market ${spec} from `
       + `${source ?? "pnpm's configured registry"}; integrity ${record.integrity ?? 'not recorded'}`)
-    return {state: 'prepared', version}
+    const relinkMode = result.application === 'restart-required' ? 'restart' : 'reconcile'
+    if (relinkMode === 'restart') {
+      facts.logger?.warn(`The host requires a restart to activate ${spec} (${result.restartReason})`)
+    }
+    return {state: 'prepared', version, installedLock, relinkMode}
   }
   retainApplied(finish)
   return finish()
@@ -320,19 +339,14 @@ function profileDirectory(home: string, profile: string): string {
  * profile's lockfile. The lockfile is the package manager's own record of what
  * it fetched, so a missing entry is reported as no integrity, never guessed.
  */
-function readLockfileIntegrity(home: string, profile: string, version: string): string | null {
-  try {
-    const lockfile = path.join(profileDirectory(home, profile), 'pnpm-lock.yaml')
-    const lock = fs.readFileSync(lockfile, 'utf8')
-    const key = new RegExp(`^ {2}${escapeExpression(MARKET_PACKAGE)}@${escapeExpression(version)}`
-      + '(?:\\([^)]*\\))?:', 'm')
-    const found = key.exec(lock)
-    if (!found) return null
-    const integrity = /resolution: \{integrity: ([A-Za-z0-9+/=._-]+)/.exec(lock.slice(found.index, found.index + 400))
-    return integrity?.[1] ?? null
-  } catch {
-    return null
-  }
+function readLockfileIntegrity(lock: string | undefined, version: string): string | null {
+  if (!lock) return null
+  const key = new RegExp(`^ {2}${escapeExpression(MARKET_PACKAGE)}@${escapeExpression(version)}`
+    + '(?:\\([^)]*\\))?:', 'm')
+  const found = key.exec(lock)
+  if (!found) return null
+  const integrity = /resolution: \{integrity: ([A-Za-z0-9+/=._-]+)/.exec(lock.slice(found.index, found.index + 400))
+  return integrity?.[1] ?? null
 }
 
 function escapeExpression(value: string): string {

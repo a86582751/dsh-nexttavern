@@ -325,6 +325,37 @@ test('a client-only child is claimed in the profile patch layer, once, without r
     new RegExp(`^    - id: ${bareInput.name}$`, 'mu'))
 })
 
+test('restore released client-only claims appended in separate rounds beside a user override', () => {
+  const f = fixture('split-client-claims')
+  const layer = path.join(f.home, 'profiles/web/cordis.patch.yml')
+  const [a, b, c] = ['session-controller', 'ui-chat', 'ui-workspace']
+    .map(id => ({...source(f.root, 'dsh-nexttavern-' + id), client: true as const}))
+  const manual = `- id: ${a.name}\n  disabled: true\n`
+  write(layer, manual)
+  prepareProtectedPackages({...f, packages: [a, b]})
+  prepareProtectedPackages({...f, backup: path.join(f.root, 'add-third'), packages: [a, b, c]})
+  const named = fs.readFileSync(layer, 'utf8').replaceAll('\n', '\r\n')
+  const previous = named.replaceAll(/^      name: dsh-nexttavern-.+\r\n/gm, '')
+  write(layer, previous)
+  const prepared = readPreparedProfile(f.home, 'web')!
+  assert.equal(durableReferencesIntact(f.home, 'web', prepared.references.values(), prepared.clientClaims), false)
+  prepareProtectedPackages({...f, backup: path.join(f.root, 'upgrade'), packages: [a, b, c]})
+  assert.equal(fs.readFileSync(layer, 'utf8'), named)
+  assert.equal(durableReferencesIntact(f.home, 'web', prepared.references.values(), prepared.clientClaims), true)
+
+  // A user can have supplied a name for one row to satisfy the new Loader.
+  // That edit does not release ownership of its unmodified siblings.
+  const together = fixture('partially-named-claims')
+  const children = [a, b, c].map(({name}) => ({...source(together.root, name), client: true as const}))
+  const patch = path.join(together.home, 'profiles/web/cordis.patch.yml')
+  prepareProtectedPackages({...together, packages: children})
+  const complete = fs.readFileSync(patch, 'utf8').replace(`      name: ${a.name}\n`,
+    `      name: ${a.name} # local override\n`)
+  write(patch, complete.replaceAll(/^      name: dsh-nexttavern-ui-.+\n/gm, ''))
+  prepareProtectedPackages({...together, backup: path.join(together.root, 'upgrade'), packages: children})
+  assert.equal(fs.readFileSync(patch, 'utf8'), complete)
+})
+
 test('a patch layer that cannot take an appended block is reported, never rewritten', () => {
   const f = fixture('claim-refused')
   const layer = path.join(f.home, 'profiles/web/cordis.patch.yml')
