@@ -91,7 +91,9 @@ function clientClaimBlock(names: readonly string[]): string {
     '# such a manager scans for. Removing them brings the second Loader source back',
     '# and breaks this profile the next time the product itself is switched off.',
   ].join('\n')
-  return `${comment}\n- insert:\n` + names.map(name => `    - id: ${name}\n      disabled: true\n`).join('')
+  // DSH validates the name before checking whether the row is enabled.
+  return `${comment}\n- insert:\n`
+    + names.map(name => `    - id: ${name}\n      name: ${name}\n      disabled: true\n`).join('')
 }
 
 /**

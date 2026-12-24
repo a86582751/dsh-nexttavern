@@ -84,6 +84,8 @@ export function planOwnedDependencyOverlays(options:{repo:string;id:string;plan?
  */
 export function assembleOwnedDependency(options: {
   repo: string; id: string; archive: string; output: string
+  excludeInstalled?:(file:string)=>boolean
+  copyDevelopment?:(file:string,source:string)=>void
 }) {
   const repo = fs.realpathSync(options.repo)
   const overlayPlan=planOwnedDependencyOverlays({repo,id:options.id})
@@ -140,21 +142,26 @@ export function assembleOwnedDependency(options: {
     }
     // An overlaid implementation must not retain an upstream source map.
     for(const file of overlayPlan.removed)fs.rmSync(child(prepared,file),{force:true})
-    const files = regularPackageFiles(prepared).map(file => ({
-      path: file,
-      sha256: createHash('sha256').update(fs.readFileSync(child(prepared, file))).digest('hex'),
-    }))
     // mkdir is the exclusive claim; copy/rollback touches only our fresh output.
     fs.mkdirSync(output)
     const outputIdentity = fs.realpathSync(output)
     try {
-      fs.cpSync(prepared, output, {recursive: true})
+      // Both the upstream tree and registered overlays are now final. A
+      // development copy keeps the original sources and declarations.
+      for (const file of regularPackageFiles(prepared)) {
+        const source = child(prepared, file)
+        options.copyDevelopment?.(file,source)
+        if (options.excludeInstalled?.(file)) continue
+        const target = child(output, file)
+        fs.mkdirSync(path.dirname(target), {recursive:true})
+        fs.copyFileSync(source, target)
+      }
     } catch (error) {
       if (!fs.lstatSync(output).isSymbolicLink() && fs.realpathSync(output) === outputIdentity) {
         fs.rmSync(output, {recursive: true, force: true})
       }
       throw error
     }
-    return {name: metadata.name as string, version: metadata.version as string, upstreamIntegrity: integrity, files}
+    return {name: metadata.name as string, version: metadata.version as string, upstreamIntegrity: integrity}
   } finally { cleanupTestDirectory(staging) }
 }

@@ -29,7 +29,7 @@ const {planProtectedPackages, prepareProtectedPackages, protectedGeneration, rec
       clientClaims: readonly string[]): boolean}
 const yaml = require('yaml') as {parse(text: string): unknown[]}
 const include = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis-plugin-include')).href) as
-  {applyEntryPatches(data: unknown[], patches: unknown[] | undefined, warn: (message: string) => void): {id: string}[]}
+  {applyEntryPatches(data: unknown[], patches: unknown[] | undefined, warn: (message: string) => void): {data: {id: string}[]}}
 const write = (file: string, value: unknown) => {
   fs.mkdirSync(path.dirname(file), {recursive: true})
   fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n')
@@ -294,13 +294,13 @@ test('a client-only child is claimed in the profile patch layer, once, without r
   // The template ships a bare empty document; appending after it would leave
   // two top-level YAML nodes in one file, which no profile boots from.
   assert.ok(claimed.startsWith('# user-owned comment\n# []\n'), claimed)
-  assert.ok(claimed.includes(`    - id: ${input.name}\n      disabled: true\n`), claimed)
+  assert.ok(claimed.includes(`    - id: ${input.name}\n      name: ${input.name}\n      disabled: true\n`), claimed)
   assert.ok(!claimed.includes(plain.name), 'a package with a host half of its own is never claimed')
   // The claim is also a real Loader row source: composed on its own it adds one
   // disabled row and warns about nothing, so it can never mount anything.
   const warnings: string[] = []
-  assert.deepEqual(include.applyEntryPatches([], yaml.parse(claimed), (message) => warnings.push(message)),
-    [{id: input.name, disabled: true}])
+  assert.deepEqual(include.applyEntryPatches([], yaml.parse(claimed), (message) => warnings.push(message)).data,
+    [{id: input.name, name: input.name, disabled: true}])
   assert.deepEqual(warnings, [])
   // Repeating the round writes nothing at all: the layer is append-only, and a
   // name it already holds stays exactly as the person wrote it.

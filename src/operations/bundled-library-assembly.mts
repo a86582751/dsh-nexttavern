@@ -9,11 +9,11 @@ import {fileURLToPath} from 'node:url'
 type Versions = Record<string, string>
 interface Metadata {
   name: string; version: string
-  type?: string
+  imports?: unknown; browser?: unknown
   main?: string; module?: string; types?: string; typings?: string; exports?: unknown; bin?: unknown
   dependencies?: Versions; optionalDependencies?: Versions; peerDependencies?: Versions
   peerDependenciesMeta?: Record<string, {optional?: boolean}>
-  os?: string[]; cpu?: string[]
+  os?: string[]; cpu?: string[]; libc?: string[]
 }
 interface LockEntry extends Partial<Metadata> {
   link?: boolean; optional?: boolean; resolved?: string; integrity?: string
@@ -25,7 +25,10 @@ export interface BundledLibraryLock {
 export interface BundledLibraryRuntimeFiles {
   omitSourceMaps: true
   omitSourceTrees: readonly string[]
-  bundleEsModules?: readonly string[]
+  /** Ordinary SDKs only. Historical components and the compiler carry their own exact file sets. */
+  omitDevelopmentSources?: true
+  /** Package glob → audited build-only or alternate distribution paths, relative to each package. */
+  omitNonNodeFiles?: Readonly<Record<string, readonly string[]>>
   omitOptionalPeers?: readonly {package: string; peer: string}[]
 }
 interface PackageReceipt {
@@ -202,19 +205,10 @@ function publishedFiles(sources: string[]): PublishedPackageFiles[] {
     files:[...new Set(row.files.map(file=>relativeFile(slash(file).replace(/^\.\//,''))))].sort()}))
 }
 
-function excludesPlatform(entry: LockEntry): boolean {
-  const excluded = (values: string[] | undefined, current: string) => {
-    if (!Array.isArray(values) || !values.length || values.some(value => typeof value !== 'string')) return false
-    const positive = values.filter(value => !value.startsWith('!'))
-    return values.includes('!' + current) || (positive.length > 0 && !positive.includes(current) && !positive.includes('any'))
-  }
-  return excluded(entry.os, process.platform) || excluded(entry.cpu, process.arch)
-}
-
-function declaredEntries(metadata: Metadata) {
+function declaredEntries(metadata: Metadata, runtimeOnly: boolean, nodeOnly: boolean) {
   const exact = new Set<string>()
   const patterns: RegExp[] = []
-  const collect = (value: unknown): void => {
+  const collect = (value: unknown, nodeConditions = false): void => {
     if (typeof value === 'string') {
       const target = value.replace(/^\.\//, '')
       if (target.includes('*')) {
@@ -222,11 +216,31 @@ function declaredEntries(metadata: Metadata) {
         patterns.push(new RegExp('^' + parts.join('.*') + '$'))
       } else exact.add(target)
     } else if (value !== null && typeof value === 'object') {
-      for (const child of Object.values(value)) collect(child)
+      for (const [condition, child] of Object.entries(value)) {
+        // SDKs publish type-only and source-loader alternatives beside their
+        // normal Node/browser exports. Keep their executable alternatives.
+        if (runtimeOnly && /^(?:types(?:@.*)?|(?:@[^/]+\/)?source)$/.test(condition)) continue
+        if (nodeConditions && /^(?:module|browser|react-native)$/.test(condition)) continue
+        collect(child, nodeConditions)
+        // Conditional exports use declaration order. Only ignore later alternatives
+        // when this branch has a concrete target for both require() and import().
+        if (nodeConditions && condition === 'node' && (typeof child === 'string'
+          || typeof child?.default === 'string'
+          || (typeof child?.import === 'string' && typeof child?.require === 'string'))) break
+      }
     }
   }
-  for (const value of [metadata.main, metadata.module, metadata.types, metadata.typings,
-    metadata.exports, metadata.bin]) collect(value)
+  collect(metadata.main)
+  collect(metadata.bin)
+  collect(metadata.exports, nodeOnly)
+  if (!nodeOnly) collect(metadata.module)
+  if (runtimeOnly) {
+    collect(metadata.imports, nodeOnly)
+    if (!nodeOnly) collect(metadata.browser)
+  } else {
+    collect(metadata.types)
+    collect(metadata.typings)
+  }
   return (file: string) => exact.has(file) || patterns.some(pattern => pattern.test(file))
 }
 
@@ -234,86 +248,36 @@ function declaredEntries(metadata: Metadata) {
 // Limit release notes to the package root. Declared entries and notices win.
 const DEVELOPMENT_DIRECTORY = /(?:^|\/)(?:tests?|browser-test|system-test|__tests__|__mocks__|benchmarks|examples?|\.history)\//
 const DEVELOPMENT_FILE = /^(?:CHANGELOG|HISTORY)\.md$|\.(?:test|spec|bench)\.(?:d\.)?[cm]?[jt]sx?$|\.tsbuildinfo$/
+const SDK_PROJECT_FILE = /^(?:\.github\/|\.(?:eslint|prettier)|\.(?:editorconfig|nvmrc|travis\.yml|jscs\.json)$|CODEOWNERS$|tsconfig(?:\.[^/]+)?\.json$)/
+const THIRD_PARTY_NOTICE = /(?:^|\/)(?:third[-_]party[-_](?:licen[sc]es?|notices?)|[^/]+[-_]licen[sc]e)(?:[./_-]|$)/i
 
-export function bundledLibraryFilePolicy(metadata: Metadata, runtimeFiles?: BundledLibraryRuntimeFiles) {
+export function bundledLibraryFilePolicy(metadata: Metadata, runtimeFiles?: BundledLibraryRuntimeFiles,
+  publishedFiles: readonly string[] = []) {
   let isEntry: ReturnType<typeof declaredEntries> | undefined
+  const runtimeOnly = runtimeFiles?.omitDevelopmentSources === true
+  // Some npm packages ship their only attribution inside the README.
+  const omitDocs = runtimeOnly && publishedFiles.some(file => /^(?:licen[sc]e|copying)(?:[._-].*)?$/i.test(file))
   const omitSource = runtimeFiles?.omitSourceTrees.includes(metadata.name)
+  const nonNode = Object.entries(runtimeFiles?.omitNonNodeFiles ?? {})
+    .flatMap(([name, patterns]) => path.posix.matchesGlob(metadata.name, name) ? patterns : [])
   function mandatory(file: string) {
-    return file === 'package.json' || LICENSE.test(path.posix.basename(file)) || (isEntry ??= declaredEntries(metadata))(file)
+    if (file === 'package.json' || LICENSE.test(path.posix.basename(file))) return true
+    if (runtimeOnly && THIRD_PARTY_NOTICE.test(file)) return true
+    return (isEntry ??= declaredEntries(metadata, runtimeOnly, nonNode.length > 0))(file)
   }
   function omit(file: string) {
+    // Broad wildcard exports can also match declarations. They are never
+    // executable entries. Keep runtime JS under src/ (protobufjs, node-fetch).
+    if (runtimeOnly && /\.d\.[cm]?ts$/i.test(file)) return true
     const drop = DEVELOPMENT_DIRECTORY.test(file) || DEVELOPMENT_FILE.test(file)
+      || (omitDocs && /^(?:(?:.*\/)?README[^/]*\.md|docs?\/.*\.(?:md|html))$/i.test(file))
+      || (runtimeOnly && (/\.[cm]?tsx?$/i.test(file) || SDK_PROJECT_FILE.test(file)))
       || (runtimeFiles?.omitSourceMaps && /\.[cm]?[jt]s\.map$/.test(file))
       || (omitSource && file.startsWith('src/'))
+      || nonNode.some(pattern => path.posix.matchesGlob(file, pattern))
     return drop && !mandatory(file)
   }
   return {mandatory, omit}
-}
-
-/** Only the direct ESM import/default export map is packed. One graph is
- * required for package-level state shared by different public entries. */
-function bundlePublishedEsModules(
-  item: PlannedPackage, lockFile: string, lock: BundledLibraryLock, admit: Admission,
-): readonly AdmittedFile[] {
-  const metadata = item.metadata
-  const unsupported = () => Error('Unsupported bundled ESM exports: ' + item.relative)
-  if (metadata.type !== 'module' || !metadata.exports || typeof metadata.exports !== 'object'
-    || Array.isArray(metadata.exports) || metadata.bin !== undefined || !Object.hasOwn(metadata.exports, '.')) {
-    throw unsupported()
-  }
-  const entries = new Set<string>()
-  for (const [name, conditions] of Object.entries(metadata.exports)) {
-    if ((name !== '.' && !name.startsWith('./')) || name.includes('*') || !conditions
-      || typeof conditions !== 'object' || Object.keys(conditions).length !== 2
-      || !('import' in conditions) || !('default' in conditions)
-      || typeof conditions.import !== 'string' || conditions.default !== conditions.import
-      || !conditions.import.startsWith('./') || !conditions.import.endsWith('.mjs') || conditions.import.includes('*')) {
-      throw unsupported()
-    }
-    entries.add(relativeFile(conditions.import.slice(2)))
-  }
-  if ([metadata.main, metadata.module].some(file => file && !entries.has(file.replace(/^\.\//, '')))) {
-    throw unsupported()
-  }
-
-  const original = new Map(item.files.map(file => [file.path, file]))
-  for (const entry of entries) {
-    if (!original.has(entry)) throw Error('Bundled ESM entry was not admitted: ' + item.relative + '/' + entry)
-  }
-  const esbuild = createRequire(lockFile)('esbuild') as typeof import('esbuild')
-  if (esbuild.version !== '0.24.2' || lock.packages?.['node_modules/esbuild']?.version !== esbuild.version) {
-    throw Error('Bundled ESM compiler differs from its pinned lock')
-  }
-  const outdir = path.join(item.source, '_nexttavern_esm_output')
-  const bundle = esbuild.buildSync({
-    absWorkingDir: item.source, entryPoints: [...entries].map(file => './' + file), outbase: item.source, outdir,
-    bundle: true, splitting: true, format: 'esm', platform: 'neutral', packages: 'external',
-    write: false, metafile: true, tsconfigRaw: {compilerOptions: {}},
-    minifyWhitespace: true, legalComments: 'none',
-    outExtension: {'.js': '.mjs'}, chunkNames: '_chunks/[name]-[hash]',
-    logOverride: {'unsupported-dynamic-import': 'error', 'unsupported-require-call': 'error'},
-  })
-  if (Object.values(bundle.metafile.outputs).some(output => output.imports.some(edge => edge.external))) {
-    throw Error('Bundled ESM graph has an external import: ' + item.relative)
-  }
-  for (const source of Object.keys(bundle.metafile.inputs)) {
-    const file = relativeFile(slash(source))
-    if (!file.endsWith('.mjs') || !original.delete(file)) {
-      throw Error('Bundled ESM input was not admitted: ' + item.relative + '/' + file)
-    }
-  }
-  for (const output of bundle.outputFiles) {
-    const file = relativeFile(slash(path.relative(outdir, output.path)))
-    const bytes = Buffer.from(output.contents)
-    if (original.has(file) || !admit(file, bytes)) {
-      throw Error('Bundled ESM output was not admitted: ' + item.relative + '/' + file)
-    }
-    original.set(file, {path: file, bytes, sha256: digest(bytes)})
-  }
-  for (const entry of entries) {
-    if (!original.has(entry)) throw Error('Bundled ESM output lost its entry path: ' + item.relative + '/' + entry)
-  }
-  return [...original.values()].sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0)
 }
 
 /**
@@ -341,9 +305,20 @@ export function materializeBundledLibraries(options: {
   const lock = inputs.lock
   if (lock.lockfileVersion !== 3 || !lock.packages) throw Error('Bundled libraries require an npm v3 package lock')
   const locked = lock.packages
-  // npm already depends on semver. Use that CLI's own resolver, matching the
-  // publisher's range semantics without adding a public build-tools dependency.
-  const semver = createRequire(npmCli())('semver') as Semver
+  // Match npm's own install decisions. On Linux, native companions sharing os
+  // and cpu can target different libc families, of which npm installs only one.
+  const npmRequire = createRequire(npmCli())
+  const semver = npmRequire('semver') as Semver
+  const {checkPlatform} = npmRequire('npm-install-checks') as {checkPlatform(entry: LockEntry): void}
+  const excludesPlatform = (entry: LockEntry) => {
+    try {
+      checkPlatform(entry)
+      return false
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EBADPLATFORM') return true
+      throw error
+    }
+  }
   const planned = new Map<string, PlannedPackage>()
   const lockKey = (source: string) => 'node_modules/' + slash(path.relative(libraryRoot, source))
 
@@ -372,9 +347,9 @@ export function materializeBundledLibraries(options: {
       throw Error('Bundled library version differs from manifest, lock or requirement: ' + name)
     }
     if (!previous) {
-      for (const key of ['dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', 'os', 'cpu'] as const) {
-        if (stable(metadata[key] ?? (key === 'os' || key === 'cpu' ? [] : {}))
-          !== stable(row[key] ?? (key === 'os' || key === 'cpu' ? [] : {}))) {
+      for (const key of ['dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', 'os', 'cpu', 'libc'] as const) {
+        const empty = key === 'os' || key === 'cpu' || key === 'libc' ? [] : {}
+        if (stable(metadata[key] ?? empty) !== stable(row[key] ?? empty)) {
           throw Error('Bundled library source metadata differs from lock: ' + name + '.' + key)
         }
       }
@@ -471,7 +446,7 @@ export function materializeBundledLibraries(options: {
   for (const item of packages) {
     const input = inputs.packages.get(item.source)!, published = input.published!
     const runtimeFiles = options.runtimeFiles
-    const policy = bundledLibraryFilePolicy(item.metadata, runtimeFiles)
+    const policy = bundledLibraryFilePolicy(item.metadata, runtimeFiles, published.files)
     let admissions = input.admitted.get(options.admit)
     if (!admissions) input.admitted.set(options.admit, admissions = new Map())
     const files: AdmittedFile[] = []
@@ -512,9 +487,6 @@ export function materializeBundledLibraries(options: {
       files.push(admitted)
     }
     item.files = files
-    if (runtimeFiles?.bundleEsModules?.includes(item.metadata.name)) {
-      item.files = bundlePublishedEsModules(item, lockFile, lock, options.admit)
-    }
     if (!item.files.some(file => file.path === 'package.json')) throw Error('Bundled package metadata was not published: ' + item.relative)
     const target = contained(moduleRoot, item.relative)
     for (const file of item.files) {

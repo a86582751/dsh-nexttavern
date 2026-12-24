@@ -22,6 +22,8 @@ interface ProductPackageRecipe {
   packageArtifact:string
   assembly?:string
   vendorRuntimeFiles?:BundledLibraryRuntimeFiles
+  /** Developer trees omitted from the private installation, relative to this package. */
+  installExcludedRoots?:readonly string[]
   immutableGeneration?:string
   resources?:{artifact:string;path:string}[]
 }
@@ -56,13 +58,8 @@ interface ProductRecipe {
     vendorRuntimeFiles?: BundledLibraryRuntimeFiles
     lockArtifact: string
   }
-  /**
-   * Platform targets the product ships native companions for. A vendored
-   * library that declares platform packages (for example koffi's loaders)
-   * must carry one companion per target, so the archive cannot ship a native
-   * dependency that fails to load on a supported platform.
-   */
-  bundlePlatforms?: string[]
+  /** Native companion targets per library. The session lock only loads Koffi on Windows. */
+  bundlePlatforms?: Record<string, readonly string[]>
   /** Unapplied, exact host replacement payloads; never profile dependencies. */
   hostForks?: {name: string; version: string; source: string; target: string}[]
 }
@@ -88,9 +85,22 @@ export interface DevelopmentAssemblyUnit {
   immutableGeneration?:string
   removed?:string[]
   normalizeBundleMetadata?:true
+  installExcludedRoots?:readonly string[]
 }
 export type DevelopmentAssemblyKeys=Record<string,{dependencyKey:string;files:DevelopmentAssemblyFile[]}>
 export type DevelopmentAssemblyInventory=Omit<ReturnType<typeof assembleProduct>,'excludedVendoredFiles'>
+
+/** npm and pnpm walk package.files for file: directories. Include only the
+ * admitted release owners and their private module resolution namespaces. */
+export function componentInstallPaths(inventory: {
+  historicalComponents: readonly {path:string}[]
+  releasedRuntime?: {dependencyNamespaces?: readonly {path:string}[]}
+}) {
+  return [
+    ...inventory.historicalComponents.map(row=>row.path),
+    ...(inventory.releasedRuntime?.dependencyNamespaces??[]).map(row=>row.path),
+  ]
+}
 export interface DevelopmentAssemblyWrite {path:string;sha256:string;bytes:number}
 export type DevelopmentProjectedFiles=Readonly<Record<string,{sha256:string;bytes?:number}>>
 
@@ -138,7 +148,10 @@ export function planDevelopmentAssembly(options:{repo:string;plan:ProductAssembl
     }
     const files=new Map(packageSourceFiles(plan,row).map(file=>[file.target,file.source]))
     const overlay=row.assembly?planOwnedDependencyOverlays({repo,id:row.assembly,plan}):undefined
-    if(overlay)for(const file of overlay.files)if(!files.has(file.target))files.set(file.target,file.source)
+    if(overlay)for(const file of overlay.files) {
+      if(row.installExcludedRoots&&excludedInstallPath(file.target,row.installExcludedRoots))continue
+      if(!files.has(file.target))files.set(file.target,file.source)
+    }
     const rootOwned=bundledLibrariesOf(metadata,plan.product)
     const special=[
       {recipe:plan.product.templateEjsRuntime,module:'tavern-template-ejs-runtime-assets'},
@@ -146,7 +159,8 @@ export function planDevelopmentAssembly(options:{repo:string;plan:ProductAssembl
     const dependencies=ordered(metadata.dependencies??{}).filter(([name])=>!name.startsWith('dsh-nexttavern-'))
     const hasLibraries=dependencies.length>0||Object.keys(rootOwned).length>0
     const dependencyKey=key({dependencies,rootOwned:ordered(rootOwned),vendorRuntimeFiles:row.vendorRuntimeFiles,
-      platforms:hasLibraries?plan.product.bundlePlatforms:undefined,
+      installExcludedRoots:row.installExcludedRoots,
+      platforms:hasLibraries?dependencies.map(([name])=>plan.product.bundlePlatforms?.[name]):undefined,
       shared:hasLibraries?sdkRecipe?.shared?.map(name=>[name,rootLibraries[name]]):undefined,
       pins:hasLibraries?dependencies.map(([name])=>[name,plan.product.bundleLibraries?.[name]]):undefined,
       lock:hasLibraries&&sdkRecipe?lock(sdkRecipe.lockArtifact,Object.fromEntries(dependencies)):undefined,
@@ -155,9 +169,11 @@ export function planDevelopmentAssembly(options:{repo:string;plan:ProductAssembl
       assembly:overlay?{recipe:overlay.assembly,lock:readLock(overlay.lockSource).packages?.['node_modules/'+overlay.assembly.upstreamPackage],
         archive:sourceHash(options.archives[row.assembly!]??(()=>{throw Error('Missing pinned archive: '+row.assembly)})()),
         implementation:implementation('owned-dependency')}:undefined,
-      implementation:hasLibraries?implementation('product-assembly','bundled-library-assembly'):undefined})
+      implementation:hasLibraries?implementation('product-assembly','bundled-library-assembly')
+        :row.installExcludedRoots?implementation('product-assembly'):undefined})
     units.push({id:'package:'+metadata.name,kind:'owned-package',name:metadata.name,version:metadata.version,target,
       packageArtifact:row.packageArtifact,dependencyKey,
+      ...(row.installExcludedRoots?{installExcludedRoots:row.installExcludedRoots}:{}),
       files:[...files].map(([relative,source])=>({source,target:target+'/'+relative})).sort((a,b)=>a.target.localeCompare(b.target)),
       ...(Object.keys(rootOwned).length?{normalizeBundleMetadata:true as const}:{}),
       ...(overlay?{removed:overlay.removed.map(file=>target+'/'+file)}:{})})
@@ -212,6 +228,9 @@ interface Metadata {
   name: string
   version: string
   files?:string[]
+  types?:string
+  exports?:Record<string,string|Record<string,string>>
+  scripts?:Record<string,string>
   license?: string
   dependencies?: Record<string, string>
   optionalDependencies?: Record<string, string>
@@ -228,6 +247,32 @@ const safeRelative = (value: string) => typeof value === 'string' && value !== '
   && !value.includes('\\') && !value.includes(':') && !value.startsWith('/')
   && value.split('/').every(part => part !== '' && part !== '.' && part !== '..')
 
+function excludedInstallPath(file:string,roots:readonly string[]) {
+  const target=file.replace(/^\.\//,'')
+  // A source-free private package also leaves its generated declarations
+  // in the developer tree. Its nested dependencies have their own policy.
+  if(roots.includes('src')&&/^lib\/.*\.d\.[cm]?ts$/.test(target))return true
+  return roots.some(root=>target===root||target.startsWith(root+'/'))
+}
+
+/** Only edit a freshly parsed installation copy. Preserve JS exports such as
+ * ./types and ./client, whose runtime targets are still part of the package. */
+function projectInstalledMetadata(pkg:Metadata,roots:readonly string[]) {
+  const omitted=(file:string)=>excludedInstallPath(file,roots)
+  if(pkg.files)pkg.files=pkg.files.filter(file=>!omitted(file))
+  if(pkg.types&&omitted(pkg.types))delete pkg.types
+  for(const [key,value] of Object.entries(pkg.exports??{})) {
+    if(typeof value==='string') {
+      if(omitted(value))delete pkg.exports![key]
+    }else if(value.types&&omitted(value.types))delete value.types
+  }
+  if(pkg.scripts&&roots.includes('src')) {
+    delete pkg.scripts.bundle
+    delete pkg.scripts.watch
+    if(!Object.keys(pkg.scripts).length)delete pkg.scripts
+  }
+}
+
 function packageSourceFiles(plan:Plan,row:ProductPackageRecipe,maintained=true):{source:string;target:string}[] {
   const artifact=(id:string)=>{
     const found=plan.artifacts.find(item=>item.id===id)
@@ -242,6 +287,11 @@ function packageSourceFiles(plan:Plan,row:ProductPackageRecipe,maintained=true):
     }
   }
   for(const resource of row.resources??[])files.set(resource.path,artifact(resource.artifact).source)
+  // Apply this to destinations, including CSS copied beside loose client modules
+  // for developer checkouts. lib/client.js is a sibling of lib/client/.
+  if(row.installExcludedRoots)for(const target of files.keys()) {
+    if(excludedInstallPath(target,row.installExcludedRoots))files.delete(target)
+  }
   return [...files].map(([target,source])=>({source,target})).sort((a,b)=>a.target.localeCompare(b.target))
 }
 
@@ -370,31 +420,18 @@ export interface ProductPackageAssemblyOptions {
   libraryRoot?: string
   admitVendoredFile?: VendorAdmission
   libraryContext?: BundledLibraryAssemblyContext
+  developmentRoot?:string
   /** Public compiler plans carry the same registered package/source identities. */
   plan?:ProductAssemblyPlan
 }
 
-/**
- * Copy each owned package's ordinary dependencies into its own `node_modules`.
- *
- * A third-party library declared as a shared host peer resolves only when the
- * harness happens to depend on it, which produces a product that cannot start
- * on any profile the harness does not sit above. Carrying the exact pinned
- * bytes instead keeps the product self-contained, and the copy runs before the
- * inventory is taken so those bytes are protected like every other member.
- */
-/**
- * Platform companions one vendored library needs for every declared target.
- * A library without any platform-suffixed optional dependency needs none; a
- * library with one must be complete, otherwise the loaded native module would
- * be missing on the platforms the archive names.
- */
-export function requiredPlatformCompanions(manifest: Metadata, platforms: readonly string[]
+/** A mapped library must declare exactly one companion for every requested target. */
+export function requiredPlatformCompanions(manifest: Pick<Metadata,'name'|'optionalDependencies'>, targets: Record<string, readonly string[]>
 ): {name: string; version: string}[] {
+  const platforms = targets[manifest.name] ?? []
   const optional = manifest.optionalDependencies ?? {}
   const names = Object.keys(optional)
   const matches = (platform: string) => names.filter(name => name.endsWith('-' + platform))
-  if (!platforms.some(platform => matches(platform).length > 0)) return []
   return platforms.map(platform => {
     const found = matches(platform)
     if (found.length !== 1) {
@@ -405,9 +442,10 @@ export function requiredPlatformCompanions(manifest: Metadata, platforms: readon
   })
 }
 
+/** Keep private third-party dependencies beside their owner, independent of host peers. */
 function vendorLibraries(output: string, owner: string, dependencies: Record<string, string>,
   libraryRoot: string | undefined, pinned: Record<string, string>, admit: VendorAdmission | undefined,
-  platforms: readonly string[], runtimeFiles?: BundledLibraryRuntimeFiles) {
+  platforms: Record<string, readonly string[]>, runtimeFiles?: BundledLibraryRuntimeFiles) {
   const libraries = Object.keys(dependencies).filter(name => !name.startsWith('@deepseek-ai/')
     && !name.startsWith('dsh-nexttavern-'))
   const excluded: {library: string; files: number}[] = []
@@ -442,9 +480,10 @@ function vendorLibraries(output: string, owner: string, dependencies: Record<str
         throw Error(`Vendored library differs from its pin: ${copy.library} `
           + `${vendored.version} != ${copy.expected}`)
       }
-      const policy = bundledLibraryFilePolicy(vendored, runtimeFiles)
+      const files = regularPackageFiles(copy.source)
+      const policy = bundledLibraryFilePolicy(vendored, runtimeFiles, files)
       let dropped = 0
-      for (const file of regularPackageFiles(copy.source)) {
+      for (const file of files) {
         const from = path.join(copy.source, file)
         if (policy.omit(file) || !admit(file, fs.readFileSync(from))) {
           dropped += 1
@@ -479,6 +518,7 @@ export function assembleProductPackage(options: ProductPackageAssemblyOptions) {
   const ejsRecipe=templateEjsRuntimeRecipeV1(plan),ejsComponent=ejsRecipe?.packageArtifact===row.packageArtifact
   const source = artifact(row.packageArtifact).source
   const pkg = json<Metadata>(inside(repo, source))
+  if(row.installExcludedRoots)projectInstalledMetadata(pkg,row.installExcludedRoots)
   const product = json<Metadata>(inside(repo, artifact(plan.product.packageArtifact).source))
   if (!/^dsh-nexttavern-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(pkg.name) || pkg.dsh?.bundle !== undefined
     || !historical&&(product.dependencies?.[pkg.name] !== pkg.version
@@ -493,13 +533,26 @@ export function assembleProductPackage(options: ProductPackageAssemblyOptions) {
   if (row.assembly) {
     const archive = options.archives?.[row.assembly]
     if (!archive) throw Error('Missing pinned archive: ' + row.assembly)
-    const result = assembleOwnedDependency({repo, id: row.assembly, archive, output})
+    const roots=row.installExcludedRoots,development=options.developmentRoot
+    // Preserve projected overlay bytes and complete the developer SDK
+    // before filtering the installation or adding private dependencies.
+    const copyDevelopment=(file:string,source:string)=>{
+      if(!development||file.endsWith('.map')||file.startsWith('node_modules/'))return
+      const target=inside(development,file)
+      if(fs.existsSync(target))return
+      fs.mkdirSync(path.dirname(target),{recursive:true})
+      fs.copyFileSync(source,target)
+    }
+    const result = assembleOwnedDependency({repo, id: row.assembly, archive, output,
+      ...(roots?{excludeInstalled:(file:string)=>excludedInstallPath(file,roots)}:{}),
+      ...(development?{copyDevelopment}:{})})
     if (result.name !== pkg.name || result.version !== pkg.version) throw Error('Assembly identity differs from recipe')
   }
   // Historical resources are a complete output map. In particular, maintained
   // vendor/ storage maps to node_modules/ and must not create a second copy.
   for (const file of packageSourceFiles(plan,row,!historical)) {
     const target = inside(output,file.target)
+    if(row.installExcludedRoots&&file.target==='package.json')continue
     fs.mkdirSync(path.dirname(target), {recursive: true})
     fs.copyFileSync(inside(repo,file.source),target)
   }
@@ -523,7 +576,7 @@ export function assembleProductPackage(options: ProductPackageAssemblyOptions) {
     .filter(([name, version]) => !Object.hasOwn(ownedRootLibraries, name) && !ejsComponent
       && !row.immutableGeneration && !shared(name, version)))
   const excludedVendoredFiles = vendorLibraries(output, pkg.name, ordinaryDependencies, options.libraryRoot,
-    plan.product.bundleLibraries ?? {}, options.admitVendoredFile, plan.product.bundlePlatforms ?? [], row.vendorRuntimeFiles)
+    plan.product.bundleLibraries ?? {}, options.admitVendoredFile, plan.product.bundlePlatforms ?? {}, row.vendorRuntimeFiles)
   if(ejsComponent) {
     materializeTavernTemplateEjsRuntimeDependenciesV1({repo,plan,packageRoot:output,
       context:options.libraryContext,libraryRoot:options.libraryRoot??'',
@@ -547,7 +600,7 @@ export function assembleProductPackage(options: ProductPackageAssemblyOptions) {
       ? Object.fromEntries([...Object.entries(delivered), ...sharedLibraries].sort(([a], [b]) => a.localeCompare(b)))
       : delivered
     save(path.join(output, 'package.json'), normalizeBundledLibraryMetadata(pkg, versions))
-  }
+  }else if(row.installExcludedRoots)save(path.join(output,'package.json'),pkg)
   const files = regularPackageFiles(output).sort().map(file => ({path: file,
     sha256: createHash('sha256').update(fs.readFileSync(inside(output, file))).digest('hex')}))
   if(row.immutableGeneration&&createHash('sha256')
@@ -642,29 +695,15 @@ export function assembleProduct(options: {
     }).packages : []
   const packages = owned.map(({pkg, packageArtifact, assembly, publicMetadata}) => {
     const output = inside(moduleRoot, pkg.name)
-    const result = assembleProductPackage({repo, output, packageArtifact, archives: options.archives,
-      libraryContext,
+    let developmentRoot:string|undefined
+    if (assembly && options.includeDevelopmentCopies !== false) {
+      if (!publicMetadata) throw Error('Assembled dependency has no public metadata mapping')
+      developmentRoot = inside(packageRoot, path.posix.dirname(publicMetadata))
+    }
+    return assembleProductPackage({repo, output, packageArtifact, archives: options.archives,
+      libraryContext,...(developmentRoot?{developmentRoot}:{}),
       ...(options.libraryRoot === undefined ? {} : {libraryRoot: options.libraryRoot}),
       ...(options.admitVendoredFile === undefined ? {} : {admitVendoredFile: options.admitVendoredFile})})
-    if (assembly && options.includeDevelopmentCopies !== false) {
-      // The public compiler keeps the maintained SDK overlays at their source
-      // package location. Complete that developer copy with the SAME admitted
-      // upstream files, otherwise its emitted overlays import absent modules.
-      // Existing projected sources keep their public normalization; upstream
-      // maps remain with the exact private SDK, not a different source tree.
-      if (!publicMetadata) throw Error('Assembled dependency has no public metadata mapping')
-      const development = inside(packageRoot, path.posix.dirname(publicMetadata))
-      for (const file of regularPackageFiles(output)) {
-        // Component assembly has already vendored dependencies. The developer
-        // overlay retains its prior upstream-only file boundary.
-        if (file.startsWith('node_modules/')) continue
-        const target = inside(development, file)
-        if (file.endsWith('.map') || fs.existsSync(target)) continue
-        fs.mkdirSync(path.dirname(target), {recursive: true})
-        fs.copyFileSync(inside(output, file), target)
-      }
-    }
-    return result
   })
   // The activation layers travel in the same inventory as the compatibility
   // packages: the profile later pins these exact bytes and lists the name in
@@ -714,12 +753,11 @@ export function assembleProduct(options: {
   const excludedVendoredFiles = packages.flatMap(row => row.excludedVendoredFiles
     .map(item => ({package: row.name, ...item})))
   if(inventory.historicalComponents.length) {
-    metadata.files=[...new Set([...metadata.files??[],
-      ...inventory.historicalComponents.map(row=>row.path.split('/')[0]!)])]
+    metadata.files=[...new Set([...metadata.files??[],...componentInstallPaths(inventory)])]
   }
   save(path.join(packageRoot,'package.json'),normalizeBundledLibraryMetadata(metadata,
     topLevelBundledLibraryVersions(bundledLibraries)))
-  save(path.join(packageRoot, 'nexttavern.dependencies.json'), inventory)
+  fs.writeFileSync(path.join(packageRoot, 'nexttavern.dependencies.json'), JSON.stringify(inventory) + '\n')
   fs.copyFileSync(inside(repo, artifact(plan.product.patchArtifact).source), path.join(packageRoot, 'cordis.patch.json'))
   return {...inventory, excludedVendoredFiles}
 }
@@ -793,12 +831,15 @@ export function applyDevelopmentAssembly(options:{
         continue
       }
       let bytes=fs.readFileSync(inside(repo,file.source))
-      if(unit.normalizeBundleMetadata&&file.target===unit.target+'/package.json') {
-        // A stable dependency key reuses the actual prior closure. Reading its
-        // one owned metadata file cannot traverse or re-admit SDK entities.
-        const delivered=json<Metadata>(inside(options.packageRoot,file.target))
-        bytes=Buffer.from(JSON.stringify(normalizeBundledLibraryMetadata(JSON.parse(bytes.toString('utf8')) as Metadata,
-          delivered.dependencies??{}),null,2)+'\n')
+      if((unit.installExcludedRoots||unit.normalizeBundleMetadata)&&relative==='package.json') {
+        let pkg=JSON.parse(bytes.toString('utf8')) as Metadata
+        if(unit.installExcludedRoots)projectInstalledMetadata(pkg,unit.installExcludedRoots)
+        if(unit.normalizeBundleMetadata) {
+          // Reuse the prior SDK closure on a stable dependency key.
+          const delivered=json<Metadata>(inside(options.packageRoot,file.target))
+          pkg=normalizeBundledLibraryMetadata(pkg,delivered.dependencies??{})
+        }
+        bytes=Buffer.from(JSON.stringify(pkg,null,2)+'\n')
       }
       const sha256=createHash('sha256').update(bytes).digest('hex')
       options.write(file.target,bytes)

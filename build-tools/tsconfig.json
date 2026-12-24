@@ -49,35 +49,8 @@
       "dsh-nexttavern-mvu-schema-runtime-v4-update-batch-v1/*": [
         "../development/mvu-schema-runtime-v4-update-batch-v1/src/*.ts"
       ],
-      "dsh-nexttavern-mvu-schema-runtime-v4-policy": [
-        "../compat/mvu-schema-runtime-v4-policy/src/index.ts"
-      ],
-      "dsh-nexttavern-mvu-schema-runtime-v4-policy-init-chat-v1": [
-        "../compat/mvu-schema-runtime-v4-policy-init-chat-v1/src/index.ts"
-      ],
-      "dsh-nexttavern-mvu-schema-runtime-v4-policy-save-next-v1": [
-        "../compat/mvu-schema-runtime-v4-policy-save-next-v1/src/index.ts"
-      ],
-      "dsh-nexttavern-mvu-schema-runtime-v4-policy-save-joins-v1": [
-        "../compat/mvu-schema-runtime-v4-policy-save-joins-v1/src/index.ts"
-      ],
-      "dsh-nexttavern-mvu-schema-runtime-v4-policy-save-facts-v1": [
-        "../compat/mvu-schema-runtime-v4-policy-save-facts-v1/src/index.ts"
-      ],
-      "dsh-nexttavern-mvu-schema-runtime-v4-policy-save-step-facts-v1": [
-        "../compat/mvu-schema-runtime-v4-policy-save-step-facts-v1/src/index.ts"
-      ],
       "parse5": [
         "./node_modules/parse5/dist/index.d.ts"
-      ],
-      "dsh-nexttavern-mvu-schema-runtime-v4-policy-save-continuous-v1": [
-        "../compat/mvu-schema-runtime-v4-policy-save-continuous-v1/src/index.ts"
-      ],
-      "dsh-nexttavern-mvu-schema-runtime-v4-policy-save-codec-v1": [
-        "../compat/mvu-schema-runtime-v4-policy-save-codec-v1/src/index.ts"
-      ],
-      "dsh-nexttavern-mvu-schema-runtime-v4-policy-save-material-owner-v1": [
-        "../compat/mvu-schema-runtime-v4-policy-save-material-owner-v1/src/index.ts"
       ],
       "dsh-nexttavern-anydoc/*": [
         "../development/anydoc/src/*.ts"

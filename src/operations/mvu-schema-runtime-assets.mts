@@ -26,7 +26,7 @@ interface MvuSchemaRuntimeGuestOutputs {
 }
 export type MvuSchemaRuntimeGuestRecipe=MvuSchemaRuntimeGuestOutputs & (
   |{kind:'zod'|'lodash';packageAlias:string}
-  |{kind:'mvu-196';packageName:string;entryArtifact:string;licenseArtifacts:readonly string[]})
+  |{kind:'mvu-201';packageName:string;entryArtifact:string;licenseArtifacts:readonly string[]})
 
 export interface MvuSchemaRuntimeAssetRecipe {
   schemaVersion:1
@@ -138,10 +138,10 @@ export async function buildMvuSchemaRuntimeAssets(options:{
   if(recipe.guests.length!==3||new Set(recipe.guests.map(row=>row.kind)).size!==3)throw Error('SCHEMA_ASSET_GUESTS_INVALID')
   const guests:SchemaRuntimeGuest[]=[]
   for(const row of recipe.guests) {
-    if(row.kind==='mvu-196') {
-      if(row.packageName!=='nexttavern-mvu-196-core'||row.version!=='0.196.0-d03b7dc8'
-        ||row.globalName!=='NextTavernMvu196'||row.output!=='assets/mvu-196.js'
-        ||row.licenseOutput!=='assets/LICENSE.mvu-196'||!row.licenseArtifacts.length)throw Error('SCHEMA_ASSET_GUEST_INVALID')
+    if(row.kind==='mvu-201') {
+      if(row.packageName!=='nexttavern-mvu-201-core'||row.version!=='0.201.0-008f1551'
+        ||row.globalName!=='NextTavernMvu201'||row.output!=='assets/mvu.js'
+        ||row.licenseOutput!=='assets/LICENSE.mvu'||!row.licenseArtifacts.length)throw Error('SCHEMA_ASSET_GUEST_INVALID')
       for(const [name,version] of Object.entries({json5:'2.2.3',jsonrepair:'3.13.2',klona:'2.0.6',mathjs:'12.4.1',yaml:'2.9.1'})) {
         const metadata=JSON.parse(fs.readFileSync(inside(libraryRoot,name+'/package.json'),'utf8'))
         if(metadata.name!==name||metadata.version!==version||lock.packages?.['node_modules/'+name]?.version!==version)
