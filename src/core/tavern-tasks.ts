@@ -145,6 +145,15 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
     const rows=sessionRecords(session,(_,row)=>selected(row.workflowId))
     return [...rows].filter(job=>selected(taskObject(job.source)?.workflowId))
   }
+  // During interrupted admission the durable job can precede its binding.
+  // Read only its frozen input, without cloning other tasks' prompts.
+  function pendingSchemaMaintenance(session:S,basisSha256:string) {
+    for(const [,value] of activityRows(session.id,'tavern_job__')) {
+      const job=executableTask(value)
+      if(job?.sessionId===session.id&&job.kind==='schema-maintenance'&&!terminal.has(job.status)
+        &&taskObject(taskObject(job.source)?.schemaMaintenance)?.basisSha256===basisSha256)return job
+    }
+  }
   function completedStatus(session:S,input:{user:string},fixedHash:string) {
     // Length only rules out unrelated jobs. The original id, including
     // source, system and generation, still decides every hit.
@@ -1005,7 +1014,8 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
     }
     return {task:assertCurrent(),assertCurrent}
   }
-  return {list,jobRows,completedStatus,recentBackgroundJobs,request,submit,holdBatch,resolveRegisteredCardImport,telemetryRecords,
+  return {list,jobRows,completedStatus,pendingSchemaMaintenance,recentBackgroundJobs,request,submit,
+    holdBatch,resolveRegisteredCardImport,telemetryRecords,
     async recordAuthorGenerationEffects(session:S,id:string,generation:string,
       progress:import('dsh-nexttavern-session-format').AuthorGenerationEffectsProgressV1,
       terminalRef?:import('dsh-nexttavern-session-format').AuthorGenerationEffectsRefV1) {

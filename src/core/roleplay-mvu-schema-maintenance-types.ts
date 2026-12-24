@@ -3,6 +3,7 @@
 import {recordSha256} from './roleplay-data.js'
 import {taskHash} from './tavern-task-primitives.js'
 import {normalizeStatusOption} from './roleplay-status-presentation.js'
+import {mvuCommandPathFromPointer} from './roleplay-mvu-update-v2.js'
 import {assertMvu196CommandsV1} from './tavern-mvu-update-protocol-v1.js'
 import type {AuthorNativeMvuCommandInfo} from './author-native-mvu-hook-types.js'
 import type {SchemaJournalRef} from './roleplay-mvu-schema-journal.js'
@@ -102,7 +103,8 @@ function exact(value:unknown,required:readonly string[],optional:readonly string
 }
 /** The Task boundary owns proposal DATA and usable options. The one fixed
  * updater owns argument evaluation, operation semantics and schema acceptance. */
-export function normalizeMvuSchemaMaintenanceResultV1(raw:unknown,candidateKind:'parsed'|'no-update'):MvuSchemaMaintenanceResultV1 {
+export function normalizeMvuSchemaMaintenanceResultV1(raw:unknown,candidateKind:'parsed'|'no-update',
+  rawArguments=false):MvuSchemaMaintenanceResultV1 {
   if(!object(raw)||raw.schemaVersion!==1)throw Error('SCHEMA_MAINTENANCE_RESULT_INVALID')
   // Decisions are optional UI. The variable proposal still goes through the
   // fixed updater and cannot be accepted on the strength of any option.
@@ -117,14 +119,26 @@ export function normalizeMvuSchemaMaintenanceResultV1(raw:unknown,candidateKind:
     return {schemaVersion:1,variableCandidate:{kind:'unchanged'},options}
   }
   if(proposal.kind!=='commands')throw Error('SCHEMA_MAINTENANCE_CANDIDATE_INVALID')
-  // Match the fixed MVU parser's command shape before author hooks see it.
-  // Retain argument expressions and encode typed Task JSON as literals.
-  const commands=Array.isArray(proposal.commands)?proposal.commands.map(command=>
-    object(command)&&Array.isArray(command.args)
-      ?{type:command.type,full_match:command.full_match,
-        args:command.args.map(arg=>typeof arg==='string'?arg:JSON.stringify(arg)),
-        reason:Object.hasOwn(command,'reason')?command.reason:''}
-      :command):proposal.commands
+  // A Task supplies typed JSON, as in an upstream JSON Patch. Generate both
+  // command fields from one source so a literal cannot become a math range.
+  const commands=Array.isArray(proposal.commands)?proposal.commands.map(command=>{
+    if(!object(command)||!Array.isArray(command.args))return command
+    const {type,reason=''}=command
+    const first=command.args[0]
+    const pointer=!rawArguments&&typeof first==='string'&&first.startsWith('/')
+    const path=pointer?mvuCommandPathFromPointer(first):first
+    const args=command.args.map((value,index,all)=>{
+      if(rawArguments&&typeof value==='string')return value
+      if(index===0)return JSON.stringify(path)
+      if(index===all.length-1&&command.expression===true&&typeof value==='string')return value
+      return JSON.stringify(value)
+    })
+    const full_match=rawArguments?command.full_match:`_.${type}(${args.join(',')});`
+    // The fixed updater receives an unquoted path. Its JSON Patch marker
+    // prevents a second pathFix pass from splitting literal dots in keys.
+    if(args.length)args[0]=path
+    return {type,full_match,args,reason:pointer?'json_patch':reason}
+  }):proposal.commands
   assertMvu196CommandsV1(commands)
   if(!commands.length)throw Error('SCHEMA_MAINTENANCE_COMMANDS_EMPTY')
   return {schemaVersion:1,variableCandidate:{kind:'commands',commands},options}

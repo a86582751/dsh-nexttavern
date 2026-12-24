@@ -644,6 +644,12 @@ export function parseMvuUpdateV2(narrative:string,options?:MvuUpdateParseOptions
   return parseMvuUpdateRegionV2(narrative,options).candidate
 }
 
+/** Keep each JSON Pointer segment literal, including dots and brackets in a key. */
+export function mvuCommandPathFromPointer(pointer:string):string {
+  return pointer?pointer.slice(1).split('/').map(key=>
+    '['+JSON.stringify(key.replace(/~1/g,'/').replace(/~0/g,'~'))+']').join(''):''
+}
+
 /** Public callback DATA is sliced from the parser's original literal spans.
  * Pointer-to-path conversion is the explicit JSONPatch adapter, not a guess
  * about how an author originally spelled a legacy command. */
@@ -651,8 +657,6 @@ export function mvuCommandInfos(narrative:string,syntax:MvuCommandSyntaxCaptureV
   operations:readonly MvuUpdateOperationV2[]):AuthorNativeMvuCommandInfo[] {
   if(!operations.length)return []
   if(!syntax||syntax.commands.length!==operations.length)throw Error('MVU_COMMAND_TOKENS_UNAVAILABLE')
-  const path=(pointer:string)=>pointer?pointer.slice(1).split('/').map(key=>
-    '['+JSON.stringify(key.replace(/~1/g,'/').replace(/~0/g,'~'))+']').join(''):''
   return syntax.commands.map(command=>{
     const full_match=narrative.slice(command.start,command.end)
     if(command.kind==='legacy') {
@@ -662,14 +666,14 @@ export function mvuCommandInfos(narrative:string,syntax:MvuCommandSyntaxCaptureV
         args:command.args.map(span=>narrative.slice(span.start,span.end)),
         reason:command.reason?narrative.slice(command.reason.start,command.reason.end).trim():''}
     }
-    const target=path(command.path!),value=command.args[0],literal=value?narrative.slice(value.start,value.end):''
+    const target=mvuCommandPathFromPointer(command.path!),value=command.args[0],literal=value?narrative.slice(value.start,value.end):''
     if(command.type==='replace')return {type:'set',full_match,args:[target,literal],reason:'json_patch'}
     if(command.type==='delta')return {type:'add',full_match,args:[target,literal],reason:'json_patch'}
     if(command.type==='remove')return {type:'delete',full_match,args:[target],reason:'json_patch'}
-    if(command.type==='move')return {type:'move',full_match,args:[path(command.from!),target],reason:'json_patch'}
+    if(command.type==='move')return {type:'move',full_match,args:[mvuCommandPathFromPointer(command.from!),target],reason:'json_patch'}
     if((command.type==='add'||command.type==='insert')&&command.path) {
       const segments=command.path.slice(1).split('/'),last=segments.pop()!.replace(/~1/g,'/').replace(/~0/g,'~')
-      return {type:'insert',full_match,args:[path(segments.length?'/'+segments.join('/'):''),
+      return {type:'insert',full_match,args:[mvuCommandPathFromPointer(segments.length?'/'+segments.join('/'):''),
         /^\d+$/.test(last)?last:JSON.stringify(last),literal],reason:'json_patch'}
     }
     throw Error('MVU_COMMAND_INFO_UNSUPPORTED')
