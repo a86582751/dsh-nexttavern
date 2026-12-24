@@ -170,8 +170,11 @@ export async function buildMvuSchemaRuntimeAssets(options:{
       const code=result.outputFiles[0]!.contents
       // The manifest supplies the actual upstream and transitive declarations,
       // including Apache/ISC notices. Artifact IDs keep projected bytes stable.
-      const license=row.licenseArtifacts.map(id=>
-        `===== ${id} =====\n${fs.readFileSync(artifact(id),'utf8').trimEnd()}\n`).join('\n')
+      // A vendor notice may still have CRLF before Git normalizes its source.
+      const license=row.licenseArtifacts.map(id=>{
+        const notice=fs.readFileSync(artifact(id),'utf8').replaceAll('\r\n','\n').trimEnd()
+        return `===== ${id} =====\n${notice}\n`
+      }).join('\n')
       add(row.output,code);add(row.licenseOutput,license)
       guests.push({kind:row.kind,packageName:row.packageName,version:row.version,globalName:row.globalName,
         path:row.output,sha256:schemaAssetSha(code),licensePath:row.licenseOutput})
