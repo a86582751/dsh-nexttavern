@@ -23,16 +23,13 @@
     "NOTICE.md"
   ],
   "license": "MIT",
-  "dependencies": {
+  "optionalDependencies": {
     "@firecrawl/anydoc": "0.2.5"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-fs": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-agent": ">=0.2.2-rc.5"
-  },
-  "bundleDependencies": [
-    "@firecrawl/anydoc"
-  ]
+    "@deepseek-ai/cordis": "^4.2.1",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-fs": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.5"
+  }
 }

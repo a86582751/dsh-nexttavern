@@ -3,9 +3,13 @@
 `dsh-nexttavern-anydoc@0.1.0-nexttavern.5` is based on
 [beancookie/dsh-plugin-anydoc 0.1.0](https://github.com/beancookie/dsh-plugin-anydoc/tree/3af159ed06f62f3d2c61ab21c6a2475c71efbfa4).
 The upstream plugin declares MIT in its README. The local `LICENSE` carries
-those MIT terms. The 0.3 package targets Harness `>=0.2.2-rc.5`.
+those MIT terms. The 0.3 candidate targets Harness `>=0.3.0-rc.5`.
 
-The separate `@firecrawl/anydoc@0.2.5` parser and its platform-native bindings
+The package manager selects the optional `@firecrawl/anydoc@0.2.5` parser
+and binding at installation. Document conversion runs locally. Missing native
+bindings leave UTF-8 text and Markdown reading available.
+
+The parser and its platform-native bindings
 are copyright (c) 2026 Sideguide Technologies Inc. under MIT. The installed
 plugin includes the complete terms in `LICENSE.firecrawl-anydoc`.
 The source tag and npm engine package share commit

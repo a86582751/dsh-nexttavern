@@ -1,5 +1,5 @@
 import type {FileSystem} from '@deepseek-ai/dsh-fs'
-import {formatFromExtension, toMarkdownBytes, type Format} from '@firecrawl/anydoc'
+import type {Format, toMarkdownBytes} from '@firecrawl/anydoc'
 import {dshNormalizeMarkdown} from './normalize-markdown.js'
 
 const MAX_INPUT_BYTES = 64 * 1024 * 1024
@@ -12,14 +12,36 @@ interface CachedDocument {
   markdown: string
 }
 
-/** Read the complete frozen DOCX upload without creating a file or preview.
- * The caller retains original bytes for download; Markdown is working text. */
-export async function docxBytesToMarkdown(bytes:Uint8Array,convert=toMarkdownBytes):Promise<string> {
-  return dshNormalizeMarkdown(await convert(Buffer.from(bytes),formatFromExtension('docx')))
+// The package loads its native binding on import. Keep text reads and preset
+// activation independent of it, and preserve the converter's own error codes.
+async function loadParser() {
+  try {
+    return await import('@firecrawl/anydoc')
+  } catch (cause) {
+    throw new Error(`无法加载 AnyDoc 本地解析器（${process.platform}/${process.arch}）。`
+      + '请在受支持的平台上安装匹配的原生依赖并重启，或将文档另存为 UTF-8 TXT 或 Markdown 文件。', {cause})
+  }
+}
+
+async function convertedMarkdown(bytes: Uint8Array, format: string | undefined, convert?: typeof toMarkdownBytes, extension = '') {
+  let resolved = format as Format | null | undefined
+  if (!convert || resolved === undefined) {
+    const parser = await loadParser()
+    convert ??= parser.toMarkdownBytes
+    resolved ??= parser.formatFromExtension(extension)
+  }
+  return dshNormalizeMarkdown(await convert(bytes, resolved))
+}
+
+/** Extract the complete DOCX without a preview or the tool's paging limit. */
+export function docxBytesToMarkdown(bytes: Uint8Array, convert?: typeof toMarkdownBytes): Promise<string> {
+  // Only the upload path retains an original for download. The file reader
+  // already owns the single-use bytes returned by its filesystem provider.
+  return convertedMarkdown(Buffer.from(bytes), 'docx', convert)
 }
 
 /** One preset's bounded cache, separated again by actual filesystem provider. */
-export function createDocumentReader(convert = toMarkdownBytes) {
+export function createDocumentReader(convert?: typeof toMarkdownBytes) {
   let caches = new WeakMap<object, Map<string, CachedDocument>>()
 
   async function read(fs: FileSystem, filePath: string, format: string | undefined,
@@ -43,11 +65,9 @@ export function createDocumentReader(convert = toMarkdownBytes) {
     const extension = /\.([^./\\]+)$/.exec(filePath)?.[1]?.toLowerCase()
     const textOnly = ['txt', 'md', 'markdown'].includes(format ?? extension ?? '')
     const bytes = await fs.readBytes(target, signal, MAX_INPUT_BYTES)
-    const resolvedFormat=textOnly?undefined:((format as Format | undefined)??formatFromExtension(extension ?? ''))
     const markdown = textOnly
       ? new TextDecoder('utf-8', {fatal: true}).decode(bytes)
-      : resolvedFormat==='docx'?await docxBytesToMarkdown(bytes,convert)
-      : dshNormalizeMarkdown(await convert(bytes,resolvedFormat))
+      : await convertedMarkdown(bytes, format, convert, extension)
     signal.throwIfAborted()
     if (!markdown.trim()) throw Error('文档没有可读取的文本')
     // Do not cache a mixture of versions if the source changed during conversion.
