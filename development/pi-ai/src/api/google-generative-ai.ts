@@ -2,20 +2,20 @@ import {
 	type GenerateContentConfig,
 	type GenerateContentParameters,
 	GoogleGenAI,
-	type HttpRetryOptions,
+	type HttpOptions,
 	type ThinkingConfig,
 } from "@google/genai";
 import { calculateCost, clampThinkingLevel } from "../models.js";
 import type {
 	Api,
 	AssistantMessage,
+	FetchFunction,
 	Model,
 	ProviderHeaders,
 	SimpleStreamOptions,
 	StreamFunction,
 	StreamOptions,
 	TextContent,
-	ThinkingBudgets,
 	ThinkingContent,
 	ToolCall,
 	TranscriptContext,
@@ -23,15 +23,17 @@ import type {
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { providerHeadersToRecord } from "../utils/headers.js";
-import { getPiUserAgent } from "../utils/pi-user-agent.js";
+import { type ClientIdentity, getIdentityHeaders } from "../utils/identity.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { getSystemMessageText } from "../utils/text.js";
 import { collapseSystemMessages, getCurrentTools, getInitialSystemMessage } from "../utils/transcript.js";
-import type { GoogleApiThinkingLevel, ResolvedGoogleThinkingLevel } from "./google-shared.js";
+import type { GoogleApiThinkingLevel } from "./google-shared.js";
 import {
 	convertMessages,
 	convertTools,
+	formatGooglePromptBlockError,
 	getDisabledGoogleThinkingConfig,
+	getGoogleBudget,
 	isThinkingPart,
 	mapStopReason,
 	resolveGoogleFunctionCallingMode,
@@ -97,7 +99,7 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			if (!apiKey) {
 				throw new Error(`No API key for provider: ${model.provider}`);
 			}
-			const client = createClient(model, apiKey, options?.headers, options?.fetch);
+			const client = createClient(model, apiKey, options?.headers, options?.identity, options?.fetch);
 			let params = buildParams(model, normalizedContext, options);
 			const nextParams = await options?.onPayload?.(params, model);
 			if (nextParams !== undefined) {
@@ -106,14 +108,24 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			params.config ??= {};
 			const signal = params.config.abortSignal ?? options?.signal;
 			params.config.abortSignal = signal ? AbortSignal.any([signal, transport.signal]) : transport.signal;
-			const googleStream = await retryGoogleRequest(() => client.models.generateContentStream(params), options);
+			const googleStream = await retryGoogleRequest(
+				() => client.models.generateContentStream(params),
+				model,
+				options,
+			);
 
 			stream.push({ type: "start", partial: output });
 			let currentBlock: TextContent | ThinkingContent | null = null;
+			let receivedChunkCount = 0;
+			let promptBlockError: string | undefined;
 			const blocks = output.content;
 			const blockIndex = () => blocks.length - 1;
 			for await (const chunk of googleStream) {
 				await options?.onProviderStreamEvent?.(chunk, model);
+				receivedChunkCount++;
+				if (chunk.promptFeedback?.blockReason) {
+					promptBlockError ??= formatGooglePromptBlockError("Google", chunk.promptFeedback);
+				}
 				// @google/genai documents GenerateContentResponse.responseId as an output-only field
 				// used to identify each response. Keep the first non-empty one from the stream.
 				output.responseId ||= chunk.responseId;
@@ -285,7 +297,11 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			}
 
 			if (output.stopReason === "pending") {
-				throw new Error("Google stream ended without a finish reason");
+				if (promptBlockError) throw new Error(promptBlockError);
+				const chunkLabel = receivedChunkCount === 1 ? "chunk" : "chunks";
+				throw new Error(
+					`Google stream ended without a finish reason after receiving ${receivedChunkCount} ${chunkLabel}`,
+				);
 			}
 			if (output.stopReason === "aborted" || output.stopReason === "error") {
 				const errorMessage = output.rawStopReason
@@ -297,12 +313,6 @@ export const stream: StreamFunction<"google-generative-ai", GoogleOptions> = (
 			stream.push({ type: "done", reason: output.stopReason, message: output });
 			stream.end();
 		} catch (error) {
-			// Remove internal index property used during streaming
-			for (const block of output.content) {
-				if ("index" in block) {
-					delete (block as { index?: number }).index;
-				}
-			}
 			output.stopReason = options?.signal?.aborted ? "aborted" : "error";
 			output.errorMessage = formatProviderError(normalizeProviderError(error));
 			stream.push({ type: "error", reason: output.stopReason, error: output });
@@ -368,49 +378,22 @@ function createClient(
 	model: Model<"google-generative-ai">,
 	apiKey?: string,
 	optionsHeaders?: ProviderHeaders,
-	customFetch?: typeof fetch,
+	identity?: ClientIdentity,
+	fetch?: FetchFunction,
 ): GoogleGenAI {
-	const httpOptions: { baseUrl?: string; apiVersion?: string; headers?: Record<string, string> } = {};
+	// Always pass fetch: without one, @google/genai adds a per-request dispatcher that disables
+	// undici's header and body timeouts, bypassing the idle timeouts of the global dispatcher.
+	const httpOptions: HttpOptions = { fetch: fetch ?? globalThis.fetch };
 	if (model.baseUrl) {
 		httpOptions.baseUrl = model.baseUrl;
 		httpOptions.apiVersion = ""; // baseUrl already includes version path, don't append
 	}
-	const headers = providerHeadersToRecord({ "User-Agent": getPiUserAgent(), ...model.headers, ...optionsHeaders });
+	const headers = providerHeadersToRecord(getIdentityHeaders(model, identity), model.headers, optionsHeaders);
 	if (headers) {
 		httpOptions.headers = headers;
 	}
 
-	const client = new GoogleGenAI({
-		apiKey,
-		httpOptions: Object.keys(httpOptions).length > 0 ? httpOptions : undefined,
-	});
-	// GenAI 2.21.0 has no Models fetch option. Use its instance HTTP
-	// boundary to preserve the routed fetch and the SDK's request/stream conversion.
-	const { apiClient } = client as unknown as {
-		apiClient: {
-			apiCall(
-				url: string,
-				init: RequestInit & { headers: Headers },
-				retryOptions?: HttpRetryOptions,
-				timeout?: number,
-				signal?: AbortSignal,
-			): Promise<Response>;
-		};
-	};
-	const call = apiClient.apiCall.bind(apiClient);
-	apiClient.apiCall = (url, init, retryOptions, timeout, signal) => {
-		// Routed Authorization owns authentication when present. The SDK
-		// automatically adds x-goog-api-key even when Authorization is set.
-		if (init.headers.has("authorization")) init.headers.delete("x-goog-api-key");
-		if (!customFetch) return call(url, init, retryOptions, timeout, signal);
-		if (timeout && timeout > 0) {
-			const deadline = AbortSignal.timeout(timeout);
-			signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-		}
-		// retryGoogleRequest owns retries for the selected transport.
-		return customFetch(url, { ...init, signal });
-	};
-	return client;
+	return new GoogleGenAI({ apiKey, httpOptions });
 }
 
 function buildParams(
@@ -434,7 +417,7 @@ function buildParams(
 	if (options.frequencyPenalty !== undefined) generationConfig.frequencyPenalty = options.frequencyPenalty;
 	if (options.presencePenalty !== undefined) generationConfig.presencePenalty = options.presencePenalty;
 
-	const supportsStrictMode = supportsGoogleStrictToolSampling(model.id);
+	const supportsStrictMode = supportsGoogleStrictToolSampling(model);
 	const functionCallingMode =
 		currentTools.length > 0
 			? resolveGoogleFunctionCallingMode(currentTools, options.toolChoice, supportsStrictMode)
@@ -449,6 +432,9 @@ function buildParams(
 		...(functionCallingMode !== undefined && {
 			toolConfig: { functionCallingConfig: { mode: functionCallingMode } },
 		}),
+		// Off for now, until we have evaluated the implications of the SDK's automatic continuation
+		// (extra requests and stream resumes inside the SDK). A CONTINUATION finish ends the turn as "length".
+		automaticContinuation: false,
 	};
 
 	if (options.thinking?.enabled && model.reasoning) {
@@ -477,46 +463,4 @@ function buildParams(
 	};
 
 	return params;
-}
-
-function getGoogleBudget(
-	model: Model<"google-generative-ai">,
-	level: ResolvedGoogleThinkingLevel,
-	customBudgets?: ThinkingBudgets,
-): number {
-	if (customBudgets?.[level] !== undefined) {
-		return customBudgets[level]!;
-	}
-
-	if (model.id.includes("2.5-pro")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
-			minimal: 128,
-			low: 2048,
-			medium: 8192,
-			high: 32768,
-		};
-		return budgets[level];
-	}
-
-	if (model.id.includes("2.5-flash-lite")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
-			minimal: 512,
-			low: 2048,
-			medium: 8192,
-			high: 24576,
-		};
-		return budgets[level];
-	}
-
-	if (model.id.includes("2.5-flash")) {
-		const budgets: Record<ResolvedGoogleThinkingLevel, number> = {
-			minimal: 128,
-			low: 2048,
-			medium: 8192,
-			high: 24576,
-		};
-		return budgets[level];
-	}
-
-	return -1;
 }

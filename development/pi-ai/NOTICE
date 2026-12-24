@@ -1,8 +1,8 @@
 NextTavern pi-ai compatibility source and development candidate
 
 Published v0.3.0-rc.2 bundles pi-ai 0.85.1. The current, unpublished runtime
-candidate uses @earendil-works/pi-ai 1.3.0 from the exact npm tar whose SHA-256
-is 5343e1639bf343bdc3344df3ad6c31c05a50b68bad07ac6bce10890d4b6b8a61.
+candidate uses @earendil-works/pi-ai 1.9.0 from the exact npm tar whose SHA-256
+is dc9c4beb852d9b97cc99a53c9950d6f7d353e30cb2bc55de8690180af66b0b5c.
 
 Upstream: https://github.com/earendil-works/pi (packages/ai).
 Original author and copyright: Mario Zechner; original MIT terms are retained
@@ -12,9 +12,9 @@ NextTavern, not published or endorsed by the upstream author.
 Formal compatibility fork: https://github.com/a86582751/pi
 Published RC2 upstream base: d981de1229ef899957bbe968bc8dcda02a21f477 (v0.85.1)
 
-Harness rc.5 patch input SHA-256: 4e1c90fd00aea42989664504668633033c1962e53c07860901edb4f72d843765.
-Tag: dsh-v0.2.2-rc.5, commit 9c2670d3bce5275e0d1610272958121af87787bb.
-Eight original TypeScript sources were recovered from the 1.3.0 tar source maps.
+Harness rc.5 patch input SHA-256: ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da.
+Tag: dsh-v0.3.0-rc.5, commit 42235f1263a2e7bd2e07617d27f498dcbb77a261.
+Five original TypeScript sources were recovered from the 1.9.0 tar source maps.
 
 Maintained overlays handle terminal events for Google, OpenAI
 Completions/Responses and Anthropic. The adapter owns request cancellation,

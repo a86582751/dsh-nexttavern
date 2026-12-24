@@ -42,7 +42,7 @@ function emptyPiUsage() {
  * @param requestedModel - request identity stored in the assistant source; defaults to the native model.
  * @returns the versioned lossless-JSON replay projection.
  */
-export function toPiReplayState(message, requestedModel = message.model) {
+export function toPiReplayState(message, requestedModel = message.model, prefixDigest) {
     const responseModel = message.api === 'anthropic-messages' && message.model !== requestedModel
         ? message.model : message.responseModel;
     const response = {
@@ -55,6 +55,7 @@ export function toPiReplayState(message, requestedModel = message.model) {
         ...message.responseId === undefined ? {} : { responseId: message.responseId },
         ...message.providerThinkingLevel === undefined ? {} : { providerThinkingLevel: message.providerThinkingLevel },
         stopReason: message.stopReason,
+        ...prefixDigest === undefined ? {} : { prefixDigest },
     };
     return {
         response,
@@ -112,6 +113,8 @@ function readReplayState(value) {
         return invalidReplay('responseId must be a string');
     if (response['providerThinkingLevel'] !== undefined && typeof response['providerThinkingLevel'] !== 'string')
         return invalidReplay('providerThinkingLevel must be a string');
+    if (response['prefixDigest'] !== undefined && typeof response['prefixDigest'] !== 'string')
+        return invalidReplay('prefixDigest must be a string');
     const blocks = envelope['blocks'];
     if (!Array.isArray(blocks))
         return invalidReplay('blocks must be an array');
@@ -230,7 +233,7 @@ function foreignAssistant(message) {
     };
 }
 /** Recombine durable Harness content with validated pi-ai replay metadata. */
-function replayedAssistant(message, source, rawState) {
+function replayedAssistant(message, source, rawState, prefixDigests) {
     const state = messageReplayState(message.content, { ...source, replayState: rawState });
     if (state.response.provider !== source.provider)
         return invalidReplay('provider does not match assistant source');
@@ -265,7 +268,7 @@ function replayedAssistant(message, source, rawState) {
             default: return invalidReplay(`block ${index} has an unsupported Harness type`);
         }
     });
-    return {
+    const assistant = {
         role: 'assistant',
         content,
         api: state.response.api,
@@ -278,6 +281,9 @@ function replayedAssistant(message, source, rawState) {
         stopReason: state.response.stopReason,
         timestamp: 0,
     };
+    if (state.response.prefixDigest !== undefined)
+        prefixDigests?.set(assistant, state.response.prefixDigest);
+    return assistant;
 }
 /**
  * Convert one durable Harness assistant message into pi-ai history.
@@ -309,7 +315,7 @@ function isRequestMaterialAssistant(message) {
 function isProjectedAssistant(message) {
     return message.source?.kind === 'request-material-projection';
 }
-export function toPiAssistant(message, onDegrade) {
+export function toPiAssistant(message, onDegrade, prefixDigests) {
     if (isRequestMaterialAssistant(message))
         return toPiRequestMaterialAssistant(message);
     if (isProjectedAssistant(message) || message.source === undefined)
@@ -318,7 +324,7 @@ export function toPiAssistant(message, onDegrade) {
     if (source.kind !== 'model' || source.replayState === undefined)
         return foreignAssistant(message);
     try {
-        return replayedAssistant(message, source, source.replayState);
+        return replayedAssistant(message, source, source.replayState, prefixDigests);
     }
     catch (error) {
         /* v8 ignore next -- replayedAssistant throws only INVALID_REPLAY_STATE LlmErrors; the

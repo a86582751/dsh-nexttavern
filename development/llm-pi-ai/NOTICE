@@ -1,7 +1,11 @@
 NextTavern's pi-ai adapter derives from DeepSeek Harness llm-pi-ai 0.1.7-rc.2,
 commit 477b4f420553e8a52c2fbccc464d7561b239c443. DeepSeek's original MIT terms
-are in LICENSE.upstream. The adapter targets Harness >=0.2.2-rc.5 and uses
-NextTavern's bundled pi-ai 0.85.1 SDK.
+are in LICENSE.upstream. The published RC2 adapter used the owned pi-ai 0.85.1
+SDK. The current unpublished package peers require Harness >=0.3.0-rc.5 and use
+the owned pi-ai 1.9.0 SDK. Its exact npm archive SHA-256 is
+`dc9c4beb852d9b97cc99a53c9950d6f7d353e30cb2bc55de8690180af66b0b5c`; its
+official rc.5 patch SHA-256 is
+`ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da`.
 
 The NextTavern public repository carries the maintained source under
 development/llm-pi-ai. ORIGIN.json records the upstream files, modification

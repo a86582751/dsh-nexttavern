@@ -4,28 +4,40 @@ import { credentialRef } from '@deepseek-ai/dsh-credentials';
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout';
 import { resolveRetryPolicy, RetryPolicySchema } from 'dsh-nexttavern-native-llm';
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values';
-import { CACHE_CONTROL_FORMATS, CHAT_TEMPLATE_VARS, MAX_TOKENS_FIELDS, MODALITIES, PiAiCatalogError, resolveRouteModels, SUPPORTED_THINKING_FORMATS, THINKING_LEVELS, THINKING_TOKEN_BUDGET_FIELDS, } from './catalog.js';
+import { CACHE_CONTROL_FORMATS, CHAT_TEMPLATE_VARS, MAX_TOKENS_FIELDS, MODALITIES, PiAiCatalogError, PROMPT_CACHE_KEY_MODES, resolveRouteModels, SUPPORTED_THINKING_FORMATS, THINKING_LEVELS, THINKING_TOKEN_BUDGET_FIELDS, } from './catalog.js';
 import { buildProvider, supportedProtocols } from './provider.js';
 /** Default maximum idle interval while an adapter stream read is outstanding. */
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 300_000;
 /**
- * Default request-level bound on base64-encoded image payload. Every image in
- * history is re-encoded into every request body, so an unbounded conversation
- * eventually exceeds a provider or gateway request-size cap and the session
- * can never complete another request. The 20MiB default admits fifteen 1MiB
- * request versions after base64 expansion and reserves request capacity for
- * system prompts, history, tools, and JSON.
- * Deployments behind stricter gateways lower it per route.
+ * Default cap on aggregate base64 image payload, excluding text, tools, and
+ * JSON overhead. Retained image count depends on actual encoded sizes;
+ * per-image catalog targets do not raise this cap. Deployments keep it below
+ * the gateway's complete request-size limit to leave room for other content.
  */
 export const DEFAULT_MAX_REQUEST_IMAGE_BYTES = 20 * 1024 * 1024;
+/**
+ * Default request-level bound on retained image occurrences: Azure OpenAI's
+ * documented limit of 50 images per GPT-4o and GPT-4.1 request
+ * (https://learn.microsoft.com/azure/foundry/openai/quotas-limits). Routes
+ * whose provider accepts more images raise it.
+ */
+export const DEFAULT_MAX_REQUEST_IMAGES = 50;
+/**
+ * Default number of oldest occurrences one count overflow offloads, so a
+ * saturated route rewrites its request prefix once per ten new images rather
+ * than once per image.
+ */
+export const DEFAULT_IMAGE_OFFLOAD_COUNT_QUANTUM = 10;
+/** Number of equal image allocations used to derive the default hard per-image byte limit. */
+export const DEFAULT_REQUEST_IMAGE_BUDGET_COUNT = 20;
 /** Default total-pixel budget preserves the complete 2048px normalized attachment. */
 export const DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET = 2048 * 2048;
-/** Default raw encoded-byte target before inline base64 expansion; the smallest quality-ladder output is used when no quality fits. */
+/** Fallback hard per-image byte cap when the catalog declares none, before sharing the aggregate budget. */
 export const DEFAULT_REQUEST_IMAGE_MAX_BYTES = 1024 * 1024;
 /** Context capacity assumed for a model neither configuration nor the catalog sizes. */
-export const DEFAULT_CONTEXT_WINDOW = 262_144;
+export const DEFAULT_CONTEXT_WINDOW = 1_000_000;
 /** Output capability assumed for a model neither configuration nor the catalog sizes. */
-export const DEFAULT_MAX_TOKENS = 32_768;
+export const DEFAULT_MAX_TOKENS = 128_000;
 /**
  * Modalities assumed for a model neither configuration nor the catalog
  * declares. Text is the floor every supported protocol certainly carries, so
@@ -68,6 +80,8 @@ const compatProfile = z.object({
     maxTokensField: z.union(MAX_TOKENS_FIELDS),
     requiresToolResultName: z.boolean(),
     requiresAssistantAfterToolResult: z.boolean(),
+    requiresNonNullAssistantContent: z.boolean(),
+    requiresToolsWithToolHistory: z.boolean(),
     requiresThinkingAsText: z.boolean(),
     requiresReasoningContentOnAssistantMessages: z.boolean(),
     thinkingFormat: z.union(SUPPORTED_THINKING_FORMATS),
@@ -79,6 +93,7 @@ const compatProfile = z.object({
     supportsMaxOutputTokens: z.boolean(),
     supportsStrictMode: z.boolean(),
     cacheControlFormat: z.union(CACHE_CONTROL_FORMATS),
+    promptCacheKeyMode: z.union(PROMPT_CACHE_KEY_MODES),
     supportsLongCacheRetention: z.boolean(),
     supportsEagerToolInputStreaming: z.boolean(),
     supportsCacheControlOnTools: z.boolean(),
@@ -86,6 +101,9 @@ const compatProfile = z.object({
     forceAdaptiveThinking: z.boolean(),
     allowEmptySignature: z.boolean(),
     supportsStrictTools: z.boolean(),
+    supportsMessageThreads: z.boolean(),
+    supportsMidConvoSystemMessages: z.boolean(),
+    supportsMidConvoToolChanges: z.boolean(),
 });
 /**
  * Keys are the offered levels, values their wire spellings. A valueless key
@@ -142,14 +160,42 @@ const profile = z.object({
     websocketConnectTimeoutMs: z.natural(),
     streamIdleTimeoutMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS),
     maxRequestImageBytes: z.number().step(1).min(1).default(DEFAULT_MAX_REQUEST_IMAGE_BYTES),
+    maxRequestImages: z.number().step(1).min(1).default(DEFAULT_MAX_REQUEST_IMAGES),
+    imageOffloadCountQuantum: z.number().step(1).min(1),
+    requestImageBudgetCount: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(DEFAULT_REQUEST_IMAGE_BUDGET_COUNT),
     requestImagePixelBudget: z.number().step(1).min(1).default(DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET),
-    requestImageMaxBytes: z.number().step(1).min(1).default(DEFAULT_REQUEST_IMAGE_MAX_BYTES),
+    requestImageMaxDimension: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER),
+    requestImageMaxBytes: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER),
     retryPolicy: RetryPolicySchema,
 });
 /** Runtime schema for {@link Config}. */
 export const Config = z.object({
     providers: z.dict(profile).default({}).volatile(),
 });
+/** Field schemas of one route's profile, which an entry of the `providers` dict and a provider row share. */
+const profileFields = profile.dict;
+/**
+ * Runtime schema of one provider row, written flat: the route key in `provider`, then the profile fields of a
+ * `providers` entry. A changed profile field updates the running route in place; a changed `provider` restarts
+ * the row.
+ */
+export const ProviderConfig = z.object({
+    provider: z.string().required(),
+    ...Object.fromEntries(Object.entries(profileFields).map(([field, schema]) => [field, schema.volatile()])),
+});
+/**
+ * Read the profile a provider row configures.
+ * @param config - the row's parsed config.
+ * @returns the profile fields that have a value, without the route key.
+ */
+export function rowProfile(config) {
+    return Object.fromEntries(Object.entries(config).flatMap(([field, value]) => {
+        if (field === 'provider')
+            return [];
+        const current = Object.hasOwn(profileFields, field) ? value.get() : value;
+        return current === undefined ? [] : [[field, current]];
+    }));
+}
 /**
  * Reject new or changed provider profiles that cannot be served. Unchanged
  * stored profiles may need repair after a catalog upgrade and do not block
@@ -206,6 +252,12 @@ export function resolveProfiles(providers, validation = 'strict') {
                 || source.apiKeyEnv === undefined)) {
             throw Error(`llm-pi-ai: provider "${provider}" ordered chat material requires openai-completions and a credential reference`);
         }
+        if ('imageTargetBytes' in source) {
+            throw new Error('llm-pi-ai: imageTargetBytes is not configurable; pi uses the effective per-image cap as the target');
+        }
+        if ('maxImageBytes' in source) {
+            throw new Error(`llm-pi-ai: provider "${provider}" must use requestImageMaxBytes to set the per-image cap; maxImageBytes is internal`);
+        }
         if (provider.length === 0)
             throw new Error('llm-pi-ai: provider names must be non-empty');
         if (source.baseURL !== undefined && source.baseURL.length === 0) {
@@ -222,16 +274,33 @@ export function resolveProfiles(providers, validation = 'strict') {
             throw new Error(`llm-pi-ai: provider "${provider}" streamIdleTimeoutMs must be a positive finite number no greater than ${MAX_TIMER_DELAY_MS}`);
         }
         const maxRequestImageBytes = source.maxRequestImageBytes ?? DEFAULT_MAX_REQUEST_IMAGE_BYTES;
-        if (!Number.isInteger(maxRequestImageBytes) || maxRequestImageBytes <= 0) {
+        if (!Number.isSafeInteger(maxRequestImageBytes) || maxRequestImageBytes <= 0) {
             throw new Error(`llm-pi-ai: provider "${provider}" maxRequestImageBytes must be a positive integer`);
+        }
+        const requestImageBudgetCount = source.requestImageBudgetCount ?? DEFAULT_REQUEST_IMAGE_BUDGET_COUNT;
+        if (!Number.isSafeInteger(requestImageBudgetCount) || requestImageBudgetCount <= 0) {
+            throw new Error(`llm-pi-ai: provider "${provider}" requestImageBudgetCount must be a positive safe integer`);
+        }
+        if (requestImageBudgetCount > Math.floor(maxRequestImageBytes / 4)) {
+            throw new Error(`llm-pi-ai: provider "${provider}" maxRequestImageBytes must allow four base64 bytes per requestImageBudgetCount`);
+        }
+        const maxRequestImages = source.maxRequestImages ?? DEFAULT_MAX_REQUEST_IMAGES;
+        if (!Number.isSafeInteger(maxRequestImages) || maxRequestImages <= 0) {
+            throw new Error(`llm-pi-ai: provider "${provider}" maxRequestImages must be a positive safe integer`);
+        }
+        const imageOffloadCountQuantum = source.imageOffloadCountQuantum ?? Math.min(DEFAULT_IMAGE_OFFLOAD_COUNT_QUANTUM, maxRequestImages);
+        if (!Number.isSafeInteger(imageOffloadCountQuantum) || imageOffloadCountQuantum <= 0 || imageOffloadCountQuantum > maxRequestImages) {
+            throw new Error(`llm-pi-ai: provider "${provider}" imageOffloadCountQuantum must be a positive safe integer no greater than maxRequestImages`);
         }
         const requestImagePixelBudget = source.requestImagePixelBudget ?? DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET;
         if (!Number.isSafeInteger(requestImagePixelBudget) || requestImagePixelBudget <= 0) {
             throw new Error(`llm-pi-ai: provider "${provider}" requestImagePixelBudget must be a positive safe integer`);
         }
-        const requestImageMaxBytes = source.requestImageMaxBytes ?? DEFAULT_REQUEST_IMAGE_MAX_BYTES;
-        if (!Number.isSafeInteger(requestImageMaxBytes) || requestImageMaxBytes <= 0) {
-            throw new Error(`llm-pi-ai: provider "${provider}" requestImageMaxBytes must be a positive safe integer`);
+        for (const field of ['requestImageMaxDimension', 'requestImageMaxBytes']) {
+            const value = source[field];
+            if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) {
+                throw new Error(`llm-pi-ai: provider "${provider}" ${field} must be a positive safe integer`);
+            }
         }
         // Detached from the configuration object because pi-ai types `Model.input`
         // mutable. The schema's explicit default covers an absent key, so an empty
@@ -276,20 +345,23 @@ export function resolveProfiles(providers, validation = 'strict') {
                 throw error;
             catalogError ??= error.message;
         }
-        const { apiKeyEnv, retryPolicy, models: _models, displayName: _displayName, ...rest } = source;
+        const { apiKeyEnv, retryPolicy, models: _models, displayName: _displayName, requestImageMaxBytes, ...rest } = source;
         // V2 needs an enabled effort in both model defaults and the captured call.
         const reasoning = source.reasoning
             ?? (source.requestMaterialSerialization === 'ordered-chat-v2' ? 'high' : undefined);
         resolved.set(provider, {
             ...rest,
             ...reasoning === undefined ? {} : { reasoning },
+            ...requestImageMaxBytes === undefined ? {} : { maxImageBytes: requestImageMaxBytes },
             provider,
             displayName,
             ...apiKeyEnv === undefined ? {} : { apiKeyEnv: credentialRef(apiKeyEnv) },
             streamIdleTimeoutMs,
             maxRequestImageBytes,
+            maxRequestImages,
+            imageOffloadCountQuantum,
             requestImagePixelBudget,
-            requestImageMaxBytes,
+            requestImageBudgetCount,
             retryPolicy: resolveRetryPolicy(retryPolicy, `llm-pi-ai: provider "${provider}" retryPolicy`),
             ...rest.headers === undefined ? {} : { headers: { ...rest.headers } },
             ...rest.thinkingBudgets === undefined ? {} : { thinkingBudgets: { ...rest.thinkingBudgets } },

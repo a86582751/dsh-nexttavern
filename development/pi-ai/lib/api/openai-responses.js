@@ -4,19 +4,20 @@ import { clampThinkingLevel } from "../models.js";
 import { formatProviderError, normalizeProviderError } from "../utils/error-body.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
 import { headersToRecord } from "../utils/headers.js";
-import { getPiUserAgent } from "../utils/pi-user-agent.js";
+import { getIdentityHeaders } from "../utils/identity.js";
 import { getProviderEnvValue } from "../utils/provider-env.js";
 import { retryProviderRequest } from "../utils/provider-retry.js";
-import { getDeclaredTools, resolveTranscript, resolveTranscriptTools } from "../utils/transcript.js";
+import { getDeclaredTools, resolveTranscript } from "../utils/transcript.js";
 import { createGrammarToolInputProperties } from "./constrained-sampling.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.js";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.js";
-import { convertResponsesMessages, convertResponsesTools, processResponsesStream } from "./openai-responses-shared.js";
+import { prepareResponsesPrompt, processResponsesStream } from "./openai-responses-shared.js";
 import { buildBaseOptions, resolveSamplingParams } from "./simple-options.js";
 const OPENAI_TOOL_CALL_PROVIDERS = new Set(["openai", "openai-codex", "opencode"]);
 // OpenAI Responses rejects max_output_tokens below 16: https://github.com/earendil-works/pi/issues/6265
 const OPENAI_RESPONSES_MIN_OUTPUT_TOKENS = 16;
 const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
+const CHATGPT_WORKSPACE_LIMIT_HINT = "You've reached your ChatGPT workspace's usage limit. Ask your workspace admin to increase it at admin.openai.com → Workspace → Usage limits.";
 // Fixed reasoning.effort while configuration_update items carry the thinking level.
 const CONFIGURATION_UPDATE_REQUEST_EFFORT = "medium";
 /**
@@ -67,6 +68,7 @@ function getCompat(model) {
         supportsDeveloperRole: model.compat?.supportsDeveloperRole ?? true,
         supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
         sessionAffinityFormat: model.compat?.sessionAffinityFormat ?? detectSessionAffinityFormat(model),
+        promptCacheKeyMode: model.compat?.promptCacheKeyMode ?? "auto",
         supportsLongCacheRetention: model.compat?.supportsLongCacheRetention ?? true,
         supportsStrictMode: model.compat?.supportsStrictMode ?? false,
         supportsOpenAIGrammarTools: model.compat?.supportsOpenAIGrammarTools ?? false,
@@ -135,7 +137,7 @@ export const stream = (model, context, options) => {
             const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
             const cacheSessionId = cacheRetention === "none" ? undefined : options?.sessionId;
             const grammarToolInputProperties = createGrammarToolInputProperties(getDeclaredTools(normalizedContext.messages), compat.supportsOpenAIGrammarTools);
-            const client = createClient(model, normalizedContext, apiKey, options?.headers, options?.fetch, cacheSessionId);
+            const client = createClient(model, normalizedContext, apiKey, options?.headers, options?.identity, options?.fetch, cacheSessionId);
             let params = buildParams(model, normalizedContext, options, compat, grammarToolInputProperties, configurationUpdateEffort);
             const nextParams = await options?.onPayload?.(params, model);
             if (nextParams !== undefined) {
@@ -150,6 +152,7 @@ export const stream = (model, context, options) => {
                 maxRetries: options?.maxRetries,
                 maxRetryDelayMs: options?.maxRetryDelayMs,
                 signal: options?.signal,
+                onErrorResponse: (errorResponse) => options?.onResponse?.(errorResponse, model),
             });
             await options?.onResponse?.({ status: response.status, headers: headersToRecord(response.headers) }, model);
             stream.push({ type: "start", partial: output });
@@ -172,18 +175,19 @@ export const stream = (model, context, options) => {
             stream.end();
         }
         catch (error) {
-            for (const block of output.content) {
-                delete block.index;
-                // Streaming scratch buffers are only used during parsing; never persist them.
-                delete block.partialJson;
-                delete block.customInput;
-            }
             output.stopReason = options?.signal?.aborted ? "aborted" : "error";
             const errorMessage = formatProviderError(normalizeProviderError(error), `${model.provider === "openai" ? "OpenAI" : model.provider} API error`);
             // Sign in with ChatGPT shares the subscription's usage limit with other apps.
-            output.errorMessage = errorMessage.includes("subscription_sharing_usage_limit_exceeded")
-                ? `${errorMessage}\nCheck your ChatGPT usage: ${CHATGPT_USAGE_URL}`
-                : errorMessage;
+            // On ChatGPT Business plans, the workspace admin also sets a per-user limit.
+            if (errorMessage.includes("subscription_sharing_usage_limit_exceeded")) {
+                output.errorMessage = `${errorMessage}\nCheck your ChatGPT usage: ${CHATGPT_USAGE_URL}`;
+            }
+            else if (errorMessage.includes("subscription_sharing_workplace_individual_usage_limit_exceeded")) {
+                output.errorMessage = `${errorMessage}\n${CHATGPT_WORKSPACE_LIMIT_HINT}`;
+            }
+            else {
+                output.errorMessage = errorMessage;
+            }
             stream.push({ type: "error", reason: output.stopReason, error: output });
             stream.end();
         }
@@ -210,9 +214,9 @@ export const streamSimple = (model, context, options) => {
         reasoningEffort,
     });
 };
-function createClient(model, context, apiKey, optionsHeaders, fetch, sessionId) {
+function createClient(model, context, apiKey, optionsHeaders, identity, fetch, sessionId) {
     const compat = getCompat(model);
-    const headers = { "User-Agent": getPiUserAgent(), ...model.headers };
+    const headers = { ...getIdentityHeaders(model, identity), ...model.headers };
     if (model.provider === "github-copilot") {
         const hasImages = hasCopilotVisionInput(context.messages);
         const copilotHeaders = buildCopilotDynamicHeaders({
@@ -227,7 +231,7 @@ function createClient(model, context, apiKey, optionsHeaders, fetch, sessionId) 
         }
         else {
             if (compat.sessionAffinityFormat === "openai") {
-                headers.session_id = sessionId;
+                headers["session-id"] = sessionId;
             }
             headers["x-client-request-id"] = sessionId;
         }
@@ -250,8 +254,7 @@ function buildParams(model, context, options, compat, grammarToolInputProperties
             throw new Error(`UNSUPPORTED_OPTION: openai-responses does not support ${field}`);
         }
     }
-    const transcriptTools = resolveTranscriptTools(context.messages, compat.supportsAdditionalTools || compat.supportsToolSearch);
-    const messages = convertResponsesMessages(model, context, OPENAI_TOOL_CALL_PROVIDERS, {
+    const { input, requestTools } = prepareResponsesPrompt(model, context, OPENAI_TOOL_CALL_PROVIDERS, {
         grammarToolInputProperties,
         supportsMidConvoSystemMessages: compat.supportsMidConvoSystemMessages,
         supportsAdditionalTools: compat.supportsAdditionalTools,
@@ -263,13 +266,14 @@ function buildParams(model, context, options, compat, grammarToolInputProperties
         configurationUpdateEffort,
     });
     const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
+    const sendPromptCacheKey = cacheRetention !== "none" && compat.promptCacheKeyMode !== "disabled";
     // Sign in with ChatGPT rejects these request fields.
     const omitUnsupportedFields = isChatGPTSignIn(model, options?.apiKey);
     const params = {
         model: model.id,
-        input: messages,
+        input,
         stream: true,
-        prompt_cache_key: cacheRetention === "none" ? undefined : clampOpenAIPromptCacheKey(options?.sessionId),
+        prompt_cache_key: sendPromptCacheKey ? clampOpenAIPromptCacheKey(options?.sessionId) : undefined,
         prompt_cache_retention: omitUnsupportedFields ? undefined : getPromptCacheRetention(compat, cacheRetention),
         prompt_cache_options: omitUnsupportedFields ? undefined : getPromptCacheOptions(compat, cacheRetention),
         store: false,
@@ -283,12 +287,8 @@ function buildParams(model, context, options, compat, grammarToolInputProperties
     if (options?.serviceTier !== undefined) {
         params.service_tier = options.serviceTier;
     }
-    if (transcriptTools.requestTools.length > 0) {
-        params.tools = convertResponsesTools(transcriptTools.requestTools, {
-            supportsStrictMode: compat.supportsStrictMode,
-            supportsOpenAIGrammarTools: compat.supportsOpenAIGrammarTools,
-        });
-    }
+    if (requestTools.length > 0)
+        params.tools = requestTools;
     const reasoningEffort = options?.reasoningEffort ?? (options?.reasoningSummary ? "medium" : undefined);
     if (model.reasoning) {
         if (reasoningEffort) {

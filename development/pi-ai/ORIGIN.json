@@ -2,51 +2,36 @@
   "schemaVersion": 1,
   "package": "dsh-nexttavern-pi-ai",
   "upstreamPackage": "@earendil-works/pi-ai",
-  "upstreamVersion": "1.3.0",
+  "upstreamVersion": "1.9.0",
   "repository": "https://github.com/earendil-works/pi",
   "license": "MIT",
-  "archiveIntegrity": "sha512-KaBI8x7q7sPoFUXICNGD9efHzDG+oRNwVvkA9jdIsSQWH1RjFssOlEGsbLtewUPPgCrvmz0l2KTgSLXTyj3acw==",
+  "archiveIntegrity": "sha512-9KCbKoXv6a79bButLXfH0qShNkpVo1H4HSJYt2vd1jTvi8UZUb9TpCozy9kydn+JbAKW2e6QJ5LCF0veyPzdqQ==",
   "sourceRecovery": "Maintained upstream sources recovered from sourcesContent in the integrity-pinned Pi AI npm archive.",
   "files": [
     {
       "source": "src/api/google-generative-ai.ts",
       "upstream": "src/api/google-generative-ai.ts",
-      "upstreamSha256": "8383f2ae70dc808c00284d430babd281668bd979ac09ac0369adcff5aa373f0e"
+      "upstreamSha256": "921668d15f5a60473822938992b008717014bdf22f211904eb13fb4d615e0e60"
     },
     {
       "source": "src/api/openai-completions.ts",
       "upstream": "src/api/openai-completions.ts",
-      "upstreamSha256": "bddb09f395df6d5d29fbab4dd8039f89dea0c58f892dc4c15c73be74fe6e0b7d"
+      "upstreamSha256": "f0287a6d867106cb28b674c17379ede1e0956b235da6c5f570ed1a1b496d8091"
     },
     {
       "source": "src/api/openai-responses.ts",
       "upstream": "src/api/openai-responses.ts",
-      "upstreamSha256": "63e0662468c5df8f2165d105fbe72625cfdf36fdc0960e48fc2c7f512aaa0386"
+      "upstreamSha256": "b03924fe59d9e523465f6742421ddc93a4a861dd21aac9e8b0fe9e04b9062f46"
     },
     {
       "source": "src/api/openai-responses-shared.ts",
       "upstream": "src/api/openai-responses-shared.ts",
-      "upstreamSha256": "f940a1539a3ca03fbee79b2c848999e0b51c74f7cceb45484d3d52bc2303de3c"
+      "upstreamSha256": "7867d17bfdb5a5140c37d6b3b1e40b2f1a5b29e43de92018fd27843838e21ef1"
     },
     {
       "source": "src/api/anthropic-messages.ts",
       "upstream": "src/api/anthropic-messages.ts",
-      "upstreamSha256": "a506637463cffd681f50f208e308dac4c979097ff1492df2dd1c73fe28d0f963"
-    },
-    {
-      "source": "src/api/bedrock-converse-stream.ts",
-      "upstream": "src/api/bedrock-converse-stream.ts",
-      "upstreamSha256": "476ed6f426f50532c922d1dcaa4b01f8aeca43b618483c061e764f3330c2b672"
-    },
-    {
-      "source": "src/api/mistral-conversations.ts",
-      "upstream": "src/api/mistral-conversations.ts",
-      "upstreamSha256": "c3dc9b9b183817731868d091bcaf2ffc7f13ae2aea127db688a7359341954260"
-    },
-    {
-      "source": "src/api/pi-messages.ts",
-      "upstream": "src/api/pi-messages.ts",
-      "upstreamSha256": "8808e3f3d4e19fc0e3c292ce0f4bc45dbdf7d1daa6b023eb4f392c5c6040cfe0"
+      "upstreamSha256": "0783eb3f2e189ee8bffedf537e49080b5e4cd8c2b4c9cb8f14d41482a2d86a28"
     }
   ],
   "changes": [
@@ -64,7 +49,7 @@
     "repository": "https://github.com/a86582751/pi",
     "baseCommit": "d981de1229ef899957bbe968bc8dcda02a21f477",
     "currentChangesSynced": false,
-    "currentChangesSyncedNote": "The listed fork commits record the earlier 0.85.1 history. Current 1.3.0 overlays are tracked in the NextTavern source tree.",
+    "currentChangesSyncedNote": "The listed fork commits record the earlier 0.85.1 history. Current 1.9.0 overlays are tracked in the NextTavern source tree.",
     "previousCompatibilityCommit": "0b1dd4fe31baf343f4a592551056215ca6a12629",
     "branch": "codex/nexttavern-alpha7",
     "compatibilityCommit": "24b38138940509de66e26a511d35db2c2e4d2277",
@@ -108,9 +93,9 @@
     ]
   },
   "hostPatch": {
-    "tag": "dsh-v0.2.2-rc.5",
-    "path": "patches/@earendil-works__pi-ai@1.3.0.patch",
-    "sha256": "4e1c90fd00aea42989664504668633033c1962e53c07860901edb4f72d843765",
-    "changes": "Six providers defer parsing tool argument deltas. OpenAI-compatible Gemini also preserves tool-call thought signatures."
+    "tag": "dsh-v0.3.0-rc.5",
+    "path": "patches/@earendil-works__pi-ai@1.9.0.patch",
+    "sha256": "ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da",
+    "changes": "OpenAI-compatible Gemini retains tool-call thought signatures and does not treat legacy reasoning metadata as a Gemini signature. Provider argument streaming now belongs to pi-ai."
   }
 }

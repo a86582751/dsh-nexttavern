@@ -12,7 +12,7 @@
  *
  * @module dsh-llm-pi-ai/catalog
  */
-import { builtinProviders, getBuiltinModels, getBuiltinProviders } from 'dsh-nexttavern-pi-ai/providers/all';
+import { builtinProviders, getAllBuiltinModels, getBuiltinModels } from 'dsh-nexttavern-pi-ai/providers/all';
 /**
  * Pricing for a model the installed catalog does not describe. The harness
  * never reads pi-ai's cost metadata — `replay.ts` zeroes it and no consumer
@@ -104,6 +104,14 @@ const CACHE_CONTROL_FORMAT_GATE = {
 };
 /** The prompt-cache marker conventions a profile may name. */
 export const CACHE_CONTROL_FORMATS = Object.keys(CACHE_CONTROL_FORMAT_GATE);
+/** Drift gate over {@link PiAiPromptCacheKeyMode}; a new upstream mode fails compilation until named. */
+const PROMPT_CACHE_KEY_MODE_GATE = {
+    auto: true,
+    enabled: true,
+    disabled: true,
+};
+/** The `prompt_cache_key` modes a profile may name. */
+export const PROMPT_CACHE_KEY_MODES = Object.keys(PROMPT_CACHE_KEY_MODE_GATE);
 /** Drift gate over {@link PiAiChatTemplateVar}; a new upstream placeholder fails compilation until named. */
 const CHAT_TEMPLATE_VAR_GATE = {
     'thinking.enabled': true,
@@ -114,34 +122,49 @@ const CHAT_TEMPLATE_VAR_GATE = {
 export const CHAT_TEMPLATE_VARS = Object.keys(CHAT_TEMPLATE_VAR_GATE);
 let providerIndex;
 /**
- * Installed catalog providers by id, constructed once. Each entry owns the API
- * implementations for its own models, which is why a catalog route reuses this
- * provider instead of being rebuilt from parts.
- * @returns the catalog provider index.
+ * Whether this adapter serves one installed catalog provider. It dispatches
+ * chat requests only, so a provider whose catalog lists models but no chat
+ * model (image-generation or classifier models alone) is not a catalog route;
+ * a provider whose catalog lists no models at all stays one.
+ * @param provider - the installed provider.
+ * @returns whether the provider ships a chat model or lists no models.
+ */
+function servesChat(provider) {
+    const id = provider.id;
+    return getBuiltinModels(id).length > 0 || getAllBuiltinModels(id).length === 0;
+}
+/**
+ * Installed catalog providers this adapter serves, by id, constructed once.
+ * Each entry owns the API implementations for its own models, which is why a
+ * catalog route reuses this provider instead of being rebuilt from parts.
+ * @returns the catalog provider index, in catalog order.
  */
 function catalogProviders() {
-    providerIndex ??= new Map(builtinProviders().map(provider => [provider.id, provider]));
+    providerIndex ??= new Map(builtinProviders().filter(servesChat).map(provider => [provider.id, provider]));
     return providerIndex;
 }
 /**
- * The installed catalog provider for one route, when pi-ai ships one.
+ * The installed catalog provider for one route, when pi-ai ships one this
+ * adapter serves.
  * @param provider - provider route key.
- * @returns the catalog provider, or `undefined` for a route pi-ai does not ship.
+ * @returns the catalog provider, or `undefined` for a route pi-ai does not ship
+ *   or ships without a chat model.
  */
 export function catalogProvider(provider) {
     return catalogProviders().get(provider);
 }
 /**
- * Every provider route the installed pi-ai catalog ships.
- * @returns the catalog provider ids.
+ * Every provider route the installed pi-ai catalog ships and this adapter
+ * serves: a provider whose catalog lists models but no chat model is left out.
+ * @returns the catalog provider ids, in catalog order.
  */
 export function catalogProviderIds() {
-    return getBuiltinProviders();
+    return [...catalogProviders().keys()];
 }
 /**
  * The installed catalog models for one route, indexed by model id.
  * @param provider - provider route key.
- * @returns catalog models by id; empty for a route pi-ai does not ship.
+ * @returns catalog models by id; empty for a route {@link catalogProvider} does not return.
  */
 export function catalogModels(provider) {
     if (!catalogProviders().has(provider))
@@ -163,6 +186,8 @@ const COMPLETIONS_COMPAT_GATE = {
     maxTokensField: 'offer',
     requiresToolResultName: 'offer',
     requiresAssistantAfterToolResult: 'offer',
+    requiresNonNullAssistantContent: 'offer',
+    requiresToolsWithToolHistory: 'offer',
     requiresThinkingAsText: 'offer',
     requiresReasoningContentOnAssistantMessages: 'offer',
     thinkingFormat: 'offer',
@@ -173,6 +198,7 @@ const COMPLETIONS_COMPAT_GATE = {
     vllmPriority: 'offer',
     supportsStrictMode: 'offer',
     cacheControlFormat: 'offer',
+    promptCacheKeyMode: 'offer',
     supportsLongCacheRetention: 'offer',
     openRouterRouting: 'withhold',
     vercelGatewayRouting: 'withhold',
@@ -188,6 +214,7 @@ const RESPONSES_COMPAT_GATE = {
     supportsDeveloperRole: 'offer',
     supportsMaxOutputTokens: 'offer',
     supportsStrictMode: 'offer',
+    promptCacheKeyMode: 'offer',
     supportsLongCacheRetention: 'offer',
     sessionAffinityFormat: 'withhold',
     supportsOpenAIGrammarTools: 'withhold',
@@ -206,19 +233,27 @@ const ANTHROPIC_COMPAT_GATE = {
     forceAdaptiveThinking: 'offer',
     allowEmptySignature: 'offer',
     supportsStrictTools: 'offer',
+    supportsMessageThreads: 'offer',
+    supportsMidConvoSystemMessages: 'offer',
+    supportsMidConvoToolChanges: 'offer',
     sendSessionAffinityHeaders: 'withhold',
     sessionAffinityFormat: 'withhold',
-    supportsMidConvoSystemMessages: 'withhold',
-    supportsMidConvoToolChanges: 'withhold',
     supportsMidConvoEffort: 'withhold',
     allowedFallbackModels: 'withhold',
 };
 /** Disposition of every `BedrockCompat` field; a drift gate like the one above. */
 const BEDROCK_COMPAT_GATE = {
     supportsStrictMode: 'offer',
+    supportsReasoningReplay: 'withhold',
 };
+/** Disposition of every `MistralConversationsCompat` field. */
 const MISTRAL_COMPAT_GATE = {
+    supportsStrictMode: 'offer',
     supportsMidConvoSystemMessages: 'withhold',
+};
+/** Disposition of every `GoogleCompat` field, which both Google protocols share. */
+const GOOGLE_COMPAT_GATE = {
+    supportsStrictMode: 'offer',
 };
 /**
  * The compat gate of every wire protocol a profile may configure.
@@ -230,13 +265,15 @@ const MISTRAL_COMPAT_GATE = {
  * models declare.
  */
 const COMPAT_GATES = {
+    'mistral-conversations': MISTRAL_COMPAT_GATE,
     'openai-completions': COMPLETIONS_COMPAT_GATE,
     'openai-responses': RESPONSES_COMPAT_GATE,
     'azure-openai-responses': RESPONSES_COMPAT_GATE,
     'openai-codex-responses': RESPONSES_COMPAT_GATE,
     'anthropic-messages': ANTHROPIC_COMPAT_GATE,
     'bedrock-converse-stream': BEDROCK_COMPAT_GATE,
-    'mistral-conversations': MISTRAL_COMPAT_GATE,
+    'google-generative-ai': GOOGLE_COMPAT_GATE,
+    'google-vertex': GOOGLE_COMPAT_GATE,
 };
 /**
  * The compat gate of one resolved protocol. A `string` lookup rather than a
@@ -374,8 +411,8 @@ function sharedCatalogApi(defaults) {
  * base levels but "unsupported" for `xhigh`/`max` — and a profile author
  * should not need to know that. A declared `off` with no value is the one
  * exception: it stays absent from the map, which pi-ai reads as "supported,
- * send nothing" — the correct dispatch where not thinking is the parameter's
- * absence — while `off` with a value sends that value.
+ * dispatched the protocol's own way" (see {@link PiAiReasoningEfforts}),
+ * while `off` with a value sends that value.
  * @param provider - provider route key, for diagnostics.
  * @param entry - the configured model entry.
  * @param base - the installed catalog entry of the same id, when one exists.
@@ -553,8 +590,16 @@ export function resolveRouteModels(request, validation = 'strict') {
         const base = defaults.get(entry.id);
         const api = request.api ?? base?.api ?? routeApi;
         if (api === undefined) {
-            invalid(provider, `model "${entry.id}" needs an api; the installed catalog does not describe it, so set the`
-                + ' route\'s api to the wire protocol its endpoint speaks');
+            // A route the catalog does not ship names its own protocol. A catalog
+            // route reaches here only when its shipped models disagree on one, and a
+            // route-level api there would override every model the route serves.
+            if (defaults.size === 0) {
+                invalid(provider, `model "${entry.id}" needs an api; the installed catalog does not describe it, so set the`
+                    + ' route\'s api to the wire protocol its endpoint speaks');
+            }
+            invalid(provider, `cannot serve model "${entry.id}"; the installed catalog does not list it, and this provider's`
+                + ' models use more than one API protocol, so its protocol cannot be inferred; add the model through a custom'
+                + ' model API instead');
         }
         const baseUrl = request.baseURL ?? base?.baseUrl ?? providerBaseUrl;
         if (baseUrl === undefined) {
@@ -584,7 +629,6 @@ export function resolveRouteModels(request, validation = 'strict') {
             // quirks, model headers, and whatever a pi-ai upgrade adds next. Spread,
             // never enumerate.
             ...catalogDefaults,
-            // A catalog compat block describes its original wire protocol.
             ...(base?.api === api && catalogCompat !== undefined ? { compat: catalogCompat } : {}),
             id: entry.id,
             name: entry.name ?? base?.name ?? entry.id,

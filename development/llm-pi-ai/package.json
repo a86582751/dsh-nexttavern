@@ -6,6 +6,7 @@
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
+    "./provider": "./lib/provider-row.js",
     "./config": "./lib/config.js",
     "./package.json": "./package.json"
   },
@@ -19,20 +20,24 @@
   ],
   "license": "MIT",
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-attachment": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-authorization": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-credentials": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-fs": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-launch-environment": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-settings": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-timeout": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-brand": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-util-values": ">=0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "^3.19.0",
+    "@deepseek-ai/cordis": "^4.2.1",
+    "@deepseek-ai/cordis-plugin-loader": "^1.2.1",
+    "@deepseek-ai/dsh-attachment": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-authorization": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-credentials": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-fs": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-launch-environment": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-settings": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-timeout": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-brand": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-util-values": ">=0.3.0-rc.5",
+    "@deepseek-ai/schemastery": "^3.20.1",
     "dsh-nexttavern-pi-ai": "0.3.0-dev.1",
     "dsh-nexttavern-native-llm": "0.3.0-dev.1",
     "dsh-nexttavern-native-http": "0.3.0-dev.1"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis-plugin-loader": {"optional": true}
   },
   "private": true
 }

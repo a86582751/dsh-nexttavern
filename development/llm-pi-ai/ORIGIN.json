@@ -70,11 +70,11 @@
   ],
   "changes": [
     "Generated .js import paths and independent plugin identity",
-    "Published v0.3.0-rc.2 uses the owned pi-ai 0.85.1 package with four terminal fixes; the current runtime development candidate evaluates owned pi-ai 1.3.0 while retaining this adapter source ancestry",
+    "Published v0.3.0-rc.2 uses the owned pi-ai 0.85.1 package with four terminal fixes; the current unpublished runtime candidate uses owned pi-ai 1.9.0 while retaining this adapter source ancestry",
     "Settings candidates publish only after directory and route acceptance; rejected updates preserve accepted request snapshots",
     "Upstream cancellation, consumer finalization, idle watchdog, provider baseURL and headers remain at the adapter boundary",
     "NextTavern preserves request-only system placement through the provider payload hooks and reports explicit remote role and position rejections",
-    "Host peers accept Harness >=0.2.2-rc.5 while the adapter source retains its 0.1.7-rc.2 ancestry"
+    "Current package peers require Harness >=0.3.0-rc.5 while the adapter source retains its 0.1.7-rc.2 ancestry"
   ],
   "runtimeSdkClarification": {
     "publishedRc2": {
@@ -83,11 +83,11 @@
     },
     "currentDevelopmentCandidate": {
       "package": "@earendil-works/pi-ai",
-      "version": "1.3.0",
-      "npmArchiveSha256": "5343e1639bf343bdc3344df3ad6c31c05a50b68bad07ac6bce10890d4b6b8a61",
-      "harnessTag": "dsh-v0.2.2-rc.5",
-      "harnessCommit": "9c2670d3bce5275e0d1610272958121af87787bb",
-      "harnessPatchSha256": "4e1c90fd00aea42989664504668633033c1962e53c07860901edb4f72d843765",
+      "version": "1.9.0",
+      "npmArchiveSha256": "dc9c4beb852d9b97cc99a53c9950d6f7d353e30cb2bc55de8690180af66b0b5c",
+      "harnessTag": "dsh-v0.3.0-rc.5",
+      "harnessCommit": "42235f1263a2e7bd2e07617d27f498dcbb77a261",
+      "harnessPatchSha256": "ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da",
       "status": "unpublished; behavior and package evaluation in progress"
     }
   },

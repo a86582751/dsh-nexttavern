@@ -5,16 +5,17 @@
  * @module dsh-llm-pi-ai/context
  */
 import { brandString } from '@deepseek-ai/dsh-brand';
-import { contentHasImage, IMAGE_OFFLOAD_REQUIRED_CODE, LlmError, offloadedImageText, projectOffloadedImages, requestImageHandleText, requiredImageOffload, REQUEST_MATERIAL_ROLE_POSITION_REJECTED } from 'dsh-nexttavern-native-llm';
+import { contentHasImage, extractTextContent, LlmError, offloadedImageText, projectOffloadedImages, requestImageHandleText, requestImageBudgetFailure, uniqueRequestImageRefs, REQUEST_MATERIAL_ROLE_POSITION_REJECTED } from 'dsh-nexttavern-native-llm';
 import { randomUUID } from 'node:crypto';
 import { toPiAssistant, assertPiRequestProjectionV1 } from './replay.js';
 import { requestImageDimensions } from '@deepseek-ai/dsh-attachment';
 import { DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET } from './config.js';
-/** Join the text blocks of a harness message. */
-function flattenText(message) {
-    return message.content
-        .map(block => block.type === 'text' ? block.text : '')
-        .join('');
+function textBlocks(content) {
+    return content.filter((block) => block.type === 'text' && block.text.length > 0);
+}
+/** Pre-join system text with blank lines because pi-ai joins separate blocks with single newlines. */
+function systemText(content) {
+    return extractTextContent(content, { separator: '\n\n', trim: true });
 }
 /** Recover the pi-ai toolResult message for one harness tool-role message. */
 function toolResultOf(message, toolNames, content) {
@@ -22,25 +23,23 @@ function toolResultOf(message, toolNames, content) {
         role: 'toolResult',
         toolCallId: message.toolCallId,
         toolName: toolNames.get(message.toolCallId) ?? 'unknown',
-        content: typeof content === 'string'
-            ? [{ type: 'text', text: content || '(no output)' }]
-            : content,
+        content: content.length > 0 ? content : [{ type: 'text', text: '(no output)' }],
         isError: message.isError ?? false,
         timestamp: 0,
     };
 }
-/** Reject unsupported roles, tool-change blocks, and image roles before replay or image offloading. */
+/** Reject misplaced tool-change blocks and unsupported image roles before replay or image offloading. */
 function assertSupportedHistory(messages) {
     for (const message of messages) {
         assertPiRequestProjectionV1(message);
-        // Developer history is persisted for V4; provider serialization is intentionally deferred.
-        if (message.role === 'developer')
-            throw new LlmError('Developer messages are not supported yet', 'UNSUPPORTED_CONTENT');
-        if (message.content.some(block => block.type === 'tool-addition' || block.type === 'tool-removal')) {
+        if (message.role !== 'developer' && message.content.some(block => block.type === 'tool-addition' || block.type === 'tool-removal')) {
             throw new LlmError('Tool-change blocks require developer role', 'UNSUPPORTED_CONTENT');
         }
         if (message.role !== 'user' && message.role !== 'tool' && contentHasImage(message.content)) {
             throw new LlmError(`pi-ai cannot represent an image in an in-history ${message.role} message`, 'UNSUPPORTED_CONTENT');
+        }
+        if (message.role === 'system' && message.content.some(block => block.type !== 'text')) {
+            throw new LlmError('pi-ai cannot represent non-text system messages', 'UNSUPPORTED_CONTENT');
         }
     }
 }
@@ -70,58 +69,27 @@ function userContent(blocks, requestImages, resolveImageAccess) {
                 break;
         }
     }
-    if (content.every(block => block.type === 'text'))
-        return content.map(block => block.text).join('');
     return content;
 }
-function collectImageRefs(blocks, refs) {
-    for (const block of blocks) {
-        if (block.type === 'image') {
-            if (block.offloaded !== true)
-                refs.set(block.attachment.attachmentId, block.attachment);
-        }
-    }
-}
-async function prepareRequestImages(messages, attachments, budget, signal) {
-    const refs = new Map();
-    for (const message of messages)
-        collectImageRefs(message.content, refs);
-    const orderedRefs = [...refs.values()];
-    const prepared = await Promise.all(orderedRefs.map(ref => attachments.readImageRequest(ref, requestImageTarget(ref, budget), signal)));
-    const versions = new Map();
-    for (const [index, ref] of orderedRefs.entries()) {
-        versions.set(ref.attachmentId, prepared[index]);
-    }
-    return versions;
+/** Convert a projected declaration without its harness-owned activation marker. */
+function piTool(tool) {
+    return { name: tool.name, description: tool.description, parameters: tool.parameters };
 }
 function toolsOf(options) {
-    // Deferred definitions are persisted for V4; provider loading is intentionally deferred.
-    if (options.tools?.some(tool => tool.deferLoading === true)) {
-        throw new LlmError('Deferred tool loading is not supported yet', 'UNSUPPORTED_CONTENT');
-    }
-    return options.tools?.map(tool => ({
-        name: tool.name,
-        description: tool.description,
-        // ToolSchema.parameters is a JSON Schema object; pi-ai's TSchema
-        // (TypeBox) is structurally JSON Schema, so it assigns directly.
-        parameters: tool.parameters,
-    }));
+    return options.tools?.filter(tool => !tool.deferLoading).map(piTool);
 }
-/**
- * Select the pi-ai `systemPrompt` source shared by both conversion paths.
- * `options.system` wins when defined and every history message converts,
- * including a leading `system` message, which then folds into a `user`
- * message. Otherwise a leading `system` history message supplies the prompt
- * and leaves the converted history; empty leading text sends no prompt.
- */
+/** Combine request-level text and leading system history into the initial prompt. */
 function splitSystemPrompt(options) {
-    if (options.system !== undefined)
-        return { systemPrompt: options.system, messages: options.messages };
-    const first = options.messages[0];
-    if (first?.role !== 'system' || first.source?.kind === 'request-material')
-        return { systemPrompt: undefined, messages: options.messages };
-    const text = flattenText(first);
-    return { systemPrompt: text.length > 0 ? text : undefined, messages: options.messages.slice(1) };
+    const text = [options.system];
+    let end = 0;
+    for (const message of options.messages) {
+        if (message.role !== 'system' || message.source?.kind === 'request-material')
+            break;
+        text.push(systemText(message.content));
+        end++;
+    }
+    const systemPrompt = text.filter(Boolean).join('\n\n');
+    return { systemPrompt: systemPrompt || undefined, messages: options.messages.slice(end) };
 }
 /** Anthropic places leading instructions in `system` and only allows later
  * instructions at complete user-to-assistant boundaries on supported models. */
@@ -131,7 +99,7 @@ export function anthropicRequestSystemMessages(context, supportsMidConversation)
     let first = 0;
     for (; first < messages.length; first++) {
         const message = messages[first];
-        if (message.role !== 'system')
+        if (message.role !== 'system' || message.toolsAdded || message.toolsRemoved)
             break;
         const text = typeof message.content === 'string' ? message.content : message.content.map(part => part.text).join('\n');
         prefix.push(text);
@@ -163,19 +131,56 @@ function piContext(systemPrompt, options, messages, requestSystemMessages) {
         ...tools !== undefined && tools.length > 0 ? { tools } : {},
     };
 }
-function appendAssistant(message, messages, toolNames, onReplayDegrade) {
-    const assistant = toPiAssistant(message, onReplayDegrade);
+/** Keep one developer event in one system update, resolving its projected tool declarations. */
+function appendDeveloper(message, options, messages) {
+    const content = systemText(message.content);
+    const toolsAdded = [];
+    const toolsRemoved = [];
+    for (const block of message.content) {
+        switch (block.type) {
+            case 'text':
+                break;
+            case 'tool-addition': {
+                const tool = options.tools?.find(tool => tool.name === block.toolName);
+                if (tool === undefined)
+                    throw new LlmError(`pi-ai tool update references undeclared tool "${block.toolName}"`, 'INVALID_REQUEST');
+                toolsAdded.push(piTool(tool));
+                break;
+            }
+            case 'tool-removal':
+                toolsRemoved.push({ name: block.toolName });
+                break;
+            default:
+                throw new LlmError(`pi-ai cannot represent developer content ${block.type}`, 'UNSUPPORTED_CONTENT');
+        }
+    }
+    if (content.length === 0 && toolsAdded.length === 0 && toolsRemoved.length === 0)
+        return;
+    messages.push({
+        role: 'system',
+        content,
+        timestamp: 0,
+        ...toolsAdded.length === 0 ? {} : { toolsAdded },
+        ...toolsRemoved.length === 0 ? {} : { toolsRemoved },
+    });
+}
+function appendAssistant(message, messages, toolNames, onReplayDegrade, prefixDigests) {
+    const assistant = toPiAssistant(message, onReplayDegrade, prefixDigests);
     for (const block of assistant.content) {
         if (block.type === 'toolCall')
             toolNames.set(brandString(block.id), block.name);
     }
     messages.push(assistant);
 }
-/** Append the system and assistant roles both context builders treat identically; true when consumed. */
-function appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade, systemMode, requestSystemMessages) {
+/** Append shared system, developer, and assistant roles; true when consumed. */
+function appendSharedHistory(message, options, messages, toolNames, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests, systemMode, requestSystemMessages) {
+    if (message.role === 'developer') {
+        appendDeveloper(message, options, messages);
+        return true;
+    }
     if (message.role === 'system') {
-        const text = flattenText(message);
         if (message.source?.kind === 'request-material') {
+            const text = extractTextContent(message.content);
             if (systemMode === 'native') {
                 messages.push({ role: 'system', content: text, timestamp: 0 });
                 return true;
@@ -189,66 +194,62 @@ function appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade, 
             messages.push({ role: 'user', content: marker, timestamp: 0 });
             return true;
         }
-        // pi-ai has a single systemPrompt slot; a system message that did not
-        // supply it folds into a user message to preserve order.
-        messages.push({ role: 'user', content: text, timestamp: 0 });
+        const content = systemText(message.content);
+        if (content.length > 0) {
+            if (supportsMidConvoSystemMessages) {
+                messages.push({ role: 'system', content, timestamp: 0 });
+            }
+            else {
+                const reminder = content.replaceAll('</system-reminder>', '<\\/system-reminder>');
+                messages.push({ role: 'user', content: `<system-reminder>\n${reminder}\n</system-reminder>`, timestamp: 0 });
+            }
+        }
         return true;
     }
     if (message.role === 'assistant') {
-        appendAssistant(message, messages, toolNames, onReplayDegrade);
+        appendAssistant(message, messages, toolNames, onReplayDegrade, prefixDigests);
         return true;
     }
     return false;
 }
-function textOnlyContext(options, onReplayDegrade, systemMode) {
+/**
+ * Resolve the request target for one source under the route budgets.
+ * @param ref - normalized source image.
+ * @param budget - resolved route pixel and byte limits.
+ * @returns dimensions and byte target shared by serialization and screenshot coordinate mapping.
+ */
+export function requestImageTarget(ref, budget) {
+    return {
+        ...requestImageDimensions(ref.width, ref.height, budget.maxPixels, budget.maxWidth, budget.maxHeight),
+        maxImageBytes: budget.maxImageBytes,
+        imageTargetBytes: budget.maxImageBytes,
+    };
+}
+export function toPiContext(options, images, onReplayDegrade, supportsMidConvoSystemMessages = false, prefixDigests, systemMode) {
     assertSupportedHistory(options.messages);
     const split = splitSystemPrompt(options);
     const toolNames = new Map();
-    const messages = [];
     const requestSystemMessages = systemMode === 'messages' || systemMode === 'input' ? new Map() : undefined;
-    for (const message of split.messages) {
-        if (contentHasImage(message.content)) {
-            throw new LlmError('pi-ai image conversion requires the durable attachment service', 'UNSUPPORTED_CONTENT');
+    function convert(history, versions) {
+        const messages = [];
+        for (const message of history) {
+            if (appendSharedHistory(message, options, messages, toolNames, supportsMidConvoSystemMessages, onReplayDegrade, prefixDigests, systemMode, requestSystemMessages))
+                continue;
+            if (!images && contentHasImage(message.content)) {
+                throw new LlmError('pi-ai image conversion requires the durable attachment service', 'UNSUPPORTED_CONTENT');
+            }
+            const content = versions && images
+                ? userContent(message.content, versions, images.resolveImageAccess)
+                : textBlocks(message.content);
+            messages.push(message.role === 'tool'
+                ? toolResultOf(message, toolNames, content)
+                : { role: 'user', content, timestamp: 0 });
         }
-        if (appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade, systemMode, requestSystemMessages))
-            continue;
-        if (message.role === 'tool') {
-            messages.push(toolResultOf(message, toolNames, flattenText(message)));
-            continue;
-        }
-        messages.push({ role: 'user', content: flattenText(message), timestamp: 0 });
+        return piContext(split.systemPrompt, options, messages, requestSystemMessages);
     }
-    return piContext(split.systemPrompt, options, messages, requestSystemMessages);
-}
-/** Deterministic request target for one source under the route budgets. */
-function requestImageTarget(ref, budget) {
-    return { ...requestImageDimensions(ref.width, ref.height, budget.maxPixels), maxBytes: budget.maxBytes };
-}
-export function toPiContext(options, images, onReplayDegrade, systemMode) {
-    return images === undefined
-        ? textOnlyContext(options, onReplayDegrade, systemMode)
-        : toPiContextWithImages(options, images, onReplayDegrade, systemMode);
-}
-async function toPiContextWithImages(options, images, onReplayDegrade, systemMode) {
-    assertSupportedHistory(options.messages);
-    const split = splitSystemPrompt(options);
-    const prepared = await prepareImageHistory(split.messages, options.signal, images);
-    const { requestImages, messages: exactMessages } = prepared;
-    const { resolveImageAccess } = images;
-    const toolNames = new Map();
-    const messages = [];
-    const requestSystemMessages = systemMode === 'messages' || systemMode === 'input' ? new Map() : undefined;
-    for (const message of exactMessages) {
-        if (appendSystemOrAssistant(message, messages, toolNames, onReplayDegrade, systemMode, requestSystemMessages))
-            continue;
-        if (message.role === 'tool') {
-            messages.push(toolResultOf(message, toolNames, userContent(message.content, requestImages, resolveImageAccess)));
-            continue;
-        }
-        const content = userContent(message.content, requestImages, resolveImageAccess);
-        messages.push({ role: 'user', content, timestamp: 0 });
-    }
-    return piContext(split.systemPrompt, options, messages, requestSystemMessages);
+    return images
+        ? prepareImageHistory(split.messages, options.signal, images).then(prepared => convert(prepared.messages, prepared.requestImages))
+        : convert(split.messages);
 }
 /** OpenAI's wire accepts positioned system messages even when Pi's model catalog collapses them. */
 export function positionRequestSystemMessages(payload, markers, field) {
@@ -303,18 +304,24 @@ export function positionRequestSystemMessages(payload, markers, field) {
 /** Shared controlled image preparation. Each serializer keeps its own ordered
  * role grammar; this helper owns request versions, byte budgets and offloads. */
 async function prepareImageHistory(messages, signal, images) {
-    const { attachments, resolveImageAccess, maxRequestImageBytes } = images;
+    const { attachments, resolveImageAccess, maxRequestImageBytes, maxRequestImages, imageOffloadCountQuantum } = images;
     const requestImagePolicy = images.requestImagePolicy ?? {
         maxPixels: DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET,
-        maxBytes: DEFAULT_REQUEST_IMAGE_MAX_BYTES,
+        maxImageBytes: DEFAULT_REQUEST_IMAGE_MAX_BYTES,
     };
-    const requestImages = await prepareRequestImages(messages, attachments, requestImagePolicy, signal);
-    if (maxRequestImageBytes !== undefined) {
-        const offloadImages = requiredImageOffload(messages, { representation: 'base64', maxBytes: maxRequestImageBytes }, block => requestImages.get(block.attachment.attachmentId).bytes);
-        if (offloadImages > 0) {
-            throw new LlmError(`pi-ai request images exceed the ${maxRequestImageBytes}-byte base64 bound; ${offloadImages} more oldest occurrence(s) must be offloaded.`, IMAGE_OFFLOAD_REQUIRED_CODE, { offloadImages });
-        }
-    }
+    const refs = uniqueRequestImageRefs(messages);
+    const requestImages = new Map(await Promise.all(refs.map(async (ref) => {
+        const version = await attachments.readImageRequest(ref, requestImageTarget(ref, requestImagePolicy), signal);
+        return [ref.attachmentId, version];
+    })));
+    const failure = requestImageBudgetFailure(messages, requestImages, {
+        representation: 'base64',
+        ...maxRequestImageBytes === undefined ? {} : { maxBytes: maxRequestImageBytes },
+        ...maxRequestImages === undefined ? {} : { maxImages: maxRequestImages },
+        ...imageOffloadCountQuantum === undefined ? {} : { countQuantum: imageOffloadCountQuantum },
+    }, 'pi-ai request images exceed the route image budget');
+    if (failure !== undefined)
+        throw LlmError.fromFailure(failure);
     const exactMessages = projectOffloadedImages(messages, ref => offloadedImageText(ref, resolveImageAccess(ref)));
     return { messages: exactMessages, requestImages };
 }
@@ -398,22 +405,19 @@ async function toOrderedCompletionsInput(options, version, images, onReplayDegra
             continue;
         }
         if (message.role === 'user') {
-            const prepared = images ? userContent(message.content, versions, images.resolveImageAccess) : flattenText(message);
+            const prepared = images ? userContent(message.content, versions, images.resolveImageAccess) : textBlocks(message.content);
             const content = [];
-            if (typeof prepared === 'string')
-                content.push({ type: 'text', text: prepared });
-            else
-                for (const part of prepared) {
-                    if (part.type === 'text')
-                        content.push({ type: 'text', text: part.text });
-                    else {
-                        const mime = part.mimeType;
-                        if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp' && mime !== 'image/gif') {
-                            throw new LlmError('ordered chat cannot represent this prepared image type', 'UNSUPPORTED_CONTENT');
-                        }
-                        content.push({ type: 'image', data: part.data, mimeType: mime });
+            for (const part of prepared) {
+                if (part.type === 'text')
+                    content.push({ type: 'text', text: part.text });
+                else {
+                    const mime = part.mimeType;
+                    if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp' && mime !== 'image/gif') {
+                        throw new LlmError('ordered chat cannot represent this prepared image type', 'UNSUPPORTED_CONTENT');
                     }
+                    content.push({ type: 'image', data: part.data, mimeType: mime });
                 }
+            }
             if (message.content.some(part => part.type !== 'text' && part.type !== 'image')) {
                 throw new LlmError('ordered chat cannot discard an unprojected user block', 'UNSUPPORTED_CONTENT');
             }
