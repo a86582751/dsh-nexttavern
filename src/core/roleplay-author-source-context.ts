@@ -1,6 +1,7 @@
 /** Source registers its character and primary book once. Current consumers
  * capture the real binding/content owners, while frozen consumers keep refs. */
 import {randomUUID} from 'node:crypto'
+import {authorNativeCharacterAvatar} from './author-native-origin.js'
 import {recordSha256} from './roleplay-data.js'
 import {withTavernLock} from './tavern-task-support.js'
 import {readAuthorProfileIdentityV1} from './roleplay-author-profile.js'
@@ -196,6 +197,7 @@ export function createRoleplayAuthorContextV1(deps:Dependencies) {
   // Only the current profile directory needs an index. Keep its source
   // alive with the index so a GC between two Reader switches does not evict it.
   let characterOwners:{directory:AuthorCharacterDirectoryV1
+    candidates:readonly AuthorCharacterDirectoryEntryV1[]
     byOwner:ReadonlyMap<string,AuthorCharacterDirectoryEntryV1>}|undefined
   let characterDirectoryReady:Promise<void>|undefined,characterDirectoryWriting:Promise<void>|undefined
   const profileCurrent=()=>readAuthorProfileIdentityV1(table)?.profileId===profile.profileId
@@ -288,24 +290,33 @@ export function createRoleplayAuthorContextV1(deps:Dependencies) {
     catch(error) {if(characterDirectoryReady===ready)characterDirectoryReady=undefined;throw error}
   }
   function characterCandidates():readonly AuthorCharacterDirectoryEntryV1[] {
-    return readCharacterDirectory()?.entries??[]
+    return characterIndex()?.candidates??[]
   }
   const characterCurrent=(entry:AuthorCharacterDirectoryEntryV1)=>deps.characterSourceCurrent?.(entry.locator)!==false
   function characters():readonly AuthorCharacterDirectoryEntryV1[] {
     return characterCandidates().filter(characterCurrent)
   }
-  function directoryOwners() {
+  function characterIndex() {
     const directory=readCharacterDirectory()
     if(!directory){characterOwners=undefined;return}
     if(characterOwners?.directory!==directory) {
-      characterOwners={directory,byOwner:new Map(directory.entries.map(entry=>[entry.locator.ownerSessionId,entry]))}
+      // Keep stored aliases intact. Project the browser's identifier before
+      // the library selects the first available name or avatar in order.
+      const byOwner=new Map<string,AuthorCharacterDirectoryEntryV1>()
+      const candidates=directory.entries.map(entry=>{
+        const avatar=authorNativeCharacterAvatar(entry.avatar,entry.locator.importId)
+        const candidate=avatar===entry.avatar?entry:Object.freeze({...entry,avatar})
+        byOwner.set(entry.locator.ownerSessionId,candidate)
+        return candidate
+      })
+      characterOwners={directory,byOwner,candidates:Object.freeze(candidates)}
     }
-    return characterOwners.byOwner
+    return characterOwners
   }
   function hasCharacterRegistration(registration:AuthorSourceContextRegistrationV1):boolean {
     const locator=registration.locator
     if(locator.ownerSessionId!==locator.sourceRecordSessionId)return true
-    return matchesCharacterRegistration(directoryOwners()?.get(locator.ownerSessionId),registration)
+    return matchesCharacterRegistration(characterIndex()?.byOwner.get(locator.ownerSessionId),registration)
   }
   function readCharacterMetadata(locator:AuthorWorldbookImportLocatorV1,normalizedSha256:string|undefined) {
     if(locator.ownerSessionId!==locator.sourceRecordSessionId)return

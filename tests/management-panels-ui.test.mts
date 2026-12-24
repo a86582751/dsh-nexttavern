@@ -369,7 +369,7 @@ try{
         {sourcePointer:'/data/cards',status:'interpreted',reason:'native-author-projection'},
         {sourcePointer:'/data/compatibility/sillytavernMacroFields',status:'interpreted',reason:'structured-projection'}]}
     const Panel=createCardImportPanel({React:r.React,toast(){},
-      jsonFetch:async url=>url.includes('/state?')?{cardImport:{capabilityReport:report}}:{candidates:[]}})
+      fetchState:async()=>({cardImport:{capabilityReport:report}}),jsonFetch:async()=>({candidates:[]})})
     r.mount(Panel,{sessionId:'native'});await r.flush()
     const displayed=text(r.seat)
     for(const label of ['作者规则','被动资料','人物资料','原始宏字段','不等同于自动触发的世界书',
@@ -452,7 +452,7 @@ try{
       {sourcePointer:'/data/assets/0',status:'missing-external-resource',reason:'external-asset-not-bundled'},
       {sourcePointer:'/data/extensions/analysis',status:'requires-optional-analysis',reason:'optional-analysis-not-run'}]}
     const CardImportPanel=createCardImportPanel({React:r.React,toast(){},
-      jsonFetch:async url=>url.includes('/state?')?{cardImport:{capabilityReport:report}}:{candidates:[]}})
+      fetchState:async()=>({cardImport:{capabilityReport:report}}),jsonFetch:async()=>({candidates:[]})})
     r.mount(CardImportPanel,{sessionId:'story'});await r.flush()
     const displayed=text(r.seat)
     const capabilities=nodes(r.seat).filter(node=>node?.props?.['data-capability'])

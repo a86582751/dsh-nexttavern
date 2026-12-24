@@ -180,7 +180,7 @@ export interface AuthorNativeHelperReplyV1 {
 }
 export interface AuthorNativeHelperHostV1 {
   request(binding:AuthorNativeHelperRealmBindingV1,request:AuthorNativeHelperRequestV1,
-    signal:AbortSignal,sourceWriteStarted?:()=>void):Promise<AuthorNativeHelperReplyV1>
+    signal:AbortSignal,sourceWorkStarted?:(context?:'read'|'edit')=>void):Promise<AuthorNativeHelperReplyV1>
 }
 export interface AuthorNativeHelperFrameOptionsV1 {
   readonly attachment?:AuthorNativeBindingV1
@@ -237,7 +237,8 @@ export interface AuthorNativeHelperFrameControllerV1 {
   readonly hardTermination:'unavailable'
   updateSnapshot(snapshot:AuthorNativeHelperSnapshotV1,readScope:string):void
   dispatchEvent(event:string,args:readonly unknown[],resource?:string,callbackId?:string):void
-  waitForAdmittedSourceWrites():Promise<void>
+  /** True if this port observed work in the requested phase. */
+  waitForAdmittedSourceWrites(phase?:'opening-context'):Promise<boolean>
   generationCallbacks():Promise<readonly AuthorNativeHelperGenerationCallbackV1[]>
   invokeGeneration(invocation:AuthorNativeHelperGenerationInvocationV1,
     signal:AbortSignal):Promise<AuthorNativeHelperGenerationResultV1>

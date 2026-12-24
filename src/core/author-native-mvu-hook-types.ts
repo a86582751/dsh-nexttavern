@@ -39,7 +39,9 @@ export interface AuthorNativeMvuHookPayloads {
     readonly message_content?:string;readonly readVariables?:AuthorNativeMvuHookReadVariablesV1}
   'update-ended':{readonly graph?:AuthorNativeMvuHookGraphV1;readonly variables?:MvuJsonObject;readonly variables_before_update?:MvuJsonObject;
     readonly readVariables?:AuthorNativeMvuHookReadVariablesV1}
-  'before-message-update':{readonly context:{readonly variables:MvuJsonObject;readonly message_content:string};
+  'before-message-update':{readonly context:{readonly variables:MvuJsonObject;readonly message_content:string;
+      /** Positions describe the author's selected chat. Only target identifies the writer. */
+      readonly message_id?:number;readonly swipe_id?:number};
     readonly readVariables?:AuthorNativeMvuHookReadVariablesV1}
 }
 export interface AuthorNativeMvuHookOutputs {

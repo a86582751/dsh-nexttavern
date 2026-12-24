@@ -3,7 +3,7 @@ import type {RoleplayExtensionFailureV1} from '../core/roleplay-extension-types.
 import type { ReaderBeautyTask, FetchReaderDisplay,FetchReaderRenderHtml,ReleaseReaderPhase } from './reader-beauty.js';
 import type {ReaderNativeLibraryV1} from '../core/reader-native-document-types.js';
 import type {ReaderNativeBeautyExecutionV1} from '../core/reader-native-beauty-types.js';
-import type { MvuAcceptedDisplayUpdate } from '../core/roleplay-mvu-display-facts.js';
+import type { MvuAcceptedDisplayUpdate, MvuStructuredProtocol } from '../core/roleplay-mvu-display-facts.js';
 import { AUTHOR_FRAME_MAX_ROWS } from './author-runtime.js';
 export { createAuthorRuntime } from './author-runtime.js';
 import type * as ReactAPI from 'react';
@@ -61,7 +61,7 @@ function samePageRow(a: ReaderPageRow, b: ReaderPageRow) {
     if (a.key !== b.key || a.transcript !== b.transcript || a.userSource !== b.userSource) return false;
     const x = a.task, y = b.task;
     if (typeof x === 'string' || typeof y === 'string') return x === y;
-    return x.text === y.text && x.canonicalText === y.canonicalText && x.schemaOwned === y.schemaOwned
+    return x.text === y.text && x.canonicalText === y.canonicalText && x.schemaOwned === y.schemaOwned && x.displayProtocol === y.displayProtocol
         && x.seq === y.seq && x.messageId === y.messageId
         && (x.displayUpdate === y.displayUpdate || JSON.stringify(x.displayUpdate) === JSON.stringify(y.displayUpdate));
 }
@@ -99,6 +99,7 @@ interface ReaderState extends StateReply {
         storyTextBlockCode?:string;
         snapshot?: {revision?: number;stateSnapshotSha256?: string;valuesSha256?: string;sourceSha256?: string;};
         displayUpdates?: readonly MvuAcceptedDisplayUpdate[];
+        displayProtocol?: MvuStructuredProtocol;
     } | null;
 }
 interface ChatSnapshot {order?: string[];nodes?: {get(key: string): ReaderNode | undefined;};}
@@ -123,6 +124,7 @@ interface ReaderDependencies extends Pick<MessageComponents, 'UserActions' | 'As
     isRoleplaySession(id: string): boolean;
     useTavernActivity: ActivityComponents['useTavernActivity'];
     fetchState(id: string, force?: boolean): Promise<ReaderState>;
+    invalidateState?(id:string,scope:'display'):void;
     fetchReaderDisplay?: FetchReaderDisplay;
     fetchReaderRenderHtml?:FetchReaderRenderHtml;
     releaseReaderPhase?:ReleaseReaderPhase;
@@ -182,6 +184,7 @@ React,
      isRoleplaySession,
      useTavernActivity,
      fetchState,
+     invalidateState,
      jsonFetch,
      reportExtensionFailure,
      nativeLibraries,
@@ -733,6 +736,7 @@ React,
             // this selected surface; omission leaves the original text visible.
             displayByMessage.set(key, displayByMessage.has(key) ? null : update);
         }
+        const displayProtocol=numerical?.sessionId===sessionId?numerical.displayProtocol:undefined;
         const schemaStory=state?.sessionId===sessionId&&(state.readerDisplay?.schemaStory===true
             ||numerical?.sessionId===sessionId&&numerical.kind==='schema-ready');
         const communityCache=communityCacheRef.current;
@@ -759,7 +763,7 @@ React,
                 ?displayByMessage.get(JSON.stringify([seq,messageId])):undefined;
             const task:ReaderBeautyTask=transcript||kind==='user'&&!displayEnabled?text:{
                 text,seq,messageId,
-                ...(kind==='narrator'&&schemaStory?{schemaOwned:true}:{}),
+                ...(kind==='narrator'&&schemaStory?{schemaOwned:true,displayProtocol}:{}),
                 ...(text===part.text?{}:{canonicalText:part.text}),
                 ...(accepted?{displayUpdate:accepted}:{})};
             const userSource=kind==='user'&&text!==part.text?part.text:undefined;
@@ -824,7 +828,7 @@ React,
         const beautyFailed=!!beautyError;
         const renderedParts=committedParts.map((part,index)=>({...part,...page.rows[index]!}));
         if(stream){
-            const html=beautyCache.htmlFor(schemaStory?{text:stream.text,schemaOwned:true}:stream.text);
+            const html=beautyCache.htmlFor(schemaStory?{text:stream.text,schemaOwned:true,displayProtocol}:stream.text);
             const display=communityOptionsRef.current!(html);
             renderedParts.push({...stream,html:display.html,frameHtml:display.frameHtml,communityOptions:[],
                 nativeUserProjection:false,fragments:undefined,
@@ -976,6 +980,11 @@ React,
                         navigationTargetRef.current?.adopt(snapshot);
                 },
                 requestRecapture:()=>{beautyCache.retryCompilation();reloadReaderCompilation(value=>value+1);},
+                requestVariableDisplay:()=>{
+                    // Unlike a Helper write, only the Reader has adopted this receipt.
+                    void browserControllerRef.current?.refresh();
+                    invalidateState?.(sessionId,'display');
+                },
                 surface: () => readerSurfaceFactoryRef.current!(),
                 current: () => readerSessionRef.current === sessionId && readerDocumentControllerRef.current === controller,
                 status: setReaderDocumentStatus,
@@ -1005,6 +1014,7 @@ React,
             const controller = createAuthorBrowserSession({
                 sessionId, container: browserContainerRef.current,nativeLibraries,
                 transport: authorTransport,
+                requestVariableDisplay:()=>invalidateState?.(sessionId,'display'),
                 reportExtensionFailure,startPendingOpeningSource,
                 readerOpeningTransition:()=>readerDocumentControllerRef.current?.openingTransition()?.then(()=>
                     readerSessionRef.current===sessionId&&resolveActiveSessionId()===sessionId),
@@ -1133,6 +1143,9 @@ React,
         // appearing as unlayered author CSS. Inline styles from the card remain
         // authoritative as usual.
         const scopedCss = scopeReaderCss(readerDefaultCss) + '\n' + scopeReaderCss(readerAuthorCss) + `
+/* Like DSH's full-width overlay views, Reader owns the column. Chat's
+   resize strips would otherwise intercept author and reply controls. */
+[data-conversation-content]:has(.rp-reader-view) [data-width-handle] { display: none; }
 .rp-reader-view { overflow-anchor: none; }
 .rp-author-frame-host { position: relative; width: min(1500px, 100%); align-self: center; overflow: hidden; }
 .rp-reader-content { display: flex; flex-direction: column; align-items: center; flex-shrink: 0; }

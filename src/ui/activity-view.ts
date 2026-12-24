@@ -152,7 +152,7 @@ interface ChatSnapshot extends Record<string, unknown> {
 interface DeferredPlayerProps {
   sessionId: string
   hasNativePending?: boolean
-  openView?(view:string,focus:string):void
+  openView?(view: string, focus: {kind: 'author-source'}): void
   useChat?: (selector: (state: ChatSnapshot | null | undefined) => ChatSnapshot | null | undefined) => ChatSnapshot | null | undefined
 }
 
@@ -409,7 +409,7 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
     return React.createElement(React.Fragment, null, React.createElement('style', null, ACTIVITY_CSS),
       pendingPlayerBubble(activity, nodes, props.hasNativePending),
       activity?.protocolFailure||activity?.incompleteTurnRecovery||activity?.readerRequired?React.createElement(ActivityBanner,{activity,
-        openReader:props.openView?()=>props.openView?.('roleplay-reader','author-source'):undefined}):null)
+        openReader:props.openView?()=>props.openView?.('roleplay-reader', {kind: 'author-source'}):undefined}):null)
   }
 
   return { useTavernActivity, ActivityBanner, BackgroundNotesBanner, pendingPlayerBubble, DeferredPlayerInput }

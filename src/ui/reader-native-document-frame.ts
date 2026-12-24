@@ -57,13 +57,12 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
     }
     interface Receipt {
       readonly frame:HTMLElement
-      readonly done:Promise<ReaderNativeReceiptObservationV1>
-      finish(value:ReaderNativeReceiptObservationV1):void
       operationId?:string
       timer?:number
     }
     const writes=new Map<object,Receipt>()
     let unobservedReceipt=false,observedReceipt=false
+    let draining:{done:Promise<void>;finish():void}|undefined
     const surface=options.surface??createAuthorReaderSurface(outer,{current:options.current,
       sessionId:binding.sessionId,reportExtensionFailure:options.reportExtensionFailure,
       layout:options.layout,mountStaticDocument:options.mountStaticDocument,nativeDocuments:true})
@@ -201,12 +200,21 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
       view.clearTimeout(receipt.timer);writes.delete(key)
       if(outcome==='unavailable')unobservedReceipt=true
       if(outcome==='observed')observedReceipt=true
-      receipt.finish(outcome)
+      if(!writes.size&&draining){draining.finish();draining=undefined}
     }
     async function waitForReceiptObservation():Promise<ReaderNativeReceiptObservationV1> {
-      const outcomes=await Promise.all([...writes.values()].map(receipt=>receipt.done))
-      if(unobservedReceipt||outcomes.includes('unavailable'))return 'unavailable'
-      return observedReceipt||outcomes.includes('observed')?'observed':'none'
+      // The next write can reach this port before the previous receipt.
+      // A single drain follows the live group until its last write settles.
+      if(writes.size){
+        if(!draining){
+          let finish!:()=>void
+          const done=new Promise<void>(resolve=>{finish=resolve})
+          draining={done,finish}
+        }
+        await draining.done
+      }
+      if(unobservedReceipt)return 'unavailable'
+      return observedReceipt?'observed':'none'
     }
     function releaseFrame(row:FrameRow):void {
       row.eventEndpoint?.dispose()
@@ -423,9 +431,7 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
         // Reuse the existing pending/ACK owner. The author cannot supply a
         // different document principal or promote worldbook output to writer.
         const plan=documents.find(plan=>plan.documentPlanSha256===documentPlanSha256)!
-        let finish!:(outcome:ReaderNativeReceiptObservationV1)=>void
-        const key=receiptKey(row.frame,data.id),receipt:Receipt={frame:row.frame,
-          done:new Promise<ReaderNativeReceiptObservationV1>(yes=>{finish=yes}),finish:outcome=>finish(outcome)}
+        const key=receiptKey(row.frame,data.id),receipt:Receipt={frame:row.frame}
         writes.set(key,receipt)
         let keys=requestKeys.get(row.frame)
         if(!keys)requestKeys.set(row.frame,keys=new Map())
@@ -437,9 +443,10 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
             if(!options.host||plan.writes!=='source-regex'||plan.origin.encoding!=='reader-regex-document-origin-v1')
               throw Error('READER_NATIVE_WRITE_UNAVAILABLE')
             if(data.payload.readScope!==row.readScope)throw Error('READER_READ_BASIS_CHANGED')
-            const {readScope:_scope,...request}=data.payload
+            const {readScope:_scope,selectionOnly,...request}=data.payload
             const messagePlan=data.op==='set-chat-messages'
-              ?createAuthorNativeMessageVariables(row.snapshot).planSetChatMessages(request.rows):undefined
+              ?createAuthorNativeMessageVariables(row.snapshot,row.snapshot.numerical)
+                .planSetChatMessages(request.rows,selectionOnly?'READER_READ_BASIS_CHANGED':undefined):undefined
             if(messagePlan?.kind==='unchanged'){
               send(row,{op:'reply',id:data.id,payload:{result:{kind:'unchanged',operationId:request.operationId},
                 mutationKind:'unchanged'}})

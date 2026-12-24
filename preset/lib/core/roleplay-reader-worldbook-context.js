@@ -80,7 +80,9 @@ export function createReaderWorldbookTargetCaptureV1(input) {
         const manual = target.isLast && raw.chat.kind === 'available' && raw.chat.provenance.kind === 'published-state'
             && raw.chat.provenance.state.kind === 'manual'
             && (snapshot.numerical.kind === 'ready' || snapshot.numerical.kind === 'schema-ready')
-            && raw.chat.provenance.state.revision === snapshot.numerical.expected.revision
+            // Forks restart revision numbers and keep the parent's last chat edit.
+            // Only overlay it while it still supplies the current numerical values.
+            && raw.chat.provenance.state.valuesSha256 === snapshot.numerical.expected.valuesSha256
             && Object.hasOwn(raw.chat.variables, 'stat_data') ? raw.chat : null;
         // This deliberately omits initial/trace. The final overlay applies once
         // after all Native layers so a tombstone cannot revive an older value.

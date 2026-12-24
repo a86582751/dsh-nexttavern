@@ -369,6 +369,10 @@ console.log('conversation-actions=ok (idempotent registration, admission recover
     const {visibleSessionIds}=await loadComponent('dsh-nexttavern-ui-workspace','lib/client/tree.js')
     const renameStarted=Promise.withResolvers(),renameReply=Promise.withResolvers()
     const sessions=new ClientSessions(ctx,{session:{
+      migrateLegacySession:async ({sessionId})=>{
+        assert.equal(sessionId,'missing','only an unlisted address needs an inspection')
+        return {ok:true,value:{status:'current'}}
+      },
       fork:async ({sessionId,atSeq})=>{
         if(sessionId==='source')return {ok:true,value:{sessionId:'child'}}
         if(sessionId==='ordinary')return {ok:true,value:{sessionId:atSeq===undefined?'plain-child':'early-child'}}
@@ -376,7 +380,7 @@ console.log('conversation-actions=ok (idempotent registration, admission recover
       },
       rename:async (request)=>{renameStarted.resolve(request);return renameReply.promise},
     }})
-    sessions.handleSessionAdded({sessionId:'source',cwd:'D:/fixture',running:false,blank:false,
+    sessions.handleSessionAdded({sessionId:'source',cwd:'D:/fixture',running:false,blank:false,formatStatus:'current',
       agentAvailable:true,updatedAt:1,projections:{kind:'cached',values:{title:'Original'}}})
     await Promise.resolve()
     const workspace=new UiWorkspaceService(ctx,{}, {list:{
@@ -399,8 +403,9 @@ console.log('conversation-actions=ok (idempotent registration, admission recover
     await assert.rejects(workspace.forkSession('missing'),/session\/no-completed-turn/)
     assert.deepEqual(children,['child'])
     stop()
-    sessions.handleSessionAdded({sessionId:'ordinary',cwd:'D:/fixture',running:false,
+    sessions.handleSessionAdded({sessionId:'ordinary',cwd:'D:/fixture',running:false,formatStatus:'current',
       blank:false,agentAvailable:true,updatedAt:1})
+    await Promise.resolve() // The manager publishes its list in a microtask before the row can be clicked.
     await workspace.forkSession('ordinary')
     assert.ok(visible().includes('plain-child'),'Workspace works without a sidebar listener')
     await sessions.fork({sessionId:'ordinary',atSeq:0})

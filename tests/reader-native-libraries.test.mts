@@ -20,7 +20,7 @@ const compiled=await build({stdin:{contents:[
   'export {readerNativeDocumentHtml} from "./reader-native-document-frame.ts";',
   'export {authorNativeHelperBootstrap} from "./author-native-helper-frame.ts";',
   'export {createAuthorNativeGenerationApi} from "../core/author-native-generation-api.ts";',
-  'export {createAuthorNativeMessageVariables} from "../core/author-native-message-variables.ts";',
+  'export {createAuthorNativeMessageReads,createAuthorNativeMessageVariables} from "../core/author-native-message-variables.ts";',
   'export {createAuthorNativeCurrentRegex,createAuthorNativeFormatterV1} from "../core/author-native-current-regex.ts";',
   'export {TAVERN_PROMPT_TRANSFORM_LIMITS_V1} from "../core/tavern-prompt-transform-types.mts";',
   'export {communityDefaultPresetDataV1} from "../core/community-preset-types.ts";',
@@ -45,6 +45,7 @@ const module={exports:{} as {READER_NATIVE_DOCUMENT_LIBRARIES:readonly ReaderNat
   createAuthorNativeGenerationApi:typeof import('../src/core/author-native-generation-api.js').createAuthorNativeGenerationApi;
   createAuthorNativeMvuApi:typeof import('../src/ui/author-native-mvu-sdk.js').createAuthorNativeMvuApi;
   createAuthorNativeEventOwner:typeof import('../src/ui/author-native-events.js').createAuthorNativeEventOwner;
+  createAuthorNativeMessageReads:typeof import('../src/core/author-native-message-variables.js').createAuthorNativeMessageReads;
   createAuthorNativeMessageVariables:typeof import('../src/core/author-native-message-variables.js').createAuthorNativeMessageVariables;
   createAuthorNativeCurrentRegex:typeof import('../src/core/author-native-current-regex.js').createAuthorNativeCurrentRegex;
   createAuthorNativeFormatterV1:typeof import('../src/core/author-native-current-regex.js').createAuthorNativeFormatterV1;
@@ -72,7 +73,8 @@ test('Native helper and Reader author code awaits installed libraries without nu
         +[snapshot,'scope','library','helper',{pageId:'library'},[],[]].map(value=>JSON.stringify(value)).join(',')
         +',()=>({update(){},pause(){},dispose(){}}),{mode:"auto",viewportHeight:300},()=>Promise.resolve(),('
         +api.createAuthorNativeMvuApi.toString()+'),('+api.createAuthorNativeEventOwner.toString()+'),('
-        +api.createAuthorNativeScriptButtonCatalog.toString()+'),[],('+api.createAuthorNativeMessageVariables.toString()+'),('
+        +api.createAuthorNativeScriptButtonCatalog.toString()+'),[],('+api.createAuthorNativeMessageReads.toString()+'),('
+        +api.createAuthorNativeMessageVariables.toString()+'),('
         +api.createAuthorNativeCurrentRegex.toString()+'),('+api.createAuthorNativeVariableWriters.toString()+'),false,undefined,undefined,'
         +JSON.stringify(api.communityDefaultPresetDataV1())+',('+api.createAuthorNativeFormatterV1.toString()+'),'
         +JSON.stringify(api.TAVERN_PROMPT_TRANSFORM_LIMITS_V1)+',undefined,('
@@ -113,7 +115,7 @@ test('serialized Reader formatter consumes real libraries, regexes and selected 
   const message=(index:number,selectedTarget:any,values:any)=>({index,...selectedTarget.identity,
     messageVersionSha256:'message-version-'+index,role:'assistant',message:'captured message',
     variables:{kind:'available',variables:values},ordinary:{selectedTarget,variants:[]},variants:null})
-  const snapshot={scopeFrame:{scopes:{}},ordinaryChat:{values:{score:7}},
+  const snapshot={context:{chatId:'formatter-session',name1:'Player',name2:'Captain'},scopeFrame:{scopes:{}},ordinaryChat:{values:{score:7}},
     sharedScopes:{global:{values:{flag:true}}},numerical:{kind:'blocked'},
     messages:[message(0,firstTarget,{value:'first',stat_data:{hp:1},removed:'base'}),
       message(1,secondTarget,{value:'second',stat_data:{hp:2}}),
@@ -142,6 +144,13 @@ test('serialized Reader formatter consumes real libraries, regexes and selected 
       createHash('sha256').update('{"a":["x",null],"z":"😄"}').digest('hex'))
     assert.equal(kernel.recordSha256(undefined),'missing')
     const format=window.formatAsTavernRegexedString
+    assert.equal(window.SillyTavern.getCurrentChatId(),'formatter-session')
+    assert.equal(window.SillyTavern.chatId,window.SillyTavern.getCurrentChatId())
+    assert.equal(window.SillyTavern.name1,'Player')
+    assert.equal(window.SillyTavern.name2,'Captain')
+    assert.equal(window.SillyTavern.getContext().getCurrentChatId(),'formatter-session')
+    assert.equal(window.substitudeMacros('hit|{{user}}|{{char}}'),'hit|Player|Captain')
+    assert.equal(window.TavernHelper.substitudeMacros('{{getvar::score}}'),'7')
     assert.equal(format('hit|{{get_message_variable::value}}|{{getvar::score}}|{{getglobalvar::flag}}',
       'ai_output','display',{depth:2,character_name:'Guest'}),'Captain:hit|ordinary first|7|true')
     assert.equal(format('{{char}}|{{get_message_variable::value}}','world_info','prompt'),'Captain|ordinary second')
@@ -170,8 +179,29 @@ test('product author libraries parse YAML anchors and validate data with real Zo
     assert.equal(failed.success,false)
     assert.equal(failed.error.issues[0].path[0],'hp')
     assert.deepEqual({...window.z.core.version},{major:4,minor:6,patch:6})
-    assert.equal(window.$.fn.jquery,'3.7.1')
     assert.equal(window._.VERSION,'4.18.1')
+  }finally{dom.window.close()}
+})
+
+test('Reader jQuery supports dynamic controls, delegated events and chained display effects',async()=>{
+  const dom=realm(),$=dom.window.$
+  try {
+    assert.equal($,dom.window.jQuery)
+    assert.equal($.fn.jquery,'4.1.0')
+    const panel=$('#app'),selected:number[]=[],effects:string[]=[]
+    panel.append('<p>Old control</p>').empty().on('click.choices','button',(event:Event)=>{
+      selected.push($(event.currentTarget).data('choice'))
+    }).append('<button data-choice="1">Start</button>')
+    assert.equal(panel.children().is('button'),true)
+    panel.find('button').trigger('click')
+    panel.off('.choices').find('button').trigger('click')
+    assert.deepEqual(selected,[1])
+    await new Promise<void>(resolve=>{
+      panel.slideUp(0,()=>effects.push('closed')).slideDown(0,()=>effects.push('open')).promise().done(()=>resolve())
+    })
+    assert.deepEqual(effects,['closed','open'])
+    assert.notEqual(panel.css('display'),'none')
+    assert.equal(panel.text(),'Start')
   }finally{dom.window.close()}
 })
 

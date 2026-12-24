@@ -167,7 +167,7 @@ interface Dependencies {
   captureFacts(sid:string,openingIndex?:number,attachSignal?:AbortSignal):Promise<AuthorBrowserCapturedFacts|undefined>
   acquireParentOrigins(groups:readonly string[]):Promise<Readonly<Record<string,string>>>
   captureAuthorScene?(sessionId:string):Promise<import('./author-native-helper-types.js').AuthorNativeSceneV1|undefined>
-  submit(input:unknown,current:()=>boolean):Promise<MvuPlayerEditResponse>
+  submit(input:unknown,current:false|(()=>boolean)):Promise<MvuPlayerEditResponse>
   confirm(input:unknown):Promise<MvuPlayerEditResponse>
   mutateOpeningVariants(capture:AuthorOpeningVariantCaptureV1,request:OpeningVariantMutationRequestV1,
     signal:AbortSignal):Promise<OpeningVariantMutationResult>
@@ -758,9 +758,8 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         return {ok:false,code:'NATIVE_PERSONA_UNAVAILABLE'}
       const realm=nativeRealm(value,input.request.realmId)
       const sourceCurrent=originalSourceLifetime(value)
-      if(!sourceCurrent())return fail('BROWSER_ATTACHMENT_REVOKED')
-      // Native persistence may itself invalidate Source. Its writer retains
-      // the original Native owner; Source3 only admits and adopts this realm.
+      // The account writer checks its own DATA revision. Message publication
+      // leaves Source valid; a persona commit can itself invalidate Source.
       const result=deps.mutatePersona(session.id,program,realm,input.request,value.ownerCurrent,signal,
         value.generationQueue?.sourceDataFor(realm.realmId))
       if(result.kind!=='committed')return {ok:true,kind:'persona-mutated',reply:{result}}
@@ -768,7 +767,7 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         const refreshed=await adoptCommittedFacts(value,sourceCurrent,'source-data',result.receipt.dataSha256)
         return {ok:true,kind:'persona-mutated',reply:{result,...refreshed?{snapshot:refreshed}:{}}}
       }catch{return {ok:true,kind:'persona-mutated',reply:{result}}}
-    })
+    },{sourceOnly:true})
     if(input.action==='read-worldbook')return withAttachment(input.binding,async(session,value)=>{
       nativeRealm(value,input.realmId)
       const snapshot=input.read.kind==='generation'?value.generationQueue?.snapshotFor(input.read.invocationId)
@@ -941,17 +940,22 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         ||!['replace-values','replace-envelope'].includes(operation.action)) {
         return {ok:false,code:'BROWSER_NUMERICAL_REQUEST_INVALID'}
       }
-      // No await lies between this live attachment check and entering the actual
-      // writer. Its own Native reservation/Source boundary decides publication.
       const ordinaryOwner=deps.captureOwner(session.id)
-      if(!ordinaryOwner||!value.current())return fail('BROWSER_ATTACHMENT_REVOKED')
-      // The writer advances its own numerical cut. Keep the actual attachment,
-      // Session/Stop and Source lifetime as permission throughout publication.
-      const sourceLifetime=originalSourceLifetime(value),sourceCurrent=()=>ordinaryOwner()&&sourceLifetime()
-      const result=await deps.submit(operation,sourceCurrent)
+      if(!ordinaryOwner)return fail('BROWSER_ATTACHMENT_REVOKED')
+      // Like Reader documents, let the numerical owner replay a committed
+      // operation before refusing a new edit from expired DATA. The write
+      // itself advances DATA, so only Source permission stays live thereafter.
+      const currentRead=value.current(),sourceLifetime=originalSourceLifetime(value)
+      const sourceCurrent=()=>ordinaryOwner()&&sourceLifetime()
+      const result=await deps.submit(operation,currentRead?sourceCurrent:false)
       // A committed operation survives a later revocation. Return its receipt so
       // parent storage can confirm it, without publishing readiness to a new realm.
       if(!sourceCurrent())return {ok:true,kind:'saved',result}
+      if(!currentRead&&result.operation?.outcome==='refused'&&!result.operation.replayed) {
+        const code='READER_READ_BASIS_CHANGED'
+        return {ok:true,kind:'saved',result:result.code==='SCHEMA_PLAYER_PERMISSION_REVOKED'
+          ?{...result,code,error:code}:result}
+      }
       try {
         const captured=await adoptCommittedFacts(value,sourceCurrent)
         if(!captured)return {ok:true,kind:'saved',result}
@@ -963,7 +967,7 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
             ?{sourceEvents:[{type:'nexttavern_numerical_updated',args:[]}]}:{}}
       }
       catch{return {ok:true,kind:'saved',result}}
-    })
+    },{sourceOnly:true})
     return {ok:false,code:'BROWSER_REQUEST_INVALID'}
   }
   deps.ctx.effect(()=>deps.ctx.connection.fetch.register({path:'/api/roleplay/author-browser',

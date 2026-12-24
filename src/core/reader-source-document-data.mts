@@ -32,6 +32,7 @@ export interface ReaderSourceDocument {
 export interface ReaderSourceTemplateV1 {
   readonly template:string
   readonly htmlSpan:{start:number;end:number}|undefined
+  readonly rawText:readonly TextSpan[]
   readonly document:ReaderSourceDocument
 }
 const classicMimes=new Set(['text/javascript','application/javascript','text/ecmascript','application/ecmascript',
@@ -64,15 +65,17 @@ function parseSourceData(html:string,captureFences=false) {
   }
   const parser=new Parser<DefaultTreeAdapterMap>({treeAdapter:adapter,sourceCodeLocationInfo:true,scriptingEnabled:true})
   parser.tokenizer.write(html,true)
-  const scripts:SourceScriptData[]=[],activeText=new Set<Text>()
+  const scripts:SourceScriptData[]=[],activeText=new Set<Text>(),rawText:TextSpan[]=[]
   for(const node of elements) {
     if(node.tagName!=='script'&&node.tagName!=='style')continue
     const children=node.childNodes.filter(base.isTextNode)
     for(const child of children)activeText.add(child)
+    const span=node.sourceCodeLocation!
+    const bodySpan={start:span.startTag?.endOffset??span.startOffset,end:span.endTag?.startOffset??span.endOffset}
+    rawText.push(bodySpan)
     if(node.tagName==='script') {
-      const span=node.sourceCodeLocation!
       scripts.push({inlineOrdinal:scripts.length,mode:scriptMode(node),javascript:children.map(child=>child.value).join(''),
-        bodySpan:{start:span.startTag?.endOffset??span.startOffset,end:span.endTag?.startOffset??span.endOffset}})
+        bodySpan})
     }
   }
   const hasSourceMarkup=elements.some(node=>node.sourceCodeLocation!=null)
@@ -86,7 +89,7 @@ function parseSourceData(html:string,captureFences=false) {
     }
     return parent===parser.document&&node.sourceCodeLocation!=null
   }).map(node=>({start:node.sourceCodeLocation!.startOffset,end:node.sourceCodeLocation!.endOffset})):[]
-  return {document:parser.document,scripts,elements,texts:ordinaryTexts,hasSourceMarkup,fenceText,
+  return {document:parser.document,scripts,elements,texts:ordinaryTexts,hasSourceMarkup,fenceText,rawText,
     markupOffsets:captureFences?elements.flatMap(node=>node.sourceCodeLocation?[node.sourceCodeLocation.startOffset]:[]):[]}
 }
 type TextSpan={start:number;end:number}
@@ -514,6 +517,7 @@ export function captureReaderSourceTemplateV1(template:string):ReaderSourceTempl
     removed=htmlFenceLines(body,parsed).map(line=>({start:span.start+line.start,end:span.start+line.end})),
     html=transported??removeFenceLines(template,removed)
   return {template,htmlSpan:parsed.hasSourceMarkup?span:undefined,
+    rawText:parsed.rawText.map(range=>({start:span.start+range.start,end:span.start+range.end})),
     document:{html,displaySpan:readerSourceHtmlSpan(html),scriptData:new Map(),scripts:[]}}
 }
 function readerSourceHtmlSpan(template:string):{start:number;end:number} {

@@ -1,7 +1,7 @@
 import { renderReaderNarrative, renderReaderNarrativeAsync, projectReaderNarrativeDisplay,
     sanitizeReaderNarrativeHtml } from './reader-rendering.js';
 import type { ReaderMvuDisplayScope } from './reader-rendering.js';
-import type { MvuAcceptedDisplayUpdate } from '../core/roleplay-mvu-display-facts.js';
+import { isMvuDisplayProtocol, isMvuStructuredProtocol, type MvuAcceptedDisplayUpdate, type MvuStructuredProtocol } from '../core/roleplay-mvu-display-facts.js';
 import { createReaderMvuDisplayScope,projectPendingReaderUpdates } from '../core/roleplay-reader-narrative-display.js';
 import type { ReaderDisplayMessageRef, ReaderDisplayResponse,ReaderDisplayExecution,
     ReaderRenderHtmlRequestV1,ReaderRenderHtmlReplyV1,ReaderRenderPhaseBindingV1 } from '../core/roleplay-reader-display.js';
@@ -36,10 +36,11 @@ export type ReaderBeautyTask = string | {
     readonly messageId?: string;
     readonly displayUpdate?: MvuAcceptedDisplayUpdate;
     readonly schemaOwned?:boolean;
+    readonly displayProtocol?:MvuStructuredProtocol;
 };
 const rawText = (task: ReaderBeautyTask) => typeof task === 'string' ? task : task.text;
 const taskKey = (task: ReaderBeautyTask) => typeof task === 'string' ? JSON.stringify([task])
-    : JSON.stringify([task.text,task.canonicalText??null, task.seq, task.messageId, task.displayUpdate ?? null,task.schemaOwned??false]);
+    : JSON.stringify([task.text,task.canonicalText??null, task.seq, task.messageId, task.displayUpdate ?? null,task.schemaOwned??false, task.displayProtocol??null]);
 const displayRef = (task: ReaderBeautyTask): ReaderDisplayMessageRef | undefined =>
     typeof task !== 'string' && Number.isSafeInteger(task.seq) && Number(task.seq) >= 0 && task.messageId
         ? {seq: task.seq!, messageId: task.messageId} : undefined;
@@ -53,7 +54,7 @@ async function acceptedDisplayScope(task: ReaderBeautyTask): Promise<ReaderMvuDi
         || !canonical || !Number.isSafeInteger(canonical.seq) || canonical.seq < 0
         || canonical.seq !== task.seq || !canonical.messageId || canonical.messageId !== task.messageId
         || !/^[a-f0-9]{64}$/.test(canonical.versionSha256) || !/^[a-f0-9]{64}$/.test(canonical.narrativeSha256)
-        || !['native-jsonpatch-v1', 'native-mvu-update-v2', 'mvu-196-d03'].includes(update.protocol)) return;
+        || !isMvuDisplayProtocol(update.protocol)) return;
     const canonicalText=task.canonicalText??task.text;
     if (!globalThis.crypto?.subtle) return;
     // A state response can lag a Native edit. Bind the displayed body before
@@ -72,7 +73,7 @@ reportExtensionFailure,
     const cache = new Map<string, {html: string;text: string;css?: string;error?: string;compilerError?:string;
         fragments?: readonly AuthorFrameFragment[];
         readerFragments?: readonly ReaderRegexDocumentRenderFragmentV1[];}>();
-    type Fallback = {schemaOwned:boolean;text:string;html?:string;};
+    type Fallback = {schemaOwned:boolean;protocol?:MvuStructuredProtocol;text:string;html?:string;};
     const fallbackRows = new Map<string,Fallback>();
     let streamFallback: {raw:string;value:Fallback;}|undefined;
     let execution: ReaderDisplayExecution | undefined;
@@ -101,8 +102,9 @@ reportExtensionFailure,
         if(typeof task==='string')return {schemaOwned:false,text:task};
         const {text,schemaOwned=false}=task,committed=displayRef(task)!==undefined;
         const previous=committed?fallbackRows.get(text):streamFallback?.raw===text?streamFallback.value:undefined;
-        const value=previous?.schemaOwned===schemaOwned?previous:{schemaOwned,
-            text:schemaOwned?projectPendingReaderUpdates(text):text};
+        const protocol=isMvuStructuredProtocol(task.displayUpdate?.protocol)?task.displayUpdate.protocol:task.displayProtocol;
+        const value=previous?.schemaOwned===schemaOwned&&previous.protocol===protocol?previous:{schemaOwned,protocol,
+            text:schemaOwned?projectPendingReaderUpdates(text,protocol):text};
         if(committed) {
             fallbackRows.delete(text);
             fallbackRows.set(text,value);
@@ -126,8 +128,12 @@ reportExtensionFailure,
             return ref ? [ref] : [];
         }) : [];
         const windowKey = display && messages.length ? JSON.stringify(messages) : undefined;
-        // Text survives history paging; the single execution owns only the
-        // window that supplied its captured program and Native read facts.
+        // Leaving this window retires its frame and binding, even if the next
+        // read is cancelled. Keep the prose, but recapture on a quick return.
+        if (execution && windowKey !== executionWindowKey) {
+            execution = undefined;
+            executionWindowKey = undefined;
+        }
         const retry=forceRead;forceRead=false;
         // With no Source or rules, only the accepted messages can change the
         // Markdown already visible. A single update must not rerun every row.
@@ -212,7 +218,7 @@ reportExtensionFailure,
                 catch(error) {
                     const code=error instanceof Error?error.message:undefined;
                     const changed=code==='READER_REGEX_PHASE_CHANGED'||code==='READER_WORLDBOOK_SCOPE_CHANGED'
-                        ||!phase&&code==='INPUT_STATE_CAPTURE_CHANGED';
+                        ||code==='INPUT_STATE_CAPTURE_CHANGED';
                     if(attempt!==0||stale()||!changed){displayError=error;break;}
                     // A read phase can expire when the turn commits. Its binding cannot be reused.
                     if(phase)await display.releasePhase?.(phase).catch(()=>{});
@@ -260,7 +266,8 @@ reportExtensionFailure,
                 const ref = displayRef(task);
                 const projection = projections.get(key);
                 const cached = cache.get(key);
-                if (cached && !projection && !(displayError && ref)) continue;
+                const retryFailedRow = retry && cached?.error;
+                if (cached && !retryFailedRow && !projection && !(displayError && ref)) continue;
                 let css = projection?.css;
                 if (css) {css = cssPool.get(css) ?? css;cssPool.set(css, css);}
                 let displayScope: ReaderMvuDisplayScope | undefined;
@@ -274,7 +281,7 @@ reportExtensionFailure,
                     ?projectReaderNarrativeDisplay(rawText(task),displayScope):fallbackFor(task).text;
                 // A successful read after paging can replace a cached fallback.
                 // Reuse rendered output only while its display input is unchanged.
-                const previousDisplay = projection && cached?.text === text ? cached : undefined;
+                const previousDisplay = projection && !retryFailedRow && cached?.text === text ? cached : undefined;
                 const completed=ref?completedHtml.get(ref.seq+':'+ref.messageId):undefined;
                 let value;
                 try {

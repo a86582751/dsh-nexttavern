@@ -3,7 +3,7 @@
 import {AUTHOR_NATIVE_MVU_HOOK_EVENTS} from '../core/author-native-mvu-hook-types.js'
 import {AUTHOR_NATIVE_HELPER_COMPAT_VERSION} from '../core/author-native-origin.js'
 import {createReaderDocumentLayoutRealm,type ReaderDocumentLayoutConfig} from '../core/tavern-author-reader-document-layout.js'
-import {READER_DOCUMENT_HEAD,READER_SCENE_BOOTSTRAP_SLOT,readerInlineScript,type ReaderFrameFields}
+import {READER_DOCUMENT_HEAD,READER_NATIVE_SDK_NAMES,READER_SCENE_BOOTSTRAP_SLOT,readerInlineScript,type ReaderFrameFields}
   from '../core/reader-native-parent-realm.js'
 import {createAuthorNativeMvuApi} from './author-native-mvu-sdk.js'
 import {legacyLorebookEntriesV1} from '../core/tavern-named-worldbook-data.js'
@@ -11,7 +11,7 @@ import type {SdkWorldbookRead} from '../core/roleplay-author-worldbook-data.js'
 import {createAuthorNativeMvuTrialEvents} from './author-native-mvu-trial.js'
 import {createAuthorNativeMvuHookGraph} from '../core/author-native-mvu-hook-graph.js'
 import {createAuthorNativeEventOwner} from './author-native-events.js'
-import {createAuthorNativeMessageVariables} from '../core/author-native-message-variables.js'
+import {createAuthorNativeMessageReads,createAuthorNativeMessageVariables} from '../core/author-native-message-variables.js'
 import {createAuthorNativeCurrentRegex,createAuthorNativeFormatterV1} from '../core/author-native-current-regex.js'
 import {TAVERN_PROMPT_TRANSFORM_LIMITS_V1} from '../core/tavern-prompt-transform-types.mjs'
 import {createAuthorNativeVariableWriters} from '../core/author-native-variable-writers.js'
@@ -35,6 +35,7 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
   mounted:{seq:number;messageId:string;messageVersionSha256:string},
   layoutConfig:ReaderDocumentLayoutConfig,createLayout:typeof createReaderDocumentLayoutRealm,initialReadScope:string,
   createMvu:typeof createAuthorNativeMvuApi,createEvents:typeof createAuthorNativeEventOwner,
+  createMessageReads:typeof createAuthorNativeMessageReads,
   createMessageVariables:typeof createAuthorNativeMessageVariables,createCurrentRegex:typeof createAuthorNativeCurrentRegex,
   createVariableWriters:typeof createAuthorNativeVariableWriters,routeEvents=false,
   createFormatter:typeof createAuthorNativeFormatterV1,formatterLimits:typeof TAVERN_PROMPT_TRANSFORM_LIMITS_V1,
@@ -44,7 +45,8 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
   createTrialEvents?:typeof createAuthorNativeMvuTrialEvents,createHookGraph?:typeof createAuthorNativeMvuHookGraph,
   hookEvents:typeof AUTHOR_NATIVE_MVU_HOOK_EVENTS=AUTHOR_NATIVE_MVU_HOOK_EVENTS,messageDrafts=false,
   helperVersion=AUTHOR_NATIVE_HELPER_COMPAT_VERSION,legacyLorebookEntries=legacyLorebookEntriesV1,
-  avatarStyles=readerAvatarStyles,publications?:ReturnType<typeof createReaderPublications>):void {
+  avatarStyles=readerAvatarStyles,publications?:ReturnType<typeof createReaderPublications>,
+  sdkNames:readonly string[]=READER_NATIVE_SDK_NAMES):void {
   parent.dispatchEvent(new CustomEvent('nexttavern-author-realm-ready',{detail:window.frameElement}))
   const realm=window as any
   realm.getTavernHelperVersion=()=>helperVersion
@@ -64,7 +66,7 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
       libraryReads.set(JSON.stringify(read),read)}
   }
   let messageVariables:ReturnType<typeof createMessageVariables>|undefined
-  const messageData=()=>messageVariables??=createMessageVariables(snapshot)
+  const messageData=()=>messageVariables??=createMessageVariables(snapshot,snapshot.numerical)
   let avatarStyle:HTMLStyleElement|undefined,appliedStyles:string|undefined,
     appliedPaths:ReaderRegexDocumentSnapshotV1['avatarPaths']
   const updateAvatarStyles=()=>{
@@ -81,13 +83,8 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
     avatarStyle.textContent=styles??avatarStyles(paths)
   }
   updateAvatarStyles()
-  // ACKs refresh display DATA, but only an explicit message read advances the
-  // default write basis. Retained DTOs keep the scope that produced them.
-  let snapshotReadScope=initialReadScope,lastExplicitReadScope=initialReadScope
-  const readScopes=new WeakMap<object,string>()
-  const messageObjects=(rows:any[])=>[rows,...rows.flatMap(row=>
-    [row,row.data,row.extra,row.swipes,row.swipes_data,row.swipes_info,
-      ...(row.swipes_data??[]),...(row.swipes_info??[])])]
+  let snapshotReadScope=initialReadScope
+  const messageReads=createMessageReads(initialReadScope,'READER_MIXED_READ_BASIS')
   const pending=new Map<number,{resolve(value:unknown):void;reject(error:Error):void;operationId?:string}>()
   let layout:ReturnType<typeof createReaderDocumentLayoutRealm>|undefined,layoutRevision=0
   const layoutWrites=new Map<number,{resolve():void;reject(error:Error):void}>()
@@ -110,6 +107,7 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
     characterLibrary,readonlyPreset:snapshot.readonlyPreset,
     tavernRegexes:presetLibrary?{...snapshot.tavernRegexes,global:presetLibrary.globalRegexes}:snapshot.tavernRegexes,
   }))
+  realm.isCharacterTavernRegexesEnabled=()=>messageData().isCharacterTavernRegexesEnabled()
   realm.getTavernRegexes=(options:any={})=>{
     if(options.type==='preset')presetRead(options.name??'in_use','regex')
     else if(options.type==='global')presetRead('in_use','global-regex')
@@ -140,6 +138,10 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
     snapshot=next
     snapshotReadScope=scope
     updateAvatarStyles()
+  }
+  function adoptVariableWrite(reply:any,from:string) {
+    if(from===snapshotReadScope)messageReads.afterVariableWrite(from,reply.readScope,reply.reply??reply.result)
+    adoptSnapshot(reply.snapshot,reply.readScope)
   }
   const readWorldbook=async(name:string)=>{
     const book=loadedBooks.get(name)
@@ -224,6 +226,7 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
     })
     return formatter(...args)
   }
+  realm.substitudeMacros=(text:string)=>messageData().substitudeMacros(text,realm.formatAsTavernRegexedString)
   const events=createEvents({create:event=>({event}),report:error=>send({op:'diagnostic',
     code:error instanceof Error?error.message:String(error)})})
   const emit=async(name:string,args:any[])=>{await events.emit(name,args)}
@@ -252,18 +255,18 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
     const messageSelector=type==='message'?{type:'message' as const,message_id:options.message_id??'latest'}:undefined
     const selector=messageSelector??(type==='extension'?{type:'extension' as const,extension_id:options.extension_id}
       :type==='chat'?undefined:{type})
-    const message=messageSelector?messageData().resolve(messageSelector,true):undefined
-    const previous=message&&projectMessageVariables(message.message,message.values)
-    const current=previous?clone(previous)
+    const message=messageSelector?messageData().captureUpdate(messageSelector,projectMessageVariables):undefined
+    const current=message?clone(message.current)
       :['global','character','preset','extension'].includes(type)?clone(sharedCapture(options).values):variables(options)
     const replaceNumerical=type==='chat'?captureChatVariableReplacement()
-      :previous?captureMessageVariableReplacement(message?.message,previous):undefined
-    return {variables:current,commit:async(nextVariables:any)=>{
+      :message?captureMessageVariableReplacement(message.message,message.previous):undefined
+    return {variables:current,commit:async(next:any)=>{
+      const nextVariables=message?.forTarget?message.forTarget(next):next
       const numerical=replaceNumerical?.(nextVariables)
       if(numerical)return numerical
       const reply:any=await request('mutate-namespace',{readScope,operationId:crypto.randomUUID(),
         nextVariables,...selector?{selector}:{}})
-      if(reply.snapshot)adoptSnapshot(reply.snapshot,reply.readScope)
+      if(reply.snapshot)adoptVariableWrite(reply,readScope)
       else if(reply.reply.kind!=='no-update'){active=false;events.dispose()}
       return reply.reply
     }}
@@ -273,9 +276,10 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
     const prefix=snapshot.readerVariables?.find((row:any)=>row.target.nativeSeq===mounted.seq
       &&row.target.messageId===mounted.messageId&&row.target.messageVersionSha256===mounted.messageVersionSha256)
     if(!prefix)throw Error('READER_VARIABLE_TARGET_UNAVAILABLE')
-    // The canonical owner maintains the selected-page prefix. This realm only
-    // detaches its mounted result; latest chat state cannot overwrite old HUDs.
-    return {...variables({type:'global'}),...snapshot.sharedScopes?.character?variables({type:'character'}):{},...clone(prefix.values)}
+    // Only the mounted tail can have a live value after the last published
+    // message. Historical HUDs keep their canonical selected-page prefix.
+    const values=messageData().projectBusyTail(prefix.target.messageId,prefix.values)
+    return {...variables({type:'global'}),...snapshot.sharedScopes?.character?variables({type:'character'}):{},...clone(values)}
   }
   realm.getCurrentMessageId=()=>snapshot.messages.find((row:any)=>row.messageId===mounted.messageId)?.index
   realm.getLastMessageId=()=>snapshot.messages.length-1
@@ -290,17 +294,12 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
       &&(options.hide_state==='hidden'?row.is_hidden===true:options.hide_state==='unhidden'?row.is_hidden!==true:true)
       &&(!options.role||options.role==='all'||row.role===options.role))
       .map((row:any)=>clone(messageData().chatMessage(row,options.include_swipes===true)))
-    lastExplicitReadScope=snapshotReadScope
-    for(const object of messageObjects(result))if(object&&typeof object==='object')readScopes.set(object,snapshotReadScope)
+    messageReads.remember(result,snapshotReadScope)
     return result
   }
   realm.setChatMessages=async(rows:any,options:any={})=>{
-    const scopes=new Set(messageObjects(rows).map(object=>object&&typeof object==='object'?readScopes.get(object):undefined)
-      .filter(scope=>scope!==undefined))
-    if(scopes.size>1)throw Error('READER_MIXED_READ_BASIS')
-    const readScope=scopes.values().next().value??lastExplicitReadScope
     const reply:any=await request('set-chat-messages',{operationId:crypto.randomUUID(),
-      readScope,rows,refresh:options.refresh??'affected'})
+      ...messageReads.basis(rows),rows,refresh:options.refresh??'affected'})
     if(reply.result.kind!=='committed'&&reply.result.kind!=='unchanged')throw Error(reply.result.code)
     if(reply.mutationKind==='body'||reply.mutationKind==='unchanged')return reply.result
     if(reply.snapshot)adoptSnapshot(reply.snapshot,reply.readScope)
@@ -308,11 +307,10 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
   }
   realm.setChatMessage=(fields:Parameters<ReturnType<typeof createAuthorNativeMessageVariables>['legacySetChatMessage']>[0],
     messageId:number,options:Parameters<ReturnType<typeof createAuthorNativeMessageVariables>['legacySetChatMessage']>[2]={})=>{
-    const update=messageData().legacySetChatMessage(fields,messageId,options,(text,index)=>(
-      realm.__nextTavernPromptTextKernelV1?.hasMacroSyntax(text)??text.includes('{{'))
-      ?realm.formatAsTavernRegexedString(text,snapshot.messages[index]?.role==='user'?'user_input':'ai_output','prompt',
-        {depth:snapshot.messages.length-index-1,macrosOnly:true}):text)
-    for(const row of update.rows)readScopes.set(row,snapshotReadScope)
+    const data=messageData()
+    const update=data.legacySetChatMessage(fields,messageId,options,(text,index)=>
+      data.substitudeMacros(text,realm.formatAsTavernRegexedString,index,realm.__nextTavernPromptTextKernelV1))
+    messageReads.bind(update.rows,snapshotReadScope)
     return realm.setChatMessages(update.rows,{refresh:update.refresh})
   }
   const executeCommand=async(command:string,operationId:string,step?:unknown,pipe?:string)=>{
@@ -334,10 +332,10 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
           release:async()=>{await request('command-release',{operationId})},
           readVariable:(type,key)=>variables({type})[key],
           async writeVariable(type,key,value,stepId){
-            const current=type==='global'?clone(sharedCapture({type}).values):variables({type}),
-              reply:any=await request('mutate-namespace',{readScope:snapshotReadScope,operationId:stepId,
+            const readScope=snapshotReadScope,current=type==='global'?clone(sharedCapture({type}).values):variables({type}),
+              reply:any=await request('mutate-namespace',{readScope,operationId:stepId,
                 nextVariables:{...current,[key]:value},...type==='global'?{selector:{type}}:{}})
-            if(reply.snapshot)adoptSnapshot(reply.snapshot,reply.readScope)
+            if(reply.snapshot)adoptVariableWrite(reply,readScope)
             else if(reply.reply.kind!=='no-update')throw Error('READER_BINDING_REVOKED')
           },
           input:async(text,defaultValue,stepId)=>await request('command-input',{text,defaultValue,operationId:stepId}) as string,
@@ -353,12 +351,13 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
   }
   const {captureChatVariableReplacement,captureMessageVariableReplacement,projectMessageVariables,awaitMessageVariableWrites,
     ...mvu}=createMvu({snapshot:()=>snapshot,readScope:()=>snapshotReadScope,variables,
+    selectMessage:(id,forWrite)=>messageData().selectMessage(id,forWrite),
     messageDrafts,
     parse:(message,oldData)=>request('parse-mvu-message',{message,oldData,trialId:crypto.randomUUID()}) as
       Promise<import('../core/tavern-mvu-initvar.js').MvuJsonObject>,
     replace:async(value,readScope)=>{
       const reply:any=await request('numerical-replace',{...value,readScope,operationId:crypto.randomUUID()})
-      if(reply.snapshot)adoptSnapshot(reply.snapshot,reply.readScope)
+      if(reply.snapshot)adoptVariableWrite(reply,readScope)
       else if(reply.result.operation?.outcome==='updated'||reply.result.operation?.outcome==='no-update') {
         active=false;events.dispose()
       }
@@ -393,14 +392,18 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
       code:error instanceof Error?error.message:String(error)}))
   }
   realm.errorCatched=(fn:Function)=>(...args:any[])=>fn(...args)
-  realm.SillyTavern={getContext:()=>{
+  const getCurrentChatId=()=>snapshot.context?.chatId
+  const getContext=()=>{
     const captured=snapshotReadScope
-    const draft=messageData().contextChatDraft(rows=>{
-      for(const row of rows)readScopes.set(row,captured)
+    return messageData().contextView(rows=>{
+      messageReads.bind(rows,captured)
       return realm.setChatMessages(rows)
-    })
-    return {...clone(snapshot.context),...draft,Mvu:realm.Mvu,setChatMessage:realm.setChatMessage}
-  }}
+    },{getCurrentChatId,Mvu:realm.Mvu,setChatMessage:realm.setChatMessage})
+  }
+  Object.defineProperty(realm,'SillyTavern',{configurable:true,enumerable:true,get:()=>messageData().tavernFacade(getContext)})
+  realm.TavernHelper=Object.defineProperties({},Object.fromEntries(sdkNames.map(name=>[
+    name,{enumerable:true,configurable:true,get:()=>realm[name]}
+  ])))
   const receive=(event:MessageEvent)=>{
     if(!active)return
     const data=event.data
@@ -447,7 +450,16 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
             :result?.kind==='committed'?result.operationId:result?.operation
             &&result.operation.outcome!=='unknown'?result.operation.operationId
             :result?.steps?.at(-1)?.receipt?.operationId
-        if(operationId)queueMicrotask(()=>send({op:'receipt-observed',id:data.id,operationId}))
+        if(operationId){
+          const observed=()=>send({op:'receipt-observed',id:data.id,operationId})
+          // A variable writer settles through several awaited SDK calls. Let
+          // the same turn enqueue its next command on this port before the
+          // host is free to replace the page. No wait for author timers or IO.
+          if(data.payload.snapshot&&(ordinary||result?.operation)&&result?.operation?.outcome!=='refused'){
+            if(realm.scheduler?.postTask)void realm.scheduler.postTask(observed)
+            else setTimeout(observed,0)
+          }else queueMicrotask(observed)
+        }
       }
     }
   }
@@ -571,14 +583,16 @@ function readerSdk(setup:string):string {
   return '(()=>{'+setup+';('+readerNativeBootstrap.toString()+')(snapshot,frame.channel,frame.message,frame.layout,('
     +createReaderDocumentLayoutRealm.toString()+'),frame.readScope,('
     +createAuthorNativeMvuApi.toString()+'),('+createAuthorNativeEventOwner.toString()+'),('
-    +createAuthorNativeMessageVariables.toString()+'),('+createAuthorNativeCurrentRegex.toString()+'),('
+    +createAuthorNativeMessageReads.toString()+'),('+createAuthorNativeMessageVariables.toString()+'),('
+    +createAuthorNativeCurrentRegex.toString()+'),('
     +createAuthorNativeVariableWriters.toString()+'),frame.routeEvents,('
     +createAuthorNativeFormatterV1.toString()+'),'+readerInlineJson(TAVERN_PROMPT_TRANSFORM_LIMITS_V1)+',preset,character,('
     +createAuthorNativeGenerationApi.toString()+'),frame.realmId,('
     +createAuthorNativeCommandLanguageV1.toString()+'),('+createAuthorNativeMvuTrialEvents.toString()+'),('
     +createAuthorNativeMvuHookGraph.toString()+'),'+readerInlineJson(AUTHOR_NATIVE_MVU_HOOK_EVENTS)
     +',frame.messageDrafts,'+readerInlineJson(AUTHOR_NATIVE_HELPER_COMPAT_VERSION)
-    +',('+legacyLorebookEntriesV1.toString()+'),('+readerAvatarStyles.toString()+'),frame.source)})()'
+    +',('+legacyLorebookEntriesV1.toString()+'),('+readerAvatarStyles.toString()+'),frame.source,'
+    +readerInlineJson(READER_NATIVE_SDK_NAMES)+')})()'
 }
 
 // All frame-specific inputs come from the temporary slot, including the

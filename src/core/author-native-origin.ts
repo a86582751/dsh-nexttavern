@@ -9,6 +9,12 @@ import type {TaskSelection} from './tavern-task-types.js'
 // adapter when an author reads the version from an isolated realm.
 export const AUTHOR_NATIVE_HELPER_COMPAT_VERSION='4.11.2-nexttavern.1'
 
+// ST uses the same avatar identifier for named character lookup and scoped
+// regex permission. Imports without a filename already have a stable Source ID.
+export function authorNativeCharacterAvatar(avatar:string|undefined,sourceId:string):string {
+  return avatar&&avatar!=='none'?avatar:sourceId
+}
+
 /** SillyTavern's browser context nests public card metadata in `.data`. */
 export function authorNativeContextMetadata(character:NativeBrowserCharacterV1|undefined,
   card:Readonly<Record<string,unknown>>|undefined,mvuMode:MvuAnalysisMode|undefined,
@@ -19,16 +25,23 @@ export function authorNativeContextMetadata(character:NativeBrowserCharacterV1|u
   // A distinct Host route can be queried through the read-only NextTavern SDK.
   const shared=route&&main&&route.provider===main.provider&&route.model===main.model
     &&route.reasoningEffort===main.reasoningEffort
+  const avatar=character&&authorNativeCharacterAvatar(character.avatar,character.sourceId)
   return {
-    ...character?{characters:[{...character,data:{name:character.name,character_version:version}}]}:{},
-    extensionSettings:mvuMode?{mvu_settings:{更新方式:mvuMode==='extra'?'额外模型解析':'随AI输出',
-      ...shared?{额外模型解析配置:{模型来源:'与插头相同',模型名称:route.model}}:{}}}:{},
+    ...character?{characters:[{...character,avatar,data:{name:character.name,character_version:version}}]}:{},
+    extensionSettings:{
+      // Core admits the current Source's scoped registry. Each rule still
+      // owns its disabled flag, independently of this read-only permission.
+      character_allowed_regex:card&&avatar?[avatar]:[],
+      ...mvuMode?{mvu_settings:{更新方式:mvuMode==='extra'?'额外模型解析':'随AI输出',
+        ...shared?{额外模型解析配置:{模型来源:'与插头相同',模型名称:route.model}}:{}}}:{},
+    },
   }
 }
 
 export const AUTHOR_NATIVE_EVENTS_V1=Object.freeze({MESSAGE_UPDATED:'message_updated',MESSAGE_SWIPED:'message_swiped',
   MESSAGE_SENT:'message_sent',MESSAGE_RECEIVED:'message_received',MESSAGE_EDITED:'message_edited',
   MESSAGE_DELETED:'message_deleted',CHAT_CHANGED:'chat_id_changed',SETTINGS_UPDATED:'settings_updated',
+  PERSONA_CHANGED:'persona_changed',
   USER_MESSAGE_RENDERED:'user_message_rendered',CHARACTER_MESSAGE_RENDERED:'character_message_rendered',
   GENERATION_AFTER_COMMANDS:'GENERATION_AFTER_COMMANDS',GENERATION_STOPPED:'generation_stopped',
   NUMERICAL_UPDATED:'nexttavern_numerical_updated'})

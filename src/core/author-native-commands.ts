@@ -202,6 +202,7 @@ export function createAuthorNativeCommandLanguageV1() {
         selected=trimmed===''||Number.isNaN(Number(value))?value||'':Number(value)
       return String(selected)
     }
+    let usedCommandUi=false
     try {
       for(const command of pipeline.commands) {
         owners.assertCurrent()
@@ -235,10 +236,11 @@ export function createAuthorNativeCommandLanguageV1() {
           }
           result.steps.push({index:command.index,kind:'local',action:command.kind})
         }else if(command.kind==='input') {
+          usedCommandUi=true
           result.pipe=await owners.input!(text,substitute(command.defaultValue),stepId)
           result.steps.push({index:command.index,kind:'local',action:'input'})
         }else if(command.kind==='echo') {
-          if(text)await owners.echo!(text,stepId)
+          if(text){usedCommandUi=true;await owners.echo!(text,stepId)}
           result.pipe=text;result.steps.push({index:command.index,kind:'local',action:'echo'})
         }else {
           let resolved:AuthorNativeCommand=command
@@ -258,14 +260,16 @@ export function createAuthorNativeCommandLanguageV1() {
     }catch(error) {
       return {...result,kind:'unknown',code:error instanceof Error?error.message:String(error)}
     }finally {
-      try {await owners.release?.()}catch{}
+      // Only input and echo retain UI state. Queue its cleanup on the same
+      // port without yielding the author's next write to a page replacement.
+      if(usedCommandUi)void owners.release?.().catch(()=>{})
     }
   }
   return {parse:parseAuthorNativeCommands,execute:executeParsedCommands,ParseError:AuthorNativeCommandParseError}
 }
 export interface AuthorNativeCommandRunnerOwnersV1 {
   assertCurrent():void
-  release?():Promise<void>|void
+  release?():Promise<void>
   readVariable?(scope:'chat'|'global',key:string):unknown
   writeVariable?(scope:'chat'|'global',key:string,value:unknown,operationId:string):Promise<void>
   input?(text:string,defaultValue:string,operationId:string):Promise<string>

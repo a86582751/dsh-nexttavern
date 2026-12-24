@@ -31,6 +31,7 @@ interface MessageDraft {
  * The numerical owner publishes the complete replacement at that read cut. */
 export function createAuthorNativeMvuApi(options:{
   snapshot():AuthorNativeSnapshotDataV1
+  selectMessage(id:number|'latest'|undefined,forWrite:boolean):Message|undefined
   readScope():string
   variables(options:unknown):unknown
   messageDrafts?:boolean
@@ -42,15 +43,13 @@ export function createAuthorNativeMvuApi(options:{
   let draft:MessageDraft|undefined
   const targetForMessage=(row:Message):MvuMessageTargetV1|undefined=>row.nativeSeq===null?undefined:{kind:'message',
     ownerSessionId:row.ownerSessionId,nativeSeq:row.nativeSeq,messageId:row.messageId,messageVersionSha256:row.messageVersionSha256}
-  function selection(input:any={type:'chat'}) {
-    const snapshot=options.snapshot(),type=input.type??'chat'
+  function selection(input:any={type:'chat'},forWrite=false) {
+    const type=input.type??'chat'
     if(type==='chat') {
       return {key:'chat',scope:'chat' as const,target:undefined}
     }
     if(type!=='message')throw Error('AUTHOR_NATIVE_MVU_REPLACEMENT_UNSUPPORTED')
-    const id=input.message_id,rows=snapshot.messages,
-      row=id===undefined||id==='latest'?rows.findLast(row=>(row.role as string)!=='system')
-        :rows[id<0?rows.length+id:id]
+    const row=options.selectMessage(input.message_id,forWrite)
     if(!row)throw Error('AUTHOR_NATIVE_MVU_MESSAGE_UNAVAILABLE')
     const target=targetForMessage(row)
     return {key:JSON.stringify([row.ownerSessionId,row.nativeSeq,row.messageId,row.messageVersionSha256]),
@@ -156,7 +155,7 @@ export function createAuthorNativeMvuApi(options:{
       return options.parse(message,oldData)
     },
     async replaceMvuData(data:any,input:any={type:'chat'}):Promise<void> {
-      const selected=selection(input)
+      const selected=selection(input,true)
       const basis=retained.get(data)??reads.get(selected.key)??{
         readScope:options.readScope(),numerical:options.snapshot().numerical}
       await replaceAtBasis(data,selected,basis)

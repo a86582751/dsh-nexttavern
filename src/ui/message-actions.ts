@@ -1,6 +1,6 @@
 import type * as ReactAPI from 'react';
 import type { createRoleplayActions, MessageActionView, SchemaTaskEditMode } from './session-actions.js';
-import type { StateReply } from './state-store.js';
+import type { StateChangeListener, StateReply } from './state-store.js';
 interface BranchGroup {
     currentOrdinal?: number;
     members?: {
@@ -12,8 +12,19 @@ interface TaskArtifactSummary {
     kind: 'patch' | 'unchanged' | 'cleared';
     operationCount: number;
 }
-function messageActionError(error: unknown): string {
+function messageActionError(error: unknown, currentSaved = false): string {
     const message = String(error && typeof error === 'object' && 'message' in error ? error.message : error);
+    if (message === 'AUTHOR_HOST_HISTORY_UNAVAILABLE') {
+        const reason = '暂时无法加载这段剧情的历史作者执行环境。';
+        if (currentSaved) return reason + '请刷新查看其余世界线的同步结果。';
+        const payload = error && typeof error === 'object' && 'payload' in error ? error.payload : null;
+        const progress = payload && typeof payload === 'object' && 'sharedSaveProgress' in payload
+            ? payload.sharedSaveProgress : undefined;
+        if (progress === 'unpublished') return reason + '本次修改尚未发布到关联世界线。';
+        if (progress === 'published') return reason + '共享版本已发布，请刷新核对各世界线的同步结果。';
+        if (progress === 'partial') return reason + '部分世界线已保存，请刷新核对其余世界线。';
+        return reason + '请刷新核对保存结果。';
+    }
     const editErrors: Record<string, string> = {
         SCHEMA_TASK_EDIT_ARTIFACT_CHANGED: '状态更新已在其他窗口改变，请关闭后重新打开编辑。',
         SCHEMA_TASK_EDIT_TARGET_REQUIRED: '这条回复已有附属状态更新，请重新打开编辑后选择保存方式。',
@@ -26,7 +37,6 @@ function messageActionError(error: unknown): string {
         SCHEMA_TASK_EDIT_FANOUT_BASIS_UNAVAILABLE: '关联世界线暂不可用，请刷新分支后重新保存。',
         SCHEMA_TASK_EDIT_FANOUT_TARGET_UNPROVEN: '关联世界线的玩家消息暂不可用，请刷新分支后重新保存。',
         SCHEMA_TASK_EDIT_FANOUT_PENDING: '关联世界线仍在生成，请等待完成后再保存。',
-        AUTHOR_HOST_HISTORY_UNAVAILABLE: '当前安装缺少重算这段剧情所需的作者执行器。保存尚未完成，草稿已保留。',
     };
     return editErrors[message] ?? message;
 }
@@ -67,7 +77,7 @@ interface ComponentDependencies extends Pick<Actions, 'replaceMessage' | 'readAs
     React: typeof ReactAPI;
     isRoleplaySession(id: string): boolean;
     fetchState(id: string, force?: boolean): Promise<MessageActionState>;
-    subscribeState(id: string, listener: () => void): () => void;
+    subscribeState(id: string, listener: StateChangeListener): () => void;
     invalidateState(id: string): void;
     applyImmersive(on: boolean): void;
     readImmersive(): boolean;
@@ -381,8 +391,9 @@ export function createMessageActionComponents({
                         preset: 'other'
                     });
             });
-            const unsubscribe = subscribeState(sessionId, () => {
-                if (alive)
+            const unsubscribe = subscribeState(sessionId, scope => {
+                // A display-only change keeps the branch and recovery anchors.
+                if (alive && scope !== 'display')
                     setRevision((value) => value + 1);
             });
             return () => {
@@ -464,7 +475,7 @@ export function createMessageActionComponents({
                         },
                     });
                 } catch (error) {
-                    if (savedHere) throw Error('当前世界线已保存。' + messageActionError(error));
+                    if (savedHere) throw Error('当前世界线已保存。' + messageActionError(error, true));
                     throw error;
                 } finally {
                     setSyncingTargets(0);

@@ -16,7 +16,7 @@ interface OpeningReply {
   legacyDisplayed: boolean
   priorOpening: boolean
   candidates: OpeningCandidate[]
-  source?:OpeningSourceView
+  source:OpeningSourceView
   selection: {status:string;index:number;operationId:string;committedTurn?:number;
     schemaVersion?:number;mode?:'plain'|'native-json'|'schema'|'unsupported';textRetained?:boolean;
     initializationCode?:OpeningInitializationCode|'SCHEMA_NATIVE_BUSY';rejectionCode?:OpeningRejectionCode} | null
@@ -158,7 +158,7 @@ export function createOpeningPanel({React,jsonFetch,toast,prepareSource}:Opening
         const dispatch=()=>jsonFetch<{selection:NonNullable<OpeningReply['selection']>}>(
           '/api/roleplay/openings',{method:'POST',headers:{'content-type':'application/json'},
             body:JSON.stringify({sessionId,action:'select',index:selected.index,
-              expectedRenderedSha256:selected.renderedSha256,operationId,...(expectedSource ? {expectedSource} : {})})})
+              expectedRenderedSha256:selected.renderedSha256,operationId,expectedSource:data.source})})
         const reply=await(prepared?prepared.consume(dispatch):dispatch())
         if (mutationTicket !== sourceRevision.current) return
         toast(selectionMessage(reply.selection))
@@ -182,7 +182,7 @@ export function createOpeningPanel({React,jsonFetch,toast,prepareSource}:Opening
       setBusy(true)
       try {
         await jsonFetch('/api/roleplay/openings',{method:'POST',headers:{'content-type':'application/json'},
-          body:JSON.stringify({sessionId,action:'recover',...(expectedSource ? {expectedSource} : {})})})
+          body:JSON.stringify({sessionId,action:'recover',expectedSource:data.source})})
         if (mutationTicket !== sourceRevision.current) return
         await load(true)
       } catch (cause) {if (mutationTicket === sourceRevision.current) setActionError('开场核对失败：' + String((cause as Error).message ?? cause))}

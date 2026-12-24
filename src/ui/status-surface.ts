@@ -1,7 +1,7 @@
 import { createDecisionSeat, type SurfaceRoot } from './decision-seat.js';
 import {createChatOpeningCard} from './chat-opening-card.js'
 import type * as ReactAPI from 'react';
-import type { StateInvalidationScope, StateReply } from './state-store.js';
+import type { StateChangeListener, StateInvalidationScope, StateReply } from './state-store.js';
 import type { ActivityComponents } from './activity-view.js';
 import { createRefreshScheduler } from './panel-state.js';
 import { normalizeDecision, normalizePanel, normalizeOption, normalizeField, renderUserVars, userValuesFromState } from './reader-model.js';
@@ -34,14 +34,14 @@ interface SurfaceDependencies {
     BackgroundNotesBanner: ActivityComponents['BackgroundNotesBanner'];
     fetchState(id: string, force?: boolean): Promise<StatusSurfaceState>;
     stateVersion(id: string): number;
-    subscribeState(id: string, listener: () => void, poll?: () => void): () => void;
+    subscribeState(id: string, listener: StateChangeListener, poll?: () => void): () => void;
     invalidateState(id: string, scope?: StateInvalidationScope): void;
     applyImmersive(on: boolean): void;
     readImmersive(): boolean;
     runMaintenance(id: string, action: string): Promise<unknown>;
     toast(text: string): void;
     jsonFetch?<T>(url:string,init?:RequestInit):Promise<T>
-    onStateAccepted?(state: StatusSurfaceState): void;
+    onSourceAccepted?(state: StatusSurfaceState): void;
 }
 
 export function createStatusSurface({
@@ -60,7 +60,7 @@ React,
      toast,
      jsonFetch,
      prepareSource,
-     onStateAccepted
+     onSourceAccepted
 }: SurfaceDependencies) {
     const { DecisionCard, decisionSeat } = createDecisionSeat({ React, createRoot, resolveActiveSessionId, toast });
     const ChatOpeningCard = createChatOpeningCard({React,toast,invalidateState,prepareSource,
@@ -334,6 +334,7 @@ React,
         () => {
             let alive = true;
             const requestedSessionId = activeSessionId;
+            let sourcePending = true;
             const load = async (manual = false) => {
                 if (!alive || (!manual && typeof document !== 'undefined' && document.hidden)) return;
                 const requestEpoch = stateVersion(requestedSessionId);
@@ -349,7 +350,12 @@ React,
                         return;
                     }
                     if (d?.preset === 'roleplay') applyImmersive(readImmersive());
-                    onStateAccepted?.(d);
+                    // A display change still updates numerical state. Only a
+                    // source refresh needs the image catalog and BGM selection.
+                    if (sourcePending || manual) {
+                        sourcePending = false;
+                        onSourceAccepted?.(d);
+                    }
                     loadFailureRef.current = { at: 0, message: '' };
                     setState(d);
                 } catch (error) {
@@ -369,9 +375,13 @@ React,
                 }
             };
             const scheduler = createRefreshScheduler(() => load());
-            refreshPanelRef.current = async (manual = false) => { if (manual) await load(true); else scheduler.request(); };
-            scheduler.request();
-            const unsubscribe = subscribeState(requestedSessionId, scheduler.request, scheduler.request);
+            const refresh = (scope?: StateInvalidationScope) => {
+                if (scope !== 'display') sourcePending = true;
+                scheduler.request();
+            };
+            refreshPanelRef.current = async (manual = false) => { if (manual) await load(true); else refresh(); };
+            refresh();
+            const unsubscribe = subscribeState(requestedSessionId, refresh, refresh);
             return () => {
                 alive = false;
                 refreshPanelRef.current = null;

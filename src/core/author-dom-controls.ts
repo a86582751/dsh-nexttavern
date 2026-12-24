@@ -1,7 +1,7 @@
 /** Owns Source DOM control discovery and one finite primary-press transaction.
  * Serialized into the isolated parent shell, with no Main or Core references. */
 export function createAuthorDomControls(publish:(controls:{id:string;label:string;disabled:boolean}[])=>void,
-  publishViewport?:(active:boolean)=>void) {
+  publishViewport?:(active:boolean)=>void,watchViewportFrame?:(frame:HTMLIFrameElement)=>void) {
   const controls=new Map<Element,string>(),elements=new Map<string,Element>()
   const descriptions=new Map<string,{id:string;label:string;disabled:boolean}>()
   const shadowRoots=new Set<ShadowRoot>()
@@ -163,7 +163,11 @@ export function createAuthorDomControls(publish:(controls:{id:string;label:strin
     const visit=(element:Element)=>{
       if(element.matches('style,link'))stylesheet=true
       if(publishViewport&&element.localName==='iframe'&&!element.closest('[data-author-scene-child]')){
-        viewportFrames.add(element as HTMLIFrameElement)
+        const frame=element as HTMLIFrameElement
+        if(!viewportFrames.has(frame)){
+          viewportFrames.add(frame)
+          watchViewportFrame?.(frame)
+        }
       }
       register(element)
       const shadow=element.shadowRoot

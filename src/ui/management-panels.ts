@@ -1,6 +1,6 @@
 import type * as ReactAPI from 'react';
 import { fetchRoleplayText, updatePanelDraft } from './panel-state.js';
-import {createCardImportPanel} from './card-import-panel.js';
+import {createCardImportPanel,type CardImportStateDependencies} from './card-import-panel.js';
 import {createNativeCardConversionPanel} from './native-card-conversion-panel.js';
 import {createCardImportRequestJournal} from './card-import-request.js';
 import type {CardImportRequestStorage} from './card-import-request.js';
@@ -114,7 +114,7 @@ interface ExportJob {
         stage?:string;
     };
 }
-interface ManagementDependencies {
+interface ManagementDependencies extends CardImportStateDependencies {
     prepareSource?:PrepareOpeningSource;
     selectMainModel?(sessionId: string, route: {provider: string; model: string}): Promise<void>;
     modelPolicyChanged?(sessionId: string): void;
@@ -134,7 +134,7 @@ interface ManagementDependencies {
 }
 export function createManagementPanels({
     React, sessionDrafts, jsonFetch, toast, confirmWithDialog, btn, importRequestStorage, uploadFile, selectMainModel,
-    prepareSource, modelPolicyChanged,
+    prepareSource, modelPolicyChanged, fetchState, invalidateState,
 }: ManagementDependencies) {
 
     const importRequestJournal = createCardImportRequestJournal({storage: importRequestStorage});
@@ -155,7 +155,7 @@ export function createManagementPanels({
             h('section',{className:'dsh-rp-item'},h('h4',null,'图片与背景音乐'),
                 btn('图片、立绘与背景',openImages),btn('背景音乐',openMusic),btn('资源库',()=>navigate('resources'))));
     }
-    const CardImportPanel = createCardImportPanel({React,jsonFetch,toast,confirmWithDialog,prepareSource,
+    const CardImportPanel = createCardImportPanel({React,jsonFetch,toast,confirmWithDialog,prepareSource,fetchState,invalidateState,
         storage: importRequestStorage,
         uploadFile: uploadFile ?? (async () => {throw new Error('文件上传服务尚未就绪');})});
     const modelListeners=new Set<()=>void>();

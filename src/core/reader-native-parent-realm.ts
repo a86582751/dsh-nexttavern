@@ -9,6 +9,36 @@ export const READER_NATIVE_RESOURCE_CSP="default-src 'none'; script-src 'unsafe-
 export const READER_SCENE_BOOTSTRAP_SLOT='nextTavernReaderBootstrap'
 export type ReaderFrameFields=Readonly<Record<string,string>>
 
+// Each isolated parent proxies its child's SDK. Only Reader has a bound floor,
+// and only Helper owns script settings and mutable author libraries.
+const sharedSdkNames=['getVariables','getAllVariables','getLastMessageId','getChatMessages','setChatMessages',
+  'setChatMessage','createChatMessages','waitGlobalInitialized','isCharacterTavernRegexesEnabled','getTavernRegexes',
+  'formatAsTavernRegexedString','substitudeMacros',
+  'updateVariablesWith','replaceVariables','insertOrAssignVariables','insertVariables','deleteVariable',
+  'triggerSlash','generate','generateRaw','stopGenerationById','stopAllGeneration','iframe_events','tavern_events','event_types',
+  'placeholder_prompt_default_order','builtin_prompt_default_order',
+  'eventOn','eventOnce','eventMakeFirst','eventMakeLast','eventRemoveListener',
+  'eventClearEvent','eventClearListener','eventClearAll','eventEmit','eventEmitAndWait',
+  'getPresetNames','getLoadedPresetName','getPreset','getWorldbookNames','getCurrentCharPrimaryLorebook','getWorldbook',
+  'getLorebookEntries','getTavernHelperVersion',
+  'getGlobalWorldbookNames','getCharWorldbookNames','getChatWorldbookName',
+  'errorCatched','SillyTavern','Mvu'] as const
+export const READER_NATIVE_SDK_NAMES=[...sharedSdkNames,'getCurrentMessageId'] as const
+export const HELPER_NATIVE_SDK_GLOBALS=[...sharedSdkNames,'TavernHelper','getContext','nextTavern',
+  'getResource','getScriptId','getScriptInfo','replaceScriptInfo','getScriptData','getButtonEvent','eventOnButton',
+  'getScriptButtons','getAllEnabledScriptButtons','replaceScriptButtons','updateScriptButtonsWith','appendInexistentScriptButtons',
+  'loadPreset','createPreset','createOrReplacePreset','deletePreset','renamePreset','replacePreset','updatePresetWith','setPreset',
+  'default_preset','isPresetNormalPrompt','isPresetSystemPrompt','isPresetPlaceholderPrompt',
+  'replaceTavernRegexes','updateTavernRegexesWith','rebindGlobalWorldbooks','rebindCharWorldbooks','rebindChatWorldbook',
+  'createWorldbook','createOrReplaceWorldbook','deleteWorldbook','replaceWorldbook','updateWorldbookWith',
+  'createWorldbookEntries','deleteWorldbookEntries','getPersonaIds','getPersonaNames','getCurrentPersonaId','getCurrentPersonaName',
+  'getPersona','createPersona','replacePersona','injectPrompts','uninjectPrompts'] as const
+
+export type AuthorPersonaFrame=HTMLIFrameElement&{
+  nextTavernPersonaList?:HTMLDivElement
+  refreshPersonaList?:()=>void
+}
+
 export const readerInlineScript=(javascript:string)=>'<script>'+javascript.replace(/<\/script/gi,'<\\/script')+'</script>'
 
 export const READER_DOCUMENT_HEAD='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" '
@@ -33,7 +63,68 @@ const readerScriptHead=READER_DOCUMENT_HEAD+readerInlineScript(
 /** This static shell is served from an origin unique to one Reader permission
  * group. Its child shares that origin, while Main retains every Core port. */
 function readerNativeParentBootstrap(createControls:typeof createAuthorDomControls,readerBootstrapSlot:string,
-  readerHead:string):void {
+  readerHead:string,sdkNames:readonly string[]):void {
+  // The isolated Tavern window owns one selector, like its SillyTavern facade.
+  // Only an attached Helper can populate it and submit the actual selection.
+  function attachPersonaList(frame:AuthorPersonaFrame) {
+    const list=document.createElement('div')
+    list.id='user_avatar_block'
+    list.hidden=true
+    document.body.append(list)
+    frame.nextTavernPersonaList=list
+    frame.refreshPersonaList?.()
+  }
+  // The static shell has no account filesystem. Reuse only the selected
+  // image already published in this Tavern, including for parser-created img.
+  const shellPath=new URL('./',location.href).pathname
+  const personaFolder='User%20Avatars/'
+  function onImageError(event:Event) {
+    const image=event.target as HTMLImageElement|null
+    if(image?.localName==='img')recoverPersonaImage(image,event)
+  }
+  function recoverPersonaImage(image:HTMLImageElement,event?:Event) {
+    // In an author-created blob page a relative img.src stays unresolved.
+    // Use the Tavern shell as its base without changing the page or its requests.
+    let url:URL
+    try {url=new URL(image.src,location.href)} catch {return}
+    if(url.origin!==location.origin)return
+    const avatar=document.getElementById('user_avatar_block')
+      ?.querySelector<HTMLImageElement>('.avatar-container.selected > .avatar > img')
+    const id=avatar?.parentElement?.dataset.avatarId
+    if(!id||!avatar?.src.startsWith('data:image/'))return
+    const {pathname,searchParams}=url
+    const path=pathname.slice(pathname.startsWith(shellPath)?shellPath.length:1)
+    if(path.startsWith(personaFolder)){
+      // ST's getUserAvatar appends the raw filename. URL paths preserve '+',
+      // while callers using encodeURIComponent supply the same name as %2B.
+      const file=path.slice(personaFolder.length)
+      if(file!==id){
+        try { if(decodeURIComponent(file)!==id)return } catch { return }
+      }
+    }else if(path!=='thumbnail'||searchParams.get('type')!=='persona'||searchParams.get('file')!==id)return
+    event?.stopImmediatePropagation()
+    image.src=avatar.src
+  }
+  // Author-created pages (including blob URLs) have no native SDK bootstrap.
+  // On document load, recover already failed images once, then handle new errors.
+  function connectAuthorPage(frame:HTMLIFrameElement) {
+    const page=frame.contentDocument
+    if(!page)return
+    page.addEventListener('error',onImageError,true)
+    for(const image of page.images)if(image.complete&&!image.naturalWidth)recoverPersonaImage(image)
+  }
+  function onAuthorPageLoad(event:Event) {
+    connectAuthorPage(event.currentTarget as HTMLIFrameElement)
+  }
+  function watchAuthorPage(frame:HTMLIFrameElement) {
+    frame.addEventListener('load',onAuthorPageLoad,true)
+    if(frame.contentDocument?.readyState==='complete')connectAuthorPage(frame)
+  }
+  document.addEventListener('error',onImageError,true)
+  addEventListener('nexttavern-author-realm-ready',event=>{
+    const frame=(event as CustomEvent<HTMLIFrameElement>).detail
+    frame.contentDocument?.addEventListener('error',onImageError,true)
+  })
   const channel=new URLSearchParams(location.hash.slice(1)).get('channel')
   const connect=(event:MessageEvent)=>{
     if(!['connect-parent','connect-scene'].includes(event.data?.op)||event.data.channel!==channel||!event.ports[0])return
@@ -58,8 +149,8 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
     const readerBootstraps=new Map<string,{values:Map<number,ReaderFrameFields>;sdk:string;libraries:readonly string[]}>()
     const libraries=new Set<string>()
     const domControls=createControls(rows=>control.postMessage({op:'scene-controls',controls:rows}),
-      active=>control.postMessage({op:'scene-viewport',active}))
-    const helperFrames=new Map<string,HTMLIFrameElement>()
+      active=>control.postMessage({op:'scene-viewport',active}),watchAuthorPage)
+    const helperFrames=new Map<string,AuthorPersonaFrame>()
     Object.defineProperty(window,'SillyTavern',{configurable:true,get:()=>{
       for(const frame of helperFrames.values()){
         const facade=(frame.contentWindow as any)?.SillyTavern
@@ -68,8 +159,13 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
     }})
     const releaseChild=(id:string)=>{
       domControls.releaseFrame(id)
-      const child=children.get(id)
+      const child=children.get(id),list=helperFrames.get(id)?.nextTavernPersonaList
       helperFrames.delete(id)
+      if(list) {
+        list.remove()
+        const next=helperFrames.values().next().value
+        if(next)attachPersonaList(next)
+      }
       child?.port?.close();child?.node.remove();children.delete(id)
     }
     addEventListener('pagehide',domControls.dispose,{once:true})
@@ -118,7 +214,10 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
             background?undefined:frame=>domControls.watchFrame(data.id,frame),fresh)
           // The shared context follows the session's Helper. Reader children
           // retain their own message-scoped APIs.
-          if(helper)helperFrames.set(data.id,mounted.frame)
+          if(helper){
+            if(!helperFrames.size)attachPersonaList(mounted.frame)
+            helperFrames.set(data.id,mounted.frame)
+          }
           mounted.node.dataset.authorSceneChild=data.id
           if(!background)mounted.node.style.visibility='hidden'
           if(background)mounted.node.style.zIndex='-1'
@@ -178,7 +277,7 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
   }
   function mount(data:any,port:MessagePort,childChannel:string,observeFrame?:(frame:HTMLIFrameElement)=>void,
     parentLibraries:readonly string[]=data.libraries)
-    :{node:HTMLElement;frame:HTMLIFrameElement} {
+    :{node:HTMLElement;frame:AuthorPersonaFrame} {
     for(const javascript of parentLibraries){
       const script=document.createElement('script');script.textContent=javascript;document.head.appendChild(script)
     }
@@ -190,20 +289,11 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
     // slot while its own layout probes run. The scene viewport spans all slots.
     if(data.initialHeight)frame.style.height=data.initialHeight
     observeFrame?.(frame)
+    if(data.sdkGlobals?.includes('getPersonaIds'))attachPersonaList(frame)
     const realm=window as any
     // These are the child's finite Tavern SDK objects. No Main object or
     // authenticated fetch function crosses the author origin.
-    for(const name of data.sdkGlobals??['getVariables','getAllVariables','getCurrentMessageId','getLastMessageId','getChatMessages','setChatMessages',
-      'createChatMessages','waitGlobalInitialized','getTavernRegexes','formatAsTavernRegexedString',
-      'updateVariablesWith','replaceVariables','insertOrAssignVariables','insertVariables','deleteVariable',
-      'triggerSlash','generate','generateRaw','stopGenerationById','stopAllGeneration','iframe_events','tavern_events','event_types',
-      'placeholder_prompt_default_order','builtin_prompt_default_order',
-      'eventOn','eventOnce','eventMakeFirst','eventMakeLast','eventRemoveListener',
-      'eventClearEvent','eventClearListener','eventClearAll','eventEmit','eventEmitAndWait',
-      'getPresetNames','getLoadedPresetName','getPreset','getWorldbookNames','getCurrentCharPrimaryLorebook','getWorldbook',
-      'getLorebookEntries','getTavernHelperVersion',
-      'getGlobalWorldbookNames','getCharWorldbookNames','getChatWorldbookName',
-      'errorCatched','SillyTavern','Mvu'])
+    for(const name of data.sdkGlobals??[...sdkNames,'TavernHelper'])
       Object.defineProperty(realm,name,{configurable:true,get:()=>(frame.contentWindow as any)?.[name]})
     // The first program consumes the frame arguments. Keep the library
     // source strings out of the HTML and the script list private to this child.
@@ -241,4 +331,5 @@ export const READER_NATIVE_PARENT_SHELL_HTML='<!doctype html><meta charset="utf-
   +'<meta http-equiv="Content-Security-Policy" content="'+READER_NATIVE_RESOURCE_CSP+'">'
   +'<meta name="referrer" content="no-referrer"><style>html,body{margin:0}iframe{border:0}</style>'
   +'<body>'+readerInlineScript('('+readerNativeParentBootstrap.toString()+')('+createAuthorDomControls.toString()+','
-    +JSON.stringify(READER_SCENE_BOOTSTRAP_SLOT)+','+JSON.stringify(readerScriptHead)+')')+'</body>'
+    +JSON.stringify(READER_SCENE_BOOTSTRAP_SLOT)+','+JSON.stringify(readerScriptHead)+','
+    +JSON.stringify(READER_NATIVE_SDK_NAMES)+')')+'</body>'

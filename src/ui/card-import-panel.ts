@@ -44,9 +44,18 @@ function fieldName(pointer:string):string {
   return field && names[field] || '角色卡字段'
 }
 
+export interface CardImportStateDependencies {
+  fetchState(sessionId:string,force?:boolean):Promise<{
+    sessionId?:string
+    cardImport?:{capabilityReport?:CapabilityReport;pendingArchive?:PendingImportArchive} | null
+    numericalState?:{kind:string;unavailableExternalAddons?:readonly UnavailableAddon[]}
+  }>
+  invalidateState(sessionId:string):void
+}
+
 /** One session owns the import/selection/report lifecycle; the library keeps its resource-browser state. */
-export function createCardImportPanel(deps:CardUploadPanelDependencies) {
-  const {React,jsonFetch,toast,prepareSource} = deps
+export function createCardImportPanel(deps:CardUploadPanelDependencies & CardImportStateDependencies) {
+  const {React,jsonFetch,toast,prepareSource,fetchState,invalidateState} = deps
   const Upload = createCardUploadPanel(deps)
   const Opening = createOpeningPanel({React,jsonFetch,toast,prepareSource})
   const Conversion=createNativeCardConversionPanel({React,jsonFetch,toast})
@@ -58,13 +67,11 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies) {
     const [error,setError] = React.useState('')
     const [loading,setLoading] = React.useState(false)
     const sequence = React.useRef(0)
-    const load = React.useCallback(async () => {
+    const load = React.useCallback(async (force=false) => {
       const ticket = ++sequence.current
       setLoading(true)
       try {
-        const reply = await jsonFetch<{cardImport?:{capabilityReport?:CapabilityReport;pendingArchive?:PendingImportArchive} | null;
-          numericalState?:{kind:string;unavailableExternalAddons?:readonly UnavailableAddon[]}}>(
-          `/api/roleplay/state?sessionId=${encodeURIComponent(sessionId)}`)
+        const reply = await fetchState(sessionId,force)
         if (ticket !== sequence.current) return
         setReport(reply.cardImport?.capabilityReport ?? null)
         setPendingArchive(reply.cardImport?.pendingArchive ?? null)
@@ -80,23 +87,32 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies) {
       setReport(null);setPendingArchive(null);setUnavailableAddons([]);setError('');void load()
       return () => {sequence.current++}
     },[load,refresh])
+    // Settings are already active even if the original still needs archiving.
+    // Replace the chooser immediately while retaining the upload's recovery ticket.
+    const refreshImport=()=>{
+      invalidateState(sessionId)
+      setRefresh(value=>value+1)
+    }
     const h = React.createElement
     return h('div',{className:'dsh-rp-panel dsh-rp-card-import'},
       h('header',{className:'dsh-rp-card-import-intro'},h('span',{className:'dsh-rp-card-import-mark','aria-hidden':true},'卡'),
         h('div',null,h('h3',null,'让角色卡进入这段故事'),
           h('p',null,'在聊天中上传角色卡，再说“导入这张卡”；也可以在这里选择文件并确认导入。'))),
-      h(Upload,{sessionId,pendingArchive,onImported:() => {
+      h(Upload,{sessionId,pendingArchive,onArchivePending:refreshImport,onImported:() => {
         setPendingArchive(null)
         if(onImported)onImported()
-        else setRefresh(value => value + 1)
+        else refreshImport()
       }}),
       h(Conversion,{sessionId}),
       h('section',{className:'dsh-rp-card-import-section','aria-label':'选择开场'},
         h('div',{className:'dsh-rp-card-import-heading'},h('span',null,'选择开场'),h('small',null,'导入后，从作者提供的开场中选一个')),
-        h(Opening,{sessionId,refreshToken:refresh,onCompleted:()=>void load()})),
+        h(Opening,{key:refresh,sessionId,refreshToken:refresh,onCompleted:()=>{
+          invalidateState(sessionId)
+          void load()
+        }})),
       h('section',{className:'dsh-rp-card-import-section','aria-label':'角色卡能力'},
         h('div',{className:'dsh-rp-card-import-heading'},h('span',null,'角色卡能力'),
-          h('button',{className:'dsh-rp-btn',type:'button',disabled:loading,onClick:() => void load()},loading ? '读取中…' : '刷新')),
+          h('button',{className:'dsh-rp-btn',type:'button',disabled:loading,onClick:() => void load(true)},loading ? '读取中…' : '刷新')),
         error ? h('p',{className:'dsh-rp-error',role:'alert'},error) : null,
         unavailableAddons.length ? h('section',{'aria-label':'未支持的附加模块'},
           h('h4',null,'未支持的附加模块'),

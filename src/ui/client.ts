@@ -545,6 +545,7 @@ export function apply(ctx: ClientContext) {
           React,
           sessionDrafts,
           jsonFetch,
+          fetchState, invalidateState,
           prepareSource,
           toast,
           confirmWithDialog,
@@ -1009,7 +1010,7 @@ export function apply(ctx: ClientContext) {
         resolveActiveSessionId,
         useTavernActivity,
         BackgroundNotesBanner,
-        onStateAccepted: state => {
+        onSourceAccepted: state => {
           sessionBgm.acceptSource(state)
           sessionImages.acceptState(state)
         },
@@ -1045,6 +1046,7 @@ export function apply(ctx: ClientContext) {
         isRoleplaySession,
         useTavernActivity,
         fetchState: fetchReaderState,
+        invalidateState,
         jsonFetch,
         subscribeState,
         sessionsService,

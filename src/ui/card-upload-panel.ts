@@ -7,6 +7,7 @@ export interface PendingImportArchive {jobId: string; requestId?: string | null}
 export interface CardUploadPanelProps {
     sessionId: string;
     pendingArchive?: PendingImportArchive | null;
+    onArchivePending?(): void;
     onImported?(): void;
 }
 export interface CardUploadPanelDependencies {
@@ -71,7 +72,7 @@ export function createCardUploadPanel({React, jsonFetch, toast, confirmWithDialo
                 error: safeFailure(cause, '无法核对角色卡上传恢复标识；已停止提交')};
         }
     };
-    return function CardUploadPanel({sessionId, pendingArchive, onImported}: CardUploadPanelProps) {
+    return function CardUploadPanel({sessionId, pendingArchive, onArchivePending, onImported}: CardUploadPanelProps) {
         const [state, setState] = React.useState<PanelState>(() => load(sessionId));
         const operation = React.useRef<PanelOperation>({sessionId, live: true, busy: false,
             receiptId: state.index?.receiptId ?? null});
@@ -217,6 +218,7 @@ export function createCardUploadPanel({React, jsonFetch, toast, confirmWithDialo
                     if (reply.job.requestId === index.requestId && validJobId(reply.job.id)) {
                         const terminal: TerminalImport = {index, jobId: reply.job.id, archivePending: Boolean(reply.job.archiveWarning)};
                         setState(value => ({...value, terminal}));
+                        if (terminal.archivePending) onArchivePending?.();
                         showError(reply.job.archiveWarning
                             ? '设定已保存，资源入库待重试。无需再次上传。'
                             : '原导入任务失败或已取消，恢复标识已保留。可核对原任务，或结束这次导入');

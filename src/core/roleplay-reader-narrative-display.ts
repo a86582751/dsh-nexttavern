@@ -1,5 +1,5 @@
-import {scanUpdateMarkup,findUpdateMarkupBlocks} from './tavern-mvu-196/structured-update.js';
-import type {MvuDisplayProtocol} from './roleplay-mvu-display-facts.js';
+import {scanUpdateMarkup,findUpdateMarkupBlocks} from './tavern-mvu/structured-update.js';
+import {isMvuStructuredProtocol, type MvuDisplayProtocol, type MvuStructuredProtocol} from './roleplay-mvu-display-facts.js';
 
 /** Read-only display qualification, supplied for this exact accepted message.
  * It cannot authorize a reducer or change the canonical message/history. */
@@ -10,7 +10,7 @@ export type ReaderMvuDisplayScope = {
     readonly acceptedRange: ReaderMvuDisplayRange;
 } | {
     readonly role: 'assistant';
-    readonly protocol: 'mvu-196-d03';
+    readonly protocol: MvuStructuredProtocol;
     readonly acceptedRanges: readonly ReaderMvuDisplayRange[];
 };
 
@@ -172,7 +172,8 @@ function unquotedMvuStarts(text: string, targets: readonly number[]): ReadonlySe
     return unquoted;
 }
 
-function mvu196DisplayRanges(text: string, mode: 'accepted' | 'stream' | 'complete' = 'accepted'): readonly ReaderMvuDisplayRange[] {
+function structuredDisplayRanges(text: string, protocol: MvuStructuredProtocol,
+    mode: 'accepted' | 'stream' | 'complete' = 'accepted'): readonly ReaderMvuDisplayRange[] {
     if (text.length > MVU_DISPLAY_TEXT_LIMIT) return [];
     const placeholders = mode === 'complete' ? Array.from(text.matchAll(/<StatusPlaceHolderImpl\s*\/>/gi),
         match => ({start:match.index,end:match.index+match[0].length})) : [];
@@ -181,7 +182,7 @@ function mvu196DisplayRanges(text: string, mode: 'accepted' | 'stream' | 'comple
         const unquoted = unquotedMvuStarts(text, placeholders.map(block => block.start));
         return placeholders.filter(block => unquoted.has(block.start));
     }
-    const scanned = scanUpdateMarkup(text);
+    const scanned = scanUpdateMarkup(text,protocol);
     const blocks = [
         ...findUpdateMarkupBlocks(text, 'update', scanned)
             .filter(block => mode !== 'stream' ? block.closed
@@ -217,9 +218,9 @@ function mvu196DisplayRanges(text: string, mode: 'accepted' | 'stream' | 'comple
 export function createReaderMvuDisplayScope(canonicalText: string, protocol: MvuDisplayProtocol,
     displayText = canonicalText): ReaderMvuDisplayScope | undefined {
     if (displayText.length > MVU_DISPLAY_TEXT_LIMIT) return;
-    if (protocol === 'mvu-196-d03') {
+    if (isMvuStructuredProtocol(protocol)) {
         if (canonicalText.length > MVU_DISPLAY_TEXT_LIMIT) return;
-        const canonicalRanges = mvu196DisplayRanges(canonicalText);
+        const canonicalRanges = structuredDisplayRanges(canonicalText,protocol);
         let acceptedRanges = canonicalRanges;
         if (displayText !== canonicalText) {
             const remaining = new Map<string, number>();
@@ -227,7 +228,7 @@ export function createReaderMvuDisplayScope(canonicalText: string, protocol: Mvu
                 const block = canonicalText.slice(range.start, range.end);
                 remaining.set(block, (remaining.get(block) ?? 0) + 1);
             }
-            acceptedRanges = mvu196DisplayRanges(displayText).filter(range => {
+            acceptedRanges = structuredDisplayRanges(displayText,protocol).filter(range => {
                 const block = displayText.slice(range.start, range.end), count = remaining.get(block) ?? 0;
                 if (!count) return false;
                 remaining.set(block, count - 1);
@@ -247,22 +248,25 @@ export function createReaderMvuDisplayScope(canonicalText: string, protocol: Mvu
 
 /** During the schema Story handoff the Reader can separate recognizable
  * transport before the outcome arrives. Native retains the complete body. */
-export function projectPendingReaderUpdates(text:string):string {
-    const acceptedRanges=mvu196DisplayRanges(text,'stream');
+export function projectPendingReaderUpdates(text:string,protocol:MvuStructuredProtocol|undefined):string {
+    if (!protocol) return text;
+    const acceptedRanges=structuredDisplayRanges(text,protocol,'stream');
     if (!acceptedRanges.length) return text;
-    return projectReaderNarrativeDisplay(text,{role:'assistant',protocol:'mvu-196-d03',acceptedRanges});
+    return projectReaderNarrativeDisplay(text,{role:'assistant',protocol,acceptedRanges});
 }
 
 /** Complete transport and UI placeholders, with offsets in the source prose. */
-export function storyProseOmissions(text: string): readonly ReaderMvuDisplayRange[] {
-    return mvu196DisplayRanges(text, 'complete');
+export function storyProseOmissions(text: string, protocol:MvuStructuredProtocol='mvu-196-d03'): readonly ReaderMvuDisplayRange[] {
+    return structuredDisplayRanges(text,protocol,'complete');
 }
 
 /** An unresolved terminal exposes its authored update as inspectable text.
  * Structural markup locates the payload without accepting or executing it. */
-export function projectUnsettledReaderUpdates(text:string,code:string,status:'unsettled'|'unavailable'='unsettled')
+export function projectUnsettledReaderUpdates(text:string,code:string,status:'unsettled'|'unavailable'='unsettled',
+    protocol?:MvuStructuredProtocol)
     :{narrative:string;details:string} {
-    const ranges=mvu196DisplayRanges(text,'stream');
+    if(!protocol)return {narrative:text,details:''};
+    const ranges=structuredDisplayRanges(text,protocol,'stream');
     if(!ranges.length)return {narrative:text,details:''};
     const label=status==='unavailable'?'数值状态暂不可用':'数值更新未结算';
     const escape=(value:string)=>value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
@@ -286,8 +290,8 @@ export function projectReaderNarrativeDisplay(raw: unknown, scope?: ReaderMvuDis
     const text = String(raw ?? '');
     if (!scope || scope.role !== 'assistant'
         || typeof raw !== 'string' || text.length > MVU_DISPLAY_TEXT_LIMIT) return text;
-    if (scope.protocol === 'mvu-196-d03') {
-        if (!Array.isArray(scope.acceptedRanges)) return text;
+    if ('acceptedRanges' in scope) {
+        if (!isMvuStructuredProtocol(scope.protocol) || !Array.isArray(scope.acceptedRanges)) return text;
         const parts: string[] = [];
         let cursor = 0;
         for (const range of scope.acceptedRanges) {

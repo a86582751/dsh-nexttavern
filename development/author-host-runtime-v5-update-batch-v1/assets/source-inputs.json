@@ -11,7 +11,7 @@
     "esbuildVersion": "0.24.2",
     "lock": {
       "artifact": "inventory-runtime-alpha3-build-tools-package-lock-json",
-      "sha256": "0420ad708edd6633541994a7d79c414768eeb59ea456d002819a51636f9949c8"
+      "sha256": "5e3a3c549798a64c9b6e0ea93cf3630485bfba06288301c56dc71f2104bd61fe"
     }
   },
   "dependencyClosure": "bundled-owned-host-source-only",
@@ -25,7 +25,7 @@
       {
         "artifact": "author-native-mvu-hook-types-typescript",
         "path": "src/core/author-native-mvu-hook-types.ts",
-        "sha256": "04cf2c27563738aa75841c12170e30601756668de67765455efc65a5d6b1a76c"
+        "sha256": "ef311b378260ce977e01495c8ae2b49da7a940ddd290c06349cd3f56cb9c50c6"
       },
       {
         "artifact": "author-native-program-typescript",
@@ -40,7 +40,7 @@
       {
         "artifact": "roleplay-mvu-schema-executor-types-typescript",
         "path": "src/core/roleplay-mvu-schema-executor-types.ts",
-        "sha256": "10bd83c786dc8e90f93ce63a16d15b012060e0450a6445d3548048b3e72fecdf"
+        "sha256": "7443440f8308fed00d93c9157a7369e4a1285cf083326ae323a01f45b03ff45b"
       },
       {
         "artifact": "roleplay-mvu-schema-journal-typescript",
@@ -105,17 +105,17 @@
       {
         "artifact": "tavern-mvu-schema-program-v4-typescript",
         "path": "src/core/tavern-mvu-schema-program-v4.ts",
-        "sha256": "c50a1c9e1ff0da02ddcf20b3002ac55a28223fa7b1aff08b2f08e43db637d779"
+        "sha256": "1871af751cbf7d8d597389db5b8ed1c344262a736b2b6f401e58d6d07ece56a3"
       },
       {
         "artifact": "tavern-mvu-schema-runner-v4-typescript",
         "path": "src/core/tavern-mvu-schema-runner-v4.ts",
-        "sha256": "26af4782bbffbcdfd8a5469b85662d9e46e26773ade1fda47689c410f2ca1846"
+        "sha256": "3445909c48809802a3194923980231a1dd07fa4698b5d7e0459dd7e461719dbe"
       },
       {
         "artifact": "tavern-mvu-schema-types-typescript",
         "path": "src/core/tavern-mvu-schema-types.ts",
-        "sha256": "edcf900f979d9eecc8d8c6ffe7250361ebfa1ffaa7a15d1a2d1361346c820b77"
+        "sha256": "8ac83b5fca856c2df0550566554e38560e9a661808e5e448e9b679f94a783105"
       },
       {
         "artifact": "tavern-mvu-scope-read-types-typescript",

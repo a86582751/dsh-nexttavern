@@ -12,7 +12,7 @@ import { recordSha256, sha256, textOf } from './roleplay-data.js';
 import { resolveTavernPromptSettingsV1 } from './roleplay-tavern-content.js';
 import { sourceLiteralReaderCss } from './roleplay-reader-style-parser.mjs';
 import { eventsOf, surfaceEntries } from './roleplay-context.js';
-import { indexMvuDisplayUpdates, matchMvuDisplayUpdate } from './roleplay-mvu-display-facts.js';
+import { indexMvuDisplayUpdates, isMvuStructuredProtocol, matchMvuDisplayUpdate } from './roleplay-mvu-display-facts.js';
 import { produceRoleplayTavernMacroSnapshotV1, captureRoleplayTavernScopedRegexV1, captureTavernPromptModelBindingV1 } from './roleplay-tavern-prompt-macros.js';
 import { applyTavernPromptTransformsV1 } from './tavern-prompt-transform.mjs';
 import { projectLegacyTavernIdentityV1 } from './tavern-prompt-transform-execution.mjs';
@@ -24,6 +24,32 @@ import { communityRegexRules, communityRegexMacros } from './community-regex.js'
 import { nativeCommunityDisplayRule } from './community-preset-display.js';
 import { captureTavernEjsCurrentCharacterV1 } from './roleplay-tavern-prompt-source.js';
 import { prepareReaderWorldbookV1, projectReaderWorldbookDocumentsV1 } from './roleplay-reader-worldbook.js';
+/** Later display filters also match markup written as examples inside an
+ * author's script or CSS. Each deletion must lie in one literal raw-text
+ * body. Captures and macros remain DATA even between two valid edits. */
+function erasedSourceCode(replacement, bodies) {
+    const edits = replacement.erasures;
+    let offset = 0, sourceOffset = 0, editIndex = 0, bodyIndex = 0;
+    for (const part of replacement.parts) {
+        const end = offset + part.text.length;
+        while (edits[editIndex].start < end) {
+            const edit = edits[editIndex];
+            if (part.kind !== 'literal' || edit.end > end)
+                return false;
+            const delta = sourceOffset - offset;
+            while (bodyIndex < bodies.length && bodies[bodyIndex].end <= edit.start + delta)
+                bodyIndex++;
+            const body = bodies[bodyIndex];
+            if (!body || edit.start + delta < body.start || edit.end + delta > body.end)
+                return false;
+            if (++editIndex === edits.length)
+                return true;
+        }
+        offset = end;
+        sourceOffset += part.kind === 'literal' ? part.text.length : part.kind === 'macro' ? part.sourceText.length : 1;
+    }
+    return false;
+}
 /** A document is selected from the applied Source template, never from the
  * mixed final text. Captures cannot join literal pieces into a document tag.
  * The DOM owner separately admits their ordinary text slots. */
@@ -33,7 +59,8 @@ export function projectReaderDisplayFragments(text, replacements, sourceTemplate
     for (const replacement of replacements) {
         const template = replacement.parts.map(part => part.kind === 'literal' ? part.text
             : part.kind === 'macro' ? part.sourceText : '\ufffc').join('');
-        if (!sourceTemplate(template).htmlSpan)
+        const source = sourceTemplate(template);
+        if (!source.htmlSpan || replacement.erasures && !erasedSourceCode(replacement, source.rawText))
             continue;
         if (replacement.start > cursor)
             fragments.push({ kind: 'text', text: text.slice(cursor, replacement.start) });
@@ -401,7 +428,7 @@ export function createRoleplayReaderDisplay(deps) {
         // Let the numerical owner confirm a previously accepted operation before
         // refusing a new write from an outdated read of this same binding.
         const currentRead = readRevision === value.snapshot.readRevision && bindingCurrent(value);
-        const result = await deps.replaceNumerical(operation, () => currentRead && sourceCurrent());
+        const result = await deps.replaceNumerical(operation, currentRead ? sourceCurrent : false);
         if (result.operation?.outcome === 'unknown') {
             releaseBinding(binding);
             return { result };
@@ -410,7 +437,8 @@ export function createRoleplayReaderDisplay(deps) {
             return { result };
         if (!currentRead && result.operation.outcome === 'refused' && !result.operation.replayed && sourceCurrent()) {
             const code = 'READER_READ_BASIS_CHANGED';
-            return { result: { ...result, code, error: code }, ...bindingCurrent(value) ? { snapshot: value.snapshot } : {} };
+            return { result: result.code === 'SCHEMA_PLAYER_PERMISSION_REVOKED' ? { ...result, code, error: code } : result,
+                ...bindingCurrent(value) ? { snapshot: value.snapshot } : {} };
         }
         const snapshot = await adoptCommittedData(value);
         return { result, ...snapshot ? { snapshot } : {},
@@ -640,13 +668,15 @@ export function createRoleplayReaderDisplay(deps) {
         let worldbook;
         try {
             const renderDiagnostics = new Map();
+            const displayProtocol = presentationFailure ? deps.selectedDisplayProtocol?.(sid) : scopes?.displayProtocol;
+            const protocolAt = storyText?.protocolAt ?? (() => displayProtocol);
             const updateDetails = selected.rows.map(row => {
                 if (row.terminalCode)
-                    return projectUnsettledReaderUpdates(row.effectiveText, row.terminalCode);
+                    return projectUnsettledReaderUpdates(row.effectiveText, row.terminalCode, 'unsettled', protocolAt(row.seq));
                 // A failed page read says nothing about settlement of an individual
                 // message. Keep the update inspectable without assigning a terminal.
                 if (presentationFailure && row.role === 'assistant')
-                    return projectUnsettledReaderUpdates(row.effectiveText, presentationFailure, 'unavailable');
+                    return projectUnsettledReaderUpdates(row.effectiveText, presentationFailure, 'unavailable', protocolAt(row.seq));
             });
             const renderFailure = (error) => {
                 current();
@@ -679,19 +709,19 @@ export function createRoleplayReaderDisplay(deps) {
                 authority: 'consumer-data-only', sourceSnapshotSha256: source.sourceSha256, regexDisabled: false, macros, rules,
                 ...policy ? { scriptOrder: policy.regexOrder } : {},
                 entries: selected.rows.map((row, index) => {
-                    const details = updateDetails[index], update = row.role === 'assistant' && !details ? acceptedUpdate(row, updatesBySeq.get(row.seq) ?? []) : undefined, scope = update ? createReaderMvuDisplayScope(row.rawText, update.protocol, row.effectiveText) : undefined, pendingSchemaBody = (storyText || !schemaReadAvailable) && row.role === 'assistant' && !scope
+                    const details = updateDetails[index], update = row.role === 'assistant' && !details ? acceptedUpdate(row, updatesBySeq.get(row.seq) ?? []) : undefined, scope = update ? createReaderMvuDisplayScope(row.rawText, update.protocol, row.effectiveText) : undefined, pendingSchemaBody = (storyText || !schemaReadAvailable) && row.role === 'assistant' && !update
                         && row.effectiveText === row.rawText;
                     let narrative = details?.narrative ?? (pendingSchemaBody
-                        ? projectPendingReaderUpdates(row.rawText) : projectReaderNarrativeDisplay(row.effectiveText, scope));
+                        ? projectPendingReaderUpdates(row.rawText, protocolAt(row.seq)) : projectReaderNarrativeDisplay(row.effectiveText, scope));
                     // SillyTavern expands identity aliases on the first assistant message
                     // before display regexes and Markdown consume them as HTML tags.
                     if (row.seq === firstAssistantSeq || row.cardOpening)
                         narrative = projectLegacyTavernIdentityV1(narrative, macros.names);
                     if (row.cardOpening)
                         narrative = projectReaderOpeningPlayerName(narrative, macros.names.user.value);
-                    // MVU d03 supplies this slot after processing a message with variables.
+                    // MVU supplies this slot after processing a message with variables.
                     // Reuse the exact accepted floor and its finalized text in the display channel.
-                    if (update?.protocol === 'mvu-196-d03' && rules.length && row.rawText.length >= 5
+                    if (isMvuStructuredProtocol(update?.protocol) && rules.length && row.rawText.length >= 5
                         && !narrative.includes(MVU196_STATUS_PLACEHOLDER)) {
                         narrative += '\n\n' + MVU196_STATUS_PLACEHOLDER;
                         insertedStatusSlots.add(index);
@@ -733,6 +763,8 @@ export function createRoleplayReaderDisplay(deps) {
                     ? output.slice(0, -MVU196_STATUS_PLACEHOLDER.length).replace(/\n{1,2}$/, '') : output;
                 const displayText = narrative + (updateDetails[index]?.details ?? ''), replacements = deferred ? [] : transformed?.displayProvenance?.[index]?.replacements ?? [], fragments = projectReaderDisplayFragments(displayText, replacements, sourceTemplate), styles = new Set();
                 for (const replacement of replacements) {
+                    if (replacement.erasures)
+                        continue;
                     if (fragments?.some(fragment => fragment.kind === 'author-document'
                         && 'displaySpan' in fragment.origin
                         && fragment.origin.displaySpan.start === replacement.start && fragment.origin.displaySpan.end === replacement.end))

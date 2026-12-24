@@ -73,7 +73,7 @@ async function fixture(initial={}){
     useTavernActivity,BackgroundNotesBanner:()=>null,...store,applyImmersive(){},readImmersive:()=>false,runMaintenance:async()=>{},toast(){}})
   runner.mount(surface.StatusOverlay,{sessionId:sid});await runner.flush()
   return {...runner,numericalSeat:surface.numericalSeat,get tree(){return runner.tree},get reads(){return reads},get seat(){return seat},
-    update(patch){data={...data,...patch};store.invalidateState(sid)},
+    update(patch,scope='full'){data={...data,...patch};store.invalidateState(sid,scope)},
     switchSession(next,patch){sid=next;data={ok:true,sessionId:sid,preset:'roleplay',...patch};activity={sessionId:sid};runner.mount(surface.StatusOverlay,{sessionId:sid})},
     oldRead(){hold=true;void store.fetchState('a',true);return ()=>release()},
     async advance(){
@@ -119,6 +119,8 @@ try {
   schema.numericalSeat.open(true);await schema.flush()
   assert(JSON.stringify(schema.tree).includes('dsh-rp-values-panel'),'values open in an independent window')
   assert(JSON.stringify(schema.tree).includes('schema-ready'),'the independent window receives current values')
+  schema.update({numericalState:{kind:'schema-ready',values:{hp:17}}},'display');await schema.flush()
+  assert.match(JSON.stringify(schema.tree),/"hp":17/,'an open values window follows a display-only variable change')
   schema.numericalSeat.open(false);await schema.flush()
   assert(!JSON.stringify(schema.tree).includes('schema-ready'),'closing values leaves the narrative status mounted')
   schema.close()

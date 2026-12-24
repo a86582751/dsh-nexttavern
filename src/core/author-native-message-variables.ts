@@ -1,4 +1,5 @@
 import type {AuthorNativeSnapshotDataV1} from './author-native-helper-types.js'
+import type {createAuthorNativeFormatterV1} from './author-native-current-regex.js'
 import type {AuthorOrdinaryMessageCaptureV1,PromptCapturedMessageV1} from './tavern-author-prompt-types.mjs'
 import type {MvuJsonObject} from './tavern-mvu-initvar.js'
 
@@ -10,10 +11,71 @@ export type AuthorNativeSetChatMessagesPlanV1=
   |{readonly kind:'opening';readonly row:{readonly message_id:number;readonly swipe_id:number}
     |{readonly message_id:number;readonly swipes_data:readonly (MvuJsonObject|null)[]}}
 
+/** Per author realm. Keep returned message packs tied to the read that
+ * produced them. Only a selection without a retained pack can follow that
+ * realm's own variable receipts. An incoming broadcast never advances it. */
+export function createAuthorNativeMessageReads(initial:string,mixedReadError:string) {
+  const retained=new WeakMap<object,string>()
+  let explicit=initial,selection=initial
+  // Walk the references in place. Invalid containers have no retained
+  // elements to visit. planSetChatMessages owns the request diagnostics.
+  function visit(rows:any[],accept:(item:any)=>void) {
+    const packs=(items:any[])=>{
+      if(!Array.isArray(items))return
+      accept(items)
+      for(const item of items)accept(item)
+    }
+    if(!Array.isArray(rows))return
+    accept(rows)
+    for(const row of rows) {
+      accept(row)
+      accept(row?.data)
+      accept(row?.extra)
+      accept(row?.swipes)
+      packs(row?.swipes_data)
+      packs(row?.swipes_info)
+    }
+  }
+  return {
+    remember(rows:any[],scope:string) {
+      selection=explicit=scope
+      visit(rows,item=>{if(item&&typeof item==='object')retained.set(item,scope)})
+    },
+    bind(rows:any[],scope:string) {
+      for(const row of rows)retained.set(row,scope)
+    },
+    afterVariableWrite(from:string,to:string,result:any) {
+      if(from===selection&&(result.kind==='committed'||result.kind==='replayed'
+        ||result.operation?.outcome==='updated'||result.operation?.outcome==='no-update'))selection=to
+    },
+    basis(rows:any[]) {
+      let saved:string|undefined
+      visit(rows,item=>{
+        const scope=retained.get(item)
+        if(scope===undefined)return
+        if(saved!==undefined&&saved!==scope)throw Error(mixedReadError)
+        saved=scope
+      })
+      return saved!==undefined?{readScope:saved}:selection===explicit?{readScope:explicit}
+        :{readScope:selection,selectionOnly:true}
+    },
+  }
+}
+
 /** Shared captured-message view, serialized into author realms. Ordinary
  * addresses come from Native selection facts, never MVU publication owners. */
 export function createAuthorNativeMessageVariables(
-  snapshot:Pick<AuthorNativeSnapshotDataV1,'messages'|'ordinaryMessages'>) {
+  snapshot:Pick<AuthorNativeSnapshotDataV1,'messages'|'ordinaryMessages'|'context'>,
+  live?:AuthorNativeSnapshotDataV1['numerical']) {
+  // GENERATION_AFTER_COMMANDS already shows the submitted player text before
+  // its Native sequence exists. Carry MVU state across that read-only window
+  // and the unsettled turn. Only an actual capture can authorize a write.
+  const latest=snapshot.messages.at(-1)
+  const carried=live?.kind==='schema-ready'&&live.editBlockCode==='MVU_PLAYER_BUSY'
+    &&latest?.variables.kind==='available'
+    &&latest.variables.provenance.kind==='initialized-empty'?live.values:undefined
+  const projectBusyTail=(messageId:string|undefined,values:MvuJsonObject):MvuJsonObject=>
+    carried&&messageId===latest?.messageId?{...values,stat_data:carried}:values
   type Target=NonNullable<AuthorOrdinaryMessageCaptureV1['root']['namespace']['target']>
   const key=(target:Target)=>{
     const identity=target.identity,variant=identity.variant
@@ -40,17 +102,22 @@ export function createAuthorNativeMessageVariables(
     else delete values.stat_data
     return values
   }
-  const forMessage=(message:PromptCapturedMessageV1|undefined)=>{
+  const forMessage=(message:PromptCapturedMessageV1|undefined,forWrite=false)=>{
     const capture=captured(message?.ordinary?.selectedTarget)
     const base=message?.variables.kind==='available'?message.variables.variables:undefined
-    return {message,capture,values:overlay(base,capture)}
+    const values=overlay(base,capture)
+    return {message,capture,values:forWrite?values:projectBusyTail(message?.messageId,values)}
   }
-  const resolve=(selector:{type:'message';message_id?:number|'latest'},forWrite=false)=>{
-    const rows=snapshot.messages,id=selector.message_id
-    const message=id===undefined||id==='latest'
-      ?forWrite?rows.at(-1):rows.findLast(row=>(row.role as string)!=='system')
-      :rows[id<0?rows.length+id:id]
-    const result=forMessage(message)
+  // TavernHelper reads 'latest' from non-system messages, but replaces at
+  // physical -1. Explicit numbers always address the physical chat.
+  const selectMessage=(id:number|'latest'|undefined,forWrite=false)=>{
+    const rows=snapshot.messages
+    if(id===undefined||id==='latest')return forWrite?rows.at(-1):rows.findLast(row=>!row.is_hidden)
+    return rows[id<0?rows.length+id:id]
+  }
+  type MessageSelector={type:'message';message_id?:number|'latest'}
+  const resolve=(selector:MessageSelector,forWrite=false)=>{
+    const result=forMessage(selectMessage(selector.message_id,forWrite),forWrite)
     if(forWrite&&!result.capture)throw Error('AUTHOR_NATIVE_MESSAGE_TARGET_UNAVAILABLE')
     return result
   }
@@ -103,6 +170,26 @@ export function createAuthorNativeMessageVariables(
     }
     return true
   }
+  // Echoing the visible floor or busy projection is not a numerical edit.
+  // Keep the physical target's value (including absence) on ordinary writes.
+  // An actual change still goes through the numerical owner or its refusal.
+  type StatData=MvuJsonObject['stat_data']|undefined
+  const restoreTargetData=(next:MvuJsonObject,shown:StatData,stored?:StatData)=>{
+    if(shown===stored||!object(next)||!sameJson(next.stat_data,shown))return next
+    if(stored!==undefined)return {...next,stat_data:stored}
+    const {stat_data:_echo,...ordinary}=next
+    return ordinary
+  }
+  const captureUpdate=(selector:MessageSelector,project:(message:PromptCapturedMessageV1|undefined,values:MvuJsonObject)=>MvuJsonObject)=>{
+    const {message,values}=resolve(selector,true),previous=project(message,values)
+    // Only the updater's input follows getVariables. The write basis and
+    // numerical authority always belong to the actual replaceVariables target.
+    const read=selectMessage(selector.message_id)
+    const current=read!==message?project(read,forMessage(read).values):projectBusyTail(read?.messageId,previous)
+    const forTarget=current===previous?undefined
+      :(next:MvuJsonObject)=>restoreTargetData(next,current.stat_data,previous.stat_data)
+    return {message,previous,current,forTarget}
+  }
   /** Raw SillyTavern chat edits are drafts. Save through the same captured
    * message operations as Tavern Helper, so switching an opening uses its
    * actual text, initialization, and navigation receipts. */
@@ -139,6 +226,27 @@ export function createAuthorNativeMessageVariables(
       if(rows.length)return commit(rows)
     }
     return {chat,saveChat}
+  }
+  // TavernHelper exposes the context itself on SillyTavern. Materialize a
+  // detached chat only if a script actually reads or edits it. Each explicit
+  // getContext() owns a draft and the write scope captured at that read.
+  function contextView(commit:Parameters<typeof contextChatDraft>[0],methods:Record<string,unknown>) {
+    let draft:ReturnType<typeof contextChatDraft>|undefined
+    const current=()=>draft??=contextChatDraft(commit)
+    return {...structuredClone(snapshot.context),...methods,
+      get chat(){return current().chat},saveChat:()=>current().saveChat()}
+  }
+  // Direct .chat edits and .saveChat() share this snapshot's view. Both
+  // realms discard their message owner when a new snapshot arrives.
+  let globalView:Record<string,unknown>|undefined
+  function tavernFacade(getContext:()=>Record<string,unknown>) {
+    return globalView??=Object.assign(getContext(),{getContext})
+  }
+  function isCharacterTavernRegexesEnabled() {
+    const context=snapshot.context as (ReturnType<typeof import('./author-native-origin.js').authorNativeContextMetadata>
+      &{characterId:number})|undefined
+    const avatar=context?.characters?.[context.characterId]?.avatar
+    return !!avatar&&context?.extensionSettings.character_allowed_regex.includes(avatar)===true
   }
   const isOrdinaryOwned=(capture:AuthorOrdinaryMessageCaptureV1|undefined,name:string)=>{
     if(name==='stat_data'||!capture)return false
@@ -204,9 +312,11 @@ export function createAuthorNativeMessageVariables(
     if(singlePage){
       if(merged.message!==undefined&&typeof merged.message!=='string')throw Error('AUTHOR_NATIVE_MESSAGE_BODY_INVALID')
       if(merged.data!==undefined&&!object(merged.data))throw Error('AUTHOR_NATIVE_MESSAGE_DATA_INVALID')
-      const nextData=merged.data as MvuJsonObject|undefined
+      const supplied=merged.data as MvuJsonObject|undefined
+      const nextData=supplied&&message===latest&&carried?restoreTargetData(supplied,carried):supplied
       const bodyChanged=merged.message!==undefined&&merged.message!==message.message
-      const currentData=nextData!==undefined?forMessage(message).values:undefined
+      const current=nextData!==undefined?forMessage(message,true):undefined
+      const currentData=current?.values
       const dataChanged=nextData!==undefined&&!sameJson(currentData,nextData)
       if(!bodyChanged&&!dataChanged&&!metadataChanged&&!extraChanged)return {kind:'unchanged'}
       const numericalChanged=dataChanged&&!sameJson(currentData?.stat_data,nextData?.stat_data)
@@ -215,7 +325,7 @@ export function createAuthorNativeMessageVariables(
         if(numericalChanged)
           throw Error('AUTHOR_NATIVE_MESSAGE_NUMERICAL_MIXED_UNSUPPORTED')
         const ordinary=dataChanged?Object.fromEntries(Object.entries(nextData!).filter(([name])=>name!=='stat_data')) as MvuJsonObject:undefined
-        if(dataChanged&&!forMessage(message).capture)throw Error('AUTHOR_NATIVE_MESSAGE_TARGET_UNAVAILABLE')
+        if(dataChanged&&!current?.capture)throw Error('AUTHOR_NATIVE_MESSAGE_TARGET_UNAVAILABLE')
         if(metadataChanged||extraChanged||dataChanged)return {kind:'patch',message_id:index,
           text:merged.message as string|undefined??message.message,message,patch:{
             ...metadataChanged?{metadata}:{},...extraChanged?{extra:merged.extra as MvuJsonObject}:{},
@@ -288,7 +398,7 @@ export function createAuthorNativeMessageVariables(
     if(activateChanged)return {kind:'opening',row:{message_id:index,swipe_id:merged.swipe_id as number}}
     return {kind:'unchanged'}
   }
-  const planSetChatMessages=(rows:readonly unknown[]):AuthorNativeSetChatMessagesPlanV1=>{
+  const planSetChatMessages=(rows:readonly unknown[],staleEditError?:string):AuthorNativeSetChatMessagesPlanV1=>{
     if(!Array.isArray(rows))throw Error('AUTHOR_NATIVE_MESSAGE_REQUEST_INVALID')
     const mergedByIndex=new Map<number,Record<string,unknown>>()
     for(const row of rows){
@@ -311,7 +421,20 @@ export function createAuthorNativeMessageVariables(
         selected=plan
       }
     }
+    // A no-op has no write to authorize. Only an actual activation can
+    // follow a variable receipt without a new explicit message read.
+    if(staleEditError&&selected&&!(selected.kind==='opening'&&'swipe_id' in selected.row))throw Error(staleEditError)
     return selected??{kind:'unchanged'}
+  }
+  // TavernHelper's historical spelling delegates to substituteParamsExtended.
+  // SillyTavern tests truthiness before coercion. A legacy edit also carries
+  // the target message's role and depth and can skip literal text entirely.
+  function substitudeMacros(text:string,format:ReturnType<typeof createAuthorNativeFormatterV1>,
+    index?:number,kernel?:{hasMacroSyntax(text:string):boolean}) {
+    if(index===undefined)return text?format(String(text),'ai_output','prompt',{macrosOnly:true}):''
+    if(!(kernel?.hasMacroSyntax(text)??text.includes('{{')))return text
+    return format(text,snapshot.messages[index]?.role==='user'?'user_input':'ai_output','prompt',
+      {depth:snapshot.messages.length-index-1,macrosOnly:true})
   }
   const legacySetChatMessage=(fields:string|{message?:string;data?:MvuJsonObject},messageId:number,
     options:{swipe_id?:number|'current';refresh?:'none'|'display_current'|'display_and_render_current'|'all'}={},
@@ -356,6 +479,7 @@ export function createAuthorNativeMessageVariables(
       throw Error('AUTHOR_NATIVE_CREATE_CHAT_MESSAGES_OPTIONS_UNSUPPORTED')
     return {index:0,kind:'create-user-message' as const,text:row.message,data:(row.data??{}) as MvuJsonObject,readRevision}
   }
-  return {resolve,forMessage,swipeData,chatMessage,contextChatMessage,contextChatDraft,
-    planSetChatMessages,legacySetChatMessage,planCreateChatMessages}
+  return {selectMessage,resolve,captureUpdate,forMessage,projectBusyTail,swipeData,chatMessage,
+    contextChatMessage,contextChatDraft,contextView,tavernFacade,
+    isCharacterTavernRegexesEnabled,substitudeMacros,planSetChatMessages,legacySetChatMessage,planCreateChatMessages}
 }
