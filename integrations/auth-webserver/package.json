@@ -8,7 +8,7 @@
   "type": "module",
   "main": "lib/index.js",
   "scripts": {
-    "test": "node test.mjs"
+    "test": "node test.mts"
   },
   "files": [
     "lib/index.js",
@@ -19,7 +19,7 @@
     "access.env.example",
     "cloudflare-admin.env.example",
     "nginx.conf.example",
-    "test.mjs"
+    "test.mts"
   ],
   "dsh": {
     "bundle": {
@@ -27,17 +27,20 @@
     }
   },
   "dependencies": {
-    "jose": "6.1.0"
+    "jsonwebtoken": "9.0.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.5"
+    "@deepseek-ai/cordis": "^4.2.1",
+    "@deepseek-ai/dsh-host-webserver": ">=0.3.0-rc.5",
+    "@deepseek-ai/dsh-client-connection": ">=0.3.0-rc.5"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.5"
+    "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.5",
+    "jose": "6.3.1",
+    "@types/jsonwebtoken": "9.0.10"
   },
   "engines": {
-    "node": ">=24.9.0",
-    "dsh": ">=0.2.2-rc.5"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.3.0-rc.5"
   }
 }

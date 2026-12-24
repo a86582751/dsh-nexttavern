@@ -7,12 +7,14 @@ installing NextTavern alone does not enable it.
 
 Read the [phone and computer public-access guide](https://github.com/a86582751/dsh-nexttavern/blob/main/PUBLIC-ACCESS.md)
 for installation, environment configuration, Cloudflare setup, verification
-and rollback. The maintained adapter currently pins
-`@deepseek-ai/dsh-host-webserver@0.1.7-rc.2` and Cordis `4.0.4` in
-`package.json`. Its package version and description retain historical alpha.3
-wording; they are not the current peer requirement. Select a matching, verified
-release combination rather than bypassing peer dependencies. Distribution is
-through GitHub Release archives; `private: true` prevents accidental npm publication.
+and rollback. The current `package.json` peer contract is Cordis `^4.2.1`,
+`@deepseek-ai/dsh-host-webserver >=0.3.0-rc.5` and
+`@deepseek-ai/dsh-client-connection >=0.3.0-rc.5`. Its Node engine is
+`^24.22.3 || >=26.13.1`, and the DSH engine is `>=0.3.0-rc.5`. The internal
+package version remains `0.1.0-alpha.3.2`; it does not describe the current Host
+peer range. Select a matching release combination rather than bypassing peer
+dependencies. Distribution is through GitHub Release archives; `private: true`
+prevents accidental npm publication.
 
 The host remains bound to `127.0.0.1`. Forward the original public Host and Origin
 through the tunnel. Configure all four variables in `access.env.example` with
@@ -48,6 +50,9 @@ node runtime/alpha3/src/operations/build-typescript.mts --write
 node runtime/alpha3/lib/operations/build-typescript.mjs --check
 ```
 
-The compiler checks the official Host/Cordis and jose declarations against their
-package locks. Players do not need TypeScript to install or run the generated
+The runtime source imports `jsonwebtoken@9.0.3` and verifies RS256 assertions
+synchronously. `@types/jsonwebtoken@9.0.10` and `jose@6.3.1` are development
+dependencies in the current package lock; jose is not the runtime verifier. The
+compiler checks the current Host/Cordis peer declarations and JWT types against
+their locks. Players do not need TypeScript to install or run the generated
 package.
