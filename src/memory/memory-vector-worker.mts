@@ -5,7 +5,8 @@ import { mkdirSync, statSync, existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fork, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { LOCAL_MODELS, LOCAL_RUNTIME_VERSION, localTokenBudget, type LocalTextRange } from './memory-local-catalog.js'
+import { LOCAL_MODELS, localTokenBudget, type LocalTextRange } from './memory-local-catalog.js'
+import { localRuntime } from './memory-local-runtime.js'
 import { onlineEmbedding, onlineEmbeddingProfile, validateVectors } from './memory-embedding-api.js'
 import type { WorkerRequest, EmbeddingProvider, EmbeddingCall, VectorSource, WorldbookVectorSourceV1 } from './memory-retrieval-types.js'
 
@@ -53,13 +54,15 @@ function chunking(p?:EmbeddingProvider){
   const chars=requested,overlap=Math.floor(chars/6)
   return {chars,overlap,stride:chars-overlap,requested}
 }
+let runtimeVersion: string | undefined
+const localVersion = () => runtimeVersion ??= localRuntime(home).identity.version
 const embeddingOf=(p:EmbeddingProvider)=>{
   const m=p.kind==='local'?LOCAL_MODELS.find(m=>m.id===p.model):undefined
   const chunks=chunking(p)
   const online=onlineEmbeddingProfile(p)
   return {schemaVersion:1,embedding_model:m?.repo??p.model,embedding_revision:m?.revision??(p.embeddingRevision||'provider-managed'),dimensions:p.dimensions,task:'document',
-    pooling:m?(m.pooling==='average'?'mean':m.pooling.replaceAll('_','-')):'provider-defined',documentPrefix:m?.documentPrefix??online?.documentPrefix??(m?.id==='e5-small'?'passage: ':''),
-    query:{task:'query',prefix:m?.queryPrefix??online?.queryPrefix??''},dtype:m?.dtype??(m?'q8':'provider-defined'),runtime:m?`${m.runtime??'transformers'}:${LOCAL_RUNTIME_VERSION}`:'online',modelFile:m?.onnxFile,cpuQuantization:m?.x64QuantPrecision?'u8u8-safe':undefined,
+    pooling:m?.pooling.replaceAll('_','-')??'provider-defined',documentPrefix:m?.documentPrefix??online?.documentPrefix??'',
+    query:{task:'query',prefix:m?.queryPrefix??online?.queryPrefix??''},dtype:m?.dtype??(m?'q8':'provider-defined'),runtime:m?`${m.runtime??'transformers'}:${localVersion()}`:'online',modelFile:m?.onnxFile,cpuQuantization:m?.x64QuantPrecision?'u8u8-safe':undefined,
     inputProfile:p.inputProfile??online?.version,normalization:online?.normalization,
     preprocessing:p.inputProfile==='worldbook-entry-v1'
       ?{version:'worldbook-entry-v1',maxTokens:m?localTokenBudget(p.model,p.localMaxTokens):null,truncation:false}
@@ -261,7 +264,7 @@ const localStateFile = join(home, 'local-state.json')
 function localRequest(action: string, params: Record<string, unknown> = {}, timeout = 60000): Promise<unknown> {
   if (!local) {
     localExitReason=''
-    local = fork(fileURLToPath(new URL('./memory-local-worker.mjs', import.meta.url)), [home,'encoder'], {stdio: ['ignore','ignore','ignore','ipc'], execArgv: ['--max-old-space-size=512'], env: {...process.env, OMP_NUM_THREADS: '2', TOKENIZERS_PARALLELISM: 'false'}})
+    local = fork(fileURLToPath(new URL('./memory-local-worker.mjs', import.meta.url)), [home,'encoder',localVersion()], {stdio: ['ignore','ignore','ignore','ipc'], execArgv: ['--max-old-space-size=512'], env: {...process.env, OMP_NUM_THREADS: '2', TOKENIZERS_PARALLELISM: 'false'}})
     local.on('message', (raw: unknown) => {
       const msg = raw as {id?: number; result?: unknown; error?: string; catalog?: Record<string, unknown>[]}
       if (msg.catalog) catalog = msg.catalog
@@ -281,7 +284,7 @@ let downloader:ChildProcess|null=null,downloadSeq=0
 const downloadPending=new Map<number,{resolve(value:unknown):void;reject(error:Error):void;timer:ReturnType<typeof setTimeout>}>()
 function catalogRequest(action:string,modelId?:string):Promise<unknown>{
   if(!downloader){
-    downloader=fork(fileURLToPath(new URL('./memory-local-worker.mjs',import.meta.url)),[home],{stdio:['ignore','ignore','ignore','ipc'],execArgv:['--max-old-space-size=128']})
+    downloader=fork(fileURLToPath(new URL('./memory-local-worker.mjs',import.meta.url)),[home,'catalog',localVersion()],{stdio:['ignore','ignore','ignore','ipc'],execArgv:['--max-old-space-size=128']})
     downloader.on('message',(raw:unknown)=>{
       const msg=raw as {id?:number;result?:unknown;error?:string;catalog?:Record<string,unknown>[]}
       if(msg.catalog)catalog=msg.catalog

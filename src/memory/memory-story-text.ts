@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto'
 import { selectedStoryHistorySnapshot, historySourceKeys, queryStoryHistory, readStoryHistory, StoryHistoryEntryUnavailable,
   importManagementInputs, type StorySession, type StoryRow, type StoryEvent, type StoryBlock } from './memory-history.js'
 import { projectStoryEvent } from '../core/roleplay-message-view.js'
+import type { MvuStructuredProtocol } from '../core/roleplay-mvu-display-facts.js'
 import { storyProseOmissions } from '../core/roleplay-reader-narrative-display.js'
 import {sessionEvents,sessionHistoryCut} from '../core/session-history.js'
 import type {CaptureRoleplayStoryText,RoleplayStoryTextCapture} from '../core/roleplay-story-text.js'
@@ -71,7 +72,7 @@ export type RetrievalReadRow = Readonly<Omit<RetrievalRow, 'spans'>> & {readonly
 
 const retrievalSnapshots = new WeakMap<StorySession, {
   events: readonly StoryEvent[]; history: readonly Readonly<StoryRow>[]; id: string; rows: readonly RetrievalReadRow[]
-  bySeq: ReadonlyMap<number, {raw: string; unresolved: boolean; row: RetrievalReadRow}>
+  bySeq: ReadonlyMap<number, {raw: string; unresolved: boolean; protocol?:MvuStructuredProtocol; row: RetrievalReadRow}>
   storyText:MemoryStoryTextView
 }>()
 const ownedRetrievalRows = new WeakSet<RetrievalReadRow>()
@@ -155,9 +156,9 @@ function emit(out: string[], spans: SourceSpan[], value: string, start: number, 
 }
 
 /** Deterministic HTML/CSS projection. Spans are source UTF-16 intervals per output code unit. */
-export function cleanStoryText(text: string, role: StoryRow['role'] = 'assistant'): CleanStoryText {
+export function cleanStoryText(text: string, role: StoryRow['role'] = 'assistant', protocol?:MvuStructuredProtocol): CleanStoryText {
   const source = String(text ?? ''), out: string[] = [], spans: SourceSpan[] = []
-  const omissions = role === 'assistant' ? storyProseOmissions(source) : []
+  const omissions = role === 'assistant' ? storyProseOmissions(source,protocol) : []
   let omitted = 0
   let unresolved = false, i = 0, suppressed = 0
   let fence = source.indexOf('```')
@@ -256,20 +257,20 @@ export function selectedRetrievalRowsSnapshot(session: StorySession,captureStory
   const storyText=captureMemoryStoryText(session,captureStoryText,cached?.storyText)
   if (cached?.history === history && cached.events === events && cached.id === session.id
     &&cached.storyText.capture===storyText.capture) return cached.rows
-  const bySeq = new Map<number, {raw: string; unresolved: boolean; row: RetrievalReadRow}>()
+  const bySeq = new Map<number, {raw: string; unresolved: boolean; protocol?:MvuStructuredProtocol; row: RetrievalReadRow}>()
   const project = (row: Readonly<StoryRow>, source: {raw: string; unresolved: boolean}) => {
-    const prior = cached?.bySeq.get(row.seq)
-    if (prior?.raw === source.raw && prior.unresolved === source.unresolved
+    const prior = cached?.bySeq.get(row.seq),protocol=storyText.capture?.protocolAt?.(row.seq)
+    if (prior?.raw === source.raw && prior.protocol===protocol && prior.unresolved === source.unresolved
       && prior.row.id === row.id && prior.row.turn === row.turn && prior.row.role === row.role
       && prior.row.messageId === row.messageId && prior.row.time === row.time) {
       bySeq.set(row.seq, prior)
       return [prior.row]
     }
-    const cleaned = cleanStoryText(source.raw, row.role)
+    const cleaned = cleanStoryText(source.raw, row.role,protocol)
     if (!cleaned.text) return []
     const effective = ownRetrievalRow({ ...row, text: cleaned.text, rawText: source.raw,
       spans: cleaned.spans, unresolved: source.unresolved || cleaned.unresolved })
-    bySeq.set(row.seq, {...source, row: effective})
+    bySeq.set(row.seq, {...source, protocol,row: effective})
     return [effective]
   }
   const selected = history.flatMap(row => {

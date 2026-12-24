@@ -92,7 +92,7 @@ export function createDirectorNotesWriter(options) {
                 while (processed + batch.length < entries.length) {
                     const entry = entries[processed + batch.length];
                     const user = entry.role === 'user';
-                    const text = user ? entry.text : cleanStoryText(entry.text).text;
+                    const text = user ? entry.text : cleanStoryText(entry.text, entry.role, storyText.capture?.protocolAt?.(entry.seq)).text;
                     if (batch.length && batch.at(-1).turn !== entry.turn && chars + text.length > batchChars)
                         break;
                     batch.push(entry);

@@ -1,12 +1,12 @@
 import type { LocalModel } from './memory-retrieval-types.js'
-export const LOCAL_RUNTIME_VERSION='transformers-3.8.1/onnxruntime-1.29.0'
+export const LOCAL_RUNTIME_VERSION='transformers-4.3.2/onnxruntime-1.30.0'
 export function localTokenBudget(modelId:string,requested:unknown=512):number {
   const model=LOCAL_MODELS.find(m=>m.id===modelId)
   if(!model)throw Error('本地模型不在受信目录')
   if(!Number.isSafeInteger(requested)||Number(requested)<64||Number(requested)>model.maxInputTokens)throw Error(`本地编码预算须为 64–${model.maxInputTokens} tokens（包含前缀与特殊 token）`)
   return Number(requested)
 }
-export const localInputPrefix=(model:LocalModel,purpose:string)=>purpose==='query'?model.queryPrefix:(model.documentPrefix??(model.id==='e5-small'?'passage: ':''))
+export const localInputPrefix=(model:LocalModel,purpose:string)=>purpose==='query'?model.queryPrefix:(model.documentPrefix??'')
 export interface LocalTextRange {offset:number;end:number}
 /** Original UTF-16 offsets, with scalar boundaries and verified complete encoder inputs. */
 export async function localTextRanges(text:string,chars:number,budget:number,count:(text:string)=>Promise<number>):Promise<LocalTextRange[]> {
@@ -130,7 +130,8 @@ export const LOCAL_MODELS: LocalModel[] = [
     repo: 'Xenova/multilingual-e5-small',
     revision: '761b726dd34fb83930e26aab4e9ac3899aa1fa78',
     dimensions: 384,
-    pooling: 'average',
+    pooling: 'mean',
+    documentPrefix: 'passage: ',
     queryPrefix: 'query: ',
     estimatedMiB: 350,
     languages: 'multilingual',
