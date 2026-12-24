@@ -396,10 +396,17 @@ export function resolveNativeOwnedMaterialAnchorsV1(plan, selected, preview, pro
     return { insertions, resolutions };
 }
 const assemblyFacts = new WeakMap();
+/** Live Session callbacks belong to the step, never to a material preimage. */
+function materialAssemblyData({ systemUpdates: _updates, ...data }) {
+    return data;
+}
+export function nativeMaterialAssemblySha256(source) {
+    return nativeInputSha256(materialAssemblyData(source));
+}
 /** Native captures the mutable assembled input once for one planning attempt.
  * Only this private producer association can reuse its immutable preimages. */
 export function captureNativeMaterialAssemblyV1(source) {
-    const assembly = deepFreeze(structuredClone(source)), sha256 = nativeInputSha256(assembly);
+    const assembly = deepFreeze(structuredClone(materialAssemblyData(source))), sha256 = nativeInputSha256(assembly);
     const sections = new Map();
     for (const section of assembly.sections) {
         const matches = sections.get(section.name);

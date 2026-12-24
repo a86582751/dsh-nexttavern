@@ -2,6 +2,13 @@
 /** Native inbox identity and conservative append-only ownership interpretation. */
 import { createHash } from 'node:crypto';
 import { createNativePublishedInputHistory } from './published-input.js';
+// The controller adds retry and user RPC sources to the open MessageSourceMap.
+// Persisted receipts must survive even when that producer is not loaded.
+function promptRequestId(source) {
+    if ((source.kind === 'user' || source.kind === 'retry') && 'rpcId' in source && typeof source.rpcId === 'string') {
+        return source.rpcId;
+    }
+}
 export const INPUT_ADMISSION_ABORT_REASON = 'native-input-admission-before-message';
 export const nativeInputCanonical = (value) => {
     if (Array.isArray(value))
@@ -250,13 +257,13 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
                     sameId.push(entry);
                 else
                     entriesByMessageId.set(ref.messageId, [entry]);
-                const source = message.source;
-                if (source.kind === 'user' && 'rpcId' in source && typeof source.rpcId === 'string') {
-                    const sameRequest = entriesByPromptRequest.get(source.rpcId);
+                const requestId = promptRequestId(message.source);
+                if (requestId !== undefined) {
+                    const sameRequest = entriesByPromptRequest.get(requestId);
                     if (sameRequest)
                         sameRequest.push(entry);
                     else
-                        entriesByPromptRequest.set(source.rpcId, [entry]);
+                        entriesByPromptRequest.set(requestId, [entry]);
                 }
                 return entry;
             });
@@ -266,9 +273,9 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
                 invalid = true;
         }
         else if (event.type === 'user/message') {
-            const source = event.data.source;
-            if (source.kind === 'user' && 'rpcId' in source && typeof source.rpcId === 'string')
-                visiblePromptRequests.add(source.rpcId);
+            const requestId = promptRequestId(event.data.source);
+            if (requestId !== undefined)
+                visiblePromptRequests.add(requestId);
             if (openTurn !== undefined)
                 turnsWithUsers.add(openTurn);
             const sameId = entriesByMessageId.get(event.data.id) ?? [];

@@ -7,7 +7,7 @@
 import type { MessageId } from 'dsh-nexttavern-native-llm'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import {SessionLogOffset} from 'dsh-nexttavern-native-session'
-import type { Session, SessionEvent, SessionEventMap, UserMessage } from 'dsh-nexttavern-native-session'
+import type { Session, SessionEvent, UserMessage } from 'dsh-nexttavern-native-session'
 import type {
   AgentEventDispatch,
   Inbox as InboxContract,
@@ -51,48 +51,104 @@ function inboxWireView(state:InboxState):InboxWireState {
   publishedInboxViews.set(state,value);return value
 }
 
-/** Standard fold that reconstructs pending input and rejects invalid durable splice history. */
+/** Claims for an unopened step: the current batch, and the batch an interrupted turn left behind. */
+const messages=z.array(z.custom<UserMessage>()).readonly()
+const inboxClaimSchema = z.object({
+  pending: messages,
+  interrupted: messages,
+}).readonly()
+
+/** `queues` is the wire view; one object lets the view reuse its reference across claim-only changes. */
+const inboxStateSchema = z.object({
+  queues: inboxProjectionSchema,
+  claim: inboxClaimSchema,
+}).readonly()
+
+/** Pending queues and the claims for an unopened step. */
+export type InboxProjectionState = z.infer<typeof inboxStateSchema>
+
+type InboxSplice = SessionEvent<'agent/inbox/spliced'>['data']
+
+/** Apply a normalized splice and check message identities across both queues. */
+function spliceQueue(inbox: InboxState, splice: InboxSplice, removedCount: number) {
+  const { target, start, inserted } = splice
+  const queue = inbox[target].slice()
+  const removed = queue.splice(start, removedCount, ...inserted)
+  const queues = { ...inbox, [target]: queue }
+  const ids = new Set<MessageId>()
+  for (const pending of [queues['next-turn'], queues['next-step']]) {
+    for (const { id } of pending) {
+      if (ids.has(id)) throw new Error(`message "${id}" is already pending`)
+      ids.add(id)
+    }
+  }
+  return { queues, removed }
+}
+
+function foldInboxSplice(state: InboxProjectionState, event: SessionEvent<'agent/inbox/spliced'>): InboxProjectionState {
+  const { data: splice, seq } = event
+  try {
+    const { start, target, inserted, outcome } = splice
+    const removedCount = splice.removedCount ?? 0
+    const length = state.queues[target].length
+    if (!Number.isSafeInteger(start) || start < 0 || start > length
+      || !Number.isSafeInteger(removedCount) || removedCount < 0 || start + removedCount > length) {
+      throw new Error('invalid inbox splice')
+    }
+    const { queues, removed } = spliceQueue(state.queues, splice, removedCount)
+    if (removed.length === 0) return { ...state, queues }
+    const { claim } = state
+    // A removal without an outcome records a claim.
+    if (outcome !== 'canceled') {
+      return { queues, claim: { ...claim, pending: [...claim.pending, ...removed] } }
+    }
+
+    const discarded = new Set(removed.map(message => message.id))
+    for (const { id } of inserted) discarded.delete(id)
+    const keep = (message: UserMessage) => !discarded.has(message.id)
+    return { queues, claim: { pending: claim.pending.filter(keep), interrupted: claim.interrupted.filter(keep) } }
+  } catch (error: unknown) {
+    throw new Error(`invalid persisted inbox splice at session seq ${seq}`, { cause: error })
+  }
+}
+
+/** Reconstruct the queues and claim settlement from the same validated splices. */
 export const inboxProjectionDefinition = {
   key: 'inbox',
-  stateSchema: inboxProjectionSchema,
-  init: (): InboxState => ({ 'next-turn': [], 'next-step': [] }),
-  apply(state: InboxState, event) {
-    if (event.type !== 'agent/inbox/spliced') return state
-    const splice = event.data
-    try {
-      const inbox = state[splice.target]
-      const removedCount = splice.removedCount ?? 0
-      if (!Number.isSafeInteger(splice.start) || splice.start < 0 || splice.start > inbox.length
-        || !Number.isSafeInteger(removedCount) || removedCount < 0
-        || splice.start + removedCount > inbox.length) {
-        throw new Error('invalid inbox splice')
+  stateSchema: inboxStateSchema,
+  init: (): InboxProjectionState => ({
+    queues: { 'next-turn': [], 'next-step': [] },
+    claim: { pending: [], interrupted: [] },
+  }),
+  apply(state: InboxProjectionState, event): InboxProjectionState {
+    switch (event.type) {
+      case 'agent/inbox/spliced':
+        return foldInboxSplice(state, event)
+      case 'step/start':
+        if (state.claim.pending.length === 0) return state
+        return { ...state, claim: { ...state.claim, pending: [] } }
+      case 'turn/end': {
+        const { pending, interrupted } = state.claim
+        if (pending.length === 0 && interrupted.length === 0) return state
+        return { ...state, claim: { pending: [], interrupted: event.data.reason.kind === 'interrupted' ? pending : [] } }
       }
-      const next = inbox.toSpliced(splice.start, removedCount, ...splice.inserted)
-      const ids = new Set<string>()
-      for (const message of splice.target === 'next-turn'
-        ? [...next, ...state['next-step']]
-        : [...state['next-turn'], ...next]) {
-        if (ids.has(message.id)) throw new Error(`message "${message.id}" is already pending`)
-        ids.add(message.id)
+      case 'session/end-seed': {
+        // A fork inherits its parent's queue, never a claim the parent's turn left unopened.
+        const { pending, interrupted } = state.claim
+        if (event.data.inherited !== true || (pending.length === 0 && interrupted.length === 0)) return state
+        return { ...state, claim: { pending: [], interrupted: [] } }
       }
-      return splice.target === 'next-turn'
-        ? { 'next-turn': next, 'next-step': state['next-step'] }
-        : { 'next-turn': state['next-turn'], 'next-step': next }
-    } catch (error: unknown) {
-      throw new Error(`invalid persisted inbox splice at session seq ${event.seq}`, { cause: error })
+      default:
+        // Other Session events leave the inbox unchanged.
+        return state
     }
   },
   wire: {
-    // The wire value is the fold state itself: every pending message already
-    // round-trips the session log as lossless JSON. Only the static type
-    // narrows to the JSON-safe projection table entry.
     viewSchema: inboxProjectionSchema as unknown as z.ZodType<InboxWireState>,
-    // Published users already have canonical message rows. They remain actual
-    // inbox work for admission, but must not appear as a second pending row.
-    view:inboxWireView,
+    view: ({ queues }) => inboxWireView(queues),
   },
-  stateVersion: 1,
-} satisfies ProjectionDefinition<'inbox', InboxState>
+  stateVersion: 3,
+} satisfies ProjectionDefinition<'inbox', InboxProjectionState>
 
 /**
  * Driver-owned durable Inbox implementation used by ReactLoopAgent and focused
@@ -102,13 +158,14 @@ export const inboxProjectionDefinition = {
  * @param dispatch - agent-scoped notifications for Inbox lifecycle events.
  */
 export class ReactLoopInbox implements InboxContract {
+  private claimDiscarded=false
   private readonly proposals = new WeakSet<NativeInputProposal>()
   private readonly resumeProofs = new WeakSet<NativeInputResumeProof>()
   private readonly claims = new WeakSet<NativeInputClaim>()
   private historyOwner?: ReturnType<typeof createNativeInboxHistoryOwner>
   private historyOffset = 0
   constructor(
-    private readonly readState: () => InboxState,
+    private readonly readState: () => InboxProjectionState,
     private readonly session: Session,
     private readonly dispatch: AgentEventDispatch,
     observeAppends?: (observe: (event: SessionEvent) => void) => void,
@@ -137,6 +194,30 @@ export class ReactLoopInbox implements InboxContract {
     return this.current()['next-step']
   }
 
+  /**
+   * Return the batch claimed for an unopened step to the next-turn head when
+   * the turn ends before `step/start`, unless {@link clear} discarded it.
+   * Call before `turn/end` settles the claim.
+   * @throws when the Session refuses the return; the claim stays settled by `turn/end`.
+   */
+  returnClaims(): void {
+    if (!this.claimDiscarded) this.returnClaim('pending')
+  }
+
+  /** Return the claim an interrupted turn left for an unopened step; a no-op after a completed turn. */
+  restoreInterrupted(): void {
+    this.returnClaim('interrupted')
+  }
+
+  /** Prepend one claim list in order, skipping any occurrence already queued. */
+  private returnClaim(source: keyof InboxProjectionState['claim']): void {
+    const state = this.readState()
+    const claims = state.claim[source]
+    if (claims.length === 0) return
+    const queued = new Set([...state.queues['next-turn'], ...state.queues['next-step']].map(message => message.id))
+    this.splice('next-turn', 0, 0, claims.filter(message => !queued.has(message.id)))
+  }
+
   /** Whether either pending-message list contains work. */
   get hasPending(): boolean {
     const state = this.current()
@@ -145,6 +226,7 @@ export class ReactLoopInbox implements InboxContract {
 
   /** Durably cancel all pending input, clearing next-step before next-turn. */
   clear(): void {
+    this.claimDiscarded=true
     this.splice('next-step', 0, this.nextStep.length, [])
     this.splice('next-turn', 0, this.nextTurn.length, [])
   }
@@ -156,6 +238,7 @@ export class ReactLoopInbox implements InboxContract {
    * @returns next-step input followed by the queued turn, when requested.
    */
   claim(target: InboxTarget, turn: number): UserMessage[] {
+    this.claimDiscarded=false
     const claimed = this.mutate('next-step', 0, this.nextStep.length, [], false)
     if (target === 'next-turn') claimed.push(...this.mutate('next-turn', 0, 1, [], false))
     for (const message of claimed) this.dispatch.emit('agent/inbox/claimed', { message, turn })
@@ -399,7 +482,7 @@ export class ReactLoopInbox implements InboxContract {
 
   /** Read the current durable projection state. */
   private current(): InboxState {
-    return this.readState()
+    return this.readState().queues
   }
 
   /** Commit one normalized mutation and publish its live events. */
@@ -435,7 +518,7 @@ export class ReactLoopInbox implements InboxContract {
       ids.add(message.id)
     }
     const outcome = discardRemoved && actualDeleteCount > 0 ? 'canceled' as const : undefined
-    const splice: SessionEventMap['agent/inbox/spliced']|NativePublishedInboxSpliceV1 = {
+    const splice: InboxSplice|NativePublishedInboxSpliceV1 = {
       target,
       start: actualStart,
       ...(actualDeleteCount === 0 ? {} : { removedCount: actualDeleteCount }),

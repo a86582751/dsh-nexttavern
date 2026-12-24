@@ -11,8 +11,8 @@
 
 import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { Branded } from '@deepseek-ai/dsh-brand'
-import type { ContentBlock, MessageId } from 'dsh-nexttavern-native-llm'
-import type { SessionEvent, SessionId } from 'dsh-nexttavern-native-session'
+import type { ContentBlock } from 'dsh-nexttavern-native-llm'
+import type { SessionId } from 'dsh-nexttavern-native-session'
 import type { ObjectJsonSchema, ToolRestriction } from '@deepseek-ai/dsh-tools'
 import type { OneShotSubagentDescriptorData } from '@deepseek-ai/dsh-subagent'
 import type {OwnedAuthorDialogActivationV1} from './author-dialog-activation.ts'
@@ -30,42 +30,7 @@ export function SubagentRunId(id: string): SubagentRunId {
   return id as SubagentRunId
 }
 
-/** What a caller asks for when starting a continuable background child. */
-export interface ContinuableStartSpec {
-  /** The `ctx.subagents` provider whose continuable-creation capability establishes the child. */
-  readonly provider: string
-  /** The initial delegation's short `description`, persisted as the child's creation label. */
-  readonly label: string
-  /**
-   * Optional caller-reserved child identity. Omission preserves the manager's
-   * UUID allocation; supplying one lets a durable parent record provisioning
-   * before child materialization without a second identity handshake.
-   */
-  readonly childId?: SessionId
-  /**
-   * The delegation request. The manager reserves the stable child id, resolves
-   * the durable descriptor, and composes the child itself.
-   */
-  readonly request: Omit<SubagentStartRequest, 'label' | 'signal' | 'outputSchema'>
-  /** Caller cancellation, owning the operation only until inbox acceptance. */
-  readonly signal: AbortSignal
-}
-
-/** Identities returned once a continuable child accepted its initial prompt. */
-export interface ContinuableStart {
-  /** The durable child session id, stable across activations. */
-  readonly childId: SessionId
-  /** The accepted initial prompt's inbox message id. */
-  readonly messageId: MessageId
-}
-
 export type { SubagentInterruptAuthority } from '@deepseek-ai/dsh-subagent'
-
-/** Options for one model-authored message between adjacent Agents. */
-export interface SubagentSendMessageOptions {
-  /** Caller cancellation, owning the operation only until inbox acceptance. */
-  readonly signal: AbortSignal
-}
 
 /**
  * Observe-only identifying detail for a published subagent run, carried by
@@ -104,17 +69,8 @@ export interface SubagentRunEndInfo extends SubagentRunInfo {
   readonly lastAssistantMessage?: readonly ContentBlock[]
 }
 
-/**
- * Which START-TIME features a provider supports. Checked by the service before delegating to
- * {@link SubagentProvider.start}: a request that needs a capability the chosen provider lacks
- * is rejected with a typed error rather than accepted-then-ignored (the "fail loud, no silent
- * degradation" rule). These flags describe the ONE-SHOT
- * {@link SubagentProvider.start} path, where the provider composes the child;
- * continuable children are composed by the continuation manager itself and are
- * gated by {@link SubagentProvider.prepareContinuable} instead. Each flag
- * corresponds one-to-one to a {@link SubagentStartRequest} option: `depthLimit`
- * to `maxDepth`; the other names match.
- */
+/** Private one-shot capability flags. The host manager composes continuable
+ * children from its own SubagentProvider contract. */
 export interface SubagentCapabilities {
   readonly agentOptions: boolean
   readonly outputSchema: boolean
@@ -133,7 +89,7 @@ export interface SubagentCapabilities {
  * builds this from the model's `{ description, prompt }` plus its own config;
  * the service validates {@link SubagentCapabilities} against the named provider
  * and resolves the durable descriptor before dispatching to
- * {@link SubagentProvider.start}.
+ * the private provider's startOwned().
  */
 export interface SubagentStartRequest {
   /** Exact system text, without inherited preset sections or runtime context. */
@@ -207,40 +163,6 @@ export interface SubagentStartRequest {
 export interface ResolvedSubagentStartRequest extends SubagentStartRequest {
   /** Detached descriptor a session-backed provider persists in the child log. */
   readonly descriptor: OneShotSubagentDescriptorData
-}
-
-/**
- * What the continuation manager asks a provider for while materializing one
- * continuable child's FIRST activation. The manager has already reserved the
- * durable child identity and owns every later operation, so this request
- * carries only what distinguishes a fresh child from one seeded with parent
- * history.
- */
-export interface ContinuableCreateRequest {
-  /** The reserved durable child session id, for provider diagnostics. */
-  readonly sessionId: SessionId
-  /** The delegating parent agent whose history a seeding provider reads. */
-  readonly parent: Agent
-  /**
-   * Caller cancellation, which owns preparation only until the manager accepts
-   * the initial prompt into the child's inbox.
-   */
-  readonly signal: AbortSignal
-}
-
-/**
- * A provider's detached contribution to one continuable child's creation. This
- * is DATA, never a capability: it carries no Agent, `AgentHandle`, prompt
- * delivery, result, disposal, or resume operation, because the continuation
- * manager owns the child's whole lifecycle after preparation.
- */
-export interface ContinuableCreateSpec {
-  /**
-   * Completed-turn prefix of the parent's log to seed the child session with,
-   * or absent for a fresh child. Same durable contract as
-   * `CreateAgentOptions.seed`: contiguous from seq 0, lossless JSON, balanced.
-   */
-  readonly seed?: readonly SessionEvent[]
 }
 
 /**
@@ -331,60 +253,4 @@ export interface SubagentRun {
    * Idempotent.
    */
   dispose(): Promise<void>
-}
-
-/**
- * One registered transport for running child agents. Providers are trusted
- * same-process implementations; callers treat descriptors and returned values
- * as borrowed immutable data. The service may call one provider concurrently
- * for distinct children. Providers isolate operation-local mutable state; a
- * shared capacity controller may delay an operation but must not couple its
- * settlement or cleanup to a sibling.
- */
-export interface SubagentProvider {
-  /** Unique registry name (e.g. `spawn`, `fork`, `acp`). */
-  readonly name: string
-  /** The start-time features this provider supports (see {@link SubagentCapabilities}). */
-  readonly capabilities: SubagentCapabilities
-  /**
-   * Whether the child sees the parent's completed-turn prefix. This is descriptive, not a
-   * service-validated start capability: the model-facing tool derives truthful wording from it.
-   * It says nothing about tool registration, injected services, or authority inheritance.
-   */
-  readonly inheritsParentContext: boolean
-  /**
-   * Optional static provider-owned provider/model route for one-shot Agent
-   * options. Consumers merge tool/model overrides over these values before
-   * preflight; providers whose route derives from the parent omit it. The value
-   * is detached immutable data and requires `agentOptions` support.
-   */
-  readonly agentRouteDefaults?: Readonly<{ provider: string; model: string }>
-  /**
-   * Establish a ONE-SHOT child and return its handle after publication.
-   * The service has already validated that every requested start-time
-   * capability is supported and resolved `request.descriptor`, so a
-   * session-backed implementation appends that descriptor inside the child's
-   * initial turn. Before fulfillment, the provider owns setup and cleans any
-   * unpublished partial resources before rejecting. Ownership transfers on
-   * fulfillment; subsequent turn or infrastructure failure settles through
-   * the returned run. Distinct starts may overlap; cancellation, failure,
-   * result settlement, and disposal remain independent for each run.
-   */
-  start(request: ResolvedSubagentStartRequest): Promise<SubagentRun>
-  /**
-   * OPTIONAL (continuable-creation capability): contribute the detached
-   * creation inputs that distinguish this provider's continuable children —
-   * only whether the child session is seeded with parent history. Method
-   * presence IS the capability: the service rejects continuable starts on
-   * providers without it, while a provider that has it may still serve
-   * ordinary one-shot delegations.
-   *
-   * This is the provider's ONLY participation in a continuable child. The
-   * continuation manager owns identity reservation, composition, Agent
-   * creation, prompt delivery, cold resume, ownership, and disposal, so a
-   * provider never sees the child's Agent, handle, turns, or teardown.
-   * Distinct preparations may overlap; each follows its own signal and returns
-   * data belonging only to `request.sessionId`.
-   */
-  prepareContinuable?(request: ContinuableCreateRequest): Promise<ContinuableCreateSpec>
 }

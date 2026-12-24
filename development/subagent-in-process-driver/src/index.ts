@@ -15,12 +15,13 @@ import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { foldConsumedWork } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-working-directory'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
-import { SessionLogOffset } from 'dsh-nexttavern-native-session'
-import type { SessionEvent, SessionId, SessionLogOffset as SessionLogOffsetType, TurnEndReason } from 'dsh-nexttavern-native-session'
+import type { SessionId, TurnEndReason } from 'dsh-nexttavern-native-session'
 import { createUserMessage, type ContentBlock } from 'dsh-nexttavern-native-llm'
 import {nativeInputAdmissionCapability,nativeIsolatedInputCapability} from 'dsh-nexttavern-native-agent-loop'
 import {
+  SubagentError,
   appendDelegatedPolicyOverrides,
   applyChildComposition,
   assertSubagentMaxDepth,
@@ -49,7 +50,7 @@ import {
 import {composeOwnedRubyTaskActivationV1} from './ruby-task-child.ts'
 import type {OwnedRubyTaskChildV1} from './ruby-task-child.ts'
 
-declare module 'dsh-nexttavern-native-session' {
+declare module 'dsh-nexttavern-native-session/types' {
   interface SessionEventMap {
     'roleplay/author-dialog-activation': OwnedAuthorDialogActivationV1
     'roleplay/ruby-task-activation': OwnedRubyTaskActivationV1
@@ -81,10 +82,8 @@ function toStopReason(reason: TurnEndReason | undefined): SubagentStopReason {
   }
 }
 
-/** Extra inputs the spawn and fork providers supply to the shared driver. */
+/** Extra inputs supplied by the one-shot provider. */
 export interface InProcessRunOptions {
-  /** Completed-turn seed for fork, or undefined for a fresh spawn. */
-  readonly seed?: readonly SessionEvent[]
   /** Live Core capability passed independently of the persisted descriptor. */
   readonly rubyOwner?:OwnedRubyTaskOwnerV1
 }
@@ -113,6 +112,12 @@ function attachDescriptorAppend(childCtx: Context, request: ResolvedSubagentStar
   })
 }
 
+function workingDirectoryOf(ctx: Context) {
+  const service = ctx.get('workingDirectory')
+  if (!service) throw new SubagentError('local subagents require the working-directory service', 'WORKING_DIRECTORY_UNAVAILABLE')
+  return service
+}
+
 /**
  * Establish and drive one in-process one-shot child. Fulfillment means the agent
  * is already published in the registry and transfers its turn, cancellation,
@@ -121,7 +126,7 @@ function attachDescriptorAppend(childCtx: Context, request: ResolvedSubagentStar
  * publishing a child. Every start appends its resolved descriptor inside the
  * child's initial turn.
  * @param request - the trusted typed start request, including its required signal.
- * @param options - the optional fork seed.
+ * @param options - the optional live task owner.
  * @returns a published holder-owned run.
  */
 export async function startInProcessRun(
@@ -134,12 +139,8 @@ export async function startInProcessRun(
   const childDepth = resolveChildDepth(parent, request.maxDepth)
 
   const childId = brandString<SessionId>(request.activation?.identity.childSessionId??randomUUID())
-  const seed = options.seed
-  if(request.activation!==undefined&&seed!==undefined)throw Error('owned author dialogue cannot inherit history')
   const rubyActivation=request.rubyActivation,rubyOwner=options.rubyOwner
-  if(rubyActivation!==undefined&&seed!==undefined)throw Error('owned Ruby task cannot inherit history')
   if(rubyActivation!==undefined&&rubyOwner===undefined)throw Error('owned Ruby task live owner unavailable')
-  const activationBoundary = SessionLogOffset(seed?.length ?? 0)
 
   // Capture before the first await: a later parent switch belongs to the
   // parent's future.
@@ -147,8 +148,10 @@ export async function startInProcessRun(
 
   let structured: StructuredAttachment | undefined
   let rubyChild:OwnedRubyTaskChildV1|undefined
-  const setup = (childCtx: Context, child: Agent): void => {
+  const cwd = await workingDirectoryOf(parent.ctx).ensure(parent, request.signal)
+  const setup = async (childCtx: Context, child: Agent): Promise<void> => {
     appendDelegatedPolicyOverrides(child.session, inherited)
+    await workingDirectoryOf(childCtx).set(child, cwd, request.signal)
     applyChildComposition(childCtx, parent, {
       persona: request.persona,
       isolatedSystem: request.isolatedSystem,
@@ -168,9 +171,7 @@ export async function startInProcessRun(
 
   const handle = await parent.ctx.agents.withInitiator(parent, () => parent.ctx.agents.create({
     sessionId: childId,
-    meta: childSessionMeta(parent, childDepth, seed !== undefined),
-    ...seed !== undefined ? { seed } : {},
-    ...seed === undefined ? {} : { inheritedEventCount: activationBoundary },
+    meta: childSessionMeta(parent, childDepth),
     agentOptions: resolveChildAgentOptions(parent, request.agentOptions, childDepth),
     signal: request.signal,
     setup,
@@ -180,7 +181,6 @@ export async function startInProcessRun(
     request.signal,
     request.prompt,
     childId,
-    activationBoundary,
     structured,
     request.activation,
     rubyChild,
@@ -198,7 +198,6 @@ function drivePublishedRun(
   signal: AbortSignal,
   prompt: ContentBlock[],
   childId: SessionId,
-  boundary: SessionLogOffsetType,
   structured: StructuredAttachment | undefined,
   activation?:OwnedAuthorDialogActivationV1,
   rubyChild?:OwnedRubyTaskChildV1,
@@ -237,7 +236,6 @@ function drivePublishedRun(
       }
       return readResult(
         child,
-        boundary,
         flags.cancelled,
         structured ? { captured: structured.captured() } : undefined,
       )
@@ -262,15 +260,14 @@ function drivePublishedRun(
   }
 }
 
-/** Read one settled child's result from events after its activation boundary. */
+/** Read one settled child's result from events in its fresh session. */
 function readResult(
   child: Agent,
-  boundary: SessionLogOffsetType,
   cancelled: boolean,
   structured?: { captured?: { value: unknown } | undefined },
 ): SubagentResult {
   // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
-  const own = child.session.snapshotEvents(boundary)
+  const own = child.session.snapshotEvents()
   // `droppedUnrun` is deliberately unread: a one-shot prompt is claimed by its
   // awaited first turn almost immediately, and the owner's own teardown is the
   // `cancelled` flag below. A cancellation with no accounting turn resolves

@@ -87,7 +87,7 @@ export function composeOwnedRubyTaskActivationV1(ctx, child, activation, owner) 
         check(input) { return checkAdmission(input.admission); },
     };
     const hook = {
-        schemaVersion: 2, requestMaterial: material,
+        schemaVersion: 2, isolatedRequest: true, requestMaterial: material,
         async admit(proposal, signal, existing) {
             signal.throwIfAborted();
             if (!active)

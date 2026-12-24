@@ -1,23 +1,22 @@
 // Generated from runtime/alpha3/compat/subagent/src/index.ts; edit the TypeScript source.
 import { scopeTarget } from '@deepseek-ai/dsh-scope';
-import SubagentHost, { SUBAGENT_DESCRIPTOR_VERSION, } from '@deepseek-ai/dsh-subagent';
+import SubagentHost, { SUBAGENT_DESCRIPTOR_VERSION, assertSubagentMaxDepth, SubagentError, } from '@deepseek-ai/dsh-subagent';
 import { TYPERT } from '@deepseek-ai/dsh-subagent/typert';
 import { assertObjectJsonSchema } from '@deepseek-ai/dsh-tools';
 import { establishCatalogChild } from "./catalog.js";
-import { assertSubagentMaxDepth } from "./depth.js";
-import { SubagentError } from "./error.js";
 import { createLifecycleEmitter, observeRun } from "./lifecycle.js";
 import { readOwnedAuthorDialogActivationV1 } from "./author-dialog-activation.js";
 import { readOwnedRubyTaskActivationV1 } from "./owned-ruby-task.js";
 export { readOwnedRubyTaskActivationV1 } from "./owned-ruby-task.js";
 export { composeOwnedAuthorDialogActivationV1, driveOwnedAuthorDialogActivationV1 } from "./author-dialog-activation.js";
 export * from "./out-of-process.js";
-export { AssistantOutputFold, finalAssistantOutput } from "./assistant-output.js";
+export { AssistantOutputFold, finalAssistantOutput } from '@deepseek-ai/dsh-subagent';
 export { SubagentRunId } from "./types.js";
-export { SubagentError } from "./error.js";
+export { SubagentError } from '@deepseek-ai/dsh-subagent';
 export { settleRun } from "./run-settlement.js";
-export { assertSubagentMaxDepth, delegationDepthOf } from "./depth.js";
-export { appendDelegatedPolicyOverrides, applyChildComposition, captureDelegatedPolicyOverrides, childSessionMeta, parentAgentOptionsForDelegation, resolveChildAgentOptions, resolveChildDepth, SubagentDepthError, } from "./child-agent.js";
+export { assertSubagentMaxDepth, delegationDepthOf } from '@deepseek-ai/dsh-subagent';
+export { appendDelegatedPolicyOverrides, captureDelegatedPolicyOverrides, childSessionMeta, parentAgentOptionsForDelegation, resolveChildAgentOptions, resolveChildDepth, SubagentDepthError, } from '@deepseek-ai/dsh-subagent';
+export { applyChildComposition } from "./child-agent.js";
 /** Keep the host activation manager and its remotes. Native author and Ruby
  * work add a one-shot operation on the same provider registration. */
 export class SubagentRuntime extends SubagentHost {

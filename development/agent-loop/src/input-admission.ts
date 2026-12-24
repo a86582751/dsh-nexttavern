@@ -11,6 +11,14 @@ export type {NativePublishedUserInputV1,NativePublishedUserInputResultV1,NativeP
   NativePublishedTriggerReceiptV1} from './published-input.js'
 export type {NativeInputLinkV1, NativeInputRef, NativePreparationReceiptV1} from 'dsh-nexttavern-native-session'
 
+// The controller adds retry and user RPC sources to the open MessageSourceMap.
+// Persisted receipts must survive even when that producer is not loaded.
+function promptRequestId(source: {readonly kind: string}): string | undefined {
+  if ((source.kind === 'user' || source.kind === 'retry') && 'rpcId' in source && typeof source.rpcId === 'string') {
+    return source.rpcId
+  }
+}
+
 export const INPUT_ADMISSION_ABORT_REASON = 'native-input-admission-before-message'
 export interface NativeInputProposal {
   readonly target: InboxTarget
@@ -185,6 +193,9 @@ export type NativeInputCompletionLookupV1 = {readonly status: 'none'}
       readonly code?: string; readonly ownerReceiptSha256?: string}
 export interface NativeInputAdmissionHookV2 {
   readonly schemaVersion: 2
+  /** A private ordered request owns all input. It accepts no tools or
+   * additional runtime reminders after its assembly waterfall. */
+  readonly isolatedRequest?: true
   /** Optional synchronous extension under this same actual registration. Old
    * Hosts must be rejected by Core when a required material capability is absent. */
   readonly requestMaterial?:import('./request-material-owner.js').NativeRequestMaterialOwnerV1
@@ -522,11 +533,11 @@ export function createNativeInboxHistoryOwner(
         const sameId = entriesByMessageId.get(ref.messageId)
         if (sameId) sameId.push(entry)
         else entriesByMessageId.set(ref.messageId, [entry])
-        const source=message.source
-        if(source.kind==='user'&&'rpcId' in source&&typeof source.rpcId==='string') {
-          const sameRequest=entriesByPromptRequest.get(source.rpcId)
-          if(sameRequest)sameRequest.push(entry)
-          else entriesByPromptRequest.set(source.rpcId,[entry])
+        const requestId = promptRequestId(message.source)
+        if (requestId !== undefined) {
+          const sameRequest = entriesByPromptRequest.get(requestId)
+          if (sameRequest) sameRequest.push(entry)
+          else entriesByPromptRequest.set(requestId, [entry])
         }
         return entry
       })
@@ -534,8 +545,8 @@ export function createNativeInboxHistoryOwner(
       const ids = [...queues['next-turn'], ...queues['next-step']].map(entry => entry.message.id)
       if (new Set(ids).size !== ids.length) invalid = true
     } else if (event.type === 'user/message') {
-      const source=event.data.source
-      if(source.kind==='user'&&'rpcId' in source&&typeof source.rpcId==='string')visiblePromptRequests.add(source.rpcId)
+      const requestId = promptRequestId(event.data.source)
+      if (requestId !== undefined) visiblePromptRequests.add(requestId)
       if (openTurn !== undefined) turnsWithUsers.add(openTurn)
       const sameId = entriesByMessageId.get(event.data.id) ?? []
       const fingerprint = nativeInputSha256(event.data)

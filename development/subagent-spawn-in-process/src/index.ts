@@ -9,7 +9,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {
-  ContinuableCreateSpec,
   OwnedSubagentProvider,
   ResolvedSubagentStartRequest,
 } from 'dsh-nexttavern-native-subagent'
@@ -51,6 +50,7 @@ class SpawnInProcessProvider implements OwnedSubagentProvider {
   }
   // Context contract: a spawned child starts fresh — it never sees the parent conversation.
   readonly inheritsParentContext = false
+  readonly continuable = true
 
   constructor(readonly name: string) {}
 
@@ -59,12 +59,6 @@ class SpawnInProcessProvider implements OwnedSubagentProvider {
     // depth, drives the one-shot (including the structured capture when the
     // request carries an outputSchema), and maps the result.
     return startInProcessRun(request, {rubyOwner:request.rubyOwner})
-  }
-
-  prepareContinuable(): Promise<ContinuableCreateSpec> {
-    // A spawned child starts fresh, so it contributes no seed; the continuation
-    // manager owns every later operation on it.
-    return Promise.resolve({})
   }
 }
 

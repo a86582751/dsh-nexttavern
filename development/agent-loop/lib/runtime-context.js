@@ -7,11 +7,16 @@
  */
 import { createSystemMessage, createUserMessage } from 'dsh-nexttavern-native-llm';
 import { isReplacementSurfaceEvent } from 'dsh-nexttavern-native-session';
+import { deepEqualJson } from '@deepseek-ai/dsh-util-values';
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt';
 const SOURCE = 'runtime-context';
-const CLEARED = 'Current runtime context: none. Earlier runtime-context snapshots no longer apply.';
+const CLEARED = '<system-reminder>\nCurrent runtime context: none. Earlier runtime-context snapshots no longer apply.\n</system-reminder>';
 function isOwned(message) {
     return message.source.kind === SOURCE;
+}
+/** Older runtime-context messages may omit the structured snapshot contributions. */
+function sectionsOf(message) {
+    return message.source.kind === SOURCE && message.source.form === 'snapshot' ? message.source.sections : undefined;
 }
 function textOf(message) {
     const [block] = message.content;
@@ -52,7 +57,7 @@ export class SystemPromptProjection {
     /** The surviving `system/message` nodes in surface order. */
     systemNodes() {
         const nodes = [];
-        for (const seq of this.session.surface.nodes) {
+        for (const { seq } of this.session.surface.systemNodes) {
             // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
             const event = this.session.eventAt(seq);
             if (event?.type !== 'system/message')
@@ -122,7 +127,7 @@ export class RuntimeContextProjection {
                 continue;
             this.retained ??= null;
             if (surface.has(event.seq)) {
-                this.retained = { seq: event.seq, text: textOf(event.data) };
+                this.retained = { seq: event.seq, sections: sectionsOf(event.data) };
                 break;
             }
         }
@@ -130,7 +135,7 @@ export class RuntimeContextProjection {
             if (subject !== session)
                 return;
             if (event.type === 'user/message' && isOwned(event.data)) {
-                this.retained = { seq: event.seq, text: textOf(event.data) };
+                this.retained = { seq: event.seq, sections: sectionsOf(event.data) };
             }
             else if (this.retained
                 && isReplacementSurfaceEvent(event)
@@ -140,23 +145,29 @@ export class RuntimeContextProjection {
         });
     }
     /**
-     * Create an uncommitted snapshot only when the retained value differs.
-     * @param current - fully rendered dynamic context.
+     * Create an uncommitted reminder only when the retained value differs.
+     * The first snapshot omits supersession; later snapshots also override facts
+     * retained in compaction summaries. Proposals do not advance committed state.
      * @param sections - named contributions that formed the current snapshot.
      * @returns a candidate user message, or `undefined` when no update is needed.
      */
-    project(current, sections) {
-        if (this.retained === undefined && current.length === 0)
+    project(sections) {
+        const previous = this.retained?.sections;
+        if (this.retained === undefined && sections.length === 0)
             return;
-        const snapshot = current.length === 0 ? CLEARED : current;
-        if (this.retained?.text === snapshot)
+        if (previous !== undefined && deepEqualJson(previous, sections))
             return;
+        const intro = this.retained === undefined
+            ? 'The following information describes your current session:'
+            : 'The following information describes your current session. It replaces earlier versions of this context, including any retained in conversation summaries.';
+        const body = sections.map(section => section.text).join('\n\n')
+            .replace(/<\/system-reminder\s*>/gi, tag => `<\\${tag.slice(1)}`);
+        const snapshot = sections.length === 0
+            ? CLEARED
+            : `<system-reminder>\n${intro}\n\n${body}\n</system-reminder>`;
         return createUserMessage({
             content: [{ type: 'text', text: snapshot }],
-            // The cleared marker has no contributions left to attribute.
-            source: sections.length === 0
-                ? { kind: SOURCE }
-                : { kind: SOURCE, form: 'snapshot', sections },
+            source: { kind: SOURCE, form: 'snapshot', sections },
         });
     }
 }

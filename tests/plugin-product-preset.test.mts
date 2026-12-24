@@ -11,7 +11,8 @@ import type {PatchOptions} from '@deepseek-ai/cordis-plugin-include'
 
 const require = createRequire(new URL('../build-tools/package.json', import.meta.url))
 const load = (name: string) => import(pathToFileURL(require.resolve('@deepseek-ai/'+name)).href)
-const {default: SessionStore} = await load('dsh-session')
+const {default: SessionStore} = await load('dsh-session-store')
+const {default: SessionData} = await load('dsh-session-data-persisted')
 const {default: Projections} = await load('dsh-session-projection')
 const {default: AgentRegistry} = await load('dsh-agent')
 const {default: TypertRegistry} = await load('dsh-typert-registry')
@@ -19,8 +20,7 @@ const {default: SystemPrompt} = await load('dsh-system-prompt')
 const {createScope} = await load('dsh-scope')
 const {default: PresetRegistry} = await load('dsh-agent-preset-registry')
 const {default: AgentPreset} = await load('dsh-agent-preset')
-const {entryListSchema} = await load('cordis-plugin-include')
-const yaml = createRequire(require.resolve('@deepseek-ai/cordis-plugin-include'))('js-yaml')
+const {parseEntryYaml, stringifyEntryYaml} = await load('cordis-plugin-include')
 
 interface CorePatchProbe {
   deadline?: number
@@ -53,13 +53,13 @@ function presetFixture(conflict = false, pathProbe?: Record<string, unknown>, co
         loader: 'ts', format: 'esm', target: 'node24',
       })
       save(path.join(pkg, 'lib/composition.js'), compiled.code)
-      const rows = yaml.load(fullPreset, {schema: entryListSchema}) as any[]
+      const rows = parseEntryYaml(fullPreset) as any[]
       const roleplay = rows.find(row => row.id === 'roleplay')
       const core = roleplay.config.find((row: any) => row.id === 'roleplay-core')
       coreProbe.original = structuredClone(core.config)
       // Keep the actual core row and isolation group. A tiny child records the
       // received config; the real core request hook is covered by tavern-loop.
-      presetBody = yaml.dump([{...roleplay, config: [core]}], {schema: entryListSchema})
+      presetBody = stringifyEntryYaml([{...roleplay, config: [core]}])
       save(path.join(productRoot, 'preset/lib/core/roleplay-core.js'),
         "export function apply(ctx, config) { ctx.emit('nexttavern/core-config', structuredClone(config)); }")
       const composition = declaration.config.plugins[0] as {
@@ -99,11 +99,12 @@ function presetFixture(conflict = false, pathProbe?: Record<string, unknown>, co
       coreProbe.presetFile = path.join(productRoot, 'preset/agent.cordis.yml')
       coreProbe.before = fs.readFileSync(coreProbe.presetFile)
     }
-    return {rows: [declaration], peers: {'@deepseek-ai/dsh-agent-preset': '>=0.2.2-rc.5'},
+    return {rows: [declaration], peers: {'@deepseek-ai/dsh-agent-preset': '>=0.3.0-rc.5'},
       async initialize(ctx: any) {
         if (pathProbe) ctx.on('nexttavern/preset-path', (value: object) => Object.assign(pathProbe, value))
         if (coreProbe) ctx.on('nexttavern/core-config', (value: Record<string, unknown>) => coreProbe.received.push(value))
         await ctx.plugin(SessionStore)
+        await ctx.plugin(SessionData)
         await ctx.plugin(Projections)
         await ctx.plugin(AgentRegistry)
         await ctx.plugin(TypertRegistry)

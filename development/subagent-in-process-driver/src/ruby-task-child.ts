@@ -91,7 +91,7 @@ export function composeOwnedRubyTaskActivationV1(ctx:Context,child:NativeInputAd
     check(input){return checkAdmission(input.admission)},
   }
   const hook:NativeInputAdmissionHookV2={
-    schemaVersion:2,requestMaterial:material,
+    schemaVersion:2,isolatedRequest:true,requestMaterial:material,
     async admit(proposal,signal,existing){
       signal.throwIfAborted()
       if(!active)return blocked('RUBY_TASK_REVOKED')

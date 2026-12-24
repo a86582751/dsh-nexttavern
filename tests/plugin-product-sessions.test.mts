@@ -12,7 +12,7 @@ import {mountMaintainedPeer} from './plugin-owned-packages-fixture.mts'
 const require=createRequire(new URL('../build-tools/package.json',import.meta.url))
 const upstream=(name: string)=>pathToFileURL(require.resolve('@deepseek-ai/'+name)).href
 async function sessionsFixture(formatMode: 'delayed' | 'failed' | 'missing' | 'disabled' = 'delayed',
-  restoredNative?: Set<string>) {
+  restoredNative?: string[]) {
   const entered=Promise.withResolvers<void>()
   const release=Promise.withResolvers<void>()
   const published: string[]=[]
@@ -21,7 +21,7 @@ async function sessionsFixture(formatMode: 'delayed' | 'failed' | 'missing' | 'd
   let Format: any
   const pending=fixture({prepareProvider:async (product,profile)=>{
     const modules=path.join(product,'node_modules')
-    for(const unit of ['session-format','session-persistence-jsonl','session-controller','token-meter']) {
+    for(const unit of ['session-format','session-persistence-jsonl','session-data-persisted','session-controller','token-meter','agent-loop']) {
       await mountMaintainedPeer({directory:product}, unit)
     }
     for(const peer of ['zod','mime-types','koffi']) {
@@ -45,22 +45,37 @@ async function sessionsFixture(formatMode: 'delayed' | 'failed' | 'missing' | 'd
     return {id:'session-persistence-jsonl',original:upstream('dsh-session-persistence-jsonl'),
       replacement:'dsh-nexttavern-session-persistence-jsonl',config:{root:path.join(directory,'logs'),compression:'none'},
       additional:[
-        {id:'session-controller',original:upstream('dsh-api-session-controller'),replacement:'dsh-nexttavern-session-controller',config:{nativeOpen:false}},
+        {id:'session-data-persisted',original:upstream('dsh-session-data-persisted'),replacement:'dsh-nexttavern-session-data-persisted',config:{}},
         {id:'token-meter',original:upstream('dsh-token-meter'),replacement:'dsh-nexttavern-token-meter',config:{}},
+        {id:'session-controller',original:upstream('dsh-api-session-controller'),replacement:'dsh-nexttavern-session-controller',config:{}},
+        {id:'session',original:upstream('dsh-session-store'),replacement:'dsh-nexttavern-native-session',config:{}},
+        {id:'agent-loop',original:upstream('dsh-agent-loop'),replacement:'dsh-nexttavern-native-agent-loop',config:{agents:[]}},
       ],
       addons:formatMode==='missing'?[]:[{id:'nexttavern-message-edits',name:pathToFileURL(delayed).href,
         disabled:formatMode==='disabled'}],
       async initialize(ctx) {
         host=ctx
-        await prepareControllerHost(ctx,{directory,deferPersistence:true})
+        await prepareControllerHost(ctx,{directory,deferSessionProviders:true})
         // The pinned Host Controller needs the Gateway when the product is disabled.
         const {default: Gateway} = await import(upstream('dsh-api-gateway'))
         await ctx.plugin(Gateway)
+        const originals = {
+          sessions: (await import(upstream('dsh-session-store'))).SessionStore,
+          sessionData: (await import(upstream('dsh-session-data-persisted'))).PersistedSessionDataService,
+          sessionPersistence: (await import(upstream('dsh-session-persistence-jsonl'))).JsonlSessionPersistence,
+          sessionController: (await import(upstream('dsh-api-session-controller'))).SessionController,
+        }
         ctx.provide('productSessionProbe',{enter:()=>entered.resolve(),wait:release.promise})
         ctx.on('internal/service',(name: string,value: unknown)=>{
           if(value&&['nexttavernMessageEdits','sessionPersistence','sessionController'].includes(name))published.push(name)
-          if(value&&name==='sessionController'&&typeof (value as any).forkPrepared!=='function')restoredNative?.add(name)
-          if(value&&name==='sessionPersistence'&&(value as any).name!=='nexttavern-session-persistence-jsonl')restoredNative?.add(name)
+          // Take one snapshot while the restored controller is live, before
+          // a rejected boot tears down the profile and its services.
+          if(restoredNative && name==='sessionController' && ctx.get(name) instanceof originals.sessionController) {
+            restoredNative.length=0
+            for(const [service,provider] of Object.entries(originals)) {
+              if(ctx.get(service) instanceof provider)restoredNative.push(service)
+            }
+          }
         })
       },
     }
@@ -112,12 +127,14 @@ test('product storage and Controller wait for edit interpretation, restore cold 
     assert.ok(restored.agent,restored.error?.message)
     assert.equal(restored.agent.session.deriveEventMessage(restored.agent.session.eventAt(message.seq)).content[0].text,'Edited prompt')
     const before=fs.readFileSync(f.ctx.sessionPersistence.locate(restored.agent.session.header).path)
+    const previousView=restored.agent.session.readonlyView()
     const pendingMessage=restored.agent.session.append('user/message',{id:'pending-player',role:'user',
       content:[{type:'text',text:'Persist during disable'}],source:{kind:'user'}},{surfaceOp:'append'})
     await f.update([{id:'nexttavern',disabled:true}])
     assert.equal(f.ctx.get('nexttavernMessageEdits'),undefined)
     assert.equal(f.ctx.agents.get('product-story'),undefined,'owned Controller retires its restored Agent')
     assert.equal(f.ctx.sessionController.forkPrepared,undefined)
+    await assert.rejects(previousView.fork('expired-view-child',{at:message.seq}),{code:'SESSION_DATA_SERVICE_UNAVAILABLE'})
     const after=fs.readFileSync(f.ctx.sessionPersistence.locate(restored.agent.session.header).path)
     assert.deepEqual(after.subarray(0,before.length),before,'shutdown preserves the accepted log prefix')
     const normal=await f.ctx.agents.create({sessionId:'native-story',meta:{cwd:f.directory,agentPreset:'probe'},
@@ -131,17 +148,12 @@ test('product storage and Controller wait for edit interpretation, restore cold 
   } finally {await f.close()}
 })
 
-test('failed edit activation releases waiting product providers without hanging shutdown', {timeout:10000}, async t=>{
-  if(await nativeCase(t.name,import.meta.url))return
-  await assert.rejects(sessionsFixture('failed'),causedBy('format activation failed'))
-})
-
-for(const mode of ['missing','disabled'] as const) {
+for(const mode of ['failed','missing','disabled'] as const) {
   test(`product refuses a ${mode} edit addon and restores native providers`, {timeout:10000}, async t=>{
     if(await nativeCase(t.name,import.meta.url))return
-    const native=new Set<string>()
-    await assert.rejects(sessionsFixture(mode,native),causedBy('enabled entry is not active'))
-    assert.ok(native.has('sessionPersistence'),'native storage restored before cleanup')
-    assert.ok(native.has('sessionController'),'native Controller restored before cleanup')
+    const native:string[]=[]
+    const reason=mode==='failed'?'format activation failed':'enabled entry is not active'
+    await assert.rejects(sessionsFixture(mode,native),causedBy(reason))
+    assert.deepEqual(native,['sessions','sessionData','sessionPersistence','sessionController'])
   })
 }

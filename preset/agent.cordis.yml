@@ -95,6 +95,10 @@
   config:
     maxBytes: 65536
 
+# 只在本预设内选择根；声明与派发共用本轮绑定，PTC 也由相同绑定生成 SDK。
+- id: nexttavern-tool-registry
+  name: dsh-nexttavern-presets/tool-registry
+
 # ── shell ───────────────────────────────────────────────────────────────────
 
 - id: tool-bash

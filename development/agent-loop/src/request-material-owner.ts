@@ -5,6 +5,7 @@ import {types as utilTypes} from 'node:util'
 import {deepFreeze} from '@deepseek-ai/dsh-util-values'
 import type {Message, PreparedLlmCall,AssistantMessage} from 'dsh-nexttavern-native-llm'
 import type {PromptAssembly} from '@deepseek-ai/dsh-system-prompt'
+export type NativeMaterialAssembly=Omit<PromptAssembly,'systemUpdates'>
 import type {SessionRequestPreview} from 'dsh-nexttavern-native-session'
 import type {NativeOpeningIdentityV1,NativeOpeningEventRefV1,NativeGeneratedOpeningReceiptV1,SessionEvent}
   from 'dsh-nexttavern-native-session'
@@ -84,7 +85,7 @@ export interface NativeRequestMaterialInputV1 {
   readonly preparedRoute:{readonly configSha256:string;
     readonly requestMaterialText?:PreparedLlmCall['requestMaterialText'];
     readonly systemPromptUpdate?:PreparedLlmCall['systemPromptUpdate'];readonly toolUpdate?:PreparedLlmCall['toolUpdate']}
-  readonly finalAssembly:Readonly<PromptAssembly>
+  readonly finalAssembly:Readonly<NativeMaterialAssembly>
   readonly assemblySha256:string
   readonly selected:NativeMaterialSelectedBaseV1
   readonly selectedCaptureV2?:NativeMaterialSelectedCaptureV2
@@ -95,7 +96,7 @@ export interface NativeRequestMaterialInputV1 {
 export interface NativeMaterialCandidateBasisV1 {
   readonly selected:NativeMaterialSelectedBaseV1
   readonly selectedCaptureV2?:NativeMaterialSelectedCaptureV2
-  readonly finalAssembly:Readonly<PromptAssembly>
+  readonly finalAssembly:Readonly<NativeMaterialAssembly>
   readonly assemblySha256:string
   readonly preparedRoute:NativeRequestMaterialInputV1['preparedRoute']
 }
@@ -601,19 +602,28 @@ export function resolveNativeOwnedMaterialAnchorsV1(plan:NativeRequestMaterialTr
   return {insertions,resolutions}
 }
 
-const assemblyFacts=new WeakMap<PromptAssembly,{
+const assemblyFacts=new WeakMap<NativeMaterialAssembly,{
   sha256:string
-  sections:Map<string,PromptAssembly['sections'][number][]>
-  sectionSha256:WeakMap<PromptAssembly['sections'][number],string>
+  sections:Map<string,NativeMaterialAssembly['sections'][number][]>
+  sectionSha256:WeakMap<NativeMaterialAssembly['sections'][number],string>
 }>()
+
+/** Live Session callbacks belong to the step, never to a material preimage. */
+function materialAssemblyData({systemUpdates: _updates,...data}:PromptAssembly):NativeMaterialAssembly {
+  return data
+}
+
+export function nativeMaterialAssemblySha256(source:PromptAssembly):string {
+  return nativeInputSha256(materialAssemblyData(source))
+}
 
 /** Native captures the mutable assembled input once for one planning attempt.
  * Only this private producer association can reuse its immutable preimages. */
 export function captureNativeMaterialAssemblyV1(source:PromptAssembly):{
-  readonly assembly:PromptAssembly;readonly sha256:string
+  readonly assembly:NativeMaterialAssembly;readonly sha256:string
 } {
-  const assembly=deepFreeze(structuredClone(source)),sha256=nativeInputSha256(assembly)
-  const sections=new Map<string,PromptAssembly['sections'][number][]>()
+  const assembly=deepFreeze(structuredClone(materialAssemblyData(source))),sha256=nativeInputSha256(assembly)
+  const sections=new Map<string,NativeMaterialAssembly['sections'][number][]>()
   for(const section of assembly.sections){
     const matches=sections.get(section.name)
     if(matches)matches.push(section)
@@ -625,8 +635,8 @@ export function captureNativeMaterialAssemblyV1(source:PromptAssembly):{
 
 /** Replacing a whole surviving owned section preserves its full preimage;
  * prose substrings and marker text cannot grant a lost slot permission. */
-export function applyNativeOwnedSectionsV1(assembly:PromptAssembly,decision:NativeRequestMaterialTransform|NativeMaterialTextDraftStructureV1,
-  sectionNames:readonly string[]):PromptAssembly {
+export function applyNativeOwnedSectionsV1(assembly:NativeMaterialAssembly,decision:NativeRequestMaterialTransform|NativeMaterialTextDraftStructureV1,
+  sectionNames:readonly string[]):NativeMaterialAssembly {
   const facts=assemblyFacts.get(assembly)
   if((facts?.sha256??nativeInputSha256(assembly))!==decision.expectedAssemblySha256)throw Error('REQUEST_MATERIAL_ASSEMBLY_CHANGED')
   const required=new Map(decision.requiredSections.map(item=>[item.name,item.sha256]))

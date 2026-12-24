@@ -107,7 +107,7 @@ export function attachStructuredRuntime(childCtx, schema) {
             else {
                 /* v8 ignore else -- PTC mode serializes sub-dispatches, so the guard blocks every later supported call */
                 if (captured === undefined && pending === undefined) {
-                    pending = { parent: exec.parent, value: entry.value };
+                    pending = { parent: exec.parent.token, value: entry.value };
                 }
             }
             return;

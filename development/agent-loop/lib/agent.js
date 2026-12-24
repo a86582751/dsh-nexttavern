@@ -11,8 +11,8 @@ import { assertNever, deepFreeze } from '@deepseek-ai/dsh-util-values';
 import { brandString } from '@deepseek-ai/dsh-brand';
 import { inspectProgrammaticCommit, programmaticTurnIdentity } from './programmatic-commit.js';
 import { createScope } from '@deepseek-ai/dsh-scope';
-import { canonicalHeader, headerEquals, SessionLogOffset } from 'dsh-nexttavern-native-session';
-import { joinContextSections, renderContextSections, renderPrompt } from '@deepseek-ai/dsh-system-prompt';
+import { SessionLogOffset } from 'dsh-nexttavern-native-session';
+import { renderContextSections } from '@deepseek-ai/dsh-system-prompt';
 import { ReactLoopInbox } from './inbox.js';
 import { appendNativePublishedUserInput, nativePublishedTriggerReceipt } from './published-input.js';
 import { randomUUID } from 'node:crypto';
@@ -22,7 +22,8 @@ import { RuntimeContextProjection } from './runtime-context.js';
 import { AssistantStreamAttempt } from './assistant-stream.js';
 import { SystemPromptProjection, renderAttributedSystemPrompt } from './runtime-context.js';
 import { executeToolCalls } from './tool-calls.js';
-import { nativeRequestMaterialDecisionV1, nativeRequestMaterialOwnerRegistrationV1, nativeRequestMaterialOwnerCheckV1, nativeRequestMaterialPrepareDecisionV1, applyNativeOwnedSectionsV1, captureNativeMaterialAssemblyV1, nativeMaterialTextDraftV1, resolveNativeOwnedMaterialAnchorsV1, nativeOpeningMaterialOwnerRegistrationV1, nativeOpeningClosingAcknowledgementV1 } from './request-material-owner.js';
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline';
+import { nativeRequestMaterialDecisionV1, nativeRequestMaterialOwnerRegistrationV1, nativeRequestMaterialOwnerCheckV1, nativeRequestMaterialPrepareDecisionV1, applyNativeOwnedSectionsV1, captureNativeMaterialAssemblyV1, nativeMaterialAssemblySha256, nativeMaterialTextDraftV1, resolveNativeOwnedMaterialAnchorsV1, nativeOpeningMaterialOwnerRegistrationV1, nativeOpeningClosingAcknowledgementV1 } from './request-material-owner.js';
 import { sealNativeOpeningRecordV1, nativeOpeningInstructionSha256V1, validateNativeOpeningInvocationV1, validateNativeOpeningRequestAttemptV1, validateNativeOpeningClosingAckV1 } from './opening-record-hashes.js';
 import { inspectNativeOpeningGenerationV1, openingEventRefV1, hasUnclosedNativeOpeningV1 } from './opening-generation.js';
 import { planNativeRequestEnvelope } from './request-envelope.js';
@@ -108,6 +109,7 @@ export class ReactLoopAgent {
     id;
     options;
     session;
+    lifetimeSignal;
     model;
     authorGeneration;
     requestBudget = new NativeRequestBudget();
@@ -166,11 +168,12 @@ export class ReactLoopAgent {
     get inputCompletionBlocked() {
         return this.inputCompletion !== undefined && this.inputCompletion.result.status !== 'settled';
     }
-    constructor(loopCtx, id, options, session, projections) {
+    constructor(loopCtx, id, options, session, projections, lifetimeSignal) {
         this.loopCtx = loopCtx;
         this.id = id;
         this.options = options;
         this.session = session;
+        this.lifetimeSignal = lifetimeSignal;
         this.model = new AgentModel(projections.modelSelection, session, options);
         this.requestSurfaceGeneration = session.surface.contentGeneration;
         this.dispatch = agentEvents(loopCtx, this);
@@ -199,6 +202,12 @@ export class ReactLoopAgent {
         nativeAdmissionAgents.add(this);
         if (hasUnclosedNativeOpeningV1(session, this.ctx.sessions.messageProjections))
             this.openingDomainCompletion = { status: 'unknown', code: 'OPENING_COLD_RECOVERY_REQUIRED' };
+    }
+    /** Precise Native claims retain their original references and failure anchors.
+     * Only ordinary inbox work can be returned under a new insertion identity. */
+    restoreInterrupted() {
+        if (!this.inputAdmission)
+            this.inbox.restoreInterrupted();
     }
     get nativeInputAdmissionVersion() { return 2; }
     get nativePublishedInputVersion() { return 1; }
@@ -540,6 +549,7 @@ export class ReactLoopAgent {
         const requestMaterial = hook.schemaVersion === 2 && hook.requestMaterial !== undefined
             ? nativeRequestMaterialOwnerRegistrationV1(hook.requestMaterial) : undefined;
         const registration = { hook, active: true,
+            ...(hook.schemaVersion === 2 && hook.isolatedRequest ? { isolatedRequest: true } : {}),
             ...(requestMaterial ? { requestMaterial } : {}), ...(stopOwner ? { stopOwner: stopOwner.bind(hook) } : {}),
             ...(ownsContinuations ? { nominations: new Map(), usedTokens: new WeakSet() } : {}) };
         this.inputAdmission = registration;
@@ -1420,7 +1430,7 @@ export class ReactLoopAgent {
      *   the inbox insertion so a reentrant cancel cannot reclassify it.
      */
     wakeDriver(wakeAfterAbort = false) {
-        if (this.isolatedInput?.entered)
+        if (this.lifetimeSignal.aborted || this.isolatedInput?.entered)
             return;
         if (this.programmaticTurnPoisoned || this.inputDisposed || this.inputStop || this.openingCompletionBlocked
             || this.inputCompletionBlocked || this.inputAdmission?.stopOwner && this.inputWakeStopped)
@@ -1629,94 +1639,94 @@ export class ReactLoopAgent {
                 throw Error('OPENING_PLAYER_CONTINUATION_REFUSED');
             claimed = this.inbox.claim(target, position.turn);
         }
-        const { assembly: assembled, selection, toolSet } = await this.assembleStep(signal);
+        const opening = this.phase.programmatic?.opening;
+        const generation = position.step === 1 ? this.phase.programmatic : undefined;
+        const { assembly: assembled, selection, toolStep } = await this.assembleStep(signal, !generation && !admission?.registration.isolatedRequest);
+        const assembly = generation ? { ...assembled,
+            // Owned openings carry the invocation in request/material, outside the
+            // persisted player history and separate from the provider's system slot.
+            sections: opening ? assembled.sections : [...assembled.sections,
+                { name: 'programmatic:opening-regenerate', order: Number.MAX_SAFE_INTEGER, text: generation.instruction, interpolate: false }] } : assembled;
+        signal.throwIfAborted();
+        const sections = renderContextSections(assembly);
+        const context = this.runtimeContext.project(sections);
+        const phase = this.phase;
+        const inputStep = admission ? { admission, ...position, completedWithoutRequest: false } : undefined;
+        if (inputStep)
+            phase.inputStep = inputStep;
+        let decision;
         try {
-            const opening = this.phase.programmatic?.opening;
-            const generation = position.step === 1 ? this.phase.programmatic : undefined;
-            const assembly = generation ? { ...assembled, tools: [],
-                // Owned openings carry the invocation in request/material, outside the
-                // persisted player history and separate from the provider's system slot.
-                sections: opening ? assembled.sections : [...assembled.sections,
-                    { name: 'programmatic:opening-regenerate', text: generation.instruction, interpolate: false }] } : assembled;
-            signal.throwIfAborted();
-            const sections = renderContextSections(assembly);
-            const context = this.runtimeContext.project(joinContextSections(sections), sections);
-            const phase = this.phase;
-            const inputStep = admission ? { admission, ...position, completedWithoutRequest: false } : undefined;
-            if (inputStep)
-                phase.inputStep = inputStep;
-            let decision;
-            try {
-                decision = await this.dispatch.waterfall('agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection }, () => Promise.resolve({
-                    kind: 'enter',
-                    messages: context === undefined ? claimed : [...claimed, context],
-                }));
-            }
-            finally {
-                delete phase.inputStep;
-            }
-            signal.throwIfAborted();
-            if (inputStep?.completedWithoutRequest) {
-                this.checkInput(inputStep.admission, []);
-                return { kind: 'enter', messages: [], assembly, selection, toolSet, admission: inputStep.admission, completedWithoutRequest: true };
-            }
-            if (decision.kind === 'reject') {
-                toolSet.dispose();
-                return decision;
-            }
-            if (!generation && !opening)
-                return { ...decision, assembly, selection, toolSet, ...admission ? { admission } : {}, completedWithoutRequest: false };
-            if (decision.messages.some(message => message.source.kind === 'user')) {
-                throw new Error('programmatic generation cannot admit a player message');
-            }
-            if (opening && decision.messages.some(message => message.content.some(block => block.type !== 'text')))
-                throw Error('OPENING_NON_TEXT_CONTEXT_UNSUPPORTED');
-            const systemSections = decision.systemSections ?? [];
-            const contextSections = decision.messages.map(message => message.content
-                .filter(block => block.type === 'text').map(block => block.text).join('')).filter(Boolean);
-            const effectiveAssembly = { ...assembly, sections: [...assembly.sections,
-                    ...[...systemSections, ...contextSections].map((content, index) => ({
-                        name: `programmatic:context:${index}`, text: content, interpolate: false,
-                    }))] };
-            return { ...decision, messages: [], assembly: effectiveAssembly, selection, toolSet, completedWithoutRequest: false };
+            decision = await this.dispatch.waterfall('agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection }, () => Promise.resolve({
+                kind: 'enter',
+                messages: context === undefined ? claimed : [...claimed, context],
+            }));
         }
-        catch (error) {
-            toolSet.dispose();
-            throw error;
+        finally {
+            delete phase.inputStep;
         }
+        signal.throwIfAborted();
+        if (inputStep?.completedWithoutRequest) {
+            this.checkInput(inputStep.admission, []);
+            return { kind: 'enter', messages: [], assembly, selection, toolStep, admission: inputStep.admission, completedWithoutRequest: true };
+        }
+        if (decision.kind === 'reject') {
+            return decision;
+        }
+        if (!generation && !opening)
+            return { ...decision, assembly, selection, toolStep, ...admission ? { admission } : {}, completedWithoutRequest: false };
+        if (decision.messages.some(message => message.source.kind === 'user')) {
+            throw new Error('programmatic generation cannot admit a player message');
+        }
+        if (opening && decision.messages.some(message => message.content.some(block => block.type !== 'text')))
+            throw Error('OPENING_NON_TEXT_CONTEXT_UNSUPPORTED');
+        const systemSections = decision.systemSections ?? [];
+        const contextSections = decision.messages.map(message => message.content
+            .filter(block => block.type === 'text').map(block => block.text).join('')).filter(Boolean);
+        const effectiveAssembly = { ...assembly, sections: [...assembly.sections,
+                ...[...systemSections, ...contextSections].map((content, index) => ({
+                    name: `programmatic:context:${index}`, order: Number.MAX_SAFE_INTEGER, text: content, interpolate: false,
+                }))] };
+        return { ...decision, messages: [], assembly: effectiveAssembly, selection, toolStep, completedWithoutRequest: false };
     }
-    async assembleStep(signal) {
+    async assembleStep(signal, allowTools = true) {
         const selection = this.model.current();
         if (!selection)
             throw new Error(`agent "${this.id}" has no provider/model selection`);
-        const admitted = await this.loopCtx.tools.resolve({ agent: this, modelSelection: selection, signal });
-        try {
-            const initial = admitted.view(this);
-            const selected = this.ctx.waterfall('nexttavern/project-step-tools', this, initial, () => initial);
-            const toolSet = selected === initial ? admitted : {
-                dispose: () => admitted.dispose(),
-                view: scope => {
-                    const current = admitted.view(scope);
-                    return new Map([...selected].filter(([name]) => current.has(name)));
-                },
-            };
-            const assembly = await this.loopCtx.systemPrompt.assemble({
-                ...assembleContextFor(this, signal), modelSelection: selection, toolSet,
-            });
-            signal.throwIfAborted();
-            return { assembly, selection, toolSet };
-        }
-        catch (error) {
-            admitted.dispose();
-            throw error;
-        }
+        // An opening generation with no declared tools must also reject a
+        // provider's unsolicited tool call before any execution can start.
+        const toolStep = ToolStep.capture(allowTools ? this.loopCtx.tools : { getAll: () => [] }, this);
+        const assembly = await this.loopCtx.systemPrompt.assemble({
+            ...assembleContextFor(this, signal), modelSelection: selection, toolStep,
+        });
+        signal.throwIfAborted();
+        return { assembly, selection, toolStep };
     }
-    /** Whether the assembled tool schemas differ from the logged request header's. */
-    toolsChanged(tools) {
-        const baseline = this.session.requestHeader();
-        if (baseline === undefined)
-            return false;
-        return !headerEquals(baseline, canonicalHeader({ ...baseline, tools: [...tools] }));
+    /** Admission may follow asynchronous model preparation. Refresh just the
+     * accepted runtime facts before freezing the candidate. Retries can append
+     * a changed reminder but cannot readmit the original player messages. */
+    refreshRuntimeContext(decision, signal, retry) {
+        if (this.isolatedInput || decision.admission?.registration.isolatedRequest || this.phase.kind !== 'running' || this.phase.programmatic)
+            return;
+        const assembly = this.loopCtx.systemPrompt.refreshContext(decision.assembly, {
+            ...assembleContextFor(this, signal), modelSelection: decision.selection, toolStep: decision.toolStep,
+        });
+        const context = this.runtimeContext.project(renderContextSections(assembly));
+        if (retry) {
+            if (context)
+                decision.retryContext = context;
+            else
+                delete decision.retryContext;
+            return;
+        }
+        decision.assembly = assembly;
+        const previous = decision.messages.findIndex(message => message.source.kind === 'runtime-context');
+        if (previous === -1) {
+            if (context)
+                decision.messages = [...decision.messages, context];
+        }
+        else {
+            decision.messages = decision.messages.toSpliced(previous, 1, ...context ? [context] : []);
+        }
     }
     /** Await the actual flush and publisher, including a cancelled in-flight
      * write. Racing abort here would release the driver before Source settles. */
@@ -1834,7 +1844,7 @@ export class ReactLoopAgent {
         this.assertMaterialRequestOwner(owner, decision.messages);
         const selected = this.#captureSelection(undefined, decision.messages), checked = nativeRequestMaterialOwnerCheckV1(owner.owner.check({
             owner: this.openingOwnerIdentity(owner.opening), phase: 'prepared-precheckpoint', selected,
-            assemblySha256: nativeInputSha256(decision.assembly)
+            assemblySha256: nativeMaterialAssemblySha256(decision.assembly)
         }));
         if (checked.kind !== 'allow')
             this.abortMaterialRequestOwner(owner, checked.code);
@@ -1867,7 +1877,7 @@ export class ReactLoopAgent {
         owner.opening.attempts.set(position.step, attempt);
         const record = validateNativeOpeningRequestAttemptV1(sealNativeOpeningRecordV1({ schemaVersion: 1,
             encoding: 'native-programmatic-opening-request-attempt-v1', invocationRef: openingEventRefV1(owner.opening.invocation),
-            ...position, attempt, assemblySha256: nativeInputSha256(decision.assembly), selectedSha256: selected.sha256 }, 'attemptSha256'));
+            ...position, attempt, assemblySha256: nativeMaterialAssemblySha256(decision.assembly), selectedSha256: selected.sha256 }, 'attemptSha256'));
         this.#recordSelectionAppend(() => this.session.append('opening/request-attempt', record));
     }
     abortMaterialRequestOwner(owner, code) {
@@ -2224,7 +2234,7 @@ export class ReactLoopAgent {
             if (!this.#preparedMaterialSelectionCurrent(basis, candidateContentSha256, pending)
                 || structure && 'expectedSelectedBaseSha256' in structure && (structure.expectedSelectedBaseSha256 !== basis.sha256
                     || structure.expectedAssemblySha256 !== assemblySha256)
-                || nativeInputSha256(decision.assembly) !== assemblySha256)
+                || nativeMaterialAssemblySha256(decision.assembly) !== assemblySha256)
                 throw Error('REQUEST_MATERIAL_CANDIDATE_CHANGED');
             const proposed = { ...decision, messages: pending };
             const planning = { ...prepared, ...position, signal, firstAttempt: true };
@@ -2235,7 +2245,7 @@ export class ReactLoopAgent {
                 signal.throwIfAborted();
                 this.assertMaterialRequestOwner(requestOwner, pending);
                 if (!this.#preparedMaterialSelectionCurrent(basis, candidateContentSha256, pending)
-                    || nativeInputSha256(decision.assembly) !== assemblySha256)
+                    || nativeMaterialAssemblySha256(decision.assembly) !== assemblySha256)
                     throw Error('REQUEST_MATERIAL_CANDIDATE_CHANGED');
                 transform = nativeRequestMaterialDecisionV1({ ...draft.structure, kind: 'transform',
                     snapshot: finalized.snapshot, plan: finalized.plan, captureSha256: finalized.captureSha256,
@@ -2333,7 +2343,7 @@ export class ReactLoopAgent {
         if (!this.#preparedMaterialSelectionCurrent(selected, selectedContentSha256, decision.messages)) {
             this.abortMaterialRequestOwner(requestOwner, 'REQUEST_MATERIAL_PREPARATION_BASE_CHANGED');
         }
-        if (nativeInputSha256(decision.assembly) !== assemblySha256) {
+        if (nativeMaterialAssemblySha256(decision.assembly) !== assemblySha256) {
             this.abortMaterialRequestOwner(requestOwner, 'REQUEST_MATERIAL_PREPARATION_ASSEMBLY_CHANGED');
         }
         if (result.kind !== 'prepared') {
@@ -2395,7 +2405,6 @@ export class ReactLoopAgent {
         let target = 'next-turn';
         let currentAdmission = initialAdmission;
         let capturedEnd;
-        let activeToolSet;
         try {
             while (true) {
                 signal.throwIfAborted();
@@ -2405,7 +2414,6 @@ export class ReactLoopAgent {
                     turnEnds = { kind: 'blocked' };
                     return false;
                 }
-                activeToolSet = decision.toolSet;
                 currentAdmission = decision.admission;
                 if (decision.completedWithoutRequest) {
                     turnEnds = { kind: 'completed' };
@@ -2423,6 +2431,7 @@ export class ReactLoopAgent {
                 // Empty/no-request exits above spend no material work or records. The
                 // existing Core step and final decision are retained; hooks do not rerun.
                 const prepared = await this.prepareRequest(turn, step, signal, decision.selection);
+                this.refreshRuntimeContext(decision, signal, false);
                 if (!phase.programmatic || phase.programmatic.opening)
                     await this.#prepareRequestMaterial(decision, { turn, step }, signal, prepared);
                 signal.throwIfAborted();
@@ -2453,8 +2462,6 @@ export class ReactLoopAgent {
                         turnEnds = stepEnd;
                 }
                 finally {
-                    activeToolSet.dispose();
-                    activeToolSet = undefined;
                     this.#retireSelection();
                     this.session.append('step/end', { turn, step });
                 }
@@ -2473,20 +2480,25 @@ export class ReactLoopAgent {
                 this.checkInput(currentAdmission, []);
         }
         catch (error) {
-            // A cause is present exactly while the signal is aborted.
             const cause = abortedCancelCause(signal);
-            if (cause !== undefined) {
-                turnEnds = { kind: 'aborted', reason: cause };
-                throw error;
-            }
-            // Every failure is structured: an `LlmError` keeps its facts, anything
-            // else flattens to `errorChain` text under the `UNKNOWN` code.
-            turnEnds = {
+            turnEnds = cause !== undefined ? { kind: 'aborted', reason: cause } : {
                 kind: 'error',
                 error: error instanceof LlmError
                     ? error.failure
                     : { message: errorChain(error), code: 'UNKNOWN' },
             };
+            // Preserve the original turn outcome even if writing the queue fails.
+            // Private claims retain their own recovery anchor, never a new splice.
+            if (!this.inputAdmission && !currentAdmission && !phase.programmatic) {
+                try {
+                    this.inbox.returnClaims();
+                }
+                catch (returnError) {
+                    this.throwError(returnError);
+                }
+            }
+            if (turnEnds.kind === 'aborted')
+                throw error;
             // A request that reached the server can be a normal admission rather
             // than completion-gated work. Its owner still needs a recovery anchor.
             if (turnEnds.error.code === REQUEST_MATERIAL_ROLE_POSITION_REJECTED && currentAdmission) {
@@ -2495,7 +2507,6 @@ export class ReactLoopAgent {
             this.throwError(error);
         }
         finally {
-            activeToolSet?.dispose();
             this.#retireSelection();
             if (phase.programmatic?.opening && turnEnds?.kind !== 'completed')
                 this.openingDomainCompletion = {
@@ -2615,6 +2626,8 @@ export class ReactLoopAgent {
                 this.replanMaterialCandidate(decision, { turn, step, signal }, false);
             }
             const { config, preparedCall } = firstAttempt ? initialPrepared : await this.prepareRequest(turn, step, signal, decision.selection);
+            if (!firstAttempt)
+                this.refreshRuntimeContext(decision, signal, true);
             // Adapter preparation can await arbitrary work. Recheck before every
             // system/user/header commit and provider stream, including retries.
             const admission = decision.admission;
@@ -2807,7 +2820,7 @@ export class ReactLoopAgent {
                 const toolCalls = message.content.filter(block => block.type === 'tool-call');
                 if (toolCalls.length === 0)
                     return { kind: 'completed' };
-                const { concluded } = await executeToolCalls(this.loopCtx, this, turn, step, toolCalls, signal, decision.toolSet, context => { if (!this.isolatedInput)
+                const { concluded } = await executeToolCalls(this.loopCtx, this, turn, step, toolCalls, signal, decision.toolStep, context => { if (!this.isolatedInput)
                     this.inbox.splice('next-step', this.inbox.nextStep.length, 0, [context]); });
                 return concluded ? { kind: 'completed' } : null;
             }
@@ -2977,7 +2990,7 @@ export class ReactLoopAgent {
         }
         // transform is an external synchronous callback and may change its mutable
         // assembly source. The captured plan remains immutable, but must still match.
-        if (nativeInputSha256(decision.assembly) !== assemblySha256) {
+        if (nativeMaterialAssemblySha256(decision.assembly) !== assemblySha256) {
             this.abortMaterialRequestOwner(requestOwner, 'REQUEST_MATERIAL_SECTION_SUPPRESSED_OR_CHANGED');
         }
         return this.commitMaterialRequest(decision, this.planMaterialRequest(decision, input, plan, selected, false, finalAssembly));
@@ -3017,7 +3030,7 @@ export class ReactLoopAgent {
         }
         if (plan.story)
             assembly = { ...assembly, tools: nativeStoryTransportToolsV1(assembly.tools, plan.story) };
-        const rendered = renderAttributedSystemPrompt(assembly);
+        const rendered = renderAttributedSystemPrompt({ ...decision.assembly, ...assembly });
         const systemCommits = this.systemPrompt.project(rendered.text, {
             inHistory: preparedCall?.systemPromptUpdate === 'in-history', startsSeries: true, attribution: rendered.attribution
         });
@@ -3029,6 +3042,8 @@ export class ReactLoopAgent {
             for (const message of this.#unpublishedDecisionMessages(decision.messages)) {
                 appends.push({ type: 'user/message', data: message, intent: { surfaceOp: 'append' } });
             }
+        if (!firstAttempt && decision.retryContext)
+            appends.push({ type: 'user/message', data: decision.retryContext, intent: { surfaceOp: 'append' } });
         let effectiveConfig = plan.story ? nativeStorySamplingConfigV1(config, plan.story) : config;
         if (plan.story?.sampling && preparedCall) {
             if (!preparedCall.withRequestLocalSampling)
@@ -3106,21 +3121,21 @@ export class ReactLoopAgent {
             this.abortMaterialRequestOwner(requestOwner, 'REQUEST_MATERIAL_SELECTED_BASE_CHANGED');
         }
         let firstAppend = true;
-        for (const planned of preview.events) {
+        for (const expected of preview.events) {
             // The hot candidate's first event was already committed before the
             // original input checkpoint. The remaining preview is unchanged.
-            if (planned.type === 'step/start')
+            if (expected.type === 'step/start')
                 continue;
             if (!firstAppend)
                 this.checkMaterialOwner(requestOwner, decision.messages, plan, 'planned-precommit');
             firstAppend = false;
             const event = this.#recordSelectionAppend(() => {
                 const committed = this.session.appendRequestPreviewEvent(preview);
-                if (committed !== planned)
+                if (committed !== expected)
                     throw Error('REQUEST_MATERIAL_COMMIT_CHANGED');
                 return committed;
-            }, planned.type === 'user/message' ? planned.data : undefined);
-            if (event !== planned)
+            }, planned.firstAttempt && expected.type === 'user/message' ? expected.data : undefined);
+            if (event !== expected)
                 throw Error('REQUEST_MATERIAL_COMMIT_CHANGED');
             if (event.type === 'request/header')
                 this.requestHeaderLogged = true;
@@ -3195,19 +3210,25 @@ export class ReactLoopAgent {
     buildRequest(decision, input, startsRequestSeries) {
         return this.commitRequest(this.planRequest(decision, input, startsRequestSeries));
     }
+    programmaticSystemUpdates(assembly) {
+        const rendered = renderAttributedSystemPrompt(assembly);
+        return this.systemPrompt.project(rendered.text, { inHistory: false, startsSeries: true, attribution: rendered.attribution });
+    }
     planRequest(decision, input, startsRequestSeries, includeStepStart = false) {
         const { config, preparedCall, turn, step, firstAttempt, signal } = input;
         const startsSeries = startsRequestSeries || this.requestSurfaceGeneration !== this.session.surface.contentGeneration;
-        const rendered = renderAttributedSystemPrompt(decision.assembly);
-        const commits = this.systemPrompt.project(rendered.text, {
-            inHistory: preparedCall?.systemPromptUpdate === 'in-history', startsSeries: startsSeries
-                || preparedCall?.toolUpdate === undefined && this.toolsChanged(decision.assembly.tools), attribution: rendered.attribution
-        });
+        // The host owns unmodified sections and their retirement/rebuild state.
+        // Programmatic generations add private sections after host assembly.
+        const commits = this.phase.kind === 'running' && this.phase.programmatic
+            ? this.programmaticSystemUpdates(decision.assembly)
+            : decision.assembly.systemUpdates(!firstAttempt);
         const appends = [...includeStepStart ? [{ type: 'step/start', data: { turn, step } }] : [],
             ...commits.map(({ message, intent }) => ({ type: 'system/message', data: { turn, step, message }, intent }))];
         if (firstAttempt)
             for (const message of this.#unpublishedDecisionMessages(decision.messages))
                 appends.push({ type: 'user/message', data: message, intent: { surfaceOp: 'append' } });
+        if (!firstAttempt && decision.retryContext)
+            appends.push({ type: 'user/message', data: decision.retryContext, intent: { surfaceOp: 'append' } });
         const envelope = planNativeRequestEnvelope({ config, ...preparedCall ? { preparedCall } : {}, tools: decision.assembly.tools,
             position: { turn, step }, startsSeries, requestHeaderLogged: this.requestHeaderLogged,
             nextSeq: Number(this.session.seq) + appends.length, baseline: this.session.requestHeaderBoundary(),
@@ -3229,10 +3250,12 @@ export class ReactLoopAgent {
     commitRequest(planned) {
         const { request, preview, measurement } = planned;
         this.assertRequestCapacity(measurement);
-        for (const planned of preview.events) {
-            if (planned.type === 'step/start')
+        for (const expected of preview.events) {
+            if (expected.type === 'step/start')
                 continue;
-            this.#recordSelectionAppend(() => this.session.appendRequestPreviewEvent(preview), planned.type === 'user/message' ? planned.data : undefined);
+            // Only the original attempt admits pending inputs. Retry reminders
+            // still advance the checked Native cut as ordinary owned appends.
+            this.#recordSelectionAppend(() => this.session.appendRequestPreviewEvent(preview), planned.firstAttempt && expected.type === 'user/message' ? expected.data : undefined);
         }
         this.session.assertRequestPreviewCommitted(preview);
         this.requestHeaderLogged = true;

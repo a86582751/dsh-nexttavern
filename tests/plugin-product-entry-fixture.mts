@@ -231,7 +231,7 @@ async function prepareFixture(root: string, options: FixtureOptions) {
   const configFile = path.join(dir, 'cordis.json')
   write(configFile, [])
   const context = {name: 'web', dir, home, installAnchor, cwd: root, patchPath,
-    startedBundles: ['fixture-base','dsh-nexttavern'], overlays: [], telemetryDisabledEnv: undefined}
+    startedBundles: ['fixture-base','dsh-nexttavern'], overlayPaths: [], telemetryDisabledEnv: undefined}
   const ctx = new Context()
   ctx.baseUrl = pathToFileURL(dir+path.sep).href
   ctx.provide('profileContext', context)

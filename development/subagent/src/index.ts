@@ -2,6 +2,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import SubagentHost, {
   SUBAGENT_DESCRIPTOR_VERSION,
+  assertSubagentMaxDepth,
+  SubagentError,
   type Config,
   type OneShotSubagentDescriptorData,
   type SubagentProvider as HostProvider,
@@ -11,8 +13,6 @@ import type { TypertContribution } from '@deepseek-ai/dsh-typert-registry'
 import { assertObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import type { SessionId } from 'dsh-nexttavern-native-session'
 import { establishCatalogChild } from './catalog.ts'
-import { assertSubagentMaxDepth } from './depth.ts'
-import { SubagentError } from './error.ts'
 import { createLifecycleEmitter, observeRun, type LifecycleEmitter } from './lifecycle.ts'
 import { readOwnedAuthorDialogActivationV1 } from './author-dialog-activation.ts'
 import { readOwnedRubyTaskActivationV1 } from './owned-ruby-task.ts'
@@ -29,39 +29,34 @@ export type {OwnedRubyTaskActivationV1,OwnedRubyTaskMessageV1,OwnedRubyTaskOwner
 export {composeOwnedAuthorDialogActivationV1,driveOwnedAuthorDialogActivationV1} from './author-dialog-activation.ts'
 export type {OwnedAuthorDialogActivationV1,OwnedAuthorDialogProgrammaticDriverV1} from './author-dialog-activation.ts'
 export * from './out-of-process.ts'
-export { AssistantOutputFold, finalAssistantOutput } from './assistant-output.ts'
+export { AssistantOutputFold, finalAssistantOutput } from '@deepseek-ai/dsh-subagent'
 export { SubagentRunId } from './types.ts'
 export type {
-  ContinuableCreateRequest,
-  ContinuableCreateSpec,
-  ContinuableStart,
-  ContinuableStartSpec,
   ResolvedSubagentStartRequest,
   SubagentCapabilities,
   SubagentInterruptAuthority,
-  SubagentProvider,
   SubagentResult,
   SubagentRun,
-  SubagentSendMessageOptions,
   SubagentStartRequest,
   SubagentStopReason,
   SubagentStopReasonMap,
 } from './types.ts'
-export { SubagentError } from './error.ts'
+export { SubagentError, type SubagentErrorCode } from '@deepseek-ai/dsh-subagent'
 export { settleRun } from './run-settlement.ts'
-export { assertSubagentMaxDepth, delegationDepthOf } from './depth.ts'
+export { assertSubagentMaxDepth, delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 export {
   appendDelegatedPolicyOverrides,
-  applyChildComposition,
   captureDelegatedPolicyOverrides,
   childSessionMeta,
   parentAgentOptionsForDelegation,
   resolveChildAgentOptions,
   resolveChildDepth,
   SubagentDepthError,
-} from './child-agent.ts'
-export type { ChildComposition, DelegatedPolicyOverrides } from './child-agent.ts'
-export type { AgentMessageSource, SubagentSettledMessageSource } from '@deepseek-ai/dsh-subagent'
+} from '@deepseek-ai/dsh-subagent'
+export type { DelegatedPolicyOverrides } from '@deepseek-ai/dsh-subagent'
+export { applyChildComposition, type ChildComposition } from './child-agent.ts'
+export type { AgentMessageSource, SubagentSettledMessageSource, SubagentProvider, SubagentSendMessageOptions,
+  SubagentActivation, SubagentActivationSpec } from '@deepseek-ai/dsh-subagent'
 export type * from '@deepseek-ai/dsh-subagent/client'
 export type { SubagentDescendantListEntry } from '@deepseek-ai/dsh-subagent'
 export type { SubagentRunEndInfo, SubagentRunInfo } from './types.ts'

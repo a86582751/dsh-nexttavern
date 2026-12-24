@@ -37,6 +37,7 @@ class SpawnInProcessProvider {
     };
     // Context contract: a spawned child starts fresh — it never sees the parent conversation.
     inheritsParentContext = false;
+    continuable = true;
     constructor(name) {
         this.name = name;
     }
@@ -45,11 +46,6 @@ class SpawnInProcessProvider {
         // depth, drives the one-shot (including the structured capture when the
         // request carries an outputSchema), and maps the result.
         return startInProcessRun(request, { rubyOwner: request.rubyOwner });
-    }
-    prepareContinuable() {
-        // A spawned child starts fresh, so it contributes no seed; the continuation
-        // manager owns every later operation on it.
-        return Promise.resolve({});
     }
 }
 export function apply(ctx, config) {
