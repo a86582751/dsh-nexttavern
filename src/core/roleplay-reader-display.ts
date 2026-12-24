@@ -520,15 +520,16 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     request:OpeningVariantMutationRequestV1,signal:AbortSignal):Promise<ReaderOpeningVariantReplyV1> {
     signal.throwIfAborted()
     const value=bindings.get(binding.browserSessionId)
-    if(!value||!sameBinding(value.binding,binding)||!value.sourceCurrent()) {
+    if(!value||!sameBinding(value.binding,binding)) {
       releaseBinding(binding);fail('READER_BINDING_REVOKED')
     }
     const document=value.program.documents.find(plan=>plan.documentPlanSha256===documentPlanSha256
       &&plan.writes==='source-regex')
     if(!document||!deps.mutateOpeningVariants)
       fail('READER_OPENING_VARIANTS_UNAVAILABLE')
-    // The opening owner checks the message and numerical cut under its Source lock.
-    if(request.readRevision!==value.snapshot.readRevision)
+    // Both refusals precede admission. Keep the known page until its receipt
+    // drains so another click on that same page is also a definite refusal.
+    if(request.readRevision!==value.snapshot.readRevision||!value.sourceCurrent())
       return {result:{kind:'refused',operationId:request.operationId,code:'READER_READ_BASIS_CHANGED'}}
     const capture:ReaderOpeningVariantCaptureV1={binding:value.binding,program:value.program,document,snapshot:value.snapshot,
       openingMessage:document.origin.message,

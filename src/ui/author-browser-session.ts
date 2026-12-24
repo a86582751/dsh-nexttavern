@@ -45,7 +45,7 @@ import type {AuthorBrowserOrdinaryPending} from './author-browser-ordinary-pendi
 import {prepareOrdinaryAuthorChatBatchV3} from '../core/roleplay-author-chat-state-types.js';
 import {authorOrdinarySourceNamespaceV1,authorSharedScopeCaptureV1} from '../core/roleplay-author-scope-owner.js';
 import type {AuthorOrdinaryNamespaceOperationV1} from '../core/roleplay-author-scope-owner.js';
-import {createAuthorBrowserPendingStore,openingVariantSettled,terminalBrowserReceipt,worldbookPendingRetryLocator,
+import {createAuthorBrowserPendingStore,openingReadExpired,openingVariantSettled,terminalBrowserReceipt,worldbookPendingRetryLocator,
     worldbookPendingBlocksNamespace} from './author-browser-pending.js';
 import type {NumericalPendingV2,AuthorBrowserWorldbookPendingV3,AuthorBrowserPersonaPendingV1,
     AuthorNativeOpeningPendingV1,AuthorNativeMessageBodyPendingV1,AuthorBrowserPresetPendingV1,
@@ -952,8 +952,11 @@ export function createAuthorBrowserSession(options:{
                     }
                     const {snapshot,...reply}=result.reply;
                     const warning=record(()=>store.recordWorldbook(envelope,reply.result));
-                    if(reply.result.kind==='committed')adoptContext(snapshot);
-                    else if(snapshot)adopt(snapshot,expectedOwner);
+                    if(reply.result.kind==='committed'){
+                        adoptContext(snapshot);
+                        // Replacing a book during startup can retire the opening document.
+                        if(snapshot?.worldbook?.dataSha256!==book.dataSha256)refreshVariableDisplay();
+                    }else if(snapshot)adopt(snapshot,expectedOwner);
                     status={...lastStatus,code:warning};
                     return response({...reply,worldbookReadCurrent:reply.worldbookReadCurrent
                         &&captured===snapshot?true as const:undefined},row.realmId);
@@ -1001,8 +1004,7 @@ export function createAuthorBrowserSession(options:{
                 const warning=record(()=>store.recordOpening(envelope,result.result));
                 if(result.snapshot||result.result.kind!=='refused')adopt(result.snapshot,expectedOwner);
                 notify({...lastStatus,code:warning??(result.result.kind==='refused'?result.result.code:undefined)});
-                if(result.result.kind==='refused'&&(result.result.code==='READER_READ_BASIS_CHANGED'
-                    ||result.result.code==='OPENING_VARIANT_READ_BASIS_CHANGED'))
+                if(openingReadExpired(result.result))
                     void row.controller?.waitForAdmittedSourceWrites().then(()=>refresh()).catch(()=>{});
                 navigateCommitted(row,result.result,expectedOwner,opening.snapshot,[messagePlan.row],sourceTransferred);
                 return response(result.result,row.realmId);
@@ -1488,6 +1490,7 @@ export function createAuthorBrowserSession(options:{
                 ?'AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED':undefined;
             store.recordWorldbook(envelope,reply.result,code);
             if(sameBinding(binding,envelope.binding))revoke();
+            if(reply.result.kind==='committed')refreshVariableDisplay();
             status=hasFrame()?lastStatus:{kind:'failed',code:'BROWSER_GENERATION_REVOKED'};
         }catch(error){store.recordWorldbook(envelope,undefined,String(error));}
         finally{finish();notify(status);}

@@ -4,7 +4,7 @@ import type {ReaderRegexDocumentBindingV1,ReaderRegexDocumentRenderV1,
 import type {SdkWorldbookRead} from '../core/roleplay-author-worldbook-data.js';
 import type {AuthorReaderSurface} from '../core/tavern-author-reader-surface.js';
 import type {ReaderNativeImageV1,ReaderNativeDocumentPlanV1} from '../core/reader-native-document-types.js';
-import {createAuthorBrowserPendingStore,openingVariantSettled,terminalBrowserReceipt} from './author-browser-pending.js';
+import {createAuthorBrowserPendingStore,openingReadExpired,openingVariantSettled,terminalBrowserReceipt} from './author-browser-pending.js';
 import type {ReaderOpeningVariantPendingV1,NumericalPendingV2,ReaderMessageBodyPendingV1} from './author-browser-pending.js';
 import type {AuthorMessageEditResultV1,ReaderMessageEditOriginV1} from '../core/roleplay-author-message-edit-types.js';
 import type {MvuPlayerEditResponse} from '../core/roleplay-mvu-player-types.js';
@@ -442,12 +442,11 @@ export function createReaderRegexDocumentSession(options:{
                         if(current()&&realm===owner&&sameBinding(binding,target))revoke();
                         if(current())notifyPending(reply.result.code);
                     }else if(current()&&realm===owner&&sameBinding(binding,target)) {
+                        const expired=openingReadExpired(reply.result);
                         if(storageCode)notifyPending(storageCode);
-                        else notifyReady();
+                        else if(!expired)notifyReady();
+                        if(expired)retireFrameAfterReceipt(owner,true);
                     }
-                    if(reply.result.kind==='refused'&&(reply.result.code==='READER_READ_BASIS_CHANGED'
-                        ||reply.result.code==='OPENING_VARIANT_READ_BASIS_CHANGED'))
-                        retireFrameAfterReceipt(owner,true);
                     handoff=navigateCommitted(owner,envelope,reply.result,navigationMessages);
                     return {result:reply.result,...reply.snapshot?{snapshot:reply.snapshot}:{}};
                 }finally{finish(handoff);}

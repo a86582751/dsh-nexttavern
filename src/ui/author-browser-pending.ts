@@ -128,6 +128,14 @@ export function openingVariantSettled(result?:ReaderOpeningVariantResultV1):bool
     return result?.kind==='committed'||result?.kind==='refused';
 }
 
+/** Only an explicit refusal can retire a changed page without an outstanding
+ * write. The same code on an unknown receipt still requires recovery. */
+export function openingReadExpired(result:ReaderOpeningVariantResultV1):boolean {
+    return result.kind==='refused'&&(result.code==='READER_READ_BASIS_CHANGED'
+        ||result.code==='OPENING_VARIANT_READ_BASIS_CHANGED'||result.code==='OPENING_VARIANT_SOURCE_CHANGED'
+        ||result.code==='OPENING_VARIANT_PERMISSION_REVOKED'||result.code==='READER_BINDING_REVOKED');
+}
+
 export interface ReaderOpeningVariantPendingV1 {
     schemaVersion: 1;
     encoding: 'nexttavern-reader-opening-variant-pending-v1';
