@@ -15,9 +15,8 @@ import type {ReaderDisplayExecution} from '../core/roleplay-reader-display.js';
 import type {ReaderNativeLibraryV1,ReaderNativeFrameOptionsV1} from '../core/reader-native-document-types.js';
 import type {ReaderNativeFrameFactoryV1} from './reader-native-document-frame.js';
 import type {RoleplayExtensionFailureV1} from '../core/roleplay-extension-types.js';
-import {createAuthorBrowserOrdinaryPendingStore} from './author-browser-ordinary-pending.js';
+import {createAuthorBrowserOrdinaryPendingStore,createMessageInitializations} from './author-browser-ordinary-pending.js';
 import type {ReaderOrdinaryNamespacePendingV2} from './author-browser-ordinary-pending.js';
-import {createAuthorNativeMessageVariables} from '../core/author-native-message-variables.js';
 import {prepareOrdinaryAuthorChatBatchV3} from '../core/roleplay-author-chat-state-types.js';
 import {authorSharedScopeCaptureV1} from '../core/roleplay-author-scope-owner.js';
 import type {AuthorOrdinaryNamespaceOperationV1} from '../core/roleplay-author-scope-owner.js';
@@ -253,16 +252,22 @@ export function createReaderRegexDocumentSession(options:{
                 // A publication can invalidate the read subscription before its
                 // caller receives the result. Let the existing receipt drain
                 // retire that frame, without cancelling the admitted write.
-                if(frame&&(writing||navigation)){
-                    queued??=null;
-                    void drainUpdates();
-                }else{
+                frame?.revokeSource();
+                if(!deferInvalidation()){
                     revoke();
                     options.status({kind:'inactive',code});
                 }
                 options.requestRecapture?.();
             }else options.status({kind:'ready',code});
         }).finally(()=>{if(sourceEventsAbort===abort)sourceEventsAbort=undefined;});
+    }
+    function deferInvalidation():boolean {
+        // A command can publish a new row before the old page gets its reply.
+        // Only a display change can wait. Leaving this session still disposes it.
+        if(!frame||!(writing||navigation||frame.awaitingReceipt||frame.pendingGeneration))return false;
+        queued??=null;
+        void drainUpdates();
+        return true;
     }
     function revoke(committedOwner?:object):void {
         frameReady=false;
@@ -279,6 +284,7 @@ export function createReaderRegexDocumentSession(options:{
     catch(error){options.status({kind:'failed',code:error instanceof Error?error.message:'READER_PENDING_UNAVAILABLE'});}
 
     function host(owner:object,target:ReaderRegexDocumentBindingV1):ReaderRegexDocumentHostV1 {
+        const messageWrite=createMessageInitializations<ReaderTransportReply>();
         return {
             async mutateNamespace(value,documentPlanSha256,request,signal) {
                 if(!current()||realm!==owner||!sameBinding(binding,value)||!activeExecution)throw Error('READER_BINDING_REVOKED');
@@ -289,8 +295,18 @@ export function createReaderRegexDocumentSession(options:{
                     throw Error('READER_NAMESPACE_WRITE_UNAVAILABLE');
                 const shared=request.selector&&request.selector.type!=='message'
                     ?authorSharedScopeCaptureV1(snapshot.sharedScopes,request.selector):undefined;
-                const capture=request.selector?.type==='message'?createAuthorNativeMessageVariables(snapshot).resolve(request.selector,true).capture!
-                    :snapshot.ordinaryChat;
+                const message=request.selector?.type==='message'
+                    ?messageWrite(snapshot,request.readRevision,request.selector,request.nextVariables):undefined;
+                const capture=message?.capture??snapshot.ordinaryChat;
+                if(message?.waiting) {
+                    const result=await message.waiting;
+                    if(!current()||realm!==owner||signal.aborted)throw Error('READER_BINDING_REVOKED');
+                    if(!result.ok||result.kind!=='reader-namespace-mutated')throw Error('AUTHOR_CHAT_WRITE_ACK_UNKNOWN');
+                    if(result.reply.kind==='refused')return {reply:result.reply};
+                    if(!result.snapshot||result.snapshot!==activeExecution?.snapshot||!('namespace' in result.reply.root))
+                        throw Error('READER_READ_BASIS_CHANGED');
+                    return {reply:{kind:'no-update',root:result.reply.root},snapshot:result.snapshot};
+                }
                 const cause=readerNativeNamespaceCauseV1(plan.origin),
                     operation:AuthorOrdinaryNamespaceOperationV1=shared?{kind:'shared-scope',sourceNamespace:snapshot.ordinaryChat.root.namespace,
                         expectedRoot:shared.root,operationId:request.operationId,values:request.nextVariables,cause}
@@ -299,7 +315,9 @@ export function createReaderRegexDocumentSession(options:{
                 ordinary=ordinaryStore.readReader(options.sessionId);writing=true;notifyPending();
                 let reply:Extract<ReaderTransportReply,{kind:'reader-namespace-mutated'}>;
                 try {
-                    const result=await transport({action:'mutate-reader-namespace',binding:target,documentPlanSha256,request},signal);
+                    const pending=transport({action:'mutate-reader-namespace',binding:target,documentPlanSha256,request},signal);
+                    message?.track?.(pending);
+                    const result=await pending;
                     if(!result.ok||result.kind!=='reader-namespace-mutated')throw Error('AUTHOR_CHAT_WRITE_ACK_UNKNOWN');
                     reply=result;
                 }catch(error) {
@@ -528,11 +546,15 @@ export function createReaderRegexDocumentSession(options:{
                 const visible=frame;
                 const receipt=visible&&await visible.waitForReceiptObservation();
                 if(!current())break;
-                // The host commit survives an unobserved guest receipt.
-                if(variableDisplayPending) {
-                    variableDisplayPending=false;
-                    options.requestVariableDisplay?.();
-                }
+                // Keep the originating port only across an ordinary redraw.
+                // On release, recheck the guest's immediate follow-up writes.
+                const generation=receipt!=='unavailable'&&visible?.pendingGeneration;
+                if(generation){await generation;continue;}
+                // A committed variable change already invalidates the display.
+                // Do not recapture the superseded scope before that read.
+                const refresh=variableDisplayPending?options.requestVariableDisplay:undefined;
+                variableDisplayPending=false;
+                refresh?.();
                 if(receipt==='unavailable'&&frame===visible) {
                     options.status({kind:'failed',code:'READER_NATIVE_RECEIPT_UNOBSERVED'});
                     return;
@@ -543,8 +565,20 @@ export function createReaderRegexDocumentSession(options:{
                     notifyPending();break;
                 }
                 const next=queued;queued=undefined;
-                if(next)apply(next.execution,next.render);
-                else {revoke();notifyInactive();}
+                if(!next){revoke();notifyInactive();continue;}
+                const {execution,render}=next;
+                // The reader service advances readRevision across captures
+                // and committed results. A response queued before that commit
+                // cannot receive the newer snapshot under a different binding.
+                if(activeExecution&&execution.snapshot.readRevision<activeExecution.snapshot.readRevision){
+                    if(execution.binding&&sameBinding(binding,execution.binding)){
+                        apply({...execution,snapshot:activeExecution.snapshot},render);
+                    }else{
+                        if(execution.binding)release(execution.binding);
+                        revoke();notifyInactive();
+                        if(!refresh)options.requestRecapture?.();
+                    }
+                }else apply(execution,render);
             }
         }finally {updating=false;}
     }
@@ -733,14 +767,16 @@ export function createReaderRegexDocumentSession(options:{
         invalidate():void {
             if(!active)return;
             clearDiagnostics();recapture?.(undefined);recapture=undefined;releaseQueued();
-            if(frame&&(writing||navigation)) {
-                queued=null;void drainUpdates();return;
-            }
+            if(deferInvalidation())return;
             revoke();
             if(held())notifyPending();else notifyInactive();
         },
         update(execution:ReaderDisplayExecution,render:ReaderRender):void {
             if(!current())return;
+            // A redraw creates a new binding even when the author source has
+            // not changed. The scene identity only changes with its source.
+            if(binding&&(!execution.binding||activeExecution?.authorScene?.identity!==execution.authorScene?.identity))
+                frame?.revokeSource();
             if(queued?.execution.binding&&(!execution.binding||!sameBinding(execution.binding,queued.execution.binding))
                 &&!sameBinding(binding,queued.execution.binding))release(queued.execution.binding);
             queued={execution,render};const waiting=recapture;recapture=undefined;waiting?.(execution);void drainUpdates();

@@ -6,6 +6,7 @@ import {createReaderDocumentLayoutRealm,type ReaderDocumentLayoutConfig} from '.
 import {READER_DOCUMENT_HEAD,READER_NATIVE_SDK_NAMES,READER_SCENE_BOOTSTRAP_SLOT,readerInlineScript,type ReaderFrameFields}
   from '../core/reader-native-parent-realm.js'
 import {createAuthorNativeMvuApi} from './author-native-mvu-sdk.js'
+import {installAuthorToastr} from './author-native-helper-frame.js'
 import {legacyLorebookEntriesV1} from '../core/tavern-named-worldbook-data.js'
 import type {SdkWorldbookRead} from '../core/roleplay-author-worldbook-data.js'
 import {createAuthorNativeMvuTrialEvents} from './author-native-mvu-trial.js'
@@ -46,7 +47,7 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
   hookEvents:typeof AUTHOR_NATIVE_MVU_HOOK_EVENTS=AUTHOR_NATIVE_MVU_HOOK_EVENTS,messageDrafts=false,
   helperVersion=AUTHOR_NATIVE_HELPER_COMPAT_VERSION,legacyLorebookEntries=legacyLorebookEntriesV1,
   avatarStyles=readerAvatarStyles,publications?:ReturnType<typeof createReaderPublications>,
-  sdkNames:readonly string[]=READER_NATIVE_SDK_NAMES):void {
+  sdkNames:readonly string[]=READER_NATIVE_SDK_NAMES,installToastr=installAuthorToastr):void {
   parent.dispatchEvent(new CustomEvent('nexttavern-author-realm-ready',{detail:window.frameElement}))
   const realm=window as any
   realm.getTavernHelperVersion=()=>helperVersion
@@ -85,12 +86,13 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
   updateAvatarStyles()
   let snapshotReadScope=initialReadScope
   const messageReads=createMessageReads(initialReadScope,'READER_MIXED_READ_BASIS')
-  const pending=new Map<number,{resolve(value:unknown):void;reject(error:Error):void;operationId?:string}>()
+  const pending=new Map<number,{resolve(value:unknown):void;reject(error:Error):void}>()
   let layout:ReturnType<typeof createReaderDocumentLayoutRealm>|undefined,layoutRevision=0
   const layoutWrites=new Map<number,{resolve():void;reject(error:Error):void}>()
   let port:MessagePort|undefined
   const outgoing:object[]=[]
   const send=(data:object)=>{if(port)port.postMessage(data);else outgoing.push(data)}
+  installToastr(realm,send,()=>active)
   const clone=(value:any)=>value===undefined?undefined:structuredClone(value)
   const currentPreset=()=>{
     const value=snapshot.readonlyPreset
@@ -233,7 +235,7 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
   const trialEvents=createTrialEvents?.(createHookGraph!,events.registrations,events.request,hookEvents)
   const request=(op:string,payload:any)=>new Promise((resolve,reject)=>{
     if(!active){reject(Error('READER_BINDING_REVOKED'));return}
-    const id=++sequence;pending.set(id,{resolve,reject,operationId:payload.operationId})
+    const id=++sequence;pending.set(id,{resolve,reject})
     try {send({id,op,payload})}catch(error){pending.delete(id);reject(error)}
   })
   const generation=createGeneration!({realmId:generationRealmId,current:()=>active,filters,
@@ -259,7 +261,7 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
     const current=message?clone(message.current)
       :['global','character','preset','extension'].includes(type)?clone(sharedCapture(options).values):variables(options)
     const replaceNumerical=type==='chat'?captureChatVariableReplacement()
-      :message?captureMessageVariableReplacement(message.message,message.previous):undefined
+      :message?captureMessageVariableReplacement(message):undefined
     return {variables:current,commit:async(next:any)=>{
       const nextVariables=message?.forTarget?message.forTarget(next):next
       const numerical=replaceNumerical?.(nextVariables)
@@ -351,7 +353,7 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
   }
   const {captureChatVariableReplacement,captureMessageVariableReplacement,projectMessageVariables,awaitMessageVariableWrites,
     ...mvu}=createMvu({snapshot:()=>snapshot,readScope:()=>snapshotReadScope,variables,
-    selectMessage:(id,forWrite)=>messageData().selectMessage(id,forWrite),
+    messageData,current:()=>active,
     messageDrafts,
     parse:(message,oldData)=>request('parse-mvu-message',{message,oldData,trialId:crypto.randomUUID()}) as
       Promise<import('../core/tavern-mvu-initvar.js').MvuJsonObject>,
@@ -445,20 +447,13 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
       if(data.error)entry?.reject(Error(data.error))
       else if(entry){
         entry.resolve(data.payload)
-        const result=data.payload?.result,ordinary=data.payload?.reply,
-          operationId=ordinary&&(ordinary.kind==='committed'||ordinary.kind==='replayed')?entry.operationId
-            :result?.kind==='committed'?result.operationId:result?.operation
-            &&result.operation.outcome!=='unknown'?result.operation.operationId
-            :result?.steps?.at(-1)?.receipt?.operationId
-        if(operationId){
-          const observed=()=>send({op:'receipt-observed',id:data.id,operationId})
-          // A variable writer settles through several awaited SDK calls. Let
-          // the same turn enqueue its next command on this port before the
-          // host is free to replace the page. No wait for author timers or IO.
-          if(data.payload.snapshot&&(ordinary||result?.operation)&&result?.operation?.outcome!=='refused'){
-            if(realm.scheduler?.postTask)void realm.scheduler.postTask(observed)
-            else setTimeout(observed,0)
-          }else queueMicrotask(observed)
+        // The host chooses which replies the old page must observe. Yield to
+        // the current click's Promise chain, including a read between writes,
+        // before releasing that page. Do not wait for author timers or I/O.
+        if(data.observe){
+          const observed=()=>send({op:'receipt-observed',id:data.id,operationId:data.observe})
+          if(realm.scheduler?.postTask)void realm.scheduler.postTask(observed)
+          else setTimeout(observed,0)
         }
       }
     }
@@ -592,7 +587,7 @@ function readerSdk(setup:string):string {
     +createAuthorNativeMvuHookGraph.toString()+'),'+readerInlineJson(AUTHOR_NATIVE_MVU_HOOK_EVENTS)
     +',frame.messageDrafts,'+readerInlineJson(AUTHOR_NATIVE_HELPER_COMPAT_VERSION)
     +',('+legacyLorebookEntriesV1.toString()+'),('+readerAvatarStyles.toString()+'),frame.source,'
-    +readerInlineJson(READER_NATIVE_SDK_NAMES)+')})()'
+    +readerInlineJson(READER_NATIVE_SDK_NAMES)+',('+installAuthorToastr.toString()+'))})()'
 }
 
 // All frame-specific inputs come from the temporary slot, including the

@@ -3,6 +3,7 @@ import type {ReaderFrameFields} from '../core/reader-native-parent-realm.js'
 import type {AuthorDomScene,AuthorDomSceneChild} from './author-dom-scene.js'
 import type {RoleplayExtensionFailureV1} from '../core/roleplay-extension-types.js'
 import {runAuthorNativeMvuTrial} from './author-native-mvu-trial.js'
+import {createAuthorToasts} from './author-native-helper-frame.js'
 import {createAuthorNativeMessageVariables} from '../core/author-native-message-variables.js'
 import type {CommunityAuthorPresetCatalogV1} from '../core/community-preset-types.js'
 import type {AuthorCharacterLibraryPacketV1} from '../core/roleplay-author-character-library.js'
@@ -31,6 +32,8 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
     commandUi?:import('../core/author-native-commands.js').AuthorNativeCommandUiV1;scene?:Promise<AuthorDomScene>}):ReaderNativeFrameFactoryV1 {
   return (outer,binding,program,options)=>{
     interface FrameRow {
+      readonly plan:ReaderNativeDocumentPlanV1
+      observations?:Map<number,Receipt>
       frame:HTMLElement;channel:string;connected:boolean;ready:boolean;finished:boolean
       readScope:string;readRevision:number;snapshot:ReaderRegexDocumentSnapshotV1;
       published?:ReaderPublications
@@ -41,12 +44,19 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
       eventEndpoint?:ReturnType<NonNullable<ReaderNativeFrameOptionsV1['eventRoute']>['register']>
       eventAcks:Map<number,{resolve(value:unknown):void;reject(error:Error):void}>
       sceneChild?:AuthorDomSceneChild
+      toasts?:ReturnType<typeof createAuthorToasts>
     }
     const view=outer.ownerDocument.defaultView!,abort=new AbortController(),frames=new Map<string,FrameRow>()
     const commandInteractions=new Map<string,Promise<unknown>>()
     const eventRoute=options.eventRoute??createAuthorNativeSessionEventRouter(),
-      auxiliary=new Map<string,{documentPlanSha256:string;started:boolean;settled:boolean;
+      auxiliary=new Map<string,{row:FrameRow;started:boolean;settled:boolean;
         reservation:ReturnType<typeof eventRoute.reserveGeneration>}>()
+    let generationDrain:ReturnType<typeof Promise.withResolvers<void>>|undefined
+    function releaseGeneration(operationId:string):void {
+      if(!auxiliary.delete(operationId))return
+      eventRoute.retireGenerationFilters(operationId,[])
+      if(!auxiliary.size){generationDrain?.resolve();generationDrain=undefined}
+    }
     let pendingDocuments=documents.length
     const messageDocuments=new Map<string,{pending:number;rendered:Set<ReaderNativeDocumentPlanV1>}>()
     for(const plan of documents){
@@ -56,17 +66,20 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
       message.pending++
     }
     interface Receipt {
-      readonly frame:HTMLElement
+      readonly kind:'mutation'|'continuation'
+      readonly row:FrameRow
+      readonly id:number
       operationId?:string
       timer?:number
     }
-    const writes=new Map<object,Receipt>()
+    const replies=new Set<Receipt>()
     let unobservedReceipt=false,observedReceipt=false
-    let draining:{done:Promise<void>;finish():void}|undefined
+    let draining:ReturnType<typeof Promise.withResolvers<void>>|undefined
     const surface=options.surface??createAuthorReaderSurface(outer,{current:options.current,
       sessionId:binding.sessionId,reportExtensionFailure:options.reportExtensionFailure,
       layout:options.layout,mountStaticDocument:options.mountStaticDocument,nativeDocuments:true})
     let active=true,booted=false,eventSequence=0,snapshot:ReaderRegexDocumentSnapshotV1|undefined
+    let sourceRevoked=false
     let presetLibrary=options.presetLibrary,characterLibrary=options.characterLibrary
     let scene:AuthorDomScene|undefined,bootstrapOwner:string|undefined,bootstrapSequence=0
     type FrameArgument={fields:ReaderFrameFields;key?:number}
@@ -152,9 +165,19 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
         }
       }
     }
-    const deadline=view.setTimeout(()=>{if(current()){rejectStarted(Error('READER_NATIVE_STARTUP_DEADLINE'))
-      reportFailure('READER_NATIVE_STARTUP_DEADLINE',undefined,'story-paused')
-      options.failed?.('READER_NATIVE_STARTUP_DEADLINE')}},options.startupDeadlineMs)
+    const deadline=view.setTimeout(()=>{
+      if(!current())return
+      const code='READER_NATIVE_STARTUP_DEADLINE'
+      // A session failure tears down every frame. Settle only the stalled
+      // documents when a live sibling can still serve the Reader.
+      if([...frames.values()].some(row=>row.ready)){
+        for(const row of frames.values())if(!row.ready)failDocument(row,code)
+        return
+      }
+      rejectStarted(Error(code))
+      reportFailure(code,undefined,'story-paused')
+      options.failed?.(code)
+    },options.startupDeadlineMs)
     const send=(row:FrameRow,data:object)=>row.port.postMessage(data)
     function changedFields(fields:ReaderFrameFields,prior?:ReaderFrameFields):ReaderFieldUpdate {
       // The key set is complete. Null reuses prior text, while a JSON
@@ -192,31 +215,53 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
       if(row.readRevision!==value.readRevision){row.readRevision=value.readRevision;row.readScope=crypto.randomUUID()}
       return row.readScope
     }
-    const receiptKey=(frame:HTMLElement,id:number)=>({frame,id})
-    const requestKeys=new Map<HTMLElement,Map<number,object>>()
-    function finishReceipt(key:object,outcome:ReaderNativeReceiptObservationV1):void {
-      const receipt=writes.get(key)
-      if(!receipt)return
-      view.clearTimeout(receipt.timer);writes.delete(key)
-      if(outcome==='unavailable')unobservedReceipt=true
-      if(outcome==='observed')observedReceipt=true
-      if(!writes.size&&draining){draining.finish();draining=undefined}
+    function beginReply(row:FrameRow,id:number,kind:Receipt['kind']):Receipt {
+      const receipt={row,id,kind}
+      replies.add(receipt)
+      return receipt
+    }
+    function observeReply(receipt:Receipt,operationId:string) {
+      const {row,id}=receipt
+      const observations=row.observations??=new Map()
+      observations.set(id,receipt)
+      receipt.operationId=operationId
+      receipt.timer=view.setTimeout(()=>unobserved(receipt),settings.receiptObservationDeadlineMs??5000)
+    }
+    function unobserved(receipt:Receipt) {
+      // A lost generation or read response ends the continuation. It
+      // cannot leave a persisted command or a save to be recovered.
+      if(receipt.kind==='continuation'){finishReceipt(receipt,'none');return}
+      finishReceipt(receipt,'unavailable')
+      reportFailure('READER_NATIVE_RECEIPT_UNOBSERVED',receipt.row.plan,'story-paused')
+      options.diagnostic('READER_NATIVE_RECEIPT_UNOBSERVED')
+    }
+    function finishReceipt(receipt:Receipt,outcome:ReaderNativeReceiptObservationV1):void {
+      if(!replies.delete(receipt))return
+      if(receipt.operationId){
+        view.clearTimeout(receipt.timer)
+        receipt.row.observations!.delete(receipt.id)
+      }
+      if(receipt.kind==='mutation'){
+        if(outcome==='unavailable')unobservedReceipt=true
+        if(outcome==='observed')observedReceipt=true
+      }
+      if(!replies.size){draining?.resolve();draining=undefined}
     }
     async function waitForReceiptObservation():Promise<ReaderNativeReceiptObservationV1> {
-      // The next write can reach this port before the previous receipt.
-      // A single drain follows the live group until its last write settles.
-      if(writes.size){
-        if(!draining){
-          let finish!:()=>void
-          const done=new Promise<void>(resolve=>{finish=resolve})
-          draining={done,finish}
-        }
-        await draining.done
-      }
+      // The next command can reach this port before the previous reply is
+      // observed. Wait for the live group, never for an arbitrary author timer.
+      if(replies.size)await (draining??=Promise.withResolvers<void>()).promise
       if(unobservedReceipt)return 'unavailable'
       return observedReceipt?'observed':'none'
     }
+    function revokeSource(row?:FrameRow) {
+      if(!row)sourceRevoked=true
+      for(const job of auxiliary.values())if(!row||job.row===row)job.reservation.cancel()
+      for(const receipt of replies)if(receipt.kind==='continuation'&&(!row||receipt.row===row))
+        finishReceipt(receipt,'none')
+    }
     function releaseFrame(row:FrameRow):void {
+      row.toasts?.clear()
       row.eventEndpoint?.dispose()
       // Retire pending deliveries as well as the port so surviving realms can still receive the event.
       for(const ack of row.eventAcks.values())ack.reject(Error('READER_BINDING_REVOKED'))
@@ -229,34 +274,43 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
       row.sceneChild?.dispose()
       row.frame.remove()
     }
-    const failDocument=(documentPlanSha256:string,row:FrameRow,code:string,location?:{line?:number;column?:number},
+    const failDocument=(row:FrameRow,code:string,location?:{line?:number;column?:number},
       impact:RoleplayExtensionFailureV1['impact']='partial')=>{
-        const plan=documents.find(plan=>plan.documentPlanSha256===documentPlanSha256)!
+        const {plan}=row,{documentPlanSha256}=plan
         reportFailure(code,plan,impact,location)
+        revokeSource(row)
+        // Other documents may survive. A closed port cannot acknowledge a
+        // delivered write, but a dispatch in progress still owns its result.
+        if(row.observations)for(const receipt of row.observations.values())unobserved(receipt)
         frames.delete(documentPlanSha256)
         releaseFrame(row)
         surface.failDocument(documentPlanSha256,code)
         finishDocument(plan,row,false)
     }
-    const receive=(documentPlanSha256:string,row:FrameRow,data:any)=>{
+    const receive=(row:FrameRow,data:any)=>{
+      const {plan}=row,{documentPlanSha256}=plan
       if(!current()||frames.get(documentPlanSha256)!==row)return
+      // A retiring port only drains replies that were already in flight.
+      // In particular its last write cannot start another generation.
+      if(sourceRevoked&&data.op!=='receipt-observed'&&data.op!=='event-ack')return
       if(data.op==='connected')row.connected=true
-      else if(data.op==='document-error')failDocument(documentPlanSha256,row,data.code,{line:data.line,column:data.column})
+      else if(data.op==='toast')(row.toasts??=createAuthorToasts(outer.ownerDocument)).show(data)
+      else if(data.op==='toast-remove')row.toasts?.remove(data.id)
+      else if(data.op==='document-error')failDocument(row,data.code,{line:data.line,column:data.column})
       else if(data.op==='parent-error'){
-        reportFailure(data.code,documents.find(plan=>plan.documentPlanSha256===documentPlanSha256),'story-paused')
+        reportFailure(data.code,plan,'story-paused')
         rejectStarted(Error(data.code));options.failed?.(data.code)
       }else if(data.op==='parent-ready'){
         if(data.sourceDataProtocol!==1){
           const code='READER_NATIVE_SOURCE_DATA_PROTOCOL_UNAVAILABLE'
-          reportFailure(code,documents.find(plan=>plan.documentPlanSha256===documentPlanSha256),'story-paused')
+          reportFailure(code,plan,'story-paused')
           rejectStarted(Error(code));options.failed?.(code);return
         }
-        const plan=documents.find(plan=>plan.documentPlanSha256===documentPlanSha256)!
         if(plan.attributeData.length){
           const inert=outer.ownerDocument.implementation.createHTMLDocument('')
           for(const attribute of plan.attributeData){
             const element=inert.createElementNS(attribute.namespaceURI,attribute.tagName)
-            if(attribute.name in element){failDocument(documentPlanSha256,row,attribute.failureCode);return}
+            if(attribute.name in element){failDocument(row,attribute.failureCode);return}
           }
         }
         row.mounted={snapshot:row.snapshot,readScope:row.readScope,presetLibrary,characterLibrary}
@@ -286,12 +340,11 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
         if(characterLibrary&&row.mounted?.characterLibrary!==characterLibrary)publish({op:'character-library',packet:characterLibrary},row)
         row.mounted=undefined
         send(row,{op:'layout-config',payload:surface.documentLayout.get(),revision:row.layoutRevision})
-        const plan=documents.find(plan=>plan.documentPlanSha256===documentPlanSha256)!
         finishDocument(plan,row,true)
       }else if(data.op==='diagnostic'){
-        reportFailure(data.code,documents.find(plan=>plan.documentPlanSha256===documentPlanSha256),'partial',{line:data.line,column:data.column})
+        reportFailure(data.code,plan,'partial',{line:data.line,column:data.column})
       }else if(data.op==='event-ack'){
-        if(data.error)reportFailure(String(data.error),documents.find(plan=>plan.documentPlanSha256===documentPlanSha256),'partial')
+        if(data.error)reportFailure(String(data.error),plan,'partial')
         const ack=row.eventAcks.get(data.id);row.eventAcks.delete(data.id)
         if(data.error)ack?.reject(Error(data.error));else ack?.resolve(data.value)
       }else if(data.op==='parse-mvu-message'){
@@ -318,6 +371,7 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
       }else if(['generation-reserve','generation-release','generation-requested','generation-filter','invoke-author-generation-filter',
         'author-generation-filter-result','start-author-generation','author-generation-next',
         'stop-author-generation','stop-all-author-generations'].includes(data.op)){
+        let observe:string|undefined
         void(async()=>{
           const payload=data.payload,operationId=payload.operationId
           if(data.op==='generation-reserve'){
@@ -325,10 +379,11 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
               cancel:async()=>{
                 send(row,{op:'generation-cancel',operationId})
                 const job=auxiliary.get(operationId)
+                releaseGeneration(operationId)
                 if(job?.started)await options.host?.generation?.(binding as ReaderRegexDocumentBindingV1,
                   documentPlanSha256,{action:'stop',operationId},new AbortController().signal)
               }})
-            auxiliary.set(operationId,{documentPlanSha256,started:false,settled:false,reservation})
+            auxiliary.set(operationId,{row,started:false,settled:false,reservation})
             return undefined
           }
           if(data.op==='stop-all-author-generations')return eventRoute.stopAllGenerations()
@@ -338,10 +393,16 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
             return {accepted,libraryReads:await eventRoute.captureGenerationLibraryReads()}
           }
           const job=auxiliary.get(operationId)
-          if(!job||job.documentPlanSha256!==documentPlanSha256)throw Error('AUTHOR_GENERATION_CANCELLED')
+          if(!job||job.row!==row)throw Error('AUTHOR_GENERATION_CANCELLED')
           if(data.op==='generation-release'){
+            // Both success and rejection return through this reply. Let the
+            // immediate continuation (including catch) run. An explicit stop
+            // has already removed its reservation from auxiliary.
+            observe=operationId
+            observeReply(beginReply(row,data.id,'continuation'),operationId)
             if(job.started&&!job.settled)job.reservation.cancel()
-            job.reservation.release();auxiliary.delete(operationId);eventRoute.retireGenerationFilters(operationId,[])
+            job.reservation.release()
+            releaseGeneration(operationId)
             return undefined
           }
           if(data.op==='stop-author-generation')return job.reservation.cancel()
@@ -368,7 +429,7 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
           }
           if(reply.update.settled)job.settled=true
           return reply.update
-        })().then(value=>{if(current())send(row,{op:'reply',id:data.id,payload:value})},error=>{
+        })().then(value=>{if(current())send(row,{op:'reply',id:data.id,observe,payload:value})},error=>{
           if(current())send(row,{op:'reply',id:data.id,error:error instanceof Error?error.message:String(error)})
         })
       }else if(data.op==='emit-event'){
@@ -391,22 +452,30 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
         const applied=row.sceneChild?row.sceneChild.resize(height):new Promise<void>(resolve=>view.requestAnimationFrame(()=>resolve()))
         void applied.then(()=>{if(current()&&row.frame.isConnected)send(row,{op:'layout-height-ack',id:data.id})},error=>{
           if(current()&&frames.get(documentPlanSha256)===row)
-            failDocument(documentPlanSha256,row,error instanceof Error?error.message:String(error),undefined,'story-paused')
+            failDocument(row,error instanceof Error?error.message:String(error),undefined,'story-paused')
         })
       }else if(data.op==='receipt-observed'){
-        const key=requestKeys.get(row.frame)?.get(data.id),receipt=key&&writes.get(key)
-        if(receipt?.operationId&&receipt.operationId===data.operationId){
-          requestKeys.get(row.frame)!.delete(data.id);finishReceipt(key!,'observed')
-        }
+        const receipt=row.observations?.get(data.id)
+        if(receipt&&receipt.operationId===data.operationId)finishReceipt(receipt,'observed')
       }else if(data.op==='worldbook-read'){
+        // A worldbook read can be the immediate continuation of a result.
+        // Unrelated reads, including startup reads, do not retain the page.
+        const held=row.observations?.size?beginReply(row,data.id,'continuation'):undefined
         void (async()=>{
           try {
             if(!options.host?.readWorldbook)throw Error('AUTHOR_WORLDBOOK_READ_UNAVAILABLE')
             if(data.payload.readScope!==row.readScope)throw Error('READER_READ_BASIS_CHANGED')
             const book=await options.host.readWorldbook(binding as ReaderRegexDocumentBindingV1,documentPlanSha256,
               {name:data.payload.name,expectedDataSha256:data.payload.expectedDataSha256,readRevision:row.readRevision},abort.signal)
-            send(row,{op:'reply',id:data.id,payload:book})
-          }catch(error){send(row,{op:'reply',id:data.id,error:error instanceof Error?error.message:String(error)})}
+            if(held){
+              if(!replies.has(held))return
+              observeReply(held,'worldbook-read')
+            }
+            send(row,{op:'reply',id:data.id,observe:held?.operationId,payload:book})
+          }catch(error){
+            if(held)finishReceipt(held,'none')
+            send(row,{op:'reply',id:data.id,error:error instanceof Error?error.message:String(error)})
+          }
         })()
       }else if(data.op==='command-release'){
         const prefix=documentPlanSha256+':'+data.payload.operationId+':'
@@ -430,12 +499,7 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
         ||data.op==='numerical-replace'||data.op==='execute-commands'){
         // Reuse the existing pending/ACK owner. The author cannot supply a
         // different document principal or promote worldbook output to writer.
-        const plan=documents.find(plan=>plan.documentPlanSha256===documentPlanSha256)!
-        const key=receiptKey(row.frame,data.id),receipt:Receipt={frame:row.frame}
-        writes.set(key,receipt)
-        let keys=requestKeys.get(row.frame)
-        if(!keys)requestKeys.set(row.frame,keys=new Map())
-        keys.set(data.id,key)
+        const receipt=beginReply(row,data.id,'mutation')
         // Register before dispatch: the existing Host can begin navigation
         // while returning its committed result to this bridge.
         void (async()=>{
@@ -450,7 +514,7 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
             if(messagePlan?.kind==='unchanged'){
               send(row,{op:'reply',id:data.id,payload:{result:{kind:'unchanged',operationId:request.operationId},
                 mutationKind:'unchanged'}})
-              keys!.delete(data.id);finishReceipt(key,'none');return
+              finishReceipt(receipt,'none');return
             }
             let reply:ReaderOpeningVariantReplyV1|ReaderNumericalReplyV1|ReaderCommandReplyV1|ReaderMessageBodyReplyV1
               |ReaderOrdinaryNamespaceReplyV1,
@@ -483,7 +547,9 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
               if(commands.result.steps.some(step=>step.kind==='ruby'&&step.action==='panel'))
                 window.dispatchEvent(new CustomEvent('dsh-roleplay-needs-config',{
                   detail:{sessionId:binding.sessionId,action:'configure-ruby-analysis'}}))
-              reply=commands;operationId=commands.result.steps.at(-1)?.receipt?.operationId
+              // A read-only step can be part of the same click as a write.
+              // Observe the command reply, independent of any durable step receipt.
+              reply=commands;operationId=commands.result.operationId
             }else if(data.op==='numerical-replace') {
               if(!options.host.replaceNumerical)throw Error('READER_NUMERICAL_WRITE_UNAVAILABLE')
               const operation:MvuPlayerEditRequest={schemaVersion:1,sessionId:binding.sessionId,
@@ -503,37 +569,31 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
               reply=opening
               if(opening.result.kind==='committed')operationId=opening.result.operationId
             }else throw Error('READER_NATIVE_WRITE_INVALID')
-            if(!current()){finishReceipt(key,'unavailable');return}
-            if(operationId){
-              receipt.operationId=operationId
-              receipt.timer=view.setTimeout(()=>{
-                keys!.delete(data.id);finishReceipt(key,'unavailable')
-                reportFailure('READER_NATIVE_RECEIPT_UNOBSERVED',plan,'story-paused')
-                options.diagnostic('READER_NATIVE_RECEIPT_UNOBSERVED')
-              },settings.receiptObservationDeadlineMs??5000)
+            if(!current()||frames.get(documentPlanSha256)!==row){
+              if(operationId)unobserved(receipt)
+              else finishReceipt(receipt,'none')
+              return
             }
-            const mutationKind=messagePlan?.kind
+            if(operationId)observeReply(receipt,operationId)
+            const mutationKind=messagePlan?.kind,envelope={op:'reply',id:data.id,observe:operationId}
             if(row.published&&'snapshot' in reply&&reply.snapshot){
               // The next broadcast to this port is relative to its private
               // reply. Sibling frames still have their own previous fields.
               const {snapshot:next,...payload}=reply
               const readScope=adoptReadScope(row,next),fields=argumentFor(next).fields
-              send(row,{op:'reply',id:data.id,fields:changedFields(fields,row.published.snapshot),
+              send(row,{...envelope,fields:changedFields(fields,row.published.snapshot),
                 payload:{...payload,readScope,mutationKind}})
               row.published.snapshot=fields
             }else{
               const readScope='snapshot' in reply&&reply.snapshot?adoptReadScope(row,reply.snapshot):undefined
-              send(row,{op:'reply',id:data.id,payload:{...reply,readScope,mutationKind}})
+              send(row,{...envelope,payload:{...reply,readScope,mutationKind}})
             }
-            if(!operationId){keys!.delete(data.id);finishReceipt(key,'none')}
+            if(!operationId)finishReceipt(receipt,'none')
           }catch(error){
-            if(receipt.operationId){
-              keys!.delete(data.id);finishReceipt(key,'unavailable')
-              reportFailure('READER_NATIVE_RECEIPT_UNOBSERVED',plan,'story-paused')
-              options.diagnostic('READER_NATIVE_RECEIPT_UNOBSERVED')
-            }else{
+            if(receipt.operationId)unobserved(receipt)
+            else{
               if(current())send(row,{op:'reply',id:data.id,error:error instanceof Error?error.message:'READER_NATIVE_WRITE_FAILED'})
-              keys!.delete(data.id);finishReceipt(key,'none')
+              finishReceipt(receipt,'none')
             }
           }
         })()
@@ -565,7 +625,7 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
         const ports=new view.MessageChannel()
         const parentUrl=settings.parentOrigins[plan.writes]
         if(!parentUrl)throw Error('READER_NATIVE_PARENT_ORIGIN_UNAVAILABLE')
-        const row:FrameRow={frame,channel:crypto.randomUUID(),connected:false,ready:false,finished:false,
+        const row:FrameRow={plan,frame,channel:crypto.randomUUID(),connected:false,ready:false,finished:false,
           readScope:crypto.randomUUID(),readRevision:snapshot!.readRevision,
           snapshot:snapshot!,
           ownHeight:'',layoutPaused:false,layoutRevision:0,port:ports.port1,transferPort:ports.port2,eventAcks:new Map(),
@@ -601,8 +661,8 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
               const id=++eventSequence;row.eventAcks.set(id,{resolve:value=>resolve(value as readonly AuthorNativeLibraryReadV1[]),reject})
               send(row,{op:'generation-library-reads',id})
             }),retireFilters:(operationId,ids)=>send(row,{op:'generation-release-filters',operationId,ids}),
-            cancel:operationId=>send(row,{op:'generation-cancel',operationId})})
-        row.port.onmessage=event=>receive(plan.documentPlanSha256,row,event.data);row.port.start()
+            cancel:operationId=>send(row,{op:'generation-cancel',operationId})},'reader')
+        row.port.onmessage=event=>receive(row,event.data);row.port.start()
         frame.title='作者原生浏览器文档'
         frame.style.cssText='display:block;width:100%;border:0'
         row.ownHeight=(settings.viewportHeightPx??surface.documentLayout.get().viewportHeight)+'px';frame.style.height=row.ownHeight
@@ -627,7 +687,11 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
       }
       if(!documents.length){view.clearTimeout(deadline);resolveStarted()}
     }
-    return {started,disposed,lifecycle,waitForReceiptObservation,
+    return {started,disposed,lifecycle,waitForReceiptObservation,revokeSource,
+      get awaitingReceipt(){return replies.size>0},
+      get pendingGeneration(){
+        if(auxiliary.size)return (generationDrain??=Promise.withResolvers<void>()).promise
+      },
       publishPresetLibrary(catalog){
         if(catalog===presetLibrary)return
         presetLibrary=catalog
@@ -652,14 +716,12 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
       },
       dispose(){
         if(!active)return
-        for(const job of auxiliary.values())job.reservation.cancel()
-        auxiliary.clear()
+        revokeSource()
         active=false;abort.abort();view.clearTimeout(deadline);stopLayout()
         releaseBootstrap()
         if(settings.scene)void settings.scene.then(scene=>surface.releaseAuthorScene(scene)).catch(()=>{})
         resolveBridgeRevoked()
-        for(const key of writes.keys())finishReceipt(key,'unavailable')
-        requestKeys.clear()
+        for(const receipt of replies)finishReceipt(receipt,'unavailable')
         // Revokes the bridge immediately; physical CPU termination is NOT
         // promised by DOM removal. The browser probe measures that separately.
         for(const row of frames.values())releaseFrame(row)

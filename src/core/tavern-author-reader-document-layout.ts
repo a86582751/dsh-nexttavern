@@ -19,7 +19,7 @@ export function createReaderDocumentLayoutRealm(document:Document,initial:Reader
   writeHeight:(height:number)=>Promise<void>,authorSized=false) {
   const view=document.defaultView!,html=document.documentElement
   let config=initial,active=true,blocked=false,authorOwned=authorSized,busy=false,dirty=false
-  let task:number|undefined,epoch=0,body:HTMLElement|null=null,lastWidth=0,lastExtent=0
+  let finishFrame:(()=>void)|undefined,epoch=0,body:HTMLElement|null=null,lastWidth=0,lastExtent=0
   const original={transform:html.style.transform,origin:html.style.transformOrigin}
   let transformed=false
   function restore(){
@@ -31,9 +31,21 @@ export function createReaderDocumentLayoutRealm(document:Document,initial:Reader
     const css=view.getComputedStyle(node)
     return Math.ceil(node.getBoundingClientRect().height+parseFloat(css.marginTop||'0')+parseFloat(css.marginBottom||'0'))
   }
-  const nextFrame=()=>new Promise<void>(resolve=>view.requestAnimationFrame(()=>resolve()))
+  // Chromium may suspend paints for a child outside the Reader viewport.
+  // Measurement and its post-ACK wait are serial, so they share one wakeup.
+  function onFrame(resume:()=>void) {
+    const finish=()=>{
+      view.cancelAnimationFrame(frame)
+      view.clearTimeout(timer)
+      finishFrame=undefined
+      resume()
+    }
+    const frame=view.requestAnimationFrame(finish),timer=view.setTimeout(finish,100)
+    finishFrame=finish
+  }
+  // A late ACK after pause or disposal must not arm a new timer.
+  const nextFrame=()=>active&&!authorOwned?new Promise<void>(onFrame):undefined
   async function measure(){
-    task=undefined
     if(!active||authorOwned||busy)return
     const run=epoch,current=()=>active&&!authorOwned&&epoch===run
     busy=true;dirty=false
@@ -63,7 +75,7 @@ export function createReaderDocumentLayoutRealm(document:Document,initial:Reader
   function schedule(){
     if(!active||authorOwned)return
     if(busy){dirty=true;return}
-    if(task===undefined)task=view.requestAnimationFrame(()=>{void measure()})
+    if(!finishFrame)onFrame(measure)
   }
   const bodyResize=new view.ResizeObserver(()=>{
     if(busy)return
@@ -84,8 +96,10 @@ export function createReaderDocumentLayoutRealm(document:Document,initial:Reader
   })
   mutation.observe(document,{childList:true,subtree:true,characterData:true,attributes:true,
     attributeFilter:['class','style','src','width','height']})
-  const loaded=()=>schedule()
-  document.addEventListener('load',loaded,true);view.addEventListener('resize',loaded)
+  // A late image or font can change the body during an ACK. Only a viewport
+  // resize alone can count as feedback from our own height write.
+  const loaded=()=>{epoch++;schedule()}
+  document.addEventListener('load',loaded,true);view.addEventListener('resize',schedule)
   void document.fonts?.ready.then(()=>{if(active)schedule()})
   document.fonts?.addEventListener('loadingdone',loaded)
   observeBody();schedule()
@@ -97,11 +111,12 @@ export function createReaderDocumentLayoutRealm(document:Document,initial:Reader
         void writeHeight(next.viewportHeight).catch(()=>{})
       schedule()
     },
-    pause(){authorOwned=true;epoch++;restore()},
+    pause(){authorOwned=true;epoch++;finishFrame?.();restore()},
     dispose(){
-      active=false;epoch++;if(task!==undefined)view.cancelAnimationFrame(task)
+      // Release a suspended measure only after revoking its right to write.
+      active=false;epoch++;finishFrame?.()
       mutation.disconnect();bodyResize.disconnect()
-      document.removeEventListener('load',loaded,true);view.removeEventListener('resize',loaded)
+      document.removeEventListener('load',loaded,true);view.removeEventListener('resize',schedule)
       document.fonts?.removeEventListener('loadingdone',loaded);restore()
     },
   }
