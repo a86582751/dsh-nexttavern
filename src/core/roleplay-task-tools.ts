@@ -13,13 +13,14 @@ import type { ContextEvent } from './roleplay-context.js'
 import { queryCharacterPrivateView, type CharacterPrivateView } from '../memory/character-private-memory.js'
 import { isAgentLoopRequest, type GenerateOptions } from 'dsh-nexttavern-native-llm'
 
-const semanticTaskSubmitDescription='提交本次维护请求的结果。kind 使用任务中的种类，result 为该任务指定的 JSON 或文本。任务标识由程序绑定，无需填写 id 或 generation。'
+const submissionValue='JSON 结果直接填入 result，不要再编码为字符串。文本结果传原文。'
+const semanticTaskSubmitDescription='提交本次维护请求的结果。kind 使用任务中的种类。'+submissionValue+'任务标识由程序绑定，无需填写 id 或 generation。'
 export const semanticTaskSubmitParameters={type:'object',properties:{
   kind:{type:'string'},result:{},
 },required:['kind','result'],additionalProperties:false} satisfies ObjectJsonSchema
 const taskReadDescription='读取尚未完整内联的维护任务来源。默认每页64000字符，可用maxChars调至128000，按nextOffset连续读完，不推进剧情。已带completeSource的任务可直接提交。'
 const pageParameters={offset:{type:'integer'},maxChars:{type:'integer'}} as const
-export const legacyTaskSubmitDescription='提交当前维护任务的结果。id 与 generation 使用任务提供的值，result 遵循该任务的结果契约。'
+export const legacyTaskSubmitDescription='提交当前维护任务的结果。id 与 generation 使用任务提供的值。'+submissionValue
 export const legacyTaskSubmitParameters={type:'object',properties:{id:{type:'string'},generation:{type:'string'},result:{}},
   required:['id','generation','result'],additionalProperties:false} satisfies ObjectJsonSchema
 
@@ -31,7 +32,7 @@ function inlinePhase(messages:readonly RequestMessage[],claimedIds?:ReadonlySet<
       {kind?:string;form?:string;schemaVersion?:number}
     if(source?.kind!=='roleplay-tasks'||source.form!=='phase'||source.schemaVersion!==1
       ||claimedIds&&!claimedIds.has(message.id))continue
-    return message
+    return message as RequestMessage & {source:{stage?:string}}
   }
 }
 
@@ -44,9 +45,13 @@ function inlineIdentities(phase:RequestMessage):readonly TaskIdentity[] {
   }catch{return []}
 }
 
-function boundTaskTools(phase:RequestMessage) {
+function boundTaskTools(phase:RequestMessage & {source:{stage?:string}}) {
   const kinds=inlineIdentities(phase).map(task=>task.kind)
-  // Older requests and batches with duplicate kinds still need explicit identities.
+  // Native captures tools before pre-step. A manual save or a workflow
+  // kickoff can replace a compound management wake at that point. Such
+  // requests must use the id/generation on the delivered task, never an
+  // enum frozen from siblings that may already have retired.
+  if(kinds.length>1&&phase.source.stage==='management')return
   if(!kinds.length||new Set(kinds).size!==kinds.length)return
   const kind={type:'string' as const,enum:kinds}
   return {
@@ -62,10 +67,12 @@ function boundTaskTools(phase:RequestMessage) {
  * No current-job lookup belongs here: the task engine still owns currency,
  * cancellation and publication. A cold Agent binds only a new real request. */
 export function createTaskSubmissionBindings() {
+  type PartialBatch={phaseId:unknown;step:number;remaining:Set<string>;expected:number}
   type Request={agent:HostAgent;session:HostSession;turn:number;step:number;signal:AbortSignal;
-    messageIds:ReadonlySet<unknown>;tasks?:readonly TaskIdentity[]}
+    messageIds:ReadonlySet<unknown>;tasks?:readonly TaskIdentity[];afterStoryId?:unknown;partial?:PartialBatch}
+  type Binding={signal:AbortSignal;tasks:readonly TaskIdentity[];remaining?:Set<string>}
   const requests=new Map<string,Request>()
-  let calls=new WeakMap<HostAgent,Map<string,Readonly<{signal:AbortSignal;tasks:readonly TaskIdentity[]}>>>()
+  let calls=new WeakMap<HostAgent,Map<string,Readonly<Binding>>>()
   // Admission rewraps the claim before flushing. Native and PTC must see the
   // same tool object for that phase at dispatch. Only the actual request (below)
   // may bind a call to a task, never this declaration.
@@ -73,7 +80,7 @@ export function createTaskSubmissionBindings() {
   return {
     toolsFor(agent:HostAgent,input:ClaimedMaintenanceInput) {
       const phase=inlinePhase(input.messages)
-      if(!phase)return
+      if(!phase||phase.source.stage==='management'&&input.messages.length>1)return
       const saved=tools.get(agent)
       if(saved&&saved.messageId===phase.id)return saved.declared
       const declared=boundTaskTools(phase)
@@ -82,8 +89,15 @@ export function createTaskSubmissionBindings() {
     },
     begin({agent,turn,step,signal}: {agent:HostAgent&{session:HostSession};turn:number;step:number;signal:AbortSignal},
       messages:readonly {id:unknown}[]|undefined) {
-      requests.delete(agent.session.id)
-      if(messages?.length)requests.set(agent.session.id,{agent,session:agent.session,turn,step,signal,
+      const session=agent.session
+      if(!messages?.length){requests.delete(session.id);return}
+      const prior=requests.get(session.id)
+      const batch=prior?.partial
+      // Only distinct, successfully stored direct calls can close the previous step.
+      // A failed or repeated submit leaves more work than that step promised.
+      const partial=batch&&batch.step+1===step&&batch.remaining.size===batch.expected
+        &&prior.agent===agent&&prior.session===session&&prior.turn===turn?batch:undefined
+      requests.set(session.id,{agent,session,turn,step,signal,partial,
         messageIds:new Set(messages.map(message=>message.id))})
     },
     capture(options:GenerateOptions) {
@@ -91,6 +105,7 @@ export function createTaskSubmissionBindings() {
       const request=options.sessionId?requests.get(options.sessionId):undefined
       if(!request||request.signal!==options.signal)return
       const phase=inlinePhase(options.messages,request.messageIds)
+      request.afterStoryId=phase?.source.stage==='after-story'?phase.id:undefined
       const tasks=request.tasks=phase?inlineIdentities(phase):[]
       if(tasks.length)return {session:request.session,tasks}
     },
@@ -104,15 +119,43 @@ export function createTaskSubmissionBindings() {
       if(event.type!=='assistant/message'||event.data.step!==request.step||!request.tasks?.length)return
       let owned=calls.get(request.agent)
       if(!owned){owned=new Map();calls.set(request.agent,owned)}
-      const binding=Object.freeze({signal:request.signal,tasks:request.tasks})
-      // Includes run_code roots: nested tool executions retain rootCallId.
-      for(const block of event.data.message?.content??[])if(block.type==='tool-call'&&block.id)owned.set(block.id,binding)
+      const binding:Binding={signal:request.signal,tasks:request.tasks}
+      let direct=request.afterStoryId!==undefined,count=0
+      for(const block of event.data.message?.content??[]) {
+        if(block.type!=='tool-call')continue
+        // A run_code root still binds its nested calls, but owns its own continuation.
+        if(block.id)owned.set(block.id,binding)
+        if(block.name!=='rp_task_submit')direct=false
+        count++
+      }
+      const prior=request.partial
+      request.partial=undefined
+      if(direct&&count>0&&count<=request.tasks.length) {
+        // The admitted phase has a stable id across Native steps. Use it only for
+        // progress. Resolution and submission still use this request's identities.
+        const phaseId=request.afterStoryId
+        let remaining=prior?.phaseId===phaseId?prior?.remaining:undefined
+        if(!remaining||count>remaining.size) {
+          remaining=new Set<string>()
+          for(const task of request.tasks)remaining.add(task.id)
+        }
+        binding.remaining=remaining
+        if(count<remaining.size)request.partial={phaseId,step:request.step,remaining,expected:remaining.size-count}
+      }
+      Object.freeze(binding)
     },
     resolve(exec:TaskToolExecution,kind:string):TaskIdentity {
       const callId=exec.rootCallId??exec.callId,binding=exec.agent&&callId?calls.get(exec.agent)?.get(callId):undefined
       const matches=binding?.tasks.filter(task=>task.kind===kind)
       if(!binding||binding.signal.aborted||matches?.length!==1)throw Error('维护结果缺少当前请求的唯一任务绑定')
       return matches[0]!
+    },
+    submitted(exec:TaskToolExecution,task:TaskIdentity) {
+      // Parallel calls can finish in any order. Only the last distinct persisted
+      // result ends this batch. Native still runs turn-stopping and any queued work.
+      const binding=exec.agent&&exec.callId?calls.get(exec.agent)?.get(exec.callId):undefined
+      if(binding&&!binding.signal.aborted&&binding.remaining?.delete(task.id)&&!binding.remaining.size)
+        exec.concludeTurn?.()
     },
     release(agent:HostAgent) {
       if(agent.session&&requests.get(agent.session.id)?.agent===agent)requests.delete(agent.session.id)
@@ -203,15 +246,15 @@ export function registerTaskTools({
     async(args,exec)=>({ok:true,jobId:(await startExportJob(await sessionOf(exec),'card-export',exec.agent,undefined,undefined,args.mode)).id}))),
     'roleplay: deterministic card export tool')
   ctx.effect(()=>ctx.tools.register(simpleTool<TaskSubmitArguments, TaskToolExecution, Promise<unknown>>('rp_task_submit',
-    '按任务来源指定的 id、generation 和 result 提交结果。仅当前请求已绑定且种类唯一的任务可使用 kind 与 result。',
-    {type:'object',properties:{...legacyTaskSubmitParameters.properties,...semanticTaskSubmitParameters.properties},
-      required:['result'],additionalProperties:false},
+    legacyTaskSubmitDescription,legacyTaskSubmitParameters,
     async(args,exec)=>{
       // Capture before sessionOf's first await; a later request/registration
       // must never retarget an already dispatched result to a newer task.
       const identity='kind' in args?submissionBindings.resolve(exec,args.kind):args
-      return {ok:true,result:await tavernTasks.submit({session:await sessionOf(exec),
-        id:identity.id,generation:identity.generation,value:args.result})}
+      const result=await tavernTasks.submit({session:await sessionOf(exec),
+        id:identity.id,generation:identity.generation,value:args.result})
+      if('kind' in identity)submissionBindings.submitted(exec,identity)
+      return {ok:true,result}
     },
     taskSubmissionReceipt)), 'roleplay: task submit tool')
 

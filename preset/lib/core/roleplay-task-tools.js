@@ -7,13 +7,14 @@ import { taskPhaseMessage, withTavernLock } from './tavern-tasks.js';
 import { isSettingManagementCall, inlineTaskEnvelope } from './tavern-task-context.js';
 import { queryCharacterPrivateView } from '../memory/character-private-memory.js';
 import { isAgentLoopRequest } from 'dsh-nexttavern-native-llm';
-const semanticTaskSubmitDescription = '提交本次维护请求的结果。kind 使用任务中的种类，result 为该任务指定的 JSON 或文本。任务标识由程序绑定，无需填写 id 或 generation。';
+const submissionValue = 'JSON 结果直接填入 result，不要再编码为字符串。文本结果传原文。';
+const semanticTaskSubmitDescription = '提交本次维护请求的结果。kind 使用任务中的种类。' + submissionValue + '任务标识由程序绑定，无需填写 id 或 generation。';
 export const semanticTaskSubmitParameters = { type: 'object', properties: {
         kind: { type: 'string' }, result: {},
     }, required: ['kind', 'result'], additionalProperties: false };
 const taskReadDescription = '读取尚未完整内联的维护任务来源。默认每页64000字符，可用maxChars调至128000，按nextOffset连续读完，不推进剧情。已带completeSource的任务可直接提交。';
 const pageParameters = { offset: { type: 'integer' }, maxChars: { type: 'integer' } };
-export const legacyTaskSubmitDescription = '提交当前维护任务的结果。id 与 generation 使用任务提供的值，result 遵循该任务的结果契约。';
+export const legacyTaskSubmitDescription = '提交当前维护任务的结果。id 与 generation 使用任务提供的值。' + submissionValue;
 export const legacyTaskSubmitParameters = { type: 'object', properties: { id: { type: 'string' }, generation: { type: 'string' }, result: {} },
     required: ['id', 'generation', 'result'], additionalProperties: false };
 function inlinePhase(messages, claimedIds) {
@@ -37,7 +38,12 @@ function inlineIdentities(phase) {
 }
 function boundTaskTools(phase) {
     const kinds = inlineIdentities(phase).map(task => task.kind);
-    // Older requests and batches with duplicate kinds still need explicit identities.
+    // Native captures tools before pre-step. A manual save or a workflow
+    // kickoff can replace a compound management wake at that point. Such
+    // requests must use the id/generation on the delivered task, never an
+    // enum frozen from siblings that may already have retired.
+    if (kinds.length > 1 && phase.source.stage === 'management')
+        return;
     if (!kinds.length || new Set(kinds).size !== kinds.length)
         return;
     const kind = { type: 'string', enum: kinds };
@@ -62,7 +68,7 @@ export function createTaskSubmissionBindings() {
     return {
         toolsFor(agent, input) {
             const phase = inlinePhase(input.messages);
-            if (!phase)
+            if (!phase || phase.source.stage === 'management' && input.messages.length > 1)
                 return;
             const saved = tools.get(agent);
             if (saved && saved.messageId === phase.id)
@@ -72,10 +78,19 @@ export function createTaskSubmissionBindings() {
             return declared;
         },
         begin({ agent, turn, step, signal }, messages) {
-            requests.delete(agent.session.id);
-            if (messages?.length)
-                requests.set(agent.session.id, { agent, session: agent.session, turn, step, signal,
-                    messageIds: new Set(messages.map(message => message.id)) });
+            const session = agent.session;
+            if (!messages?.length) {
+                requests.delete(session.id);
+                return;
+            }
+            const prior = requests.get(session.id);
+            const batch = prior?.partial;
+            // Only distinct, successfully stored direct calls can close the previous step.
+            // A failed or repeated submit leaves more work than that step promised.
+            const partial = batch && batch.step + 1 === step && batch.remaining.size === batch.expected
+                && prior.agent === agent && prior.session === session && prior.turn === turn ? batch : undefined;
+            requests.set(session.id, { agent, session, turn, step, signal, partial,
+                messageIds: new Set(messages.map(message => message.id)) });
         },
         capture(options) {
             if (!isAgentLoopRequest(options))
@@ -84,6 +99,7 @@ export function createTaskSubmissionBindings() {
             if (!request || request.signal !== options.signal)
                 return;
             const phase = inlinePhase(options.messages, request.messageIds);
+            request.afterStoryId = phase?.source.stage === 'after-story' ? phase.id : undefined;
             const tasks = request.tasks = phase ? inlineIdentities(phase) : [];
             if (tasks.length)
                 return { session: request.session, tasks };
@@ -104,11 +120,35 @@ export function createTaskSubmissionBindings() {
                 owned = new Map();
                 calls.set(request.agent, owned);
             }
-            const binding = Object.freeze({ signal: request.signal, tasks: request.tasks });
-            // Includes run_code roots: nested tool executions retain rootCallId.
-            for (const block of event.data.message?.content ?? [])
-                if (block.type === 'tool-call' && block.id)
+            const binding = { signal: request.signal, tasks: request.tasks };
+            let direct = request.afterStoryId !== undefined, count = 0;
+            for (const block of event.data.message?.content ?? []) {
+                if (block.type !== 'tool-call')
+                    continue;
+                // A run_code root still binds its nested calls, but owns its own continuation.
+                if (block.id)
                     owned.set(block.id, binding);
+                if (block.name !== 'rp_task_submit')
+                    direct = false;
+                count++;
+            }
+            const prior = request.partial;
+            request.partial = undefined;
+            if (direct && count > 0 && count <= request.tasks.length) {
+                // The admitted phase has a stable id across Native steps. Use it only for
+                // progress. Resolution and submission still use this request's identities.
+                const phaseId = request.afterStoryId;
+                let remaining = prior?.phaseId === phaseId ? prior?.remaining : undefined;
+                if (!remaining || count > remaining.size) {
+                    remaining = new Set();
+                    for (const task of request.tasks)
+                        remaining.add(task.id);
+                }
+                binding.remaining = remaining;
+                if (count < remaining.size)
+                    request.partial = { phaseId, step: request.step, remaining, expected: remaining.size - count };
+            }
+            Object.freeze(binding);
         },
         resolve(exec, kind) {
             const callId = exec.rootCallId ?? exec.callId, binding = exec.agent && callId ? calls.get(exec.agent)?.get(callId) : undefined;
@@ -116,6 +156,13 @@ export function createTaskSubmissionBindings() {
             if (!binding || binding.signal.aborted || matches?.length !== 1)
                 throw Error('维护结果缺少当前请求的唯一任务绑定');
             return matches[0];
+        },
+        submitted(exec, task) {
+            // Parallel calls can finish in any order. Only the last distinct persisted
+            // result ends this batch. Native still runs turn-stopping and any queued work.
+            const binding = exec.agent && exec.callId ? calls.get(exec.agent)?.get(exec.callId) : undefined;
+            if (binding && !binding.signal.aborted && binding.remaining?.delete(task.id) && !binding.remaining.size)
+                exec.concludeTurn?.();
         },
         release(agent) {
             if (agent.session && requests.get(agent.session.id)?.agent === agent)
@@ -195,13 +242,15 @@ export function registerTaskTools({ ctx, T, clusterJob, resolveRoleplaySession, 
     })), 'roleplay: task source tool');
     ctx.effect(() => ctx.tools.register(simpleTool('rp_novel_export', '导出当前世界线的完整剧情原文为 Markdown，包含压缩前历史，排除工具、管理消息和思考。默认 original 由程序完成。只有玩家明确要求重新按语义编排时才使用 organized；任务可恢复并在酒馆管理下载。', { type: 'object', properties: { mode: { type: 'string', enum: ['original', 'organized'] } }, additionalProperties: false }, async (args, exec) => ({ ok: true, jobId: (await startExportJob(await sessionOf(exec), 'novel-export', exec.agent, undefined, undefined, args.mode)).id }))), 'roleplay: novel export tool');
     ctx.effect(() => ctx.tools.register(simpleTool('rp_card_export', '将当前有效人物、世界书、规则、模板和开场完整保存为 NextTavern 原生 JSON。默认 original 复用手动转换：原生卡由程序导出；社区卡需要时由模型标注原文分类，程序完整拷贝。仅明确要求重新编排 Markdown 时用 organized。原始上传文件请使用界面的源文件导出。任务进度及文件在酒馆管理查看。', { type: 'object', properties: { mode: { type: 'string', enum: ['original', 'organized'] } }, additionalProperties: false }, async (args, exec) => ({ ok: true, jobId: (await startExportJob(await sessionOf(exec), 'card-export', exec.agent, undefined, undefined, args.mode)).id }))), 'roleplay: deterministic card export tool');
-    ctx.effect(() => ctx.tools.register(simpleTool('rp_task_submit', '按任务来源指定的 id、generation 和 result 提交结果。仅当前请求已绑定且种类唯一的任务可使用 kind 与 result。', { type: 'object', properties: { ...legacyTaskSubmitParameters.properties, ...semanticTaskSubmitParameters.properties },
-        required: ['result'], additionalProperties: false }, async (args, exec) => {
+    ctx.effect(() => ctx.tools.register(simpleTool('rp_task_submit', legacyTaskSubmitDescription, legacyTaskSubmitParameters, async (args, exec) => {
         // Capture before sessionOf's first await; a later request/registration
         // must never retarget an already dispatched result to a newer task.
         const identity = 'kind' in args ? submissionBindings.resolve(exec, args.kind) : args;
-        return { ok: true, result: await tavernTasks.submit({ session: await sessionOf(exec),
-                id: identity.id, generation: identity.generation, value: args.result }) };
+        const result = await tavernTasks.submit({ session: await sessionOf(exec),
+            id: identity.id, generation: identity.generation, value: args.result });
+        if ('kind' in identity)
+            submissionBindings.submitted(exec, identity);
+        return { ok: true, result };
     }, taskSubmissionReceipt)), 'roleplay: task submit tool');
     ctx.effect(() => ctx.tools.register(simpleTool('rp_history', '查询当前世界线的玩家输入和有效剧情正文，包含已归档旧正文。search 按玩家设置检索，省略 query 可列最近正文；search 可选 kind=agreements 召回已有的人物约定。read 的 seq 必须使用本分支 search 返回的 seq 或约定的 evidenceSeq，分页沿用 nextOffset。seq 是原生事件游标，开场也应先用 search 确认游标。角色私有模式只查询本人知情材料，search 仅本人关键词，read 用 recordId 或本人片段 seq。', { type: 'object', properties: {
             action: { type: 'string', enum: ['search', 'read'] }, query: { type: 'string' },

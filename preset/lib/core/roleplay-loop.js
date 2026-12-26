@@ -266,6 +266,8 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
         }
         return { kind: 'main', allows: name => !hidden.has(name) };
     };
+    // The PTC runtime calls registered handlers directly. Keep the explicit
+    // variant, too, so it enforces the same identity that its SDK declares.
     const legacySubmission = { description: legacyTaskSubmitDescription, parameters: legacyTaskSubmitParameters };
     ctx.on('nexttavern/project-step-tools', agent => {
         if (!agent.session)
@@ -275,11 +277,10 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
         if (!boundary && !maintenance)
             return;
         const bound = maintenance && submissionBindings.toolsFor(agent, maintenance);
-        const narrow = maintenance || boundary?.kind === 'maintenance' || boundary?.kind === 'task';
         return tool => {
             if (boundary && !boundary.allows(tool.name))
                 return;
-            if (tool.name === 'rp_task_submit' && narrow)
+            if (tool.name === 'rp_task_submit')
                 return bound?.submit ?? legacySubmission;
             if (tool.name === 'rp_task_read' && bound)
                 return bound.read;
@@ -770,8 +771,8 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
             await T.branch.put(attemptKey, { schemaVersion: 1, sessionId: session.id, turn, fingerprint, attempt, source: pending.map(j => j.id) });
             if (pending.length && attempt > 3) {
                 for (const job of pending)
-                    await tavernTasks.fail(session, job.id, '主循环多次结束但维护任务尚未提交，请重试');
-                throw new Error('酒馆维护尚未完成，检查点已保留；可在酒馆管理中重试');
+                    await tavernTasks.fail(session, job.id, '主循环多次结束但维护任务尚未提交');
+                throw new Error('酒馆维护尚未完成，检查点已保留。请按会话中的提示恢复。');
             }
             if (pending.length || preparation?.status === 'preparing') {
                 const message = taskPhaseMessage(preparation?.status === 'preparing' ? 'prepare' : 'after-story', taskInstruction(session), { turn, dispatchFingerprint: fingerprint });

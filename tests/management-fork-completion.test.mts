@@ -570,6 +570,16 @@ await test('clean branch owner retains frozen preparation across lost acknowledg
     await assert.rejects(f.api.inspectCleanBranch(f.parentId),/CLEAN_BRANCH_FAILED_INPUT_REQUIRED/)
     assert.equal(f.records.size,1,'observation grants no recovery operation and leaves the input record intact')
   }
+  {
+    const f=fixture()
+    f.parent.events[5]!.data.reason={kind:'completed'}
+    Object.assign(f.diagnostic,{startSeq:4,stop:{status:'unknown',code:'SCHEMA_STORY_BASIS_CHANGED'}})
+    const observed=await f.api.inspectCleanBranch(f.parentId)
+    assert.deepEqual(observed.completedBoundary,{turn:1,turnEndSeq:2})
+    await f.api.prepareCleanBranch({sessionId:f.parentId,operationId:observed.operationId,
+      expectedRevision:observed.revision},f.guard)
+    assert.equal(f.calls.native,1,'exclude a closed but unsettled Story from the clean fork')
+  }
   for(const failure of ['native','bootstrap','model','flush']) {
     const f=fixture(failure),before=recordSha256(f.records.get(f.parentId+'__native-input-v2-work-original'))
     const inspected=await f.api.inspectCleanBranch(f.parentId)

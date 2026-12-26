@@ -7,6 +7,7 @@ import type { RoleplayInputBinding } from './roleplay-input-preparation.js'
 export interface TaskToolExecution {
   readonly callId?:string
   readonly rootCallId?:string
+  concludeTurn?():void
   agent?: HostAgent
   signal?: AbortSignal
   deferContext?(message: TaskMessage): unknown
