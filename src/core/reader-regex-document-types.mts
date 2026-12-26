@@ -123,7 +123,8 @@ export interface ReaderRegexDocumentReadFactsV1 {
   readonly kind:'reader-regex-document-facts'
   readonly data:Omit<ReaderRegexDocumentSnapshotV1,'generation'|'readRevision'>
   readMessagePrefix?(target:Pick<ReaderRegexDocumentMessageV1,'seq'|'messageId'|'messageVersionSha256'>):ReaderMessageVariablesV1
-  current():boolean
+  /** Only ordinary message variables use the selected chat rather than the full Native cut. */
+  current(purpose?:'ordinary-message'):boolean
   /** Actual Session/Agent/Source identity, independent from a DATA revision. */
   sourceCurrent?():boolean
 }

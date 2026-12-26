@@ -227,7 +227,13 @@ export function readTavernCanonicalChatChangesV1(sessionId:string,cut:SessionHis
   const cold=!previous||previous.owner!==owner||previous.nativeCut>view.nativeCut
   return {owner,view,cold,changes:cold?[]:owner.cursor.changes(previous.nativeCut,view.nativeCut),
     position:(seq:number)=>owner.cursor.currentPosition(seq),nativeTurnEndSeq:view.nativeTurnEndSeq,
-    current:()=>owner.cut.length===cut.length}
+    current:()=>owner.cut.length===cut.length,
+    selectionCurrent(live:SessionHistoryCut<SessionEvent>,definitions:readonly SessionMessageProjection[]) {
+      // A write can be the first reader since a player message arrived.
+      // Advance the shared cursor on that live cut before comparing roots.
+      const latest=canonicalAt(sessionId,live,live.length,definitions)
+      return latest.owner===owner&&owner.cursor.sameSelection(view.nativeCut,latest.view.nativeCut)
+    }}
 }
 function clockRow(entry:CanonicalChatEntry):SelectedClockRow {
   const prior=ownedClockRows.get(entry)

@@ -5364,7 +5364,14 @@ export function createRoleplayMvuSchemaStoryCore(deps) {
                         messageVersionSha256: row.messageVersionSha256, selectedVariant: scopeFrame.messages[start + row.index].selectedVariant };
                     return { target: identity, values: prefix.read(identity, base) };
                 },
-                current: () => current() && ordinary.current?.() !== false && canonical.current(),
+                current: purpose => {
+                    if (!current() || ordinary.current?.() === false)
+                        return false;
+                    if (purpose !== 'ordinary-message')
+                        return canonical.current();
+                    const live = deps.inputState.nativeHistory?.cut?.(session) ?? sessionHistoryCut(session);
+                    return canonical.selectionCurrent(live, deps.projections());
+                },
                 sourceCurrent: () => ownerCurrent() && deps.source.frameIdentityCurrent(frame) };
         }
         if (!program)

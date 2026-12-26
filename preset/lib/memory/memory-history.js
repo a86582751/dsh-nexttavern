@@ -639,6 +639,11 @@ export function createSelectedCanonicalChatCursor(options) {
             }
             return [...latest.values()];
         },
+        // A non-chat append retains the exact immutable root. A splice, edit or
+        // reordering replaces it even when the number of messages stays the same.
+        sameSelection(from, through) {
+            return roots[from] === roots[through];
+        },
         /** Current selected DATA after atCut; retained cut views keep their own root. */
         currentPosition(seq) { return indices.get(seq); },
         currentEntries(seqs) {

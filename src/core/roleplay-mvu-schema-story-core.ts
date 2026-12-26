@@ -5367,7 +5367,12 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
             messageVersionSha256:row.messageVersionSha256,selectedVariant:scopeFrame.messages[start+row.index]!.selectedVariant}
           return {target:identity,values:prefix.read(identity,base)}
         },
-        current:()=>current()&&ordinary.current?.()!==false&&canonical.current(),
+        current:purpose=>{
+          if(!current()||ordinary.current?.()===false)return false
+          if(purpose!=='ordinary-message')return canonical.current()
+          const live=deps.inputState.nativeHistory?.cut?.<SessionEvent>(session)??sessionHistoryCut<SessionEvent>(session)
+          return canonical.selectionCurrent(live,deps.projections!())
+        },
         sourceCurrent:()=>ownerCurrent()&&deps.source.frameIdentityCurrent(frame)} satisfies ReaderRegexDocumentReadFactsV1
     }
     if(!program)return undefined
