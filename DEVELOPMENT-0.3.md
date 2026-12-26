@@ -4,13 +4,41 @@
 
 **公开发行仍为 0.3.0-rc.2。** 本页保留各阶段的实现、验收与兼容性记录。RC2 的当前安装与迁移说明见[项目首页](README.md)，发行页：[v0.3.0-rc.2](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)。
 
-**截至 2026-12-24 的开发状态。** 维护源码已对齐 DeepSeek Harness `0.3.0-rc.5`。NextTavern 仍只发行到 `0.3.0-rc.2`，其最低宿主为 `0.2.2-rc.5`。Windows x64 已验证隔离 Web 环境从公开 RC2 升级和读回，以及既有官方 Desktop 中的插件升级、激活和窗口启动。未测试新安装器或其他平台。公开 RC2 的依赖和发行记录保持不变。当前开发线的来源与修改见[第三方声明](NOTICE.md)。
+**截至 2026-12-26 的开发状态。** 维护源码已对齐 DeepSeek Harness `0.3.0-rc.5`。NextTavern 仍只发行到 `0.3.0-rc.2`，其最低宿主为 `0.2.2-rc.5`。Windows x64 已验证隔离 Web 环境从公开 RC2 升级和读回，以及既有官方 Desktop 中的插件升级、激活和窗口启动。未测试新安装器或其他平台。公开 RC2 的依赖和发行记录保持不变。当前开发线的来源与修改见[第三方声明](NOTICE.md)。
 
-**Development status as of 2026-12-24.** The maintained source is aligned with DeepSeek Harness `0.3.0-rc.5`. NextTavern remains published only at `0.3.0-rc.2`, which requires Harness `0.2.2-rc.5` or newer. On Windows x64 we upgraded an isolated Web profile from RC2 and checked the saved state. We also upgraded the plugin in an existing official Desktop installation and verified startup and plugin activation. New installers and other platforms remain untested.
+**Development status as of 2026-12-26.** The maintained source is aligned with DeepSeek Harness `0.3.0-rc.5`. NextTavern remains published only at `0.3.0-rc.2`, which requires Harness `0.2.2-rc.5` or newer. On Windows x64 we upgraded an isolated Web profile from RC2 and checked the saved state. We also upgraded the plugin in an existing official Desktop installation and verified startup and plugin activation. New installers and other platforms remain untested.
 
-**七张原卡的网页实测。** 用 Chromium 操作作者页面和输入框，每张卡完成三轮 DeepSeek Flash 真实对话，再核对重生成、前后切换、刷新及相应状态栏。六张卡在本次候选完成对话。一张重型前端卡在前一候选以鼠标建角并完成对话，升级后又核对了头像、人物页、世界书和两个分支。另有一张卡首次重生成返回的状态 JSON 无效，作者面板显示了示例值。这个分支被保留，再次重生成后状态与消息一致。面板可见本身不能证明数据正确。
+**未发布的社区预设更新。** 导入原文、库中版本和当前副本可以分别查看和导出。应用预设与启用采样分开选择。可在面板核对当前分支上一次剧情请求的条目和准备参数。独立正则的写入规则也会影响持久正文和数值提取。用五份原档的受控响应核对了连续请求、重生成、切换和导出。详见[作者手册](COMMUNITY-PRESETS.md)。
 
-**Seven original cards in Chromium.** Each card completed three live DeepSeek Flash turns. We checked the author's interface, regenerated a reply, switched both ways and reloaded the selected branch. Six cards ran on the latest candidate. On a card with an extensive creation form, we used the mouse to create the character and completed the turns on the preceding build. After upgrading we checked the avatar, character sheet, worldbook and both branches again. On another card the first regenerated reply contained invalid JSON. Its panel showed the author's sample values. We kept that branch, regenerated the reply again and confirmed that the displayed values matched the saved message.
+**Unreleased preset changes.** The imported file, library version and active copy have separate exports. Applying a preset and enabling its sampling settings are independent choices. The panel shows the selected branch’s most recent story request. Standalone source regexes can change saved replies and numerical updates. Controlled tests covered five presets across consecutive turns, regeneration, switching and export. See the [author guide](COMMUNITY-PRESETS.md).
+
+**12 月 25–26 日桌面与网页实测（开发版）。** 在 Windows x64 桌面端，用五份预设搭配九张原卡，每张完成三轮对话、重生成和双向切换。一张卡的第一轮使用 GLM，其余使用 DeepSeek Flash。随后在隔离 Web 环境用 DeepSeek Flash 完成两轮复测。最近一轮核对了 36 份选定正文和 54 次作者页面或状态栏显示，还用鼠标完成了重型前端卡的建角。
+
+遇到渠道拒绝后，我们从界面改选了已配置的 OpenAI Chat 渠道。准备好世界线后，即使刷新也能手动切入，系统不会自动重发。一次只返回推理的请求在刷新后仍可从玩家消息旁恢复。另一次变量维护失败，保留旧分支后在新分支继续。模型偶尔漏写作者要求的状态块，重生成能提供另一个版本，但不保证补齐。
+
+**Desktop and Web trials, December 25–26 (development builds).** On Windows x64 Desktop, we paired five presets with nine original cards. For each card we completed three turns, regenerated a reply and switched versions in both directions. One opening turn used GLM. All other turns and two further rounds of isolated Web trials used DeepSeek Flash. In the latest Web trial we checked 36 selected replies and 54 author interface or status views, including character creation by mouse.
+
+After a provider rejection we selected a configured OpenAI Chat connection. The button for switching to the prepared branch was still available after reload. Switching did not resend the input. We also recovered a reasoning-only response from the player’s message and continued on a new branch after a variable update failed. Regeneration offers another version when the model omits a required status block, but the model can still omit it.
+
+**分步提交。** 模型分两步提交状态和行动建议时，最后一项保存成功后可以直接结束本轮。在受控 SDK 测试中，模型调用由四次降到三次。两项一起提交时仍为两次。
+
+**Separate submissions.** When the model submits status and suggestions in separate steps, the turn can end as soon as both are saved. This reduced model calls from four to three in a controlled SDK test. Submitting both together still took two calls.
+
+**修复后台整理与作者保存的冲突。** 后台整理记忆时，登记子任务会等当前的一组数值写完，避免剧情结算到一半被打断。如果本批整理失败，尚未写入这批笔记的玩家输入不会触发一次内容相同的付费重试。作者页面保存本楼普通变量时，单独增加一条后台记录也不会使保存失效。若消息或变量已经改变，请刷新后再编辑。
+
+**Background notes and author saves.** Child registration now waits for a numerical update in the same session to finish. A new player input outside the current notes batch no longer triggers another paid attempt for that failed batch. Background entries alone no longer interrupt a Reader panel saving variables for one message. If the message or its variables have changed, reload the panel before editing.
+
+**保留准备失败的输入。** 看到「本轮主剧情请求尚未发出」时，可以在对话和酒馆中复制原来的文字。复测中，升级后打开此前模板超时的会话，刷新页面、展开和收起详情都保留了输入。手动重发后只新增一次主剧情请求。模板运行时会按实际完成时刻处理结果，主线程忙于显示页面时也能接收已按时完成的任务。超时上限不变。
+
+**Keeping unsent text.** When the app confirms the story request was never sent, you can copy the original text in Chat or Tavern. We reopened a conversation that had hit a template timeout. Reloading the page and opening or closing the error details kept the text intact. A manual retry sent one story request. Template workers now report when they finished, so delayed delivery to a busy host no longer discards a timely result. The time limits stay the same.
+
+**变量维护与用量记录。** 如果变量维护任务只能提交一次，失败后会提示玩家重新生成整条回复。DeepSeek Messages 仅在响应已结算且同时有输入、输出 token 计数时记录用量，包括工具参数错误或空回复。计数缺失或流中断时，用量仍为未知，重试策略保持不变。
+
+**Variable maintenance and usage reporting.** If a variable update only permits one submission and fails, the player is prompted to regenerate the reply. DeepSeek Messages records usage only for settled responses that include both input and output token counts, including tool-argument errors and empty replies. Missing counts or interrupted streams remain unknown, and no retry was added.
+
+**12 月 24 日七张原卡的网页实测。** 用 Chromium 操作作者页面和输入框，每张卡完成三轮 DeepSeek Flash 真实对话，再核对重生成、前后切换、刷新及相应状态栏。六张卡在本次候选完成对话。一张重型前端卡在前一候选以鼠标建角并完成对话，升级后又核对了头像、人物页、世界书和两个分支。另有一张卡首次重生成返回的状态 JSON 无效，作者面板显示了示例值。这个分支被保留，再次重生成后状态与消息一致。面板可见本身不能证明数据正确。
+
+**Seven original cards in Chromium on December 24.** Each card completed three live DeepSeek Flash turns. We checked the author's interface, regenerated a reply, switched both ways and reloaded the selected branch. Six cards ran on the latest candidate. On a card with an extensive creation form, we used the mouse to create the character and completed the turns on the preceding build. After upgrading we checked the avatar, character sheet, worldbook and both branches again. On another card the first regenerated reply contained invalid JSON. Its panel showed the author's sample values. We kept that branch, regenerated the reply again and confirmed that the displayed values matched the saved message.
 
 **会话迁移边界。** 当前维护源码只对能识别并完整校验的旧格式开放只读检查。玩家取消时不创建新代；确认仅对检查时的档案 revision 有效，源文件发生变化时必须重新检查并确认。成功迁移在同一会话目录生成新的 v4 文件并保留旧文件。旧文件是迁移时点的原件，不含新代后续进度，也不构成自动回滚。未知、损坏或语义不受支持的档案不会自动获得写入权限。迁移由程序处理，不调用模型。该边界不承诺所有历史档案都可迁入。
 
