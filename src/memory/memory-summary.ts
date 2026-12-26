@@ -36,6 +36,7 @@ export interface NativeSummaryTask<S extends SummarySession> {
   validate: (value: unknown) => unknown
   taskStage?: string
   background: boolean
+  sourceSeqs?: readonly number[]
   onResult: (job: { id?: string; actualRoute?: unknown }) => void
 }
 export interface SummaryContext<S extends SummarySession> {
@@ -161,6 +162,7 @@ async function summarize<S extends SummarySession>(ctx: SummaryContext<S>, {
   const result = await engine.nativeTask({
     session, system, user, kind: 'memory', format: background ? 'json' : 'text', maxTokens, timeoutMs, signal,
     validate: background ? validateCombined : validate, taskStage, background,
+    ...(background ? {sourceSeqs} : {}),
     onResult: job => {
       taskId = job.id
       const route = job.actualRoute as Record<string, unknown> | undefined

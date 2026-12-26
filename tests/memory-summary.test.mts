@@ -11,7 +11,9 @@ for (const sample of fixture.cases) {
   const signal = new AbortController().signal
   const execute = createMemorySummarizer({ get: () => ({ nativeTask: async spec => {
     calls++
-    const { validate, onResult, signal: forwarded, ...rest } = spec
+    const { validate, onResult, signal: forwarded, sourceSeqs, ...rest } = spec
+    assert.deepEqual(sourceSeqs, sample.input.background ? sample.input.sourceSeqs : undefined,
+      'only background notes bind their task to this exact evidence batch')
     const request = { ...rest, signalForwarded: forwarded === signal }
     if (sample.input.appendDelta) {
       // Append instructions now describe only the material the writer adds.
