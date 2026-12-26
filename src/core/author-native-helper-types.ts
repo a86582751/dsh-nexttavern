@@ -194,6 +194,7 @@ export interface AuthorNativeHelperFrameOptionsV1 {
   current():boolean
   failed?(code:string):void
 }
+export type AuthorNativeEventRealm='helper'|'reader'
 /** Ephemeral delivery for the currently attached native realms. */
 export interface AuthorNativeSessionEventRoute {
   register(deliver:(event:string,args:readonly unknown[],requested?:boolean,operationId?:string)=>Promise<readonly unknown[]|void>,current:()=>boolean,
@@ -205,12 +206,13 @@ export interface AuthorNativeSessionEventRoute {
         graph:import('./author-native-mvu-hook-graph.js').AuthorNativeMvuHookGraphV1)
         :Promise<import('./author-native-mvu-hook-graph.js').AuthorNativeMvuHookGraphV1>;
       captureLibraryReads():Promise<readonly AuthorNativeLibraryReadV1[]>;
-      retireFilters(generationId:string,ids:readonly string[]):void;cancel(operationId:string):void}):{
+      retireFilters(generationId:string,ids:readonly string[]):void;cancel(operationId:string):void},
+    realm?:AuthorNativeEventRealm):{
     emit(event:string,args:readonly unknown[],excludeSelf?:boolean):Promise<void>
     transform(event:string,args:readonly unknown[],operationId?:string):Promise<readonly unknown[]>
     dispose():void
   }
-  emit(event:string,args:readonly unknown[]):Promise<void>
+  emit(event:string,args:readonly unknown[],audience?:AuthorNativeEventRealm):Promise<void>
   transform(event:string,args:readonly unknown[],operationId?:string):Promise<readonly unknown[]>
   captureMvuTrialHooks():Promise<import('../ui/author-native-mvu-trial.js').AuthorNativeMvuTrialHooksV1>
   invokeGenerationFilter(descriptor:AuthorNativeGenerationFilterV1,operationId:string,consumer:'scan'|'chat'):Promise<boolean>

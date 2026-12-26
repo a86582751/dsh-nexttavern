@@ -29,6 +29,20 @@ import type {AuthorNativeHelperSnapshotV1,AuthorNativeHelperRealmBindingV1,Autho
   AuthorNativeSelfScriptV1} from '../core/author-native-helper-types.js'
 import type {AuthorNativeMvuHookRequest,AuthorNativeMvuHookDiagnostic} from '../core/author-native-mvu-hook-types.js'
 
+/** Both serialized guests address only their own frame's notification handles. */
+export function installAuthorToastr(realm:{toastr?:unknown},send:(data:object)=>void,current:()=>boolean):void {
+  if(realm.toastr!=null)return
+  let nextId=0
+  const notify=(level:string)=>(message:unknown,title?:unknown)=>{
+    if(!current())return
+    const id=++nextId
+    send({op:'toast',id,level,title:String(title??'').slice(0,200),message:String(message??'').slice(0,2000)})
+    return id
+  }
+  const remove=(id?:number)=>{if(current())send({op:'toast-remove',id})}
+  realm.toastr={info:notify('info'),success:notify('success'),warning:notify('warning'),error:notify('error'),clear:remove,remove}
+}
+
 /** Serialized into the child before unmodified Source scripts. All asynchronous
  * code in this window shares one principal; script locations are DATA only. */
 export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1,initialReadScope:string,
@@ -47,7 +61,8 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
   createCommands?:typeof createAuthorNativeCommandLanguageV1,
   createTrialEvents?:typeof createAuthorNativeMvuTrialEvents,
   hookEvents:typeof AUTHOR_NATIVE_MVU_HOOK_EVENTS=AUTHOR_NATIVE_MVU_HOOK_EVENTS,
-  helperVersion?:string,legacyLorebookEntries?:typeof legacyLorebookEntriesV1,initialPort?:MessagePort):void {
+  helperVersion?:string,legacyLorebookEntries?:typeof legacyLorebookEntriesV1,
+  installToastr?:typeof installAuthorToastr,initialPort?:MessagePort):void {
   parent.dispatchEvent(new CustomEvent('nexttavern-author-realm-ready',{detail:window.frameElement}))
   const realm=window as any,clone=(value:any)=>value===undefined?undefined:structuredClone(value)
   let snapshot=initial,scope=initialReadScope,active=true,sequence=0,sourceLoaded=false
@@ -200,10 +215,11 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     const current=message?clone(message.current)
       :['global','character','preset','extension'].includes(type)?clone(sharedCapture(options).values):variables(options)
     const replaceNumerical=type==='chat'?captureChatVariableReplacement()
-      :message?captureMessageVariableReplacement(message.message,message.previous):undefined
+      :message?captureMessageVariableReplacement(message):undefined
     return {variables:current,commit:(next:any)=>{
       const nextVariables=message?.forTarget?message.forTarget(next):next
-      return replaceNumerical?.(nextVariables)||writeVariables('mutate-author-namespace',{nextVariables,...selector?{selector}:{}},readScope)
+      return replaceNumerical?.(nextVariables)
+        ||writeVariables('mutate-author-namespace',{nextVariables,...selector?{selector}:{}},readScope)
     }}
   },()=>realm._)
   function report(error:unknown):void {
@@ -515,11 +531,11 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     const target=presetTarget(name),revision=library().revision
     return managePreset({kind:'replace',target,data},revision)
   }
-  const updatePreset=async(name:string,updater:Function)=>{
+  const updatePreset=async(name:string,updater:Function,explicitSettings?:readonly string[])=>{
     await presetBarrier
     const target=presetTarget(name),revision=library().revision,value=readPreset(name)
     const next=await updater(value)
-    const result=await managePreset({kind:'replace',target,data:next},revision)
+    const result=await managePreset({kind:'replace',target,data:next,...explicitSettings?.length?{explicitSettings}:{}},revision)
     return clone(result.data)
   }
   const presetRegexes=(options:any)=>{
@@ -664,11 +680,14 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     renamePreset:async(name:string,newName:string)=>(await presetCommand(()=>({kind:'rename',name,newName,
       presetId:savedPreset(name)?.presetId??null}))).value,
     replacePreset:async(name:string,data:any)=>{await replacePreset(name,data)},
-    updatePresetWith:updatePreset,
-    setPreset:(name:string,data:any)=>updatePreset(name,(current:any)=>({
-      prompts:data.prompts??current.prompts,prompts_unused:data.prompts_unused??current.prompts_unused,
-      settings:realm._.defaultsDeep({},clone(data.settings??{}),current.settings),
-      extensions:realm._.defaultsDeep({},clone(data.extensions??{}),current.extensions)})),
+    updatePresetWith:(name:string,updater:Function)=>updatePreset(name,updater),
+    setPreset:(name:string,data:any)=>{
+      const settings=clone(data.settings??{}),keys=Object.keys(settings).filter(key=>settings[key]!==undefined)
+      return updatePreset(name,(current:any)=>({
+        prompts:data.prompts??current.prompts,prompts_unused:data.prompts_unused??current.prompts_unused,
+        settings:realm._.defaultsDeep({},settings,current.settings),
+        extensions:realm._.defaultsDeep({},clone(data.extensions??{}),current.extensions)}),keys)
+    },
     isCharacterTavernRegexesEnabled:()=>messageData().isCharacterTavernRegexesEnabled(),
     getTavernRegexes:readRegexes,
     replaceTavernRegexes:async(rules:any[],options:any)=>{
@@ -879,7 +898,7 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
     getComposer:()=>request('composer',{action:'get'}),setComposer:(value:string)=>request('composer',{action:'set',value})}
   const {captureChatVariableReplacement,captureMessageVariableReplacement,projectMessageVariables,awaitMessageVariableWrites,
     ...mvu}=createMvu({snapshot:()=>snapshot,readScope:()=>scope,variables,
-    selectMessage:(id,forWrite)=>messageData().selectMessage(id,forWrite),
+    messageData,current:()=>active,
     parse:(message,oldData)=>request('parse-mvu-message',{message,oldData,trialId:crypto.randomUUID()}),
     replace:async(value,readScope)=>{
       const result=await writeVariables('numerical-replace',value,readScope),readBasis=repliesWithSnapshot.get(result)
@@ -917,17 +936,7 @@ export function authorNativeHelperBootstrap(initial:AuthorNativeHelperSnapshotV1
       element.textContent=library.javascript
       document.head.appendChild(element)
     }
-    if(realm.toastr==null){
-      let nextId=0
-      const notify=(level:string)=>(message:unknown,title?:unknown)=>{
-        if(!active)return
-        const id=++nextId
-        send({op:'toast',id,level,title:String(title??'').slice(0,200),message:String(message??'').slice(0,2000)})
-        return id
-      }
-      const remove=(id?:number)=>{if(active)send({op:'toast-remove',id})}
-      realm.toastr={info:notify('info'),success:notify('success'),warning:notify('warning'),error:notify('error'),clear:remove,remove}
-    }
+    installToastr?.(realm,send,()=>active)
     for(const source of scripts){
       if(!active)return
       const url=URL.createObjectURL(new Blob([source.javascript],{type:'text/javascript'}));sourceUrls.push(url)
@@ -1277,18 +1286,19 @@ export function authorNativeHelperHtml(program:AuthorNativeProgramV1,binding:Aut
     +characterArgument+',('+createAuthorNativeGenerationApi.toString()+'),('
     +createAuthorNativeCommandLanguageV1.toString()+'),('+createAuthorNativeMvuTrialEvents.toString()+'),'
     +json(AUTHOR_NATIVE_MVU_HOOK_EVENTS)+','+json(AUTHOR_NATIVE_HELPER_COMPAT_VERSION)
-    +',('+legacyLorebookEntriesV1.toString()+')'+bootstrapEnd+'</script>'
+    +',('+legacyLorebookEntriesV1.toString()+'),('+installAuthorToastr.toString()+')'+bootstrapEnd+'</script>'
 }
 
 // A pending opening can mount its whole session inside an invisible element.
 // Only the layout belongs to the visible document. Handles and timers stay
-// with the helper that created them, even if other helpers reuse the same IDs.
+// with the originating frame, even if other frames reuse the same IDs.
 const authorToastRegions=new WeakMap<Document,HTMLDivElement>()
 const authorToastColors=new Map([['success','#17633f'],['info','#23577b'],['warning','#80541d'],['error','#942f3a']])
-function createAuthorToasts(doc:Document){
+export function createAuthorToasts(doc:Document){
   const view=doc.defaultView!
   const notices=new Map<number,{node:HTMLDivElement;timer:number}>()
-  function remove(id:number){
+  function remove(id?:number):void {
+    if(id===undefined)return clear()
     const notice=notices.get(id)
     if(!notice)return
     view.clearTimeout(notice.timer)
@@ -1402,7 +1412,7 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
         const result=await control('library-reads',{}) as {libraryReads:readonly AuthorNativeLibraryReadV1[]}
         return result.libraryReads
       },retireFilters:(operationId,ids)=>send({op:'generation-release-filters',operationId,ids}),
-      cancel:operationId=>send({op:'generation-cancel',operationId})})
+      cancel:operationId=>send({op:'generation-cancel',operationId})},'helper')
     }
     else if(data.op==='source-ready'){
       ready=true;resolveStarted()
@@ -1410,10 +1420,7 @@ export function createAuthorNativeHelperFrame(outer:HTMLElement,program:AuthorNa
       send({op:'layout-config',revision:layoutRevision,config:layoutConfig()})}
     else if(data.op==='source-error'){reportFailure(data.code,'story-paused');rejectStarted(Error(data.code));options.failed?.(data.code)}
     else if(data.op==='toast')(toasts??=createAuthorToasts(outer.ownerDocument)).show(data)
-    else if(data.op==='toast-remove'){
-      if(data.id===undefined)toasts?.clear()
-      else toasts?.remove(data.id)
-    }
+    else if(data.op==='toast-remove')toasts?.remove(data.id)
     else if(data.op==='layout-height'){
       if(data.revision!==layoutRevision){send({op:'layout-height-ack',id:data.id,error:'AUTHOR_NATIVE_LAYOUT_SUPERSEDED'});return}
       if(frame)frame.style.height=`${Math.ceil(data.height)}px`

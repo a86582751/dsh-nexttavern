@@ -107,14 +107,17 @@ export interface AuthorBrowserAttachmentV3 extends AuthorLibraryDeliveryV1 {
   readonly encoding:'author-native-helper-attachment-v1'
   readonly binding:AuthorNativeBindingV1
   readonly program:AuthorNativeProgramV1
-  readonly snapshot:AuthorNativeHelperSnapshotV1
+  readonly snapshot:AuthorBrowserSnapshot
   readonly parentOrigins:Readonly<Record<string,string>>
   readonly authorScene?:import('./author-native-helper-types.js').AuthorNativeSceneV1
   readonly sceneTopOffsets?:Readonly<Record<number,readonly number[]>>
   readonly presetLibrary?:CommunityAuthorPresetCatalogV1
 }
 export type AuthorBrowserAttachment=AuthorBrowserAttachmentV3
-export type AuthorBrowserSnapshot=AuthorNativeHelperSnapshotV1
+export type AuthorBrowserSnapshot=AuthorNativeHelperSnapshotV1&{
+  /** Order deliveries within one read basis without expiring in-flight author writes. */
+  readonly presentationRevision?:number
+}
 type AvatarPaths=NonNullable<AuthorBrowserSnapshot['avatarPaths']>
 type Formatter=NonNullable<AuthorBrowserSnapshot['formatter']>
 type MacroSnapshot=Formatter['macros']

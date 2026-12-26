@@ -1,5 +1,6 @@
 import {AUTHOR_NATIVE_MVU_HOOK_EVENTS} from '../core/author-native-mvu-hook-types.js'
 import type {AuthorNativeSnapshotDataV1} from '../core/author-native-helper-types.js'
+import type {createAuthorNativeMessageVariables} from '../core/author-native-message-variables.js'
 import type {MvuPlayerEditExpected,MvuMessageTargetV1,MvuPlayerEditResponse}
   from '../core/roleplay-mvu-player-types.js'
 import type {MvuJsonObject} from '../core/tavern-mvu-initvar.js'
@@ -10,6 +11,7 @@ export type AuthorNativeMvuWriteV1 = {
 } & ({readonly action:'replace-envelope';readonly envelope:MvuJsonObject}
     |{readonly action:'replace-values';readonly values:MvuJsonObject})
 type Message = AuthorNativeSnapshotDataV1['messages'][number]
+type MessageData = ReturnType<typeof createAuthorNativeMessageVariables>
 interface MvuReadBasis {
   readonly readScope:string
   readonly numerical:AuthorNativeSnapshotDataV1['numerical']
@@ -31,7 +33,8 @@ interface MessageDraft {
  * The numerical owner publishes the complete replacement at that read cut. */
 export function createAuthorNativeMvuApi(options:{
   snapshot():AuthorNativeSnapshotDataV1
-  selectMessage(id:number|'latest'|undefined,forWrite:boolean):Message|undefined
+  messageData():MessageData
+  current():boolean
   readScope():string
   variables(options:unknown):unknown
   messageDrafts?:boolean
@@ -49,7 +52,7 @@ export function createAuthorNativeMvuApi(options:{
       return {key:'chat',scope:'chat' as const,target:undefined}
     }
     if(type!=='message')throw Error('AUTHOR_NATIVE_MVU_REPLACEMENT_UNSUPPORTED')
-    const row=options.selectMessage(input.message_id,forWrite)
+    const row=options.messageData().selectMessage(input.message_id,forWrite)
     if(!row)throw Error('AUTHOR_NATIVE_MVU_MESSAGE_UNAVAILABLE')
     const target=targetForMessage(row)
     return {key:JSON.stringify([row.ownerSessionId,row.nativeSeq,row.messageId,row.messageVersionSha256]),
@@ -73,15 +76,7 @@ export function createAuthorNativeMvuApi(options:{
     retained.set(data as object,basis)
     return data
   }
-  const same=(left:unknown,right:unknown):boolean=>{
-    if(left===right)return true
-    if(!left||!right||typeof left!=='object'||typeof right!=='object')return false
-    if(Array.isArray(left)!==Array.isArray(right))return false
-    const record=left as Record<string,unknown>,other=right as Record<string,unknown>
-    const keys=Object.keys(record).filter(key=>record[key]!==undefined)
-    return keys.length===Object.keys(other).filter(key=>other[key]!==undefined).length
-      &&keys.every(key=>Object.hasOwn(other,key)&&same(record[key],other[key]))
-  }
+  const same=(left:unknown,right:unknown,omit?:string)=>options.messageData().sameJson(left,right,omit)
   const publish=async(operation:AuthorNativeMvuWriteV1,readScope:string):Promise<MvuRealmWriteReply>=>{
     const result=await options.replace(operation,readScope)
     if(!result.ok||result.operation?.outcome==='refused'||result.operation?.outcome==='unknown')
@@ -168,23 +163,25 @@ export function createAuthorNativeMvuApi(options:{
       return (next:MvuJsonObject):false|Promise<void>=>same(previousStatData,next.stat_data)
         ?false:replaceAtBasis(next,{scope:'chat'},basis)
     },
-    /** The current schema floor uses its numeric owner. Keep ordinary or mixed
-     * updates on their original path to avoid duplicating message fields in chat. */
-    captureMessageVariableReplacement(message:Message|undefined,previous:MvuJsonObject) {
+    /** Echoes of existing variables do not need the ordinary outbox. The
+     * current numerical draft still owns its in-flight acknowledgement. */
+    captureMessageVariableReplacement({message,previous,canEcho}:ReturnType<MessageData['captureUpdate']>) {
       const numerical=options.snapshot().numerical,target=message&&targetForMessage(message)
-      if(numerical.kind!=='schema-ready'||!target||!same(target,numerical.currentMessageCarrier))return
+      const editable=numerical.kind==='schema-ready'&&target&&same(target,numerical.currentMessageCarrier)
+      if(!editable&&!canEcho)return
       const readScope=options.readScope(),prior=draftForTarget(target),priorRevision=prior?.revision
       return (next:MvuJsonObject):false|Promise<void>=>{
         const values=next.stat_data
-        if(!values||typeof values!=='object'||Array.isArray(values))return false
-        const {stat_data:_old,...ordinary}=previous,{stat_data:_new,...nextOrdinary}=next
-        if(!same(ordinary,nextOrdinary))return false
+        if(!editable||!values||typeof values!=='object'||Array.isArray(values)) {
+          return canEcho&&options.current()&&options.readScope()===readScope&&same(previous,next)?Promise.resolve():false
+        }
+        if(!same(previous,next,'stat_data'))return false
         const pending=draftForTarget(target)
         if(pending!==prior||pending?.revision!==priorRevision||options.readScope()!==readScope||pending&&!draftBasis(pending))
           throw Error('AUTHOR_NATIVE_READ_BASIS_CHANGED')
-        if(same(previous.stat_data,values))return pending?.tail??false
+        if(same(previous.stat_data,values))return pending?.tail??(canEcho&&options.current()?Promise.resolve():false)
         if(options.messageDrafts===false)return save({action:'replace-values',values,expected:numerical.expected,target},readScope)
-        if(pending&&same(pending.values,values))return pending.tail
+        if(pending&&previous.stat_data!==pending.values&&same(pending.values,values))return pending.tail
         return queueMessageValues(target,{numerical,readScope},values)
       }
     },

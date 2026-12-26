@@ -151,7 +151,7 @@ export function createAuthorNativeMessageVariables(
   }
   const object=(value:unknown):value is Record<string,unknown>=>
     value!==null&&typeof value==='object'&&!Array.isArray(value)
-  const sameJson=(left:unknown,right:unknown):boolean=>{
+  const sameJson=(left:unknown,right:unknown,omit?:string):boolean=>{
     if(left===right)return true
     if(left===null||right===null||typeof left!=='object'||typeof right!=='object')return false
     if(Array.isArray(left)!==Array.isArray(right))return false
@@ -162,13 +162,14 @@ export function createAuthorNativeMessageVariables(
       return true
     }
     const leftObj=left as Record<string,unknown>,rightObj=right as Record<string,unknown>
-    const leftKeys=Object.keys(leftObj).filter(name=>leftObj[name]!==undefined)
-    const rightKeys=Object.keys(rightObj).filter(name=>rightObj[name]!==undefined)
-    if(leftKeys.length!==rightKeys.length)return false
-    for(const name of leftKeys){
-      if(!Object.hasOwn(rightObj,name)||rightObj[name]===undefined||!sameJson(leftObj[name],rightObj[name]))return false
+    let count=0
+    for(const key of Object.keys(leftObj)){
+      if(key===omit||leftObj[key]===undefined)continue
+      if(!Object.hasOwn(rightObj,key)||!sameJson(leftObj[key],rightObj[key]))return false
+      count++
     }
-    return true
+    for(const key of Object.keys(rightObj))if(key!==omit&&rightObj[key]!==undefined)count--
+    return count===0
   }
   // Echoing the visible floor or busy projection is not a numerical edit.
   // Keep the physical target's value (including absence) on ordinary writes.
@@ -181,14 +182,17 @@ export function createAuthorNativeMessageVariables(
     return ordinary
   }
   const captureUpdate=(selector:MessageSelector,project:(message:PromptCapturedMessageV1|undefined,values:MvuJsonObject)=>MvuJsonObject)=>{
-    const {message,values}=resolve(selector,true),previous=project(message,values)
+    const {message,capture,values}=resolve(selector,true),previous=project(message,values)
     // Only the updater's input follows getVariables. The write basis and
     // numerical authority always belong to the actual replaceVariables target.
     const read=selectMessage(selector.message_id)
     const current=read!==message?project(read,forMessage(read).values):projectBusyTail(read?.messageId,previous)
     const forTarget=current===previous?undefined
       :(next:MvuJsonObject)=>restoreTargetData(next,current.stat_data,previous.stat_data)
-    return {message,previous,current,forTarget}
+    // A published stat_data does not prove that the ordinary message container
+    // exists. Its first write is observable in swipes and after a fork.
+    const canEcho=current===previous&&capture!.exists
+    return {message,previous,current,forTarget,canEcho}
   }
   /** Raw SillyTavern chat edits are drafts. Save through the same captured
    * message operations as Tavern Helper, so switching an opening uses its
@@ -479,7 +483,7 @@ export function createAuthorNativeMessageVariables(
       throw Error('AUTHOR_NATIVE_CREATE_CHAT_MESSAGES_OPTIONS_UNSUPPORTED')
     return {index:0,kind:'create-user-message' as const,text:row.message,data:(row.data??{}) as MvuJsonObject,readRevision}
   }
-  return {selectMessage,resolve,captureUpdate,forMessage,projectBusyTail,swipeData,chatMessage,
+  return {selectMessage,resolve,captureUpdate,sameJson,forMessage,projectBusyTail,swipeData,chatMessage,
     contextChatMessage,contextChatDraft,contextView,tavernFacade,
     isCharacterTavernRegexesEnabled,substitudeMacros,planSetChatMessages,legacySetChatMessage,planCreateChatMessages}
 }

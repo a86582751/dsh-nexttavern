@@ -122,7 +122,7 @@ function authorSceneTopOffsetsV1(program:AuthorNativeProgramV1):Readonly<Record<
 export interface AuthorBrowserCapturedFactsV3 {
   readonly characterLibrary?:AuthorCharacterLibraryPacketV1
   readonly program:AuthorNativeProgramV1
-  readonly data:Omit<AuthorBrowserSnapshot,'generation'|'readRevision'>
+  readonly data:Omit<AuthorBrowserSnapshot,'generation'|'readRevision'|'presentationRevision'>
   readonly resources?:AuthorScriptResourceReaderV1
   readonly worldbook?:AuthorNamedWorldbookData
   current():boolean
@@ -297,20 +297,21 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
       data.worldbook?.dataSha256,data.personas?.dataSha256,data.readonlyPreset?.fingerprint,data.templateEjs,
       data.messages[0]?.variants?.setSha256,numerical.kind,numerical.canEdit,
       'editBlockCode' in numerical?numerical.editBlockCode:'code' in numerical?numerical.code:undefined])
-    const previous=value.lastSnapshot
+    // Ordinary chat successors reuse captured Source metadata. For this same
+    // Source, keep a newer button/info publication already acknowledged here.
+    const previous=value.lastSnapshot,priorButtons=previous?.scriptButtons
+    const buttons=priorButtons&&data.scriptButtons?.sourceSha256===priorButtons.sourceSha256
+      &&data.scriptButtons.revision<=priorButtons.revision?priorButtons:data.scriptButtons
     if(previous&&value.snapshotIdentity===identity
       &&previous.avatarPaths?.user===data.avatarPaths?.user
       &&previous.avatarPaths?.character===data.avatarPaths?.character) {
       const mvuMetadata=(context:typeof data.context)=>
         JSON.stringify([context?.extensionSettings,context?.nextTavernMvuAnalysis])
-      const buttons=data.scriptButtons,priorButtons=previous.scriptButtons
-      const buttonsUnchanged=buttons===priorButtons||buttons?.sourceSha256===priorButtons?.sourceSha256
-        &&buttons?.revision===priorButtons?.revision
       const regexes=data.tavernRegexes,priorRegexes=previous.tavernRegexes,
         character=regexes?.character,priorCharacter=priorRegexes?.character,
         regexesUnchanged=regexes?.global===priorRegexes?.global&&character?.rules===priorCharacter?.rules
           &&character?.metadata?.registration.sha256===priorCharacter?.metadata?.registration.sha256
-      if(buttonsUnchanged&&regexesUnchanged&&previous.formatter===data.formatter
+      if(buttons===priorButtons&&regexesUnchanged&&previous.formatter===data.formatter
         &&mvuMetadata(previous.context)===mvuMetadata(data.context))return previous
       // Source metadata and model settings can change while these realms keep
       // the same captured numerical and ordinary write basis.
@@ -320,9 +321,11 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         if(metadata===undefined)delete context[key]
         else context[key]=metadata
       }
-      return value.lastSnapshot={...previous,context,scriptButtons:buttons,formatter:data.formatter,tavernRegexes:regexes}
+      return value.lastSnapshot={...previous,context,scriptButtons:buttons,formatter:data.formatter,tavernRegexes:regexes,
+        presentationRevision:(previous.presentationRevision??0)+1}
     }
     const snapshot={...data,generation:value.binding.generation,readRevision:++value.readRevision}
+    if(buttons!==data.scriptButtons)snapshot.scriptButtons=buttons
     value.snapshotIdentity=identity
     value.lastSnapshot=snapshot
     return snapshot
@@ -742,8 +745,10 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
         &&request.expectedSourceSha256===basis.sourceSha256
       const accepted=followsOwnWrite?{...request,expectedRevision:basis.revision}:request
       const result=await deps.mutateScriptButtons(session.id,value.program,realm,accepted,sourceCurrent,signal)
-      const refreshed=sourceCurrent()&&value.lastSnapshot
-        ?value.lastSnapshot={...value.lastSnapshot,scriptButtons:result.buttons}:undefined
+      const previous=value.lastSnapshot
+      const refreshed=sourceCurrent()&&previous
+        ?value.lastSnapshot={...previous,scriptButtons:result.buttons,presentationRevision:(previous.presentationRevision??0)+1}
+        :undefined
       if(refreshed){
         (value.buttonPredecessors??=new Map()).set(realm.realmId,request.operationId)
         value.lastButtonPublication={sourceSha256:result.buttons.sourceSha256,revision:result.buttons.revision}

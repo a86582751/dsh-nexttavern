@@ -34,7 +34,8 @@ import type {ReaderOpeningVariantResultV1} from '../core/reader-regex-document-t
 import type {AuthorScriptResourceRequestV1} from '../core/roleplay-author-script-resources.js';
 import type {MvuJsonObject} from '../core/tavern-mvu-initvar.js';
 import type {AuthorMessageBodyRequestV1} from '../core/roleplay-author-message-edit-types.js';
-import {createAuthorBrowserOrdinaryPendingStore,sameOrdinarySource} from './author-browser-ordinary-pending.js';
+import {createAuthorBrowserOrdinaryPendingStore,createMessageInitializations,sameOrdinarySource}
+    from './author-browser-ordinary-pending.js';
 import {createAuthorNativeMessageVariables} from '../core/author-native-message-variables.js';
 import {continuePreparedOpening,createAuthorNativeSessionEventRouter,openingNavigationIntent} from './author-native-session-events.js';
 import type {StartPendingOpeningSource} from './pending-opening-source-host.js';
@@ -212,6 +213,9 @@ export function createReaderAuthorBrowserTransport(send:AuthorBrowserTransport=a
 const sameBinding=(a:AuthorNativeBindingV1|undefined,b:AuthorNativeBindingV1)=>
     a?.generation===b.generation&&a.browserSessionId===b.browserSessionId;
 type Snapshot=AuthorBrowserSnapshot;
+// Script buttons and MVU settings can change without invalidating the chat read.
+const compareSnapshots=(a:Snapshot,b:Snapshot)=>a.readRevision-b.readRevision
+    ||(a.presentationRevision??0)-(b.presentationRevision??0);
 type Read=AuthorNativeNamespaceRequestV1['read'];
 interface NativeRealm extends AuthorNativeRealmV1 {
     resource:AuthorNativeHelperResourceV1;
@@ -446,6 +450,9 @@ export function createAuthorBrowserSession(options:{
         if(!current()||owner!==expectedOwner)return;
         canonicalRevision++;
         if(snapshot){
+            // The catalog and the chat advance independently. A slower HTTP
+            // reply still owns its result, but cannot retire a later chat view.
+            if(captured?.generation===snapshot.generation&&compareSnapshots(snapshot,captured)<0)return;
             if(snapshot.readRevision!==captured?.readRevision||snapshot.generation!==captured.generation){
                 activeGenerationScope='';activeFilter=undefined;
             }
@@ -471,6 +478,21 @@ export function createAuthorBrowserSession(options:{
         presetLibrary=catalog;
         for(const row of realms.values())row.controller?.updatePresetLibrary?.(catalog);
         scheduleLibraryAcknowledgement();
+    }
+    function recordPresetSuccess(envelope:AuthorBrowserPresetPendingV1,reply:Extract<AuthorBrowserReply,{kind:'preset-managed'}>,
+        defer:boolean) {
+        const command=envelope.operation.command;
+        const loaded=command.kind==='load'&&reply.result.value===true&&command.presetId===reply.catalog.loaded?.presetId
+            ?command.presetId:null;
+        const first=store.recordPreset(envelope,reply.result,undefined,defer&&loaded?'defer-load':undefined);
+        return first?loaded:null;
+    }
+    function announcePresetLoad(id:string|null) {
+        const loaded=presetLibrary?.loaded;
+        if(!id||loaded?.presetId!==id||!hasFrame())return;
+        // The initiating Helper awaits its own reply in presetBarrier. Queue
+        // delivery after publication without making the ACK wait on listeners.
+        dispatch(AUTHOR_NATIVE_EVENTS_V1.PRESET_CHANGED,[{apiId:'openai',name:loaded.name}]);
     }
     function publishCharacterLibrary(packet:AuthorCharacterLibraryPacketV1|undefined) {
         if(!packet||characterLibrary?.epoch===packet.epoch)return;
@@ -547,6 +569,7 @@ export function createAuthorBrowserSession(options:{
         })();
     }
     function createHost(expectedOwner:object,target:AuthorNativeBindingV1,program:AuthorNativeProgramV1):AuthorNativeHelperHostV1 {
+        const messageWrite=createMessageInitializations<Awaited<ReturnType<typeof transport>>>();
         // SillyTavern saves an opening in place. Here an activation forks the
         // current book, so let the originating action finish editing it first.
         const activations=new Set<{scope:string|undefined}>();
@@ -732,10 +755,17 @@ export function createAuthorBrowserSession(options:{
                     })();
                     return {value:{kind:'refused',operationId:result.operationId,code:result.code}};
                 }
-                const warning=record(()=>store.recordPreset(envelope,result.result));
-                publishPresetLibrary(result.catalog);adopt(result.snapshot,expectedOwner);
+                let loaded:string|null=null;
+                const live=current()&&owner===expectedOwner;
+                const warning=record(()=>{loaded=recordPresetSuccess(envelope,result,!live);});
+                // Realms share this binding's catalog, but their HTTP replies
+                // can arrive out of order. Only the outcome survives a stale reply.
+                if(live&&result.catalog.revision>=presetLibrary.revision){
+                    publishPresetLibrary(result.catalog);adopt(result.snapshot,expectedOwner);
+                    announcePresetLoad(loaded);
+                }
                 notify({kind:ready?'ready':'starting',code:warning});
-                return {...response(result.result,row.realmId),presetLibrary:result.catalog};
+                return {...response(result.result,row.realmId),presetLibrary:live?presetLibrary:result.catalog};
             }
             if(request.operation==='replace-script-buttons'||request.operation==='replace-script-info'){
                 sourceWorkStarted?.();
@@ -866,8 +896,18 @@ export function createAuthorBrowserSession(options:{
                 const self=(basis.snapshot.context?.realmScripts as Readonly<Record<string,AuthorNativeSelfScriptV1>>|undefined)?.[row.realmId];
                 const shared=data.selector&&['global','character','preset','extension'].includes(data.selector.type)
                     ?authorSharedScopeCaptureV1(basis.snapshot.sharedScopes,data.selector):undefined;
-                const capture=data.selector?.type==='script'?self?.ordinary:data.selector?.type==='message'?createAuthorNativeMessageVariables(basis.snapshot)
-                    .resolve(data.selector,true).capture!:basis.snapshot.ordinaryChat;
+                const message=data.selector?.type==='message'
+                    ?messageWrite(basis.snapshot,request.readScope!,data.selector,data.nextVariables):undefined;
+                const capture=data.selector?.type==='script'?self?.ordinary:message?.capture??basis.snapshot.ordinaryChat;
+                if(message?.waiting){
+                    sourceWorkStarted?.('read');
+                    const result=await message.waiting;
+                    if(!current()||owner!==expectedOwner||_signal.aborted)throw Error('AUTHOR_NATIVE_BINDING_REVOKED');
+                    if(result.kind!=='author-namespace-mutated')throw Error('AUTHOR_CHAT_WRITE_ACK_UNKNOWN');
+                    if(!result.snapshot||result.snapshot!==captured||!('namespace' in result.reply.root))
+                        throw Error('AUTHOR_NATIVE_READ_BASIS_CHANGED');
+                    return response({kind:'no-update',root:result.reply.root},row.realmId);
+                }
                 if(!capture)throw Error('AUTHOR_NATIVE_SCRIPT_ADDRESS_UNAVAILABLE');
                 const cause=authorNativeNamespaceCauseV1(program.programSha256,row),
                     operation:AuthorOrdinaryNamespaceOperationV1=shared?{kind:'shared-scope',
@@ -879,9 +919,11 @@ export function createAuthorBrowserSession(options:{
                 notify({kind:'pending'});
                 let result:Extract<AuthorBrowserReply,{kind:'author-namespace-mutated'}>;
                 try{
-                    const reply=await transport({action:'mutate-author-namespace',binding:target,request:{
+                    const pending=transport({action:'mutate-author-namespace',binding:target,request:{
                         realmId:row.realmId,operationId:request.operationId,read:basis.read,nextVariables:data.nextVariables,
                         ...data.selector?{selector:data.selector}:{}}});
+                    message?.track?.(pending);
+                    const reply=await pending;
                     if(reply.kind!=='author-namespace-mutated')throw Error('AUTHOR_CHAT_WRITE_ACK_UNKNOWN');result=reply;
                 }catch(error){
                     const code=error instanceof Error?error.message:'AUTHOR_CHAT_WRITE_ACK_UNKNOWN';
@@ -1262,8 +1304,12 @@ export function createAuthorBrowserSession(options:{
             notify({kind:'inactive',code:reply.code});return;
         }
         if(reply.kind!=='attached')throw Error('BROWSER_ATTACHMENT_UNAVAILABLE');
-        let attachment:AuthorBrowserAttachment=reply.attachment;
-        for(const envelope of store.readPresets(options.sessionId).filter(row=>row.state!=='terminal')){
+        let attachment:AuthorBrowserAttachment=reply.attachment,recoveredLoads:Set<string>|undefined;
+        for(const envelope of store.readPresets(options.sessionId)){
+            if(envelope.state==='terminal'){
+                if(envelope.pendingChange)(recoveredLoads??=new Set()).add(envelope.operation.operationId);
+                continue;
+            }
             const realm=attachment.program.realms.find(row=>row.realmId===envelope.operation.origin.realmId
                 &&row.groupId===envelope.operation.origin.groupId);
             if(!realm)throw Error('AUTHOR_NATIVE_PRESET_RECOVERY_REALM_UNAVAILABLE');
@@ -1274,12 +1320,35 @@ export function createAuthorBrowserSession(options:{
                 continue;
             }
             if(recovered.kind!=='preset-managed')throw Error('AUTHOR_NATIVE_PRESET_ACK_UNKNOWN');
-            store.recordPreset(envelope,recovered.result);
+            if(recordPresetSuccess(envelope,recovered,true))(recoveredLoads??=new Set()).add(envelope.operation.operationId);
             attachment={...attachment,presetLibrary:recovered.catalog,
                 ...recovered.snapshot?{snapshot:recovered.snapshot}:{}};
         }
+        function announcePublishedSelection(previous?:CommunityAuthorPresetCatalogV1) {
+            const selected=presetLibrary?.loaded?.presetId;
+            let announced=false;
+            // The same ACK can survive other blocked writes and multiple
+            // attachments. Never carry an old Source's change into a new one.
+            if(recoveredLoads)for(const row of store.takePresetChanges(options.sessionId,recoveredLoads)){
+                const {command,origin}=row.operation;
+                if(command.kind!=='load'||command.presetId!==selected
+                    ||row.binding.programSha256!==attachment.program.programSha256
+                    ||realms.get(origin.realmId)?.groupId!==origin.groupId)continue;
+                announcePresetLoad(command.presetId);
+                announced=true;
+            }
+            // The Reader already refreshes the mounted Helper after a panel
+            // save. Catalog edits, cold starts and renamed presets are silent.
+            if(!announced&&previous&&selected&&previous.loaded?.presetId!==selected)announcePresetLoad(selected);
+        }
         if(canonicalRevision!==beforeWrite){
-            if(sameBinding(binding,attachment.binding)&&captured)attachment={...attachment,snapshot:captured,presetLibrary,characterLibrary};
+            if(sameBinding(binding,attachment.binding)&&captured){
+                // A Reader change can postdate the write without a catalog edit.
+                // Pick the newest delivery of each within the same binding.
+                const newerPreset=attachment.presetLibrary&&(!presetLibrary||attachment.presetLibrary.revision>presetLibrary.revision);
+                attachment={...attachment,characterLibrary,presetLibrary:newerPreset?attachment.presetLibrary:presetLibrary,
+                    snapshot:compareSnapshots(attachment.snapshot,captured)>0?attachment.snapshot:captured};
+            }
             else{const fresh=await transport({action:'capture',binding:attachment.binding});
                 if(fresh.kind!=='snapshot'){release(attachment.binding);throw Error('BROWSER_SNAPSHOT_UNAVAILABLE');}
                 attachment={...attachment,snapshot:fresh.snapshot};}
@@ -1295,8 +1364,9 @@ export function createAuthorBrowserSession(options:{
             preparation({kind:'blocked',code:'正文保存尚未确认，请先确认或恢复原操作。'});notify({kind:'pending'});return;
         }
         if(sameBinding(binding,attachment.binding)&&hasFrame()){
+            const previous=presetLibrary;
             publishPresetLibrary(attachment.presetLibrary);publishCharacterLibrary(attachment.characterLibrary);
-            publish(attachment.snapshot);notify({kind:ready?'ready':'starting'});
+            publish(attachment.snapshot);announcePublishedSelection(previous);notify({kind:ready?'ready':'starting'});
             if(owner)startGenerationLoop(owner,attachment.binding);
             return;
         }
@@ -1346,7 +1416,7 @@ export function createAuthorBrowserSession(options:{
             current:()=>current()&&owner===expectedOwner,
             dispatch:(realmId,event)=>realms.get(realmId)?.controller?.dispatchEvent(event,[]),
         });
-        ready=true;notify({kind:'ready'});startGenerationLoop(expectedOwner,target);
+        ready=true;announcePublishedSelection();notify({kind:'ready'});startGenerationLoop(expectedOwner,target);
     }
     function refreshWork():Promise<void> {
         if(!current())return Promise.resolve();

@@ -37,6 +37,8 @@ export interface AuthorBrowserPresetPendingV1 {
     readonly operation:CommunityAuthorPresetOperationV1;
     readonly state:'pending'|'unknown'|'terminal';
     readonly result?:CommunityAuthorPresetResultV1;
+    /** A recovered load has a durable ACK but no live recipient yet. */
+    readonly pendingChange?:true;
     readonly code?:string;
 }
 const presetKey=(sid:string)=>'nexttavern.author-native.preset-pending.v1:'+sid;
@@ -230,19 +232,34 @@ export function createAuthorBrowserPendingStore(storage: Pick<Storage, 'getItem'
         if(previous)return previous;
         const envelope:AuthorBrowserPresetPendingV1={schemaVersion:1,encoding:'author-native-preset-pending-v1',
             binding,operation,state:'pending'};
-        storage.setItem(presetKey(binding.sessionId),JSON.stringify([...rows.filter(row=>row.state!=='terminal'),envelope]));
+        storage.setItem(presetKey(binding.sessionId),JSON.stringify([
+            ...rows.filter(row=>row.state!=='terminal'||row.pendingChange),envelope]));
         return readPresets(binding.sessionId).find(row=>row.operation.operationId===operation.operationId)!;
     }
+    /** Only the writer of the first terminal receipt owns its notification. */
     function recordPreset(envelope:AuthorBrowserPresetPendingV1,result?:CommunityAuthorPresetResultV1,code?:string,
-        outcome:'unknown'|'refused'='unknown') {
+        outcome:'unknown'|'refused'|'defer-load'='unknown'):boolean {
         const rows=readPresets(envelope.binding.sessionId),index=rows.findIndex(row=>
             row.operation.operationId===envelope.operation.operationId),previous=rows[index];
-        if(!previous)return envelope;
-        if(previous.state==='terminal')return previous;
-        const next:AuthorBrowserPresetPendingV1={...envelope,state:result||outcome==='refused'?'terminal':'unknown',result,code};
+        if(!previous||previous.state==='terminal')return false;
+        const next:AuthorBrowserPresetPendingV1={...envelope,state:result||outcome==='refused'?'terminal':'unknown',result,code,
+            ...outcome==='defer-load'?{pendingChange:true}:{}};
         rows[index]=next;
         storage.setItem(presetKey(envelope.binding.sessionId),JSON.stringify(rows));
-        return next;
+        return next.state==='terminal';
+    }
+    /** A fresh attach may have been blocked or replaced since the ACK.
+     * Claim only this attach's receipts before handing events to author code. */
+    function takePresetChanges(sid:string,ids:ReadonlySet<string>):AuthorBrowserPresetPendingV1[] {
+        const rows=readPresets(sid),claimed:AuthorBrowserPresetPendingV1[]=[];
+        for(const [index,row] of rows.entries()){
+            if(!row.pendingChange||!ids.has(row.operation.operationId))continue;
+            claimed.push(row);
+            const {pendingChange,...terminal}=row;
+            rows[index]=terminal;
+        }
+        if(claimed.length)storage.setItem(presetKey(sid),JSON.stringify(rows));
+        return claimed;
     }
     function readMessageOperations(sid:string):AuthorNativeMessagePendingCollectionV1 {
         const bytes=storage.getItem(openingKey(sid));
@@ -503,7 +520,7 @@ export function createAuthorBrowserPendingStore(storage: Pick<Storage, 'getItem'
         writePersonas(envelope.sessionId, operations);
         return next;
     }
-    return {read, begin, beginReaderNumerical, record,readPresets,beginPreset,recordPreset,
+    return {read, begin, beginReaderNumerical, record,readPresets,beginPreset,recordPreset,takePresetChanges,
         readCharacterLibrary,beginCharacterLibrary,recordCharacterLibrary,
         readBodies,beginBody,readReaderBodies,beginReaderBody,recordBody,
         readOpening,beginOpening,recordOpening,releaseOpening,readReader,beginReader,recordReader,releaseReader,

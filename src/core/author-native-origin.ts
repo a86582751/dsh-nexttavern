@@ -41,7 +41,7 @@ export function authorNativeContextMetadata(character:NativeBrowserCharacterV1|u
 export const AUTHOR_NATIVE_EVENTS_V1=Object.freeze({MESSAGE_UPDATED:'message_updated',MESSAGE_SWIPED:'message_swiped',
   MESSAGE_SENT:'message_sent',MESSAGE_RECEIVED:'message_received',MESSAGE_EDITED:'message_edited',
   MESSAGE_DELETED:'message_deleted',CHAT_CHANGED:'chat_id_changed',SETTINGS_UPDATED:'settings_updated',
-  PERSONA_CHANGED:'persona_changed',
+  PERSONA_CHANGED:'persona_changed',PRESET_CHANGED:'preset_changed',
   USER_MESSAGE_RENDERED:'user_message_rendered',CHARACTER_MESSAGE_RENDERED:'character_message_rendered',
   GENERATION_AFTER_COMMANDS:'GENERATION_AFTER_COMMANDS',GENERATION_STOPPED:'generation_stopped',
   NUMERICAL_UPDATED:'nexttavern_numerical_updated'})
