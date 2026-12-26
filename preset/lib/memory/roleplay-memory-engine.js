@@ -80,6 +80,7 @@ export async function apply(ctx, config = {}) {
     const refreshDirectorNotes = notesWriter.refreshDirectorNotes;
     const scheduler = createMemoryScheduler({
         config: cfg, notesBusy, busy, isRoleplaySession: session => isRoleplaySession(session),
+        pendingPublication: session => getEngine()?.schemaPublication?.(session),
         notesDue: session => cadenceForSession(session).due,
         requestNotes: (session, agent, signal) => refreshDirectorNotes(session, agent, signal, undefined, { automatic: true, background: true }),
         requestCompaction: (session, agent, signal, force) => compact(session, agent, signal, undefined, { force, manual: false }),

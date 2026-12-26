@@ -177,7 +177,7 @@ export interface TaskOptions<S, A> {
     authorOwner?:import('dsh-nexttavern-native-agent-loop').NativeAuthorGenerationOwnerV1
     rubyActivation?:OwnedRubyTaskActivationV1
     rubyOwner?:OwnedRubyTaskOwnerV1
-  }): TaskChild | PromiseLike<TaskChild>}
+  }, parentPublication?: (session:object)=>Promise<void>|undefined): TaskChild | PromiseLike<TaskChild>}
   isCurrent?(session: S, job: StoredTask): boolean | PromiseLike<boolean>
   isHistoricalResultCurrent?(session:S,job:StoredTask):boolean | PromiseLike<boolean>
   canPublishResult?(session:S,job:StoredTask,fromNativeResult:boolean):boolean | PromiseLike<boolean>

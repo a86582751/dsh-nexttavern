@@ -32,8 +32,18 @@ export function createMemoryScheduler(options) {
         const session = agent?.session;
         if (disposed || (!checkpoint && config.autoNotes === false) || !agent || !session || !isRoleplaySession(session))
             return null;
-        if (!checkpoint && !notesDue(session))
-            return null;
+        if (!checkpoint) {
+            // A retry may wake during a manual edit. Maintenance stays idle, so
+            // there need not be another Agent status event to schedule this check.
+            const publication = options.pendingPublication?.(session);
+            if (publication) {
+                await publication;
+                scheduleNotes(agent);
+                return null;
+            }
+            if (!notesDue(session))
+                return null;
+        }
         const state = notesState(session.id);
         state.agent = agent;
         if (state.promise) {
@@ -77,7 +87,7 @@ export function createMemoryScheduler(options) {
     }
     function scheduleNotes(agent) {
         const session = agent?.session;
-        if (!agent || !session || !isRoleplaySession(session) || disposed)
+        if (disposed || !agent || !session || !isRoleplaySession(session))
             return;
         const state = notesState(session.id);
         state.agent = agent;

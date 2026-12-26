@@ -38,9 +38,10 @@ export class SubagentRuntime extends SubagentHost {
      * the caller receives the catalog error even if disposal also fails.
      * @param name - the provider to use.
      * @param request - child label, prompt, parent, signal, and optional capabilities.
+     * @param parentPublication - current parent append boundary, if any.
      * @returns the published holder-owned run.
      */
-    async start(name, request) {
+    async start(name, request, parentPublication) {
         if (this.ctx.get('agents')?.get(request.parent.id) !== request.parent) {
             throw new SubagentError('The parent agent is no longer active', 'UNAUTHORIZED');
         }
@@ -75,6 +76,18 @@ export class SubagentRuntime extends SubagentHost {
         const child = run.localAgent?.session;
         if (child !== undefined) {
             try {
+                // Child creation is asynchronous. A parent publication may have begun
+                // meanwhile. Recheck next to the synchronous append, without holding up
+                // the parent or waiting for the child's model to finish.
+                let pending = parentPublication?.(request.parent.session);
+                if (pending) {
+                    // The run still belongs to us until it can be returned to the caller.
+                    void run.result.catch(() => undefined);
+                    do {
+                        await pending;
+                        pending = parentPublication(request.parent.session);
+                    } while (pending);
+                }
                 establishCatalogChild(request.parent.session, child.header, { mode: 'one-shot',
                     ...request.label === undefined ? {} : { label: request.label }, });
             }

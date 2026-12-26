@@ -77,6 +77,7 @@ export interface RoleplayMemoryHost extends NotesEngine {
   isStoryBranchActive?: (session: MemorySession) => boolean
   ownsMemoryPreparation?: boolean
   ownsStoryMemoryCompletion?: (sessionId:string)=>boolean
+  schemaPublication?: (session:object)=>Promise<void>|undefined
   settings?: (sessionId: string) => MemorySettings | null | undefined
   nativeTask?: (options: NativeSummaryTask<MemorySession>) => Promise<unknown>
 }
@@ -142,6 +143,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
 
   const scheduler = createMemoryScheduler<MemorySession, MemoryAgent, NotesWriteResult, CompactionResult | null>({
     config: cfg, notesBusy, busy, isRoleplaySession: session => isRoleplaySession(session),
+    pendingPublication: session => getEngine()?.schemaPublication?.(session),
     notesDue: session => cadenceForSession(session).due,
     requestNotes: (session, agent, signal) => refreshDirectorNotes(session, agent, signal, undefined, { automatic: true, background: true }),
     requestCompaction: (session, agent, signal, force) => compact(session, agent, signal, undefined, { force, manual: false }),

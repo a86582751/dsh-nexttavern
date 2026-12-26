@@ -57,7 +57,7 @@ import { eventsOf, surfaceEvents, surfaceEntries } from './roleplay-context.js';
 import { createCharacterCluster } from './character-cluster.js';
 import { createModelPolicy, createTavernTasks, selectedMainRoute, isInlinePending, taskPhaseMessage, taskHash, taskRequestUser } from './tavern-tasks.js';
 import { taskObject } from './tavern-task-types.js';
-export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranchIsActive, statusFixedContext, taskDependenciesCurrent, taskInstruction, getMaintenanceJob, runStatusObligation, STATUS_SYSTEM, DECISION_SYSTEM, ORGANIZE_WORKER_SYSTEM, inputCurrency, inputCurrencyCurrent, inputHistoricalCurrencyCurrent, inputTaskRecoveryBlockCode, currentTaskClaim, assertCardWorkflow, advancedCard, advancedCardReady, observeRecords, recoverTaskLocator, taskTable = T.branch, storyEntryReader, characterPrivate, auxiliaryInstructions, }) {
+export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranchIsActive, statusFixedContext, taskDependenciesCurrent, taskInstruction, getMaintenanceJob, runStatusObligation, STATUS_SYSTEM, DECISION_SYSTEM, ORGANIZE_WORKER_SYSTEM, inputCurrency, inputCurrencyCurrent, inputHistoricalCurrencyCurrent, inputTaskRecoveryBlockCode, currentTaskClaim, assertCardWorkflow, advancedCard, advancedCardReady, parentPublication, observeRecords, recoverTaskLocator, taskTable = T.branch, storyEntryReader, characterPrivate, auxiliaryInstructions, }) {
     const continuationTimers = new Set();
     const authorDialogOwners = new Map();
     let disposed = false;
@@ -88,15 +88,37 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
         main: (session, agent) => selectedMainRoute(session, agent ?? taskAgents.get(session.id), ctx.agentDefaultModel.currentSelection()),
         canonicalize: canonicalModelRoute,
     });
-    const taskStory = (session) => {
-        const entries = ctx.get('compaction')?.storyEvidence?.(session) ?? [];
+    function taskStoryRows(session, seqs) {
+        const compaction = ctx.get('compaction');
+        let wanted;
+        const includes = (row) => (wanted ??= new Set(seqs)).has(row.seq);
+        const archived = seqs
+            ? compaction?.storyEvidenceAt?.(session, seqs) ?? compaction?.storyEvidence?.(session).filter(includes)
+            : compaction?.storyEvidence?.(session);
+        const selected = seqs
+            ? storyEntryReader?.surfaceEntriesAt(session, seqs) ?? surfaceEntries(session).filter(includes)
+            : surfaceEntries(session);
+        // Both admission and result delivery use the same text. A visible edit
+        // supersedes the archived version of that exact message.
         const bySeq = new Map();
-        for (const entry of entries)
+        for (const entry of archived ?? [])
             bySeq.set(entry.seq, entry);
-        for (const entry of surfaceEntries(session))
+        for (const entry of selected)
             bySeq.set(entry.seq, entry);
-        return [...bySeq.values()];
-    };
+        return bySeq;
+    }
+    const taskStory = (session) => [...taskStoryRows(session).values()];
+    function taskEvents(session, seqs) {
+        const rows = taskStoryRows(session, seqs);
+        // The writer supplies only the finished batch. A new open input is not
+        // part of the paid task, even when it is already visible on the surface.
+        return Array.from(seqs ?? rows.keys(), seq => {
+            const entry = rows.get(seq);
+            if (!entry)
+                throw Error('笔记所引用的剧情已不在当前分支');
+            return { seq, hash: sha256(entry.text) };
+        });
+    }
     const cluster = createCharacterCluster({ table: taskTable, subagents: ctx.subagents,
         privateMemory: characterPrivate,
         rootOf: session => ctx.get('tavernConversations')?.rootOf(session.id) ?? session.id,
@@ -181,15 +203,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
         if (!historical && source.preparationId && T.branch.get(keyOf(session.id, 'task-preparation'))?.id !== source.preparationId)
             return false;
         const hash = source.hashKind === 'taskHash' ? (value) => recordSha256(value) : sha256;
-        let live;
-        if (source.events?.length) {
-            const seqs = source.events.map(event => event.seq), wanted = new Set(seqs), compaction = ctx.get('compaction'), archived = compaction?.storyEvidenceAt?.(session, seqs)
-                ?? compaction?.storyEvidence?.(session).filter(entry => wanted.has(entry.seq)) ?? [], selected = storyEntryReader?.surfaceEntriesAt(session, seqs)
-                ?? surfaceEntries(session).filter(entry => wanted.has(entry.seq));
-            // Archives fill the durable evidence first; the selected surface owns
-            // the current text for the same seq, including an open-turn body.
-            live = new Map([...archived, ...selected].map(entry => [entry.seq, hash(entry.text)]));
-        }
+        const live = source.events?.length ? taskStoryRows(session, source.events.map(e => e.seq)) : undefined;
         if (source.workflowId) {
             const workflow = T.branch.get(`${source.workflowType === 'card' ? 'tavern_cardjob__' : 'tavern_novel__'}${source.workflowId}`);
             if (!workflow || workflow.generation !== source.generation || ['cancelled', 'stale'].includes(workflow.status))
@@ -197,11 +211,15 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
             if (job.executionPolicy === 'independent' && (workflow.executionPolicy !== 'independent' || workflow.status === 'failed'))
                 return false;
         }
-        return (source.events ?? []).every(e => live.get(e.seq) === e.hash)
+        return (source.events ?? []).every(e => {
+            const row = live.get(e.seq);
+            return row !== undefined && hash(row.text) === e.hash;
+        })
             && (!source.fixedHash || source.fixedHash === recordSha256(statusFixedContext(session)))
             && taskDependenciesCurrent(T, session.id, source.dependencies);
     }
-    const tavernTasks = createTavernTasks({ table: taskTable, policy: modelPolicy, subagents: ctx.subagents,
+    const tavernTasks = createTavernTasks({ table: taskTable, policy: modelPolicy,
+        subagents: { start: (mode, request) => ctx.subagents.start(mode, request, parentPublication) },
         recoverTaskLocator,
         auxiliaryInstructions,
         async inspectAuthorGeneration(job) {
@@ -533,7 +551,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
         };
         return { session, job, assertCurrent };
     }
-    async function nativeTask({ session, agent, system, user, promptContext, format = 'json', kind, signal, timeoutMs, maxTokens, validate, source: providedSource, selection, generationKey, statusFixedHash, tools: allowedTools, taskStage, background = false, executionPolicy, onResult, onAdmission, validationFailurePolicy, fallbackToMain, }) {
+    async function nativeTask({ session, agent, system, user, promptContext, format = 'json', kind, signal, timeoutMs, maxTokens, validate, source: providedSource, sourceSeqs, selection, generationKey, statusFixedHash, tools: allowedTools, taskStage, background = false, executionPolicy, onResult, onAdmission, validationFailurePolicy, fallbackToMain, }) {
         if (!session)
             throw new Error('酒馆任务缺少所属会话');
         const independent = executionPolicy === 'independent';
@@ -583,7 +601,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
             const historyNotes = kind === 'memory' && (taskStage === 'notes' || taskStage === 'background-notes');
             const preparation = independent || historyNotes ? undefined : T.branch.get(keyOf(session.id, 'task-preparation')), currency = independent || historyNotes || compaction || kind === 'status' && generationKey !== undefined || taskStage === 'native-card-conversion'
                 ? undefined : inputCurrency?.(session);
-            return { ...(providedSource ?? { events: taskStory(session).map(e => ({ seq: e.seq, hash: sha256(e.text) })),
+            return { ...(providedSource ?? { events: taskEvents(session, background && historyNotes ? sourceSeqs : undefined),
                     ...(fixedHash === undefined ? {} : { fixedHash }),
                     ...(!background && !compaction && preparation?.sessionId === session.id && preparation.status === 'preparing'
                         ? { preparationId: preparation.id } : {}) }), ...(currency ? { inputPreparation: currency } : {}) };

@@ -140,6 +140,7 @@ export interface NativeTaskInput<Result = unknown> extends Omit<TaskSpec<HostSes
   system: string
   user: string
   source?: HostSource
+  sourceSeqs?: readonly number[]
   statusFixedHash?: string
   generationKey?: unknown
   taskStage?: string
@@ -150,6 +151,7 @@ export interface TaskHostCompaction {
   resumeTask?(agent: HostAgent, signal: AbortSignal | undefined, stage?: string): PromiseLike<unknown>
 }
 export interface TaskHostDependencies {
+  parentPublication?(session:object):Promise<void>|undefined
   auxiliaryInstructions?:TaskOptions<HostSession,HostAgent>['auxiliaryInstructions']
   characterPrivate?:CharacterPrivateTaskHostV1
   storyEntryReader?:ContextStoryEntryReader
