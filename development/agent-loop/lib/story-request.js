@@ -1,12 +1,46 @@
 // Generated from runtime/alpha3/compat/agent-loop/src/story-request.ts; edit the TypeScript source.
+import { LlmError } from 'dsh-nexttavern-native-llm';
 import { applyNativeStoryResponseOperationsV1, planNativeStoryResponseMaterialV1, nativeStoryResponseSha256V1, nativeStoryVisibleTextV1 } from 'dsh-nexttavern-native-session';
 export function nativeStorySamplingConfigV1(config, policy) {
     const { stop, ...sampling } = policy.sampling ?? {};
     return { ...config, ...sampling, ...stop === undefined ? {} : { stop: [...stop] } };
 }
-export function nativeStorySamplingBaseV1(config) {
+export function nativeStorySamplingBaseV1(config, omitted, defaults) {
     const { provider, model, reasoningEffort, ...sampling } = config;
-    return { schemaVersion: 1, base: { ...sampling, ...config.stop === undefined ? {} : { stop: [...config.stop] } } };
+    // A temporary override can hide the default marker on the effective
+    // header. Let the next binding supply its own cap in that case.
+    if (defaults?.maxTokens)
+        delete sampling.maxTokens;
+    return { schemaVersion: 1, base: { ...sampling, ...config.stop === undefined ? {} : { stop: [...config.stop] } },
+        ...omitted?.length ? { omitted } : {} };
+}
+/** Adapt only inherited preset values. The caller's original route controls
+ * remain on the handle and are restored from the base on the next request. */
+export function prepareCommunitySamplingV1(prepared, sampling, policy) {
+    const limits = prepared.requestSampling, options = { ...sampling };
+    const omitted = [];
+    for (const field of limits?.unsupported ?? []) {
+        if (options[field] === undefined)
+            continue;
+        // Input and opening owners preserve stable refusal codes in failed turns.
+        if (field === 'stop')
+            throw new LlmError('COMMUNITY_PRESET_STOP_UNSUPPORTED', 'UNSUPPORTED_OPTION');
+        omitted.push({ field, reason: 'unsupported' });
+        delete options[field];
+    }
+    for (const field of limits?.ignored ?? []) {
+        if (options[field] === undefined)
+            continue;
+        omitted.push({ field, reason: 'ignored' });
+        delete options[field];
+    }
+    const preparedCall = policy ? prepared.withRequestModelPolicy?.(policy, options) :
+        Object.keys(options).length ? prepared.withRequestLocalSampling?.(options) : prepared;
+    if (!preparedCall)
+        throw new LlmError('STORY_SAMPLING_UNSUPPORTED', 'UNSUPPORTED_OPTION');
+    return { preparedCall, requestLocalSampling: {
+            ...nativeStorySamplingBaseV1(prepared.config, omitted, prepared.adapterDefaults), ...preparedCall.modelPolicyResult
+        } };
 }
 export function restoreNativeStorySamplingV1(config, sampling) {
     const { temperature: _temperature, maxTokens: _maxTokens, stop: _stop, topP: _topP, topK: _topK, frequencyPenalty: _frequency, presencePenalty: _presence, toolChoice: _toolChoice, responseFormat: _responseFormat, ...route } = config;

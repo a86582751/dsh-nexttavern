@@ -28,6 +28,7 @@ import type { ToolHistory } from 'dsh-nexttavern-native-llm'
 import { buildForkSeed } from './fork.js'
 import {createSessionRequestCandidateEvents,createSessionRequestPreview} from './request-preview.js'
 import type {SessionRequestAppendInput, SessionRequestPreview, SessionRequestPlannedEvent, SessionRequestBoundary} from './request-preview.js'
+import type {NativeRequestLocalSamplingV1} from './request-material-types.js'
 import {validateNativeStoryResponseMaterial,assertNativeStoryResponseFinalizationBindingV2} from './response-material.js'
 export {applyNativeStoryResponseOperationsV1,planNativeStoryResponseMaterialV1,reconstructNativeStoryResponseMaterialV1,
   validateNativeStoryResponseMaterialV1,nativeStoryResponseSha256V1,nativeStoryVisibleTextV1} from './response-material.js'
@@ -1102,6 +1103,7 @@ export class Session {
   /** Log position (events consumed) the header fold has reached. */
   private headerFoldSeq = 0
   private headerBoundarySeq:SessionSeq|undefined
+  private headerSampling:NativeRequestLocalSamplingV1|undefined
 
   /**
    * The {@link EpochHeader} in force after the log's last header event — the
@@ -1119,7 +1121,15 @@ export class Session {
       // throws instead.
       const delta=this.log.slice(this.headerFoldSeq)
       this.headerFold = deepFreeze(foldRequestHeader(delta, this.headerFold))
-      for(const event of delta)if(event.type==='request/header')this.headerBoundarySeq=event.seq
+      for(const event of delta){
+        if(event.type==='request/header'){
+          this.headerBoundarySeq=event.seq
+          this.headerSampling=undefined
+        }else if(event.type==='request/material'&&event.data.header.seq===this.headerBoundarySeq){
+          // A later material can reuse this header without a local override.
+          this.headerSampling=event.data.delta.requestLocalSampling
+        }
+      }
       this.headerFoldSeq = this.log.length
     }
     return this.headerFold
@@ -1130,6 +1140,12 @@ export class Session {
     const header=this.requestHeader()
     return header!==undefined&&this.headerBoundarySeq!==undefined
       ?Object.freeze({seq:this.headerBoundarySeq,header}):undefined
+  }
+
+  /** Fold with the header, keeping local overrides outside its identity hash. */
+  requestLocalSampling():NativeRequestLocalSamplingV1|undefined {
+    this.requestHeader()
+    return this.headerSampling
   }
 
   /** Cached fold of `request/context` events. */

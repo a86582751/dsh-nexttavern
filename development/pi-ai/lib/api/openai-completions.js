@@ -1480,6 +1480,10 @@ function detectCompat(model) {
  * Get resolved compatibility settings for a model.
  * Auto-detects from provider/URL then overrides with explicit model.compat.
  */
+/** Use the same normalized compatibility flags as the request serializer. */
+export function supportsCompletionsPenaltiesV1(model) {
+    return getCompat(model).thinkingFormat !== "deepseek";
+}
 function getCompat(model) {
     const detected = detectCompat(model);
     if (!model.compat)

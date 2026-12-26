@@ -114,6 +114,22 @@ function supportsRequestMaterialText(profile, model) {
         && compat.requiresThinkingAsText === false && compat.requiresReasoningContentOnAssistantMessages === false
         && compat.supportsMidConvoSystemMessages !== true && compat.supportsMidConvoToolAdditions !== true;
 }
+/** Reflect the typed stream mappings below, including API-level rejections.
+ * Custom routes may override an API's defaults in their model compat flags. */
+async function requestSampling(model) {
+    switch (model.api) {
+        case 'openai-completions': {
+            const { supportsCompletionsPenaltiesV1 } = await import('dsh-nexttavern-pi-ai/api/openai-completions');
+            return { schemaVersion: 1, unsupported: ['topK'],
+                ...supportsCompletionsPenaltiesV1(model)
+                    ? {} : { ignored: ['frequencyPenalty', 'presencePenalty'] } };
+        }
+        case 'openai-responses': return { schemaVersion: 1, unsupported: ['topK', 'frequencyPenalty', 'presencePenalty', 'stop'] };
+        case 'anthropic-messages': return { schemaVersion: 1, unsupported: ['frequencyPenalty', 'presencePenalty', 'stop'] };
+        case 'google-generative-ai': return { schemaVersion: 1, unsupported: ['stop'] };
+        default: return { schemaVersion: 1, unsupported: ['topP', 'topK', 'frequencyPenalty', 'presencePenalty', 'stop'] };
+    }
+}
 function requestSystemMode(api) {
     switch (api) {
         case 'openai-completions': return 'messages';
@@ -416,7 +432,7 @@ export class PiAiAdapter extends LlmAdapter {
             return this.modelInfo(snapshot, provider, model);
         });
     }
-    async modelInfo(snapshot, provider, model) {
+    async modelInfo(snapshot, provider, model, preparing = false) {
         const profile = this.profileOf(snapshot, provider);
         const resolvedModel = this.modelOf(snapshot, provider, model);
         // A configured level this model cannot take describes as no default, so
@@ -436,6 +452,8 @@ export class PiAiAdapter extends LlmAdapter {
             name: resolvedModel.name,
             inputModalities: [...resolvedModel.input],
             context: { contextWindow: resolvedModel.contextWindow },
+            // Catalog enumeration does not need the SDK's sampling compatibility resolution.
+            ...preparing ? { requestSampling: await requestSampling(resolvedModel) } : {},
             requestMaterialText: { schemaVersion: 1,
                 user: materialText ? 'role-and-position' : 'unsupported',
                 assistant: materialText ? 'role-and-position' : 'unsupported',
@@ -449,7 +467,7 @@ export class PiAiAdapter extends LlmAdapter {
     async prepareCall(provider, model, _signal) {
         const snapshot = this.current();
         return {
-            model: await this.modelInfo(snapshot, provider, model),
+            model: await this.modelInfo(snapshot, provider, model, true),
             stream: options => this.streamWithSnapshot(options, snapshot),
         };
     }

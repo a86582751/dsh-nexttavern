@@ -299,16 +299,16 @@ function canonicalInsertions(raw) {
             'requestedRole', 'requestedDepth', 'stableOrder'], `insertions[${index}]`);
         if (!identity(item.contributionRef) || !sha(item.sourceSha256) || !sha(item.renderedSha256)
             || typeof item.renderedText !== 'string' || !item.renderedText.trim() || !item.renderedText.isWellFormed()
-            || item.renderedText.length > limits.textChars || !['system', 'user', 'assistant'].includes(item.requestedRole)
+            || !['system', 'user', 'assistant'].includes(item.requestedRole)
             || !safeInt(item.requestedDepth, limits.depth) || !safeInt(item.stableOrder)
             || identities.has(item.contributionRef) || orders.has(item.stableOrder))
             fail('INSERTION_MISMATCH', `insertions[${index}]`);
-        const textSha = createHash('sha256').update(item.renderedText, 'utf8').digest('hex');
-        if (item.renderedSha256 !== textSha)
-            fail('INSERTION_MISMATCH', `insertions[${index}].renderedSha256`);
         totalBytes += Buffer.byteLength(item.renderedText, 'utf8');
         if (totalBytes > limits.renderedBytes)
             fail('DATA_LIMIT', 'insertions.renderedBytes');
+        const textSha = createHash('sha256').update(item.renderedText, 'utf8').digest('hex');
+        if (item.renderedSha256 !== textSha)
+            fail('INSERTION_MISMATCH', `insertions[${index}].renderedSha256`);
         identities.add(item.contributionRef);
         orders.add(item.stableOrder);
     }
@@ -356,7 +356,8 @@ function resolveStructure(input, liveDepths) {
     validateBase(input);
     if (input.requestLocalSampling) {
         const local = input.requestLocalSampling;
-        object(local, ['schemaVersion', 'base'], 'requestLocalSampling');
+        const optional = ['omitted', 'contextLimit', 'reasoning'].filter(key => Object.hasOwn(local, key));
+        object(local, ['schemaVersion', 'base', ...optional], 'requestLocalSampling');
         if (local.schemaVersion !== 1)
             fail('UNKNOWN_VERSION', 'requestLocalSampling');
         const base = local.base;

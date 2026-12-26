@@ -20,7 +20,7 @@ import { INPUT_ADMISSION_ABORT_REASON, nativeInputLink, nativeInputSha256, nativ
 import { nativeCompletedInputAcknowledgement } from './input-completion.js';
 import { RuntimeContextProjection } from './runtime-context.js';
 import { AssistantStreamAttempt } from './assistant-stream.js';
-import { SystemPromptProjection, renderAttributedSystemPrompt } from './runtime-context.js';
+import { SystemPromptProjection, attributeSystemUpdate, renderAttributedSystemPrompt } from './runtime-context.js';
 import { executeToolCalls } from './tool-calls.js';
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline';
 import { nativeRequestMaterialDecisionV1, nativeRequestMaterialOwnerRegistrationV1, nativeRequestMaterialOwnerCheckV1, nativeRequestMaterialPrepareDecisionV1, applyNativeOwnedSectionsV1, captureNativeMaterialAssemblyV1, nativeMaterialAssemblySha256, nativeMaterialTextDraftV1, resolveNativeOwnedMaterialAnchorsV1, nativeOpeningMaterialOwnerRegistrationV1, nativeOpeningClosingAcknowledgementV1 } from './request-material-owner.js';
@@ -29,7 +29,7 @@ import { inspectNativeOpeningGenerationV1, openingEventRefV1, hasUnclosedNativeO
 import { planNativeRequestEnvelope } from './request-envelope.js';
 import { prepareNativeMaterialTextV1 } from './request-material.js';
 import { bindNativeRequestMaterial } from './request-material-sidecar.js';
-import { nativeStoryTransportToolsV1, nativeStorySamplingConfigV1, materializeNativeStoryResponse, materializeNativeStoryResponseV1, createNativeStoryStreamProjectionV1, nativeStorySamplingBaseV1, restoreNativeStorySamplingV1 } from './story-request.js';
+import { nativeStoryTransportToolsV1, nativeStorySamplingConfigV1, materializeNativeStoryResponse, materializeNativeStoryResponseV1, createNativeStoryStreamProjectionV1, nativeStorySamplingBaseV1, prepareCommunitySamplingV1, restoreNativeStorySamplingV1 } from './story-request.js';
 const nativeAdmissionAgents = new WeakSet();
 const openingSelectionAppendTypes = new Set(['step/start', 'system/message', 'developer/message',
     'request/header', 'request/context', 'request/material', 'assistant/attempt', 'opening/request-attempt']);
@@ -102,6 +102,13 @@ function abortedCancelCause(signal) {
         default:
             return assertNever(cause);
     }
+}
+const STORY_REASONING_ONLY = 'STORY_REASONING_ONLY';
+/** The live assembler also defaults a missing finish to stop. Only an actual
+ * terminal chunk can close an unpublished player attempt. */
+function recordedAttemptFinish(stream) {
+    const last = stream.at(-1);
+    return last?.type === 'chunk' && last.chunk.type === 'finish' ? last.chunk.reason : undefined;
 }
 /** Drives one session through turn and step boundaries. */
 export class ReactLoopAgent {
@@ -625,9 +632,10 @@ export class ReactLoopAgent {
             if (event.type === 'assistant/message' || event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'step/start')
                 return undefined;
             if (event.type === 'assistant/attempt') {
-                const final = event.data.stream.at(-1);
-                failureCode = event.data.turn === checkpoint.actualTurn && event.data.step === 1 && final?.type === 'chunk'
-                    && final.chunk.type === 'finish' && final.chunk.reason.kind === 'error' ? final.chunk.reason.failure.code : undefined;
+                const finish = event.data.turn === checkpoint.actualTurn && event.data.step === 1
+                    ? recordedAttemptFinish(event.data.stream) : undefined;
+                // A real stop pairs only with the local, post-recovery Story error below.
+                failureCode = finish?.kind === 'error' ? finish.failure.code : finish?.kind === 'stop' ? STORY_REASONING_ONLY : undefined;
             }
             if (event.type === 'turn/end') {
                 const reason = event.data.reason;
@@ -2189,6 +2197,8 @@ export class ReactLoopAgent {
         let selectedContentSha256 = this.#selectionCut().sha256;
         const { assembly: finalAssembly, sha256: assemblySha256 } = captureNativeMaterialAssemblyV1(decision.assembly);
         const common = { schemaVersion: 1, ...position, signal, finalAssembly, assemblySha256, selected,
+            boundModel: Object.freeze({ provider: prepared.config.provider, model: prepared.config.model,
+                systemAtDepth: prepared.preparedCall?.requestMaterialText?.systemAtDepth === 'role-and-position' }),
             selectedCaptureV2: this.#captureSelected(selected) };
         let candidate, candidateMessages;
         let active = true, previews = 0;
@@ -2625,7 +2635,8 @@ export class ReactLoopAgent {
             if (preview && SessionLogOffset(preview.baseLogLength + 1) !== this.session.seq) {
                 this.replanMaterialCandidate(decision, { turn, step, signal }, false);
             }
-            const { config, preparedCall } = firstAttempt ? initialPrepared : await this.prepareRequest(turn, step, signal, decision.selection);
+            const prepared = firstAttempt ? initialPrepared : await this.prepareRequest(turn, step, signal, decision.selection);
+            const { config, preparedCall } = prepared;
             if (!firstAttempt)
                 this.refreshRuntimeContext(decision, signal, true);
             // Adapter preparation can await arbitrary work. Recheck before every
@@ -2636,9 +2647,10 @@ export class ReactLoopAgent {
             const startsRequestSeries = firstAttempt && decision.startsRequestSeries === true;
             const candidate = firstAttempt && this.pendingMaterialCandidate?.decision === decision ? this.pendingMaterialCandidate.planned : undefined;
             this.pendingMaterialCandidate = undefined;
-            let request = this.authorGeneration ? await this.buildAuthorGenerationRequest(decision, { config, preparedCall, turn, step, firstAttempt, signal }) : candidate ? (candidate.kind === 'material' ? this.commitMaterialRequest(decision, candidate)
-                : this.commitRequest(candidate)) : this.materialRequestOwner(decision)
-                ? this.buildMaterialRequest(decision, { config, preparedCall, turn, step, firstAttempt, signal }) : undefined;
+            let request = this.authorGeneration ? await this.buildAuthorGenerationRequest(decision, { ...prepared, turn, step, firstAttempt, signal })
+                : candidate ? (candidate.kind === 'material' ? this.commitMaterialRequest(decision, candidate)
+                    : this.commitRequest(candidate)) : this.materialRequestOwner(decision)
+                    ? this.buildMaterialRequest(decision, { config, preparedCall, turn, step, firstAttempt, signal }) : undefined;
             if (request === undefined) {
                 request = this.buildRequest(decision, { config, preparedCall, turn, step, firstAttempt, signal }, startsRequestSeries);
                 firstAttempt = false;
@@ -2794,8 +2806,22 @@ export class ReactLoopAgent {
                 signal.throwIfAborted();
                 this.#assertSelectionCurrent();
                 this.#retireSelection();
+                const content = response?.content ?? rawBlocks, stream = live.stream;
+                if (step === 1 && admission?.ownedContinuations && finish.kind === 'stop'
+                    && content.length && content.every(block => block.type === 'reasoning')) {
+                    // The player admission can start with a cast request instead of prose.
+                    // Phase A places its current phase first, independently of preset use.
+                    const phase = decision.messages[0]?.source;
+                    if (phase?.kind === 'roleplay-tasks' && phase.form === 'phase' && phase.stage === 'story'
+                        && recordedAttemptFinish(stream)?.kind === 'stop') {
+                        // Preserve the billed response verbatim. This local failure must
+                        // not enter the provider retry waterfall or publish a blank turn.
+                        live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream }).seq);
+                        throw new LlmError('模型只返回了推理内容，没有生成剧情正文。请从本轮玩家输入重新生成。', STORY_REASONING_ONLY);
+                    }
+                }
                 const createdMessage = createAssistantMessage({
-                    content: response?.content ?? rawBlocks,
+                    content,
                     source: {
                         provider: request.provider,
                         model: request.model,
@@ -2811,7 +2837,7 @@ export class ReactLoopAgent {
                     step,
                     message,
                     ...live.usage === undefined ? {} : { usage: live.usage },
-                    stream: live.stream,
+                    stream,
                 }, { surfaceOp: 'append' }).seq);
                 if (finish.kind === 'max-tokens')
                     return { kind: 'max-tokens' };
@@ -2836,11 +2862,8 @@ export class ReactLoopAgent {
         const { session } = this;
         // A loop instance starts from its declared route, restoring only an explicit
         // effort owned by that exact model. Later steps re-resolve marked defaults.
-        const persistedHeader = session.requestHeader();
-        const headerBoundary = session.requestHeaderBoundary();
-        const lastMaterial = headerBoundary ? session.snapshotEvents().findLast(event => event.type === 'request/material'
-            && event.seq > headerBoundary.seq && event.data.header.seq === headerBoundary.seq) : undefined;
-        const baseSampling = lastMaterial?.type === 'request/material' ? lastMaterial.data.delta.requestLocalSampling : undefined;
+        const persistedHeader = this.requestHeaderLogged ? session.requestHeader() : undefined;
+        const baseSampling = persistedHeader ? session.requestLocalSampling() : undefined;
         const persistedProposal = persistedHeader ? requestProposal(persistedHeader) : undefined;
         const baseProposal = persistedProposal && baseSampling ? restoreNativeStorySamplingV1(persistedProposal, baseSampling) : persistedProposal;
         const { provider: _provider, model: _model, reasoningEffort: _effort, ...previousControls } = baseProposal ?? {};
@@ -2855,9 +2878,16 @@ export class ReactLoopAgent {
         let config;
         let preparedCall;
         try {
-            const { tools: authorTools, stop: authorStop, ...authorCall } = this.authorGeneration?.plan.call ?? {};
-            preparedCall = await this.loopCtx.llm.prepareCall(this.authorGeneration ? { ...proposedConfig, ...authorCall,
-                ...authorStop ? { stop: [...authorStop] } : {} } : proposedConfig, signal);
+            const { tools: authorTools, samplingSource, modelPolicy, ...authorCall } = this.authorGeneration?.plan.call ?? {};
+            if (samplingSource === 'community-preset') {
+                const base = await this.loopCtx.llm.prepareCall(proposedConfig, signal);
+                signal.throwIfAborted();
+                const derived = prepareCommunitySamplingV1(base, authorCall, modelPolicy);
+                return { config: derived.preparedCall.config, preparedCall: derived.preparedCall, authorSampling: derived.requestLocalSampling };
+            }
+            const { stop, ...controls } = authorCall;
+            preparedCall = await this.loopCtx.llm.prepareCall(this.authorGeneration ? { ...proposedConfig, ...controls,
+                ...stop ? { stop: [...stop] } : {} } : proposedConfig, signal);
             config = preparedCall.config;
         }
         catch (error) {
@@ -3044,12 +3074,22 @@ export class ReactLoopAgent {
             }
         if (!firstAttempt && decision.retryContext)
             appends.push({ type: 'user/message', data: decision.retryContext, intent: { surfaceOp: 'append' } });
-        let effectiveConfig = plan.story ? nativeStorySamplingConfigV1(config, plan.story) : config;
-        if (plan.story?.sampling && preparedCall) {
-            if (!preparedCall.withRequestLocalSampling)
-                this.abortMaterialRequestOwner(requestOwner, 'STORY_SAMPLING_UNSUPPORTED');
-            preparedCall = preparedCall.withRequestLocalSampling(plan.story.sampling);
-            effectiveConfig = preparedCall.config;
+        let effectiveConfig = config, requestLocalSampling;
+        if (plan.story?.sampling || plan.story?.modelPolicy) {
+            if (preparedCall && plan.story.samplingSource === 'community-preset') {
+                const derived = prepareCommunitySamplingV1(preparedCall, plan.story.sampling ?? {}, plan.story.modelPolicy);
+                preparedCall = derived.preparedCall;
+                requestLocalSampling = derived.requestLocalSampling;
+            }
+            else {
+                requestLocalSampling = nativeStorySamplingBaseV1(config);
+                if (preparedCall) {
+                    if (!preparedCall.withRequestLocalSampling)
+                        this.abortMaterialRequestOwner(requestOwner, 'STORY_SAMPLING_UNSUPPORTED');
+                    preparedCall = preparedCall.withRequestLocalSampling(plan.story.sampling ?? {});
+                }
+            }
+            effectiveConfig = preparedCall?.config ?? nativeStorySamplingConfigV1(config, plan.story);
         }
         const envelope = planNativeRequestEnvelope({ config: effectiveConfig, ...preparedCall ? { preparedCall } : {}, tools: assembly.tools,
             position: { turn, step }, startsSeries: true, requestHeaderLogged: this.requestHeaderLogged,
@@ -3085,7 +3125,7 @@ export class ReactLoopAgent {
                 messageSha256: this.#ownedMaterialMessageSha256(message) })), protectedPrefixLength, insertions: anchored.insertions,
             ...plan.schemaVersion === 2 ? { messageTextProjections: plan.messageTextProjections } : {},
             ...plan.messageProjection ? { messageProjection: plan.messageProjection } : {},
-            ...plan.story?.sampling ? { requestLocalSampling: nativeStorySamplingBaseV1(config) } : {} }, new Set(plan.insertions.map(item => item.contributionRef)));
+            ...requestLocalSampling ? { requestLocalSampling } : {} }, new Set(plan.insertions.map(item => item.contributionRef)));
         return { surface: resolved.surface, seal: (plan) => {
                 const result = resolved.seal({ snapshot: plan.snapshot, plan: plan.plan }, plan.finalTextProjection);
                 for (const expected of anchored.resolutions) {
@@ -3105,7 +3145,7 @@ export class ReactLoopAgent {
                 const measurement = projection && meter?.measureRequest ? this.requestBudget.measure(projection, meter) : undefined;
                 if (measurement)
                     retainNativeRequestMeasurement(request, measurement);
-                if (plan.story?.sampling && preparedCall)
+                if (requestLocalSampling && preparedCall)
                     this.storyPreparedCalls.set(request, preparedCall);
                 return { kind: 'material', firstAttempt, plan, selected, preview, envelope, result, request,
                     ...projection ? { projection } : {}, ...measurement ? { measurement } : {} };
@@ -3191,7 +3231,8 @@ export class ReactLoopAgent {
             snapshot: plan.material.snapshot, plan: plan.material.plan,
             base: { boundarySeq: Number(this.session.seq) - 1, contentGeneration: selected.contentGeneration, surfaceNodes: selected.surfaceNodes,
                 messages: selected.messages.map(row => ({ seq: row.eventSeq, id: row.id, role: row.role, messageSha256: row.messageSha256 })),
-                sha256: nativeInputSha256(baseMessages) }, delta: { insertions: [], protectedPrefixLength: 0 }, placements: [],
+                sha256: nativeInputSha256(baseMessages) }, delta: { insertions: [], protectedPrefixLength: 0,
+                ...input.authorSampling ? { requestLocalSampling: input.authorSampling } : {} }, placements: [],
             outputSha256: nativeInputSha256(messages) }, event = this.session.append('request/material', record);
         if (!await this.ctx.sessions.flush(this.session))
             throw Error('AUTHOR_GENERATION_MATERIAL_FLUSH_UNKNOWN');
@@ -3223,7 +3264,7 @@ export class ReactLoopAgent {
             ? this.programmaticSystemUpdates(decision.assembly)
             : decision.assembly.systemUpdates(!firstAttempt);
         const appends = [...includeStepStart ? [{ type: 'step/start', data: { turn, step } }] : [],
-            ...commits.map(({ message, intent }) => ({ type: 'system/message', data: { turn, step, message }, intent }))];
+            ...commits.map(({ message, intent }) => ({ type: 'system/message', data: { turn, step, message: attributeSystemUpdate(message) }, intent }))];
         if (firstAttempt)
             for (const message of this.#unpublishedDecisionMessages(decision.messages))
                 appends.push({ type: 'user/message', data: message, intent: { surfaceOp: 'append' } });

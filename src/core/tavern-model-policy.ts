@@ -79,6 +79,15 @@ interface ModelHistorySelection {
 }
 const modelHistorySelections=new WeakMap<object,ModelHistorySelection>()
 
+/** Match AgentModel's selection fold. Resolved defaults (including a
+ * request-local preset preference) must not become the next explicit choice. */
+function headerSelection(value:unknown) {
+  const header=object(value),config=object(header?.config)
+  if(config&&object(header?.adapterDefaults)?.reasoningEffort===true)
+    return {provider:config.provider,model:config.model}
+  return config
+}
+
 export function selectedMainRoute(session: PolicySession | null | undefined,agent: PolicyAgent | null | undefined,fallback: unknown): ModelRoute {
   const cut=sessionHistoryCut<{type:string;data?:unknown}>(session)
   // Only a real append-only Native owner can retain the historical fold.
@@ -92,14 +101,14 @@ export function selectedMainRoute(session: PolicySession | null | undefined,agen
   cut.forEachRange(state.count,cut.length,event=>{
     if(event?.type==='model/selection')state.pending=object(event.data)
     if(event?.type==='request/header') {
-      state.used=object(object(object(event.data)?.header)?.config)??state.used
+      state.used=headerSelection(object(event.data)?.header)??state.used
       const {pending,used}=state
       if(pending&&used&&pending.provider===used.provider&&pending.model===used.model
         &&pending.reasoningEffort===used.reasoningEffort)state.pending=undefined
     }
   })
   state.count=cut.length
-  const configured=state.pending??state.used??object(session?.requestHeader?.()?.config)
+  const configured=state.pending??state.used??headerSelection(session?.requestHeader?.())
   return configured?.provider&&configured?.model?route(configured):agent?.options?.provider&&agent?.options?.model?route(agent.options):route(fallback)
 }
 
@@ -187,7 +196,8 @@ export function createModelPolicy<S extends PolicySession, A = PolicyAgent>({tab
     async resolve(target: S,kind: string,agent?: A): Promise<ModelResolution> {
       const configured=await selectRoute(target,kind,agent,true)
       const actual=route(await canonicalize(configured.actualRoute)),primary=route(await canonicalize(configured.main))
-      const inline=kind!==MVU_ANALYSIS_PURPOSE&&actual.provider===primary.provider&&actual.model===primary.model
+      // Author dialogue has its own Native child even on the main route.
+      const inline=kind!==MVU_ANALYSIS_PURPOSE&&kind!=='author-dialog'&&actual.provider===primary.provider&&actual.model===primary.model
       return {execution:inline?'inline':'spawn',actualRoute:inline?primary:actual,main:primary,policyRevision:configured.policyRevision}
     },
   }

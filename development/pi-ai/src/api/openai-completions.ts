@@ -1915,6 +1915,11 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
  * Get resolved compatibility settings for a model.
  * Auto-detects from provider/URL then overrides with explicit model.compat.
  */
+/** Use the same normalized compatibility flags as the request serializer. */
+export function supportsCompletionsPenaltiesV1(model: Model<"openai-completions">): boolean {
+	return getCompat(model).thinkingFormat !== "deepseek";
+}
+
 function getCompat(model: Model<"openai-completions">): ResolvedOpenAICompletionsCompat {
 	const detected = detectCompat(model);
 	if (!model.compat) return detected;

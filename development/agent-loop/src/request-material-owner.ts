@@ -144,6 +144,9 @@ export interface NativeMaterialTextDraftV1 {
   }>
 }
 export type NativeRequestMaterialPrepareInputV1=Omit<NativeRequestMaterialInputV1,'preparedRoute'|'firstAttempt'>&{
+  /** Live binding for conditional prompt material. No connection configuration
+   * or prepared handle crosses the material-owner boundary. */
+  readonly boundModel?:{readonly provider:string;readonly model:string;readonly systemAtDepth?:boolean}
   /** Hot, call-local planning only. Native captures the selected basis before
    * invoking the builder; this function grants no dispatch permission. */
   readonly candidate?:{
@@ -167,7 +170,7 @@ export interface NativeOwnedMaterialAnchorV1 {
   readonly schemaVersion:1
   readonly encoding:'native-selected-message-anchor-v1'
   readonly side:'before'|'after'
-  readonly target:{readonly id:string;readonly role:'user';readonly messageSha256:string}
+  readonly target:{readonly id:string;readonly role:'user'|'assistant';readonly messageSha256:string}
 }
 export type NativeOwnedMaterialAnchoredInsertionV1=Omit<NativeMaterialInsertionV1,'requestedDepth'>
   &{readonly anchor:NativeOwnedMaterialAnchorV1}
@@ -237,6 +240,7 @@ export type NativeOpeningMaterialInputV1=Omit<NativeRequestMaterialInputV1,'admi
 }
 export type NativeOpeningMaterialPrepareInputV1=Omit<NativeOpeningMaterialInputV1,
   'preparedRoute'|'firstAttempt'|'attempt'>&{
+    readonly boundModel?:NativeRequestMaterialPrepareInputV1['boundModel']
     /** This no-player preview cannot replace pending input or borrow a player
      * admission. Native supplies only the actual opening selection. */
     readonly candidate?:{
@@ -431,16 +435,19 @@ function nativeMaterialTransformData(value:unknown,draft:boolean) {
     return {name:identity(section['name']),expectedSectionSha256:sha(section['expectedSectionSha256']),
       replacementText,interpolate:false as const}})
   let renderedBytes=0
+  // A preset can place an entire world-info slot after a non-system message.
+  // Keep its role, order and text intact under the existing shared byte budget.
+  function insertionText(value:unknown):string {
+    if(typeof value!=='string'||!value.trim()||!value.isWellFormed())return fail()
+    renderedBytes+=Buffer.byteLength(value,'utf8')
+    if(renderedBytes>NATIVE_REQUEST_OWNER_BOUNDS.renderedBytes)return fail()
+    return value
+  }
   const insertions=array(row['insertions'],NATIVE_REQUEST_OWNER_BOUNDS.insertions).map((item):NativeMaterialInsertionV1=>{
     const insertion=object(item,['contributionRef','sourceSha256','renderedText','renderedSha256',
       'requestedRole','requestedDepth','stableOrder']),role=insertion['requestedRole']
     if(role!=='system'&&role!=='user'&&role!=='assistant')return fail()
-    const renderedText=text(insertion['renderedText'],NATIVE_REQUEST_OWNER_BOUNDS.textChars)
-    // SDK serializers may drop blank assistant text or replace lone UTF-16
-    // surrogates. Refuse before Native commits rather than changing author text.
-    if(!renderedText.trim()||!renderedText.isWellFormed())return fail()
-    renderedBytes+=Buffer.byteLength(renderedText,'utf8')
-    if(renderedBytes>NATIVE_REQUEST_OWNER_BOUNDS.renderedBytes)return fail()
+    const renderedText=insertionText(insertion['renderedText'])
     return {contributionRef:identity(insertion['contributionRef']),sourceSha256:sha(insertion['sourceSha256']),
       renderedText,renderedSha256:sha(insertion['renderedSha256']),requestedRole:role,
       requestedDepth:count(insertion['requestedDepth']),stableOrder:count(insertion['stableOrder'],Number.MAX_SAFE_INTEGER)}})
@@ -449,20 +456,17 @@ function nativeMaterialTransformData(value:unknown,draft:boolean) {
       const insertion=object(item,['contributionRef','sourceSha256','renderedText','renderedSha256',
         'requestedRole','stableOrder','anchor']),role=insertion['requestedRole']
       if(role!=='system'&&role!=='user'&&role!=='assistant')return fail()
-      const renderedText=text(insertion['renderedText'],NATIVE_REQUEST_OWNER_BOUNDS.textChars)
-      if(!renderedText.trim()||!renderedText.isWellFormed())return fail()
-      renderedBytes+=Buffer.byteLength(renderedText,'utf8')
-      if(renderedBytes>NATIVE_REQUEST_OWNER_BOUNDS.renderedBytes)return fail()
+      const renderedText=insertionText(insertion['renderedText'])
       const anchor=object(insertion['anchor'],['schemaVersion','encoding','side','target'])
       if(anchor['schemaVersion']!==1||anchor['encoding']!=='native-selected-message-anchor-v1'
         ||anchor['side']!=='before'&&anchor['side']!=='after')return fail()
       const target=object(anchor['target'],['id','role','messageSha256'])
-      if(target['role']!=='user')return fail()
+      if(target['role']!=='user'&&target['role']!=='assistant')return fail()
       return {contributionRef:identity(insertion['contributionRef']),sourceSha256:sha(insertion['sourceSha256']),
         renderedText,renderedSha256:sha(insertion['renderedSha256']),requestedRole:role,
         stableOrder:count(insertion['stableOrder'],Number.MAX_SAFE_INTEGER),
         anchor:{schemaVersion:1,encoding:'native-selected-message-anchor-v1',side:anchor['side'],
-          target:{id:identity(target['id']),role:'user',messageSha256:sha(target['messageSha256'])}}}
+          target:{id:identity(target['id']),role:target['role'],messageSha256:sha(target['messageSha256'])}}}
     }):undefined
   if(insertions.length+(anchoredInsertions?.length??0)>NATIVE_REQUEST_OWNER_BOUNDS.insertions)return fail()
   if(new Set(requiredSections.map(item=>item.name)).size!==requiredSections.length
@@ -542,7 +546,8 @@ function storyHooks(value:unknown):NativeStoryMaterialHooks {
     Object.freeze({...shared,schemaVersion:1})
 }
 function storyPolicy(value:unknown):NativeStoryRequestPolicyV1 {
-  const fields=['sampling','response'].filter(field=>value!==null&&typeof value==='object'&&!utilTypes.isProxy(value)&&Object.hasOwn(value,field))
+  const fields=['sampling','samplingSource','modelPolicy','response'].filter(field=>value!==null&&typeof value==='object'
+    &&!utilTypes.isProxy(value)&&Object.hasOwn(value,field))
   const row=object(value,['schemaVersion',...fields])
   if(row['schemaVersion']!==1)return fail()
   let sampling:NativeStoryRequestPolicyV1['sampling']
@@ -565,7 +570,20 @@ function storyPolicy(value:unknown):NativeStoryRequestPolicyV1 {
       ||selection!==undefined&&selection!=='transport'&&selection!=='longest')return fail()
     response={transport,...selection===undefined?{}:{selection}}
   }
-  return {schemaVersion:1,...sampling?{sampling}:{},...response?{response}:{}}
+  const samplingSource=row['samplingSource']
+  if(samplingSource!==undefined&&samplingSource!=='community-preset')return fail()
+  let modelPolicy:NativeStoryRequestPolicyV1['modelPolicy']
+  if(row['modelPolicy']!==undefined){
+    const raw=row['modelPolicy'],keys=['maxContext','reasoningEffort'].filter(key=>raw!==null&&typeof raw==='object'
+      &&!utilTypes.isProxy(raw)&&Object.hasOwn(raw,key)),data=object(raw,keys)
+    const maxContext=data['maxContext'],reasoningEffort=data['reasoningEffort']
+    if(samplingSource!=='community-preset'
+      ||maxContext!==undefined&&(typeof maxContext!=='number'||!Number.isSafeInteger(maxContext)||maxContext<1)
+      ||reasoningEffort!==undefined&&typeof reasoningEffort!=='string')return fail()
+    modelPolicy={...maxContext===undefined?{}:{maxContext},...reasoningEffort===undefined?{}:{reasoningEffort}}
+  }
+  return {schemaVersion:1,...sampling?{sampling}:{},...samplingSource?{samplingSource}:{},
+    ...modelPolicy?{modelPolicy}:{},...response?{response}:{}}
 }
 
 /** Internal, data-only resolver called once on the actual Session preview.

@@ -1,6 +1,7 @@
 /** Story-only provider policy and response transport. Only a live material
  * owner may attach this to its actual request; stored records grant no hooks. */
 import type {ContentBlock,LlmCallConfig,ToolSchema,StreamChunk,NativeStoryResponseOperationV1,RequestLocalSamplingV1} from 'dsh-nexttavern-native-llm'
+import {LlmError,type PreparedLlmCall,type RequestLocalModelPolicyV1} from 'dsh-nexttavern-native-llm'
 import type {NativeRequestMaterialRecordV1} from 'dsh-nexttavern-native-session'
 import type {NativeStoryResponseMaterial,NativeStoryResponseFinalizationV1} from '../../llm/src/types.ts'
 import {applyNativeStoryResponseOperationsV1,planNativeStoryResponseMaterialV1,nativeStoryResponseSha256V1,
@@ -9,6 +10,8 @@ import {applyNativeStoryResponseOperationsV1,planNativeStoryResponseMaterialV1,n
 export interface NativeStoryRequestPolicyV1 {
   readonly schemaVersion:1
   readonly sampling?:RequestLocalSamplingV1
+  readonly samplingSource?:'community-preset'
+  readonly modelPolicy?:RequestLocalModelPolicyV1
   readonly response?:{readonly transport:string;readonly selection?:'transport'|'longest'}
 }
 export interface NativeStoryTextTransformV1 {push(text:string):string;finish():string}
@@ -38,9 +41,40 @@ export function nativeStorySamplingConfigV1(config:LlmCallConfig,policy:NativeSt
   const {stop,...sampling}=policy.sampling??{}
   return {...config,...sampling,...stop===undefined?{}:{stop:[...stop]}}
 }
-export function nativeStorySamplingBaseV1(config:LlmCallConfig):NonNullable<NativeRequestMaterialRecordV1['delta']['requestLocalSampling']> {
+type SamplingRecord=NonNullable<NativeRequestMaterialRecordV1['delta']['requestLocalSampling']>
+export function nativeStorySamplingBaseV1(config:LlmCallConfig,omitted?:SamplingRecord['omitted'],
+  defaults?:PreparedLlmCall['adapterDefaults']):SamplingRecord {
   const {provider,model,reasoningEffort,...sampling}=config
-  return {schemaVersion:1,base:{...sampling,...config.stop===undefined?{}:{stop:[...config.stop]}}}
+  // A temporary override can hide the default marker on the effective
+  // header. Let the next binding supply its own cap in that case.
+  if(defaults?.maxTokens)delete sampling.maxTokens
+  return {schemaVersion:1,base:{...sampling,...config.stop===undefined?{}:{stop:[...config.stop]}},
+    ...omitted?.length?{omitted}:{}}
+}
+
+/** Adapt only inherited preset values. The caller's original route controls
+ * remain on the handle and are restored from the base on the next request. */
+export function prepareCommunitySamplingV1(prepared:PreparedLlmCall,sampling:RequestLocalSamplingV1,
+  policy?:RequestLocalModelPolicyV1) {
+  const limits=prepared.requestSampling,options={...sampling}
+  const omitted:NonNullable<SamplingRecord['omitted']>[number][]=[]
+  for(const field of limits?.unsupported??[]){
+    if(options[field]===undefined)continue
+    // Input and opening owners preserve stable refusal codes in failed turns.
+    if(field==='stop')throw new LlmError('COMMUNITY_PRESET_STOP_UNSUPPORTED','UNSUPPORTED_OPTION')
+    omitted.push({field,reason:'unsupported'})
+    delete options[field]
+  }
+  for(const field of limits?.ignored??[]){
+    if(options[field]===undefined)continue
+    omitted.push({field,reason:'ignored'})
+    delete options[field]
+  }
+  const preparedCall=policy?prepared.withRequestModelPolicy?.(policy,options):
+    Object.keys(options).length?prepared.withRequestLocalSampling?.(options):prepared
+  if(!preparedCall)throw new LlmError('STORY_SAMPLING_UNSUPPORTED','UNSUPPORTED_OPTION')
+  return {preparedCall,requestLocalSampling:{
+    ...nativeStorySamplingBaseV1(prepared.config,omitted,prepared.adapterDefaults),...preparedCall.modelPolicyResult}}
 }
 export function restoreNativeStorySamplingV1(config:LlmCallConfig,
   sampling:NonNullable<NativeRequestMaterialRecordV1['delta']['requestLocalSampling']>):LlmCallConfig {

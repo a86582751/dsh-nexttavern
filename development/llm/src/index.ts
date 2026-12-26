@@ -14,6 +14,9 @@ import type {
   GenerateOptions,
   RequestMessage,
   RequestMaterialTextCapabilityV1,
+  RequestLocalModelPolicyV1,
+  RequestModelPolicyResultV1,
+  RequestLocalSamplingV1,
   LlmConfigurableProvider,
   LlmDiscoveredModel,
   LlmImageRequestPricing,
@@ -119,6 +122,8 @@ export function assertUsableApiKey(raw: string, pkg: string, ref: string): strin
 /** One model call whose config and adapter registration were resolved together. */
 export interface ProjectedLlmRequest {
   readonly options: GenerateOptions
+  /** An optional lower request budget. The route capacity remains unchanged. */
+  readonly contextLimit?:number
   readonly imageRequestPricing?: LlmImageRequestPricing
   readonly context?: LlmModelContext
 }
@@ -127,7 +132,9 @@ export interface ProjectedLlmRequest {
 export interface PreparedLlmCall {
   /** Derive only sampling scalars under the captured adapter/model. All
    * handles share one dispatch latch; this performs no second preparation. */
-  withRequestLocalSampling?(sampling:import('./types.js').RequestLocalSamplingV1):PreparedLlmCall
+  withRequestLocalSampling?(sampling:RequestLocalSamplingV1):PreparedLlmCall
+  withRequestModelPolicy?(policy:RequestLocalModelPolicyV1,sampling:RequestLocalSamplingV1):PreparedLlmCall
+  readonly modelPolicyResult?:RequestModelPolicyResultV1
   /** Detached, deep-frozen config with any adapter-owned default materialized. */
   readonly config: LlmCallConfig
   /** Immutable retry policy captured with the adapter registration. */
@@ -141,6 +148,7 @@ export interface PreparedLlmCall {
   /** Exact model tool update mode captured with the adapter dispatch generation. */
   readonly toolUpdate?: ToolUpdate
   readonly requestMaterialText?: RequestMaterialTextCapabilityV1
+  readonly requestSampling?: LlmResolvedModelInfo['requestSampling']
   /** Config fields materialized by the captured adapter rather than proposed by the caller. */
   readonly adapterDefaults: LlmCallConfigAdapterDefaults
   /** Project a complete candidate through this call's exact adapter generation, without dispatch or Session writes. */
@@ -801,6 +809,7 @@ export class LlmRuntime extends TypertRemoteService {
       ...resolved.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: resolved.systemPromptUpdate },
       ...resolved.toolUpdate === undefined ? {} : { toolUpdate: resolved.toolUpdate },
       ...requestMaterialText===undefined?{}:{requestMaterialText},
+      ...resolved.requestSampling?{requestSampling:deepFreeze(structuredClone(resolved.requestSampling))}:{},
     }
     const reasoning = resolved.reasoning
     if (reasoning === undefined) return info
@@ -933,8 +942,45 @@ export class LlmRuntime extends TypertRemoteService {
         : {},
     })
     let dispatched = false
-    const prepared=(currentConfig:LlmCallConfig,currentDefaults:LlmCallConfigAdapterDefaults):PreparedLlmCall=>{
-      const projectRequest=this.requestProjector(registration,currentConfig,modelInfo,context)
+    const prepared=(currentConfig:LlmCallConfig,currentDefaults:LlmCallConfigAdapterDefaults,
+      modelPolicyResult?:RequestModelPolicyResultV1):PreparedLlmCall=>{
+      const projectRequest=this.requestProjector(registration,currentConfig,modelInfo,context,modelPolicyResult?.contextLimit)
+      const derive=(sampling:RequestLocalSamplingV1,policy?:RequestLocalModelPolicyV1):PreparedLlmCall=>{
+        const requested=policy?.reasoningEffort
+        const explicit=currentConfig.reasoningEffort!==undefined&&!currentDefaults.reasoningEffort
+        const efforts=modelInfo.reasoning?.efforts
+        let preferred:LlmCallConfig['reasoningEffort']
+        if(requested&&!explicit){
+          const aliases=requested==='min'?['min','minimal','low']:requested==='max'?['max','xhigh','high']:[requested]
+          for(const name of aliases){
+            preferred=efforts?.find(effort=>effort.id===name)?.id
+            if(preferred!==undefined)break
+          }
+        }
+        const result:RequestModelPolicyResultV1|undefined=policy?Object.freeze({
+          ...requested?{reasoning:explicit?'explicit' as const:preferred?'preset' as const:'unsupported' as const}:{},
+          ...policy.maxContext!==undefined&&context?{contextLimit:Math.min(policy.maxContext,context.contextWindow)}:{},
+        }):modelPolicyResult
+        const derived={...currentConfig,
+          ...preferred===undefined?{}:{reasoningEffort:preferred},
+          ...sampling.temperature===undefined?{}:{temperature:sampling.temperature},
+          ...sampling.maxTokens===undefined?{}:{maxTokens:sampling.maxTokens},
+          ...sampling.stop===undefined?{}:{stop:[...sampling.stop]},
+          ...sampling.topP===undefined?{}:{topP:sampling.topP},
+          ...sampling.topK===undefined?{}:{topK:sampling.topK},
+          ...sampling.frequencyPenalty===undefined?{}:{frequencyPenalty:sampling.frequencyPenalty},
+          ...sampling.presencePenalty===undefined?{}:{presencePenalty:sampling.presencePenalty},
+          ...sampling.toolChoice===undefined?{}:{toolChoice:structuredClone(sampling.toolChoice)},
+          ...sampling.responseFormat===undefined?{}:{responseFormat:structuredClone(sampling.responseFormat)}}
+        // The host projection uses this bit to avoid pinning a resolved default
+        // as a player choice. Material records distinguish the preset source.
+        const defaults={...currentDefaults}
+        if(preferred!==undefined)defaults.reasoningEffort=true
+        if(sampling.maxTokens!==undefined)delete defaults.maxTokens
+        // The base fields are already detached by resolveCallWithInfo's
+        // caller. Only the incoming structured options require ownership.
+        return prepared(deepFreeze(derived),Object.freeze(defaults),result)
+      }
       return Object.freeze({
       config: currentConfig,
       retryPolicy: registration.retryPolicy,
@@ -947,21 +993,10 @@ export class LlmRuntime extends TypertRemoteService {
       ...modelInfo.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: modelInfo.systemPromptUpdate },
       ...modelInfo.toolUpdate === undefined ? {} : { toolUpdate: modelInfo.toolUpdate },
       ...modelInfo.requestMaterialText===undefined?{}:{requestMaterialText:deepFreeze({...modelInfo.requestMaterialText})},
-      withRequestLocalSampling:(sampling:import('./types.js').RequestLocalSamplingV1):PreparedLlmCall=>{
-        const derived=this.resolveCallWithInfo({...currentConfig,
-          ...sampling.temperature===undefined?{}:{temperature:sampling.temperature},
-          ...sampling.maxTokens===undefined?{}:{maxTokens:sampling.maxTokens},
-          ...sampling.stop===undefined?{}:{stop:[...sampling.stop]},
-          ...sampling.topP===undefined?{}:{topP:sampling.topP},
-          ...sampling.topK===undefined?{}:{topK:sampling.topK},
-          ...sampling.frequencyPenalty===undefined?{}:{frequencyPenalty:sampling.frequencyPenalty},
-          ...sampling.presencePenalty===undefined?{}:{presencePenalty:sampling.presencePenalty},
-          ...sampling.toolChoice===undefined?{}:{toolChoice:sampling.toolChoice},
-          ...sampling.responseFormat===undefined?{}:{responseFormat:sampling.responseFormat}},modelInfo)
-        const {maxTokens,...defaults}=currentDefaults
-        return prepared(deepFreeze(structuredClone(derived.config)),
-          deepFreeze(sampling.maxTokens===undefined?currentDefaults:defaults))
-      },
+      ...modelInfo.requestSampling?{requestSampling:modelInfo.requestSampling}:{},
+      ...modelPolicyResult?{modelPolicyResult}:{},
+      withRequestLocalSampling:(sampling:RequestLocalSamplingV1)=>derive(sampling),
+      withRequestModelPolicy:(policy:RequestLocalModelPolicyV1,sampling:RequestLocalSamplingV1)=>derive(sampling,policy),
       stream: (options: GenerateOptions): AsyncIterable<StreamChunk> => {
         if (dispatched) {
           throw new LlmError('a prepared LLM call can only be dispatched once', 'INVALID_PREPARED_CALL')
@@ -1037,6 +1072,7 @@ export class LlmRuntime extends TypertRemoteService {
     config: LlmCallConfig,
     modelInfo: LlmResolvedModelInfo,
     context?: LlmModelContext,
+    contextLimit?:number,
   ): (options: GenerateOptions) => ProjectedLlmRequest {
     const cache = new WeakMap<GenerateOptions, ProjectedLlmRequest>()
     const adapter = registration.adapter
@@ -1073,6 +1109,7 @@ export class LlmRuntime extends TypertRemoteService {
       projected = this.forAdapter(projected, adapter)
       forwardAgentLoopRequestGuard(options, projected)
       const request = Object.freeze({ options: projected,
+        ...contextLimit===undefined?{}:{contextLimit},
         ...imageRequestPricing === undefined ? {} : { imageRequestPricing },
         ...context === undefined ? {} : { context } })
       if (immutable) cache.set(options, request)

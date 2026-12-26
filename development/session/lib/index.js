@@ -895,6 +895,7 @@ export class Session {
     /** Log position (events consumed) the header fold has reached. */
     headerFoldSeq = 0;
     headerBoundarySeq;
+    headerSampling;
     /**
      * The {@link EpochHeader} in force after the log's last header event — the
      * header the NEXT request will be compared against — or undefined before
@@ -911,9 +912,16 @@ export class Session {
             // throws instead.
             const delta = this.log.slice(this.headerFoldSeq);
             this.headerFold = deepFreeze(foldRequestHeader(delta, this.headerFold));
-            for (const event of delta)
-                if (event.type === 'request/header')
+            for (const event of delta) {
+                if (event.type === 'request/header') {
                     this.headerBoundarySeq = event.seq;
+                    this.headerSampling = undefined;
+                }
+                else if (event.type === 'request/material' && event.data.header.seq === this.headerBoundarySeq) {
+                    // A later material can reuse this header without a local override.
+                    this.headerSampling = event.data.delta.requestLocalSampling;
+                }
+            }
             this.headerFoldSeq = this.log.length;
         }
         return this.headerFold;
@@ -923,6 +931,11 @@ export class Session {
         const header = this.requestHeader();
         return header !== undefined && this.headerBoundarySeq !== undefined
             ? Object.freeze({ seq: this.headerBoundarySeq, header }) : undefined;
+    }
+    /** Fold with the header, keeping local overrides outside its identity hash. */
+    requestLocalSampling() {
+        this.requestHeader();
+        return this.headerSampling;
     }
     /** Cached fold of `request/context` events. */
     contextFold;

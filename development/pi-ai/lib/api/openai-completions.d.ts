@@ -68,4 +68,10 @@ export declare function streamOrderedCompletions(model: Model<"openai-completion
 export declare function streamOrderedCompletionsV2(model: Model<"openai-completions">, input: OrderedCompletionsInputV2, options: OrderedCompletionsOptionsV2): AssistantMessageEventStream;
 export declare const streamSimple: StreamFunction<"openai-completions", OpenAICompletionsSimpleOptions>;
 export declare function convertMessages(model: Model<"openai-completions">, context: TranscriptContext, compat: ResolvedOpenAICompletionsCompat, options?: ConvertCompletionsMessagesOptions): ChatCompletionMessageParam[];
+/**
+ * Get resolved compatibility settings for a model.
+ * Auto-detects from provider/URL then overrides with explicit model.compat.
+ */
+/** Use the same normalized compatibility flags as the request serializer. */
+export declare function supportsCompletionsPenaltiesV1(model: Model<"openai-completions">): boolean;
 export {};

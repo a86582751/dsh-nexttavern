@@ -498,6 +498,24 @@ export interface RequestMaterialTextCapabilityV1 {
   readonly systemAtDepth:'role-and-position'|'unsupported'
 }
 
+/** Only limitations of the selected serializer. Absence does not certify
+ * remote acceptance. Explicit caller options still go to the serializer. */
+export type RequestSamplingFieldV1='topP'|'topK'|'frequencyPenalty'|'presencePenalty'
+export interface RequestSamplingCapabilityV1 {
+  readonly schemaVersion:1
+  readonly unsupported:readonly (RequestSamplingFieldV1|'stop')[]
+  readonly ignored?:readonly RequestSamplingFieldV1[]
+}
+/** Model policy is not part of the provider-neutral sampling payload. */
+export interface RequestLocalModelPolicyV1 {
+  readonly maxContext?:number
+  readonly reasoningEffort?:string
+}
+export interface RequestModelPolicyResultV1 {
+  readonly contextLimit?:number
+  readonly reasoning?:'preset'|'explicit'|'unsupported'
+}
+
 /** Exact-route model metadata resolved by its owning adapter. */
 export interface LlmResolvedModelInfo extends LlmModelInfo {
   /** Provider-owned context capacity when known. */
@@ -512,6 +530,8 @@ export interface LlmResolvedModelInfo extends LlmModelInfo {
   toolUpdate?: ToolUpdate
   /** Exact route serialization support for request-only text insertions. */
   requestMaterialText?: RequestMaterialTextCapabilityV1
+  /** Request-time serialization support. Catalog reads may omit it. */
+  requestSampling?: RequestSamplingCapabilityV1
 }
 
 /**

@@ -86,7 +86,9 @@ export class NativeRequestBudget {
       }
       else components[component(message)]+=estimate.messageTokens[index]!
     })
-    const contextWindow=request.context?.contextWindow,outputReserve=request.options.maxTokens,
+    // Calibration stays with the actual model window. A preset only lowers
+    // the allowance for this projection and never changes the route.
+    const contextWindow=request.contextLimit??request.context?.contextWindow,outputReserve=request.options.maxTokens,
       calibration=this.errors.get(this.route(request))
     let capacity:NativeRequestMeasurementV1['capacity']
     if(contextWindow===undefined)capacity={status:'unknown',reason:'context-window'}

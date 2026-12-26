@@ -57,8 +57,23 @@ export interface SystemPromptDecisionInput {
   startsSeries: boolean
 }
 
-const AUTHOR_SECTIONS=new Set(['roleplay:cards','roleplay:rules','roleplay:examples',
+const AUTHOR_SECTIONS=new Set(['roleplay:cards','roleplay:rules','roleplay:examples','roleplay:community-preset',
   'roleplay:lore-before-character','roleplay:lore-after-character','roleplay:lore-before-examples','roleplay:lore-after-examples'])
+
+/** RC5 already rendered each active section into its own block. Retirements,
+ * supersession notices and other blocks stay with the fixed system cost. */
+export function attributeSystemUpdate(message:SystemMessage):SystemMessage {
+  let parts:{category:string;characters:number}[]|undefined
+  for(const section of message.source.sections??[]) {
+    if(section.state!=='active'||!AUTHOR_SECTIONS.has(section.name))continue
+    const block=message.content[section.contentIndex]
+    if(block?.type!=='text'||!block.text)continue
+    parts??=message.content.map(row=>({category:'systemFixed',characters:row.type==='text'?row.text.length:0}))
+    parts[section.contentIndex]!.category='authorEffective'
+  }
+  return parts?{...message,source:{...message.source,requestAttribution:{schemaVersion:1,parts}}} as SystemMessage:message
+}
+
 /** Render each real section once with the host renderer. Persist only part
  * character counts alongside the already-owned system message, never a
  * duplicate body. The host still owns interpolation and blank-line joining. */

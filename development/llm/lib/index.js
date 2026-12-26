@@ -619,6 +619,7 @@ let LlmRuntime = (() => {
                 ...resolved.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: resolved.systemPromptUpdate },
                 ...resolved.toolUpdate === undefined ? {} : { toolUpdate: resolved.toolUpdate },
                 ...requestMaterialText === undefined ? {} : { requestMaterialText },
+                ...resolved.requestSampling ? { requestSampling: deepFreeze(structuredClone(resolved.requestSampling)) } : {},
             };
             const reasoning = resolved.reasoning;
             if (reasoning === undefined)
@@ -726,8 +727,47 @@ let LlmRuntime = (() => {
                     : {},
             });
             let dispatched = false;
-            const prepared = (currentConfig, currentDefaults) => {
-                const projectRequest = this.requestProjector(registration, currentConfig, modelInfo, context);
+            const prepared = (currentConfig, currentDefaults, modelPolicyResult) => {
+                const projectRequest = this.requestProjector(registration, currentConfig, modelInfo, context, modelPolicyResult?.contextLimit);
+                const derive = (sampling, policy) => {
+                    const requested = policy?.reasoningEffort;
+                    const explicit = currentConfig.reasoningEffort !== undefined && !currentDefaults.reasoningEffort;
+                    const efforts = modelInfo.reasoning?.efforts;
+                    let preferred;
+                    if (requested && !explicit) {
+                        const aliases = requested === 'min' ? ['min', 'minimal', 'low'] : requested === 'max' ? ['max', 'xhigh', 'high'] : [requested];
+                        for (const name of aliases) {
+                            preferred = efforts?.find(effort => effort.id === name)?.id;
+                            if (preferred !== undefined)
+                                break;
+                        }
+                    }
+                    const result = policy ? Object.freeze({
+                        ...requested ? { reasoning: explicit ? 'explicit' : preferred ? 'preset' : 'unsupported' } : {},
+                        ...policy.maxContext !== undefined && context ? { contextLimit: Math.min(policy.maxContext, context.contextWindow) } : {},
+                    }) : modelPolicyResult;
+                    const derived = { ...currentConfig,
+                        ...preferred === undefined ? {} : { reasoningEffort: preferred },
+                        ...sampling.temperature === undefined ? {} : { temperature: sampling.temperature },
+                        ...sampling.maxTokens === undefined ? {} : { maxTokens: sampling.maxTokens },
+                        ...sampling.stop === undefined ? {} : { stop: [...sampling.stop] },
+                        ...sampling.topP === undefined ? {} : { topP: sampling.topP },
+                        ...sampling.topK === undefined ? {} : { topK: sampling.topK },
+                        ...sampling.frequencyPenalty === undefined ? {} : { frequencyPenalty: sampling.frequencyPenalty },
+                        ...sampling.presencePenalty === undefined ? {} : { presencePenalty: sampling.presencePenalty },
+                        ...sampling.toolChoice === undefined ? {} : { toolChoice: structuredClone(sampling.toolChoice) },
+                        ...sampling.responseFormat === undefined ? {} : { responseFormat: structuredClone(sampling.responseFormat) } };
+                    // The host projection uses this bit to avoid pinning a resolved default
+                    // as a player choice. Material records distinguish the preset source.
+                    const defaults = { ...currentDefaults };
+                    if (preferred !== undefined)
+                        defaults.reasoningEffort = true;
+                    if (sampling.maxTokens !== undefined)
+                        delete defaults.maxTokens;
+                    // The base fields are already detached by resolveCallWithInfo's
+                    // caller. Only the incoming structured options require ownership.
+                    return prepared(deepFreeze(derived), Object.freeze(defaults), result);
+                };
                 return Object.freeze({
                     config: currentConfig,
                     retryPolicy: registration.retryPolicy,
@@ -740,20 +780,10 @@ let LlmRuntime = (() => {
                     ...modelInfo.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: modelInfo.systemPromptUpdate },
                     ...modelInfo.toolUpdate === undefined ? {} : { toolUpdate: modelInfo.toolUpdate },
                     ...modelInfo.requestMaterialText === undefined ? {} : { requestMaterialText: deepFreeze({ ...modelInfo.requestMaterialText }) },
-                    withRequestLocalSampling: (sampling) => {
-                        const derived = this.resolveCallWithInfo({ ...currentConfig,
-                            ...sampling.temperature === undefined ? {} : { temperature: sampling.temperature },
-                            ...sampling.maxTokens === undefined ? {} : { maxTokens: sampling.maxTokens },
-                            ...sampling.stop === undefined ? {} : { stop: [...sampling.stop] },
-                            ...sampling.topP === undefined ? {} : { topP: sampling.topP },
-                            ...sampling.topK === undefined ? {} : { topK: sampling.topK },
-                            ...sampling.frequencyPenalty === undefined ? {} : { frequencyPenalty: sampling.frequencyPenalty },
-                            ...sampling.presencePenalty === undefined ? {} : { presencePenalty: sampling.presencePenalty },
-                            ...sampling.toolChoice === undefined ? {} : { toolChoice: sampling.toolChoice },
-                            ...sampling.responseFormat === undefined ? {} : { responseFormat: sampling.responseFormat } }, modelInfo);
-                        const { maxTokens, ...defaults } = currentDefaults;
-                        return prepared(deepFreeze(structuredClone(derived.config)), deepFreeze(sampling.maxTokens === undefined ? currentDefaults : defaults));
-                    },
+                    ...modelInfo.requestSampling ? { requestSampling: modelInfo.requestSampling } : {},
+                    ...modelPolicyResult ? { modelPolicyResult } : {},
+                    withRequestLocalSampling: (sampling) => derive(sampling),
+                    withRequestModelPolicy: (policy, sampling) => derive(sampling, policy),
                     stream: (options) => {
                         if (dispatched) {
                             throw new LlmError('a prepared LLM call can only be dispatched once', 'INVALID_PREPARED_CALL');
@@ -825,7 +855,7 @@ let LlmRuntime = (() => {
             return Object.isFrozen(options) ? deepFreeze(filtered) : filtered;
         }
         /** One projector owns both candidate pricing and dispatch for a bound route. */
-        requestProjector(registration, config, modelInfo, context) {
+        requestProjector(registration, config, modelInfo, context, contextLimit) {
             const cache = new WeakMap();
             const adapter = registration.adapter;
             const imageRequestPricing = adapter.imageRequestPricing(config.provider, config.model);
@@ -862,6 +892,7 @@ let LlmRuntime = (() => {
                 projected = this.forAdapter(projected, adapter);
                 forwardAgentLoopRequestGuard(options, projected);
                 const request = Object.freeze({ options: projected,
+                    ...contextLimit === undefined ? {} : { contextLimit },
                     ...imageRequestPricing === undefined ? {} : { imageRequestPricing },
                     ...context === undefined ? {} : { context } });
                 if (immutable)
