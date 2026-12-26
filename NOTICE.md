@@ -27,6 +27,7 @@ project license:
 - The historical upload fork `a86582751/dsh-file-upload` is based on HongMing-Huang/dsh-file-upload 0.4.3, commit `79759cb31c9971706cb9a5fc71d30053f1b498c3`. Copyright (c) 2026 HongMing-Huang, MIT. Its package preserves its original license and modification notice. NextTavern 0.3 uses the official host's upload and attachment UI.
 - Optional @huiliyi37/dsh-office@0.2.2 is obtained from its author's npm publication under Apache-2.0. Its dependencies retain their own licenses. It is not copied into this tarball.
 - The published RC2 Source music parser used TypeScript 5.9.3 (Apache-2.0; copyright (c) Microsoft Corporation, all rights reserved), parse5 8.0.1 (MIT), and entities 8.1.0 (BSD-2-Clause). The current maintained inputs use parse5 8.1.1 and entities 9.0.0. Their respective terms remain preserved in licenses/TypeScript-Apache-2.0.txt, licenses/TypeScript-ThirdPartyNoticeText.txt, licenses/parse5-LICENSE, and licenses/entities-LICENSE.
+- The development preset worker uses [@eslint-community/regexpp 4.12.4](https://github.com/eslint-community/regexpp) to parse regular expressions. Copyright (c) 2018 Toru Nagashima, MIT. The development package includes the license at `node_modules/@eslint-community/regexpp/LICENSE`.
 
 Formal forks preserve upstream histories, fixed inputs, deltas and rebuild instructions. They are not upstream-authored releases or endorsements. Fork distribution does not guarantee DSH directory acceptance; submission must disclose the full installation requirements.
 
