@@ -1,9 +1,23 @@
 // Generated from runtime/alpha3/src/core/community-preset-types.ts; edit the TypeScript source.
+export const COMMUNITY_PRESET_ATTACHMENT_DEFAULTS = { attach_role: 'user', attach_index: 1, attach_side: 'end' };
+/** Libraries and the two stored preset sources can contain duplicate IDs.
+ * The nth occurrence in a DTO or secondary source addresses the nth original. */
+export function communityRegexOccurrencesV1(rules) {
+    const byId = new Map();
+    for (let i = rules.length - 1; i >= 0; i--) {
+        const rule = rules[i], bucket = byId.get(rule.id);
+        if (bucket)
+            bucket.push(rule);
+        else
+            byId.set(rule.id, [rule]);
+    }
+    return (id) => byId.get(id)?.pop();
+}
 export function orderedCommunityPresetPrompts(preset) {
+    if (!preset.promptOrder.length)
+        return preset.prompts.filter(prompt => !prompt.unused);
     const byId = new Map(preset.prompts.map(prompt => [prompt.identifier, prompt]));
-    return preset.promptOrder.length
-        ? preset.promptOrder.flatMap(row => byId.get(row.identifier) ?? [])
-        : preset.prompts;
+    return preset.promptOrder.flatMap(row => byId.get(row.identifier) ?? []);
 }
 export function isAuxiliaryCommunityPrompt(prompt) {
     return !prompt.marker && !prompt.sectionBoundary && !prompt.configurationOnly;

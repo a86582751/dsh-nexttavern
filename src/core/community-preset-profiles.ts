@@ -18,6 +18,20 @@ export type CommunityProfileEvaluatorV1=(input:CommunityProfileModuleInputV1)=>P
   configuration?:Data;predicates:readonly boolean[]
 }>
 
+/** Only conditions selected by the live preparation owner enter this command. */
+export interface CommunityPresetConditionsInputV1 {
+  readonly entries:readonly Readonly<Data>[]
+  readonly clockEpochMs:number
+  readonly randomSeed:string
+  readonly type:string
+  readonly provider:Readonly<Data> & {readonly source:string;readonly model:string}
+  readonly chat:readonly Readonly<Data>[]
+}
+export interface CommunityPresetConditionsResultV1 {
+  readonly decisions:Readonly<Record<string,boolean>>
+  readonly errors:readonly string[]
+}
+
 function declaredProfile(value:Data,id:CommunityPresetProfile['id'],extraEnabled?:CommunityJson):CommunityPresetProfile {
   if(!Array.isArray(value.groups)||!Array.isArray(value.actions)
     ||!value.configuration||typeof value.configuration!=='object'||Array.isArray(value.configuration)

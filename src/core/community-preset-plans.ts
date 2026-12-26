@@ -3,6 +3,15 @@ import type {
   CommunityIzumiPlanResult,CommunityIzumiSection,CommunityJson,CommunityPresetOrder,
   CommunityPresetPrompt,CommunityPresetV1,
 } from './community-preset-types.js'
+import {orderedCommunityPresetPrompts} from './community-preset-types.js'
+
+function declaredPlanScope({raw}:CommunityPresetPrompt) {
+  const extra=obj(raw.extra),pin=raw.izumi_layer??extra.izumi_layer??raw.layer??extra.layer
+  const section=pin==='tail'?'tail':sectionOf(raw.izumi_function_section??extra.izumi_function_section??raw.section??extra.section)
+  const layer=layerOf(pin)??(section==='tail'||section==='armor'?'structure':
+    section==='thinking'||section==='tucao'?'function':undefined)
+  return {layer,section}
+}
 
 type Data=Record<string,CommunityJson>
 const obj=(value:unknown):Data=>value&&typeof value==='object'&&!Array.isArray(value)?value as Data:{}
@@ -20,12 +29,15 @@ const sectionOf=(value:unknown):CommunityIzumiSection|undefined=>
  * region; content tags classify unpinned prompts before descriptive names do. */
 export function annotateCommunityIzumiPrompts(prompts:CommunityPresetPrompt[],order:CommunityPresetOrder[]) {
   const positions=new Map(order.map((item,index)=>[item.identifier,index]))
-  const sorted=[...prompts].sort((a,b)=>(positions.get(a.identifier)??Infinity)-(positions.get(b.identifier)??Infinity))
+  const sorted=prompts.filter(prompt=>!prompt.unused)
+  if(positions.size)sorted.sort((a,b)=>(positions.get(a.identifier)??Infinity)-(positions.get(b.identifier)??Infinity))
   let region:CommunityIzumiLayer|undefined,section:CommunityIzumiSection|undefined
   for(const prompt of sorted){
-    const extra=obj(prompt.raw.extra),name=nameKey(prompt.name),body=prompt.content.replace(/\{\{\/\/[\s\S]*?\}\}/g,'').trim()
-    const explicitLayer=prompt.raw.izumi_layer??extra.izumi_layer??prompt.raw.layer
-    const explicitSection=sectionOf(prompt.raw.izumi_function_section??extra.izumi_function_section)
+    // Reordering a range can move the same prompt into a different section.
+    delete prompt.sectionBoundary
+    delete prompt.section
+    const {layer:explicitLayer,section:explicitSection}=declaredPlanScope(prompt)
+    const name=nameKey(prompt.name),body=prompt.content.replace(/\{\{\/\/[\s\S]*?\}\}/g,'').trim()
     let starts:CommunityIzumiSection|undefined,ends=false
     if(/↓四选一开↓/.test(name))starts='tucao'
     else if(/↑必开其一↑/.test(name))ends=section==='tucao'
@@ -37,10 +49,9 @@ export function annotateCommunityIzumiPrompts(prompts:CommunityPresetPrompt[],or
     if(/文风(?:开始|区域开始)/.test(name))region='style'
     const pinnedTail=['基米flash破甲1','基米flash尾部1','短对话模式'].some(value=>linkageKey(name)===linkageKey(value))
     const pinnedThinking=/思维链语言[-－—]/.test(name)
-    const resolvedSection=explicitSection??(explicitLayer==='tail'?'tail':undefined)
-      ??(pinnedTail?'tail':pinnedThinking?'thinking':layerOf(explicitLayer)?undefined:section)
-    let layer=layerOf(explicitLayer)
-    if(resolvedSection&&resolvedSection!=='plain'&&resolvedSection!=='extra'){
+    const resolvedSection=explicitSection??(explicitLayer?undefined:pinnedTail?'tail':pinnedThinking?'thinking':section)
+    let layer=explicitLayer
+    if(!layer&&resolvedSection&&resolvedSection!=='plain'&&resolvedSection!=='extra'){
       layer=resolvedSection==='tail'||resolvedSection==='armor'?'structure':'function'
     }
     if(!layer){
@@ -64,6 +75,34 @@ export function annotateCommunityIzumiPrompts(prompts:CommunityPresetPrompt[],or
   }
 }
 
+/** The generic plan format carries stable references and scopes. Using the
+ * author's layout conventions and related rule switches is a separate choice. */
+function assignPlanLayers(prompts:CommunityPresetPrompt[],izumi:boolean) {
+  if(izumi)return annotateCommunityIzumiPrompts(prompts,[])
+  for(const prompt of prompts) {
+    const {layer,section}=declaredPlanScope(prompt)
+    delete prompt.sectionBoundary
+    delete prompt.layer
+    delete prompt.section
+    if(!layer)continue
+    prompt.layer=layer
+    prompt.section=section??'plain'
+  }
+}
+const inPlanScope=(prompt:CommunityPresetPrompt,layer:string,section:string)=>
+  prompt.layer===layer&&!prompt.sectionBoundary&&(!section||prompt.section===section)
+
+export function captureCommunityPlanEntries(preset:CommunityPresetV1,layer:string,section:string,izumiLayout=false) {
+  const seen=new Map<string,number>(),prompts=orderedCommunityPresetPrompts(preset).map(row=>({...row}))
+  assignPlanLayers(prompts,izumiLayout||preset.profile.transport.kind==='izumi')
+  return prompts.flatMap(prompt=>{
+    const key=nameKey(prompt.name),sameNameIndex=seen.get(key)??0
+    seen.set(key,sameNameIndex+1)
+    return inPlanScope(prompt,layer,section)
+      ?[{id:prompt.identifier,name:prompt.name,sameNameIndex,enabled:prompt.enabled,raw:{}}]:[]
+  })
+}
+
 export function parseCommunityIzumiPlanPack(input:unknown):CommunityIzumiPlanPackV2 {
   const raw=obj(input)
   if(raw.schema!=='izumi-layer-plan-pack'||raw.version!==2||!Array.isArray(raw.plans)){
@@ -82,45 +121,64 @@ export function parseCommunityIzumiPlanPack(input:unknown):CommunityIzumiPlanPac
   return {schema:'izumi-layer-plan-pack',version:2,plans,active:obj(raw.active),quickSlots:list(raw.quickSlots),raw}
 }
 
-export function applyCommunityIzumiPlans(preset:CommunityPresetV1,plans:CommunityIzumiPlan[],options:{night?:boolean}={}):CommunityIzumiPlanResult {
-  const next=structuredClone(preset),unresolved:CommunityIzumiPlanEntry[]=[],applied:string[]=[]
-  const byId=new Map(next.prompts.map(prompt=>[prompt.identifier,prompt]))
+/** Imported plans are immutable except for duplicate-name disambiguation.
+ * Preserve their author fields, including a literal "raw" key, while keeping
+ * the store's own parsed/raw pairing out of repeated exports. */
+export function exportCommunityIzumiPlanPack(pack:CommunityIzumiPlanPackV2) {
+  const plans=pack.plans.map(plan=>{
+    if(plan.raw.layer!==undefined) {
+      return text(plan.raw.name)===plan.name?plan.raw:{...plan.raw,name:plan.name}
+    }
+    const {raw:_source,entries,...fields}=plan
+    return {...fields,entries:entries.map(({raw:_entry,...values})=>values)}
+  })
+  return {...pack.raw,plans}
+}
+
+export function applyCommunityIzumiPlans(preset:CommunityPresetV1,plans:CommunityIzumiPlan[],
+  options:{night?:boolean;izumiLayout?:boolean}={}):CommunityIzumiPlanResult {
+  const next={...preset,prompts:preset.prompts.map(row=>({...row})),promptOrder:preset.promptOrder.map(row=>({...row})),
+    regexes:preset.regexes.map(row=>({...row}))}
+  const unresolved:CommunityIzumiPlanEntry[]=[],applied:string[]=[],missingScopes:string[]=[]
+  const active=orderedCommunityPresetPrompts(next),izumi=options.izumiLayout===true||preset.profile.transport.kind==='izumi'
+  assignPlanLayers(active,izumi)
+  const byId=new Map(active.map(prompt=>[prompt.identifier,prompt]))
   const byName=new Map<string,CommunityPresetPrompt[]>()
-  for(const prompt of next.prompts){
+  for(const prompt of active){
     const key=nameKey(prompt.name),twins=byName.get(key)??[];twins.push(prompt);byName.set(key,twins)
   }
-  const conflicts=[['抢话','防抢话'],['转述','防转述'],['摘要-ny','新摘要']]
+  const conflicts=[['抢话','防抢话'],['转述','防转述'],['摘要-ny','ny-摘要','新摘要']]
+  const links=izumi?new Map(active.map(prompt=>[prompt,linkageKey(prompt.name)])):undefined
   const enable=(target:CommunityPresetPrompt,value:boolean)=>{
     target.enabled=value
-    if(!value)return
-    const targetKey=linkageKey(target.name)
-    for(const group of conflicts){
-      if(!group.includes(targetKey)&&!(targetKey==='ny-摘要'&&group[0]==='摘要-ny'))continue
-      for(const other of next.prompts){
-        if(other!==target&&(group.includes(linkageKey(other.name))
-          ||(group[0]==='摘要-ny'&&linkageKey(other.name)==='ny-摘要')))other.enabled=false
-      }
-    }
+    if(!value||!links)return
+    const group=conflicts.find(names=>names.includes(links.get(target)!))
+    if(group)for(const [other,key] of links)if(other!==target&&group.includes(key))other.enabled=false
   }
   for(const plan of plans){
     const touched=new Set<CommunityPresetPrompt>()
     for(const entry of plan.entries){
       const twins=byName.get(nameKey(entry.name??''))
-      const target=(entry.id?byId.get(entry.id):undefined)??twins?.[entry.sameNameIndex]??(twins?.length===1?twins[0]:undefined)
+      const target=(entry.id?byId.get(entry.id):undefined)??twins?.[entry.sameNameIndex]??twins?.[0]
       if(!target){unresolved.push(entry);continue}
       touched.add(target);enable(target,entry.enabled)
     }
     if(plan.strict){
-      for(const prompt of next.prompts){
-        if(prompt.layer===plan.layer&&(!plan.section||prompt.section===plan.section)&&!prompt.sectionBoundary&&!touched.has(prompt))enable(prompt,false)
+      let found=false
+      for(const prompt of active){
+        if(!inPlanScope(prompt,plan.layer,plan.section))continue
+        found=true
+        if(!touched.has(prompt))enable(prompt,false)
       }
+      if(!found)missingScopes.push(plan.id)
     }
     applied.push(plan.id)
   }
-  const tucao=next.prompts.filter(prompt=>prompt.section==='tucao'&&!prompt.sectionBoundary)
-  if(tucao.length&&!tucao.some(prompt=>prompt.enabled))throw Error('吐槽区至少需要开启一项')
   for(const order of next.promptOrder){const prompt=byId.get(order.identifier);if(prompt)order.enabled=prompt.enabled}
-  const enabledSummaries=next.prompts.filter(prompt=>prompt.enabled).map(prompt=>linkageKey(prompt.name))
+  if(!links)return {preset:next,applied,unresolved,missingScopes}
+  const tucao=active.filter(prompt=>prompt.section==='tucao'&&!prompt.sectionBoundary)
+  if(tucao.length&&!tucao.some(prompt=>prompt.enabled))throw Error('吐槽区至少需要开启一项')
+  const enabledSummaries=active.filter(prompt=>prompt.enabled).map(prompt=>links.get(prompt)!)
   const summary=enabledSummaries.includes('新摘要')?'new':enabledSummaries.some(name=>name==='摘要-ny'||name==='ny-摘要')?'ny':''
   const night=options.night??next.regexes.some(rule=>!rule.disabled&&linkageKey(rule.scriptName)==='0夜间美化状态栏')
   const eventVariant=night?'12美化事件(夜间-护眼版)':'12美化事件'
@@ -134,5 +192,21 @@ export function applyCommunityIzumiPlans(preset:CommunityPresetV1,plans:Communit
       else if(hasEventVariant)regex.disabled=name!==eventVariant
     }
   }
-  return {preset:next,applied,unresolved}
+  return {preset:next,applied,unresolved,missingScopes}
+}
+
+export function communityPlanPreview(before:CommunityPresetV1,result:CommunityIzumiPlanResult) {
+  // A plan mutates switches, never membership or sequence. Match each result
+  // to its input row even when two rules have the same display name.
+  const changed=result.preset.prompts.flatMap((prompt,index)=>{
+    const prior=before.prompts[index]!
+    return prompt.enabled===prior.enabled?[]:[{identifier:prompt.identifier,name:prompt.name,before:prior.enabled,after:prompt.enabled}]
+  })
+  const regexes=result.preset.regexes.flatMap((rule,index)=>{
+    const prior=before.regexes[index]!
+    return rule.disabled===prior.disabled?[]:[{id:rule.id,name:rule.scriptName,before:!prior.disabled,after:!rule.disabled}]
+  })
+  return {changed,regexes,missingScopes:result.missingScopes,
+    unclassified:result.preset.prompts.filter(prompt=>!prompt.unused&&!prompt.layer).length,
+    unresolved:result.unresolved.map(({id,name,sameNameIndex})=>({id,name,sameNameIndex}))}
 }

@@ -1,11 +1,15 @@
 import {randomUUID} from 'node:crypto'
+import {isDeepStrictEqual} from 'node:util'
 import {withTavernLock} from './tavern-task-support.js'
 import {recordSha256} from './roleplay-data.js'
 import {parseCommunityPreset,normalizeCommunityRegexes,communityTavernRegexDto,communityRegexesFromTavernDto,
   communityPresetDataV1,communityDefaultPresetDataV1,communityPresetFromDataV1,communityPresetExtensionsV1,
-  communityPresetHelperVariablesV1,exportCommunityPresetV1} from './community-preset-import.js'
-import {parseCommunityIzumiPlanPack,applyCommunityIzumiPlans,annotateCommunityIzumiPrompts} from './community-preset-plans.js'
-import {applyCommunityPresetControl,resolveCommunityPresetControls,communityPresetControlAnswers} from './community-preset-controls.js'
+  communityPresetHelperVariablesV1,exportCommunityPresetV1,communityTavernRegexRawV1} from './community-preset-import.js'
+import {parseCommunityIzumiPlanPack,applyCommunityIzumiPlans,annotateCommunityIzumiPrompts,
+  captureCommunityPlanEntries,communityPlanPreview,exportCommunityIzumiPlanPack} from './community-preset-plans.js'
+import {communityStorySettings} from './community-preset-sampling.js'
+import {applyCommunityPresetControl,resolveCommunityPresetControls,communityPresetControlAnswers,
+  captureCommunityProfileResolution,restoreCommunityProfileResolution} from './community-preset-controls.js'
 import {extractCommunityPresetProfile,resolveCommunityProfileConfiguration} from './community-preset-profiles.js'
 import type {CommunityProfileEvaluatorV1} from './community-preset-profiles.js'
 import type {CommunityMacroWrite} from './community-preset-macros.js'
@@ -20,6 +24,30 @@ import type {CommunityJson,CommunityPresetV1,CommunityRegexRule,CommunityIzumiPl
 
 export type CommunityScope = 'global'|'conversation'
 export type CommunityRegexOrigin = 'global'|'preset'|'scoped'
+type PromptEdit=Partial<CommunityPresetPrompt>&{attach_role?:string;attach_index?:number;attach_side?:string}
+
+function editPrompt(prompt:CommunityPresetPrompt,change:PromptEdit) {
+  if(prompt.readOnly||prompt.configurationOnly)throw Error('只读或配置专用条目不可编辑')
+  if(typeof change.enabled==='boolean'&&!prompt.unused)prompt.enabled=change.enabled
+  for(const key of ['name','content','role','injectionPosition','injectionDepth','injectionOrder'] as const) {
+    const value=change[key]
+    if(value===undefined)continue
+    if(key==='role'&&!['system','user','assistant'].includes(String(value)))throw Error('提示角色无效')
+    if((key==='name'||key==='content')&&typeof value!=='string')throw Error('提示正文与名称必须为文本')
+    if(key.startsWith('injection')&&(!Number.isSafeInteger(value)
+      ||key==='injectionDepth'&&Number(value)<0||key==='injectionPosition'&&value!==0&&value!==1&&value!==2))throw Error('提示位置无效')
+    Object.assign(prompt,{[key]:value})
+  }
+  if(prompt.injectionPosition!==2)return
+  const {attach_role,attach_index,attach_side}=change
+  if(attach_role===undefined&&attach_index===undefined&&attach_side===undefined)return
+  if(attach_role!==undefined&&!['user','assistant','system'].includes(attach_role))throw Error('附着目标角色无效')
+  if(attach_index!==undefined&&!Number.isInteger(attach_index))throw Error('附着消息序号必须是整数')
+  if(attach_side!==undefined&&attach_side!=='start'&&attach_side!=='end')throw Error('附着方向无效')
+  // Imported rows may still share the source object. Never write into that original.
+  prompt.raw={...prompt.raw,...attach_role!==undefined?{attach_role}:{},
+    ...attach_index!==undefined?{attach_index}:{},...attach_side!==undefined?{attach_side}:{}}
+}
 export interface CommunityReadonlyPresetDataV1 {
   readonly settings:Readonly<Record<string,CommunityJson>>
   readonly prompts:readonly Readonly<Record<string,CommunityJson>>[]
@@ -174,8 +202,11 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
     current.prompts={};current.contents={};current.regexes={}
   }
   function writeState():CommunityPresetStateV1 {
-    const raw=stored(),state={...raw,presets:[...raw.presets],global:copy(raw.global),conversations:copy(raw.conversations),
-      planPacks:{...raw.planPacks},regexes:copy(raw.regexes),configurationWrites:[...raw.configurationWrites]}
+    // Writers publish new working copies. Only the selection shells change
+    // here, so an unrelated conversation never copies the entire source file.
+    const raw=stored(),state={...raw,presets:[...raw.presets],global:{...raw.global},
+      conversations:Object.fromEntries(Object.entries(raw.conversations).map(([id,current])=>[id,{...current}])),
+      planPacks:{...raw.planPacks},regexes:raw.regexes.map(library=>({...library})),configurationWrites:[...raw.configurationWrites]}
     // Older selected rows gain their detached copy before a named edit can
     // change its source library. This runs only under the existing writer FIFO.
     for(const current of [state.global,...Object.values(state.conversations)]) {
@@ -183,16 +214,20 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
     }
     return state
   }
+  // The actual working document has a single public slot (preset/globalPreset).
+  // Do not serialize it again under every selection or copy unrelated roots.
+  function controlsOf({current:_working,...options}:CommunitySelection):CommunitySelection {return copy(options)}
   function buildPolicy(sessionId:string) {
-    const state=read(),conversationId=rootOf(sessionId),local=state.conversations[conversationId]??null
+    const state=stored(),conversationId=rootOf(sessionId),local=state.conversations[conversationId]??null
     const executionEnabled=runtime?.executionEnabled?.(sessionId)!==false,
       effective=executionEnabled?local??state.global:emptySelection(),
-      stored=state.presets.find(p=>p.id===effective.presetId)??null
+      selectedId=effective.presetId
     const preset=effectivePreset(state,effective),globalPreset=!executionEnabled?null:local?effectivePreset(state,state.global):preset
     // A text-only worldline keeps the real shared library readable. Its
     // execution policy also excludes future global additions, so disabling a
     // list of today's regex IDs cannot silently re-enable advanced behavior.
-    const libraries=executionEnabled?state.regexes.filter(item=>item.binding.scope==='global'
+    const regexLibrary=copy(state.regexes)
+    const libraries=executionEnabled?regexLibrary.filter(item=>item.binding.scope==='global'
       ||item.binding.scope==='conversation'&&item.binding.id===conversationId
       ||item.binding.scope==='preset'&&item.binding.id===effective.presetId):[]
     const defaultRegexOrder=(value:CommunityPresetV1|null):CommunityRegexOrigin[]=>
@@ -210,11 +245,16 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
       helperVariables={scope:'preset',ownerId:`community:${preset.id}:tavern-helper`,
         versionSha256:recordSha256({presetId:preset.id,revision:preset.contentRevision??preset.source.sha256}),values,valuesSha256}
     }
-    return {revision:state.revision,conversationId,executionEnabled,global:state.global,local,effective,preset,globalPreset,
+    const globalId=state.global.presetId,global=controlsOf(state.global),localOptions=local?controlsOf(local):null
+    const storySettings=preset?communityStorySettings(preset,effective.applySampling):{}
+    return {revision:state.revision,conversationId,executionEnabled,global,local:localOptions,
+      effective:executionEnabled?localOptions??global:emptySelection(),preset,globalPreset,
+      storySettings,...local&&globalPreset?{globalStorySettings:communityStorySettings(globalPreset,state.global.applySampling)}:{},
+      ...globalId&&globalId!==selectedId?{globalPlanPack:copy(state.planPacks[globalId]??null)}:{},
       helperVariables,
       presets:state.presets.map(p=>({id:p.id,name:p.name,profile:p.profile.id,prompts:p.prompts.length,regexes:p.regexes.length})),
-      planPack:stored?state.planPacks[stored.id]??null:null,regexes:libraries,regexLibrary:state.regexes,
-      regexOrder,globalRegexOrder,fingerprint}
+      planPack:selectedId?copy(state.planPacks[selectedId]??null):null,regexes:libraries,regexLibrary,
+      regexOrder:[...regexOrder],globalRegexOrder:[...globalRegexOrder],fingerprint}
   }
   function policy(sessionId:string) {
     const source=stored(),root=rootOf(sessionId)
@@ -225,6 +265,14 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
       value=buildPolicy(sessionId);policies.set(root,value)
     }
     return value
+  }
+  function previewRegexPolicy(sessionId:string,scope:CommunityScope) {
+    const active=policy(sessionId)
+    if(scope!=='global'||!active.executionEnabled)return active
+    const preset=active.globalPreset
+    return {...active,preset,effective:active.global,regexOrder:active.globalRegexOrder,
+      regexes:active.regexLibrary.filter(row=>row.binding.scope==='global'||
+        row.binding.scope==='preset'&&row.binding.id===preset?.id)}
   }
   function auxiliaryState():AuxiliaryPresetState {
     return table.get(AUXILIARY_PRESETS_KEY) as AuxiliaryPresetState|undefined
@@ -301,13 +349,7 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
     if(!preset)result={kind:'none',fingerprint:current.fingerprint}
     else {
       const data=communityPresetDataV1(preset)
-      // Only these two imported fields are actually passed to Native sampling.
-      // Other imported parameters do not establish current provider settings.
-      const settings:Record<string,CommunityJson>={}
-      if(current.effective.applySampling) {
-        if(typeof preset.parameters.temperature==='number')settings.temperature=preset.parameters.temperature
-        if(typeof preset.parameters.openai_max_tokens==='number')settings.max_completion_tokens=preset.parameters.openai_max_tokens
-      }
+      const settings=current.storySettings
       result={kind:'available',loadedName:preset.name,fingerprint:current.fingerprint,settingsComplete:false,
         preset:{settings,prompts:data.prompts as unknown as Record<string,CommunityJson>[],
           prompts_unused:data.prompts_unused as unknown as Record<string,CommunityJson>[],extensions:data.extensions}}
@@ -334,20 +376,15 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
     state.regexes=state.regexes.filter(library=>library.binding.scope!=='preset'||library.binding.id!==id)
     state.configurationWrites=state.configurationWrites.filter(row=>row.presetId!==id)
   }
-  function prunePlans(state:CommunityPresetStateV1,preset:CommunityPresetV1):void {
-    const previous=state.planPacks[preset.id]
-    if(!previous)return
-    const ids=new Set(preset.prompts.map(prompt=>prompt.identifier)),names=new Set(preset.prompts.map(prompt=>prompt.name)),
-      pack=copy(previous)
-    for(const plan of pack.plans)plan.entries=plan.entries.filter(entry=>entry.id?ids.has(entry.id):names.has(entry.name??''))
-    state.planPacks[preset.id]=pack
-  }
-  function preparedPlans(state:CommunityPresetStateV1,sessionId:string,scope:CommunityScope,preset:CommunityPresetV1,ids:string[]) {
+  function preparedPlans(state:CommunityPresetStateV1,sessionId:string,scope:CommunityScope,preset:CommunityPresetV1,ids:string[],
+    izumiLayout:boolean) {
     const current=scope==='global'?state.global:state.conversations[rootOf(sessionId)]??state.global
-    const effective=current.presetId===preset.id?effectivePreset(state,current)!:copy(preset)
+    const effective=current.presetId===preset.id?current.current??effectivePreset(state,current)!:preset
     const pack=state.planPacks[preset.id]
     if(!pack)throw Error('请先导入方案包')
-    return {effective,applied:applyCommunityIzumiPlans(effective,pack.plans.filter(plan=>ids.includes(plan.id)))}
+    const plans=pack.plans.filter(plan=>ids.includes(plan.id))
+    if(!plans.length)throw Error('请先选择当前方案包中的方案')
+    return {effective,applied:applyCommunityIzumiPlans(effective,plans,{izumiLayout})}
   }
   // Callers with cancellable ownership recheck synchronously at publication,
   // after the shared FIFO has released every preceding mutation.
@@ -371,8 +408,8 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
         case 'profile': {
           const preset=found(),id=text(body.profile)
           if(!id.trim())throw Error('原生适配类型无效')
-          const raw=exportPreset(preset),extensions=raw.extensions as Record<string,CommunityJson>
-          const native=extensions.nexttavern as Record<string,CommunityJson>
+          const raw=exportPreset(preset),extensions=(raw.extensions??={}) as Record<string,CommunityJson>
+          const native=(extensions.nexttavern??{}) as Record<string,CommunityJson>
           if(id!==preset.profile.id)delete native.profileConfiguration
           extensions.nexttavern={...native,profile:id,
             ...body.profileConfiguration!==undefined?{profileConfiguration:body.profileConfiguration as CommunityJson}:{}}
@@ -401,31 +438,33 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
         }
         case 'update': {
           const preset=found()
+          const byId=new Map(preset.prompts.map(prompt=>[prompt.identifier,prompt]))
           if(body.name!==undefined)preset.name=text(body.name)
-          if(body.prompts!==undefined) {
-            for(const change of body.prompts as Partial<CommunityPresetPrompt>[]) {
-              const prompt=preset.prompts.find(item=>item.identifier===change.identifier)
-              if(!prompt)throw Error('提示条目不存在')
-              if(prompt.readOnly||prompt.configurationOnly)throw Error('只读或配置专用条目不可编辑')
-              for(const key of ['name','content','role','injectionPosition','injectionDepth','injectionOrder'] as const) {
-                const value=change[key]
-                if(value===undefined)continue
-                if(key==='role'&&!['system','user','assistant'].includes(String(value)))throw Error('提示角色无效')
-                if((key==='name'||key==='content')&&typeof value!=='string')throw Error('提示正文与名称必须为文本')
-                if(key.startsWith('injection')&&(!Number.isSafeInteger(value)
-                  ||key==='injectionDepth'&&Number(value)<0||key==='injectionPosition'&&value!==0&&value!==1))throw Error('提示位置无效')
-                const mutable=prompt as unknown as Record<string,unknown>
-                mutable[key]=value
-              }
-            }
-          }
+          // Reorder before applying an explicit editor toggle. A newly placed
+          // row starts disabled unless the same edit opted it in.
           if(body.order!==undefined) {
             const ids=body.order as string[]
-            if(!Array.isArray(ids)||new Set(ids).size!==ids.length||ids.some(id=>!preset.prompts.some(p=>p.identifier===id)))throw Error('提示条目顺序无效')
-            const before=new Map((preset.promptOrder.length?preset.promptOrder
-              :preset.prompts.filter(prompt=>!prompt.unused)).map(row=>[row.identifier,row.enabled]))
-            preset.promptOrder=ids.map(identifier=>({identifier,enabled:before.get(identifier)??false}))
-            for(const prompt of preset.prompts)prompt.unused=!ids.includes(prompt.identifier)
+            if(!Array.isArray(ids))throw Error('提示条目顺序无效')
+            const active=new Set(ids)
+            if(active.size!==ids.length)throw Error('提示条目顺序无效')
+            preset.promptOrder=ids.map(identifier=>{
+              const prompt=byId.get(identifier)
+              if(!prompt)throw Error('提示条目顺序无效')
+              if(prompt.unused)prompt.enabled=false
+              return {identifier,enabled:prompt.enabled}
+            })
+            for(const prompt of preset.prompts)prompt.unused=!active.has(prompt.identifier)
+          }
+          if(body.prompts!==undefined) {
+            for(const change of body.prompts as PromptEdit[]) {
+              const prompt=change.identifier===undefined?undefined:byId.get(change.identifier)
+              if(!prompt)throw Error('提示条目不存在')
+              editPrompt(prompt,change)
+            }
+            for(const entry of preset.promptOrder) {
+              const prompt=byId.get(entry.identifier)
+              if(prompt)entry.enabled=prompt.enabled
+            }
           }
           preset.contentRevision=state.revision+1
           break
@@ -453,7 +492,9 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
         }
         case 'inherit':delete state.conversations[rootOf(sessionId)];break
         case 'import-plans': {
-          const preset=found(),pack=parseCommunityIzumiPlanPack(body.data??JSON.parse(text(body.rawText)))
+          const preset=state.presets.find(item=>item.id===body.presetId)
+          if(!preset)throw Error('社区预设不存在')
+          const pack=parseCommunityIzumiPlanPack(body.data??JSON.parse(text(body.rawText)))
           const prior=state.planPacks[preset.id]
           if(prior) {
             const merged=new Map(prior.plans.map(plan=>[plan.id,plan]))
@@ -469,23 +510,24 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
           state.planPacks[preset.id]=pack;break
         }
         case 'apply-plans': {
-          const preset=found(),pack=state.planPacks[preset.id]
-          if(!pack)throw Error('请先导入方案包')
+          const preset=state.presets.find(item=>item.id===body.presetId)
+          if(!preset)throw Error('社区预设不存在')
           const current=scopeSelection(state,sessionId,scope)
-          const {applied}=preparedPlans(state,sessionId,scope,preset,body.planIds as string[])
+          const {applied}=preparedPlans(state,sessionId,scope,preset,body.planIds as string[],body.izumiLayout===true)
           current.presetId=preset.id
           applied.preset.contentRevision=state.revision+1
           publishWorking(current,applied.preset)
-          result={applied:applied.applied,unresolved:applied.unresolved};break
+          result={applied:applied.applied,unresolved:applied.unresolved,missingScopes:applied.missingScopes};break
         }
         case 'save-plan': {
-          const preset=found(),current=scopeSelection(state,sessionId,scope)
-          const active=current.presetId===preset.id?effectivePreset(state,current)!:preset
+          const preset=state.presets.find(item=>item.id===body.presetId)
+          if(!preset)throw Error('社区预设不存在')
+          const current=scope==='global'?state.global:state.conversations[rootOf(sessionId)]??state.global
+          const active=current.presetId===preset.id?current.current??effectivePreset(state,current)!:preset
           const layer=text(body.layer)||'function',section=text(body.section)
           if(!['structure','function','style'].includes(layer))throw Error('方案层无效')
-          const entries=active.prompts.filter(p=>p.layer===layer&&(!section||p.section===section)).map(prompt=>({
-            id:prompt.identifier,name:prompt.name,sameNameIndex:active.prompts.filter(p=>p.name===prompt.name).indexOf(prompt),
-            enabled:prompt.enabled,raw:{}}))
+          const entries=captureCommunityPlanEntries(active,layer,section,body.izumiLayout===true)
+          if(!entries.length)throw Error('这个范围内没有已分层的发送条目，请选择其他层或子区')
           const pack=copy(state.planPacks[preset.id]??parseCommunityIzumiPlanPack({schema:'izumi-layer-plan-pack',version:2,plans:[],active:{},quickSlots:[]}))
           const id=randomUUID()
           pack.plans.push({id,name:text(body.name)||'新方案',layer:layer as 'structure'|'function'|'style',section,
@@ -545,7 +587,7 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
         if(body.action==='delete')state.regexes=state.regexes.filter(r=>r.id!==item.id)
         else if(body.action==='update') {
           if(body.name!==undefined)item.name=text(body.name)
-          if(body.rules!==undefined)item.rules=normalizeCommunityRegexes(body.rules)
+          if(body.rules!==undefined)item.rules=normalizeCommunityRegexes(body.rules,'editor')
           if(body.bindingScope!==undefined) {
             const bindingScope=body.bindingScope==='preset'?'preset':body.bindingScope==='global'?'global':'conversation'
             const id=bindingScope==='preset'?text(body.presetId):bindingScope==='conversation'?rootOf(sessionId):null
@@ -575,8 +617,9 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
       await finishPending()
       const state=writeState(),preset=pending(state)
       if(!preset)return
-      if(presetId)state.presets[state.presets.findIndex(row=>row.id===presetId)]=copy(preset)
-      const target=presetId?state.presets.find(row=>row.id===presetId)!:preset
+      const target=copy(preset)
+      if(presetId)state.presets[state.presets.indexOf(preset)]=target
+      else (state.conversations[rootOf(sessionId)]??state.global).current=target
       await resolveCommunityPresetControls(target)
       state.revision++;await table.put(COMMUNITY_PRESETS_KEY,state)
     })
@@ -609,15 +652,17 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
     normalized?:CommunityPresetDataV1):CommunityAuthorPresetResultV1 {
     const command=operation.command,full=command.kind==='replace'||command.kind==='create-or-replace'
       ||command.kind==='create'&&receipt.result.kind==='boolean'&&receipt.result.value
-    let data:CommunityPresetDataV1|undefined
-    if(full) {
+    let data=normalized
+    if(full&&!data) {
       const supplied='data' in command?command.data:undefined
-      data=normalized??communityPresetFromDataV1(supplied??communityDefaultPresetDataV1(),
+      const restored=communityPresetFromDataV1(supplied??communityDefaultPresetDataV1(),
         {id:receipt.target&&'presetId' in receipt.target?receipt.target.presetId:'',name:'in_use'},path=>{
           const id=receipt.assignedIds[path]
           if(id===undefined)throw Error('PRESET_RECEIPT_ASSIGNED_ID_MISSING')
           return id
-        }).data
+        })
+      if(receipt.profileResolution)restoreCommunityProfileResolution(restored.preset,receipt.profileResolution)
+      data=restored.data
     }
     const helper=data?.extensions.tavern_helper,variables=helper&&typeof helper==='object'&&!Array.isArray(helper)?helper.variables:undefined,
       desired=variables&&typeof variables==='object'&&!Array.isArray(variables)?variables:{},
@@ -663,18 +708,34 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
             return effectivePreset(state,selected())
           }
         let target:CommunityAuthorPresetResolvedTargetV1|null=null,result:CommunityAuthorPresetReceiptV1['result']={kind:'void'},
-          normalized:CommunityPresetDataV1|undefined,changed=true
-        const replace=async(address:CommunityAuthorPresetTargetV1,data:CommunityPresetDataV1)=>{
-          const previous=resolve(address),id=previous?.id??`community-${assign('working-preset')}`,
-            next=communityPresetFromDataV1(data,{id,name:previous?.name??'in_use'},assign,previous?.source)
+          normalized:CommunityPresetDataV1|undefined,changed=true,replaceVariables=false
+        let profileResolution:CommunityAuthorPresetReceiptV1['profileResolution']
+        const acceptContent=async(next:ReturnType<typeof communityPresetFromDataV1>)=>{
           await resolveCommunityProfileConfiguration(next.preset,runtime?.evaluateProfileConfiguration)
           await resolveCommunityPresetControls(next.preset)
-          next.preset.contentRevision=state.revision+1;normalized=communityPresetDataV1(next.preset)
+          next.preset.contentRevision=state.revision+1
+          profileResolution=captureCommunityProfileResolution(next.preset)
+          // A first inline regex edit can materialize an empty working preset.
+          // Its void response and variable scope stay the same as any later regex edit.
+          if(command.kind!=='replace-preset-regexes')normalized=next.data
+        }
+        const replace=async(address:CommunityAuthorPresetTargetV1,data:CommunityPresetDataV1)=>{
+          const previous=resolve(address),id=previous?.id??`community-${assign('working-preset')}`,
+            next=communityPresetFromDataV1(data,{id,name:previous?.name??'in_use'},assign,previous??undefined,
+              command.kind==='replace'?command.explicitSettings:undefined)
+          await acceptContent(next)
           if(address.kind==='saved') {
             state.presets[state.presets.findIndex(row=>row.id===id)]=next.preset
-            prunePlans(state,next.preset);target=address
+            // A plan pack is an independent document. Keep unresolved entries
+            // for preview and for a later version which restores the prompt.
+            target=address
           }else {
-            const current=selected();current.applySampling=true;current.features={};current.regexOrder=null
+            // Player sampling consent and scope settings aren't Helper DTO fields.
+            const current=selected()
+            // Compare the two content seeds, not the live scope. A later
+            // replaceVariables write may already have superseded both.
+            replaceVariables=!previous||!isDeepStrictEqual(communityPresetHelperVariablesV1(previous),
+              communityPresetHelperVariablesV1(next.preset))
             publishWorking(current,next.preset)
             target={...address,presetId:id}
           }
@@ -692,9 +753,8 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
             if(!command.name)throw Error('PRESET_NAME_REQUIRED')
             const id=`community-${assign('saved-preset')}`,next=communityPresetFromDataV1(command.data??communityDefaultPresetDataV1(),
               {id,name:command.name},assign)
-            await resolveCommunityProfileConfiguration(next.preset,runtime?.evaluateProfileConfiguration)
-            await resolveCommunityPresetControls(next.preset)
-            next.preset.contentRevision=state.revision+1;state.presets.push(next.preset);normalized=communityPresetDataV1(next.preset)
+            await acceptContent(next)
+            state.presets.push(next.preset)
             target={kind:'saved',presetId:id};result={kind:'boolean',value:true}
           }
         }else if(command.kind==='replace')await replace(command.target,command.data)
@@ -704,8 +764,10 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
             const initial=communityDefaultPresetDataV1();initial.extensions.regex_scripts=copy(command.rules) as CommunityJson
             await replace(command.target,initial)
           }else {
-            const next=copy(previous);next.regexes=communityRegexesFromTavernDto(command.rules);next.regexSource='native'
-            next.extensions=copy(communityPresetExtensionsV1(previous));delete next.extensions.regex_scripts
+            const next=copy(previous)
+            next.regexes=communityRegexesFromTavernDto(command.rules,previous.regexes)
+            if(next.regexSource==='none'&&next.regexes.length)next.regexSource='native'
+            next.extensions={...communityPresetExtensionsV1(next)};delete next.extensions.regex_scripts
             await resolveCommunityPresetControls(next)
             next.contentRevision=state.revision+1
             if(command.target.kind==='saved') {
@@ -713,7 +775,9 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
             }else {publishWorking(selected(),next);target={...command.target,presetId:next.id}}
           }
         }else if(command.kind==='replace-global-regexes') {
-          const first=state.regexes.find(library=>library.binding.scope==='global'),rules=communityRegexesFromTavernDto(command.rules)
+          const globals=state.regexes.filter(library=>library.binding.scope==='global'),first=globals[0],
+            prior=globals.flatMap(library=>library.rules.map(row=>({...row,raw:communityTavernRegexRawV1(row)}))),
+            rules=communityRegexesFromTavernDto(command.rules,prior)
           target={kind:'global-regexes'}
           if(!first&&!rules.length)changed=false
           else {
@@ -734,7 +798,7 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
             target={kind:'saved',presetId:saved.id}
             if(command.kind==='delete')deleteSavedPreset(state,saved.id)
             else if(command.kind==='load') {
-              const current=selected();current.presetId=saved.id;current.applySampling=true
+              const current=selected();current.presetId=saved.id
               current.features={};current.regexOrder=null
               publishWorking(current,copy(saved))
             }else if(!command.newName||command.newName==='in_use'||state.presets.some(row=>row.id!==saved.id&&row.name===command.newName)) {
@@ -746,15 +810,19 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
         callerCurrent()
         if(changed)state.revision++
         const receipt:CommunityAuthorPresetReceiptV1={schemaVersion:1,operationId:operation.operationId,payloadSha256,
-          origin:copy(operation.origin),target,result,assignedIds,revision:state.revision}
+          origin:copy(operation.origin),target,result,assignedIds,revision:state.revision,...profileResolution?{profileResolution}:{}}
         state.authorOperations={...state.authorOperations,[operation.operationId]:receipt}
-        let accepted=operationResult(operation,receipt,normalized)
+        const accepted=operationResult(operation,receipt,normalized)
+        // This seed is private to first publication. It never belongs to the
+        // load/delete response or its retry, which only report their outcome.
+        let preparation=accepted
         if(result.kind==='boolean'&&result.value&&(command.kind==='load'||command.kind==='delete')) {
           const selection=state.conversations[rootOf(sessionId)]??state.global,current=effectivePreset(state,selection)
-          if(current)accepted={...accepted,
+          if(current)preparation={...accepted,
             scopeVariables:{presetId:current.id,values:copy(communityPresetHelperVariablesV1(current))}}
         }
-        const update=accepted.scopeVariables?runtime?.prepare(accepted):undefined
+        const update=preparation.scopeVariables&&(preparation.target?.kind!=='in-use'||replaceVariables)
+          ?runtime?.prepare(preparation):undefined
         if(update)state.authorPending={schemaVersion:1,operationId:operation.operationId,update:copy(update)}
         // Storage may accept this operation even when its acknowledgement fails.
         mayHaveBeenAccepted=true
@@ -765,31 +833,47 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
           return operationResult(operation,actual,normalized)
         }
         await finishPending()
-        return operationResult(operation,receipt,normalized)
+        return accepted
       } catch(error) {
         if(mayHaveBeenAccepted)throw error
         throw new CommunityAuthorPresetRefusalV1(operation.operationId,error instanceof Error?error.message:String(error))
       }
     })
   }
+  // Named generation reads only the author's actual settings. The editor DTO
+  // includes defaults that must never become request overrides by accident.
+  function savedParameters(presetId:string):Readonly<Record<string,CommunityJson>>|undefined {
+    return stored().presets.find(row=>row.id===presetId)?.parameters
+  }
   return {read,policy,auxiliaryPolicy,selectAuxiliary,auxiliaryPrompts,readonlyPreset,ejsPreset,readonlyGlobalRegexes,mutate,mutateRegex,ensureControls,
+    savedParameters,previewRegexPolicy,
+    savedPreset(id:string){return copy(stored().presets.find(item=>item.id===id))},
     authorCatalog,authorTarget,manage,recoverAuthorOperation,settleAuthorPending,withAuthorRuntime,
     configurations(sessionId:string,presetId:string) {
     const conversationId=rootOf(sessionId)
-    return read().configurationWrites.filter(row=>row.presetId===presetId).map(row=>({...row,
-      writes:row.writes.filter(write=>write.scope==='global'||row.conversationId===null||row.conversationId===conversationId)}))
+    return copy(stored().configurationWrites.filter(row=>row.presetId===presetId).map(row=>({...row,
+      writes:row.writes.filter(write=>write.scope==='global'||row.conversationId===null||row.conversationId===conversationId)})))
   },summary(sessionId:string) {
     const value=policy(sessionId)
     return {revision:value.revision,fingerprint:value.fingerprint,presetId:value.preset?.id??null,
       name:value.preset?.name??null,regexes:value.regexes.length+(value.preset?.regexes.length??0)}
-  },previewPlans(sessionId:string,presetId:string,planIds:string[],scope:CommunityScope='conversation') {
-    const state=read(),preset=state.presets.find(p=>p.id===presetId)
+  },previewPlans(sessionId:string,presetId:string,planIds:string[],scope:CommunityScope='conversation',izumiLayout=false) {
+    const state=stored(),preset=state.presets.find(p=>p.id===presetId)
     if(!preset)throw Error('社区预设不存在')
-    const {effective,applied}=preparedPlans(state,sessionId,scope,preset,planIds)
-    return {changed:applied.preset.prompts.filter((prompt,index)=>prompt.enabled!==effective.prompts[index]?.enabled)
-      .map(prompt=>({identifier:prompt.identifier,name:prompt.name,before:effective.prompts.find(p=>p.identifier===prompt.identifier)?.enabled,
-        after:prompt.enabled})),unresolved:applied.unresolved}
-  },exportPreset(id:string){const preset=read().presets.find(p=>p.id===id);if(!preset)throw Error('社区预设不存在');return exportPreset(preset)}}
+    const {effective,applied}=preparedPlans(state,sessionId,scope,preset,planIds,izumiLayout)
+    return communityPlanPreview(effective,applied)
+  },exportPlanPack(id:string) {
+    const pack=stored().planPacks[id]
+    return pack?copy(exportCommunityIzumiPlanPack(pack)):null
+  },exportPreset(id:string){
+    const preset=stored().presets.find(p=>p.id===id)
+    if(!preset)throw Error('社区预设不存在')
+    return exportPreset(preset)
+  },exportWorking(sessionId:string,scope:CommunityScope) {
+    const active=policy(sessionId),preset=scope==='global'?active.globalPreset:active.preset
+    if(!preset)throw Error('该范围没有正在使用的社区预设')
+    return exportPreset(preset,'working')
+  }}
 }
 export type CommunityPresets=ReturnType<typeof createCommunityPresets>
 export type CommunityPresetPolicy=ReturnType<CommunityPresets['policy']>

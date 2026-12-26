@@ -1,7 +1,8 @@
-/** Imported community data is inert. Script sources remain in raw, never executable. */
+/** Import stores author data without running it. Explicit conditions run in the bounded generation realm. */
 export type CommunityJson = null | boolean | number | string | CommunityJson[] | {[key:string]:CommunityJson}
 export type CommunityPresetProfileId = string
 export type CommunityPromptRole = 'system' | 'user' | 'assistant'
+export const COMMUNITY_PRESET_ATTACHMENT_DEFAULTS={attach_role:'user',attach_index:1,attach_side:'end'} as const
 export type CommunityMarker = 'worldInfoBefore' | 'worldInfoAfter' | 'charDescription' | 'charPersonality'
   | 'scenario' | 'personaDescription' | 'dialogueExamples' | 'chatHistory'
 export type CommunityIzumiLayer = 'structure' | 'function' | 'style'
@@ -77,6 +78,8 @@ export interface CommunityPresetSource {
   sha256:string
   version:CommunityJson
   rawText:string
+  /** Legacy v1 rows may not record whether the caller supplied text. */
+  rawTextOrigin?:'text'|'object'
   raw:Record<string,CommunityJson>
 }
 export interface CommunityPresetV1 {
@@ -96,11 +99,21 @@ export interface CommunityPresetV1 {
   contentRevision?:number
   profile:CommunityPresetProfile
 }
+/** Libraries and the two stored preset sources can contain duplicate IDs.
+ * The nth occurrence in a DTO or secondary source addresses the nth original. */
+export function communityRegexOccurrencesV1(rules:readonly CommunityRegexRule[]) {
+  const byId=new Map<string,CommunityRegexRule[]>()
+  for(let i=rules.length-1;i>=0;i--) {
+    const rule=rules[i]!,bucket=byId.get(rule.id)
+    if(bucket)bucket.push(rule)
+    else byId.set(rule.id,[rule])
+  }
+  return (id:string)=>byId.get(id)?.pop()
+}
 export function orderedCommunityPresetPrompts(preset:CommunityPresetV1):CommunityPresetPrompt[] {
+  if(!preset.promptOrder.length)return preset.prompts.filter(prompt=>!prompt.unused)
   const byId=new Map(preset.prompts.map(prompt=>[prompt.identifier,prompt]))
-  return preset.promptOrder.length
-    ?preset.promptOrder.flatMap(row=>byId.get(row.identifier)??[])
-    :preset.prompts
+  return preset.promptOrder.flatMap(row=>byId.get(row.identifier)??[])
 }
 export function isAuxiliaryCommunityPrompt(prompt:CommunityPresetPrompt):boolean {
   return !prompt.marker&&!prompt.sectionBoundary&&!prompt.configurationOnly
@@ -152,7 +165,9 @@ export interface CommunityAuthorPresetOriginV1 {
 export type CommunityAuthorPresetCommandV1=
   |{readonly kind:'create';readonly name:string;readonly data?:CommunityPresetDataV1}
   |{readonly kind:'create-or-replace';readonly name:string;readonly data?:CommunityPresetDataV1}
-  |{readonly kind:'replace';readonly target:CommunityAuthorPresetTargetV1;readonly data:CommunityPresetDataV1}
+  |{readonly kind:'replace';readonly target:CommunityAuthorPresetTargetV1;readonly data:CommunityPresetDataV1
+    /** Only setPreset can name supplied keys before merging the editor defaults. */
+    readonly explicitSettings?:readonly string[]}
   |{readonly kind:'delete';readonly presetId:string|null;readonly name:string}
   |{readonly kind:'load';readonly presetId:string|null;readonly name:string}
   |{readonly kind:'rename';readonly presetId:string|null;readonly name:string;readonly newName:string}
@@ -185,6 +200,11 @@ export interface CommunityAuthorPresetReceiptV1 {
   readonly target:CommunityAuthorPresetResolvedTargetV1|null
   readonly result:{readonly kind:'boolean';readonly value:boolean}|{readonly kind:'void'}
   readonly assignedIds:Readonly<Record<string,string>>
+  /** Values the accepted command cannot reconstruct from the submitted DTO. */
+  readonly profileResolution?:
+    |{readonly kind:'module';readonly clockEpochMs:number;readonly randomSeed:string
+        readonly controlAnswers?:Record<string,CommunityJson>}
+    |{readonly kind:'ranges';readonly matches:readonly {group:number;option:number;ids:string[]}[]}
   readonly revision:number
 }
 export interface CommunityAuthorPresetResultV1 {
@@ -307,6 +327,34 @@ export interface CommunityIzumiPlanResult {
   preset:CommunityPresetV1
   applied:string[]
   unresolved:CommunityIzumiPlanEntry[]
+  missingScopes:string[]
 }
 /** Reader's selected history page and its live projection cache share a window. */
 export const COMMUNITY_READER_WINDOW_MESSAGES=500
+
+/** Configuration captured at Native preparation. No transport receipt is implied. */
+type RecordedSampling=NonNullable<import('dsh-nexttavern-native-session/request-material')
+  .NativeRequestMaterialRecordV1['delta']['requestLocalSampling']>
+export interface CommunityPresetSamplingViewV1 {
+  temperature?:number
+  maxTokens?:number
+  topP?:number
+  topK?:number
+  frequencyPenalty?:number
+  presencePenalty?:number
+  stopCount?:number
+}
+export interface CommunityPresetLastRequestV1 {
+  seq:number
+  turn:number
+  step:number
+  presetId:string|null
+  entries:readonly {identifier:string;role:CommunityPromptRole;disposition:string;chars:number}[]
+  adaptations:readonly {code:string;identifiers?:readonly string[]}[]
+  candidates:CommunityPresetSamplingViewV1|null
+  modelPolicy?:{reasoningEffort?:string;maxContext?:number}
+  prepared:{provider:string;model:string;reasoningEffort?:string;sampling:CommunityPresetSamplingViewV1}
+  omitted:NonNullable<RecordedSampling['omitted']>
+  reasoning?:RecordedSampling['reasoning']
+  contextLimit?:RecordedSampling['contextLimit']
+}

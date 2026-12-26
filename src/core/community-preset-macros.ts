@@ -33,6 +33,28 @@ export const communityMacroLiteral=macroPrimitives.literal
 export const communityMacroChoices=macroPrimitives.choices
 export const createCommunityMacroRandom=macroPrimitives.createRandom
 
+/** ST parseMesExamples: an unlabeled first dialogue is a block too. */
+export function communityExampleBlocks(text:string) {
+  if(!text||text==='<START>')return []
+  const marked=text.startsWith('<START>')?text:`<START>\n${text}`
+  return marked.split(/<START>/gi).slice(1).map(block=>block.trim())
+}
+
+/** Native request messages require visible text. Only test after macro
+ * substitution, preserving surrounding whitespace on a real heading. */
+export function communityChatHeading(setting:string,render:(text:string)=>string) {
+  const heading=setting&&render(setting)
+  if(heading.trim())return heading
+}
+
+/** One substitution for the entire example collection. Native has no
+ * example_user/example_assistant system names, so keep the speaker labels. */
+export function communityExampleSections(examples:string,setting:CommunityJson|undefined,render:(text:string)=>string) {
+  const blocks=communityExampleBlocks(examples.trim()).filter(Boolean)
+  const heading=blocks.length&&typeof setting==='string'?communityChatHeading(setting,render):undefined
+  return {blocks,heading}
+}
+
 /** Local wall-clock aliases from a captured instant, never an implicit Date.now. */
 export function communityMacroClock(clockEpochMs:number):Record<string,string> {
   const date=new Date(clockEpochMs),pad=(value:number)=>String(value).padStart(2,'0')

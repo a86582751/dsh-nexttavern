@@ -1,10 +1,10 @@
 import {recordSha256,sha256} from './roleplay-data.js'
-import {applyTavernPromptTransformsV1,tavernPromptRegexAppliesToChannelV1} from './tavern-prompt-transform.mjs'
+import {transformTavernRegexRowsV1,tavernPromptRegexAppliesToChannelV1,
+  selectTavernPlacementRulesV1} from './tavern-prompt-transform.mjs'
 import type {TavernPromptBindingV1,TavernPromptMacroSnapshotV1,TavernPromptRegexRuleV1,
   TavernPromptTransformEntryV1} from './tavern-prompt-transform-types.mjs'
 import type {CommunityPresetPolicy,CommunityRegexOrigin} from './community-presets.js'
 import type {CommunityRegexRule,CommunityJson} from './community-preset-types.js'
-import {TAVERN_PROMPT_TRANSFORM_LIMITS_V1} from './tavern-prompt-transform-types.mjs'
 import type {ReaderRegexProducerV1} from 'dsh-nexttavern-session-format'
 
 export interface CommunityRegexSourceV1 {
@@ -60,33 +60,20 @@ export function communityRegexMacros(aliases:Record<string,string>,chat:Record<s
 }
 export async function applyCommunityRegex(policy:CommunityPresetPolicy,
   entries:readonly TavernPromptTransformEntryV1[],macros:TavernPromptMacroSnapshotV1,
-  scoped:readonly TavernPromptRegexRuleV1[]=[],signal?:AbortSignal) {
-  const rules=communityRegexRules(policy,scoped)
-  if(entries.every(entry=>entry.pipeline==='regex-only'&&!rules.some(rule=>rule.allowed&&!rule.disabled
+  source:readonly TavernPromptRegexRuleV1[]|{readonly historyRegistry:readonly TavernPromptRegexRuleV1[]}=[],
+  signal?:AbortSignal) {
+  const history='historyRegistry' in source
+  const rules=history?source.historyRegistry:communityRegexRules(policy,source)
+  if(entries.every(entry=>entry.pipeline==='regex-only'&&!rules.some(rule=>rule.allowed&&!rule.disabled&&rule.findRegex
     &&tavernPromptRegexAppliesToChannelV1(rule,entry.channel)
     &&rule.placement.includes(entry.placement))))return entries.map(entry=>entry.inputText)
-  // Independent message strings share frozen rules/macros, not mutable state.
-  // Bound the actual text per worker so a 500-row Reader page does not become
-  // one oversized packet or borrow a longer regex deadline. Never split prose
-  // inside a message: anchors and cross-line expressions keep their meaning.
-  const batchChars=Math.min(64_000,Math.floor(TAVERN_PROMPT_TRANSFORM_LIMITS_V1.workChars/(2*rules.length)))
-  const output:string[]=[],batch:TavernPromptTransformEntryV1[]=[]
-  let chars=0
-  const flush=async()=>{
-    if(!batch.length)return
-    const result=await applyTavernPromptTransformsV1({schemaVersion:1,encoding:'owned-tavern-prompt-transform-v1',
-      authority:'consumer-data-only',sourceSnapshotSha256:policy.fingerprint,regexDisabled:false,
-      scriptOrder:policy.regexOrder,macros,rules,entries:batch},{signal,assertCurrent:()=>signal?.throwIfAborted()})
-    if(result.kind!=='transformed')throw Error(result.diagnostics[0]?.code??'社区正则执行失败')
-    output.push(...result.output.entries.map(entry=>entry.outputText))
-    batch.length=0;chars=0
-  }
-  for(const entry of entries){
-    if(batch.length&&(batch.length>=40||chars+entry.inputText.length>batchChars))await flush()
-    batch.push(entry);chars+=entry.inputText.length
-  }
-  await flush()
-  return output
+  // Main consumes history text only. Keep the full registry for Source writes,
+  // and keep the original batch boundaries even when many scripts are unrelated.
+  const active=history?selectTavernPlacementRulesV1(rules,'prompt',[1,2]):rules
+  const result=await transformTavernRegexRowsV1({schemaVersion:1,encoding:'owned-tavern-prompt-transform-v1',
+    authority:'consumer-data-only',sourceSnapshotSha256:policy.fingerprint,regexDisabled:false,
+    scriptOrder:policy.regexOrder,macros,rules:active,entries},{signal,assertCurrent:()=>signal?.throwIfAborted()},rules.length)
+  return result.entries.map(entry=>entry.outputText)
 }
 export function communityRegexEntry(key:string,inputText:string,sourceSha256:string,
   options:{channel:'prompt'|'display'|'source';placement:0|1|2|3|4|5|6;depth:number|null;isEdit?:boolean})

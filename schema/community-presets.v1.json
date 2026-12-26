@@ -19,6 +19,7 @@
         "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "version": {"$ref": "#/$defs/json"},
         "rawText": {"type": "string"},
+        "rawTextOrigin": {"enum": ["text", "object"]},
         "raw": {"$ref": "#/$defs/data"}
       }
     },

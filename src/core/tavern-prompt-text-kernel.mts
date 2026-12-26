@@ -138,7 +138,7 @@ export function createTavernPromptTextKernelV1(services:TavernPromptTextKernelSe
     }
     /** Own every exec and output chunk. No native replace constructs an unbounded
      * result before its cap; empty global matches advance by actual UTF-16 width. */
-    const replace=(text:string,regex:RegExp,callback:(m:RegExpExecArray)=>string,untrusted=false):string=>{
+    const replace=(text:string,regex:RegExp,callback:(m:RegExpExecArray)=>string,untrusted=false,lastStart=Infinity):string=>{
       work(text.length);regex.lastIndex=0
       let cursor=0,size=0
       const parts:string[]=[]
@@ -146,7 +146,10 @@ export function createTavernPromptTextKernelV1(services:TavernPromptTextKernelSe
         size+=part.length;budget.output(size);work(part.length);parts.push(part)
       }
       for(;;) {
-        const m=regex.exec(text)
+        // Preserve the final failed global/sticky exec, including its reset.
+        let m:RegExpExecArray|null
+        if(regex.lastIndex>lastStart){regex.lastIndex=0;m=null}
+        else m=regex.exec(text)
         if(!m){
           // A zero-match scan already owns its input work. Reuse the exact
           // string instead of rebuilding and charging an unchanged output.
