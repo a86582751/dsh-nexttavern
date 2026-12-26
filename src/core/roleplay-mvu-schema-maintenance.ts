@@ -214,7 +214,9 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
         +'"options":[{"label":"行动","heart":false,"description":"可选简述"}]}。'
         +'commands 非空，type 使用 set/add/insert/delete。args 首项用 MVU 路径或以 / 开头的 JSON Pointer，其余直接填真实 JSON 值。'
         +'数字不要加引号，字符串不要再包一层引号。仅当末项是要计算的 MVU 表达式时在该命令加 "expression":true。'
-        +'add 只用于 currentValues 中已存在且支持增量的完整路径，新增动态记录请按作者 schema 初始化。'
+        +'type 是 MVU 命令。add 对应 JSON Patch 的 delta，只对已有且支持增量的完整路径做加减，不创建字段。'
+        +'JSON Patch 的 add 对应 insert。新增记录用 [父路径,键,符合作者 schema 的值]，如 {"type":"insert","args":["/items","tea",{"count":1}]}。'
+        +'向数组末尾添加元素用 insert，args 为 [数组路径,"-",新元素]。'
         +'确实没有变化时必须显式使用 "variableCandidate":{"kind":"unchanged"}。'
         +'不可省略 candidate，不以 options/fields/时间描述代替变量候选。'
     return maintenancePrompt(context,'本轮实际已投递作者贡献与 schema 基线：\n',
