@@ -355,7 +355,9 @@ export function createMvuStatePanel({React,invalidateState,fetch=globalThis.fetc
       state?.kind==='schema-ready'&&state.canEdit?h('p',{role:'status',className:'dsh-rp-mvu-notice'},
         '保存时会按角色卡规则校验数值。'):null,
       state?.kind==='schema-ready'&&state.commandDiagnostics?.length?h('details',{className:'dsh-rp-mvu-advanced'},
-        h('summary',null,'变量更新未应用详情'),
+        h('summary',null,'变量更新未应用详情（历史记录）'),
+        h('p',null,'整批未应用时，已有数值保持不变。请核对字段和数组元素的类型。'
+          +'如果更新写在剧情回复里，可以编辑回复后保存。'),
         h('ul',null,state.commandDiagnostics.map((item,index)=>h('li',{key:`${item.nativeSeq}:${index}`},
           'kind' in item
             ?`${item.source==='opening'?'开场':'剧情'}变量更新整批未应用（${item.phase}，${item.code}`

@@ -34,6 +34,10 @@ export function createMvuSchemaStoryStorage(journal:SchemaJournalRecordOwner) {
   // A cold prefix owns its own epoch. Resolve through the selected table even
   // on a hit so an old live publication can never fill a missing child row.
   const opened=new WeakMap<object,{epoch:object;row:unknown}>()
+  // The scoped JSON table may keep only a WeakRef to the compressed row.
+  // A publisher holding its projection across an await must keep that exact row
+  // alive too. Both sides become collectible once neither has a live reader.
+  const backingRows=new WeakMap<object,object>()
   return function project(value:unknown,status:{get(key:string):unknown},writing=false) {
     const row=value as StoredPlan|StoredEvent|undefined
     let input:StoredPlan|MvuSchemaStoryPlanV13
@@ -75,7 +79,10 @@ export function createMvuSchemaStoryStorage(journal:SchemaJournalRecordOwner) {
     }
     const plan={...input,currentFrame:{...frame,material:writing?epochMaterial:original}}
     const projected=input===row?plan:{...row,plan}
-    if(!writing)opened.set(row,{epoch,row:projected})
+    if(!writing) {
+      opened.set(row,{epoch,row:projected})
+      backingRows.set(projected,row)
+    }
     return projected
   }
 }

@@ -260,7 +260,7 @@ function stateSyntax(text: string): boolean {
     || /\$(?:meta|schema|template|required|default)\b|VARIABLE_(?:INIT|UPDATE)|MVU_(?:INIT|UPDATE)/.test(text)
 }
 const initSyntax = (text: string) => /\[initvar\]|<\/?initvar\b/i.test(text)
-function render(text: string, context: TavernOpeningContext, requireResolved: boolean): string {
+function render(text: string, context: TavernOpeningContext, requireResolved: boolean, overrideField=false): string {
   let cursor = 0, result = ''
   for (;;) {
     const start = text.indexOf('{{',cursor)
@@ -269,6 +269,13 @@ function render(text: string, context: TavernOpeningContext, requireResolved: bo
     const end = text.indexOf('}}',start + 2)
     if (end < 0) fail('MACRO_UNSUPPORTED','/macros')
     const name = text.slice(start + 2,end)
+    // In an ST system/post-history field this refers to the preset slot,
+    // which is selected later. It is never an opening or InitVar input.
+    if(overrideField&&name.trim().toLowerCase()==='original'&&text[start-1]!=='{'&&text[end+2]!=='}') {
+      result+=text.slice(cursor,end+2)
+      cursor=end+2
+      continue
+    }
     if (!['user','char','user_gender'].includes(name) || text[start - 1] === '{' || text[end + 2] === '}') {
       fail('MACRO_UNSUPPORTED','/macros')
     }
@@ -331,7 +338,7 @@ function extensions(value: unknown, pointer: string, authorSchema=false) {
 export function assertMvuLiteralSourceTextV1(text:string,context:TavernOpeningContext,pointer:string):void {
   if(typeof text!=='string')fail('FIELD_UNSUPPORTED',pointer)
   if(stateSyntax(text)||initSyntax(text))fail('STATE_SYNTAX_UNSUPPORTED',pointer,text)
-  render(text,context,false)
+  render(text,context,false,pointer==='/data/system_prompt'||pointer==='/data/post_history_instructions')
 }
 export function assertMvuNonSchemaSourceExtensionsV1(value:unknown,pointer:string):void {
   // The separate NoBook template proof retains its original closed domain.
@@ -743,7 +750,7 @@ export function createRoleplayMvuSource(deps: MvuSourceDeps) {
     const depthPrompt = (data.extensions as JsonObject | undefined)?.depth_prompt as JsonObject | undefined
     if (depthPrompt&&!authorSchema) render(depthPrompt.prompt as string,context,false)
     // creator_notes is retained archive DATA, not a runtime initialization field.
-    for (const {pointer,value,schemaOwned} of authorFields(captured)) {
+    for (const {key,pointer,value,schemaOwned} of authorFields(captured)) {
       if(value===undefined)continue
       if (typeof value !== 'string') {
         fail('FIELD_UNSUPPORTED',pointer,value)
@@ -752,7 +759,7 @@ export function createRoleplayMvuSource(deps: MvuSourceDeps) {
       // They do not supply initialization entries or rendered greetings here.
       if(authorSchema&&schemaOwned)continue
       if (stateSyntax(value) || initSyntax(value)) fail('STATE_SYNTAX_UNSUPPORTED',pointer,value)
-      render(value,context,false)
+      render(value,context,false,key==='system_prompt'||key==='post_history_instructions')
     }
     const initialization=classifyInitialization(captured,authorSchema),{entries,candidates}=initialization
     let openingInit=false
@@ -794,7 +801,7 @@ export function createRoleplayMvuSource(deps: MvuSourceDeps) {
         const text=value[field]
         if(typeof text!=='string')continue
         if(stateSyntax(text))fail('STATE_SYNTAX_UNSUPPORTED','/settings',text)
-        render(text,context,false)
+        render(text,context,false,ref.table==='rules'&&(field==='narrative'||field==='reply'))
         if(initSyntax(text)&&!original)fail('INITVAR_OUTSIDE_BINDING','/settings',text)
       }
     }

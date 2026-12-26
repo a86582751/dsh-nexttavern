@@ -3,7 +3,7 @@
  * surface. The ordinary display pipeline stays between the two render phases. */
 import { tavernEntryRendersInPhaseV1 } from './roleplay-tavern-prompt-variables-data.js';
 import { projectTavernSourceRenderLoreV1 } from './tavern-source-render-catalog.mjs';
-import { applyTavernPromptTransformsV1 } from './tavern-prompt-transform.mjs';
+import { applyTavernPromptTransformsV1, selectTavernPlacementRulesV1 } from './tavern-prompt-transform.mjs';
 import { createReaderWorldbookTargetCaptureV1, createReaderWorldbookSharedCaptureV1 } from './roleplay-reader-worldbook-context.js';
 import { selectReaderWorldbookEntriesV1 } from './roleplay-reader-worldbook-entries.js';
 import { renderReaderWorldbookPhaseV1 } from './tavern-reader-worldbook-render.mjs';
@@ -44,7 +44,7 @@ export async function prepareReaderWorldbookV1(deps) {
         async transform(entries, macros) {
             const result = await applyTavernPromptTransformsV1({ schemaVersion: 1, encoding: 'owned-tavern-prompt-transform-v1',
                 authority: 'consumer-data-only', sourceSnapshotSha256: catalog.source.sourceSha256, regexDisabled: false,
-                entries, macros, rules: deps.rules, ...deps.scriptOrder ? { scriptOrder: deps.scriptOrder } : {} }, { assertCurrent: deps.assertCurrent, signal });
+                entries, macros, rules: selectTavernPlacementRulesV1(deps.rules, 'source', 5), ...deps.scriptOrder ? { scriptOrder: deps.scriptOrder } : {} }, { assertCurrent: deps.assertCurrent, signal });
             deps.assertCurrent();
             if (result.kind !== 'transformed')
                 throw Error(result.diagnostics[0]?.code ?? 'READER_WORLDBOOK_CATALOG_UNAVAILABLE');
