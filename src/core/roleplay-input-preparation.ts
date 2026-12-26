@@ -51,6 +51,7 @@ export interface RoleplayInputRecoveryDiagnosticV1 {
   receiptGeneration:number
   attemptGeneration:number
   refs:readonly NativeInputRef[]
+  startSeq?:number
   status:'created'|'active'|'stopped'|'unknown'
   sourceKind:InputSourceObservation['kind']
   stop:{status:'terminal'|'unknown';code:string|null}|null
@@ -455,7 +456,8 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
   /** Actual Native stop revokes the manual lease before any awaited write. */
   onMutationStop?(session:Session,notice:NativeInputStopNoticeV1):void
 }) {
-  const owners = new WeakMap<object, RoleplayInputBinding>()
+  type LiveBinding=RoleplayInputBinding&{pendingRefusal(work:Work):string|undefined}
+  const owners = new WeakMap<object, LiveBinding>()
   const closingViews=new WeakMap<object,InputClosingView>()
   // The input owner admits one Native Schema publication per session. Only
   // its lifetime is shared. Background titles must never hold up the story.
@@ -1621,7 +1623,13 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         return claim
       }catch{return undefined}
     }
-    const binding: RoleplayInputBinding = {
+    const binding: LiveBinding = {
+      // Native reports a refused turn at idle, just before the queued Domain
+      // publication. A status read in that gap still belongs to this attempt.
+      pendingRefusal(work) {
+        return revoked&&hot?.preparationId===work.preparationId&&hot.attemptGeneration===work.attemptGeneration
+          ?hot.stop?.code:undefined
+      },
       async beginStep({turn, step, signal, legacyPreparationId}: {
         turn: number; step: number; signal: AbortSignal; legacyPreparationId?: string
       }): Promise<RoleplayInputStep> {
@@ -1996,6 +2004,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       return {schemaVersion:1,revision:recordSha256(work),preparationId:work.preparationId,
         receiptGeneration:work.receiptGeneration,attemptGeneration:work.attemptGeneration,
         refs:work.refs,status:work.status,sourceKind:work.source.kind,
+        ...work.checkpoint?{startSeq:work.checkpoint.startSeq}:{},
         stop:work.stop?{status:work.stop.status,code:work.stop.code??null}:null}
     },
     /** Exact Native refs address the admitted work; diagnostics never grant a lease. */
@@ -2003,10 +2012,12 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       if(!refs)return null
       const work=table.get(workKey(sessionId,refs)) as Work|undefined
       if(!work)return null
-      return {status:work.status,sourceKind:work.source.kind,preparationId:work.preparationId,
+      const agent=!work.stop&&sessionOwners.get(sessionId)
+      const code=agent?owners.get(agent)?.pendingRefusal(work):undefined
+      return {status:code?'unknown':work.status,sourceKind:work.source.kind,preparationId:work.preparationId,
         completedWorkRequired:work.terminalRequired===true,
         attemptGeneration:work.attemptGeneration,sourceSha256:work.source.sourceSha256,
-        stop:work.stop?{status:work.stop.status,code:work.stop.code??null}:null}
+        stop:work.stop?{status:work.stop.status,code:work.stop.code??null}:code?{status:'unknown',code}:null}
     },
     readSchemaStoryWork(sessionId:string,checkpoint:NativeDurableInputWorkReceiptV1):RoleplaySchemaStoryWorkV1|undefined {
       if(checkpoint.sessionId!==sessionId)return undefined

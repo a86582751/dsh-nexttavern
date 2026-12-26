@@ -1,7 +1,7 @@
 /** Frozen aliases are produced from the actual activated card/context. Runtime
  * globals and ST player settings are never inferred from another installation. */
 import {recordSha256,sha256} from './roleplay-data.js'
-import {communityMacroClock} from './community-preset-macros.js'
+import {communityExampleBlocks,communityMacroClock} from './community-preset-macros.js'
 import {readTavernCardMacroFields} from './nexttavern-card.js'
 import {TAVERN_PROMPT_CARD_ORDER_V1} from './tavern-prompt-transform-types.mjs'
 import type {TavernPromptBindingV1,TavernPromptHelperVariableScopesV1,TavernPromptMacroSnapshotV1,
@@ -42,6 +42,14 @@ const frozen=<T>(value:T):T=>{
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value)
 
 export {captureTavernMessageMacrosV1} from './tavern-prompt-transform-execution.mjs'
+export function tavernExampleMacrosV1(examples:string,context:Readonly<Partial<Record<'user'|'char'|'user_gender',string>>>) {
+  // ST baseChatReplace resolves the current speakers before formatting either
+  // example macro. Never repeat the dialogue's variable writes for a heading.
+  const mesExamplesRaw=examples.trim().replace(/\r/g,'').replace(/\{\{\s*(user|char|user_gender)\s*\}\}/gi,
+    (token,key:string)=>context[key.toLowerCase() as keyof typeof context]??token)
+  return {mesExamplesRaw,mesExamples:communityExampleBlocks(mesExamplesRaw).map(block=>`<START>\n${block}\n`).join('')}
+}
+
 export function produceRoleplayTavernMacroSnapshotV1(input:{
   source:TavernLoreSourceDataV1;cardData:Readonly<Record<string,unknown>>;includeCardStyle:boolean;
   /** Null means this actual Native opening has no current player input. */
@@ -60,7 +68,7 @@ export function produceRoleplayTavernMacroSnapshotV1(input:{
   /** Every declared outlet, including inactive entries, is retained. */
   declaredOutlets:readonly string[];
   preparedRoute?:{model:string;configSha256:string};
-  currentCardFields?:Readonly<Record<'description'|'personality'|'scenario'|'persona',string>>;
+  currentCardFields?:Readonly<Record<'description'|'personality'|'scenario'|'persona',string>&{mesExamplesRaw?:string}>;
   avatarPaths?:{readonly user:string|null;readonly character:string|null};
 }) {
   const {source,includeCardStyle,scopes}=input,card=input.cardData,
@@ -92,18 +100,15 @@ export function produceRoleplayTavernMacroSnapshotV1(input:{
       model:captureTavernPromptModelBindingV1(source,input.preparedRoute)}
   const userRow=source.current.rows.find(row=>row.ref.table==='cards'&&row.ref.key===`${source.sessionId}__user`)
   const aliases=readTavernCardMacroFields(card,source.original.decodedFormat)
-  const persona=text(userRow?.value?.content).trim(),examples=text(aliases.mes_example).trim()
-  const parsedExamples=!examples||examples==='<START>'?'':
-    (examples.startsWith('<START>')?examples:`<START>\n${examples}`).split(/<START>/gi).slice(1)
-      .map(block=>`<START>\n${block.trim()}\n`).join('')
+  const persona=text(userRow?.value?.content).trim()
   const depth=object(card.extensions)&&object(card.extensions.depth_prompt)?text(card.extensions.depth_prompt.prompt).trim():''
   const cardAliases:Record<string,string>={charPrompt:includeCardStyle?text(aliases.system_prompt).trim():'',
     charJailbreak:includeCardStyle?text(aliases.post_history_instructions).trim():'',
     charInstruction:includeCardStyle?text(aliases.post_history_instructions).trim():'',
     description:text(aliases.description).trim(),personality:text(aliases.personality).trim(),scenario:text(aliases.scenario).trim(),
-    persona,mesExamples:parsedExamples,mesExamplesRaw:examples,charVersion:text(card.character_version),
+    persona,charVersion:text(card.character_version),
     char_version:text(card.character_version),charDepthPrompt:depth,creatorNotes:text(card.creator_notes).trim(),
-    ...input.currentCardFields}
+    ...input.currentCardFields,...tavernExampleMacrosV1(input.currentCardFields?.mesExamplesRaw??text(aliases.mes_example),context)}
   const variableBindings=(scopeName:'chat'|'global',scope:TavernTemplateScopeBindingV1|null)=>{
     if(!scope)return []
     return Object.keys(scope.values).map(key=>{

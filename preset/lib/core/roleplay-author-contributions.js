@@ -4,6 +4,25 @@
 import { keyOf, recordSha256, sha256 } from './roleplay-data.js';
 import { recordsAtPrefix } from './roleplay-storage.js';
 import { statusAuthorRules } from '../status-template.js';
+/** ST's original macro consumes the prepared slot on its first occurrence. */
+export function renderCommunityOverrideV1(original, override) {
+    let available = true;
+    return override.replace(/\{\{\s*original\s*\}\}/gi, () => {
+        if (!available)
+            return '';
+        available = false;
+        return original;
+    });
+}
+/** A Native or merged rule is not an ST override just because it has the
+ * same field name. Each ST prompt projects to one imported rule source. */
+export function importedStRuleSourceV1(row, field) {
+    const sources = row.sources?.[field];
+    const source = sources?.length === 1 ? sources[0] : undefined;
+    if (source?.target === 'rule-' + field && source.importId === row.importId
+        && typeof source.format === 'string' && /^(json|png)-v[123]$/.test(source.format))
+        return source;
+}
 export const renderCoreContributionV1 = (content) => content ? '【核心设定·固定世界基础】\n' + content : '';
 const compare = ([left], [right]) => left < right ? -1 : left > right ? 1 : 0;
 const branchRows = (table, id) => [...recordsAtPrefix(table, `${id}__`)].sort(compare);
@@ -38,6 +57,11 @@ export function renderCards(T, branchId) {
         return lines.join('\n');
     }).join('\n\n');
 }
+/** Use the current authored field. Its Native presentation contains host
+ * style instructions which are not an example or a character macro. */
+export function currentDialogueExamplesV1(parts) {
+    return parts.find(part => part.kind === 'examples')?.originalText ?? '';
+}
 /** Field partitioning can move owned card/scenario spans into community
  * markers. The remaining parts use exactly the ordinary author grouping. */
 export function authorContributionTextsV1(parts, splitExamples) {
@@ -53,7 +77,8 @@ export function authorContributionTextsV1(parts, splitExamples) {
             rules.push(part.text);
     }
     return { cardsText: parts.filter(part => part.kind === 'card').map(part => part.text).join('\n\n'), rulesText: rules.join('\n\n'),
-        examplesText: splitExamples ? parts.filter(part => part.kind === 'examples').map(part => part.text).join('\n\n') : '' };
+        examplesText: splitExamples === 'dialogue' ? currentDialogueExamplesV1(parts)
+            : splitExamples ? parts.filter(part => part.kind === 'examples').map(part => part.text).join('\n\n') : '' };
 }
 export const residentAuthorSections = { cards: 'roleplay:cards', rules: 'roleplay:rules' };
 function residentParts(cardsText, core, plot, pinned) {
@@ -115,10 +140,16 @@ export function produceAuthorContributionDataV1(T, sessionId, includeCardStyle, 
     const pinnedParts = pinned.map(([key, value]) => add('always-on', `worldbook:${key}`, rowRef('worldbook', key, value), 'content', text(value.content), renderWorldbookEntry(value)));
     if (rules?.plot)
         add('plot', `rules:${specKey}/plot`, rulesRef, 'plot', text(rules.plot), '【剧情指引·尚未发生的作者路线】\n以下目标、触发条件和结局仅是可能性；只有所选分支已发生的事件能满足条件。不能把路线写成既成事实，不能替玩家选择路线。\n' + rules.plot);
-    if (includeCardStyle && rules?.narrative)
-        add('narrative', `rules:${specKey}/narrative`, rulesRef, 'narrative', text(rules.narrative), '【叙事规则】\n' + rules.narrative);
-    if (includeCardStyle && rules?.reply)
-        add('reply', `rules:${specKey}/reply`, rulesRef, 'reply', text(rules.reply), '【回复规则】\n' + rules.reply);
+    if (includeCardStyle && rules)
+        for (const field of ['narrative', 'reply']) {
+            if (!rules[field])
+                continue;
+            const body = text(rules[field]), heading = field === 'narrative' ? '【叙事规则】\n' : '【回复规则】\n';
+            // The independent Native section has no parent prompt. Keep the raw field
+            // for a later owned slot, which takes this contribution out of the section.
+            const projected = body.includes('{{') && importedStRuleSourceV1(rules, field) ? renderCommunityOverrideV1('', body) : body;
+            add(field, `rules:${specKey}/${field}`, rulesRef, field, body, projected !== body && !projected.trim() ? '' : heading + projected);
+        }
     if (includeCardStyle && rules?.style)
         add('examples', `rules:${specKey}/style`, rulesRef, 'style', text(rules.style), '【文风特化·作者要求与完整样本】\n模仿叙述方式、节奏与语言质感；示例不是当前剧情，不代表事件已经发生，不搬用样本中的人物与事件。\n' + rules.style);
     add('worldbook-query', 'owned:passive-worldbook-query', null, null, '', projection?.nativeLoreReadPolicy === 'automatic'

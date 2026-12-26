@@ -46,7 +46,7 @@ import {promptProgramSourceOrdinaryNamespaceV3} from './roleplay-prompt-program-
 import {captureRoleplayTavernInjectionDefinitionsV1} from './roleplay-tavern-injection-definitions.js'
 import type {TavernPromptVariableAttemptV1,TavernPromptVariableInputV1,TavernPromptVariableInputV2,TavernPromptVariableRefV1}
   from './roleplay-tavern-prompt-variables-types.js'
-import {produceRoleplayTavernMacroSnapshotV1,captureRoleplayTavernScopedRegexV1} from './roleplay-tavern-prompt-macros.js'
+import {produceRoleplayTavernMacroSnapshotV1,captureRoleplayTavernScopedRegexV1,tavernExampleMacrosV1} from './roleplay-tavern-prompt-macros.js'
 import type {TavernLoreVisibleMessageV1} from './tavern-lore-evaluator-types.mjs'
 import {mvuAnalysisLorePartition} from './roleplay-mvu-analysis.js'
 import {prepareRoleplayTavernContentV1,prepareTavernPublishedLoreV1,produceTavernPromptVariableRefV1 as factRef,
@@ -69,9 +69,14 @@ import {prepareCommunityPresetMaterial} from './community-preset-material.js'
 import {normalizeCommunityRegexes,communityTavernRegexDto} from './community-preset-import.js'
 import type {CommunityMaterialDependencies} from './community-preset-material.js'
 import type {createCommunityPresetSettlement} from './community-preset-settlement.js'
-import {produceCommunityPresetCardMaterialV1,produceCommunityNativeCardMaterialV1} from './community-preset-card-material.js'
-import type {CommunityCardFieldMappingV1,CommunityCardMarkerV1} from './community-preset-card-material.js'
-import {authorContributionTextsV1,produceAuthorContributionDataV1} from './roleplay-author-contributions.js'
+import {produceCommunityPresetCardMaterialV1,produceCommunityNativeCardMaterialV1,partitionCommunityRuleSlots,legacyStRuleFieldsV1}
+  from './community-preset-card-material.js'
+import {activeOpeningSource} from './roleplay-import.js'
+import type {CommunityCardFieldMappingV1,CommunityCardMarkerV1,CommunityCardOverrideV1} from './community-preset-card-material.js'
+import {selectCommunityPromptsV1} from './community-preset-execution.js'
+import type {CommunityPromptSelectionV1} from './community-preset-execution.js'
+import {orderedCommunityPresetPrompts} from './community-preset-types.js'
+import {authorContributionTextsV1,currentDialogueExamplesV1,produceAuthorContributionDataV1} from './roleplay-author-contributions.js'
 import type {TavernRenderedAuthorMaterialV1,TavernPublishedAuthorProseV1} from './roleplay-tavern-prompt-types.js'
 import type {TavernLoreDerivedSnapshotV1} from './tavern-lore-derived.mjs'
 import type {CaptureRoleplayStoryText} from './roleplay-story-text.js'
@@ -85,7 +90,7 @@ import type {TavernPromptHelperVariableScopesV1} from './tavern-prompt-transform
 
 export {TAVERN_NATIVE_PROMPT_SETTINGS_V1} from './roleplay-tavern-content.js'
 
-function captureSharedVariableScopes(captured:AuthorSharedScopeSnapshotsV1|undefined)
+export function captureSharedVariableScopes(captured:AuthorSharedScopeSnapshotsV1|undefined)
   :Pick<TavernPromptHelperVariableScopesV1,'character'|'preset'>|undefined {
   if(!captured)return undefined
   const binding=(scope:'card'|'preset',read:AuthorSharedScopeSnapshotsV1['character'])=>{
@@ -308,25 +313,25 @@ function captureAuthorFields(captured:Exclude<ReturnType<typeof captureRoleplayT
   const readCardMaterial=()=>policy?.preset?(cardMaterial??=produceCommunityPresetCardMaterialV1({captured,persona:accountPersona,
       mappingScope:{sessionId:captured.source.sessionId,conversationId:policy.conversationId},
       override:policy.effective.features.nativeCardMapping as unknown as CommunityCardFieldMappingV1|undefined})):undefined
-  function projectPromptFields() {
+  function projectPromptFields(selection?:CommunityPromptSelectionV1) {
     const {residual}=captured,material=readCardMaterial(),mapped=material?.kind==='mapped'?material:undefined,
-      markerInputs:{pointer:string;text:string;marker:CommunityCardMarkerV1}[]=[]
-    if(mapped&&policy?.preset) {
-      const preset=policy.preset,byId=new Map(preset.prompts.map(prompt=>[prompt.identifier,prompt])),
-        ordered=preset.promptOrder.length?preset.promptOrder.map(row=>byId.get(row.identifier)!):preset.prompts,
-        seen=new Set<string>()
-      for(const prompt of ordered)if(prompt?.enabled&&!prompt.unused&&!prompt.configurationOnly&&prompt.marker
+      markerInputs:({pointer:string;text:string;marker:CommunityCardMarkerV1}|
+        {pointer:string;text:string;slot:CommunityCardOverrideV1})[]=[]
+    if(mapped&&selection) {
+      const seen=new Set<string>()
+      for(const prompt of selection.prompts)if(prompt.marker
         &&Object.hasOwn(mapped.markers,prompt.marker)&&!seen.has(prompt.marker)) {
         seen.add(prompt.marker)
         for(const part of mapped.markers[prompt.marker as CommunityCardMarkerV1])markerInputs.push({
           pointer:part.pointer,text:part.text,marker:prompt.marker as CommunityCardMarkerV1})
       }
     }
-    const remainingParts=mapped?[...mapped.residualCards,...mapped.residualRules,
+    const overrides=partitionCommunityRuleSlots(captured,mapped?.residualRules??[],selection?.slots)
+    markerInputs.push(...overrides.inputs)
+    const remainingParts=mapped?[...mapped.residualCards,...overrides.parts,
       ...residual.parts.filter(part=>part.kind==='examples')]:residual.parts,
-      remaining=mapped?authorContributionTextsV1(remainingParts,true):residual,
-      exampleEnabled=!policy?.preset||policy.preset.prompts.some(prompt=>prompt.marker==='dialogueExamples'
-        &&prompt.enabled&&!prompt.unused&&!prompt.configurationOnly),
+      remaining=mapped?authorContributionTextsV1(remainingParts,'dialogue'):residual,
+      exampleEnabled=!selection||selection.prompts.some(prompt=>prompt.marker==='dialogueExamples'),
       authorInputs=[...markerInputs,{pointer:'/native/current-author/cards',text:remaining.cardsText},
         {pointer:'/native/current-author/rules',text:remaining.rulesText},
         {pointer:'/native/current-author/examples',text:exampleEnabled?remaining.examplesText:''}]
@@ -339,9 +344,15 @@ function captureAuthorFields(captured:Exclude<ReturnType<typeof captureRoleplayT
       if(material?.kind==='mapped')return {description:material.markers.charDescription.map(part=>part.text).join('\n\n'),
         personality:material.markers.charPersonality.map(part=>part.text).join('\n\n'),
         scenario:material.markers.scenario.map(part=>part.text).join('\n\n'),
-        persona:material.markers.personaDescription.map(part=>part.text).join('\n\n')}
+        persona:material.markers.personaDescription.map(part=>part.text).join('\n\n'),
+        mesExamplesRaw:currentDialogueExamplesV1(captured.residual.parts)}
     },
-    get prompt(){return prompt??=projectPromptFields()},policyFingerprint:policy?.fingerprint??null}
+    forGeneration:projectPromptFields,
+    // Reader has no generation action. Keep its catalog independent of an
+    // individual request's temporary condition decisions.
+    get prompt(){return prompt??=projectPromptFields(policy?.preset
+      ?selectCommunityPromptsV1(orderedCommunityPresetPrompts(policy.preset),'normal'):undefined)},
+    policyFingerprint:policy?.fingerprint??null}
 }
 /** Main and Reader borrow the same Source/edit/compile read. The surrounding
  * consumer retains its own async lifetime, variable capture and permissions. */
@@ -360,10 +371,17 @@ function captureAuthorSource(deps:Dependencies,sessionId:string) {
           text:selectedPersona.description})
       }else accountPersona.push(...deps.community?.persona?.()??[])
     }
-    if(captured.kind==='outside-declared-domain')return {...captured,accountPersona,personas,
-      plainAuthor:produceAuthorContributionDataV1(deps.tables,sessionId,includeCardStyle),
-      cardRows:[...recordsAtPrefix(deps.tables.cards,sessionId+'__')]
-        .map(([key,value])=>({identity:`cards:${key}`,value}))}
+    if(captured.kind==='outside-declared-domain') {
+      const plainAuthor=produceAuthorContributionDataV1(deps.tables,sessionId,includeCardStyle)
+      let legacyRules:ReturnType<typeof legacyStRuleFieldsV1>
+      if(captured.reason==='LEGACY_SOURCE_OUTSIDE_DOMAIN'&&includeCardStyle&&policy?.preset) {
+        const key=sessionId+'__spec',row=deps.tables.rules.get(key)
+        if(row&&(row.narrative||row.reply))legacyRules=legacyStRuleFieldsV1(key,row,activeOpeningSource(deps.branch,sessionId))
+      }
+      return {...captured,accountPersona,personas,plainAuthor,legacyRules,
+        cardRows:[...recordsAtPrefix(deps.tables.cards,sessionId+'__')]
+          .map(([key,value])=>({identity:`cards:${key}`,value}))}
+    }
     const sourceCatalog=createTavernSourceRenderCatalogV1({source:captured.source,plan:captured.compilation.plan})
     const authorFields=captureAuthorFields(captured,policy,accountPersona)
     // Keep an untagged result for this source revision too. Inline prompts never need the partition.
@@ -603,8 +621,10 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
             mappingScope:{sessionId:scope.session.id,conversationId:policy.conversationId},
             override:policy.effective.features.nativeCardMapping as unknown as CommunityCardFieldMappingV1|undefined}):undefined
           if(partition?.kind==='mapping-required')fail('COMMUNITY_CARD_MAPPING_REQUIRED')
-          const mapped=partition?.kind==='mapped'?partition:undefined,
-            currentFields:Record<string,string>=mapped?{description:mapped.markers.charDescription.map(part=>part.text).join('\n\n'),
+          const mapped=partition?.kind==='mapped'?partition:undefined,aliases=deps.community.aliases(scope.session.id),
+            currentFields:Record<string,string>=mapped?{
+              ...tavernExampleMacrosV1(currentDialogueExamplesV1(outside.plainAuthor.parts),aliases),
+              description:mapped.markers.charDescription.map(part=>part.text).join('\n\n'),
               personality:mapped.markers.charPersonality.map(part=>part.text).join('\n\n'),
               scenario:mapped.markers.scenario.map(part=>part.text).join('\n\n'),persona:mapped.markers.personaDescription.map(part=>part.text).join('\n\n')}:{}
           const player=invocation.kind==='player'?invocation.scope:undefined,
@@ -614,7 +634,6 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
               `${scope.session.id}:opening:${scope.turn}:${scope.step}`),
             seed=previous?.seed??recordSha256({attemptId,selected:native.selected.sha256}),
             storyRows=deps.storyRows(scope,native.selected),clockEpochMs=previous?.clockEpochMs??Date.now(),
-            aliases=deps.community.aliases(scope.session.id),
             ordinaryStage=createRoleplayTavernOrdinaryStage({inputId:outside.inputId,
               contributionId:outside.contributionId,attemptId:openingOrdinaryAttemptId??attemptId,
               replacesAttemptId:outside.ordinaryBasis.priorAttemptId,
@@ -629,30 +648,32 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
           // checkpoint. Rebuild selected-history groups with this new cut,
           // while its random stream and clock retain their original basis.
           if(generationKey&&!previous)generations.set(generationKey,{attemptId,seed,clockEpochMs,hookCapture:undefined})
-          const material=await prepareCommunityPresetMaterial(deps.community,{session:scope.session,policy,selected:native.selected,
+          const material=await prepareCommunityPresetMaterial(deps.community,{session:scope.session,policy,preparation:native,selected:native.selected,
             historyRows:storyRows,seed,clockEpochMs,inputText:snapshot?.userText??'',aliases:{...aliases,
               ...currentFields,turn:String(scope.turn),turnPlus1:String(scope.turn+1),chatMessageCount:String(storyRows.length)},
             cardData:{},inputId:outside.inputId,attemptId,ordinary:ordinaryStage,shared:sharedStage,
             variableAttempt:outside.variableAttempt,helperVariableScopes:outside.sharedVariableScopes,scopedRules:[]},scope.signal)
-          const remaining=mapped?authorContributionTextsV1([...mapped.residualCards,...mapped.residualRules,
-            ...outside.plainAuthor.parts.filter(part=>part.kind==='examples')],true):outside.plainAuthor
-          const renderPlain=(text:string)=>{
+          const overrides=partitionCommunityRuleSlots(outside.legacyRules,mapped?.residualRules??[],material.selection?.slots)
+          const remaining=mapped?authorContributionTextsV1([...mapped.residualCards,...overrides.parts,
+            ...outside.plainAuthor.parts.filter(part=>part.kind==='examples')],'dialogue'):outside.plainAuthor
+          const renderPlain=(text:string,override=false)=>{
             if(!policy.preset)return text
             if(text.includes('<%'))fail('COMMUNITY_NATIVE_TEMPLATE_REQUIRES_SOURCE')
-            return material.renderPlainAuthor(text)
+            return material.renderPlainAuthor(text,override)
           }
           const renderedMarkers:Partial<Record<CommunityCardMarkerV1,string>>={}
           if(mapped&&policy.preset){
-            const byId=new Map(policy.preset.prompts.map(prompt=>[prompt.identifier,prompt])),seen=new Set<string>()
-            const ordered=policy.preset.promptOrder.length?policy.preset.promptOrder.map(row=>byId.get(row.identifier)!):policy.preset.prompts
-            for(const prompt of ordered)if(prompt?.enabled&&!prompt.unused&&!prompt.configurationOnly&&prompt.marker
+            const seen=new Set<string>()
+            for(const prompt of material.selection!.prompts)if(prompt.marker
               &&Object.hasOwn(mapped.markers,prompt.marker)&&!seen.has(prompt.marker)){
               seen.add(prompt.marker);renderedMarkers[prompt.marker as CommunityCardMarkerV1]=
                 mapped.markers[prompt.marker as CommunityCardMarkerV1].map(part=>renderPlain(part.text)).join('\n\n')
             }
           }
+          const renderedOverrides:Partial<Record<CommunityCardOverrideV1,string>>={}
+          for(const input of overrides.inputs)renderedOverrides[input.slot]=renderPlain(input.text,true)
           const renderedAuthor={cardsText:renderPlain(remaining.cardsText),rulesText:renderPlain(remaining.rulesText),
-            examplesText:policy.preset&&!policy.preset.prompts.some(prompt=>prompt.marker==='dialogueExamples'&&prompt.enabled&&!prompt.unused)
+            examplesText:material.selection&&!material.selection.prompts.some(prompt=>prompt.marker==='dialogueExamples')
               ?'':renderPlain(remaining.examplesText)}
           const fence=createStableRoleplayFence({interpolate:false})
           const replacement:Record<string,string>=policy.preset?{
@@ -664,7 +685,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
               sections:sections.map(section=>({name:section.name,expectedSectionSha256:nativeInputSha256(section),
                 replacementText:replacement[section.name]??section.text,interpolate:false as const})),insertions:[],anchoredInsertions:[],layout:{outlets:[]}},
             transformed=communityMaterialV2(native.selected,
-              material.finish({native,layout:base,finalLore:[],evaluation:{placements:[]},renderedMarkers,renderedAuthor}))
+              material.finish({native,layout:base,finalLore:[],evaluation:{placements:[]},renderedMarkers,renderedOverrides,renderedAuthor}))
           const versions=storyRows.map(row=>({id:row.id,messageSha256:row.messageSha256}))
           return {kind:'prepared-data' as const,...transformed,
             snapshot:freeze({schemaVersion:native.selectedCaptureV2?2:1,
@@ -857,9 +878,9 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
         const semantic={...ST_LORE_ENTRY_DEFAULTS_V1,...entry.semanticOverrides}
         return semantic.position==='named-outlet'&&semantic.outletName?[semantic.outletName]:[]
       })
-      const model=deps.community?.modelName(scope.session.id),preparedRoute=model?{model,configSha256:recordSha256({model})}:undefined
-      const cardMaterial=authorFields.cardMaterial,currentCardFields=authorFields.currentCardFields,
-        {mapped,markerInputs,remainingParts,authorInputs}=authorFields.prompt
+      const model=native.boundModel?.model??deps.community?.modelName(scope.session.id),
+        preparedRoute=model?{model,configSha256:recordSha256({model})}:undefined
+      const cardMaterial=authorFields.cardMaterial,currentCardFields=authorFields.currentCardFields
       const currentCharacter=captureTavernEjsCurrentCharacterV1(captured,cardMaterial,authorFields.policyFingerprint)
       let helperMessages:TavernEjsHostCapture['helperMessages']
       if(cardMaterial?.kind==='mapping-required')fail('COMMUNITY_CARD_MAPPING_REQUIRED')
@@ -886,6 +907,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
           token=>token==='{{user}}'?baseMacros.names.user.value!:token)
       }
       const community=deps.community?await prepareCommunityPresetMaterial(deps.community,{session:scope.session,policy:communityPolicy,
+        preparation:native,
         storyText,
         deferredMacroFamilies:['ejs-named-queue-outlet'],
         selected:native.selected,historyRows:storyRows,seed,clockEpochMs,inputText:playerSnapshot?.userText??'',
@@ -909,6 +931,8 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
           avatarPaths:{user:personas?.selectedAvatarDataUrl??null,character:captured.avatarPath},
           messageVariables:scopeData.messageVariables,...preparedRoute?{preparedRoute}:{},currentCardFields}).snapshot,
           deferredMacroFamilies:['ejs-named-queue-outlet'] as const})
+      const {mapped,markerInputs,remainingParts,authorInputs}=community?.selection
+        ?authorFields.forGeneration(community.selection):authorFields.prompt
       const macros=macrosFor(initialBindings),rules=community?.rules??captureRoleplayTavernScopedRegexV1(captured.cardData,source.sourceSha256,true)
       const generation:TavernGenerationMemo=previous??{attemptId,seed,clockEpochMs,hookCapture:undefined,worldInfoSettings:settings}
       if(generationKey&&!previous)generations.set(generationKey,generation)
@@ -1150,7 +1174,8 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
       if(injectedChat.activationProposals.length)fail('INPUT_MATERIAL_POST_LORE_INJECTION_ACTIVATION_REQUIRES_FEEDBACK')
       // These calls share an ordered execution journal; serial invocation keeps
       // each source pointer, macro receipt and standalone output unambiguous.
-      const renderedMarkers:Partial<Record<CommunityCardMarkerV1,string>>={},rendered=[]
+      const renderedMarkers:Partial<Record<CommunityCardMarkerV1,string>>={},
+        renderedOverrides:Partial<Record<CommunityCardOverrideV1,string>>={},rendered=[]
       for(const input of authorInputs){
         const output=await render.render(input.pointer,input.text,{macros:authorMacros,placement:1,phase:'late-author'})
         if(output.activationProposals.length)fail('INPUT_MATERIAL_LATE_AUTHOR_ACTIVATION_UNSUPPORTED')
@@ -1158,7 +1183,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
         if('marker' in input){
           const marker=input.marker as CommunityCardMarkerV1
           renderedMarkers[marker]=[renderedMarkers[marker],output.renderedText].filter(Boolean).join('\n\n')
-        }
+        }else if('slot' in input)renderedOverrides[input.slot]=output.renderedText
       }
       // EJS may upsert a named queue after an earlier field emitted its outlet.
       // Resolve only now, without executing any template, macro or regex again.
@@ -1221,7 +1246,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
       const {source:_editSource,...editData}=captured.edits,
         {source:_variableSource,...variableInput}=variables.input
       const communityMaterial=community?communityMaterialV2(native.selected,
-        community.finish({native,layout,finalLore,evaluation:evaluated.plan,renderedMarkers,finalizeText,
+        community.finish({native,layout,finalLore,evaluation:evaluated.plan,renderedMarkers,renderedOverrides,finalizeText,
           renderedAuthor:{cardsText:author[0]!.renderedText,rulesText:author[1]!.renderedText,
             examplesText:author[2]!.renderedText}})):undefined
       const renderedAuthorMaterial:TavernRenderedAuthorMaterialV1=freeze({
@@ -1354,7 +1379,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
             assertCurrent()
             const loreDelivery=opening?undefined:publishTavernLoreDeliveryV1({finalLore,surface,rewritten,
               systemLore:communityMaterial?.systemLore??layout.loreSections.flatMap(row=>row.entryIds),
-              communityMessages:communityMaterial?.loreMessages})
+              communityMessages:communityMaterial?.loreMessages,attachedLore:communityMaterial?.attachedLore})
             return {...finishMaterial(loreDelivery),textOutputs}
           }catch(error) {
             generation.ejs?.collector.retire()

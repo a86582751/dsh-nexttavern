@@ -3,7 +3,7 @@
 import {recordSha256,sha256} from './roleplay-data.js'
 import {readTavernProjection} from './roleplay-tavern-lore-source.js'
 import {sourceDescriptor,spanText} from './roleplay-import-record.js'
-import {renderCards,renderCoreContributionV1} from './roleplay-author-contributions.js'
+import {importedStRuleSourceV1,renderCards,renderCoreContributionV1} from './roleplay-author-contributions.js'
 import type {AuthorContributionPartV1,AuthorContributionRowV1} from './roleplay-author-contributions.js'
 import type {AuthorRecord} from './roleplay-author-context-types.js'
 import type {ImportSourceFields,SourceSpan} from './roleplay-import-types.js'
@@ -28,6 +28,45 @@ export interface CommunityCardMappingRequiredGroupV1 {
   readonly reason:'shared-field-edited'|'current-provenance-changed'|'native-field-unmapped'|'mapping-stale'|'mapping-range-invalid'
 }
 type Captured=Extract<ReturnType<typeof captureRoleplayTavernPromptSourceDataV1>,{kind:'captured-data'}>
+
+export type CommunityCardOverrideV1='main'|'jailbreak'
+/** Legacy top-level ST cards have no /data projection. A text import and an
+ * unrelated Native row can share the same outside-domain outcome. */
+export function legacyStRuleFieldsV1(key:string,row:AuthorRecord,
+  active:{importId:string;normalizedSha256:string}|null) {
+  if(!active||active.importId!==row.importId)return
+  const fields=(['narrative','reply'] as const).filter(field=>{
+    const source=importedStRuleSourceV1(row,field)
+    return source?.normalizedSourceSha256===active.normalizedSha256
+      &&(source.format==='json-v1'||source.format==='png-v1')
+  })
+  if(fields.length)return {key,fields}
+}
+
+/** ST slots own only the imported character's system and post-history fields.
+ * Native rules and card styles with no corresponding slot remain independent. */
+export function partitionCommunityRuleSlots(captured:Captured|ReturnType<typeof legacyStRuleFieldsV1>,
+  parts:readonly AuthorContributionPartV1[],
+  slots:Partial<Record<CommunityCardOverrideV1,'override'|'blocked'>>|undefined) {
+  const inputs:{pointer:string;text:string;slot:CommunityCardOverrideV1}[]=[]
+  if(!captured||!slots||(!slots.main&&!slots.jailbreak))return {parts,inputs}
+  const legacy='fields' in captured
+  if(!legacy&&(!captured.residual.includeCardStyle||captured.decoded.format==='json-nexttavern-v1'))return {parts,inputs}
+  const key=legacy?captured.key:captured.source.sessionId+'__spec'
+  const rules=legacy?undefined:captured.source.current.rows.find(row=>row.ref.table==='rules'&&row.ref.key===key)?.value as AuthorRecord|undefined
+  const remaining=parts.filter(part=>{
+    if((part.kind!=='narrative'&&part.kind!=='reply')||part.row?.key!==key)return true
+    if(legacy&&!captured.fields.includes(part.kind))return true
+    const slot=part.kind==='narrative'?'main':'jailbreak'
+    if(!slots[slot])return true
+    if(slots[slot]==='override') {
+      const text=legacy?part.originalText:projectCapturedStRuleTextV1(captured.record,captured.decoded.data,rules,part.kind)
+      if(text)inputs.push({pointer:'/native/current-author/'+part.kind,text,slot})
+    }
+    return false
+  })
+  return {parts:remaining,inputs}
+}
 
 /** Restore physical ST bytes only while the actual imported author row is unchanged. */
 export function projectCapturedStRuleTextV1(record:ImportSourceFields,data:Readonly<Record<string,unknown>>,

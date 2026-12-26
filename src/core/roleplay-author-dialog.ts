@@ -15,7 +15,11 @@ export interface AuthorDialogMaterialV1 {
   readonly plan:{readonly key:string;readonly sha256:string}
   readonly captureSha256:string
 }
-export interface AuthorDialogCallV1 extends RequestLocalSamplingV1 {readonly tools?:readonly ToolSchema[]}
+export interface AuthorDialogCallV1 extends RequestLocalSamplingV1 {
+  readonly tools?:readonly ToolSchema[]
+  readonly samplingSource?:'community-preset'
+  readonly modelPolicy?:import('dsh-nexttavern-native-llm').RequestLocalModelPolicyV1
+}
 export interface AuthorDialogPresentationV1 {readonly stream:boolean;readonly silence:boolean;readonly returnReasoning:boolean}
 export interface AuthorDialogTaskRefV1 {
   readonly taskId:string

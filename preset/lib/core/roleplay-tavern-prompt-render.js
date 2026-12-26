@@ -3,7 +3,7 @@
  * Macro/regex receipts retain raw text; guest output is rendered exactly once. */
 import { recordSha256, sha256 } from './roleplay-data.js';
 import { createTavernSourceRenderCatalogV1, projectTavernSourceRenderLoreV1, projectTavernSourceRenderEntriesV1, tavernSourceTemplateActivationV1, tavernSourceEntryProgramV1 } from './tavern-source-render-catalog.mjs';
-import { prepareTavernPromptTransformV1, assertTavernPromptProjectionUsableV1 } from './tavern-prompt-transform.mjs';
+import { prepareTavernPromptTransformV1, assertTavernPromptProjectionUsableV1, selectTavernPlacementRulesV1 } from './tavern-prompt-transform.mjs';
 import { captureTemplateSnapshotV1 } from './tavern-template-data.mjs';
 import { isOwnedTavernEjsCreationCapture } from './roleplay-tavern-ejs-programs.js';
 import { hasTavernPromptMacroSyntaxV1 } from './tavern-prompt-transform-execution.mjs';
@@ -89,8 +89,13 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
     const sourceCatalog = deps.sourceCatalog ?? createTavernSourceRenderCatalogV1({ source, plan });
     const currentMacros = (base = deps.macros) => deps.ejs.macros(base);
     const noRules = [];
+    // World Info always uses placement 5. Unrelated scripts otherwise generate
+    // one skipped receipt per script per entry, including inactive lore.
+    const sourceRules = deps.literalText ? noRules : selectTavernPlacementRulesV1(deps.rules, 'source', 5);
+    const promptRules = deps.literalText ? noRules : selectTavernPlacementRulesV1(deps.rules, 'prompt', 5);
+    let historyRules = deps.literalText ? noRules : undefined;
     const transformsByMacros = new WeakMap();
-    const transform = async (rows, macros = currentMacros(), rules = deps.rules) => {
+    const transform = async (rows, macros, rules) => {
         checkpoint();
         const activeRules = deps.literalText || !rules.length ? noRules : rules;
         let batches = transformsByMacros.get(macros);
@@ -117,6 +122,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
         transforms.push({ ...metadata, entries: fullEntries.map(({ rawText: _raw, storyText: _story, inputText: _input, ...entry }) => entry) });
         return result.output;
     };
+    const transformSource = (rows, macros) => transform(rows, macros, sourceRules);
     const entryBooks = new Map(plan.entries.map(entry => [entry.entryId, entry.bookId ?? plan.bookId]));
     const row = (key, pointer, text, pipeline, channel, required, entryId, placement = 5, depth = null) => ({ key, bookId: entryId && !pointer.startsWith('derived:') ? entryBooks.get(entryId) ?? null : null, entryId,
         sourcePointer: pointer, sourceSnapshotSha256: source.sourceSha256,
@@ -124,7 +130,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
         characterOverride: null, required });
     const evaluationComposition = deps.evaluationComposition
         ?? Object.freeze({ sourcePlan: plan, entries: plan.entries, planSha256: plan.planSha256 }), sourceMacros = currentMacros(), { lore, worldInfo, byEntryId: sourceProjections } = await projectTavernSourceRenderLoreV1({ catalog: sourceCatalog,
-        authorsNoteDepth: deps.authorsNoteDepth, macros: sourceMacros, evaluationComposition, transform });
+        authorsNoteDepth: deps.authorsNoteDepth, macros: sourceMacros, evaluationComposition, transform: transformSource });
     let snapshot = captureTemplateSnapshotV1({ schemaVersion: 1, encoding: 'owned-template-frozen-snapshot-v1',
         authority: 'consumer-data-only', ...basis, defaultVariableScope: 'cache', scopes: deps.scopes,
         lore, worldInfo, randomSeedSha256: sha256(basis.randomSeed) });
@@ -303,7 +309,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
                 try {
                     if (preprocess) {
                         const macros = currentMacros(input.baseMacros), projection = macros === sourceMacros ? early :
-                            (await projectTavernSourceRenderEntriesV1({ catalog: sourceCatalog, entries: [row], macros, transform })).get(entry.entryId);
+                            (await projectTavernSourceRenderEntriesV1({ catalog: sourceCatalog, entries: [row], macros, transform: transformSource })).get(entry.entryId);
                         assertTavernPromptProjectionUsableV1(projection);
                         const body = await field(row, 'body', row.resolved.pointer, projection.outputText), primaryKeys = [], secondaryKeys = [];
                         for (const [key, text] of semantic.primaryKeys.entries())
@@ -436,17 +442,28 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
          * Native images/reasoning and matches ST mes semantics for single-text
          * messages; it never adds a whole-message macro pass or source regex. */
         async transformHistoryContent(rows, macros = deps.macros) {
-            if (!rows.length || !deps.dynamicRegex?.hasBasic() && !deps.rules.some(rule => rule.allowed && !rule.disabled && rule.promptOnly
-                && rule.placement.some(placement => placement === 1 || placement === 2)))
+            if (!rows.length)
                 return [];
-            const output = await transform(rows.map(item => row(item.key, `/native/history/${item.key}`, item.text, 'regex-only', 'prompt', true, null, item.role === 'user' ? 1 : 2, item.depth)), currentMacros(macros));
-            const result = output.entries.map(item => {
-                assertTavernPromptProjectionUsableV1(item);
-                return { key: item.key, text: item.outputText };
-            });
-            if (!deps.dynamicRegex?.hasBasic())
-                return result;
-            const changed = await deps.dynamicRegex.apply('basic-prompt', snapshot, result.map((item, index) => ({
+            historyRules ??= selectTavernPlacementRulesV1(deps.rules, 'prompt', [1, 2]);
+            const dynamic = deps.dynamicRegex?.hasBasic() ? deps.dynamicRegex : undefined;
+            let result = rows;
+            if (historyRules.length) {
+                const output = await transform(rows.map(item => row(item.key, `/native/history/${item.key}`, item.text, 'regex-only', 'prompt', true, null, item.role === 'user' ? 1 : 2, item.depth)), currentMacros(macros), historyRules);
+                result = output.entries.map(item => {
+                    assertTavernPromptProjectionUsableV1(item);
+                    return { key: item.key, text: item.outputText };
+                });
+                if (!dynamic)
+                    return result;
+            }
+            else {
+                if (!dynamic)
+                    return [];
+                // Dynamic scripts consume the selected text directly. A static
+                // identity projection would charge every message against its budget.
+                ownerCheckpoint();
+            }
+            const changed = await dynamic.apply('basic-prompt', snapshot, result.map((item, index) => ({
                 id: item.key, text: item.text, role: rows[index].role, depth: rows[index].depth
             })));
             return changed.map(item => ({ key: item.id, text: item.text }));
@@ -478,7 +495,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
                     transforms: transforms.slice(transformIndex), scopeSets: [...scopeSets] }) };
         },
         async finalLore(placements, macros = deps.macros) {
-            if (!deps.rules.length) {
+            if (!promptRules.length) {
                 ownerCheckpoint();
                 // The evaluator owns the text/hash pair. With no regex rules there
                 // is no transformation to execute or projection receipt to publish.
@@ -492,7 +509,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps) {
                 return changed.map((item, index) => ({ entryId: item.id, inputSha256: placements[index].effectiveContentSha256,
                     text: item.text, outputSha256: item.text === placements[index].text ? placements[index].effectiveContentSha256 : sha256(item.text) }));
             }
-            const output = await transform(placements.map(item => row(`final-${item.entryId}`, item.sourcePointer, item.text, 'regex-only', 'prompt', true, item.entryId, 5, item.position === 'at-chat-depth' ? item.depth ?? null : null)), currentMacros(macros));
+            const output = await transform(placements.map(item => row(`final-${item.entryId}`, item.sourcePointer, item.text, 'regex-only', 'prompt', true, item.entryId, 5, item.position === 'at-chat-depth' ? item.depth ?? null : null)), currentMacros(macros), promptRules);
             const projected = output.entries.map((projection, index) => {
                 assertTavernPromptProjectionUsableV1(projection);
                 return { entryId: placements[index].entryId, inputSha256: placements[index].effectiveContentSha256,

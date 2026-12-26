@@ -7,14 +7,17 @@ import type {
 import type {CommunityPresetPolicy} from './community-presets.js'
 import type {CommunityVariableAttempt} from './community-preset-variables.js'
 import type {CommunityJson,CommunityPresetPrompt,CommunityPromptRole,CommunityMarker} from './community-preset-types.js'
-import {orderedCommunityPresetPrompts} from './community-preset-types.js'
+import {orderedCommunityPresetPrompts,COMMUNITY_PRESET_ATTACHMENT_DEFAULTS as attachDefaults} from './community-preset-types.js'
+import {resolveCommunityPresetSamplingV1} from './community-preset-sampling.js'
+import type {CommunityPresetConditionsResultV1} from './community-preset-profiles.js'
 import type {produceRoleplayTavernLayoutV1,TavernNativeFinalLoreTextV1} from './roleplay-tavern-layout.js'
 import type {TavernLoreEvaluationPlanV1} from './tavern-lore-evaluator-types.mjs'
-import {createCommunityMacroEvaluator} from './community-preset-macros.js'
+import {communityChatHeading,communityExampleSections,createCommunityMacroEvaluator} from './community-preset-macros.js'
 import type {CommunityMacroWrite} from './community-preset-macros.js'
 import type {TavernOrdinaryPreparationStage} from './roleplay-tavern-ordinary-stage.js'
 import type {TavernSharedScopePreparationStageV1} from './roleplay-tavern-shared-scope-stage.js'
 import {createCommunitySanitizer,communityResponseHooks} from './community-preset-response.js'
+import {renderCommunityOverrideV1} from './roleplay-author-contributions.js'
 
 type Data=Record<string,CommunityJson>
 type Row=NativeMaterialSelectedBaseV1['messages'][number]
@@ -23,7 +26,44 @@ type Layout=Pick<ReturnType<typeof produceRoleplayTavernLayoutV1>,
   'requiredSections'|'sections'|'insertions'|'anchoredInsertions'>
   &Partial<Pick<ReturnType<typeof produceRoleplayTavernLayoutV1>,'loreSections'|'loreOutlets'>>
   &{layout:{readonly outlets:readonly {name:string;text:string}[]}}
-type TextPart={role:CommunityPromptRole;text:string;prompt?:CommunityPresetPrompt;rank:number;loreEntryIds?:string[]}
+type TextPart={role:CommunityPromptRole;text:string;prompt?:CommunityPresetPrompt;rank:number;loreEntryIds?:string[]
+  source?:string;collectionRef?:string}
+const roleRank:Record<CommunityPromptRole,number>={assistant:0,user:1,system:2}
+const systemBoundary=new Set(['newMainChat','newChat','groupNudge'])
+const agentMarkers=new Set(['agentSystemPrompt','agentTask','agentResults'])
+export const isCommunitySystemBoundaryV1=(identifier:string)=>systemBoundary.has(identifier)
+const squashable=(part:TextPart)=>part.role==='system'&&!!part.prompt
+  &&(part.prompt.injectionPosition===1||!isCommunitySystemBoundaryV1(part.prompt.identifier))
+function systemSection(parts:readonly TextPart[],squash:boolean) {
+  return parts.map((part,index)=>{
+    if(!index)return part.text
+    const previous=parts[index-1]!
+    const adjacent=part.rank===previous.rank+1&&previous.prompt?.injectionPosition!==1
+      &&part.prompt?.injectionPosition!==1&&squashable(previous)&&squashable(part)
+    return (squash&&adjacent?'\n':'\n\n')+part.text
+  }).join('')
+}
+
+/** ST collects in-chat buckets at each depth, then reverses them into chat
+ * order. Keep the original order inside a role bucket and leave tool cuts to
+ * Native. Relative prompts never merge across the chat-history marker. */
+function orderInjections(parts:TextPart[],squash:boolean,absolute:boolean) {
+  if(absolute)parts.sort((a,b)=>b.prompt!.injectionDepth-a.prompt!.injectionDepth
+    ||a.prompt!.injectionOrder-b.prompt!.injectionOrder||roleRank[a.role]-roleRank[b.role]||a.rank-b.rank)
+  const sequence:TextPart[]=[]
+  for(const part of parts) {
+    const prior=sequence.at(-1)
+    const samePlace=prior&&(!absolute||prior.prompt!.injectionDepth===part.prompt!.injectionDepth)
+    if(prior&&samePlace&&prior.role===part.role&&(
+      absolute&&prior.prompt!.injectionOrder===part.prompt!.injectionOrder
+      ||squash&&squashable(prior)&&squashable(part))) {
+      prior.source=(prior.source??prior.prompt?.content??prior.text)+'\n'+(part.prompt?.content??part.text)
+      prior.text+='\n'+part.text
+      if(part.loreEntryIds?.length)(prior.loreEntryIds??=[]).push(...part.loreEntryIds)
+    }else sequence.push({...part,loreEntryIds:part.loreEntryIds?.slice()})
+  }
+  return sequence
+}
 const object=(value:unknown):Data=>value&&typeof value==='object'&&!Array.isArray(value)?value as Data:{}
 const text=(value:unknown)=>typeof value==='string'?value:''
 const sha=(value:string)=>createHash('sha256').update(value).digest('hex')
@@ -33,6 +73,90 @@ const replayOwned=(row:Row)=>Object.hasOwn(object(row.message.source),'replaySta
 const plain=(row:Row)=>['user','assistant'].includes(row.role)&&row.message.content.every(block=>
   block.type==='text'&&Object.keys(block).every(key=>key==='type'||key==='text'))
 const clone=<T>(value:T):T=>structuredClone(value)
+
+/** TauriTavern's attach-existing position addresses a chronological role
+ * bucket. The caller supplies history only, before any request insertions. */
+export function createCommunityAttachmentTargetsV1<T extends {readonly role:string}>(rows:readonly T[]) {
+  const buckets=new Map<string,T[]>()
+  for(const row of rows) {
+    const matches=buckets.get(row.role)
+    if(matches)matches.push(row)
+    else buckets.set(row.role,[row])
+  }
+  return (prompt:CommunityPresetPrompt)=>{
+    const role=String(prompt.raw.attach_role??attachDefaults.attach_role).trim(),matches=buckets.get(role)
+    const index=Number(prompt.raw.attach_index??attachDefaults.attach_index)
+    if(!matches||!Number.isInteger(index))return
+    const position=index<0?Math.max(0,matches.length+index):Math.min(matches.length-1,(index||1)-1)
+    const side=String(prompt.raw.attach_side??attachDefaults.attach_side).trim()
+    return {target:matches[position]!,start:side==='start',defaulted:side!=='start'&&side!=='end'}
+  }
+}
+
+/** Signed content must retain its original blocks. In this case the caller
+ * inserts a separate message at the same edge of the group. */
+export function communityAttachmentBlockV1(message:{readonly source?:unknown;readonly content:readonly {readonly type:string}[]},
+  start:boolean):number {
+  if(Object.hasOwn(object(message.source),'replayState'))return -1
+  const index=start?message.content.findIndex(block=>block.type==='text'):message.content.findLastIndex(block=>block.type==='text')
+  if(index<0||Object.keys(message.content[index]!).some(key=>key!=='type'&&key!=='text'))return -1
+  return index
+}
+
+export function joinCommunityAttachmentV1(existing:string,addition:string,start:boolean):string {
+  if(!existing)return addition
+  return start?addition+'\n\n'+existing:existing+'\n\n'+addition
+}
+
+type Attachment={prompt:CommunityPresetPrompt;value:string;loreEntryIds:string[];result:CommunityExecutionRecord['prompts'][number]}
+type BlockEdits=Map<string,Map<number,string>>
+function projectBlock(edited:BlockEdits,row:Row,index:number,transform:(text:string)=>string) {
+  const block=row.message.content[index]!
+  if(block.type!=='text')return
+  const changes=edited.get(row.id),before=changes?.get(index)??block.text,after=transform(before)
+  if(after===before)return
+  if(after===block.text) {
+    changes?.delete(index)
+    if(!changes?.size)edited.delete(row.id)
+  }else if(changes)changes.set(index,after)
+  else edited.set(row.id,new Map([[index,after]]))
+}
+
+function attachHistory(parts:Attachment[],rows:readonly Row[],edited:BlockEdits,adaptations:CommunityExecutionRecord['adaptations']) {
+  const resolve=createCommunityAttachmentTargetsV1(rows)
+  const before:Omit<NonNullable<Layout['anchoredInsertions']>[number],'stableOrder'>[]=[],after:typeof before=[]
+  const lore=new Map<string,{index:number;ids:string[]}[]>(),anchoredLore=new Map<string,string[]>()
+  const missing:string[]=[],defaulted:string[]=[]
+  for(const {prompt,value,loreEntryIds,result} of parts) {
+    const target=resolve(prompt),row=target?.target,role=row?.role
+    if(!target||!row||role!=='user'&&role!=='assistant') {
+      missing.push(prompt.identifier)
+      result.disposition='attachment-skipped'
+      continue
+    }
+    if(target.defaulted)defaulted.push(prompt.identifier)
+    const index=communityAttachmentBlockV1(row.message,target.start)
+    if(index<0) {
+      const contributionRef=`community-${prompt.identifier}`
+      const collection=target.start?before:after
+      collection.push({contributionRef,sourceSha256:sha(prompt.content),renderedText:value,renderedSha256:result.sha256,
+        requestedRole:role,anchor:{schemaVersion:1,encoding:'native-selected-message-anchor-v1',
+          side:target.start?'before':'after',target:{...rowRef(row),role}}})
+      if(loreEntryIds.length)anchoredLore.set(contributionRef,loreEntryIds)
+    }else {
+      projectBlock(edited,row,index,current=>joinCommunityAttachmentV1(current,value,target.start))
+      if(loreEntryIds.length) {
+        const entries=lore.get(row.id)??[]
+        entries.push({index,ids:loreEntryIds})
+        lore.set(row.id,entries)
+      }
+    }
+  }
+  if(missing.length)adaptations.push({code:'attach-target-unavailable',identifiers:missing})
+  if(defaulted.length)adaptations.push({code:'attach-side-defaulted',identifiers:defaulted})
+  // Repeated prepends put the last one first. Appends preserve source order.
+  return {anchors:before.reverse().concat(after),lore,anchoredLore}
+}
 
 export function renderAuxiliaryPresetInstructions(prompts: readonly CommunityPresetPrompt[],
   createMacros: () => ReturnType<typeof createCommunityMacroEvaluator>): string | undefined {
@@ -54,6 +178,8 @@ export function renderAuxiliaryPresetInstructions(prompts: readonly CommunityPre
 type CommunityLoreMetadata=readonly {entryId:string;name:string;constant:boolean;dynamic:boolean}[]
 export interface CommunityExecutionInput {
   policy:CommunityPresetPolicy
+  selection?:CommunityPromptSelectionV1
+  systemAtDepth?:boolean
   variableAttempt:CommunityVariableAttempt
   ordinary?:TavernOrdinaryPreparationStage
   shared?:TavernSharedScopePreparationStageV1
@@ -76,6 +202,7 @@ export interface CommunityExecutionFinish {
   /** Already rendered once from mapped current fields. Omitted keys in this
    * object are deliberately empty; residual author sections stay independent. */
   renderedMarkers?:Partial<Record<CommunityMarker,string>>
+  renderedOverrides?:Readonly<Partial<Record<'main'|'jailbreak',string>>>
   evaluation:Pick<TavernLoreEvaluationPlanV1,'placements'>
   /** One deterministic final expansion after all same-phase EJS effects. */
   finalizeText?(text:string):string
@@ -90,6 +217,52 @@ export interface CommunityExecutionRecord {
   adaptations:{code:string;identifiers?:string[]}[]
   consumedMarkers:string[]
   prompts:{identifier:string;role:CommunityPromptRole;chars:number;sha256:string;disposition:string}[]
+}
+
+export interface CommunityPromptSelectionV1 {
+  prompts:CommunityPresetPrompt[]
+  /** Only a slot present in this order owns the corresponding ST card rule.
+   * A disabled or locked slot must not leak through the residual author text. */
+  slots:Partial<Record<'main'|'jailbreak','override'|'blocked'>>
+  adaptations:CommunityExecutionRecord['adaptations']
+}
+
+/** One decision for macro side effects, card fields, WI markers and layout.
+ * Match ST PromptManager: an empty trigger list allows every generation. */
+export function selectCommunityPromptsV1(ordered:readonly CommunityPresetPrompt[],type:'normal'|'regenerate',
+  conditions?:CommunityPresetConditionsResultV1):CommunityPromptSelectionV1 {
+  const prompts:CommunityPresetPrompt[]=[],slots:CommunityPromptSelectionV1['slots']={}
+  const skipped:string[]=[],missing:string[]=[],inactive:string[]=[],adaptations:CommunityExecutionRecord['adaptations']=[]
+  for(const prompt of ordered) {
+    if(prompt.unused||prompt.configurationOnly)continue
+    const id=prompt.identifier,triggers=prompt.raw.injection_trigger
+    const enabled=conditions&&Object.hasOwn(conditions.decisions,id)?conditions.decisions[id]:prompt.enabled
+    const match=!Array.isArray(triggers)||!triggers.length||triggers.includes(type)
+    if(id==='main'||id==='jailbreak') {
+      slots[id]=enabled&&(match||id==='main')&&prompt.raw.forbid_overrides!==true?'override':'blocked'
+    }
+    if(!enabled)continue
+    if(!match) {
+      skipped.push(id)
+      // The upstream main placeholder remains available for a card override.
+      if(id==='main'&&slots.main==='override')prompts.push({...prompt,content:''})
+      continue
+    }
+    if(agentMarkers.has(id)) {
+      inactive.push(id)
+      continue
+    }
+    if(!prompt.marker&&prompt.raw.marker===true&&!prompt.content&&id!=='main'&&id!=='jailbreak') {
+      missing.push(id)
+      continue
+    }
+    prompts.push(prompt)
+  }
+  if(skipped.length)adaptations.push({code:'trigger-mismatch',identifiers:skipped})
+  if(missing.length)adaptations.push({code:'marker-material-unavailable',identifiers:missing})
+  if(inactive.length)adaptations.push({code:'agent-marker-inactive',identifiers:inactive})
+  if(conditions?.errors.length)adaptations.push({code:'condition-failed',identifiers:[...conditions.errors]})
+  return {prompts,slots,adaptations}
 }
 
 /** Every history target comes from Native. A projection may not cross a real
@@ -172,12 +345,20 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
       throw Error('COMMUNITY_PROFILE_TRANSPORT_UNSUPPORTED')
   }
   const outlets:Record<string,string>={}
+  let renderingOverride=false
   const macros=createCommunityMacroEvaluator({seed:input.seed,pickSeed:input.variableAttempt.sessionId,clockEpochMs:input.clockEpochMs,
     aliases:{...input.aliases,lastUserMessage:input.inputText,input:input.inputText},
     chat:input.variableAttempt.chat,global:input.variableAttempt.global,outlets,
+    resolveUnknown:body=>renderingOverride&&body.trim().toLowerCase()==='original'?'{{original}}':undefined,
     ordinary:input.ordinary,shared:input.shared})
-  const prompts=orderedCommunityPresetPrompts(preset)
-    .filter(prompt=>prompt.enabled&&!prompt.unused&&!prompt.configurationOnly)
+  function renderPlainAuthor(value:string,override=false) {
+    if(!override)return macros.render(value)
+    // Only a proven card override can defer its parent to the prepared slot.
+    renderingOverride=true
+    try{return macros.render(value)}finally{renderingOverride=false}
+  }
+  const selection=input.selection??selectCommunityPromptsV1(orderedCommunityPresetPrompts(preset),'normal')
+  const {prompts}=selection
   // An outlet reader moved ahead of WI is also a chronology boundary: later
   // writes must wait beside it until finish has bound the actual outlet text.
   const prefixStop=prompts.findIndex(prompt=>prompt.marker==='worldInfoBefore'||prompt.marker==='worldInfoAfter'
@@ -194,10 +375,10 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
     }
     return bindings()
   }
-  return {prefix,renderPlainAuthor:(value:string)=>macros.render(value),get bindings(){return bindings()},finish(finish:CommunityExecutionFinish) {
+  return {prefix,renderPlainAuthor,get bindings(){return bindings()},finish(finish:CommunityExecutionFinish) {
     prefix()
     const {layout,native}=finish
-    const adaptations:CommunityExecutionRecord['adaptations']=[],consumedMarkers:string[]=[]
+    const adaptations=[...selection.adaptations],consumedMarkers:string[]=[]
     const results:CommunityExecutionRecord['prompts']=[]
     const loreSections=new Map(layout.loreSections?.map(row=>[row.name,row.entryIds])),
       loreOutlets=new Map(layout.loreOutlets?.map(row=>[row.name,row.entryIds])),
@@ -253,9 +434,20 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
       anchoredInsertions=anchoredInsertions.filter(row=>!movedRefs.has(row.contributionRef))
       if(movedIds.size&&!metadata.size)adaptations.push({code:'dream-lore-without-static-metadata',identifiers:[...movedIds]})
     }
-    let controlPlaced=false,examplesConsumed=false,afterHistory=false
-    const head:TextPart[]=[],tail:TextPart[]=[],chat:TextPart[]=[]
+    let controlPlaced=false,examplesConsumed=false,afterHistory=false,relativeIndex=0
+    const head:TextPart[]=[],tail:TextPart[]=[],chat:TextPart[]=[],attachments:Attachment[]=[]
     const cardMarkers=new Set(['charDescription','charPersonality','scenario'])
+    type CollectionRow={text:string;source?:string;loreEntryIds?:string[]}
+    const collection=(marker:CommunityMarker,parts:CollectionRow[])=>{
+      const group=afterHistory?tail:head,body=parts.map(row=>row.text).join('\n')
+      results.push({identifier:marker,role:'system',chars:body.length,sha256:sha(body),disposition:'marker'})
+      // These messages precede the history cut. Neither attachment ordinal
+      // nor injection depth may count a heading as an authored chat message.
+      for(const part of parts){
+        const rank=relativeIndex++
+        group.push({...part,role:'system',rank,collectionRef:`preset-collection-${marker}-${rank}`})
+      }
+    }
     for(const [rank,prompt] of prompts.entries()){
       if(!toolEnabled&&rebornMode&&prompt.identifier===transport.promptIdentifier)continue
       let value=''
@@ -267,29 +459,67 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
       }
       if(prompt.marker){
         consumedMarkers.push(prompt.marker)
-        if(prompt.marker==='chatHistory'){afterHistory=true;continue}
+        const renderHeading=(source:string)=>{
+          const heading=macros.render(source,0,name=>loreEntryIds.push(...loreOutlets.get(name)??[]))
+          return finish.finalizeText?.(heading)??heading
+        }
+        if(prompt.marker==='chatHistory'){
+          const source=text(preset.parameters.new_chat_prompt)
+          const heading=communityChatHeading(source,renderHeading)
+          if(heading)collection(prompt.marker,[{text:heading,source,loreEntryIds}])
+          afterHistory=true;relativeIndex++;continue
+        }
         if(cardMarkers.has(prompt.marker)||prompt.marker==='personaDescription'){
           if(!finish.renderedMarkers)throw Error('COMMUNITY_RENDERED_CARD_MARKERS_REQUIRED')
           value=finish.renderedMarkers[prompt.marker]??''
         }else if(prompt.marker==='worldInfoBefore')value=markerSection('roleplay:lore-before-character')
         else if(prompt.marker==='worldInfoAfter')value=markerSection('roleplay:lore-after-character')
         else if(prompt.marker==='dialogueExamples'&&!examplesConsumed){
-          value=[markerSection('roleplay:lore-before-examples'),finish.renderedAuthor.examplesText,
-            markerSection('roleplay:lore-after-examples')].filter(Boolean).join('\n')
+          const examples=finish.renderedAuthor.examplesText,source=text(preset.parameters.new_example_chat_prompt)
           consumeSection('roleplay:examples');examplesConsumed=true
+          const sections=communityExampleSections(examples,source,renderHeading)
+          // ST's named example messages never squash into nearby instructions.
+          const parts:CollectionRow[]=[]
+          const heading=sections.heading?{text:sections.heading,source,loreEntryIds}:undefined
+          const addLore=(name:string)=>{
+            const body=consumeSection(name)
+            if(body.trim())parts.push({text:body,loreEntryIds:loreSections.get(name)?.slice()})
+          }
+          addLore('roleplay:lore-before-examples')
+          for(const block of sections.blocks){
+            if(heading)parts.push(heading)
+            parts.push({text:block})
+          }
+          addLore('roleplay:lore-after-examples')
+          collection(prompt.marker,parts)
+          continue
         }
       }else value=rendered.get(prompt.identifier)??macros.render(prompt.content,0,name=>{
         loreEntryIds.push(...loreOutlets.get(name)??[])
       })
+      const slot=prompt.identifier
+      if((slot==='main'||slot==='jailbreak')&&selection.slots[slot]==='override') {
+        const override=finish.renderedOverrides?.[slot]
+        if(override!==undefined) {
+          value=renderCommunityOverrideV1(value,override)
+          adaptations.push({code:'card-override',identifiers:[slot]})
+        }
+      }
       if(controlPrompt&&!controlPlaced&&value.includes(String(transport.controlAnchor??'<format>'))){
         const anchor=String(transport.controlAnchor??'<format>'),index=value.indexOf(anchor)
         value=value.slice(0,index)+controlPrompt+'\n'+value.slice(index);controlPlaced=true
       }
       value=finish.finalizeText?.(value)??value
-      results.push({identifier:prompt.identifier,role:prompt.role,chars:value.length,sha256:sha(value),
-        disposition:prompt.marker?'marker':prompt.injectionPosition===1?'in-chat':afterHistory?'tail':'head'})
+      const attached=prompt.injectionPosition===2
+      const trimmed=value.trim()
+      if(attached||!trimmed)value=trimmed
+      const result={identifier:prompt.identifier,role:prompt.role,chars:value.length,sha256:sha(value),
+        disposition:attached?(value?'attached':'attachment-skipped'):prompt.marker?'marker'
+          :prompt.injectionPosition===1?'in-chat':afterHistory?'tail':'head'}
+      results.push(result)
       if(!value)continue
-      const part={role:prompt.role,text:value,prompt,rank,loreEntryIds}
+      if(attached){attachments.push({prompt,value,loreEntryIds,result});continue}
+      const part={role:prompt.role,text:value,prompt,rank:prompt.injectionPosition===1?rank:relativeIndex++,loreEntryIds}
       if(prompt.injectionPosition===1)chat.push(part)
       else (afterHistory?tail:head).push(part)
     }
@@ -297,15 +527,20 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
     for(const name of ['roleplay:lore-before-character','roleplay:lore-after-character',
       'roleplay:lore-before-examples','roleplay:lore-after-examples','roleplay:examples'])consumeSection(name)
     if(controlPrompt&&!controlPlaced)tail.push({role:'system',text:controlPrompt,rank:prompts.length})
-    let systemText=head.filter(part=>part.role==='system').map(part=>part.text).join('\n\n')
-    const normal=[...head.filter(part=>part.role!=='system'),...tail,...chat]
-    const systemTail=normal.filter(part=>part.role==='system')
-    let systemLore=[...head.filter(part=>part.role==='system'),...systemTail].flatMap(part=>part.loreEntryIds??[])
+    const positioned=input.systemAtDepth===true&&preset.profile.transport.kind==='standard'
+    const squash=preset.parameters.squash_system_messages===true
+    const firstRole=head.findIndex(part=>part.role!=='system'||part.collectionRef!==undefined)
+    const systemHead=positioned&&firstRole>=0?head.slice(0,firstRole):head.filter(part=>part.role==='system')
+    const leading=positioned?head.slice(systemHead.length):head.filter(part=>part.role!=='system')
+    const systemTail=positioned?[]:[...tail,...chat].filter(part=>part.role==='system')
+    const systemParts=[...systemHead,...systemTail]
+    const systemText=systemSection(systemParts,squash)
+    let systemLore=systemParts.flatMap(part=>part.loreEntryIds??[])
     if(systemTail.length){
-      systemText+=[systemText?'\n\n':'',systemTail.map(part=>part.text).join('\n\n')].join('')
       adaptations.push({code:'native-system-material-owned-section',identifiers:systemTail.flatMap(part=>part.prompt?[part.prompt.identifier]:[])})
     }
-    if(head.some(part=>part.role!=='system')&&head.some(part=>part.role==='system'))adaptations.push({code:'native-system-head-precedes-role-material'})
+    if(!positioned&&firstRole>=0&&head.slice(firstRole).some(part=>part.role==='system'))
+      adaptations.push({code:'native-system-head-precedes-role-material'})
     const communitySection=native.finalAssembly.sections.find(section=>section.name==='roleplay:community-preset')
     if(!communitySection)throw Error('社区预设缺少原生系统材料插槽')
     const expected=nativeInputSha256(communitySection)
@@ -315,33 +550,33 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
     let nextOrder=Math.max(-1,...insertions.map(row=>row.stableOrder),...anchoredInsertions.map(row=>row.stableOrder))+1
     const add=(ref:string,value:string,role:CommunityPromptRole,depth:number,source=value)=>{
       if(!value)return
-      insertions.push({contributionRef:ref,sourceSha256:sha(source),renderedText:value,renderedSha256:sha(value),
-        requestedRole:role,requestedDepth:depth,stableOrder:nextOrder++})
+      const renderedSha256=sha(value)
+      insertions.push({contributionRef:ref,sourceSha256:source===value?renderedSha256:sha(source),
+        renderedText:value,renderedSha256,requestedRole:role,requestedDepth:depth,stableOrder:nextOrder++})
     }
-    const markerIndex=prompts.findIndex(prompt=>prompt.marker==='chatHistory')
-    for(const part of normal.filter(part=>part.role!=='system').sort((a,b)=>{
-      if(a.prompt?.injectionPosition===1&&b.prompt?.injectionPosition===1)return a.prompt.injectionOrder-b.prompt.injectionOrder||a.rank-b.rank
-      return a.rank-b.rank
-    })){
-      const depth=part.prompt?.injectionPosition===1?part.prompt.injectionDepth:
-        markerIndex<0||part.rank<markerIndex?input.selected.messages.length:0
-      const ref=`community-${part.prompt?.identifier??part.rank}`
-      add(ref,part.text,part.role,depth,part.prompt?.content??part.text)
-      if(part.loreEntryIds?.length)loreMessages.set(ref,part.loreEntryIds)
+    const place=(parts:TextPart[],depth?:number)=>{
+      for(const part of orderInjections(parts,squash,depth===undefined)){
+        if(!positioned&&part.role==='system')continue
+        const ref=part.collectionRef??`community-${part.prompt?.identifier??part.rank}`
+        add(ref,part.text,part.role,depth??part.prompt!.injectionDepth,part.source??part.prompt?.content??part.text)
+        if(part.loreEntryIds?.length)loreMessages.set(ref,part.loreEntryIds)
+      }
     }
+    place(leading,input.selected.messages.length)
+    place(chat)
+    place(tail,0)
     const projection:NativeMessageProjectionV1={schemaVersion:1,encoding:'native-request-message-projection-v1',groups:[],textEdits:[]}
     const groups:NativeMessageProjectionV1['groups'][number][]=[]
     const textEdits:NonNullable<NativeMessageProjectionV1['textEdits']>[number][]=[]
     const edited=new Map<string,Map<number,string>>((input.promptHistoryTextEdits??[])
       .map(edit=>[edit.target.id,new Map(edit.blocks.map(block=>[block.index,block.text]))]))
+    const attached=attachments.length?attachHistory(attachments,input.historyRows,edited,adaptations):undefined
+    if(attached) {
+      for(const anchor of attached.anchors)anchoredInsertions.push({...anchor,stableOrder:nextOrder++})
+      for(const [ref,ids] of attached.anchoredLore)loreMessages.set(ref,ids)
+    }
     const editText=(row:Row,transform:(text:string,index:number)=>string)=>{
-      const changes=edited.get(row.id)??new Map<number,string>()
-      row.message.content.forEach((block,index)=>{
-        if(block.type==='text'){
-          const before=changes.get(index)??block.text,after=transform(before,index)
-          if(after!==block.text)changes.set(index,after)
-        }
-      });if(changes.size)edited.set(row.id,changes)
+      row.message.content.forEach((_,index)=>projectBlock(edited,row,index,current=>transform(current,index)))
     }
     const effectiveText=(row:Row)=>row.message.content.flatMap((block,index)=>block.type==='text'?[edited.get(row.id)?.get(index)??block.text]:[]).join('\n')
     const sanitizer=createCommunitySanitizer(preset.profile,features)
@@ -497,25 +732,30 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
       }
     }
     const grouped=new Set(groups.flatMap(group=>group.targets.map(target=>target.id)))
-    for(const [id,blocks] of edited){
-      if(grouped.has(id))continue
-      const row=input.selected.messages.find(row=>row.id===id)!
+    if(edited.size)for(const row of input.historyRows){
+      const blocks=edited.get(row.id)
+      if(!blocks||grouped.has(row.id))continue
       textEdits.push({target:rowRef(row),blocks:[...blocks].map(([index,text])=>({index,text}))})
     }
-    const opaque=input.historyRows.filter(row=>!plain(row))
-    if((dream||rebornMode)&&opaque.length)adaptations.push({code:'opaque-history-kept-native',identifiers:opaque.map(row=>row.id)})
-    if(input.policy.effective.applySampling&&preset.parameters.stop!==undefined)adaptations.push({code:'unsupported-sampling-stop'})
+    if(dream||rebornMode) {
+      const opaque=input.historyRows.filter(row=>!plain(row))
+      if(opaque.length)adaptations.push({code:'opaque-history-kept-native',identifiers:opaque.map(row=>row.id)})
+    }
+    const request=resolveCommunityPresetSamplingV1({parameters:preset.parameters,
+      applySampling:input.policy.effective.applySampling,purpose:'story'})
+    adaptations.push(...request.adaptations)
+    if(!input.policy.effective.applySampling)adaptations.push({code:'sampling-disabled'})
+    else if(!request.sampling&&!request.modelPolicy)adaptations.push({code:'sampling-empty'})
     const story:NativeStoryRequestPolicyV1={schemaVersion:1,
       ...toolName?{response:{transport:toolName,selection:rebornMode?'transport' as const:'longest' as const}}:{},
-      ...input.policy.effective.applySampling?{sampling:{
-        ...typeof preset.parameters.temperature==='number'?{temperature:preset.parameters.temperature}:{},
-        ...typeof preset.parameters.openai_max_tokens==='number'?{maxTokens:preset.parameters.openai_max_tokens}:{},
-      }}:{}}
+      ...request.sampling?{sampling:request.sampling}:{},
+      ...request.modelPolicy?{modelPolicy:request.modelPolicy}:{},
+      ...request.sampling||request.modelPolicy?{samplingSource:'community-preset' as const}:{}}
     const responseHooks:NativeStoryMaterialHooksV1=communityResponseHooks(preset.profile,features)
     const record:CommunityExecutionRecord={schemaVersion:1,presetId:preset.id,fingerprint:input.policy.fingerprint,
       attempt:clone(input.variableAttempt),writes:clone(macros.writes),randomDraws:macros.randomDraws,
       adaptations,consumedMarkers,prompts:results}
-    return {...layout,requiredSections,sections,insertions,anchoredInsertions,systemLore,loreMessages,
+    return {...layout,requiredSections,sections,insertions,anchoredInsertions,systemLore,loreMessages,attachedLore:attached?.lore,
       ...(groups.length||textEdits.length?{messageProjection:{...projection,groups,...textEdits.length?{textEdits}:{}}}:{}),
       story,responseHooks,record}
   }}

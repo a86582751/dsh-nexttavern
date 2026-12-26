@@ -22,7 +22,7 @@ import {createAuthorNativeMessageVariables} from './author-native-message-variab
 import {createRoleplayAuthorMvuTrialsV1} from './roleplay-author-mvu-trial.js'
 import {projectRoleplayMvuMacroSnapshotV1} from './roleplay-mvu-macros.js'
 import {hasTavernPromptMacroSyntaxV1} from './tavern-prompt-transform-execution.mjs'
-import {applyTavernPromptTransformsV1} from './tavern-prompt-transform.mjs'
+import {applyTavernPromptTransformsV1,selectTavernPlacementRulesV1} from './tavern-prompt-transform.mjs'
 import {projectCapturedNamedTavernWorldbookV1} from './tavern-source-render-catalog.mjs'
 import type {TavernEjsReadSupplierFactoryV1} from './roleplay-tavern-ejs-preparation.js'
 import type {AuthorNativeSourceEventV1} from './author-native-helper-types.js'
@@ -249,7 +249,7 @@ import type {PromptTemplateOnlyInheritedSourceInputV2,PromptTemplateOnlyInherite
   from './roleplay-prompt-template-only-types.js'
 import {PROMPT_TEMPLATE_ONLY_EJS_RUNTIME_V1} from './roleplay-prompt-template-only-data.js'
 import {describeRoleplayInputSourceV1,roleplayInputSourceSha256V1} from './roleplay-input-source-data.js'
-import {createRoleplayTavernPromptMaterialV1} from './roleplay-tavern-prompt.js'
+import {captureSharedVariableScopes,createRoleplayTavernPromptMaterialV1} from './roleplay-tavern-prompt.js'
 import {readTavernWorldbookBudget,saveTavernWorldbookBudget,summarizeBoundTavernWorldbooks,
   summarizeLastTavernWorldbookRequest,tavernWorldbookBudgetPolicy} from './roleplay-tavern-content.js'
 import {createRoleplayProgramOpeningCoreV1} from './roleplay-program-opening-core.js'
@@ -455,6 +455,14 @@ const DECISION_SYSTEM =
 export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CONFIG> = {}) {
   const cfg = { ...DEFAULT_CONFIG, ...(config ?? {}) }
   let inputOwner: ReturnType<typeof createRoleplayInputPreparation<CoreSession>> | undefined
+  const schemaPublication=(session:object)=>inputOwner?.schemaPublication(session)
+  async function withSchemaPublication<T>(session:object,work:()=>Promise<T>):Promise<T> {
+    // A Story phase or closing lease already protects its own Source work.
+    // Player edits and revisions run in maintenance without a closing lease.
+    if(!inputOwner||inputOwner.schemaPublication(session))return work()
+    const finish=inputOwner.beginSchemaPublication(session)
+    try {return await work()}finally {finish()}
+  }
   let schemaMaintenance:ReturnType<typeof createRoleplayMvuSchemaMaintenance>|undefined
   let sourceReadOwnerClosed=false
   let characterPrivate:ReturnType<typeof createRoleplayCharacterPrivate>|undefined
@@ -1311,6 +1319,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     // Creation and later callbacks share that scope while each invocation
     // supplies its actual macro/Source phase and cancellation signal.
     let basis:ReturnType<typeof authorWorldbooks.capture>|undefined
+    let sourceRules:typeof input.rules|undefined
     let directory:readonly import('./roleplay-author-source-context.js').AuthorCharacterDirectoryEntryV1[]|undefined
     let characters:Map<string,NonNullable<typeof directory>[number]>|undefined
     let currentCharacter:ReturnType<NonNullable<typeof input.currentCharacter>['read']>|undefined
@@ -1380,7 +1389,8 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
         async transform(entries,macros) {
           const result=await applyTavernPromptTransformsV1({schemaVersion:1,
             encoding:'owned-tavern-prompt-transform-v1',authority:'consumer-data-only',
-            sourceSnapshotSha256:input.source.sourceSha256,regexDisabled:false,entries,macros,rules:input.rules,
+            sourceSnapshotSha256:input.source.sourceSha256,regexDisabled:false,entries,macros,
+            rules:sourceRules??=selectTavernPlacementRulesV1(input.rules,'source',5),
             ...input.scriptOrder?{scriptOrder:input.scriptOrder}:{}},{signal,assertCurrent})
           if(result.kind!=='transformed')throw Error(result.diagnostics[0]?.code??'TEMPLATE_NAMED_WORLD_INFO_UNAVAILABLE')
           return result.output
@@ -1687,6 +1697,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     deferJobWake,
   } = createRoleplayTaskHost({
     taskTable:taskRecords.table,recoverTaskLocator:taskRecords.recoverTaskLocator,
+    parentPublication:schemaPublication,
     auxiliaryInstructions:(session,kind)=>[
       'status','decision','schema-maintenance','memory','character-perception','character-offscreen',
     ].includes(kind)?auxiliaryPresetInstructions(session.id):undefined,
@@ -1771,7 +1782,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     // normally, then allow in-flight Schema markers to finish first.
     return (async function* () {
       yield* stream
-      const publication=inputOwner?.schemaPublication(session)
+      const publication=schemaPublication(session)
       if(publication)await (options.signal?untilAborted(publication,options.signal):publication)
     })()
   },{global:true})
@@ -2263,6 +2274,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     bootstrapChildBranch,
     registerRecoveryFork,
     registerNativeFork,
+    isRegenerationRequest,
     forkAnchorLockKey,
     requestUserEvent,
     forkPendingKey,
@@ -2493,7 +2505,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     active: session => storyBranchIsActive(session as Parameters<typeof storyBranchIsActive>[0]),
   })
   Object.assign(svc,{retrieval,inputStateDiagnostics:inputState.diagnostics,whenStateReadRecoverySettled,
-    readStoryEvidenceAt:storyEntryReader.readStoryEvidenceAt,captureStoryText,
+    readStoryEvidenceAt:storyEntryReader.readStoryEvidenceAt,captureStoryText,schemaPublication,
     ownsStoryMemoryCompletion:(id:string)=>mvuOpening.hasSchemaOpening(id)})
   ctx.effect(()=>registerRoleplayArchiveOwner(domain,{
     retireArchivedWorldbooks:scope=>retireRoleplayArchiveWorldbooks({
@@ -3471,7 +3483,10 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
       return prepared.nativeCut.kind==='native-fork'&&prepared.nativeCut.seedLength===0&&operation?.kind==='opening-variant'
         &&operation.reservedChildSessionId===sid?prepared.parentSessionId:undefined
     },
-    withSourceLock:(id,work) => withImportLock(id,'mvu-initialization',work),
+    withSourceLock:(id,work)=>withImportLock(id,'mvu-initialization',()=>{
+      const session=liveSession(id)
+      return session?withSchemaPublication(session,work):work()
+    }),
     recordVersionsFor:id=>captureRoleplaySourceRecordVersionsV1(T,id),
     openingContext:openingContextBinding,
     messageEdits:ctx.nexttavernMessageEdits,deletedMessageIds:deletedBranchMessageIdsFor,
@@ -4084,9 +4099,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
       if(!schemaStory||!inputOwner)throw Error('SCHEMA_RUNTIME_UNAVAILABLE')
       // Release before the maintenance model call. Only the two sections
       // publishing exact Native sequence numbers need an uninterrupted cut.
-      const finish=inputOwner.beginSchemaPublication(work.session)
-      try {return await schemaStory.prepareMaintenanceCommands(work,canonical)}
-      finally {finish()}
+      return withSchemaPublication(work.session,()=>schemaStory!.prepareMaintenanceCommands(work,canonical))
     },
     material:(session,event,work)=>{
       const read=materialReadScope(session.id),events=read.events(),turn=Number(event.data?.turn),step=Number(event.data?.step),
@@ -4216,7 +4229,11 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     personas:captureNativePersonasV1,
     ejs:{programs:ejsPrograms,state:authorChatState,namedWorldInfo:ejsNamedWorldInfo,
       load:signal=>mvuOpening.templateEjsRuntime(undefined,signal)},
-    community:{presets:communityPresets,variables:communityVariables,persona:communityAccountPersona,
+    community:{presets:communityPresets,variables:communityVariables,persona:communityAccountPersona,isRegenerationRequest,
+      evaluateConditions:async(input,signal)=>{
+        const runtime=await mvuOpening.templateEjsRuntime(undefined,signal)
+        return runtime.evaluatePresetConditions(input,signal)
+      },
       modelName:id=>selectedMainRoute(liveSession(id),taskAgents.get(id),ctx.agentDefaultModel.currentSelection()).model,
       aliases:communityAliases},
     derivedSnapshot:id=>rubyOwner?.snapshot(id),
@@ -4687,6 +4704,8 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
   const authorDialogContent=createRoleplayAuthorDialogContentV1({inputState,branch:T.branch,
     worldbookVector,namedWorldInfo:ejsNamedWorldInfo,prepareAuthorDialogRoute,
     presets:communityPresets,variables:communityVariables,authorChat:authorChatState,ejsPrograms,
+    capturePresetVariables:(sid,current)=>captureSharedVariableScopes({
+      preset:authorScopeOwner.resolve(sid,{type:'preset'},current).capture})!.preset!,
     persona:communityAccountPersona,
     executeNativeFilter:executeAuthorFilter,
     retireNativeFilters:retireNativeFilterReferences,
@@ -5608,7 +5627,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
         ordinaryPublicationSeq:authorChatNative.latestPublicationSeq(liveSession(id)!),
         ...worldbook?{worldbook}:{},...account?{personas:account.data,
         persona:{...facts.data.persona,avatar:selected?.avatar_id??null}}:{}},
-        current:()=>captured.current()&&shared.current()&&author.current()&&(!book||book.current())
+        current:purpose=>captured.current(purpose)&&shared.current()&&author.current()&&(!book||book.current())
           &&communityPresets.readonlyPreset(id)===readonlyPreset&&communityPresets.authorCatalog(id)===presetLibrary}
     },
     templateRuntime:(signal,engine)=>mvuOpening.templateEjsRuntime(engine,signal),
@@ -6144,7 +6163,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     narrativePresets,
     mutateSource,
   })
-  registerCommunityPresetRoutes({ctx,resolveRoleplaySession,communityPresets,
+  registerCommunityPresetRoutes({ctx,resolveRoleplaySession,communityPresets,branch:T.branch,
     cardMappingInput:id=>withImportLock(id,'community-card-mapping',async()=>{
       const policy=communityPresets.policy(id),mapping=policy.effective.features.nativeCardMapping as unknown as CommunityCardFieldMappingV1|undefined,
         captured=captureRoleplayTavernPromptSourceDataV1({source:tavernSource,edits:tavernLoreEdits,books:authorContext},id,

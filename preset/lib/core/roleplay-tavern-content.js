@@ -146,6 +146,15 @@ export function publishTavernLoreDeliveryV1(input) {
             for (const id of communityMessages?.get(ref) ?? [])
                 delivered.add(id);
         }
+        else if (input.attachedLore?.size) {
+            const targets = origin.kind === 'group' ? origin.targets : [origin.message];
+            for (const target of targets)
+                for (const attachment of input.attachedLore.get(target.id) ?? []) {
+                    if (origin.kind === 'group' || attachment.index === slot.blockOrdinal)
+                        for (const id of attachment.ids)
+                            delivered.add(id);
+                }
+        }
     }
     const entries = input.finalLore.flatMap(row => {
         if (!delivered.has(row.entryId))

@@ -13,7 +13,8 @@ export type NativeAuthorGenerationTerminalV1=AuthorGenerationTerminalV1
 export interface NativeAuthorGenerationPlanV1 {
   readonly identity:NativeAuthorGenerationIdentityV1
   readonly orderedMessages:readonly RequestMessage[]
-  readonly call:RequestLocalSamplingV1&{readonly tools?:readonly ToolSchema[]}
+  readonly call:RequestLocalSamplingV1&{readonly tools?:readonly ToolSchema[];readonly samplingSource?:'community-preset'
+    readonly modelPolicy?:import('dsh-nexttavern-native-llm').RequestLocalModelPolicyV1}
   readonly material:{readonly snapshot:NativeMaterialDataRefV1;readonly plan:NativeMaterialDataRefV1;readonly captureSha256:string}
 }
 export interface NativeAuthorGenerationCheckpointV1 {

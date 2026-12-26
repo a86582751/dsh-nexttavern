@@ -164,6 +164,7 @@ export function publishTavernLoreDeliveryV1(input:{
   rewritten:ReadonlySet<NativeMaterialTextSurfaceV1['slots'][number]>
   systemLore:readonly string[]
   communityMessages?:ReadonlyMap<string,readonly string[]>
+  attachedLore?:ReadonlyMap<string,readonly {index:number;ids:readonly string[]}[]>
 }):TavernLoreDeliveryV1 {
   const delivered=new Set<string>(),{surface,rewritten,systemLore,communityMessages}=input
   for(const slot of surface.slots) {
@@ -178,6 +179,11 @@ export function publishTavernLoreDeliveryV1(input:{
       const ref=origin.contributionRef
       if(ref.startsWith('lore-'))delivered.add(ref.slice(5))
       for(const id of communityMessages?.get(ref)??[])delivered.add(id)
+    }else if(input.attachedLore?.size) {
+      const targets=origin.kind==='group'?origin.targets:[origin.message]
+      for(const target of targets)for(const attachment of input.attachedLore.get(target.id)??[]) {
+        if(origin.kind==='group'||attachment.index===slot.blockOrdinal)for(const id of attachment.ids)delivered.add(id)
+      }
     }
   }
   const entries=input.finalLore.flatMap(row=>{

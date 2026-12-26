@@ -17,11 +17,16 @@ import { readAcceptedPreparationPlanRecord } from './community-preset-settlement
 import { createRoleplayTavernInjectionRegistryV1, createTavernNativeInjectionConsumptionV1, releaseTavernNativeInjectionConsumptionV1, TAVERN_NATIVE_FILTER_RECAPTURE, TAVERN_NATIVE_FILTER_SOURCE_SUCCESSOR } from './roleplay-tavern-injections.js';
 import { captureRoleplayTavernInjectionDefinitionsV1 } from './roleplay-tavern-injection-definitions.js';
 import { communityRegexRules } from './community-regex.js';
-import { createCommunityMacroEvaluator } from './community-preset-macros.js';
+import { communityChatHeading, communityExampleSections, createCommunityMacroEvaluator } from './community-preset-macros.js';
+import { resolveCommunityPresetSamplingV1 } from './community-preset-sampling.js';
 import { createTavernSourceRenderCatalogV1, tavernSourceTemplateActivationV1 } from './tavern-source-render-catalog.mjs';
 import { createRoleplayTavernGenerateLoaderV1 } from './roleplay-tavern-generate-loader.js';
 import { projectNativeMessageTextV2 } from 'dsh-nexttavern-native-agent-loop';
-import { produceCommunityPresetCardMaterialV1 } from './community-preset-card-material.js';
+import { partitionCommunityRuleSlots, produceCommunityPresetCardMaterialV1 } from './community-preset-card-material.js';
+import { selectCommunityEntriesV1 } from './community-preset-material.js';
+import { currentDialogueExamplesV1, renderCommunityOverrideV1 } from './roleplay-author-contributions.js';
+import { normalizeAuthorGenerationOptionsV1, consumeAuthorGenerationInjectionsV1, assembleAuthorGenerationMessagesV1, insertAuthorGenerationDepthMessagesV1, rolePrompt, literal, presetLayout, attachToHistory, projectAuthorMessage, squashAuthorSystemMessagesV1 } from './roleplay-author-generation-layout.js';
+export { AUTHOR_GENERATION_DEFAULT_ORDER_V1, normalizeAuthorGenerationOptionsV1, consumeAuthorGenerationInjectionsV1, assembleAuthorGenerationMessagesV1, insertAuthorGenerationDepthMessagesV1 } from './roleplay-author-generation-layout.js';
 import { createTavernPromptMacroProjectorV1 } from './tavern-prompt-transform-execution.mjs';
 import { TAVERN_PROMPT_TRANSFORM_LIMITS_V1 } from './tavern-prompt-transform-types.mjs';
 import { applyAuthorChatOverlayV3 } from './roleplay-author-chat-state-types.js';
@@ -37,157 +42,7 @@ export const AUTHOR_DIALOG_CONTENT_POLICY_V1 = Object.freeze({ schemaVersion: 1,
     requests: { normal: 0, retry: 0, fallback: 0 } });
 const policySha256 = recordSha256(AUTHOR_DIALOG_CONTENT_POLICY_V1);
 function fail(code) { throw Error(code); }
-export const AUTHOR_GENERATION_DEFAULT_ORDER_V1 = ['world_info_before', 'persona_description', 'char_description',
-    'char_personality', 'scenario', 'world_info_after', 'dialogue_examples', 'chat_history', 'user_input'];
 function object(value) { return !!value && typeof value === 'object' && !Array.isArray(value); }
-function rolePrompt(value) {
-    if (!object(value) || !['system', 'user', 'assistant'].includes(String(value.role)) || typeof value.content !== 'string')
-        fail('AUTHOR_GENERATION_PROMPT_INVALID');
-    return { role: value.role, content: value.content, ...value.image !== undefined ? { image: value.image } : {} };
-}
-export function normalizeAuthorGenerationOptionsV1(options, preset = {}) {
-    if (options.custom_api !== undefined)
-        fail('AUTHOR_GENERATION_CUSTOM_API_UNSUPPORTED');
-    const mode = options.mode === 'preset' ? 'preset' : 'raw', ordered = options.ordered_prompts, order = ordered === undefined ? AUTHOR_GENERATION_DEFAULT_ORDER_V1 :
-        Array.isArray(ordered) ? ordered.map(value => typeof value === 'string'
-            ? AUTHOR_GENERATION_DEFAULT_ORDER_V1.includes(value) ? value : fail('AUTHOR_GENERATION_BUILTIN_INVALID')
-            : rolePrompt(value)) : fail('AUTHOR_GENERATION_ORDER_INVALID'), max = options.max_chat_history ?? 'all';
-    if (max !== 'all' && (!Number.isSafeInteger(max) || Number(max) < 0))
-        fail('AUTHOR_GENERATION_HISTORY_LIMIT_INVALID');
-    if (options.injects !== undefined && !Array.isArray(options.injects))
-        fail('AUTHOR_GENERATION_INJECTION_INVALID');
-    const injects = (options.injects ?? []).map(value => {
-        const prompt = rolePrompt(value);
-        if (!object(value) || (value.position !== 'in_chat' && value.position !== 'none')
-            || !Number.isSafeInteger(value.depth) || Number(value.depth) < 0)
-            fail('AUTHOR_GENERATION_INJECTION_INVALID');
-        const filter = value.filter;
-        if (filter !== undefined && (!object(filter) || filter.kind !== 'author-generation-filter'
-            || Object.keys(filter).length !== 5 || ['realmId', 'callbackId', 'generationId', 'operationId']
-            .some(key => typeof filter[key] !== 'string' || !filter[key])))
-            fail('AUTHOR_GENERATION_INJECTION_FILTER_INGRESS_REQUIRED');
-        return { ...prompt, position: value.position, depth: Number(value.depth), shouldScan: value.should_scan === true,
-            ...filter !== undefined ? { filter: filter } : {} };
-    });
-    const call = { ...preset };
-    if (options.tools !== undefined) {
-        if (!Array.isArray(options.tools) || options.json_schema !== undefined)
-            fail('AUTHOR_GENERATION_TOOLS_INVALID');
-        call.tools = options.tools.map(tool => {
-            if (!object(tool) || tool.type !== 'function' || !object(tool.function) || typeof tool.function.name !== 'string'
-                || !object(tool.function.parameters))
-                fail('AUTHOR_GENERATION_TOOLS_INVALID');
-            return { name: tool.function.name, description: typeof tool.function.description === 'string' ? tool.function.description : '',
-                parameters: tool.function.parameters };
-        });
-    }
-    const choice = options.tool_choice;
-    if (choice !== undefined) {
-        if (choice === 'auto' || choice === 'none' || choice === 'required')
-            call.toolChoice = choice;
-        else if (object(choice) && choice.type === 'function' && object(choice.function) && typeof choice.function.name === 'string')
-            call.toolChoice = { type: 'function', function: { name: choice.function.name } };
-        else
-            fail('AUTHOR_GENERATION_TOOL_CHOICE_INVALID');
-    }
-    if (options.json_schema !== undefined) {
-        const schema = options.json_schema;
-        if (!object(schema) || typeof schema.name !== 'string' || !object(schema.value))
-            fail('AUTHOR_GENERATION_SCHEMA_INVALID');
-        call.responseFormat = { type: 'json_schema', jsonSchema: { name: schema.name, schema: schema.value,
-                ...typeof schema.description === 'string' ? { description: schema.description } : {},
-                ...typeof schema.strict === 'boolean' ? { strict: schema.strict } : {} } };
-    }
-    return { mode, order, maxChatHistory: max, injects, call,
-        presentation: { stream: options.should_stream === true, silence: options.should_silence === true,
-            returnReasoning: options.should_return_reasoning === true } };
-}
-export async function consumeAuthorGenerationInjectionsV1(injects, consumer, invokeFilter) {
-    const selected = [], libraryReads = [];
-    for (const row of injects) {
-        if (!row.content || (consumer === 'scan' ? !row.shouldScan : row.position !== 'in_chat'))
-            continue;
-        if (row.filter) {
-            if (!invokeFilter)
-                fail('AUTHOR_GENERATION_INJECTION_FILTER_UNAVAILABLE');
-            const result = await invokeFilter(row.filter, consumer);
-            libraryReads.push(...result.libraryReads);
-            if (!result.accepted)
-                continue;
-        }
-        selected.push(row);
-    }
-    return { selected, libraryReads };
-}
-/** Depth addresses the original ordered request. Inserted role groups never
- * shift another entry's anchor or introduce an omitted history builtin. */
-export function insertAuthorGenerationDepthMessagesV1(messages, injections) {
-    const groups = new Map();
-    for (const row of injections) {
-        if (!row.content)
-            continue;
-        const group = groups.get(row.depth) ?? [];
-        group.push(row);
-        groups.set(row.depth, group);
-    }
-    const depths = [...groups.keys()].sort((a, b) => b - a), result = [];
-    let nextDepth = 0;
-    for (let index = 0; index <= messages.length; index++) {
-        while (nextDepth < depths.length && Math.max(0, messages.length - depths[nextDepth]) === index) {
-            const group = groups.get(depths[nextDepth++]);
-            for (const role of ['assistant', 'user', 'system']) {
-                const content = group.filter(row => row.role === role).map(row => row.content).join('\n').trim();
-                if (content)
-                    result.push(literal({ role, content }));
-            }
-        }
-        if (index < messages.length)
-            result.push(messages[index]);
-    }
-    return result;
-}
-function literal(prompt) {
-    const content = [{ type: 'text', text: prompt.content }];
-    if (prompt.image !== undefined)
-        for (const image of Array.isArray(prompt.image) ? prompt.image : [prompt.image]) {
-            // Ingress must have handed this image to the actual attachment owner.
-            if (!object(image) || image.type !== 'image' || !object(image.attachment))
-                fail('AUTHOR_GENERATION_IMAGE_INGRESS_REQUIRED');
-            content.push(image);
-        }
-    return { role: prompt.role, content };
-}
-/** Expand only the caller's selected builtins. Literal role rows acquire no
- * durable Session identity and a missing user_input never adds a user phase. */
-export async function assembleAuthorGenerationMessagesV1(order, builtin, render) {
-    const messages = [], cache = new Map();
-    for (const [index, item] of order.entries()) {
-        if (typeof item !== 'string') {
-            messages.push(literal({ ...item, content: await render(item.content, item.role, index) }));
-            continue;
-        }
-        let value = cache.get(item);
-        if (!value) {
-            value = await builtin(item);
-            cache.set(item, value);
-        }
-        messages.push(...value);
-    }
-    return messages;
-}
-function sampling(settings) {
-    const call = {};
-    for (const [source, target] of [['temperature', 'temperature'], ['max_completion_tokens', 'maxTokens'],
-        ['top_p', 'topP'], ['top_k', 'topK'], ['frequency_penalty', 'frequencyPenalty'], ['presence_penalty', 'presencePenalty']]) {
-        const value = settings[source];
-        if (typeof value === 'number')
-            call[target] = value;
-    }
-    return call;
-}
-const presetMarkers = { worldInfoBefore: 'world_info_before',
-    personaDescription: 'persona_description', charDescription: 'char_description', charPersonality: 'char_personality',
-    scenario: 'scenario', worldInfoAfter: 'world_info_after', dialogueExamples: 'dialogue_examples', chatHistory: 'chat_history' };
 export function produceAuthorGenerationMaterialRecordsV1(input) {
     const { sessionId, operationId } = input, basis = { schemaVersion: 1, encoding: 'core-author-generation-material-record-v1',
         authority: 'consumer-data-only', sessionId, branchId: sessionId, operationId }, snapshot = { ...basis, kind: 'snapshot', payload: input.snapshot }, plan = { ...basis, kind: 'plan', payload: { promptPlan: input.plan } }, snapshotSha256 = recordSha256(snapshot), planSha256 = recordSha256(plan), prefix = `${sessionId}__author-generation-${recordSha256({ operationId })}`;
@@ -264,23 +119,31 @@ export function createRoleplayAuthorDialogContentV1(deps) {
                 ownHistory: history, clock, projections: deps.projections(), sourceLineage: inherited?.sourceLineage,
                 inheritedHistory: inherited?.inheritedHistory, assertOwnerCurrent: assertOwner,
                 assertSourceLineageCurrent: () => inherited?.assertCurrent() });
-            const catalog = update ? undefined : deps.presets.authorCatalog(sid), name = typeof options.preset_name === 'string' ? options.preset_name : 'in_use', preset = name === 'in_use' ? catalog?.current.data : catalog?.presets.find(row => row.name === name)?.data;
-            if (!update && !preset)
+            const presetMode = !update && options.mode === 'preset', name = presetMode && typeof options.preset_name === 'string' && options.preset_name || 'in_use', currentPreset = presetMode && name === 'in_use' ? communityPolicy.preset : undefined, catalog = presetMode && !currentPreset ? deps.presets.authorCatalog(sid) : undefined, named = name === 'in_use' ? undefined : catalog?.presets.find(row => row.name === name), preset = name === 'in_use' ? catalog?.current.data : named?.data;
+            if (presetMode && !currentPreset && !preset)
                 fail('AUTHOR_GENERATION_PRESET_NOT_FOUND');
+            const sampling = resolveCommunityPresetSamplingV1({
+                applySampling: !update && !!communityPolicy.preset && communityPolicy.effective.applySampling,
+                parameters: named ? deps.presets.savedParameters(named.presetId) : communityPolicy.preset?.parameters,
+                purpose: named ? 'named' : options.mode === 'preset' ? 'current' : 'raw'
+            });
             const shared = deps.variables.captureSharedScopes(sid, operationId, attemptId);
+            // All three Helper paths use the selected live scope, including named
+            // requests. Capture its head under the same input read as the preset.
+            const livePreset = !update && communityPolicy.preset ? deps.capturePresetVariables(sid, current) : undefined;
             const cardMaterial = produceCommunityPresetCardMaterialV1({ captured, persona: deps.persona?.(),
                 mappingScope: { sessionId: sid, conversationId: communityPolicy.conversationId },
                 override: communityPolicy.effective.features.nativeCardMapping });
             if (cardMaterial.kind === 'mapping-required')
                 fail('COMMUNITY_CARD_MAPPING_REQUIRED');
             return { captured, scopeData, clock, timed, ordinaryChat, namespaceRootSha256, includeCardStyle, history, preset, shared, communityPolicy,
-                storyText, messageView, cardMaterial,
+                storyText, messageView, cardMaterial, sampling, currentPreset, named: !!named, livePreset,
                 contentExecution: update ? undefined : deps.captureContentExecution?.(sid, captured.compilation.plan) };
         }), signal);
         let collector, accepted = false;
         try {
             read.assertCurrent();
-            const { captured, scopeData, clock, timed, ordinaryChat, namespaceRootSha256, includeCardStyle, contentExecution, history, preset, shared, communityPolicy, storyText, messageView, cardMaterial } = read.data, { source, compilation } = captured, assertCurrent = () => {
+            const { captured, scopeData, clock, timed, ordinaryChat, namespaceRootSha256, includeCardStyle, contentExecution, history, preset, shared, communityPolicy, storyText, messageView, cardMaterial, sampling, currentPreset, named, livePreset } = read.data, { source, compilation } = captured, assertCurrent = () => {
                 assertOwner();
                 if (accepted)
                     return;
@@ -290,7 +153,8 @@ export function createRoleplayAuthorDialogContentV1(deps) {
                 if (messageView && !messageView.current())
                     fail('AUTHOR_GENERATION_MESSAGE_VIEW_CHANGED');
             }, seed = recordSha256({ policySha256, operationId,
-                sourceSha256: source.sourceSha256, scopeEvidence: scopeData.evidence, namespaceRootSha256 }), clockEpochMs = Date.now(), settings = resolveTavernPromptSettingsV1(readTavernWorldbookBudget(deps.branch)), normalized = normalizeAuthorGenerationOptionsV1(options, preset ? sampling(preset.settings) : undefined), overrides = object(options.overrides) ? options.overrides : {}, ordinaryStage = createRoleplayTavernOrdinaryStage({ inputId: operationId,
+                sourceSha256: source.sourceSha256, scopeEvidence: scopeData.evidence, namespaceRootSha256 }), clockEpochMs = Date.now(), settings = resolveTavernPromptSettingsV1(readTavernWorldbookBudget(deps.branch)), normalized = normalizeAuthorGenerationOptionsV1(options, sampling.sampling || sampling.modelPolicy
+                ? { ...sampling.sampling, samplingSource: 'community-preset', ...sampling.modelPolicy ? { modelPolicy: sampling.modelPolicy } : {} } : undefined), overrides = object(options.overrides) ? options.overrides : {}, ordinaryStage = createRoleplayTavernOrdinaryStage({ inputId: operationId,
                 assertMutationAllowed,
                 contributionId: authorChatContributionIdV3(namespace, operationId), attemptId,
                 replacesAttemptId: null, initialRoot: ordinaryChat.root, values: ordinaryChat.values,
@@ -301,18 +165,19 @@ export function createRoleplayAuthorDialogContentV1(deps) {
                 scenario: typeof overrides.scenario === 'string' ? overrides.scenario :
                     cardMaterial.markers.scenario.map(part => part.text).join('\n\n'),
                 persona: typeof overrides.persona_description === 'string' ? overrides.persona_description :
-                    cardMaterial.markers.personaDescription.map(part => part.text).join('\n\n') }, declaredOutlets = compilation.plan.entries.flatMap(entry => {
+                    cardMaterial.markers.personaDescription.map(part => part.text).join('\n\n'),
+                mesExamplesRaw: currentDialogueExamplesV1(captured.residual.parts) }, declaredOutlets = compilation.plan.entries.flatMap(entry => {
                 const semantic = { ...ST_LORE_ENTRY_DEFAULTS_V1, ...entry.semanticOverrides };
                 return semantic.position === 'named-outlet' && semantic.outletName ? [semantic.outletName] : [];
             });
             const macrosFor = (scopes, outlets = []) => produceRoleplayTavernMacroSnapshotV1({
                 source, cardData: captured.cardData, includeCardStyle,
                 inputText: typeof options.user_input === 'string' ? options.user_input : null, scopes, outlets, declaredOutlets,
-                presetVariables: communityPolicy.helperVariables, currentCardFields,
+                presetVariables: livePreset ?? communityPolicy.helperVariables, currentCardFields,
                 preparedRoute,
                 messageVariables: scopeData.messageVariables, clockEpochMs, randomSeed: seed
             }).snapshot;
-            const macros = macrosFor(scopeData.bindings), rules = communityRegexRules(communityPolicy, captureRoleplayTavernScopedRegexV1(captured.cardData, source.sourceSha256, true)), context = source.current.openingContext.context, scanRows = update ? [
+            const bindings = livePreset ? [...scopeData.bindings.filter(row => row.scope !== 'preset'), livePreset] : scopeData.bindings, macros = macrosFor(bindings), rules = communityRegexRules(communityPolicy, captureRoleplayTavernScopedRegexV1(captured.cardData, source.sourceSha256, true)), context = source.current.openingContext.context, scanRows = update ? [
                 ...clock.scanRows.slice(update.playerInput ? -998 : -999)
                     .filter(row => row.id !== update.canonical.messageId && row.id !== update.playerInput?.id),
                 ...update.playerInput ? [{ ...update.playerInput, role: 'user', authorMetadata: undefined }] : [],
@@ -393,15 +258,17 @@ export function createRoleplayAuthorDialogContentV1(deps) {
             const mvuLore = update ? mvuAnalysisLorePartition(captured, sourceCatalog) : undefined;
             if (update && !mvuLore)
                 fail('MVU_ANALYSIS_SOURCE_CHANGED');
-            const ordered = update ? [] : normalized.mode === 'raw' ? [...normalized.order] : (preset?.prompts ?? [])
-                .filter(row => row.enabled && row.position?.type !== 'in_chat')
-                .map(row => presetMarkers[row.id] ?? { role: row.role, content: row.content ?? '' });
-            // The explicit input occupies the same history cut in retrieval and in
-            // the actual auxiliary request assembled below.
-            if (normalized.mode === 'preset') {
-                const at = ordered.indexOf('chat_history');
-                ordered.splice(at < 0 ? ordered.length : at + 1, 0, 'user_input');
-            }
+            const entries = currentPreset ? await selectCommunityEntriesV1(currentPreset, {
+                type: 'normal', model: selection.actualRoute, clockEpochMs, randomSeed: seed,
+                evaluateConditions: (input, signal) => runtime.evaluatePresetConditions(input, signal),
+                // SPreset reads the existing chat. The Helper input is request-only.
+                chat: () => visibleMessages.map(row => ({ is_user: row.role === 'user', is_system: false, name: row.speakerName, mes: row.text })).reverse(),
+            }, signal) : undefined;
+            if (entries)
+                assertCurrent();
+            const ruleSlots = entries ? partitionCommunityRuleSlots(captured, cardMaterial.residualRules, entries.slots).inputs : [];
+            const layout = normalized.mode === 'preset' ? presetLayout(entries, ruleSlots, preset, named) : undefined;
+            const ordered = layout?.order ?? normalized.order;
             const historyOverride = object(overrides.chat_history) ? overrides.chat_history : {}, maxHistory = normalized.maxChatHistory, selectedHistory = maxHistory === 'all' ? clock.selected.messages :
                 maxHistory === 0 ? [] : clock.selected.messages.slice(-maxHistory);
             let historyPrompts;
@@ -411,7 +278,8 @@ export function createRoleplayAuthorDialogContentV1(deps) {
                 const prompts = historyOverride.prompts.map(rolePrompt);
                 historyPrompts = maxHistory === 'all' ? prompts : maxHistory === 0 ? [] : prompts.slice(-maxHistory);
             }
-            const prepared = await prepareRoleplayTavernContentV1({ captured, scopeData, timed: timed.timed, settings, visibleMessages, macrosFor,
+            const prepared = await prepareRoleplayTavernContentV1({ captured, scopeData: { ...scopeData, bindings },
+                timed: timed.timed, settings, visibleMessages, macrosFor,
                 currentCardFields,
                 ...mvuLore ? { mvuAnalysis: { schemaVersion: 1, channel: 'update', excludedEntryIds: mvuLore.analysisExcluded } } : {},
                 ...deps.worldbookVector ? { worldbookVector: { access: deps.worldbookVector, operationId: `${operationId}:worldbook`,
@@ -480,7 +348,7 @@ export function createRoleplayAuthorDialogContentV1(deps) {
                             return result.pieces;
                         } },
                     rules,
-                    scriptOrder: communityPolicy.regexOrder, scopes: scopeData.bindings,
+                    scriptOrder: communityPolicy.regexOrder, scopes: bindings,
                     authorsNoteDepth: 0, basis: { sessionId: sid, branchId: sid, revision: timed.timed.revision,
                         turnId: attemptId, attemptId, packageSha256: source.original.documentSha256,
                         sourceSnapshotSha256: source.sourceSha256, stateSnapshotSha256: scopeData.stateSnapshotSha256,
@@ -510,23 +378,29 @@ export function createRoleplayAuthorDialogContentV1(deps) {
                 releaseTavernNativeInjectionConsumptionV1(consumption, history);
                 return { updateLore };
             }
-            if (!('binding' in target) || !preset)
+            if (!('binding' in target))
                 fail('AUTHOR_GENERATION_CONTENT_TARGET_CHANGED');
             const { binding } = target;
             const finalById = new Map(prepared.finalLore.map(row => [row.entryId, row])), fields = { char_description: currentCardFields.description,
                 char_personality: currentCardFields.personality, scenario: currentCardFields.scenario,
                 persona_description: currentCardFields.persona,
-                dialogue_examples: captured.residual.parts.filter(part => part.kind === 'examples').map(part => part.text).join('\n\n'),
+                dialogue_examples: currentCardFields.mesExamplesRaw,
                 user_input: typeof options.user_input === 'string' ? options.user_input : '' };
             for (const [slot, position] of [['world_info_before', 'before-character'], ['world_info_after', 'after-character']])
                 fields[slot] = prepared.evaluated.plan.placements.filter(row => row.position === position)
                     .map(row => finalById.get(row.entryId)?.text ?? '').filter(Boolean).join('\n');
-            const renderText = async (key, text, role) => {
+            const renderText = async (key, text, role, override) => {
                 const output = await prepared.render.render(`/native/author-dialog/${key}`, ordinaryMacros.render(text), { macros: prepared.authorMacros, placement: role === 'user' ? 1 : 2, phase: 'late-author' });
                 assertCurrent();
                 if (output.activationProposals.length)
                     fail('AUTHOR_GENERATION_LATE_ACTIVATION_UNSUPPORTED');
-                return output.renderedText;
+                if (!override)
+                    return output.renderedText;
+                const card = await prepared.render.render(override.pointer, override.text, { macros: prepared.authorMacros, placement: 1, phase: 'late-author' });
+                assertCurrent();
+                if (card.activationProposals.length)
+                    fail('AUTHOR_GENERATION_LATE_ACTIVATION_UNSUPPORTED');
+                return renderCommunityOverrideV1(output.renderedText, card.renderedText);
             };
             const helperReads = [];
             let helperWork = 0;
@@ -599,42 +473,91 @@ export function createRoleplayAuthorDialogContentV1(deps) {
                 }
                 return rows;
             };
-            const orderedMessages = await assembleAuthorGenerationMessagesV1(ordered, async (item) => {
-                if (item === 'chat_history')
-                    return historyMessages();
-                const role = item === 'user_input' ? 'user' : 'system', raw = typeof overrides[item] === 'string'
-                    ? overrides[item] : fields[item] ?? '', text = (item === 'world_info_before' || item === 'world_info_after') && overrides[item] === undefined
-                    ? raw : await renderText(item, raw, role);
-                return text.length || item === 'user_input' && options.image !== undefined
-                    ? [literal({ role, content: text, ...item === 'user_input' && options.image !== undefined ? { image: options.image } : {} })] : [];
-            }, (text, role, index) => renderText(`ordered/${index}`, text, role));
+            let historyWindow;
+            // Non-overridden world info is already rendered by the lore owner.
+            // All placements consume those exact bytes, including depth and attach.
+            const renderBuiltin = async (item, role) => {
+                const raw = typeof overrides[item] === 'string' ? overrides[item] : fields[item] ?? '';
+                if ((item === 'world_info_before' || item === 'world_info_after') && overrides[item] === undefined)
+                    return raw;
+                return renderText(item, raw, role);
+            };
+            // Helper's named and raw conversions use the active completion settings.
+            const completion = communityPolicy.preset?.parameters;
+            const boundaries = completion?.squash_system_messages === true ? new Set() : undefined;
+            const boundary = (content) => {
+                const message = literal({ role: 'system', content });
+                boundaries?.add(message);
+                return message;
+            };
+            const orderedMessages = await assembleAuthorGenerationMessagesV1(ordered, async (item, start) => {
+                if (item === 'chat_history') {
+                    const rows = await historyMessages(), source = completion?.new_chat_prompt;
+                    const filtered = !currentPreset && Array.isArray(historyOverride.prompts) && historyOverride.prompts.length === 0;
+                    const heading = !filtered && typeof source === 'string' && communityChatHeading(source, ordinaryMacros.render);
+                    // The dedicated system header is outside both depth and attachment counts.
+                    if (heading)
+                        start++;
+                    historyWindow = { start, end: start + rows.length };
+                    return heading ? [boundary(heading), ...rows] : rows;
+                }
+                const role = item === 'user_input' ? 'user' : layout?.markerRoles[item] ?? 'system';
+                let text = await renderBuiltin(item, role);
+                // JS-Slash-Runner raw (also named) emits examples without ST dividers.
+                if (item === 'dialogue_examples') {
+                    const { heading, blocks } = communityExampleSections(text, currentPreset?.parameters.new_example_chat_prompt, ordinaryMacros.render);
+                    // ST gives example messages speaker names, so the system merger
+                    // leaves each example intact even when there is no divider.
+                    return blocks.flatMap(content => heading ? [boundary(heading), boundary(content)] : [boundary(content)]);
+                }
+                // Helper inputProcessor applies prompt regex to temporary player
+                // input after substitution. Literal ordered prompts are not chat.
+                if (item === 'user_input' && text) {
+                    const [projected] = await prepared.render.transformHistoryContent([
+                        { key: 'user_input', text, role: 'user', depth: 0 }
+                    ], prepared.authorMacros);
+                    text = projected?.text ?? text;
+                }
+                if (!text.length && !(item === 'user_input' && options.image !== undefined))
+                    return [];
+                // Current and converted named requests append their input to history.
+                // Explicit raw user_input is an independent ordered collection.
+                if (item === 'user_input' && layout && historyWindow)
+                    historyWindow.end++;
+                return [literal({ role, content: text, ...item === 'user_input' && options.image !== undefined ? { image: options.image } : {} })];
+            }, async (text, role, index, override) => {
+                const rendered = await renderText(`ordered/${index}`, text, role, override);
+                return layout && !rendered.trim() ? undefined : rendered;
+            }, boundaries);
+            const adjacent = entries && layout?.attachments.length ? await attachToHistory(orderedMessages, historyWindow ?? { start: 0, end: 0 }, layout.attachments, historyOriginals, (row, marker) => marker ? renderBuiltin(marker, row.role) :
+                renderText(`attached/${row.identifier}`, row.content, row.role, ruleSlots.find(slot => slot.slot === row.identifier)), entries.adaptations) : undefined;
             const injected = await injections.consume('chat', prepared.render.snapshot);
             if (injected.activationProposals.length)
                 fail('AUTHOR_GENERATION_LATE_ACTIVATION_UNSUPPORTED');
             const insertions = [];
-            if (historyOverride.with_depth_entries !== false)
+            const injectChat = !layout || historyWindow && !(named && historyPrompts?.length === 0);
+            if (injectChat && historyOverride.with_depth_entries !== false)
                 for (const row of prepared.evaluated.plan.placements) {
                     if (row.position === 'at-chat-depth')
                         insertions.push({ role: row.role, content: finalById.get(row.entryId)?.text ?? row.text,
                             depth: row.depth ?? 0 });
                 }
-            if (typeof historyOverride.author_note === 'string')
-                insertions.push({ role: 'system', content: historyOverride.author_note, depth: 0 });
-            insertions.push(...await consumeRequestInjections('chat'));
-            if (normalized.mode === 'preset')
-                for (const row of preset.prompts
-                    .flatMap(row => row.enabled && row.position?.type === 'in_chat'
-                    ? [{ role: row.role, content: row.content ?? '', depth: row.position.depth, order: row.position.order }] : [])
-                    .sort((a, b) => a.depth - b.depth || a.order - b.order)) {
-                    insertions.push(row);
-                }
-            for (const row of injected.prompts)
-                insertions.push(row.prompt);
+            if (injectChat) {
+                if (typeof historyOverride.author_note === 'string')
+                    insertions.push({ role: 'system', content: historyOverride.author_note, depth: 0 });
+                insertions.push(...await consumeRequestInjections('chat'));
+                if (layout)
+                    for (const row of layout.depth)
+                        insertions.push(named ? { ...row, order: undefined } : row);
+                for (const row of injected.prompts)
+                    insertions.push(row.prompt);
+            }
             const renderedInsertions = [];
             for (const [index, row] of insertions.entries())
                 renderedInsertions.push({ ...row,
-                    content: await renderText(`injection/${index}`, row.content, row.role) });
-            const messages = insertAuthorGenerationDepthMessagesV1(orderedMessages, renderedInsertions);
+                    content: row.marker ? await renderBuiltin(row.marker, row.role) : await renderText(`injection/${index}`, row.content, row.role, row.override) });
+            const orderedChat = insertAuthorGenerationDepthMessagesV1(orderedMessages, renderedInsertions, historyWindow, adjacent);
+            const messages = boundaries ? squashAuthorSystemMessagesV1(orderedChat, boundaries) : orderedChat;
             injections.advanceRegex({ boundary: 'prompt-start', phaseId: attemptId });
             const slots = [], surface = { slots,
                 messages: messages.map((message, messageOrdinal) => ({ messageOrdinal, role: message.role,
@@ -680,12 +603,8 @@ export function createRoleplayAuthorDialogContentV1(deps) {
                 }
                 edits.set(output.blockOrdinal, output.text);
             }
-            for (const [ordinal, edits] of finalByMessage) {
-                const message = messages[ordinal], original = historyOriginals.get(message), content = message.content.map((block, index) => block.type === 'text' && edits.has(index)
-                    ? { ...block, text: edits.get(index) } : block);
-                messages[ordinal] = original ? projectNativeMessageTextV2(original, content.flatMap((block, blockIndex) => block.type === 'text' && block.text !== original.content[blockIndex].text
-                    ? [{ blockIndex, replacementText: block.text }] : [])) : { ...message, content };
-            }
+            for (const [ordinal, edits] of finalByMessage)
+                messages[ordinal] = projectAuthorMessage(messages[ordinal], historyOriginals, edits);
             injections.advanceRegex({ boundary: 'prompt-complete', phaseId: attemptId });
             injections.advanceNamed();
             const ordinaryPreparationEvidence = prepared.render.ordinaryPreparationEvidence(), injectionTransaction = injections.transaction(), preparation = { ordinaryChat: ordinaryStage.plan(), sharedScopes: [sharedStage.plan()] }, { snapshot, plan, material } = produceAuthorGenerationMaterialRecordsV1({ sessionId: sid, operationId,
@@ -693,6 +612,8 @@ export function createRoleplayAuthorDialogContentV1(deps) {
                     tavernEvaluationInput: prepared.evaluated.input,
                     injections: injectionTransaction, render: prepared.render.audit(), helperReads, libraryReads },
                 plan: { ...preparation, effects: target.effects, libraryReads, orderedMessages: messages, call: normalized.call, tavernEvaluationPlan: prepared.evaluated.plan,
+                    ...sampling.adaptations.length ? { samplingAdaptations: sampling.adaptations } : {},
+                    ...entries?.adaptations.length ? { promptAdaptations: entries.adaptations } : {},
                     finalLore: prepared.finalLore, injectionTransactionSha256: injectionTransaction.transactionSha256 },
                 captureSha256: recordSha256({ source: source.sourceSha256, operationId, scopeEvidence: scopeData.evidence }) });
             for (const [key, row] of [[material.snapshot.key, snapshot], [material.plan.key, plan]]) {
