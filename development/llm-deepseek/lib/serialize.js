@@ -162,6 +162,21 @@ export function serialize(options, connection, history, images, access, onReplay
     if (adjacentMaterial.length > 0)
         flushAdjacentMaterial();
     flushSystemUpdates();
+    // DeepSeek Messages accepts effort, not JSON Schema, in output_config.
+    // Follow the DeepSeek chat convention on the wire only. This is a prompt
+    // for the caller's schema, not a guarantee of constrained decoding.
+    if (options.responseFormat) {
+        const schema = JSON.stringify(options.responseFormat.jsonSchema.schema);
+        const instruction = {
+            type: 'text',
+            text: `\n\nReturn only a JSON value matching this JSON Schema, without Markdown or commentary:\n${schema}`,
+        };
+        const last = messages.at(-1);
+        if (last?.role === 'user')
+            last.content.push(instruction);
+        else
+            messages.push({ role: 'user', content: [instruction] });
+    }
     let pending = new Set();
     for (const message of messages) {
         if (message.role === 'assistant') {

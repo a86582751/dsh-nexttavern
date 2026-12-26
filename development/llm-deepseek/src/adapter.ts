@@ -175,9 +175,18 @@ export class DeepSeekAdapter<C extends Connection = Connection> extends LlmAdapt
           if (await files.retry(detail)) continue
           const failure = providerError(raw, response.status, response.headers)
           const message = files.errorMessage(response.status, failure.message, detail)
-          const rejected = isRequestMaterialRoleRejection(response.status, detail || message)
+          // A request-only assistant entry has no model thinking to replay.
+          // Keep the authored role intact and offer recovery only after a real rejection.
+          const needsThinking = (response.status === 400 || response.status === 422)
+            && body.thinking.type === 'enabled'
+            && /content\[\]\.thinking[^\r\n]*must be passed back/i.test(detail || message)
+            && history.some(item => item.role === 'assistant' && item.source?.kind === 'request-material')
+          const rejected = needsThinking || isRequestMaterialRoleRejection(response.status, detail || message)
             && history.some(item => item.source?.kind === 'request-material')
-          throw new LlmError(message, rejected ? REQUEST_MATERIAL_ROLE_POSITION_REJECTED : failure.code,
+          const reason = needsThinking
+            ? 'DeepSeek Messages 要求回传助手消息的思考内容。预设或角色卡插入的助手文本没有这段记录。可尝试切换到使用 OpenAI Chat Completions 协议的渠道。'
+            : message
+          throw new LlmError(reason, rejected ? REQUEST_MATERIAL_ROLE_POSITION_REJECTED : failure.code,
             { ...failure.failure, cause: new Error(text) })
         }
         await extensions.accept()

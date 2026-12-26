@@ -48,6 +48,8 @@ export function modelInfo(connection, provider, model) {
             : catalogModelInfo(provider, configured),
         context: { contextWindow },
         defaultMaxTokens: configured?.maxTokens ?? connection.maxTokens,
+        // Messages maps temperature, max_tokens and stop_sequences only.
+        requestSampling: { schemaVersion: 1, unsupported: [], ignored: ['topP', 'topK', 'frequencyPenalty', 'presencePenalty'] },
         ...configured?.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: configured.systemPromptUpdate },
         ...configured?.toolUpdate === undefined ? {} : { toolUpdate: configured.toolUpdate },
         // The maintained Messages serializer flushes pending updates before request-only text.
