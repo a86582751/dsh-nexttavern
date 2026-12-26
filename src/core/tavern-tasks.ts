@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { taskHash, isInlinePending, decodeTaskRecord, untilAborted } from './tavern-task-primitives.js'
 export { taskHash, isInlinePending, decodeTaskRecord }
-import {TaskValidationError, taskValidationFailure, FAILURE_LABELS, taskFailureDetails, isTaskRequestRejection,
+import {TaskValidationError, taskValidationFailure, FAILURE_LABELS, taskFailureDetails, isTaskRequestRejection, ownerRetryHint,
+  remainingValidationAttempts,
   withTavernLock, nativeTaskOutputBudget} from './tavern-task-support.js'
 import {PURPOSES, selectedMainRoute, createModelPolicy} from './tavern-model-policy.js'
 import {isTavernTaskRecordKey,readTavernTaskLocatorAddress,tavernTaskLocatorKey,tavernTaskRecordPrefixes} from './roleplay-storage.js'
@@ -564,7 +565,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
   // Workflow retries go through their parent and spawn retries re-enter
   // request(). Only a standalone inline retry still needs its live validator.
   function canRetryInline(job:StoredTask) {
-    return job.execution==='inline'&&!taskObject(job.source)?.workflowId
+    return job.execution==='inline'&&!taskObject(job.source)?.workflowId&&!ownerRetryHint(job)
   }
   async function saveOutcome(session:S,job:StoredTask,reason?:'superseded') {
     // Replays consume the stored result. A failed put must still allow the
@@ -590,7 +591,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
     return lock(id,async()=>{
       const job=owned(session,id)
       if (job.generation!==generation || ['cancelled','stale'].includes(job.status)) throw new Error('任务已取消或结果已失效')
-      if(job.status==='failed')throw new Error('该任务已失败，请在酒馆管理中重试')
+      if(job.status==='failed')throw new Error(ownerRetryHint(job)??'该任务已失败，请勿重复提交。重试请使用原任务入口。')
       const proof=nativeToken ? nativeResults.get(nativeToken) : undefined
       const fromNativeResult=proof?.id===id && proof.generation===generation
       if((job.kind==='author-dialog'||job.kind==='ruby-analysis'||privateCharacterTask(job.kind))
@@ -617,10 +618,14 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         const rejected=error instanceof TaskValidationError?error:new TaskValidationError(String(taskObject(error)?.message),
           [{path:'result',rule:'result-contract',expected:'valid-result',actual:'invalid-result'}])
         const now=Date.now()
-        const exhausted=job.validationFailurePolicy==='terminal'||failures>=3
-        await saveOutcome(session,{...job,validationFailures:failures,failure:rejected.failure,status:exhausted?'failed':job.status,
-          error:rejected.message,...(exhausted?{failedAt:now}:{}),updatedAt:now})
-        throw new TaskValidationError(`${rejected.message}${exhausted?'；已保留检查点，请在酒馆管理中重试':'；请按 rp_task_read 中的结果契约修正，不要检查实现代码'}`,
+        const exhausted=remainingValidationAttempts(job,failures)===0
+        const outcome:StoredTask={...job,validationFailures:failures,failure:rejected.failure,status:exhausted?'failed':job.status,
+          error:rejected.message,...(exhausted?{failedAt:now}:{}),updatedAt:now}
+        await saveOutcome(session,outcome)
+        const hint=exhausted
+          ? ownerRetryHint(outcome)??'已保留检查点，请勿重复提交。重试请使用原任务入口。'
+          : '请按 rp_task_read 中的结果契约修正，不要检查实现代码'
+        throw new TaskValidationError(`${rejected.message}；${hint}`,
           rejected.failure.issues as readonly unknown[],rejected.code)
       }
       // A validator can await I/O while stop/Source/attempt changes. The result
@@ -1086,7 +1091,8 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       if(!Number.isSafeInteger(start)||start<0||start>text.length)throw new Error('任务读取游标无效')
       const end=Math.min(text.length,start+cap)
       return {id:job.id,generation:job.generation,kind:job.kind,branchId:job.branchId,sourceHash:job.sourceHash,offset:start,text:text.slice(start,end),nextOffset:end<text.length?end:null,totalChars:text.length,
-        failure:taskValidationFailure(job),validationFailures:job.validationFailures??0,remainingValidationAttempts:Math.max(0,3-(job.validationFailures??0))}
+        failure:taskValidationFailure(job),validationFailures:job.validationFailures??0,
+        remainingValidationAttempts:remainingValidationAttempts(job)}
     },
     async cancel(session:S,id:string,reason?:'superseded') {publicRecord(session,id);return cancelJob(session,id,reason)},
     async retry(session: S,id: string) {

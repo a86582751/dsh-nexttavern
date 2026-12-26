@@ -4,7 +4,7 @@ import { createAdaptationActivityCursor, importedStoryProjection,createImportedS
 import type {SurfaceCursorTransition} from 'dsh-nexttavern-native-session/surface';
 import { createTaskRetirement, taskContextRecord } from './tavern-task-retirement.js';
 import { taskHash, isInlinePending } from './tavern-task-primitives.js';
-import { taskValidationFailure } from './tavern-task-support.js';
+import { remainingValidationAttempts, taskValidationFailure } from './tavern-task-support.js';
 import { fenceCardContent } from './tavern-card.js';
 import type { StorySurfaceReplacement } from './roleplay-message-view.js';
 import {sessionEvents,sessionHistoryCut} from './session-history.js';
@@ -347,7 +347,7 @@ export function inlineTaskInstruction(jobs: readonly InlineContextJob[], { sessi
             sourceHash: job.sourceHash,
             ...(failure ? {
                 failure,
-                remainingValidationAttempts: Math.max(0, (job.validationFailurePolicy==='terminal'?1:3) - (job.validationFailures ?? 0))
+                remainingValidationAttempts: remainingValidationAttempts(job)
             } : {})
         };
         const input = inputs.get(job.id) ?? job.input, text = JSON.stringify(input);

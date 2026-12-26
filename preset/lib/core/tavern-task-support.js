@@ -3,6 +3,18 @@ const copy = (value) => value == null ? value : structuredClone(value);
 export function isTaskRequestRejection(failure) {
     return failure.code === 'INVALID_REQUEST' || failure.category === 'invalid-request';
 }
+export function ownerRetryHint(job) {
+    if (job.kind === 'schema-maintenance')
+        return '此任务不能单独重试。请重新生成该回复，生成新剧情并重新维护变量。';
+    if (job.status !== 'failed' || job.execution !== 'inline' || !job.failure
+        || !isTaskRequestRejection(job.failure))
+        return;
+    if (job.kind === 'status')
+        return '请在调整模型或设定后，使用状态栏的「重建状态栏」。';
+    if (job.kind === 'memory')
+        return '请在调整模型或设定后，重新运行导演笔记或对应的记忆操作。';
+    return '请在调整模型或设定后，重新执行产生此任务的操作。';
+}
 export class TaskValidationError extends Error {
     code;
     failure;
@@ -11,6 +23,9 @@ export class TaskValidationError extends Error {
         this.code = code;
         this.failure = { schemaVersion: 1, category: 'validation', label: '任务结果校验失败', stage: 'validate', code, status: null, issues: copy(issues) };
     }
+}
+export function remainingValidationAttempts(job, failures = job.validationFailures ?? 0) {
+    return Math.max(0, (job.validationFailurePolicy === 'terminal' ? 1 : 3) - failures);
 }
 export function taskValidationFailure(job) {
     const failure = job.failure;

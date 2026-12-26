@@ -505,15 +505,14 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope, pro
             const selectedSet = new Set(selected);
             if ([...calls].some(callId => [...(visibleResults.get(callId) ?? [])].some(seq => !selectedSet.has(seq))))
                 continue;
-            const details = [...attempts.values()], recover = details.filter(a => a.state === 'failed'), stale = details.some(a => a.state === 'stale'), sourceTurn = owners.get(selected[0]);
-            const text = `先前维护尝试已结束或被新尝试替代，完整参数、输出与错误记录保留在历史 seq ${selected[0]}–${selected.at(-1)}。成功结果采用最新状态及笔记；失败、取消或过期不是剧情事实。任务概况：${JSON.stringify(details.slice(0, 8).map(({ id, kind, state, failure }) => ({
-                id,
-                kind,
-                state,
-                ...(failure ? {
-                    failure
-                } : {})
-            })))}${details.length > 8 ? `；其余 ${details.length - 8} 项见酒馆管理日志。` : ''}${recover.length ? '尚未解决的失败可在酒馆管理日志中重试；需要完整来源时用 rp_task_read(id)，不要依据旧尝试继续提交。' : ''}${stale ? '过期任务须由酒馆管理按当前来源重新发起，不能重交旧快照；详情可用 rp_task_read(id) 查阅。' : ''}`;
+            const details = [...attempts.values()], hasFailures = details.some(a => a.state === 'failed'), stale = details.some(a => a.state === 'stale'), sourceTurn = owners.get(selected[0]);
+            const summary = details.slice(0, 8).map(({ id, kind, state, failure }) => ({
+                id, kind, state, ...(failure ? { failure } : {})
+            }));
+            const text = `先前维护尝试已结束或被新尝试替代，完整参数、输出与错误记录保留在历史 seq ${selected[0]}–${selected.at(-1)}。成功结果采用最新状态及笔记；失败、取消或过期不是剧情事实。任务概况：${JSON.stringify(summary)}`
+                + (details.length > 8 ? `；其余 ${details.length - 8} 项见酒馆管理日志。` : '')
+                + (hasFailures ? '失败后请按原操作的提示恢复，只有提供重试入口时才可直接重试。需要完整来源时用 rp_task_read(id)，不要依据旧尝试继续提交。' : '')
+                + (stale ? '过期任务须由酒馆管理按当前来源重新发起，不能重交旧快照；详情可用 rp_task_read(id) 查阅。' : '');
             session.append('user/message', {
                 id: randomUUID(),
                 role: 'user',

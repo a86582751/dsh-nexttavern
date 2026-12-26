@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { taskHash, isInlinePending, decodeTaskRecord, untilAborted } from './tavern-task-primitives.js';
 export { taskHash, isInlinePending, decodeTaskRecord };
-import { TaskValidationError, taskValidationFailure, FAILURE_LABELS, taskFailureDetails, isTaskRequestRejection, withTavernLock, nativeTaskOutputBudget } from './tavern-task-support.js';
+import { TaskValidationError, taskValidationFailure, FAILURE_LABELS, taskFailureDetails, isTaskRequestRejection, ownerRetryHint, remainingValidationAttempts, withTavernLock, nativeTaskOutputBudget } from './tavern-task-support.js';
 import { PURPOSES, selectedMainRoute, createModelPolicy } from './tavern-model-policy.js';
 import { isTavernTaskRecordKey, readTavernTaskLocatorAddress, tavernTaskLocatorKey, tavernTaskRecordPrefixes } from './roleplay-storage.js';
 export { TaskValidationError, taskValidationFailure, FAILURE_LABELS, taskFailureDetails, withTavernLock, nativeTaskOutputBudget, PURPOSES, selectedMainRoute, createModelPolicy };
@@ -684,7 +684,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
     // Workflow retries go through their parent and spawn retries re-enter
     // request(). Only a standalone inline retry still needs its live validator.
     function canRetryInline(job) {
-        return job.execution === 'inline' && !taskObject(job.source)?.workflowId;
+        return job.execution === 'inline' && !taskObject(job.source)?.workflowId && !ownerRetryHint(job);
     }
     async function saveOutcome(session, job, reason) {
         // Replays consume the stored result. A failed put must still allow the
@@ -714,7 +714,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
             if (job.generation !== generation || ['cancelled', 'stale'].includes(job.status))
                 throw new Error('任务已取消或结果已失效');
             if (job.status === 'failed')
-                throw new Error('该任务已失败，请在酒馆管理中重试');
+                throw new Error(ownerRetryHint(job) ?? '该任务已失败，请勿重复提交。重试请使用原任务入口。');
             const proof = nativeToken ? nativeResults.get(nativeToken) : undefined;
             const fromNativeResult = proof?.id === id && proof.generation === generation;
             if ((job.kind === 'author-dialog' || job.kind === 'ruby-analysis' || privateCharacterTask(job.kind))
@@ -744,10 +744,14 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                 const failures = (job.validationFailures ?? 0) + 1;
                 const rejected = error instanceof TaskValidationError ? error : new TaskValidationError(String(taskObject(error)?.message), [{ path: 'result', rule: 'result-contract', expected: 'valid-result', actual: 'invalid-result' }]);
                 const now = Date.now();
-                const exhausted = job.validationFailurePolicy === 'terminal' || failures >= 3;
-                await saveOutcome(session, { ...job, validationFailures: failures, failure: rejected.failure, status: exhausted ? 'failed' : job.status,
-                    error: rejected.message, ...(exhausted ? { failedAt: now } : {}), updatedAt: now });
-                throw new TaskValidationError(`${rejected.message}${exhausted ? '；已保留检查点，请在酒馆管理中重试' : '；请按 rp_task_read 中的结果契约修正，不要检查实现代码'}`, rejected.failure.issues, rejected.code);
+                const exhausted = remainingValidationAttempts(job, failures) === 0;
+                const outcome = { ...job, validationFailures: failures, failure: rejected.failure, status: exhausted ? 'failed' : job.status,
+                    error: rejected.message, ...(exhausted ? { failedAt: now } : {}), updatedAt: now };
+                await saveOutcome(session, outcome);
+                const hint = exhausted
+                    ? ownerRetryHint(outcome) ?? '已保留检查点，请勿重复提交。重试请使用原任务入口。'
+                    : '请按 rp_task_read 中的结果契约修正，不要检查实现代码';
+                throw new TaskValidationError(`${rejected.message}；${hint}`, rejected.failure.issues, rejected.code);
             }
             // A validator can await I/O while stop/Source/attempt changes. The result
             // token is private to the already completed native child, never a tool DTO.
@@ -1305,7 +1309,8 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                 throw new Error('任务读取游标无效');
             const end = Math.min(text.length, start + cap);
             return { id: job.id, generation: job.generation, kind: job.kind, branchId: job.branchId, sourceHash: job.sourceHash, offset: start, text: text.slice(start, end), nextOffset: end < text.length ? end : null, totalChars: text.length,
-                failure: taskValidationFailure(job), validationFailures: job.validationFailures ?? 0, remainingValidationAttempts: Math.max(0, 3 - (job.validationFailures ?? 0)) };
+                failure: taskValidationFailure(job), validationFailures: job.validationFailures ?? 0,
+                remainingValidationAttempts: remainingValidationAttempts(job) };
         },
         async cancel(session, id, reason) { publicRecord(session, id); return cancelJob(session, id, reason); },
         async retry(session, id) {
