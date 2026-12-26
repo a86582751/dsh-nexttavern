@@ -1,12 +1,54 @@
 import type {SettingsRoutesDependencies} from './roleplay-settings-routes-types.js'
 import type {CommunityPresets} from './community-presets.js'
+import type {CommunityPresetLastRequestV1,CommunityPresetSamplingViewV1} from './community-preset-types.js'
+import type {CommunityExecutionRecord} from './community-preset-execution.js'
+import type {NativeStoryRequestPolicyV1} from 'dsh-nexttavern-native-agent-loop'
+import type {RequestLocalSamplingV1} from 'dsh-nexttavern-native-llm'
+import type {SessionEvent} from 'dsh-nexttavern-native-session'
+import type {HostSession} from './roleplay-task-host-types.js'
+import {sessionHistoryCut} from './session-history.js'
 import {jsonResponse} from './roleplay-state.js'
 import {applyCommunityRegex,communityRegexEntry,communityRegexMacros} from './community-regex.js'
 import {createCommunityPresetDisplay,communityDisplayPolicy} from './community-preset-display.js'
 import type {CommunityDisplayInput} from './community-preset-display.js'
 
+type PlanReader=Pick<SettingsRoutesDependencies['T']['branch'],'get'>
+interface StoryPlan {
+  sessionId:string
+  payload:{promptPlan:{community?:CommunityExecutionRecord};nativeTransform:{story?:NativeStoryRequestPolicyV1}}
+}
+
+function samplingView(options:RequestLocalSamplingV1):CommunityPresetSamplingViewV1 {
+  const {temperature,maxTokens,topP,topK,frequencyPenalty,presencePenalty,stop}=options
+  return {temperature,maxTokens,topP,topK,frequencyPenalty,presencePenalty,stopCount:stop?.length}
+}
+
+/** The resolved Session already owns the history cut. Only an explicit inspection
+ * walks its local tail, then follows the exact plan and header of one attempt. */
+function lastStoryRequest(session:HostSession,branch:PlanReader):CommunityPresetLastRequestV1|null {
+  const cut=sessionHistoryCut<SessionEvent>(session),start=session.inheritedEventCount??0
+  const prefix=`${session.id}__tavern-prompt-v1-`
+  for(let seq=cut.length-1;seq>=start;seq--) {
+    const event=cut.at(seq)
+    if(event?.type!=='request/material'||event.data.schemaVersion===3||!event.data.plan.key.startsWith(prefix))continue
+    const {turn,step,header,plan,delta}=event.data
+    const record=branch.get(plan.key) as StoryPlan|undefined,source=cut.at(header.seq)
+    if(record?.sessionId!==session.id||source?.type!=='request/header')throw Error('本次剧情的请求材料不可用')
+    const {community}=record.payload.promptPlan,story=record.payload.nativeTransform.story
+    const config=source.data.header.config,local=delta.requestLocalSampling,policy=story?.modelPolicy
+    return {seq,turn,step,presetId:community?.presetId??null,
+      entries:community?.prompts.map(({identifier,role,disposition,chars})=>({identifier,role,disposition,chars}))??[],
+      adaptations:community?.adaptations??[],
+      candidates:community&&story?.sampling?samplingView(story.sampling):null,
+      ...policy?{modelPolicy:{reasoningEffort:policy.reasoningEffort,maxContext:policy.maxContext}}:{},
+      prepared:{provider:config.provider,model:config.model,reasoningEffort:config.reasoningEffort,sampling:samplingView(config)},
+      omitted:local?.omitted??[],reasoning:local?.reasoning,contextLimit:local?.contextLimit}
+  }
+  return null
+}
+
 export function registerCommunityPresetRoutes(deps:Pick<SettingsRoutesDependencies,'ctx'|'resolveRoleplaySession'>
-  &{communityPresets:CommunityPresets;displayInput?(sessionId:string):Promise<CommunityDisplayInput>;
+  &{communityPresets:CommunityPresets;branch:PlanReader;displayInput?(sessionId:string):Promise<CommunityDisplayInput>;
     cardMappingInput?(sessionId:string):Promise<unknown>;
     configureVariables?(sessionId:string,presetId:string):Promise<void>}) {
   const {ctx,resolveRoleplaySession,communityPresets}=deps,display=createCommunityPresetDisplay()
@@ -22,12 +64,17 @@ export function registerCommunityPresetRoutes(deps:Pick<SettingsRoutesDependenci
         if(!body) {
           const presetId=url.searchParams.get('presetId'),action=url.searchParams.get('action')
           if(kind==='community-presets'&&!action)await communityPresets.ensureControls(session.id,presetId??undefined)
+          if(kind==='community-presets'&&action==='last-request')return jsonResponse(200,{ok:true,request:lastStoryRequest(session,deps.branch)})
           if(kind==='community-presets'&&action==='card-mapping')return jsonResponse(200,{ok:true,
             ...await deps.cardMappingInput?.(session.id) as Record<string,unknown>})
+          if(kind==='community-presets'&&action==='export-working') {
+            const scope=url.searchParams.get('scope')==='global'?'global':'conversation'
+            return jsonResponse(200,{ok:true,data:communityPresets.exportWorking(session.id,scope)})
+          }
           if(presetId&&action==='export')return jsonResponse(200,{ok:true,data:communityPresets.exportPreset(presetId)})
-          if(presetId&&action==='export-plans')return jsonResponse(200,{ok:true,pack:communityPresets.read().planPacks[presetId]??null})
+          if(presetId&&action==='export-plans')return jsonResponse(200,{ok:true,pack:communityPresets.exportPlanPack(presetId)})
           if(presetId) {
-            const preset=communityPresets.read().presets.find(p=>p.id===presetId)
+            const preset=communityPresets.savedPreset(presetId)
             return preset?jsonResponse(200,{ok:true,preset}):jsonResponse(404,{ok:false,error:'社区预设不存在'})
           }
           return jsonResponse(200,{ok:true,...communityPresets.policy(session.id),...auxiliary()})
@@ -38,7 +85,8 @@ export function registerCommunityPresetRoutes(deps:Pick<SettingsRoutesDependenci
         }
         if(kind==='regexes'&&body.action==='preview') {
           const text=String(body.text??''),channel=body.channel==='prompt'?'prompt':'display',
-            current=communityPresets.policy(session.id),policy=channel==='display'?communityDisplayPolicy(current):current
+            current=communityPresets.previewRegexPolicy(session.id,body.scope==='global'?'global':'conversation'),
+            policy=channel==='display'?communityDisplayPolicy(current):current
           const placement=Number(body.placement??2) as 0|1|2|3|4|5|6,depth=body.depth===null?null:Number(body.depth??0)
           const output=await applyCommunityRegex(policy,[communityRegexEntry('preview',text,policy.fingerprint,{channel,placement,depth,isEdit:body.isEdit===true})],
             communityRegexMacros({user:'用户',char:'角色',input:text},{},{},policy.fingerprint),[],request.signal)
@@ -50,7 +98,7 @@ export function registerCommunityPresetRoutes(deps:Pick<SettingsRoutesDependenci
           return jsonResponse(200,{ok:true,...await display.render(communityPresets.policy(session.id),input,refs,request.signal)})
         }
         if(body.action==='preview-plans')return jsonResponse(200,{ok:true,preview:communityPresets.previewPlans(session.id,
-          String(body.presetId),body.planIds as string[],body.scope==='global'?'global':'conversation')})
+          String(body.presetId),body.planIds as string[],body.scope==='global'?'global':'conversation',body.izumiLayout===true)})
         const policy=kind==='regexes'?await communityPresets.mutateRegex(session.id,body):await communityPresets.mutate(session.id,body)
         if(body.action==='control')await deps.configureVariables?.(session.id,String(body.presetId))
         return jsonResponse(200,{ok:true,...policy,...auxiliary()})

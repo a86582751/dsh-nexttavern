@@ -31,10 +31,11 @@ export function createCommunityRegexPanel({React,jsonFetch,toast}:CommunityPanel
     const sequence=React.useRef(0),abort=React.useRef<AbortController|null>(null)
     const api=`/api/roleplay/regexes?sessionId=${encodeURIComponent(sessionId)}`
     const accept=(value:RegexPolicy)=>{
-      setPolicy(value)
+      setPolicy(value);setPreview(null)
       const library=value.regexLibrary??value.regexes
       setSelected(previous=>library.some(item=>item.id===previous)?previous:library[0]?.id??'')
-      setPresetId(previous=>previous||value.effective.presetId||value.presets[0]?.id||'')
+      setPresetId(previous=>value.presets.some(item=>item.id===previous)?previous
+        :(scope==='global'?value.global:value.effective).presetId??value.presets[0]?.id??'')
     }
     const load=async()=>{
       const ticket=++sequence.current;abort.current?.abort();const controller=new AbortController();abort.current=controller
@@ -44,7 +45,7 @@ export function createCommunityRegexPanel({React,jsonFetch,toast}:CommunityPanel
       finally{if(ticket===sequence.current)setBusy(false)}
     }
     React.useEffect(()=>{
-      setPolicy(null);setDraft(null);setSelected('');setPreview(null);void load()
+      setPolicy(null);setDraft(null);setSelected('');setPresetId('');setPreview(null);void load()
       return()=>{sequence.current++;abort.current?.abort()}
     },[sessionId,scope])
     React.useEffect(()=>{onLocked?.(busy||!!draft);return()=>onLocked?.(false)},[busy,draft,onLocked])
@@ -55,7 +56,7 @@ export function createCommunityRegexPanel({React,jsonFetch,toast}:CommunityPanel
         const value=await jsonFetch<RegexPolicy>(api,{method:'POST',headers:{'content-type':'application/json'},
           body:JSON.stringify({...body,sessionId,expectedRevision:policy.revision})})
         if(ticket!==sequence.current)return
-        accept(value);if(clearDraft)setDraft(null);setPreview(null);toast('正则库已保存')
+        accept(value);if(clearDraft)setDraft(null);toast('正则库已保存')
       }catch(e){if(ticket===sequence.current)setError(message(e))}
       finally{if(ticket===sequence.current)setBusy(false)}
     }
@@ -84,7 +85,7 @@ export function createCommunityRegexPanel({React,jsonFetch,toast}:CommunityPanel
       if(!policy||busy)return
       const ticket=++sequence.current;setBusy(true);setError('')
       const call=(channel:'prompt'|'display')=>jsonFetch<unknown>(api,{method:'POST',headers:{'content-type':'application/json'},
-        body:JSON.stringify({action:'preview',sessionId,expectedRevision:policy.revision,text,channel,placement,depth})})
+        body:JSON.stringify({action:'preview',sessionId,scope,expectedRevision:policy.revision,text,channel,placement,depth})})
       try{
         const [prompt,display]=await Promise.all([call('prompt'),call('display')])
         if(ticket===sequence.current)setPreview({prompt:previewText(prompt),display:previewText(display)})
@@ -189,12 +190,16 @@ export function createCommunityRegexPanel({React,jsonFetch,toast}:CommunityPanel
             button(`上移${originLabels[origin]}`,()=>void sourceOrder(index,-1),index===0),
             button(`下移${originLabels[origin]}`,()=>void sourceOrder(index,1),index===displayedOrder.length-1)))),
         h('fieldset',{disabled:busy||!!draft},h('legend',null,'双通道预览'),
+          h('p',{className:'dsh-rp-muted'},scope==='global'
+            ?'按全局设置预览全局正则和已应用预设的规则，不使用对话覆盖。'
+            :'按当前对话的生效设置预览预设和独立正则库，包括继承的全局规则。',
+            '预览只处理下方输入，不加载角色卡中的正则。'),
           h('label',null,'预览原文',h('textarea',{'aria-label':'正则预览原文',className:'dsh-rp-input',value:text,
             onChange:(event:ReactAPI.ChangeEvent<HTMLTextAreaElement>)=>{setText(event.target.value);setPreview(null)}})),
           h('label',null,'预览运行位置',h('select',{'aria-label':'正则预览位置',value:placement,
-            onChange:(event:ReactAPI.ChangeEvent<HTMLSelectElement>)=>setPlacement(Number(event.target.value))},
+            onChange:(event:ReactAPI.ChangeEvent<HTMLSelectElement>)=>{setPlacement(Number(event.target.value));setPreview(null)}},
             h('option',{value:1},'用户输入'),h('option',{value:2},'模型回复'))),
-          input('正则预览深度',String(depth),value=>setDepth(Number(value)),'number'),
+          input('正则预览深度',String(depth),value=>{setDepth(Number(value));setPreview(null)},'number'),
           button('预览双通道',()=>void runPreview()),
           preview&&h('div',null,h('label',null,'发送给模型',h('textarea',{'aria-label':'发送通道预览',readOnly:true,value:preview.prompt,className:'dsh-rp-input'})),
             h('label',null,'显示在界面',h('textarea',{'aria-label':'显示通道预览',readOnly:true,value:preview.display,className:'dsh-rp-input'}))))))

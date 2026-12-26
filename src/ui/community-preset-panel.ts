@@ -1,8 +1,9 @@
 import type * as ReactAPI from 'react'
 import type {CommunityPresetPolicy,CommunitySelection} from '../core/community-presets.js'
-import type {CommunityJson,CommunityPresetPrompt,CommunityPresetV1} from '../core/community-preset-types.js'
-import {communityBetweenOptions,communityPresetControlStateV1,communityPresetParameterValueV1,
-  isAuxiliaryCommunityPrompt} from '../core/community-preset-types.js'
+import type {CommunityJson,CommunityPresetPrompt,CommunityPresetV1,CommunityPresetLastRequestV1} from '../core/community-preset-types.js'
+import {COMMUNITY_PRESET_ATTACHMENT_DEFAULTS as attachDefaults,
+  communityRegexOccurrencesV1,communityBetweenOptions,communityPresetControlStateV1,communityPresetParameterValueV1,
+  isAuxiliaryCommunityPrompt,orderedCommunityPresetPrompts} from '../core/community-preset-types.js'
 export {communityBetweenOptions} from '../core/community-preset-types.js'
 
 export interface CommunityPanelDependencies {
@@ -22,20 +23,144 @@ const mutationNotices:Readonly<Record<string,string>>={
   inherit:'已沿用全局社区预设',
   copy:'社区预设副本已保存到预设库，尚未应用',
   delete:'社区预设已删除',
-  update:'预设库修改已保存',
+  update:'预设库已保存。重新应用后更新当前副本。',
   'save-plan':'当前方案已保存',
   'apply-plans':'所选方案已应用',
 }
 export function downloadCommunityJson(value:unknown,name:string) {
-  const url=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json;charset=utf-8'}))
+  downloadCommunityText(JSON.stringify(value,null,2),name)
+}
+function downloadCommunityText(text:string,name:string) {
+  const url=URL.createObjectURL(new Blob([text],{type:'application/json;charset=utf-8'}))
   const anchor=document.createElement('a');anchor.href=url;anchor.download=name;anchor.click()
   URL.revokeObjectURL(url)
 }
-interface PromptDraft {presetId:string;name:string;prompts:CommunityPresetPrompt[];order:string[]}
-interface PlanPreview {changed?:{identifier:string;name:string;before:boolean;after:boolean}[];unresolved?:{id?:string;name?:string}[]}
+interface PromptDraft {base:CommunityPresetV1;name:string;prompts:CommunityPresetPrompt[];order:string[]}
+const promptOrder=(preset:CommunityPresetV1)=>orderedCommunityPresetPrompts(preset).map(row=>row.identifier)
+const orderChanged=(before:string[],after:string[])=>before.length!==after.length||before.some((id,index)=>id!==after[index])
+function editedPromptFields(prompt:CommunityPresetPrompt,original:CommunityPresetPrompt):Data[] {
+  if(prompt===original||prompt.readOnly||prompt.configurationOnly)return []
+  const changes:Data={}
+  for(const key of ['name','role','content','injectionPosition','injectionDepth','injectionOrder'] as const) {
+    if(prompt[key]!==original[key])changes[key]=prompt[key]
+  }
+  if(prompt.enabled!==original.enabled||prompt.unused!==original.unused)changes.enabled=prompt.enabled
+  if(prompt.injectionPosition===2&&prompt.raw!==original.raw) {
+    for(const [key,fallback] of Object.entries(attachDefaults)) {
+      const value=prompt.raw[key]===''?fallback:prompt.raw[key]??fallback
+      if(String(value)!==String(original.raw[key]??fallback))changes[key]=key==='attach_index'?Number(value):value
+    }
+  }
+  return Object.keys(changes).length?[{identifier:prompt.identifier,...changes}]:[]
+}
+
+/** Keep local edits to surviving prompts. Added prompts and the new
+ * order come from the refreshed library. */
+function adoptLibraryOrder(draft:PromptDraft,latest:CommunityPresetV1,order:string[]):PromptDraft {
+  const prompts=[...latest.prompts],positions=new Map(prompts.map((row,index)=>[row.identifier,index]))
+  for(const [index,row] of draft.prompts.entries()) {
+    const original=draft.base.prompts[index]!
+    const [edit]=editedPromptFields(row,original)
+    if(!edit)continue
+    // Placement also changed the switch automatically. Use the refreshed state.
+    if(row.unused!==original.unused)delete edit.enabled
+    const position=positions.get(row.identifier)
+    if(position===undefined||prompts[position]!.readOnly||prompts[position]!.configurationOnly) {
+      if(Object.keys(edit).length>1)throw Error('有已编辑的条目被移除或改为只读。请先复制草稿内容，再取消编辑并重新打开。')
+      continue
+    }
+    const current=prompts[position]!
+    let raw=current.raw
+    for(const key of Object.keys(attachDefaults))if(key in edit) {
+      raw={...raw,[key]:edit[key]!}
+      delete edit[key]
+    }
+    prompts[position]={...current,...edit,raw}
+  }
+  return {base:latest,order,prompts,name:draft.name===draft.base.name?latest.name:draft.name}
+}
+type PlanPreview=ReturnType<import('../core/community-presets.js').CommunityPresets['previewPlans']>
 export type CommunityPresetView='selection'|'features'|'prompts'|'hidden'|'all'
 type CommunityPanelPolicy=CommunityPresetPolicy&{
   auxiliary?:ReturnType<import('../core/community-presets.js').CommunityPresets['auxiliaryPolicy']>
+}
+
+function regexSourceSummary(preset:CommunityPresetV1) {
+  const source={native:'原生预设',spreset:'SPreset',legacy:'旧格式',none:'无'}[preset.regexSource]
+  if(preset.regexSource!=='native')return {source,conflicts:[]}
+  const extensions=preset.extensions??object(preset.source.raw.extensions)
+  const copies=list(object(object(extensions.SPreset).RegexBinding).regexes)
+  if(!copies.length)return {source,conflicts:[]}
+  const onlyAlternate:string[]=[],nextNative=communityRegexOccurrencesV1(preset.regexes)
+  const conflicts=copies.flatMap((value,index)=>{
+    const copy=object(value),rule=typeof copy.id==='string'&&nextNative(copy.id)
+    if(!rule){
+      onlyAlternate.push(String(copy.scriptName??copy.script_name??copy.id??`规则 ${index+1}`))
+      return []
+    }
+    const fields:string[]=[]
+    if(rule.findRegex!==(copy.findRegex??copy.find_regex??''))fields.push('匹配式')
+    if(rule.replaceString!==(copy.replaceString??copy.replace_string??''))fields.push('替换内容')
+    const trims=Array.isArray(copy.trimStrings)?copy.trimStrings:copy.trimStrings?[copy.trimStrings]:[]
+    if(trims.length!==rule.trimStrings.length||trims.some((item,i)=>item!==rule.trimStrings[i]))fields.push('修剪文本')
+    if(rule.disabled!==(copy.disabled===true||copy.enabled===false))fields.push('启用状态')
+    const placement=(Array.isArray(copy.placement)?copy.placement:String(copy.placement??'').split(/[\s,]+/).filter(Boolean)).map(Number)
+    if(placement.some(value=>!rule.placement.includes(value))||rule.placement.some(value=>!placement.includes(value)))fields.push('运行位置')
+    if(rule.minDepth!==(copy.minDepth??null)||rule.maxDepth!==(copy.maxDepth??null))fields.push('深度范围')
+    if(rule.substituteRegex!==(copy.substituteRegex??0))fields.push('宏替换模式')
+    if(rule.markdownOnly!==(copy.markdownOnly===true)||rule.promptOnly!==(copy.promptOnly===true))fields.push('生效通道')
+    if(rule.runOnEdit!==(copy.runOnEdit===true))fields.push('编辑时运行')
+    return fields.length?[`${rule.scriptName||rule.id}（${fields.join('、')}）`]:[]
+  })
+  return {source,conflicts,alternate:copies.length,onlyAlternate}
+}
+
+const requestFields:Record<string,string>={temperature:'温度',maxTokens:'输出上限',topP:'top_p',topK:'top_k',
+  frequencyPenalty:'频率惩罚',presencePenalty:'存在惩罚',stopCount:'停止串数量'}
+const adaptationLabels=new Map([
+  ['trigger-mismatch','本次生成动作与触发条件不符，已跳过'],
+  ['condition-failed','条目条件执行失败，本次已关闭'],
+  ['card-override','已使用角色卡提供的覆盖内容'],
+  ['marker-material-unavailable','缺少占位符对应的材料，已跳过'],
+  ['agent-marker-inactive','当前生成未启用智能体占位符'],
+  ['attach-target-unavailable','找不到可附着的目标消息，已跳过'],
+  ['attach-side-defaulted','附着方向无效，已改用消息末尾'],
+  ['native-system-material-owned-section','系统提示已归入宿主的系统消息区'],
+  ['native-system-head-precedes-role-material','宿主将开头的系统提示放在角色消息之前'],
+  ['invalid-sampling-value','采样值无效，未采用'],
+  ['sampling-disabled','发送时预设采样已关闭，沿用模型设置'],
+  ['sampling-empty','预设没有可用的采样或模型偏好，沿用模型设置'],
+])
+const dispositionLabels=new Map([
+  ['attached','已附着到已有消息'],['attachment-skipped','未附着'],
+  ['marker','占位符'],['in-chat','插入历史'],['head','历史之前'],['tail','历史之后'],
+])
+function requestDetails(h:typeof ReactAPI.createElement,request:CommunityPresetLastRequestV1) {
+  const {prepared,candidates}=request
+  const fields=new Set([...Object.keys(candidates??{}),...Object.keys(prepared.sampling)])
+  const values=(v:typeof candidates,key:string)=>v?.[key as keyof typeof prepared.sampling]??'—'
+  return h('div',{'aria-label':'上一轮主剧情请求',style:{overflowWrap:'anywhere'}},
+    h('p',null,`回合 ${request.turn} · 步骤 ${request.step} · ${prepared.provider} / ${prepared.model}`),
+    h('p',{className:'dsh-rp-muted'},request.presetId?`预设 ID ${request.presetId}`:'该次请求未使用社区预设',
+      '。下列值来自请求准备记录，渠道可能另外调整或忽略。'),
+    fields.size>0&&h('table',{style:{width:'100%',borderSpacing:'8px 6px',textAlign:'left',fontVariantNumeric:'tabular-nums'}},h('thead',null,h('tr',null,
+      ...['参数','预设候选','请求准备','说明'].map(name=>h('th',{key:name},name)))),
+      h('tbody',null,Array.from(fields,key=>{
+        const omitted=request.omitted.find(o=>o.field===key)
+        return h('tr',{key},h('td',null,requestFields[key]??key),h('td',null,values(candidates,key)),
+          h('td',null,values(prepared.sampling,key)),h('td',null,omitted?(omitted.reason==='ignored'?'渠道忽略':'协议不支持'):''))
+      }))),
+    (request.modelPolicy?.reasoningEffort||prepared.reasoningEffort)&&h('p',null,
+      `思考档位　${request.modelPolicy?.reasoningEffort??'—'} → ${prepared.reasoningEffort??'渠道默认'}`,
+      request.reasoning==='explicit'?'（玩家指定）':request.reasoning==='unsupported'?'（预设档位不可用）':''),
+    (request.contextLimit!==undefined||request.modelPolicy?.maxContext!==undefined)&&h('p',null,
+      `上下文上限　${request.modelPolicy?.maxContext??'渠道默认'} → ${request.contextLimit??'未记录'}`),
+    request.adaptations.length>0&&h('div',null,h('strong',null,'本次调整与省略'),
+      h('ul',null,request.adaptations.map(({code,identifiers},index)=>h('li',{key:index},
+        adaptationLabels.get(code)??code,identifiers?.length?`（${identifiers.join('、')}）`:'')))),
+    request.entries.length>0&&h('details',null,h('summary',null,`提示条目（${request.entries.length}）`),
+      h('ol',null,request.entries.map((item,index)=>h('li',{key:index},
+        `${item.identifier} · ${item.role} · ${dispositionLabels.get(item.disposition)??item.disposition} · ${item.chars} 字符`)))))
 }
 
 export function createCommunityPresetPanel({React,jsonFetch,toast}:CommunityPanelDependencies) {
@@ -54,7 +179,9 @@ export function createCommunityPresetPanel({React,jsonFetch,toast}:CommunityPane
     const [readingFile,setReadingFile]=React.useState(''),[importStatus,setImportStatus]=React.useState('')
     const [values,setValues]=React.useState<Record<string,string>>({}),[chosenPlans,setChosenPlans]=React.useState<string[]>([])
     const [preview,setPreview]=React.useState<PlanPreview|null>(null),[planName,setPlanName]=React.useState('')
+    const [lastRequest,setLastRequest]=React.useState<CommunityPresetLastRequestV1|null>()
     const [planLayer,setPlanLayer]=React.useState('structure'),[planSection,setPlanSection]=React.useState('')
+    const [izumiLayout,setIzumiLayout]=React.useState(false)
     const sequence=React.useRef(0),presetSequence=React.useRef(0),abort=React.useRef<AbortController|null>(null)
     const current=policy&&(scope==='global'?policy.global:policy.effective)
     const auxiliary=scope==='global'?policy?.auxiliary?.global:policy?.auxiliary?.effective
@@ -73,14 +200,17 @@ export function createCommunityPresetPanel({React,jsonFetch,toast}:CommunityPane
       try{
         const value=await jsonFetch<CommunityPanelPolicy>(api,{signal:controller.signal})
         if(ticket!==sequence.current)return
-        setPolicy(value);setPreview(null)
-        if(initial)setSelected((scope==='global'?value.global:value.effective).presetId??'')
+        // Never grant an old draft the new revision if fetching its rows failed.
         if(!initial)await loadPreset(selected,controller.signal)
+        if(ticket!==sequence.current)return
+        setPolicy(value);setPreview(null);setLastRequest(undefined)
+        if(initial)setSelected((scope==='global'?value.global:value.effective).presetId??'')
       }catch(e){if(ticket===sequence.current)setError(message(e))}
       finally{if(ticket===sequence.current)setBusy(false)}
     }
     React.useEffect(()=>{
-      setDraft(null);setPreset(null);setPolicy(null);setValues({});setChosenPlans([]);setPreview(null);setReadingFile('');setImportStatus('')
+      setDraft(null);setPreset(null);setPolicy(null);setValues({});setChosenPlans([]);setPreview(null);setIzumiLayout(false)
+      setLastRequest(undefined);setReadingFile('');setImportStatus('')
       void load(true)
       return()=>{sequence.current++;presetSequence.current++;abort.current?.abort()}
     },[sessionId,scope])
@@ -101,12 +231,14 @@ export function createCommunityPresetPanel({React,jsonFetch,toast}:CommunityPane
         const value=await jsonFetch<CommunityPanelPolicy&{importedId?:string;preview?:PlanPreview}>(api,{method:'POST',
           headers:{'content-type':'application/json'},body:JSON.stringify({...body,sessionId,scope,expectedRevision})})
         if(ticket!==sequence.current)return null
-        if(body.action==='preview-plans'){setPreview(value.preview??{});return value}
+        if(body.action==='preview-plans'){setPreview(value.preview??null);return value}
         setPolicy(value);setPreview(null);if(clearDraft)setDraft(null)
         if(value.importedId)setSelected(value.importedId)
         if(body.action==='delete'){setSelected('');setPreset(null)}
         if(body.action==='select')setImportStatus('社区预设已应用，将用于后续生成。')
-        if(body.action==='inherit')setImportStatus('已沿用全局社区预设。')
+        if(body.action==='inherit') {
+          setSelected(value.effective.presetId??'');setImportStatus('已沿用全局社区预设。')
+        }
         if(body.action==='update'||body.action==='profile')await loadPreset(selected)
         if(ticket!==sequence.current)return null
         toast(mutationNotices[String(body.action)]??'社区预设设置已保存');return value
@@ -129,9 +261,10 @@ export function createCommunityPresetPanel({React,jsonFetch,toast}:CommunityPane
     const scopedPreset=scope==='global'?policy?.globalPreset:policy?.preset
     const workingPreset=current?.presetId===selected&&scopedPreset?.id===selected?scopedPreset
       :current?.presetId===selected&&current.current?.id===selected?current.current:preset
-    const controlAnswers=workingPreset?communityPresetControlStateV1(workingPreset):{}
-    const promptEnabled=(prompt:CommunityPresetPrompt)=>current?.prompts[prompt.identifier]
-      ??workingPreset?.prompts.find(row=>row.identifier===prompt.identifier)?.enabled??prompt.enabled
+    const featurePreset=showFeatures?workingPreset:undefined
+    const controlAnswers=React.useMemo<Data>(()=>featurePreset?communityPresetControlStateV1(featurePreset):{},[featurePreset])
+    const promptEnabled=(prompt:CommunityPresetPrompt)=>!prompt.unused&&(draft?prompt.enabled:
+      current?.presetId===selected?current.prompts[prompt.identifier]??prompt.enabled:prompt.enabled)
     const features=object(current?.features[workingPreset?.profile.id??''])
     const feature=(path:string[])=>{
       let saved:CommunityJson|undefined=features,base:CommunityJson|undefined=object(workingPreset?.profile.configuration[workingPreset?.profile.id??''])
@@ -158,22 +291,74 @@ export function createCommunityPresetPanel({React,jsonFetch,toast}:CommunityPane
         else setImportStatus(`「${file.name}」导入失败，可重新选择文件重试。`)
       }catch(e){if(ticket===sequence.current){setReadingFile('');setError(`「${file.name}」导入失败：${message(e)}`)}}
     }
-    const download=async(plans=false)=>{
+    const download=async(target:'library'|'working'|'plans')=>{
       const ticket=sequence.current
       try{
-        const value=await jsonFetch<unknown>(`${api}&presetId=${encodeURIComponent(selected)}&action=${plans?'export-plans':'export'}`)
+        const url=target==='working'?`${api}&action=export-working&scope=${scope}`
+          :`${api}&presetId=${encodeURIComponent(selected)}&action=${target==='plans'?'export-plans':'export'}`
+        const value=await jsonFetch<{data?:unknown;pack?:unknown}>(url)
         if(ticket!==sequence.current)return
-        const exported=plans?object(value).pack:object(value).data
-        if(plans&&!exported)throw Error('所选预设没有方案包')
-        downloadCommunityJson(exported,`${preset?.name??'community'}${plans?'-plans':''}.json`)
+        const exported=target==='plans'?value.pack:value.data
+        if(!exported)throw Error('所选范围没有可导出的内容')
+        const name=target==='working'?scopedPreset?.name:preset?.name
+        downloadCommunityJson(exported,`${name??'community'}-${target}.json`)
       }catch(e){if(ticket===sequence.current)setError(message(e))}
     }
-    const edit=()=>preset&&setDraft({presetId:preset.id,name:preset.name,
-      prompts:structuredClone(preset.prompts),order:(preset.promptOrder.length?preset.promptOrder
-        :preset.prompts.filter(prompt=>!prompt.unused)).map(row=>row.identifier)})
+    const inspectLastRequest=async()=>{
+      const ticket=++sequence.current
+      setBusy(true);setError('');setLastRequest(undefined)
+      try {
+        const value=await jsonFetch<{request:CommunityPresetLastRequestV1|null}>(api+'&action=last-request')
+        if(ticket===sequence.current)setLastRequest(value.request)
+      }catch(e){if(ticket===sequence.current)setError(message(e))}
+      finally{if(ticket===sequence.current)setBusy(false)}
+    }
+    const edit=()=>preset&&setDraft({base:preset,name:preset.name,prompts:preset.prompts,order:promptOrder(preset)})
+    const base=draft?.base
+    const refreshedOrder=React.useMemo(()=>{
+      if(!base||!preset||base===preset||base.id!==preset.id)return
+      const order=promptOrder(preset)
+      return orderChanged(promptOrder(base),order)?order:undefined
+    },[base,preset])
+    const resetOrder=()=>{
+      if(!draft||!preset||!refreshedOrder)return
+      try{setDraft(adoptLibraryOrder(draft,preset,refreshedOrder));setError('')}
+      catch(e){setError(message(e))}
+    }
+    const saveDraft=()=>{
+      if(!draft||draft.base.id!==preset?.id||refreshedOrder)return
+      // A refresh can bring other edits into the library. Compare only to the
+      // version the player opened, preserving unrelated fields and order.
+      const moved=orderChanged(promptOrder(draft.base),draft.order)
+      const prompts=draft.prompts.flatMap((prompt,index)=>editedPromptFields(prompt,draft.base.prompts[index]!))
+      const renamed=draft.name!==draft.base.name
+      if(!renamed&&!moved&&!prompts.length){setDraft(null);return}
+      void mutate({action:'update',presetId:draft.base.id,...renamed?{name:draft.name}:{},
+        ...prompts.length?{prompts}:{},...moved?{order:draft.order}:{}},true)
+    }
     const changePrompt=(identifier:string,patch:Partial<CommunityPresetPrompt>)=>setDraft(before=>before?{
       ...before,prompts:before.prompts.map(prompt=>prompt.identifier===identifier?{...prompt,...patch}:prompt),
     }:before)
+    const positionFields=(prompt:CommunityPresetPrompt)=>{
+      const {identifier,raw}=prompt,disabled=working||prompt.readOnly||prompt.configurationOnly
+      const select=(label:string,value:string,options:string[][],change:(value:string)=>void)=>
+        h('label',null,label,h('select',{'aria-label':`${label}：${identifier}`,value,disabled,
+          onChange:(event:ReactAPI.ChangeEvent<HTMLSelectElement>)=>change(event.target.value)},
+        !options.some(([key])=>key===value)&&h('option',{value},'无效值'),
+        options.map(([key,title])=>h('option',{key,value:key},title))))
+      const patch=(key:keyof typeof attachDefaults,value:string)=>changePrompt(identifier,{raw:{...raw,[key]:value}})
+      return h(React.Fragment,null,
+        select('插入位置',String(prompt.injectionPosition),[['0','按发送顺序'],['1','按历史深度插入'],['2','附着到已有消息']],
+          value=>changePrompt(identifier,{injectionPosition:Number(value)})),
+        prompt.injectionPosition===2&&h('div',null,
+          select('附着角色',String(raw.attach_role??attachDefaults.attach_role).trim(),
+            [['user','用户'],['assistant','助手'],['system','系统']],value=>patch('attach_role',value)),
+          raw.attach_role==='system'&&h('p',{className:'dsh-rp-muted'},'主剧情的聊天历史不含系统消息。此目标仅在提供系统历史的生成中可用。'),
+          input(`附着序号：${identifier}`,String(raw.attach_index??attachDefaults.attach_index),value=>patch('attach_index',value),'number',disabled),
+          h('p',{className:'dsh-rp-muted'},'按该角色的消息计数。1 或 0 指第一条，-1 指最后一条，超出范围时取最近的一端。留空恢复为 1。'),
+          select('附着方向',String(raw.attach_side??attachDefaults.attach_side).trim(),[['start','开头'],['end','末尾']],
+            value=>patch('attach_side',value))))
+    }
     const movePrompt=(identifier:string,direction:number)=>{
       if(!draft)return
       const order=[...draft.order],index=order.indexOf(identifier),target=index+direction
@@ -185,13 +370,20 @@ export function createCommunityPresetPanel({React,jsonFetch,toast}:CommunityPane
     }
     const control=(groupId:string,optionId:string,enabled:boolean,value?:unknown)=>
       void mutate({action:'control',presetId:selected,groupId,optionId,enabled,...(value===undefined?{}:{value})})
-    const orderedPrompts=()=>{
-      const prompts=draft?.prompts??preset?.prompts??[],order=draft?.order??preset?.promptOrder.map(row=>row.identifier)??[]
+    // The draft keeps its base array positions while the player types.
+    // Sort indices only when the source or the requested order changes.
+    const promptIndices=React.useMemo(()=>{
+      const source=base??workingPreset
+      if(!showPrompts||!source)return []
+      const order=draft?.order??source.promptOrder.map(row=>row.identifier)
       const rank=new Map(order.map((id,index)=>[id,index]))
-      return [...prompts].sort((a,b)=>(rank.get(a.identifier)??Infinity)-(rank.get(b.identifier)??Infinity))
-    }
-    const promptRows=showPrompts?orderedPrompts().filter(prompt=>(showHidden||!prompt.hidden)
-      &&(!query||`${prompt.name} ${prompt.identifier} ${prompt.content}`.toLowerCase().includes(query.toLowerCase()))):[]
+      const positions=source.prompts.map(p=>rank.get(p.identifier)??Infinity)
+      return positions.map((_,index)=>index).sort((a,b)=>positions[a]!-positions[b]!)
+    },[showPrompts,base,workingPreset,draft?.order])
+    const displayed=draft?.prompts??workingPreset?.prompts,search=query.toLowerCase()
+    const promptRows=React.useMemo(()=>displayed?promptIndices.map(index=>displayed[index]!).filter(prompt=>
+      (showHidden||!prompt.hidden)&&(!search||`${prompt.name} ${prompt.identifier} ${prompt.content}`.toLowerCase().includes(search))):[],
+      [displayed,promptIndices,showHidden,search])
     const profileGroups=showFeatures?workingPreset?.profile.groups.map(group=>h('fieldset',{key:group.id,disabled:working||!!draft},
       h('legend',null,group.label||group.id,group.mode==='single'?'（单选）':'（多选）'),group.options.map(option=>{
         const key=`${group.id}/${option.id}`,type=option.type
@@ -223,13 +415,15 @@ export function createCommunityPresetPanel({React,jsonFetch,toast}:CommunityPane
           onChange:(event:ReactAPI.ChangeEvent<HTMLInputElement>)=>control(group.id,option.id,event.target.checked)}),option.label)
       }))):undefined
     const canConfigure=preset?.id===current?.presetId
-    const canManagePlans=canConfigure&&policy?.preset?.id===selected
-    const pack=canManagePlans?policy?.planPack:null
+    const canManagePlans=canConfigure&&scopedPreset?.id===selected
+    const pack=!canManagePlans?null:scope==='global'&&policy?.preset?.id!==selected?policy?.globalPlanPack:policy?.planPack
     const transport=object(features.transport)
-    const nativeTransport={...workingPreset?.profile.transport,
-      ...object({...object(workingPreset?.profile.configuration[workingPreset?.profile.id??'']),...features}.transport)}
+    const nativeTransport:Data=featurePreset?{...featurePreset.profile.transport,
+      ...object(Object.hasOwn(features,'transport')?features.transport:object(featurePreset.profile.configuration[featurePreset.profile.id]).transport)}:{}
     const nativeMode=String(workingPreset?.profile.transport.kind??'standard')
-    const unmapped=Object.keys(preset?.parameters??{}).filter(key=>!['temperature','openai_max_tokens'].includes(key))
+    const settings=scope==='global'?policy?.globalStorySettings??policy?.storySettings:policy?.storySettings
+    const originalFields=featurePreset?Object.keys(featurePreset.parameters):[]
+    const sourceSummary=React.useMemo(()=>showSelection&&preset?regexSourceSummary(preset):null,[showSelection,preset])
     const panel=(part:'selection'|'features'|'prompts')=>({
       role:idPrefix?'tabpanel':undefined,id:idPrefix?`${idPrefix}-panel-${part}`:undefined,
       'aria-labelledby':idPrefix?`${idPrefix}-tab-${part}`:undefined,
@@ -257,27 +451,54 @@ export function createCommunityPresetPanel({React,jsonFetch,toast}:CommunityPane
           :policy.local?'该对话已有独立社区预设设置。':'该对话继承全局社区预设。'),
         h('label',null,'社区预设选择',h('select',{className:'dsh-rp-input','aria-label':'社区预设选择',value:selected,
           disabled:working||!!draft,onChange:(event:ReactAPI.ChangeEvent<HTMLSelectElement>)=>{
-            setSelected(event.target.value);setChosenPlans([]);setPreview(null);setValues({});setImportStatus('')
+            setSelected(event.target.value);setChosenPlans([]);setPreview(null);setValues({});setImportStatus('');setIzumiLayout(false)
           }},
           h('option',{value:''},'停用社区预设'),policy.presets.map(item=>h('option',{key:item.id,value:item.id},`${item.name} · ${item.profile}`)))),
         h('div',{className:'dsh-rp-row'},button('应用社区预设',()=>void mutate({action:'select',selection:{
-          ...(current??{}),presetId:selected||null,...(selected!==current?.presetId?{prompts:{},contents:{},regexes:{},features:{}}:{}),
+          presetId:selected||null,applySampling:current?.applySampling??false,
+          ...selected===current?.presetId?{features:current.features,regexOrder:current.regexOrder}:{},
         } satisfies Partial<CommunitySelection>}),!!draft),
         scope==='conversation'&&button('社区预设沿用全局',()=>void mutate({action:'inherit'}),!!draft||!policy.local)),
+        scopedPreset&&h('div',{className:'dsh-rp-row'},
+          h('span',null,`正在使用　${scopedPreset.name}（${scope==='global'?'全局':policy.local?'对话覆盖':'继承全局'}）`),
+          button('导出当前生效副本',()=>void download('working'))),
+        scopedPreset&&h('p',{className:'dsh-rp-muted'},
+          '生效副本包含提示词和内嵌正则，已去除已知连接字段。不会附加聊天记录、独立正则库或宿主账号。分享前仍需检查第三方扩展内容。'),
         !policy.presets.length&&h('p',{className:'dsh-rp-preset-empty'},'预设库还是空的。先选择上方 JSON 文件，再在这里应用。'),
         preset&&h('div',null,
-          h('p',{className:'dsh-rp-muted'},`${preset.profile.id} · ${preset.prompts.length}条目 · ${preset.regexes.length}条正则 · 来源 ${preset.source.fileName}`),
-          h('div',{className:'dsh-rp-row'},button('导出社区预设',()=>void download()),
+          h('p',{className:'dsh-rp-muted'},`库中版本 · ${preset.prompts.length} 条提示 · ${preset.regexes.length} 条正则（${sourceSummary?.source}）`,
+            preset.source.fileName&&` · ${preset.source.fileName}`),
+          sourceSummary?.alternate&&h('div',{className:'dsh-rp-muted',style:{overflowWrap:'anywhere'}},
+            `库中版本采用原生正则，另保留 ${sourceSummary.alternate} 条 SPreset 规则。当前生效副本可能已有其他修改。`,
+            !!sourceSummary.onlyAlternate?.length&&h('details',null,
+              h('summary',null,`仅在 SPreset 中保留，未启用（${sourceSummary.onlyAlternate.length}）`),
+              h('ul',null,sourceSummary.onlyAlternate.map((label,index)=>h('li',{key:index},label)))),
+            sourceSummary.conflicts.length>0&&h('details',null,
+              h('summary',null,`同 ID 规则差异（${sourceSummary.conflicts.length}）`),
+              h('ul',null,sourceSummary.conflicts.map((item,index)=>h('li',{key:index},item))))),
+          h('p',{className:'dsh-rp-muted'},'导入原文和库中版本可能保留代理地址、密码或自定义请求头。对外分享前请检查文件。'),
+          h('div',{className:'dsh-rp-row'},
+            button(preset.source.rawTextOrigin==='text'?'下载导入原文':preset.source.rawTextOrigin==='object'?'下载导入对象（JSON）':'下载初始记录',
+              ()=>downloadCommunityText(preset.source.rawText,`${preset.name}-original.json`)),
+            button('导出库中版本',()=>void download('library')),
             button('复制社区预设',()=>void mutate({action:'copy',presetId:selected}),!!draft),
             view==='all'&&button('编辑预设库条目',edit,!!draft),
             button('删除社区预设',()=>void mutate({action:'delete',presetId:selected}),!!draft)))))),
-      h('div',panel('features'),showFeatures&&preset&&h('div',null,
+      h('div',panel('features'),showFeatures&&policy&&h('div',{className:'dsh-rp-preset-content'},
+          button('查看本分支最近一次主剧情请求',()=>void inspectLastRequest()),
+          h('p',{className:'dsh-rp-muted'},'这里显示本分支上次生成时的设置。切换预设或生效范围不会改变历史记录。'),
+          lastRequest===null&&h('p',{role:'status'},'本分支暂无可读取的主剧情请求记录。'),
+          lastRequest&&requestDetails(h,lastRequest)),
+        showFeatures&&preset&&h('div',null,
           h('p',{className:'dsh-rp-muted'},`作者身份 ${workingPreset!.profile.id} · Native 模式 ${nativeMode}`),
           !canConfigure&&h('p',{className:'dsh-rp-muted'},'当前仅查看该库条目。应用到所选范围后，可修改分组与生成设置。'),
           h('fieldset',{disabled:working||!!draft||!canConfigure},h('legend',null,'生成设置'),
             checkbox('应用预设采样参数',current?.applySampling??false,checked=>configure({applySampling:checked})),
-            h('p',{className:'dsh-rp-muted'},'可映射：temperature（温度）、openai_max_tokens（最大输出长度）。stop 等其余字段暂不映射。'),
-            unmapped.length>0&&h('details',null,h('summary',null,`保留但暂不映射的字段（${unmapped.length}）`),h('p',null,unmapped.join('、'))),
+            h('p',{className:'dsh-rp-muted'},'主剧情按当前渠道能力处理采样参数。openai_max_tokens 指输出上限。'),
+            canConfigure&&h('p',{className:'dsh-rp-muted'},current?.applySampling
+              ?`主剧情候选　${Object.entries(settings??{}).map(([key,value])=>key==='stop'?`停止串 ${list(value).length} 条`:`${key}=${value}`).join('、')||'无'}`
+              :'采样已关闭，沿用模型设置。'),
+            originalFields.length>0&&h('details',null,h('summary',null,`原始设置字段（${originalFields.length}）`),h('p',null,originalFields.join('、'))),
             (nativeMode==='kemini'||nativeMode==='reborn')&&checkbox('合成函数传输',transport.enabled as boolean??nativeTransport.enabled===true,
               enabled=>setFeature(['transport','enabled'],enabled)),
             nativeMode==='izumi'&&h('div',null,
@@ -312,18 +533,29 @@ export function createCommunityPresetPanel({React,jsonFetch,toast}:CommunityPane
                 h('option',{value:'squash_into_one'},'合并全部历史'),h('option',{value:'squash_nearby'},'合并相邻同角色'))))),
           !!profileGroups?.length&&h('fieldset',{disabled:working||!!draft||!canConfigure},h('legend',null,'预设原生控制'),profileGroups),
           workingPreset!.profile.actions.length>0&&h('ul',null,workingPreset!.profile.actions.map(action=>h('li',{key:action.id},`${action.id}：后续接入（${action.reason}）`))),
-          nativeMode==='izumi'&&h('fieldset',{disabled:working||!!draft||!canManagePlans},h('legend',null,'Izumi分层方案'),
-            !canManagePlans&&h('p',{className:'dsh-rp-muted'},'当前对话采用的预设与所选预设不同，分层方案暂不可编辑。'),
+          h('fieldset',{disabled:working||!!draft||!canManagePlans},h('legend',null,'分层方案 · Izumi V2'),
+            !canManagePlans&&h('p',{className:'dsh-rp-muted'},'应用所选预设后，可在这个范围中管理方案。'),
             h('label',null,'导入Izumi方案包',h('input',{type:'file',
               accept:'.json,application/json','aria-label':'导入Izumi方案包',
               onChange:(event:ReactAPI.ChangeEvent<HTMLInputElement>)=>{const file=event.target.files?.[0];event.target.value='';void importFile(file,true)}})),
-            h('p',{className:'dsh-rp-muted'},'导入仅保存方案与active记录；预览后显式应用。'),
+            h('p',{className:'dsh-rp-muted'},'导入只保存方案。先预览条目和正则的变化，再应用到当前范围。'),
+            scopedPreset?.profile.transport.kind!=='izumi'&&checkbox('按 Izumi 规则推断分区并联动正则',izumiLayout,
+              enabled=>{setIzumiLayout(enabled);setPreview(null)}),
             pack?.plans.map(plan=>checkbox(`${plan.name}（${plan.layer}${plan.section?'/'+plan.section:''}）`,chosenPlans.includes(plan.id),
               enabled=>{setChosenPlans(before=>enabled?[...before,plan.id]:before.filter(id=>id!==plan.id));setPreview(null)})),
-            button('预览所选方案',()=>void mutate({action:'preview-plans',presetId:selected,planIds:chosenPlans}),!chosenPlans.length),
-            preview&&h('div',{role:'status'},h('p',null,`将修改${preview.changed?.length??0}项；未解析${preview.unresolved?.length??0}项`),
-              h('ul',null,preview.changed?.map(change=>h('li',{key:change.identifier},`${change.name}：${change.before?'开':'关'} → ${change.after?'开':'关'}`))),
-              button('应用已预览方案',()=>void mutate({action:'apply-plans',presetId:selected,planIds:chosenPlans}))),
+            button('预览所选方案',()=>void mutate({action:'preview-plans',presetId:selected,planIds:chosenPlans,izumiLayout}),!chosenPlans.length),
+            preview&&h('div',{role:'status'},
+              h('p',null,`${scope==='global'?'全局':'当前对话'} · 提示条目 ${preview.changed.length} 项 · 正则 ${preview.regexes.length} 项 · 未解析${preview.unresolved.length}项`),
+              preview.unclassified>0&&h('p',null,`有 ${preview.unclassified} 条发送条目未声明分层。只有方案明确点名时才会改动这些条目。`),
+              preview.missingScopes.length>0&&h('p',null,'以下方案缺少对应层或子区，只会切换明确匹配的条目，不会执行严格清理。',
+                pack?.plans.filter(plan=>preview.missingScopes.includes(plan.id)).map(plan=>plan.name).join('、')),
+              h('ul',null,preview.changed.map(change=>h('li',{key:change.identifier},
+                `${change.name}（${change.identifier}）　${change.before?'开':'关'} → ${change.after?'开':'关'}`)),
+                preview.regexes.map(change=>h('li',{key:'regex-'+change.id},
+                  `正则 ${change.name}（${change.id}）　${change.before?'开':'关'} → ${change.after?'开':'关'}`)),
+                preview.unresolved.map((entry,index)=>h('li',{key:'missing-'+index},
+                  `未匹配　${entry.name??''} ${entry.id??''}（同名序号 ${entry.sameNameIndex+1}）`))),
+              button('应用已预览方案',()=>void mutate({action:'apply-plans',presetId:selected,planIds:chosenPlans,izumiLayout}))),
             input('方案名称',planName,setPlanName),
             h('label',null,'方案层',h('select',{'aria-label':'方案层',value:planLayer,
               onChange:(event:ReactAPI.ChangeEvent<HTMLSelectElement>)=>{setPlanLayer(event.target.value);setPlanSection('')}},
@@ -333,22 +565,26 @@ export function createCommunityPresetPanel({React,jsonFetch,toast}:CommunityPane
               h('option',{value:''},'整层'),(planLayer==='structure'?['plain','tail','armor']:planLayer==='function'?['plain','tucao','thinking']:['plain'])
                 .map(section=>h('option',{key:section,value:section},section)))),
             button('保存当前为方案',()=>void mutate({action:'save-plan',presetId:selected,name:planName,
-              layer:planLayer,section:planSection,strict:true}),!planName.trim()),
-            button('导出Izumi方案包',()=>void download(true),!pack)))),
+              layer:planLayer,section:planSection,strict:true,izumiLayout}),!planName.trim()),
+            button('导出Izumi方案包',()=>void download('plans'),!pack)))),
       h('div',panel('prompts'),showPrompts&&preset&&h('div',null,
           view!=='all'&&button('编辑预设库条目',edit,!!draft),
-          h('h4',null,`提示条目（${preset.prompts.length}）`),input('搜索提示条目',query,setQuery),
+          h('h4',null,`${!draft&&canConfigure?'当前副本':'库中版本'} · 提示条目（${draft?.prompts.length??workingPreset!.prompts.length}）`),
+          input('搜索提示条目',query,setQuery),
           checkbox('显示隐藏条目',showHidden,setShowHidden),
           draft&&h('div',null,input('社区预设名称',draft.name,name=>setDraft({...draft,name})),
-            h('p',{className:'dsh-rp-muted'},'预设库编辑影响所有引用它的对话。草稿仅在保存后写入。'),
-            button('保存预设库修改',()=>void mutate({action:'update',presetId:draft.presetId,name:draft.name,
-              prompts:draft.prompts.filter(prompt=>!prompt.readOnly&&!prompt.configurationOnly),order:draft.order},true)),
+            h('p',{className:'dsh-rp-muted'},'这里编辑库中版本。保存会保留当前工作副本，重新应用后才会替换它。'),
+            refreshedOrder&&h('div',{role:'alert',className:'dsh-rp-error'},
+              h('p',null,'预设库的发送顺序已更新。请采用最新顺序后重新排列。已编辑的正文会保留，草稿中的排序与移入移出操作会撤销。'),
+              button('采用最新顺序，保留条目编辑',resetOrder)),
+            button('保存预设库修改',saveDraft,!!refreshedOrder),
             button('取消预设库编辑',()=>setDraft(null))),
           h('div',{className:'dsh-rp-preset-prompts'},promptRows.map(prompt=>h('details',{key:prompt.identifier},
             h('summary',null,prompt.name,prompt.marker?' [标记]':'',prompt.unused?' [未使用]':'',prompt.hidden?' [隐藏]':'',prompt.readOnly?' [只读]':''),
             h('div',{className:'dsh-rp-row'},
               checkbox(`启用条目：${prompt.name}`,promptEnabled(prompt),
-                enabled=>togglePrompt(prompt,enabled),!!draft||!canConfigure||prompt.configurationOnly),
+                enabled=>draft?changePrompt(prompt.identifier,{enabled}):togglePrompt(prompt,enabled),
+                prompt.unused||prompt.configurationOnly||(draft?prompt.readOnly:!canConfigure)),
               checkbox('应用到后台任务',auxiliaryPrompts.includes(prompt.identifier),
                 enabled=>void mutate({action:'select-auxiliary',presetId:selected,promptId:prompt.identifier,enabled}),
                 !!draft||!canConfigure||!policy?.auxiliary||!isAuxiliaryCommunityPrompt(prompt),
@@ -359,20 +595,21 @@ export function createCommunityPresetPanel({React,jsonFetch,toast}:CommunityPane
                 onChange:(event:ReactAPI.ChangeEvent<HTMLSelectElement>)=>changePrompt(prompt.identifier,
                   {role:event.target.value as CommunityPresetPrompt['role']})},
                 ['system','user','assistant'].map(role=>h('option',{key:role,value:role},role)))),
-              input(`插入位置：${prompt.identifier}`,String(prompt.injectionPosition),
-                value=>changePrompt(prompt.identifier,{injectionPosition:Number(value)}),'number',prompt.readOnly||prompt.configurationOnly),
-              input(`深度：${prompt.identifier}`,String(prompt.injectionDepth),
+              positionFields(prompt),
+              prompt.injectionPosition!==2&&input(`深度：${prompt.identifier}`,String(prompt.injectionDepth),
                 value=>changePrompt(prompt.identifier,{injectionDepth:Number(value)}),'number',prompt.readOnly||prompt.configurationOnly),
-              input(`优先级：${prompt.identifier}`,String(prompt.injectionOrder),
+              prompt.injectionPosition!==2&&input(`优先级：${prompt.identifier}`,String(prompt.injectionOrder),
                 value=>changePrompt(prompt.identifier,{injectionOrder:Number(value)}),'number',prompt.readOnly||prompt.configurationOnly),
               button(`上移条目：${prompt.name}`,()=>movePrompt(prompt.identifier,-1),prompt.readOnly||draft.order.indexOf(prompt.identifier)<=0),
               button(`下移条目：${prompt.name}`,()=>movePrompt(prompt.identifier,1),prompt.readOnly||draft.order.indexOf(prompt.identifier)<0
                 ||draft.order.indexOf(prompt.identifier)===draft.order.length-1),
               !draft.order.includes(prompt.identifier)&&button(`加入发送顺序：${prompt.name}`,()=>setDraft({...draft,
-                order:[...draft.order,prompt.identifier],prompts:draft.prompts.map(item=>item.identifier===prompt.identifier?{...item,unused:false}:item)})),
+                order:[prompt.identifier,...draft.order],prompts:draft.prompts.map(item=>item.identifier===prompt.identifier
+                  ?{...item,unused:false,enabled:false}:item)}),prompt.readOnly||prompt.configurationOnly),
               draft.order.includes(prompt.identifier)&&button(`移出发送顺序：${prompt.name}`,()=>setDraft({...draft,
                 order:draft.order.filter(id=>id!==prompt.identifier),
-                prompts:draft.prompts.map(item=>item.identifier===prompt.identifier?{...item,unused:true}:item)}))),
+                prompts:draft.prompts.map(item=>item.identifier===prompt.identifier?{...item,unused:true}:item)}),
+                prompt.readOnly||prompt.configurationOnly)),
             h('textarea',{className:'dsh-rp-input','aria-label':`内容：${prompt.identifier}`,value:prompt.content,
               readOnly:!draft||prompt.readOnly||prompt.configurationOnly,disabled:working,style:{width:'100%',minHeight:120},
               onChange:(event:ReactAPI.ChangeEvent<HTMLTextAreaElement>)=>draft&&changePrompt(prompt.identifier,{content:event.target.value})})))))))

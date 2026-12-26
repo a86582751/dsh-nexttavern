@@ -605,6 +605,7 @@ export function apply(ctx: ClientContext) {
             const detail = (event as CustomEvent).detail;
             if (detail?.sessionId && detail.sessionId !== sessionId) return;
             if (detail?.action === 'configure-story-model') setTab('models')
+            else if (detail?.action === 'configure-community-preset') setTab('presets')
             else if (detail?.action === 'configure-adaptation-model') setTab('card-adaptation')
             else if (detail?.action === 'configure-ruby-analysis') setTab('ruby-analysis')
           }
@@ -814,6 +815,7 @@ export function apply(ctx: ClientContext) {
       const detail = (event as CustomEvent).detail;
       if (detail?.forwarded || !detail?.sessionId) return;
       const requestedTab=detail.action==='configure-story-model'?'models'
+        :detail.action==='configure-community-preset'?'presets'
         :detail.action==='configure-adaptation-model'?'card-adaptation'
           :detail.action==='configure-ruby-analysis'?'ruby-analysis':null;
       if(!requestedTab)return;
