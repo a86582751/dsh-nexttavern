@@ -95,6 +95,11 @@ for(const failure of [
   {protocolFailure:{code:'REQUEST_MATERIAL_ROLE_POSITION_REJECTED',requestDispatched:true,recovery:'clean-worldline',
     reason:'System messages must be first'}},
   {incompleteTurnRecovery:{code:'INPUT_COMPLETION_TURN_NOT_COMPLETED',attemptId:'partial-input'}},
+  {presetFailure:{code:'COMMUNITY_PRESET_STOP_UNSUPPORTED',requestDispatched:false},pendingPlayer:{text:'Player action'}},
+  {inputFailure:{code:'PROMPT_TRANSFORM_LIMIT',requestDispatched:false},stage:'paused',
+    pendingPlayer:{messageId:'unsent-player',text:'Keep my original action.\nSecond line.',attachmentCount:1}},
+  {inputFailure:{code:'TEMPLATE_PARENT_TIMEOUT',requestDispatched:false},stage:'paused',
+    pendingPlayer:{messageId:'template-player',text:'A fresh start.',attachmentCount:0}},
 ]){
   const closeDependencies=installSchemaTestDependencies()
   let createActivityComponents
@@ -116,18 +121,53 @@ for(const failure of [
   const state=[],effects=[]
   let hook=0
   const React={createElement:(type,props,...children)=>({type,props,children}),useEffect:effect=>effects.push(effect),
+    useRef:current=>({current}),useCallback:callback=>callback,useSyncExternalStore:(_subscribe,read)=>read(),
     useState:value=>{const index=hook++;if(!(index in state))state[index]=value
       return [state[index],next=>{state[index]=typeof next==='function'?next(state[index]):next}]}}
-  const {ActivityBanner}=createActivityComponents({React,isRoleplaySession:()=>true,peekState:()=>null,
+  const activity={sessionId:'source',running:false,...failure}
+  const {ActivityBanner,DeferredPlayerInput}=createActivityComponents({React,isRoleplaySession:()=>true,peekState:()=>({activity}),
     prepareCleanWorldline:h.controller.prepareCleanWorldline,
     readCleanWorldline:h.controller.readCleanWorldline,
     openPreparedWorldline:h.controller.openSessionPreservingView})
-  const render=()=>{
+  const renderBanner=()=>{
     hook=0
-    const banner=ActivityBanner({activity:{sessionId:'source',running:false,...failure}})
-    return banner.children.find(node=>node?.props?.className==='rp-protocol-failure-actions').children
+    return ActivityBanner({activity})
   }
-  const button=(label)=>render().find(node=>node?.type==='button'&&node.children.includes(label))
+  const button=label=>renderBanner().children.find(node=>node?.props?.className==='rp-protocol-failure-actions').children
+    .find(node=>node?.type==='button'&&node.children.includes(label))
+  if(failure.inputFailure) {
+    const banner=renderBanner(),inline=DeferredPlayerInput({sessionId:'source'})
+    assert.equal(banner.props.role,'alert')
+    if(failure.inputFailure.code==='TEMPLATE_PARENT_TIMEOUT'){
+      assert.match(JSON.stringify(banner),/主剧情准备失败.*本轮主剧情请求尚未发出.*TEMPLATE_PARENT_TIMEOUT/)
+      assert.equal(button('打开预设'),undefined)
+    }else assert.match(JSON.stringify(banner),/提示词处理超出限制.*本轮主剧情请求尚未发出.*PROMPT_TRANSFORM_LIMIT.*添加附件/)
+    assert.ok(inline.children.some(node=>node?.type===ActivityBanner),'ordinary chat also mounts the refusal banner')
+    const bubble=inline.children.find(node=>node?.props?.className==='rp-pending-player')
+    assert.equal(bubble.children[0].children[0],failure.pendingPlayer.text)
+    assert.equal(button('切换主模型渠道'),undefined)
+    assert.equal(button('准备干净世界线'),undefined)
+    const copied=[],previous=Object.getOwnPropertyDescriptor(globalThis,'navigator')
+    Object.defineProperty(globalThis,'navigator',{configurable:true,value:{clipboard:{writeText:async text=>copied.push(text)}}})
+    try {await button('复制保留的文字输入').props.onClick()}
+    finally {
+      if(previous)Object.defineProperty(globalThis,'navigator',previous)
+      else Reflect.deleteProperty(globalThis,'navigator')
+    }
+    assert.deepEqual(copied,[failure.pendingPlayer.text])
+    for(const effect of effects)effect()
+    assert.equal(h.calls.length,0,'the alert and copy action neither create a branch nor resend')
+    continue
+  }
+  if(failure.presetFailure) {
+    assert.ok(button('打开预设'))
+    assert.ok(button('切换主模型渠道'))
+    assert.ok(button('复制保留的文字输入'))
+    assert.equal(button('准备干净世界线'),undefined)
+    for(const effect of effects)effect()
+    assert.equal(h.calls.length,0,'a local preset refusal never creates a new branch or resends input')
+    continue
+  }
   assert.equal(Boolean(button('切换主模型渠道')),Boolean(failure.protocolFailure))
   assert.equal(button('切换到新世界线'),undefined)
   await button('准备干净世界线').props.onClick()

@@ -9,7 +9,7 @@ export { createAuthorRuntime } from './author-runtime.js';
 import type * as ReactAPI from 'react';
 import type { createMessageActionComponents } from './message-actions.js';
 import type { StateChangeListener, StateReply } from './state-store.js';
-import type { ActivityState, ActivityComponents } from './activity-view.js';
+import { turnRecovery, type ActivityState, type ActivityComponents } from './activity-view.js';
 import { normalizeConversationNodes, readerNodeSeq, readerMessageId, readerText, readerTime, usageTokens, formatReaderTime } from './reader-model.js';
 import { scopeReaderCss, READER_BASE_CSS,renderReaderNarrative } from './reader-rendering.js';
 import {createAuthorBrowserSession,createReaderAuthorBrowserTransport,createReaderDisplayTransport,
@@ -315,6 +315,7 @@ React,
         const submissionId = historySnapshot?.pendingSubmissions?.findLast(item => item.placement !== 'queued')?.requestId;
         const nativeBusy = Boolean(submissionId || historySnapshot?.running);
         const activity = useTavernActivity(eligible ? sessionId : null, state?.activity, nativeBusy);
+        const recoveryState = turnRecovery(activity, nativeBusy);
         const [beautyRevision, refreshBeauty] = React.useState(0);
         const [communityReload,reloadCommunity]=React.useState(0);
         const [readerCompilationReload,reloadReaderCompilation]=React.useState(0);
@@ -500,14 +501,18 @@ React,
                 tailOffset.current = null;
             };
         }, [sessionId, state?.sessionId, state?.preset]);
-        React.useLayoutEffect(() => {
+        const followTail = () => {
             const scroller = scrollRef.current;
-            if (!submissionId || !scroller) return;
+            if (!scroller) return;
             historyAnchorRef.current = null;
-            setReaderStart(null);
             followingTail.current = true;
             scroller.scrollTop = scroller.scrollHeight;
             tailOffset.current = scroller.scrollTop;
+        };
+        React.useLayoutEffect(() => {
+            if (!submissionId) return;
+            setReaderStart(null);
+            followTail();
         }, [sessionId, state?.sessionId, submissionId]);
         // Paging can outlive a view switch, so retain its exact Session through
         // the native pager's completion. Rendering belongs to the slot owner.
@@ -1324,6 +1329,14 @@ React,
             },
 
             React.createElement('style', null, scopedCss + ACTIVITY_CSS),
+            recoveryState?.visible ? React.createElement('div', {className: 'rp-reader-history rp-protocol-failure-actions'},
+                React.createElement('button', {
+                    type: 'button', className: 'dsh-rp-btn', onClick: () => {
+                        // Feedback belongs to every page. Keep the selected history window.
+                        followTail();
+                        feedbackRef.current?.focus({preventScroll: true});
+                    },
+                }, '前往恢复操作')) : null,
             !hasReaderState && !loadError ? React.createElement('div', {className:'rp-reader-empty'}, '正在加载阅读视图…') : null,
             browserStatus.kind === 'pending' && browserStatus.pending?.state === 'unknown' && !readerDocumentStatus.numerical
                 ? React.createElement('div', {className: 'rp-reader-empty', role: 'status'},
@@ -1462,9 +1475,9 @@ React,
                     key: `${part.kind}:${part.seq ?? index}:${part.messageId ?? ''}`,
                 })))),
 
-            React.createElement('div', {className:'rp-reader-feedback',ref:feedbackRef},
+            React.createElement('div', {className:'rp-reader-feedback',ref:feedbackRef,tabIndex:recoveryState?.visible?-1:undefined},
                 pendingPlayerBubble(activity, nodes),
-                React.createElement(ActivityBanner, {activity, awaitingActivity:nativeBusy}))
+                React.createElement(ActivityBanner, {activity, awaitingActivity:nativeBusy, recoveryState}))
 
         );
     }

@@ -113,6 +113,7 @@ export interface ForkPreparationOperation {
   carryOpeningChat?:true
 }
 export interface BranchRecord extends Partial<ForkGroup> {
+  kind?:ForkOperation['kind']
   childSessionId?: string
   sessionId?: string
   sourceRecordSessionId?: string

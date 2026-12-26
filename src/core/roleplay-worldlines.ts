@@ -117,6 +117,19 @@ export function createRoleplayWorldlines(deps: WorldlineDependencies) {
     return null
   }
 
+  /** A regenerated answer owns only the registered child submission. Later
+   * turns in that child are ordinary generations, even for identical text. */
+  function isRegenerationRequest(sessionId:string,requestId?:string,openingId?:string):boolean {
+    if(openingId) return T.branch.get(forkOperationKey(openingId))?.kind==='opening-regenerate'
+    if(!requestId)return false
+    for(const [,pending] of T.branch.entriesPrefix?.(keyOf(sessionId,'fork-pending-'))??[]) {
+      if(!pending||pending.requestId!==requestId)continue
+      const operation=T.branch.get(forkOperationKey(pending.operationId))
+      if(operation?.childSessionId===sessionId&&operation.kind==='regenerate')return true
+    }
+    return false
+  }
+
   function requestUserEvent(session: ReadBranchSession, requestId: unknown) {
     if (typeof requestId !== 'string' || !requestId) return null
     return surfaceEvents(session).findLast((event) =>
@@ -1332,6 +1345,7 @@ export function createRoleplayWorldlines(deps: WorldlineDependencies) {
     bootstrapChildBranch,
     registerRecoveryFork,
     registerNativeFork,
+    isRegenerationRequest,
     forkAnchorLockKey,
     requestUserEvent,
     forkPendingKey,

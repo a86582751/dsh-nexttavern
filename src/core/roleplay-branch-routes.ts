@@ -214,6 +214,12 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     return {childSessionId:created.sessionId,...includeConversations?{conversations:catalog.snapshot()}:{}}
   }
   type RecoveryDiagnostic=CleanBranchInspection['diagnostic']|null
+  function completedBeforeFailure(events:ReturnType<typeof eventsOf>,diagnostic:RecoveryDiagnostic) {
+    // A provider can stop before the Story has settled. A fork must exclude
+    // the failed turn itself, even if its Native turn/end says completed.
+    const before=diagnostic?.status==='unknown'?diagnostic.startSeq:undefined
+    return events.findLast(event=>isCompletedTurnEnd(event)&&(before===undefined||event.seq<before))
+  }
   async function captureCleanInspection(sessionId:string,observeDiagnostic?:(diagnostic:RecoveryDiagnostic)=>void) {
     const source=await resolveRoleplaySession(sessionId),catalog=ctx.get('tavernConversations')
     if(!source||!catalog)throw Error('CLEAN_BRANCH_SOURCE_UNAVAILABLE')
@@ -228,7 +234,7 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     if(!diagnostic||diagnostic.sourceKind!=='story'||!['unknown','stopped'].includes(diagnostic.status)
       ||diagnostic.stop?.code==='INPUT_PROVIDER_FAILED')
       throw Error('CLEAN_BRANCH_FAILED_INPUT_REQUIRED')
-    const events=eventsOf(source),completed=events.findLast(isCompletedTurnEnd)
+    const events=eventsOf(source),completed=completedBeforeFailure(events,diagnostic)
     if(!completed)throw Error('CLEAN_BRANCH_COMPLETED_BOUNDARY_MISSING')
     const sourceRead=deps.captureCleanBranchSource(source),model=cloneBranchRecord(deps.readMainModelSelection(source)),
       nativeThroughSeq=Number(events.at(-1)?.seq),completedTurnEndSha256=recordSha256(completed),
@@ -268,9 +274,9 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
       if(!['CLEAN_BRANCH_SOURCE_UNAVAILABLE','CLEAN_BRANCH_MAIN_NOT_IDLE','CLEAN_BRANCH_OWNERS_UNAVAILABLE',
         'CLEAN_BRANCH_FAILED_INPUT_REQUIRED','CLEAN_BRANCH_COMPLETED_BOUNDARY_MISSING'].includes(reason))throw error
       assertStoryBranchActive(source)
-      const completed=eventsOf(source).findLast(isCompletedTurnEnd)
-      return {ok:true,branchId:source.id,canPrepare:false,reason,operationId:null,revision:null,
-        diagnostic:diagnostic===undefined?deps.readInputRecoveryDiagnostic?.(source.id)??null:diagnostic,
+      if(diagnostic===undefined)diagnostic=deps.readInputRecoveryDiagnostic?.(source.id)??null
+      const completed=completedBeforeFailure(eventsOf(source),diagnostic)
+      return {ok:true,branchId:source.id,canPrepare:false,reason,operationId:null,revision:null,diagnostic,
         completedBoundary:completed?{turn:completed.data?.turn??null,turnEndSeq:completed.seq}:null,
         model:deps.readMainModelSelection?.(source)??null}
     }

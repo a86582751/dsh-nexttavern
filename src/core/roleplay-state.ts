@@ -157,30 +157,39 @@ export function createRoleplayState({ctx,T,inputState,awaitImportBarrier,ensureB
   const readActivity=(session:StateSession)=>{
     const activity={...readRoleplayActivity(session,T.branch.get(preparationRecordKey(session.id)) as StatePreparation,tavernTasks.activity(session)),
       extensionFailures:extensionFailures?.(session)??[]}
-    if(activity.running||!['aborted','error'].includes(activity.ending??''))return activity
+    // An older turn can close at the provider with no Story to settle.
+    // Only that case needs the same point lookup as an interrupted turn.
+    const missingStory=activity.ending==='completed'&&activity.storySeq===null
+    if(activity.running||!missingStory&&!['aborted','error'].includes(activity.ending??''))return activity
     const events=eventsOf(session),link=activity.turnStartSeq===null?undefined:
       events[activity.turnStartSeq]?.data?.nativeInputLink as NativeInputLinkV1|undefined
     if(!link)return activity
     const diagnostic=readInputDiagnostic?.(session.id,link.refs)
     if(diagnostic?.sourceKind!=='story'||!['unknown','stopped'].includes(diagnostic.status))return activity
-    const code=diagnostic?.stop?.code
+    const code=diagnostic.stop?.code
+    const incompleteTurn=diagnostic.completedWorkRequired&&diagnostic.status==='unknown'
+      &&(missingStory||activity.ending==='error'&&code==='INPUT_COMPLETION_TURN_NOT_COMPLETED')
+    if(missingStory&&!incompleteTurn)return activity
     const readerRequired=code==='BROWSER_GENERATION_READER_REQUIRED'
+    const presetRefusal=code==='COMMUNITY_PRESET_STOP_UNSUPPORTED'
+    const inputFailure=activity.inputRefusedBeforeStep&&code
     const extension=code?.startsWith('TEMPLATE_')||code?.startsWith('LORE_')?'ejs'
       :code?.startsWith('SCHEMA_')||code?.startsWith('MVU_')?'mvu'
       :code?.startsWith('RUBY_')?'ruby'
       :code?.startsWith('AUTHOR_')||code?.startsWith('BROWSER_')?'author-script':undefined
-    if(extension&&!readerRequired) {
-      return {...activity,extensionFailures:[...activity.extensionFailures,{
+    if(extension&&!readerRequired&&!incompleteTurn) {
+      activity.extensionFailures=[...activity.extensionFailures,{
         schemaVersion:1,sessionId:session.id,id:`${diagnostic.preparationId}:${diagnostic.attemptGeneration}:${code}`,
         extension,code:code!,phase:'input-preparation',sourceRevision:diagnostic.sourceSha256,
         impact:'story-paused',
-      }]}
+      }]
+      // Keep the extension diagnostic and the original inbox input together.
+      // Only a refusal before the first step proves the input was never sent.
+      if(!inputFailure)return activity
     }
     // Only a captured provider rejection offers the channel-switch card.
     const providerFailure=activity.providerRoleRejection
-    const incompleteTurn=activity.ending==='error'&&diagnostic.completedWorkRequired
-      &&diagnostic.status==='unknown'&&code==='INPUT_COMPLETION_TURN_NOT_COMPLETED'
-    if(!readerRequired&&!providerFailure&&!incompleteTurn)return activity
+    if(!readerRequired&&!presetRefusal&&!providerFailure&&!incompleteTurn&&!inputFailure)return activity
     // These refs already belong to the current refused work. Read only their
     // exact inbox insertions: a before-first-step refusal has no user/message.
     const messages=link.refs.flatMap(ref=>{
@@ -193,10 +202,13 @@ export function createRoleplayState({ctx,T,inputState,awaitImportBarrier,ensureB
         .filter(block=>block.type==='image'||block.type==='file').length,0),
       time:events[link.refs[0]!.insertSeq]?.time}:activity.pendingPlayer
     if(readerRequired)return {...activity,stage:'paused',pendingPlayer,readerRequired:true}
+    if(presetRefusal)return {...activity,stage:'paused',pendingPlayer,presetFailure:{code,requestDispatched:false}}
+    if(inputFailure)return {...activity,stage:'paused',pendingPlayer,inputFailure:{code:inputFailure,requestDispatched:false}}
     const attemptId=`${diagnostic.preparationId}:${diagnostic.attemptGeneration}`
     if(providerFailure)return {...activity,stage:'paused',pendingPlayer,
       protocolFailure:{...providerFailure,requestDispatched:true,recovery:'clean-worldline',attemptId}}
-    return {...activity,stage:'paused',pendingPlayer,incompleteTurnRecovery:{code,attemptId}}
+    return {...activity,stage:'paused',pendingPlayer,
+      incompleteTurnRecovery:{code:code??'INPUT_COMPLETION_TURN_NOT_COMPLETED',attemptId}}
   }
   const readRoleplayState = async (session: StateSession, view: 'full' | 'display' = 'full') => {
     await awaitImportBarrier(session.id)

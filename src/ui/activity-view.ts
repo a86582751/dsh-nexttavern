@@ -34,6 +34,9 @@ export interface ActivityState extends Record<string, unknown> {
   backgroundJobs?: unknown
   pendingPlayer?: unknown
   readerRequired?: boolean
+  emptyStory?:boolean
+  presetFailure?: {code:'COMMUNITY_PRESET_STOP_UNSUPPORTED';requestDispatched:false}
+  inputFailure?: {code:string;requestDispatched:false}
   protocolFailure?: {code:string;requestDispatched:boolean;recovery:string;reason?:string;attemptId?:string}
   incompleteTurnRecovery?: {code:string;attemptId:string}
   extensionFailures?:readonly RoleplayExtensionFailureV1[]
@@ -164,12 +167,26 @@ export interface ActivityComponentDependencies {
   readCleanWorldline?(sessionId:string):Promise<{childSessionId?:string;error?:string}|null>
   openPreparedWorldline?(childSessionId:string,sourceSessionId:string):Promise<void>
   invalidateState?(sessionId: string, scope: StateInvalidationScope, cause: 'activity'): void
-  replaceActivityFailures?(sessionId:string,failures:readonly RoleplayExtensionFailureV1[]):void
+  replaceActivityFailures?(sessionId:string,failures:readonly RoleplayExtensionFailureV1[],inlineCode?:string):void
+}
+
+/** Reader's jump control and the failure card share the same activity decision.
+ * Only the card reads or prepares the child worldline. */
+export function turnRecovery(activity?:ActivityState|null,awaitingActivity=false) {
+  if(typeof activity?.sessionId!=='string'||activity.running)return null
+  const protocol=activity.protocolFailure
+  const failure=protocol?.requestDispatched&&protocol.recovery==='clean-worldline'?protocol:null
+  const recovery=failure??activity.incompleteTurnRecovery
+  // A queued input cannot start while the preceding Story is unsettled.
+  const blocked=activity.ending==='completed'&&!!activity.incompleteTurnRecovery
+  return recovery?{sessionId:activity.sessionId,failure,recovery,
+    visible:(blocked||!awaitingActivity)&&!activity.presetFailure&&!activity.inputFailure&&!activity.readerRequired}:null
 }
 
 export interface ActivityComponents {
   useTavernActivity: (sessionId: string | null | undefined, seed?: ActivityState | null, nativeBusy?: boolean) => ActivityState | null
-  ActivityBanner: (props: { activity?: ActivityState | null; awaitingActivity?: boolean; openReader?():void }) => ReactAPI.ReactNode
+  ActivityBanner: (props: { activity?: ActivityState | null; awaitingActivity?: boolean
+    recoveryState?:ReturnType<typeof turnRecovery>; openReader?():void }) => ReactAPI.ReactNode
   BackgroundNotesBanner: (props: { activity?: ActivityState | null; sessionId?: string | null }) => ReactAPI.ReactNode
   pendingPlayerBubble: (activity?: ActivityState | null, nodes?: readonly ChatNode[], hasNativePending?: boolean) => ReactAPI.ReactNode
   DeferredPlayerInput: (props: DeferredPlayerProps) => ReactAPI.ReactNode
@@ -208,7 +225,7 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
       current = data
       updatePace(false)
       if (scope) invalidateState?.(sessionId, scope, 'activity')
-      replaceActivityFailures?.(sessionId, data.extensionFailures ?? [])
+      replaceActivityFailures?.(sessionId, data.extensionFailures ?? [], data.inputFailure?.code)
       for (const notify of listeners.keys()) notify()
     }
     function updatePace(nativeChange: boolean) {
@@ -260,7 +277,9 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
     return activity ?? initial
   }
 
-  const ActivityBanner:ActivityComponents['ActivityBanner'] = ({ activity, awaitingActivity, openReader }) => {
+  const ActivityBanner:ActivityComponents['ActivityBanner'] = ({
+    activity, awaitingActivity, openReader, recoveryState=turnRecovery(activity,awaitingActivity),
+  }) => {
     const [now, setNow] = React.useState(Date.now())
     const [copyResult, setCopyResult] = React.useState('')
     const [preparation, setPreparation] = React.useState<{
@@ -280,11 +299,8 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
       catch {setCopyResult('复制失败，请手动复制上方保留的输入')}
     }
     const copyButton=pending?.text?React.createElement('button',{type:'button',className:'dsh-rp-btn',onClick:copy},'复制保留的文字输入'):null
-    const protocolFailure=activity?.protocolFailure
-    const failure=protocolFailure?.requestDispatched&&protocolFailure.recovery==='clean-worldline'?protocolFailure:null
-    const recovery=failure??activity?.incompleteTurnRecovery
-    const recoverySession=recovery&&typeof activity?.sessionId==='string'&&!activity.running?activity.sessionId:null
-    const key=`${recoverySession}:${recovery?.attemptId??pending?.messageId??''}`
+    const recoverySession=recoveryState?.sessionId
+    const key=`${recoverySession}:${recoveryState?.recovery.attemptId??pending?.messageId??''}`
     React.useEffect(()=>{
       if(!recoverySession||!readCleanWorldline)return
       let cancelled=false
@@ -294,6 +310,31 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
       }).catch(()=>{})
       return ()=>{cancelled=true}
     },[recoverySession,key])
+    const configure=(action:string)=>window.dispatchEvent(new CustomEvent('dsh-roleplay-needs-config',{
+      detail:{sessionId:activity?.sessionId,action},
+    }))
+    const refusal=activity?.presetFailure??activity?.inputFailure
+    if(refusal&&!activity?.running&&!awaitingActivity) {
+      const stop=!!activity?.presetFailure,limit=refusal.code==='PROMPT_TRANSFORM_LIMIT'
+      let title='主剧情准备失败',detail='本轮主剧情请求尚未发出。请先保留输入，解决问题后再手动发送。'
+      if(stop){
+        title='当前渠道不支持预设指定的停止串'
+        detail='本轮主剧情请求尚未发出。可以切换渠道，或在预设中关闭“应用预设采样参数”，再手动发送。'
+      }else if(limit){
+        title='提示词处理超出限制'
+        detail='本轮主剧情请求尚未发出。请检查预设和角色卡中的正则替换，或缩短输入后手动重发。'
+      }
+      return React.createElement('div',{className:'rp-activity rp-protocol-failure',role:'alert'},
+        React.createElement('strong',null,title),React.createElement('p',null,detail),
+        stop?null:React.createElement('small',null,'错误码 '+refusal.code),
+        pending?.attachmentCount?React.createElement('p',null,'请在重新发送前添加附件。'):null,
+        React.createElement('div',{className:'rp-protocol-failure-actions'},
+          stop||limit?React.createElement('button',{type:'button',className:'dsh-rp-btn',
+            onClick:()=>configure('configure-community-preset')},'打开预设'):null,
+          stop?React.createElement('button',{type:'button',className:'dsh-rp-btn',
+            onClick:()=>configure('configure-story-model')},'切换主模型渠道'):null,copyButton),
+        copyResult?React.createElement('small',{role:'status'},copyResult):null)
+    }
     if(activity?.readerRequired&&!activity.running&&!awaitingActivity) {
       return React.createElement('div',{className:'rp-activity rp-protocol-failure',role:'status'},
         React.createElement('strong',null,'请在酒馆继续剧情'),
@@ -305,11 +346,9 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
           copyButton),
         copyResult?React.createElement('small',{role:'status'},copyResult):null)
     }
-    if(recoverySession&&recovery&&!awaitingActivity) {
-      const configure=(action:string)=>window.dispatchEvent(new CustomEvent('dsh-roleplay-needs-config',{
-        detail:{sessionId:recoverySession,action},
-      }))
-      const sessionId=recoverySession,current=preparation?.key===key?preparation:null
+    if(recoveryState?.visible) {
+      const {sessionId,failure,recovery}=recoveryState
+      const current=preparation?.key===key?preparation:null
       const prepared=Boolean(current?.childSessionId)
       const protocolNextStep=prepared
         ?'切换后可粘贴保留的文字并发送，附件需重新添加。'
@@ -328,7 +367,8 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
       return React.createElement('div',{className:'rp-activity rp-protocol-failure',role:'alert'},
         React.createElement('strong',null,failure
           ?'上次使用的渠道拒绝了剧情所需的消息角色或插入位置。'
-          :'上一回合未完整结束'),
+          :activity?.ending==='completed'?'上一回合没有生成可用的剧情正文':'上一回合未完整结束'),
+        !failure?React.createElement('p',null,'如果还有排队的输入，它们会留在原世界线，不会自动发到新世界线。'):null,
         failure?.reason?React.createElement('p',null,failure.reason):null,
         React.createElement('p',null,failure
           ?'输入和原世界线已保留。切换渠道后可以手动继续。'
@@ -363,6 +403,11 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
         copyResult?React.createElement('small',{role:'status'},copyResult):null,
         React.createElement('small',null,recovery.code))
     }
+    if(activity?.emptyStory&&!activity.running&&!awaitingActivity) {
+      return React.createElement('div',{className:'rp-activity rp-protocol-failure',role:'alert'},
+        React.createElement('strong',null,'模型只返回了推理内容，没有生成剧情正文。'),
+        React.createElement('p',null,'你可以在上一条输入旁点击「恢复失败轮次并生成 Agent 回复」，也可以直接发送下一条消息。'))
+    }
     const waiting = awaitingActivity && !activity?.running
     const value = waiting ? { text: '正在准备剧情…', label: '已提交输入', seconds: null }
       : tavernActivityPresentation(activity, now)
@@ -394,9 +439,11 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
     const pending = activityOf(activity)?.pendingPlayer
     const pendingRecord = isRecord(pending) ? pending as PendingPlayer : null
     if (!pendingRecord || hasNativePending || nodes.some(node => node.kind === 'user' && readerMessageId(node) === pendingRecord.messageId)) return null
+    const manual=activity?.inputFailure||activity?.presetFailure
+    const status=activity?.stage==='paused'?'消息已保留 · 等待继续':'已发送 · 正在准备场景'
     return React.createElement('div', { className: 'rp-pending-player', 'data-roleplay-pending-player': pendingRecord.messageId },
-      React.createElement('div', null, pendingRecord.text || '已发送附件'),
-      React.createElement('small', null, activity?.stage === 'paused' ? '消息已保留 · 等待继续' : '已发送 · 正在准备场景'))
+      React.createElement('div', null, pendingRecord.text || (manual?'附件需重新添加':'已发送附件')),
+      React.createElement('small', null, manual?'请手动重新发送':status))
   }
 
   function DeferredPlayerInput(props: DeferredPlayerProps): ReactAPI.ReactNode {
@@ -408,8 +455,9 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
       : []
     return React.createElement(React.Fragment, null, React.createElement('style', null, ACTIVITY_CSS),
       pendingPlayerBubble(activity, nodes, props.hasNativePending),
-      activity?.protocolFailure||activity?.incompleteTurnRecovery||activity?.readerRequired?React.createElement(ActivityBanner,{activity,
-        openReader:props.openView?()=>props.openView?.('roleplay-reader', {kind: 'author-source'}):undefined}):null)
+      activity?.protocolFailure||activity?.incompleteTurnRecovery||activity?.readerRequired||activity?.presetFailure||activity?.inputFailure
+        ?React.createElement(ActivityBanner,{activity,
+          openReader:props.openView?()=>props.openView?.('roleplay-reader', {kind: 'author-source'}):undefined}):null)
   }
 
   return { useTavernActivity, ActivityBanner, BackgroundNotesBanner, pendingPlayerBubble, DeferredPlayerInput }

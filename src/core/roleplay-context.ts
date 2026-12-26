@@ -234,13 +234,20 @@ export function readRoleplayActivity(session: ContextSession,preparation: Contex
   const storyStep=running&&!end&&stage==='story'&&phase?.data?.source?.stage==='story'&&typeof stepNumber==='number'&&Number.isSafeInteger(stepNumber)?stepNumber:null
   const proofBody=proof ? events[proof.data!.source!.storySeq as number] : undefined
   const provenSeq=proofBody?.type==='assistant/message'&&proofBody.data?.turn===turn&&visibleNodes.has(proofBody.seq)?proofBody.seq:null
-  const error=end?.data?.reason?.kind==='error'?end.data.reason.error:undefined
+  const reason=end?.data?.reason
+  const error=reason?.kind==='error'?reason.error:undefined
+  // The same hook can also abort a later step. Only a turn with no step
+  // start can report that its initial Story request was never dispatched.
+  const cause=reason?.kind==='aborted'?(reason as {kind:'aborted';reason?:{kind:string;reason?:string}}).reason:undefined
+  const inputRefusedBeforeStep=!step&&cause?.kind==='hook'&&cause.reason==='native-input-admission-before-message'
   const providerRoleRejection=error?.code==='REQUEST_MATERIAL_ROLE_POSITION_REJECTED'
     ?{code:error.code,reason:error.message?.slice(0,400)??null}:undefined
   const startedAt=timestamp(start?.time)
   return {schemaVersion:1,sessionId:session.id,turn,turnStartSeq:start?.seq??null,running,stage,
-    ending:end?.data?.reason?.kind??null,startedAt,
+    ending:reason?.kind??null,startedAt,
+    ...(inputRefusedBeforeStep?{inputRefusedBeforeStep:true}:{}),
     ...(providerRoleRejection?{providerRoleRejection}:{}),
+    ...(error?.code==='STORY_REASONING_ONLY'?{emptyStory:true}:{}),
     phaseSeq:phase?.seq??null,storyStep,
     elapsedMs:startedAt===null?0:Math.max(0,(running?now:timestamp(end?.time)??now)-startedAt),observedAt:now,pendingPlayer,
     storySeq:provenSeq??(end?canonicalAssistantForTurn(session,turn)?.seq??null:null),

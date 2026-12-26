@@ -27,6 +27,16 @@ interface Dependencies {
 const STORAGE_KEY = 'dsh.roleplay.extension-failures.v1'
 const labels = {mvu: 'MVU 状态', ruby: 'Ruby 分析', ejs: 'EJS 模板',
   'author-script': '作者脚本', reader: '阅读显示'}
+const noticeText = {
+  history: {entry: '查看故障记录', label: '查看扩展故障记录', title: '先前扩展故障记录',
+    detail: '对应故障已经结束。保留诊断便于反馈与核查。'},
+  unsent: {entry: '查看准备失败详情', label: '查看准备失败详情', title: '主剧情准备失败',
+    detail: '本轮主剧情请求尚未发出。关闭窗口后可查看保留的输入，排查后请手动发送。'},
+  paused: {entry: '查看功能降级', label: '查看当前会话功能降级', title: '当前会话高级功能已暂停',
+    detail: '当前轮的高级状态尚未确认。你可以通过酒馆侧聊修复，或明确选择创建纯文字续玩世界线。'},
+  partial: {entry: '查看功能降级', label: '查看当前会话功能降级', title: '当前会话部分功能已降级',
+    detail: '以下高级功能遇到故障，其余可用功能可以继续使用。'},
+}
 const failureKey = (failure: RoleplayExtensionFailureV1) =>
   JSON.stringify([failure.sessionId, failure.id, failure.sourceRevision, failure.code])
 
@@ -44,9 +54,21 @@ export function extensionFailureDetails(failure: RoleplayExtensionFailureV1): st
 export function createExtensionFailureDialog(deps: Dependencies) {
   const {React, document} = deps
   const h = React.createElement
-  const failures = new Map<string, RoleplayExtensionFailureV1>()
-  const reported = new Map<string, number>()
-  const activityFailures = new Map<string, ReadonlySet<string>>()
+  interface SessionFailures {
+    history: Map<string, RoleplayExtensionFailureV1>
+    reported: Map<string, number>
+    activity: Set<string>
+    inlineCode?: string
+  }
+  const sessions = new Map<string, SessionFailures>()
+  function sessionFailures(sessionId: string) {
+    let group = sessions.get(sessionId)
+    if (!group) {
+      group = {history: new Map(), reported: new Map(), activity: new Set()}
+      sessions.set(sessionId, group)
+    }
+    return group
+  }
   const seen = new Set<string>()
   const operations = new Map<string, ContinuationOperation>()
   const listeners = new Set<() => void>()
@@ -86,9 +108,10 @@ export function createExtensionFailureDialog(deps: Dependencies) {
     return result as T
   })
   const reportExtensionFailure = (failure: RoleplayExtensionFailureV1) => {
+    const {history, reported} = sessionFailures(failure.sessionId)
     const key = failureKey(failure)
     const count = reported.get(key) ?? 0
-    failures.set(key, failure)
+    history.set(key, failure)
     reported.set(key, count + 1)
     if (!count) notify()
     let retained = true
@@ -100,24 +123,29 @@ export function createExtensionFailureDialog(deps: Dependencies) {
       else {reported.delete(key); notify()}
     }
   }
-  const replaceActivityFailures = (sessionId: string, rows: readonly RoleplayExtensionFailureV1[]) => {
-    const previous = activityFailures.get(sessionId), next = new Set(rows.map(failureKey))
-    for (const row of rows) failures.set(failureKey(row), row)
-    if (previous?.size === next.size && [...next].every(key => previous.has(key))) return
-    activityFailures.set(sessionId, next)
+  const replaceActivityFailures = (sessionId: string, rows: readonly RoleplayExtensionFailureV1[], inlineCode?: string) => {
+    const group = rows.length ? sessionFailures(sessionId) : sessions.get(sessionId)
+    if (!group) return
+    const keys = new Set<string>()
+    for (const row of rows) {
+      const key = failureKey(row)
+      keys.add(key)
+      group.history.set(key, row)
+    }
+    if (group.activity.size === keys.size && group.inlineCode === inlineCode
+      && [...keys].every(key => group.activity.has(key))) return
+    group.activity = keys
+    group.inlineCode = inlineCode
     notify()
   }
-  const inspect = async (sessionId: string, refreshReady = false) => {
-    let operation = operations.get(sessionId)
-    if (!operation || refreshReady && operation.result?.status === 'ready') {
-      const preview = await request<TextOnlyContinuationPreviewV1>('inspect', {sessionId})
-      if (!operation || preview.revision !== operation.preview.revision) {
-        operation = {preview, started: false}
-        operations.set(sessionId, operation)
-        persist()
-      }
-    }
-    return operation
+  const inspect = async (sessionId: string): Promise<ContinuationOperation> => {
+    const previous = operations.get(sessionId)
+    // A submitted operation owns its retry until the server reports a result.
+    // Merely inspecting a preview must not reserve it for a later failure.
+    if (previous?.started && previous.result?.status !== 'ready') return previous
+    const preview = await request<TextOnlyContinuationPreviewV1>('inspect', {sessionId})
+    if (previous?.started && previous.preview.revision === preview.revision) return previous
+    return {preview, started: false}
   }
   const prepare = async (sessionId: string, operation: ContinuationOperation) => {
     if (operation.result?.status === 'ready' && !operation.needsStatusRefresh) return operation.result
@@ -138,6 +166,7 @@ export function createExtensionFailureDialog(deps: Dependencies) {
       }
     }
     operation.started = true
+    operations.set(sessionId, operation)
     persist()
     try {
       operation.result = await request<TextOnlyContinuationResultV1>('prepare', {
@@ -162,11 +191,22 @@ export function createExtensionFailureDialog(deps: Dependencies) {
 
   function Host({sessionId}: {sessionId: string}) {
     const revision = React.useSyncExternalStore(subscribe, snapshot, snapshot)
-    const historyRows = [...failures.values()].filter(failure => failure.sessionId === sessionId)
-    const currentKeys = activityFailures.get(sessionId)
-    const rows = historyRows.filter(failure => reported.has(failureKey(failure)) || currentKeys?.has(failureKey(failure)))
-    const [opened, setOpened] = React.useState(false)
-    const [previewOperation, setPreviewOperation] = React.useState<ContinuationOperation | null>(null)
+    const group = sessions.get(sessionId)
+    const rows: RoleplayExtensionFailureV1[] = [], alerts: string[] = []
+    if (group) {
+      const active = new Set(group.activity)
+      for (const key of group.reported.keys()) active.add(key)
+      for (const key of active) {
+        const row = group.history.get(key)!
+        rows.push(row)
+        // The same unsent input can have a template location and an admission
+        // diagnosis. Keep both, while independent frame errors still notify.
+        if (row.code !== group.inlineCode || row.impact !== 'story-paused' || group.reported.has(key)) alerts.push(key)
+      }
+    }
+    const [display, setDisplay] = React.useState<{operation?: ContinuationOperation} | null>(null)
+    const opened = display !== null
+    const previewOperation = display?.operation
     const preview = previewOperation?.preview ?? null
     const [busy, setBusy] = React.useState(false)
     const [error, setError] = React.useState('')
@@ -174,6 +214,15 @@ export function createExtensionFailureDialog(deps: Dependencies) {
     const dialog = React.useRef<HTMLDialogElement>(null)
     const alive = React.useRef(true)
     const current = () => alive.current && deps.currentSessionId() === sessionId
+    const showDialog = (open: boolean) => {
+      setError('')
+      setCopied(false)
+      setDisplay(open ? {} : null)
+    }
+    // Escape can dismiss an in-flight inspection. Only the same open dialog
+    // can present its result, even when the next failure is in this Session.
+    const setPreviewOperation = (operation?: ContinuationOperation) =>
+      setDisplay(view => view && view === display ? {operation} : view)
     React.useEffect(() => {
       alive.current = true
       return () => {alive.current = false}
@@ -181,15 +230,13 @@ export function createExtensionFailureDialog(deps: Dependencies) {
     React.useEffect(() => {
       if (!current()) return
       let changed = false
-      for (const row of rows) {
-        const key = failureKey(row)
+      for (const key of alerts) {
         if (seen.has(key)) continue
         seen.add(key); changed = true
       }
       if (changed) {
         persist()
-        if (operations.get(sessionId)?.result?.status === 'ready') setPreviewOperation(null)
-        setOpened(true)
+        showDialog(true)
       }
     }, [sessionId, revision])
     React.useEffect(() => {
@@ -204,20 +251,25 @@ export function createExtensionFailureDialog(deps: Dependencies) {
         if (opener?.isConnected) opener.focus()
       }
     }, [opened])
+    if (!group?.history.size) return null
     const paused = rows.some(row => row.impact === 'story-paused')
-    const details = (rows.length ? rows : historyRows).map(extensionFailureDetails).join('\n\n')
+    const unsent = rows.length > 0 && !alerts.length
+    let notice = paused ? noticeText.paused : noticeText.partial
+    if (!rows.length) notice = noticeText.history
+    else if (unsent) notice = noticeText.unsent
+    const details = opened ? Array.from(rows.length ? rows : group.history.values(), extensionFailureDetails).join('\n\n') : ''
     const run = async (action: () => Promise<void>) => {
       if (busy) return
       setBusy(true); setError('')
       try {await action()} catch (cause) {
         if (current()) {
-          if ((cause as ContinuationError).previewInvalidated) setPreviewOperation(null)
+          if ((cause as ContinuationError).previewInvalidated) setPreviewOperation()
           setError(cause instanceof Error ? cause.message : String(cause))
         }
       } finally {if (current()) setBusy(false)}
     }
     const showPreview = () => run(async () => {
-      const operation = await inspect(sessionId, true)
+      const operation = await inspect(sessionId)
       if (current()) setPreviewOperation(operation)
     })
     const continueText = () => run(async () => {
@@ -236,13 +288,12 @@ export function createExtensionFailureDialog(deps: Dependencies) {
         operation.needsStatusRefresh = true
         persist()
       }
-      if (current()) {setOpened(false); setPreviewOperation(null)}
+      if (current()) showDialog(false)
     })
     const button = (label: string, onClick: () => void, primary = false) => h('button', {
       type: 'button', className: 'dsh-rp-btn' + (primary ? ' dsh-rp-primary' : ''),
       disabled: busy, onClick,
     }, label)
-    if (!historyRows.length) return null
     return h(React.Fragment, null,
       h('style', null, `.rp-extension-entry{position:fixed;right:max(16px,env(safe-area-inset-right));bottom:max(16px,env(safe-area-inset-bottom));z-index:8500;max-width:calc(100vw - 32px);min-height:44px}
         .rp-extension-dialog{max-width:min(640px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto}
@@ -251,20 +302,13 @@ export function createExtensionFailureDialog(deps: Dependencies) {
         .rp-extension-dialog .dsh-rp-btn{min-height:44px;white-space:normal;overflow-wrap:anywhere}
         .rp-extension-dialog p{line-height:1.7;overflow-wrap:anywhere}`),
       h('button', {type: 'button', className: 'dsh-rp-btn rp-extension-entry',
-        onClick: () => {
-          if (operations.get(sessionId)?.result?.status === 'ready') setPreviewOperation(null)
-          setOpened(true)
-        }, 'aria-label': rows.length ? '查看当前会话功能降级' : '查看扩展故障记录'},
-      rows.length ? '查看功能降级' : '查看故障记录'),
+        onClick: () => showDialog(true), 'aria-label': notice.label}, notice.entry),
       h('dialog', {ref: dialog, className: 'dsh-rp-confirm-dialog rp-extension-dialog',
-        'aria-label': '当前会话功能降级', onCancel: (event: ReactAPI.SyntheticEvent) => {
-          event.preventDefault(); setOpened(false)
+        'aria-label': notice.title, onCancel: (event: ReactAPI.SyntheticEvent) => {
+          event.preventDefault(); showDialog(false)
         }},
-      h('strong', null, rows.length === 0 ? '先前扩展故障记录'
-        : paused ? '当前会话高级功能已暂停' : '当前会话部分功能已降级'),
-      h('p', null, rows.length === 0 ? '对应故障已经结束。保留诊断便于反馈与核查。'
-        : paused ? '当前轮的高级状态尚未确认。你可以通过酒馆侧聊修复，或明确选择创建纯文字续玩世界线。'
-          : '以下高级功能遇到故障，其余可用功能可以继续使用。'),
+      h('strong', null, notice.title),
+      h('p', null, notice.detail),
       h('p', null, '可以打开酒馆侧聊讨论修复，也可以复制具体诊断反馈给角色卡作者。'),
       h('pre', {tabIndex: 0}, details),
       preview && paused ? h('section', {'aria-label': '纯文字续玩预览'},
@@ -279,9 +323,9 @@ export function createExtensionFailureDialog(deps: Dependencies) {
       error ? h('p', {role: 'alert'}, error) : null,
       busy ? h('p', {role: 'status'}, '正在处理，请稍候…') : null,
       h('div', {className: 'dsh-rp-confirm-actions'},
-        button('关闭', () => setOpened(false)),
+        button('关闭', () => showDialog(false), unsent && !preview),
         button('打开酒馆侧聊修复', () => {
-          setOpened(false)
+          showDialog(false)
           deps.repair(sessionId, '请协助排查当前会话的高级扩展故障，并说明可行的修复步骤。\n\n' + details)
         }),
         button(copied ? '已复制诊断' : '复制诊断反馈作者', () => void run(async () => {
@@ -289,7 +333,7 @@ export function createExtensionFailureDialog(deps: Dependencies) {
           if (current()) setCopied(true)
         })),
         paused ? button(preview ? '确认创建纯文字续玩' : '创建纯文字续玩',
-          () => void (preview ? continueText() : showPreview()), true) : null)))
+          () => void (preview ? continueText() : showPreview()), !unsent || !!preview) : null)))
   }
   return {Host, reportExtensionFailure, replaceActivityFailures}
 }

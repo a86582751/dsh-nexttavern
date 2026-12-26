@@ -76,6 +76,22 @@ export function createRoleplayWorldlines(deps) {
         }
         return null;
     }
+    /** A regenerated answer owns only the registered child submission. Later
+     * turns in that child are ordinary generations, even for identical text. */
+    function isRegenerationRequest(sessionId, requestId, openingId) {
+        if (openingId)
+            return T.branch.get(forkOperationKey(openingId))?.kind === 'opening-regenerate';
+        if (!requestId)
+            return false;
+        for (const [, pending] of T.branch.entriesPrefix?.(keyOf(sessionId, 'fork-pending-')) ?? []) {
+            if (!pending || pending.requestId !== requestId)
+                continue;
+            const operation = T.branch.get(forkOperationKey(pending.operationId));
+            if (operation?.childSessionId === sessionId && operation.kind === 'regenerate')
+                return true;
+        }
+        return false;
+    }
     function requestUserEvent(session, requestId) {
         if (typeof requestId !== 'string' || !requestId)
             return null;
@@ -1343,6 +1359,7 @@ export function createRoleplayWorldlines(deps) {
         bootstrapChildBranch,
         registerRecoveryFork,
         registerNativeFork,
+        isRegenerationRequest,
         forkAnchorLockKey,
         requestUserEvent,
         forkPendingKey,
