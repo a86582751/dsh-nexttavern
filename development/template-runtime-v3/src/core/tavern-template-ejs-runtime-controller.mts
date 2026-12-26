@@ -1,10 +1,10 @@
-import {Worker,MessageChannel,type MessagePort} from 'node:worker_threads'
+import {Worker,MessageChannel,receiveMessageOnPort,type MessagePort} from 'node:worker_threads'
 import type {TavernEjsCapturedReadOwnerV1} from './tavern-template-ejs-host-types.mjs'
-import {cloneSchemaData,createSchemaPacketBatch} from './tavern-mvu-schema-data.js'
+import {captureSchemaJson,cloneSchemaData,createSchemaPacketBatch} from './tavern-mvu-schema-data.js'
 import {TEMPLATE_LIMITS_V1} from './tavern-template-data.mjs'
 import {EJS_RUNTIME_POLICY} from './tavern-template-ejs-runtime-types.mjs'
 import type {TavernEjsRuntime,TavernEjsRuntimeProgram,TavernEjsRuntimeIdentity,TavernEjsRuntimeInventory,
-  EjsWorkerStart,EjsWorkerProgramStart,EjsWorkerProgramCommand,EjsWorkerCommand,EjsWorkerReply,EjsWorkerReadRequest,EjsWorkerReadReply}
+  EjsWorkerStart,EjsWorkerProgramStart,EjsWorkerProgramCommand,EjsWorkerCommand,EjsWorkerReply,EjsWorkerCompletion,EjsWorkerReadRequest,EjsWorkerReadReply}
   from './tavern-template-ejs-runtime-types.mjs'
 
 interface Resident {id:number;retired:boolean;created?:true;disposal?:Promise<void>}
@@ -12,7 +12,8 @@ interface Actor {
   residents:Map<number,Resident>
   retired:boolean
   termination?:Promise<void>
-  request(resident:Resident,command:EjsWorkerProgramCommand,signal?:AbortSignal,readCaptured?:TavernEjsCapturedReadOwnerV1):Promise<EjsWorkerReply>
+  request(resident:Resident,command:EjsWorkerProgramCommand,signal?:AbortSignal,
+    readCaptured?:TavernEjsCapturedReadOwnerV1,readChat?:()=>string):Promise<EjsWorkerReply>
   cancel(resident:Resident,reason:Error):void
   retire(reason:Error):Promise<void>
 }
@@ -29,9 +30,18 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
     deps.assertExecutionAllowed();return deps.current()
   }
   function createActor():Actor {
-    const worker=new Worker(new URL('./tavern-template-ejs-runtime-worker.mjs',import.meta.url),{
-      workerData:{identity:deps.identity} satisfies EjsWorkerStart,env:{TZ:'UTC'},execArgv:[],
-      resourceLimits:{maxOldGenerationSizeMb:EJS_RUNTIME_POLICY.actorOldGenerationMiB,stackSizeMb:2}})
+    const {port1:completions,port2:completionPort}=new MessageChannel()
+    let worker:Worker
+    try {
+      worker=new Worker(new URL('./tavern-template-ejs-runtime-worker.mjs',import.meta.url),{
+        workerData:{identity:deps.identity,completionPort} satisfies EjsWorkerStart,
+        transferList:[completionPort],env:{TZ:'UTC'},execArgv:[],
+        resourceLimits:{maxOldGenerationSizeMb:EJS_RUNTIME_POLICY.actorOldGenerationMiB,stackSizeMb:2}})
+    }catch(error){
+      completions.close()
+      completionPort.close()
+      throw error
+    }
     const residents=new Map<number,Resident>()
     const pending=new Map<number,{resident:Resident;
       resolve(reply:EjsWorkerReply):void;reject(error:Error):void}>()
@@ -43,7 +53,20 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
     }
     const ready=new Promise<void>((resolve,reject)=>{resolveReady=resolve;rejectReady=reject})
     let queue:Promise<unknown>=ready.catch(()=>{})
-    const bootTimer=setTimeout(()=>{void actor.retire(Error('TEMPLATE_PARENT_TIMEOUT'))},TEMPLATE_LIMITS_V1.parentDeadlineMs)
+    // Startup and commands are serialized on this actor. A busy parent can
+    // run its timer before an already queued reply, or process a late reply
+    // first. Both paths use the Worker's completion time on the same clock.
+    let deadlineAt:number
+    function armDeadline() {
+      const ms=TEMPLATE_LIMITS_V1.parentDeadlineMs
+      deadlineAt=performance.now()+ms
+      return setTimeout(()=>{
+        const queued=receiveMessageOnPort(completions)
+        if(queued)complete(queued.message as EjsWorkerCompletion)
+        else void actor.retire(Error('TEMPLATE_PARENT_TIMEOUT'))
+      },ms)
+    }
+    const bootTimer=armDeadline()
     const actor:Actor={residents,retired:false,
       cancel(resident,reason) {
         if(active?.resident===resident){void actor.retire(reason);return}
@@ -52,7 +75,10 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
       },
       retire(reason) {
         if(actor.termination)return actor.termination
-        actor.retired=true;clearTimeout(bootTimer);rejectReady(reason)
+        actor.retired=true
+        clearTimeout(bootTimer)
+        completions.close()
+        rejectReady(reason)
         releaseActive(reason)
         for(const resident of residents.values())resident.retired=true
         residents.clear()
@@ -60,7 +86,7 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
         actor.termination=worker.terminate().then(()=>{}).finally(()=>actors.delete(actor))
         return actor.termination
       },
-      async request(resident,command,signal,readCaptured) {
+      async request(resident,command,signal,readCaptured,readChat) {
         const disposing=command.kind==='dispose'
         if(!disposing)check()
         signal?.throwIfAborted()
@@ -90,7 +116,7 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
           try {
             if(!disposing)check()
             if(actor.retired||resident.retired&&!disposing)throw Error('TEMPLATE_EJS_PROGRAM_RETIRED')
-            timer=setTimeout(()=>{void actor.retire(Error('TEMPLATE_PARENT_TIMEOUT'))},TEMPLATE_LIMITS_V1.parentDeadlineMs)
+            timer=armDeadline()
             const channel=new MessageChannel(),readControl=new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
               control=new Int32Array(readControl),readAbort=new AbortController()
             active={id,resident,port:channel.port1,peer:channel.port2,abort:readAbort}
@@ -101,11 +127,16 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
               ordinal=message.ordinal;reading=true
               let response:EjsWorkerReadReply
               try {
-                if(!readCaptured)throw Error('TEMPLATE_CAPTURED_READ_UNAVAILABLE')
-                const result=await readCaptured(message.request,readAbort.signal)
-                readAbort.signal.throwIfAborted()
-                response={ordinal,kind:'result',result:cloneSchemaData(result,TEMPLATE_LIMITS_V1.workerInputBytes,
-                  {nodes:TEMPLATE_LIMITS_V1.workerInputNodes,depth:TEMPLATE_LIMITS_V1.workerInputDepth})}
+                if(message.request.kind==='preset-chat') {
+                  if(!readChat)throw Error('TEMPLATE_CAPTURED_READ_UNAVAILABLE')
+                  response={ordinal,kind:'result',result:readChat()}
+                }else {
+                  if(!readCaptured)throw Error('TEMPLATE_CAPTURED_READ_UNAVAILABLE')
+                  const result=await readCaptured(message.request,readAbort.signal)
+                  readAbort.signal.throwIfAborted()
+                  response={ordinal,kind:'result',result:cloneSchemaData(result,TEMPLATE_LIMITS_V1.workerInputBytes,
+                    {nodes:TEMPLATE_LIMITS_V1.workerInputNodes,depth:TEMPLATE_LIMITS_V1.workerInputDepth})}
+                }
               }catch(error) {
                 response={ordinal,kind:'failed',code:error instanceof Error&&/^[A-Z][A-Z0-9_]+$/.test(error.message)
                   ?error.message:'TEMPLATE_CAPTURED_READ_FAILED'}
@@ -128,8 +159,9 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
       },
     }
     actors.add(actor)
-    worker.on('message',(reply:EjsWorkerReply)=>{
+    function complete({reply,completedAt}:EjsWorkerCompletion) {
       if(actor.retired)return
+      if(completedAt>deadlineAt){void actor.retire(Error('TEMPLATE_PARENT_TIMEOUT'));return}
       if(reply.kind==='ready'){clearTimeout(bootTimer);resolveReady();return}
       const waiter=pending.get(reply.id)
       if(!waiter||waiter.resident.id!==reply.programId)return
@@ -143,7 +175,8 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
         if(reply.kind==='created')waiter.resident.created=true
         waiter.resolve(reply)
       }
-    })
+    }
+    completions.on('message',complete)
     worker.once('error',()=>{void actor.retire(Error('TEMPLATE_WORKER_ERROR'))})
     worker.once('exit',()=>{void actor.retire(Error('TEMPLATE_WORKER_EXIT'))})
     return actor
@@ -200,18 +233,30 @@ export function createOwnedEjsRuntimeController(deps:{identity:TavernEjsRuntimeI
       throw error
     }
   }
+  async function evaluate(command:Extract<EjsWorkerProgramCommand,{kind:'profile-configuration'|'preset-conditions'}>,
+    signal?:AbortSignal,readChat?:()=>string) {
+    check();signal?.throwIfAborted()
+    const packet=cloneSchemaData(command.input,TEMPLATE_LIMITS_V1.workerInputBytes,
+      {nodes:TEMPLATE_LIMITS_V1.workerInputNodes,depth:TEMPLATE_LIMITS_V1.workerInputDepth})
+    const resident:Resident={id:++nextProgramId,retired:false},actor=await reserve(resident)
+    try {
+      return await actor.request(resident,{kind:command.kind,input:packet} as EjsWorkerProgramCommand,signal,undefined,readChat)
+    }finally{actor.residents.delete(resident.id)}
+  }
   return {identity:deps.identity,current:deps.current,
     checkCurrentSync(callback){check();callback();check()},
     async evaluateProfileConfiguration(input,signal) {
-      check();signal?.throwIfAborted()
-      const packet=cloneSchemaData(input,TEMPLATE_LIMITS_V1.workerInputBytes,
-        {nodes:TEMPLATE_LIMITS_V1.workerInputNodes,depth:TEMPLATE_LIMITS_V1.workerInputDepth})
-      const resident:Resident={id:++nextProgramId,retired:false},actor=await reserve(resident)
-      try {
-        const reply=await actor.request(resident,{kind:'profile-configuration',input:packet},signal)
-        if(reply.kind!=='profile-configuration')throw Error('TEMPLATE_EJS_WORKER_PROTOCOL')
-        return reply.output
-      }finally{actor.residents.delete(resident.id)}
+      const reply=await evaluate({kind:'profile-configuration',input},signal)
+      if(reply.kind!=='profile-configuration')throw Error('TEMPLATE_EJS_WORKER_PROTOCOL')
+      return reply.output
+    },
+    async evaluatePresetConditions(input,signal) {
+      const {entries,provider,clockEpochMs,randomSeed,type}=input
+      const reply=await evaluate({kind:'preset-conditions',input:{entries,provider,clockEpochMs,randomSeed,type}},signal,
+        ()=>captureSchemaJson(input.chat,TEMPLATE_LIMITS_V1.workerInputBytes,
+          {nodes:TEMPLATE_LIMITS_V1.workerInputNodes,depth:TEMPLATE_LIMITS_V1.workerInputDepth}).json)
+      if(reply.kind!=='preset-conditions')throw Error('TEMPLATE_EJS_WORKER_PROTOCOL')
+      return reply.output
     },
     async prepare(input,signal,readCaptured) {
       check();signal?.throwIfAborted()

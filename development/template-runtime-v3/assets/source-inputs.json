@@ -11,7 +11,7 @@
     "esbuildVersion": "0.24.2",
     "lock": {
       "artifact": "inventory-runtime-alpha3-build-tools-package-lock-json",
-      "sha256": "5e3a3c549798a64c9b6e0ea93cf3630485bfba06288301c56dc71f2104bd61fe"
+      "sha256": "2d288b272fc43fcfb9d60a899abd6d75c3507e46cc5986888fbf52ba72e27bb4"
     }
   },
   "graphs": {
@@ -54,7 +54,7 @@
       {
         "artifact": "tavern-template-ejs-runtime-controller-typescript",
         "path": "src/core/tavern-template-ejs-runtime-controller.mts",
-        "sha256": "0a460b8cb9b1bee35a89eff2cceabf6ce1328a6959475045b3db6dda958259a0"
+        "sha256": "3c01ac915739bb1da326e4e2275f6fd232eec0c7c43b9643c9f298ea6ec9a90f"
       },
       {
         "artifact": "tavern-template-ejs-runtime-provider-typescript",
@@ -64,19 +64,19 @@
       {
         "artifact": "tavern-template-ejs-runtime-types-typescript",
         "path": "src/core/tavern-template-ejs-runtime-types.mts",
-        "sha256": "17b741ad1b400ff198ff1185fc482e929e3767c2a74cbb051351e81201232b70"
+        "sha256": "c0b84168ae371ea1dd45ba0f512882cdd663f69ac81ba3f9ce5b2c45e3e697a0"
       }
     ],
     "worker": [
       {
         "artifact": "community-preset-macros-typescript",
         "path": "src/core/community-preset-macros.ts",
-        "sha256": "1a3a2ecd1368a896a91f6d9eb07c269be8d9144d06b64ad91c2944df8b387dff"
+        "sha256": "bef8af815c0528556bcf3183a36ac2848f3af07c7cdc22e623989ed9f2df18d2"
       },
       {
         "artifact": "community-preset-profile-runtime-typescript",
         "path": "src/core/community-preset-profile-runtime.mts",
-        "sha256": "960c22b77187b3533181ce8fd0f7d239aeeadf48544b692e21d6221b3683a6fc"
+        "sha256": "53f3b38b012e970820d96d6f5f5613d70259a1163a8a5042db986f5dcd708821"
       },
       {
         "artifact": "roleplay-data-typescript",
@@ -106,12 +106,12 @@
       {
         "artifact": "tavern-prompt-text-kernel-typescript",
         "path": "src/core/tavern-prompt-text-kernel.mts",
-        "sha256": "92282c596a9a994f09669467e3ca1a6aa4761ea6b2d2f3bab8b0066cf02dd75f"
+        "sha256": "f8b331dbec89fb0cf9a52f72bdea642433ec7514ba18a143e02590fd13af16b1"
       },
       {
         "artifact": "tavern-prompt-transform-execution-typescript",
         "path": "src/core/tavern-prompt-transform-execution.mts",
-        "sha256": "42ce5e16bc99cebc30e07192affb4ca97392c8cd4a4c9f5526db185717d999bd"
+        "sha256": "f1458376a7584cb6908c555c00940d0ed09ceabc7547898e42497c63a1b2f37e"
       },
       {
         "artifact": "tavern-prompt-transform-output-typescript",
@@ -151,12 +151,12 @@
       {
         "artifact": "tavern-template-ejs-runtime-types-typescript",
         "path": "src/core/tavern-template-ejs-runtime-types.mts",
-        "sha256": "17b741ad1b400ff198ff1185fc482e929e3767c2a74cbb051351e81201232b70"
+        "sha256": "c0b84168ae371ea1dd45ba0f512882cdd663f69ac81ba3f9ce5b2c45e3e697a0"
       },
       {
         "artifact": "tavern-template-ejs-runtime-worker-typescript",
         "path": "src/core/tavern-template-ejs-runtime-worker.mts",
-        "sha256": "678ddcbec47c7118f328781f640b833b1c5cf91501a718cf48d625f88de1e696"
+        "sha256": "d2231ab76d4d27223fbd1b8029bc5697e3c372d0c7ed581cf88359f72799b4f1"
       }
     ]
   }

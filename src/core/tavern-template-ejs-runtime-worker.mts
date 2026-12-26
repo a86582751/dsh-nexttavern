@@ -3,10 +3,10 @@ import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
 import {startTavernEjsWorkerProgram} from './tavern-template-ejs-replay.mjs'
 import type {TavernEjsCompilerLibrary} from './tavern-template-ejs-compiler.mjs'
-import type {EjsWorkerStart,EjsWorkerCommand,EjsWorkerReply,EjsWorkerReadReply} from './tavern-template-ejs-runtime-types.mjs'
-import type {TavernEjsCapturedReadRequestV1} from './tavern-template-ejs-host-types.mjs'
+import type {EjsWorkerStart,EjsWorkerCommand,EjsWorkerReply,EjsWorkerCompletion,EjsWorkerReadReply} from './tavern-template-ejs-runtime-types.mjs'
+import type {TavernEjsCapturedReadRequestV1,TavernEjsCapturedReadResultV1} from './tavern-template-ejs-host-types.mjs'
 import type {QuickJSWASMModule} from 'quickjs-emscripten-core'
-import {evaluateCommunityProfileModuleV1} from './community-preset-profile-runtime.mjs'
+import {evaluateCommunityProfileModuleV1,evaluateCommunityPresetConditionsV1} from './community-preset-profile-runtime.mjs'
 
 // One module instance serves isolated runtimes/contexts. The actor processes
 // each command synchronously, preserving every resident's live closure cells.
@@ -27,11 +27,15 @@ const start=workerData as EjsWorkerStart,dependencies={quickjs,compiler,
   // them only when an executable preset helper needs its real merge semantics.
   lodashGuestSource:readFileSync(require.resolve('nexttavern-mvu-lodash/lodash.min.js'),'utf8')}
 const programs=new Map<number,ReturnType<typeof startTavernEjsWorkerProgram>>()
-const post=(reply:EjsWorkerReply)=>parentPort!.postMessage(reply)
+const post=(reply:EjsWorkerReply)=>start.completionPort.postMessage({
+  completedAt:performance.now(),reply,
+} satisfies EjsWorkerCompletion)
 parentPort!.on('message',(command:EjsWorkerCommand)=>{
   let ordinal=0
   parkedMs=0
-  currentRead=request=>{
+  function read(request:TavernEjsCapturedReadRequestV1):TavernEjsCapturedReadResultV1
+  function read(request:{kind:'preset-chat'}):string
+  function read(request:TavernEjsCapturedReadRequestV1|{kind:'preset-chat'}) {
     const sequence=++ordinal,control=new Int32Array(command.readControl)
     command.readPort.postMessage({ordinal:sequence,request})
     const started=performance.now()
@@ -43,11 +47,15 @@ parentPort!.on('message',(command:EjsWorkerCommand)=>{
     if(response.kind==='failed')throw Error(response.code)
     return response.result
   }
+  currentRead=read
   let session=programs.get(command.programId)
   const response={id:command.id,programId:command.programId}
   try {
     if(command.kind==='profile-configuration') {
       post({...response,kind:'profile-configuration',output:evaluateCommunityProfileModuleV1(quickjs,command.input)})
+    }else if(command.kind==='preset-conditions') {
+      post({...response,kind:'preset-conditions',output:evaluateCommunityPresetConditionsV1(quickjs,command.input,
+        ()=>read({kind:'preset-chat'}))})
     }else if(command.kind==='prepare'||command.kind==='restore') {
       session=startTavernEjsWorkerProgram(dependencies,start.identity,command)
       programs.set(command.programId,session)

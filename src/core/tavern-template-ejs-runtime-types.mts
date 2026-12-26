@@ -6,7 +6,8 @@ import type {TavernEjsReplayEngine,TavernEjsReplayRecord,TavernEjsReplayDelta} f
 import {recordSha256} from './roleplay-data.js'
 import {TEMPLATE_LIMITS_V1} from './tavern-template-data.mjs'
 import {TAVERN_EJS_COMPILER_PROFILE} from './tavern-template-ejs-compiler.mjs'
-import type {CommunityProfileModuleInputV1,CommunityProfileEvaluatorV1} from './community-preset-profiles.js'
+import type {CommunityProfileModuleInputV1,CommunityProfileEvaluatorV1,
+  CommunityPresetConditionsInputV1,CommunityPresetConditionsResultV1} from './community-preset-profiles.js'
 
 export type TavernEjsConsumer='reader-render-v1'|'reader-regex-phase-v1'
 /** Source catalogue capacity, actor transport capacity and final HTML capacity
@@ -64,21 +65,33 @@ export interface TavernEjsRuntime {
   current():TavernEjsRuntimeInventory
   checkCurrentSync(check:()=>void):void
   evaluateProfileConfiguration(input:CommunityProfileModuleInputV1,signal?:AbortSignal):ReturnType<CommunityProfileEvaluatorV1>
+  evaluatePresetConditions(input:CommunityPresetConditionsInputV1,signal?:AbortSignal):Promise<CommunityPresetConditionsResultV1>
   prepare(input:TavernEjsRuntimeInput,signal?:AbortSignal,readCaptured?:TavernEjsCapturedReadOwnerV1):Promise<TavernEjsRuntimeProgram>
   restore(record:TavernEjsReplayRecord,signal?:AbortSignal):Promise<TavernEjsRuntimeProgram>
   dispose():Promise<void>
 }
-export interface EjsWorkerStart {readonly identity:TavernEjsRuntimeIdentity}
+export interface EjsWorkerStart {
+  readonly identity:TavernEjsRuntimeIdentity
+  readonly completionPort:MessagePort
+}
+export interface EjsWorkerCompletion {
+  readonly completedAt:number
+  readonly reply:EjsWorkerReply
+}
 export type EjsWorkerProgramStart=
   {readonly kind:'prepare';readonly input:TavernEjsRuntimeInput;readonly captureBytes:number}|
   {readonly kind:'restore';readonly record:TavernEjsReplayRecord}
 export type EjsWorkerProgramCommand=EjsWorkerProgramStart|
   {readonly kind:'profile-configuration';readonly input:CommunityProfileModuleInputV1}|
+  {readonly kind:'preset-conditions';readonly input:Omit<CommunityPresetConditionsInputV1,'chat'>}|
   {readonly kind:'checkpoint'}|{readonly kind:'dispose'}|{readonly kind:'invoke';readonly operationId:string;
     readonly action:TavernEjsRuntimeAction;readonly capture?:TavernEjsPhaseCapture}
-export interface EjsWorkerReadRequest {readonly ordinal:number;readonly request:TavernEjsCapturedReadRequestV1}
+export interface EjsWorkerReadRequest {
+  readonly ordinal:number
+  readonly request:TavernEjsCapturedReadRequestV1|{readonly kind:'preset-chat'}
+}
 export type EjsWorkerReadReply={readonly ordinal:number}&(
-  {readonly kind:'result';readonly result:TavernEjsCapturedReadResultV1}|{readonly kind:'failed';readonly code:string})
+  {readonly kind:'result';readonly result:TavernEjsCapturedReadResultV1|string}|{readonly kind:'failed';readonly code:string})
 export type EjsWorkerCommand={readonly id:number;readonly programId:number;
   readonly readPort:MessagePort;readonly readControl:SharedArrayBuffer}&EjsWorkerProgramCommand
 export type EjsWorkerReply={readonly id:0;readonly kind:'ready'}|({readonly id:number;readonly programId:number}&(
@@ -86,4 +99,5 @@ export type EjsWorkerReply={readonly id:0;readonly kind:'ready'}|({readonly id:n
   {readonly kind:'invoked';readonly output:TavernEjsRuntimeInvocation}|
   {readonly kind:'checkpoint';readonly record:TavernEjsReplayRecord}|
   {readonly kind:'profile-configuration';readonly output:Awaited<ReturnType<CommunityProfileEvaluatorV1>>}|
+  {readonly kind:'preset-conditions';readonly output:CommunityPresetConditionsResultV1}|
   {readonly kind:'disposed'}|{readonly kind:'failed';readonly code:string}))

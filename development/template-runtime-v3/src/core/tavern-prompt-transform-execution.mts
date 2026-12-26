@@ -19,7 +19,9 @@ import type {TavernTemplateReadV1} from './tavern-template-types.mjs'
 class Refusal extends Error {
   constructor(readonly diagnostic:TavernPromptTransformDiagnosticV1){super(diagnostic.code)}
 }
+type DisplayLiterals=(regex:RegExp)=>readonly string[]
 interface CompiledRule {
+  displayLiterals?:readonly string[]
   readonly regex:RegExp|null
   readonly diagnostics:readonly TavernPromptTransformDiagnosticV1[]
   readonly reads:readonly TavernTemplateReadV1[]
@@ -31,6 +33,7 @@ const textKernel=createTavernPromptTextKernelV1({recordSha256,stringifyYaml,
 export const hasTavernPromptMacroSyntaxV1=textKernel.hasMacroSyntax
 export const projectLegacyTavernIdentityV1=textKernel.projectLegacyIdentity
 export const tavernPromptRegexAppliesToChannelV1=textKernel.appliesToChannel
+export const tavernPromptRegexSkipReasonV1=textKernel.regexSkipReason
 export const createTavernPromptMacroProjectorV1=textKernel.createMacroProjector
 export const formatTavernPromptTextV1=textKernel.format
 export const compileTavernPromptRegexV1=textKernel.compileRegex
@@ -54,7 +57,7 @@ export function countInputChars(input:unknown):number {
   if(!input||typeof input!=='object')return 0
   return Object.entries(input).reduce((sum,[key,value])=>sum+key.length+countInputChars(value),0)
 }
-function run(data:TavernPromptTransformWorkerInputV1):TavernPromptTransformResultV1 {
+function run(data:TavernPromptTransformWorkerInputV1,displayLiterals?:DisplayLiterals):TavernPromptTransformResultV1 {
   const {input}=data,macro=input.macros
   let entry:TavernPromptTransformEntryV1|null=null,rule:TavernPromptRegexRuleV1|null=null
   let jobs=0,matches=0,workChars=0,outputChars=0,compiledRules=0,receiptCount=0,receiptChars=0
@@ -232,6 +235,13 @@ function run(data:TavernPromptTransformWorkerInputV1):TavernPromptTransformResul
       let replacement:string|undefined
       const replacementSpans:{start:number;end:number;sourceStart:number}[]=[]
       const original=result,prior=displayReplacements,next:TavernPromptDisplayReplacementV1[]=[]
+      // A prior display replacement can expand the message into a document.
+      // Each match must start at or before one of its branch's required literals.
+      let lastStart=Infinity
+      if(displayLiterals&&entry!.channel==='display'&&original.length>entry!.inputText.length) {
+        const literals=c.displayLiterals??=displayLiterals(c.regex)
+        if(literals.length)lastStart=literals.reduce((last,literal)=>Math.max(last,original.lastIndexOf(literal)),-1)
+      }
       const trim=current.trimStrings.length?(capture:string)=>filter(capture,current):undefined
       let cursor=0,outputCursor=0,priorIndex=0
       let interrupted:{start:number;end:number;erasures:{start:number;end:number}[];priorCut:number;removed:number}|undefined
@@ -327,7 +337,7 @@ function run(data:TavernPromptTransformWorkerInputV1):TavernPromptTransformResul
           outputCursor+=value.length;cursor=m.index+length
         }
         return value
-      },true)
+      },true,lastStart)
       if(prior){unchanged(original.length);displayReplacements=next}
       add({ruleId:current.id,sourcePointer:current.sourcePointer,status:'applied',reason:null,matches:matches-before})
     }
@@ -383,8 +393,9 @@ function run(data:TavernPromptTransformWorkerInputV1):TavernPromptTransformResul
   },canonicalEntries)
   return result.kind==='transformed'&&data.displayProvenance?{...result,displayProvenance}:result
 }
-export function executeTavernPromptTransformsV1(data:TavernPromptTransformWorkerInputV1):TavernPromptTransformResultV1 {
-  try {return run(data)} catch(error) {
+export function executeTavernPromptTransformsV1(data:TavernPromptTransformWorkerInputV1,
+  displayLiterals?:DisplayLiterals):TavernPromptTransformResultV1 {
+  try {return run(data,displayLiterals)} catch(error) {
     const diagnostic=error instanceof Refusal?error.diagnostic:{schemaVersion:1 as const,
       code:'PROMPT_TRANSFORM_WORKER',entryKey:null,ruleId:null,macro:null,limit:null}
     return {kind:'refused',diagnostics:[diagnostic]}
