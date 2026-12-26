@@ -32,7 +32,7 @@ function indexOf(event: Record<string, unknown>): number {
   return event.index as number
 }
 
-function updateUsage(usage: TokenUsage, raw: unknown): void {
+function updateUsage(usage: Partial<TokenUsage>, raw: unknown): void {
   const fields = object(raw)
   const keys = { input_tokens: 'inputTokens', output_tokens: 'outputTokens', cache_read_input_tokens: 'cacheReadTokens', cache_creation_input_tokens: 'cacheWriteTokens' } as const
   for (const [wire, local] of Object.entries(keys)) {
@@ -122,18 +122,18 @@ function stopReason(raw: unknown): FinishReason {
  * @param events - framed, decoded provider events in arrival order.
  * @param model - requested model id stored in durable replay state.
  * @returns blocks, then final usage and a finish chunk on completion. A refusal yields final usage before throwing `CONTENT_REFUSED`;
- *   completed tool arguments that are not one JSON object throw `INVALID_TOOL_ARGUMENTS`.
+ *   empty replies and malformed tool calls retain the provider's final input and output counts when both are available.
  */
 export async function* translate(events: AsyncIterable<Record<string, unknown>>, model: string): AsyncGenerator<StreamChunk> {
   const blocks = new Map<number, Block>()
-  const usage: TokenUsage = { inputTokens: 0, outputTokens: 0 }
+  const reported: Partial<TokenUsage> = {}
   let started = false
   let reason: FinishReason | undefined
   let refused: LlmError | undefined
   for await (const event of events) {
     if (event.type === 'message_start') {
       if (started) return malformed('duplicate message_start')
-      updateUsage(usage, object(event.message).usage)
+      updateUsage(reported, object(event.message).usage)
       started = true
       continue
     }
@@ -168,15 +168,20 @@ export async function* translate(events: AsyncIterable<Record<string, unknown>>,
       const delta = object(event.delta)
       if (delta.stop_reason === 'refusal') refused = refusal(delta.stop_details)
       else if (delta.stop_reason != null) reason = stopReason(delta.stop_reason)
-      if (event.usage !== undefined) updateUsage(usage, event.usage)
+      if (event.usage !== undefined) updateUsage(reported, event.usage)
     } else {
-      usage.totalTokens = usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+      const { inputTokens, outputTokens } = reported
+      const usage = inputTokens === undefined || outputTokens === undefined ? undefined : {
+        ...reported, inputTokens, outputTokens,
+        totalTokens: inputTokens + outputTokens + (reported.cacheReadTokens ?? 0) + (reported.cacheWriteTokens ?? 0),
+      }
       if (refused !== undefined) {
-        // Tokens consumed before a refusal are billed, so report them before failing.
-        yield { type: 'usage', usage }
+        if (usage) yield { type: 'usage', usage }
         throw refused
       }
       if (reason === undefined || [...blocks.values()].some(block => !block.closed)) return malformed('message_stop without settled blocks and stop reason')
+      // The provider settled this attempt even when the content cannot be used.
+      if (usage) yield { type: 'usage', usage }
       if (blocks.size === 0 && reason.kind === 'stop') throw new LlmError('DeepSeek Messages returned no content', 'EMPTY_RESPONSE')
       // Truncated tool JSON is retained in the stream, then pruned by the shared assembler.
       if (reason.kind !== 'max-tokens') {
@@ -184,7 +189,6 @@ export async function* translate(events: AsyncIterable<Record<string, unknown>>,
           if (content.type === 'tool-call') checkToolArguments(content)
         }
       }
-      yield { type: 'usage', usage }
       yield { type: 'finish', reason, replayState: replayState(model, [...blocks.values()].map(block => block.replay)) }
       return
     }

@@ -113,11 +113,11 @@ function stopReason(raw) {
  * @param events - framed, decoded provider events in arrival order.
  * @param model - requested model id stored in durable replay state.
  * @returns blocks, then final usage and a finish chunk on completion. A refusal yields final usage before throwing `CONTENT_REFUSED`;
- *   completed tool arguments that are not one JSON object throw `INVALID_TOOL_ARGUMENTS`.
+ *   empty replies and malformed tool calls retain the provider's final input and output counts when both are available.
  */
 export async function* translate(events, model) {
     const blocks = new Map();
-    const usage = { inputTokens: 0, outputTokens: 0 };
+    const reported = {};
     let started = false;
     let reason;
     let refused;
@@ -125,7 +125,7 @@ export async function* translate(events, model) {
         if (event.type === 'message_start') {
             if (started)
                 return malformed('duplicate message_start');
-            updateUsage(usage, object(event.message).usage);
+            updateUsage(reported, object(event.message).usage);
             started = true;
             continue;
         }
@@ -173,17 +173,24 @@ export async function* translate(events, model) {
             else if (delta.stop_reason != null)
                 reason = stopReason(delta.stop_reason);
             if (event.usage !== undefined)
-                updateUsage(usage, event.usage);
+                updateUsage(reported, event.usage);
         }
         else {
-            usage.totalTokens = usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+            const { inputTokens, outputTokens } = reported;
+            const usage = inputTokens === undefined || outputTokens === undefined ? undefined : {
+                ...reported, inputTokens, outputTokens,
+                totalTokens: inputTokens + outputTokens + (reported.cacheReadTokens ?? 0) + (reported.cacheWriteTokens ?? 0),
+            };
             if (refused !== undefined) {
-                // Tokens consumed before a refusal are billed, so report them before failing.
-                yield { type: 'usage', usage };
+                if (usage)
+                    yield { type: 'usage', usage };
                 throw refused;
             }
             if (reason === undefined || [...blocks.values()].some(block => !block.closed))
                 return malformed('message_stop without settled blocks and stop reason');
+            // The provider settled this attempt even when the content cannot be used.
+            if (usage)
+                yield { type: 'usage', usage };
             if (blocks.size === 0 && reason.kind === 'stop')
                 throw new LlmError('DeepSeek Messages returned no content', 'EMPTY_RESPONSE');
             // Truncated tool JSON is retained in the stream, then pruned by the shared assembler.
@@ -193,7 +200,6 @@ export async function* translate(events, model) {
                         checkToolArguments(content);
                 }
             }
-            yield { type: 'usage', usage };
             yield { type: 'finish', reason, replayState: replayState(model, [...blocks.values()].map(block => block.replay)) };
             return;
         }

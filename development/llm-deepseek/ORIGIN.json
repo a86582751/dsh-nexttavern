@@ -200,7 +200,8 @@
       }
     ],
     "changes": [
-      "Preserve HTTP transport, live request ownership, ordered material and error attribution. Use the official listing, Files, and model APIs."
+      "Preserve HTTP transport, live request ownership, ordered material and error attribution. Use the official listing, Files, and model APIs.",
+      "Retain reported input and output counts for settled Messages attempts, including invalid tool calls, empty responses and refusals. Keep missing usage and interrupted responses unmeasured."
     ]
   }
 }
