@@ -216,7 +216,6 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
             openTurn = undefined;
         }
         else if (event.type === 'agent/inbox/spliced') {
-            revision = event.seq;
             const splice = event.data, queue = queues[splice.target], count = splice.removedCount ?? 0;
             if (!queue || !Number.isSafeInteger(splice.start) || splice.start < 0 || splice.start > queue.length
                 || !Number.isSafeInteger(count) || count < 0 || splice.start + count > queue.length) {
@@ -242,7 +241,8 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
                 }
             }
             const insertedDigests = splice.inserted.map(nativeInputSha256);
-            published.append(event, insertedDigests);
+            published.append(event, insertedDigests, verifyPublishedRetry);
+            revision = event.seq;
             const inserted = splice.inserted.map((message, index) => {
                 const ref = { sessionId, insertSeq: event.seq, messageId: message.id, messageSha256: insertedDigests[index] };
                 const entry = { ref, message, inherited: event.seq < inheritedBoundary };
@@ -301,7 +301,11 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
             }
         }
     };
-    const sameRefs = (left, right) => nativeInputSha256(left) === nativeInputSha256(right);
+    const sameRefs = (left, right) => left.length === right.length && left.every((ref, index) => {
+        const other = right[index];
+        return ref.sessionId === other.sessionId && ref.messageId === other.messageId
+            && ref.insertSeq === other.insertSeq && ref.messageSha256 === other.messageSha256;
+    });
     const proofAt = (startSeq, requireStep = true) => {
         const linked = linkedTurns.get(startSeq), marker = linked?.marker;
         if (invalid || !linked || !marker)
@@ -343,6 +347,34 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
                 preparation: marker.preparation, refs: marker.refs, actualTurn: linked.turn, startSeq,
                 firstStepStartSeq, claimSpliceSeqs: [...new Set(original.map(entry => entry.claimSeq))] } };
     };
+    function refusalAt(linked) {
+        const marker = linked.marker;
+        if (invalid || marker?.mode !== 'claim' || !linked.proposalMatches || linked.startSeq < inheritedBoundary
+            || linked.badStep || linked.firstStepStartSeq !== undefined || !linked.end || !turns.get(linked.turn)?.preAdmission)
+            return;
+        const claimed = (claimedEntriesByTurn.get(linked.turn) ?? []).filter(entry => entry.claimSeq !== undefined && entry.claimSeq > linked.startSeq && entry.claimSeq < linked.end.seq)
+            .sort((left, right) => left.claimSeq - right.claimSeq || left.claimIndex - right.claimIndex);
+        if (!sameRefs(claimed.map(entry => entry.ref), marker.refs) || claimed.some(entry => entry.inherited || entry.conflict
+            || entry.cancelledSeq !== undefined || entry.userSeq !== undefined && !published.association(entry.ref)))
+            return;
+        return { schemaVersion: 1, kind: 'refused-before-first-step', sessionId, workSha256: marker.workSha256,
+            preparation: marker.preparation, refs: marker.refs, actualTurn: linked.turn, startSeq: linked.startSeq, endSeq: linked.end.seq,
+            claimSpliceSeqs: [...new Set(claimed.map(entry => entry.claimSeq))] };
+    }
+    function retryPublishedUsers(startSeq) {
+        const linked = lastStartSeq === startSeq && linkedTurns.get(startSeq);
+        // A later insertion or removal changes the inbox basis, even if it is empty now.
+        if (!linked || !linked.end || revision >= linked.end.seq || openTurn !== undefined || queues['next-turn'].length
+            || queues['next-step'].length || published.hasPending() || published.hasIncomplete())
+            return;
+        const refusal = refusalAt(linked);
+        if (refusal)
+            return published.retryUsers(startSeq, refusal.refs);
+    }
+    function verifyPublishedRetry(startSeq, users) {
+        if (retryPublishedUsers(startSeq) !== users)
+            throw Error('PUBLISHED_TRIGGER_RETRY_UNPROVEN');
+    }
     const durableWork = (selector, admittedStartSeq) => {
         let preparation, refs;
         try {
@@ -359,20 +391,11 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
             return { status: 'unknown', code: 'INPUT_LINK_HISTORY_UNKNOWN' };
         for (const linked of admittedStartSeq === undefined ? linkedTurns.values() : []) {
             const marker = linked.marker;
-            if (invalid || !marker || marker.mode !== 'claim' || !linked.proposalMatches
-                || linked.startSeq < inheritedBoundary || linked.badStep || linked.firstStepStartSeq !== undefined
-                || linked.end === undefined || !turns.get(linked.turn)?.preAdmission
-                || marker.workSha256 !== workSha256 || !sameRefs(marker.refs, refs))
+            if (marker?.workSha256 !== workSha256 || linked.firstStepStartSeq !== undefined || !sameRefs(marker.refs, refs))
                 continue;
-            const claimed = (claimedEntriesByTurn.get(linked.turn) ?? []).filter(entry => entry.claimSeq !== undefined && entry.claimSeq > linked.startSeq && entry.claimSeq < linked.end.seq)
-                .sort((left, right) => left.claimSeq - right.claimSeq || left.claimIndex - right.claimIndex);
-            if (!sameRefs(claimed.map(entry => entry.ref), refs) || claimed.some(entry => entry.inherited || entry.conflict
-                || entry.cancelledSeq !== undefined || entry.userSeq !== undefined && !published.association(entry.ref)))
-                continue;
-            return { status: 'refused-before-first-step', refusal: { schemaVersion: 1, kind: 'refused-before-first-step',
-                    sessionId, workSha256, preparation: marker.preparation, refs: marker.refs, actualTurn: linked.turn,
-                    startSeq: linked.startSeq, endSeq: linked.end.seq,
-                    claimSpliceSeqs: [...new Set(claimed.map(entry => entry.claimSeq))] } };
+            const refusal = refusalAt(linked);
+            if (refusal)
+                return { status: 'refused-before-first-step', refusal };
         }
         const proof = lastStartSeq === undefined ? undefined : proofAt(lastStartSeq);
         if (!proof || proof.receipt.workSha256 !== workSha256 || !sameRefs(proof.receipt.refs, refs)) {
@@ -441,7 +464,7 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
         }
         return { status: 'unknown', ref, code: 'INPUT_CLOSED_WITHOUT_ADMISSION_PROOF', closedReason };
     };
-    const history = { get revision() { return revision; }, pending: queues, ownership, durableWork, published,
+    const history = { get revision() { return revision; }, pending: queues, ownership, durableWork, published, retryPublishedUsers,
         hasPromptRequest(requestId) {
             return visiblePromptRequests.has(requestId) || (entriesByPromptRequest.get(requestId) ?? [])
                 .some(entry => entry.cancelledSeq === undefined);

@@ -3,9 +3,17 @@ import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values';
 import { readNativeAuthorMessageDataV1, readNativeAuthorPublicationV1, readNativePublishedTriggerV1 } from 'dsh-nexttavern-native-session/types';
 export function createNativePublishedInputHistory(sessionId, inheritedBoundary, hash) {
     const batches = new Map(), bySeq = new Map(), byId = new Map();
-    const triggers = new Map();
+    const triggers = new Map(), retries = new Set();
     const pendingBatches = new Map(), incompleteBatches = new Set();
-    function append(event, messageDigests) {
+    function associated(ref) {
+        const user = byId.get(ref.messageId);
+        if (!user || ref.sessionId !== sessionId || user.ref.messageSha256 !== ref.messageSha256)
+            return;
+        const trigger = user.trigger?.insertSeq === ref.insertSeq ? user.trigger : user.earlierTriggers?.get(ref.insertSeq);
+        if (trigger)
+            return { user, trigger };
+    }
+    function append(event, messageDigests, verifyRetry) {
         if (event.type === 'user/message') {
             const publication = readNativeAuthorPublicationV1(event.data.source);
             if (!publication)
@@ -46,28 +54,46 @@ export function createNativePublishedInputHistory(sessionId, inheritedBoundary, 
             if (event.data.target !== 'next-step' || event.data.removedCount
                 || event.data.inserted.length !== marker.users.length || triggers.has(marker.operationId))
                 throw Error('PUBLISHED_TRIGGER_HISTORY_CONFLICT');
+            const retryStart = marker.retryTurnStartSeq;
             const users = marker.users.map((ref, index) => {
                 const actual = bySeq.get(ref.userSeq), message = event.data.inserted[index];
-                if (!actual || actual.inherited || actual.trigger || ref.messageId !== actual.ref.messageId
+                if (!actual || actual.inherited || ref.messageId !== actual.ref.messageId
                     || ref.messageSha256 !== actual.ref.messageSha256 || !message
                     || (messageDigests?.[index] ?? hash(message)) !== actual.ref.messageSha256)
                     throw Error('PUBLISHED_TRIGGER_USER_UNPROVEN');
                 return actual;
             });
-            const selected = new Set(users);
-            if (selected.size !== users.length)
-                throw Error('PUBLISHED_TRIGGER_USER_UNPROVEN');
-            for (const operationId of new Set(users.map(user => user.publication.operationId))) {
-                const batch = batches.get(operationId);
-                if (batch.users.length !== batch.publication.count || batch.users.some(row => !selected.has(row)))
-                    throw Error('PUBLISHED_TRIGGER_BATCH_INCOMPLETE');
+            if (retryStart === undefined) {
+                const selected = new Set(users);
+                if (selected.size !== users.length || users.some(user => user.trigger))
+                    throw Error('PUBLISHED_TRIGGER_USER_UNPROVEN');
+                for (const operationId of new Set(users.map(user => user.publication.operationId))) {
+                    const batch = batches.get(operationId);
+                    if (batch.users.length !== batch.publication.count || batch.users.some(row => !selected.has(row)))
+                        throw Error('PUBLISHED_TRIGGER_BATCH_INCOMPLETE');
+                }
+                for (const user of users)
+                    pendingBatches.delete(user.publication.operationId);
+            }
+            else {
+                const previous = users[0]?.trigger;
+                if (retryStart >= event.seq || retries.has(retryStart) || !previous || previous.users.length !== users.length
+                    || users.some((user, index) => previous.users[index] !== user || user.trigger !== previous))
+                    throw Error('PUBLISHED_TRIGGER_RETRY_UNPROVEN');
+                if (!verifyRetry)
+                    throw Error('PUBLISHED_TRIGGER_RETRY_UNPROVEN');
+                verifyRetry(retryStart, previous.users);
+                retries.add(retryStart);
             }
             const trigger = Object.freeze({ operationId: marker.operationId, insertSeq: Number(event.seq), users,
                 refs: Object.freeze(users.map(user => Object.freeze({ sessionId, insertSeq: Number(event.seq),
-                    messageId: user.ref.messageId, messageSha256: user.ref.messageSha256 }))) });
+                    messageId: user.ref.messageId, messageSha256: user.ref.messageSha256 }))),
+                ...retryStart === undefined ? {} : { retryTurnStartSeq: retryStart } });
             for (const user of users) {
+                // Historical receipt ownership continues to address the old insertion.
+                if (user.trigger)
+                    (user.earlierTriggers ??= new Map()).set(user.trigger.insertSeq, user.trigger);
                 user.trigger = trigger;
-                pendingBatches.delete(user.publication.operationId);
             }
             triggers.set(marker.operationId, trigger);
         }
@@ -84,12 +110,30 @@ export function createNativePublishedInputHistory(sessionId, inheritedBoundary, 
     return { append, batch: (operationId) => batches.get(operationId), trigger: (operationId) => triggers.get(operationId),
         hasUser: (userSeq) => bySeq.has(userSeq),
         hasIncomplete: () => incompleteBatches.size > 0,
+        hasPending: () => pendingBatches.size > 0,
         pending, pendingNumericalSeed,
-        association(ref) {
-            const user = byId.get(ref.messageId), trigger = user?.trigger;
-            if (!user || !trigger || ref.sessionId !== sessionId || trigger.insertSeq !== ref.insertSeq
-                || user.ref.messageSha256 !== ref.messageSha256)
+        pendingRetry(refs) {
+            if (!retries.size)
                 return;
+            for (const ref of refs) {
+                const trigger = associated(ref)?.trigger;
+                if (trigger?.retryTurnStartSeq !== undefined)
+                    return trigger;
+            }
+        },
+        retryUsers(startSeq, refs) {
+            if (retries.has(startSeq))
+                return;
+            const previous = refs[0] && associated(refs[0])?.trigger;
+            if (previous && previous.users.length === refs.length && refs.every((ref, index) => ref.insertSeq === previous.insertSeq && associated(ref)?.user === previous.users[index]
+                && previous.users[index].trigger === previous))
+                return previous.users;
+        },
+        association(ref) {
+            const match = associated(ref);
+            if (!match)
+                return;
+            const { user, trigger } = match;
             return Object.freeze({ schemaVersion: 1, publicationOperationId: user.publication.operationId,
                 triggerOperationId: trigger.operationId, userSeq: user.ref.userSeq, insertSeq: trigger.insertSeq });
         }, isPublished(message, digest) {

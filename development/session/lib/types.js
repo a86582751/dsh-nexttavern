@@ -96,7 +96,8 @@ export function readNativePublishedTriggerV1(data) {
         return;
     const row = publicationRecord(value);
     if (row.schemaVersion !== 1 || row.encoding !== 'native-published-trigger-v1'
-        || !publicationText(row.operationId) || !Array.isArray(row.users) || !row.users.length)
+        || !publicationText(row.operationId) || !Array.isArray(row.users) || !row.users.length
+        || row.retryTurnStartSeq !== undefined && !publicationCount(row.retryTurnStartSeq))
         throw Error('PUBLISHED_TRIGGER_METADATA_INVALID');
     for (const user of row.users) {
         const ref = publicationRecord(user);

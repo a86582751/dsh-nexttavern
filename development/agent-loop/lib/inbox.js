@@ -266,6 +266,17 @@ export class ReactLoopInbox {
     }
     lookupOwnership(ref) { return this.history().ownership(ref); }
     publishedHistory() { return this.history().published; }
+    retryPublishedUsers(startSeq) { return this.history().retryPublishedUsers(startSeq); }
+    /** The trigger's insertion sequence identifies one immutable, ordered
+     * batch. A queued follow-up also invalidates it at a next-step boundary. */
+    onlyPendingRetry() {
+        const history = this.history(), steps = history.pending['next-step'];
+        if (history.pending['next-turn'].length || !steps.length)
+            return;
+        const trigger = history.published.pendingRetry([steps[0].ref]);
+        if (trigger && steps.length === trigger.refs.length && steps.every(({ ref }, i) => ref.insertSeq === trigger.insertSeq && ref.messageId === trigger.refs[i].messageId && history.ownership(ref).status === 'pending'))
+            return trigger;
+    }
     isPublished(message, digest) { return this.history().published.isPublished(message, digest); }
     insertPublished(messages, publishedInput) {
         this.mutate('next-step', Infinity, 0, [...messages], false, undefined, undefined, publishedInput);

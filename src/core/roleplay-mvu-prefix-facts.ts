@@ -6,7 +6,7 @@ import {recordSha256, sha256, textOf} from './roleplay-data.js'
 import type {MessageEdit, editMessageText} from 'dsh-nexttavern-session-format/projection'
 import type {NativeCompletedInputWorkReceiptV1, NativeInputRef, NativePreparationReceiptV1}
   from 'dsh-nexttavern-native-agent-loop'
-import {createNativePublishedInputHistory} from 'dsh-nexttavern-native-agent-loop/published-input'
+import {createNativePublishedInputHistory,type TriggeredBatch} from 'dsh-nexttavern-native-agent-loop/published-input'
 import type {SessionEvent as NativeSessionEvent} from 'dsh-nexttavern-native-session'
 import type {NativePublishedInputAssociationV1} from 'dsh-nexttavern-native-session/types'
 
@@ -203,6 +203,17 @@ export function verifyInheritedCompletedFact(input: MvuInheritedCompletedFactReq
     const publications=createNativePublishedInputHistory(input.ownerSessionId,input.ownerInheritedEventCount,nativeHash)
     let open: Turn | undefined, lastStart: number | undefined, revision = -1
     let completedEntries: Entry[] | undefined
+    // Reuse the prefix replay's queue and claim facts. A retry marker alone
+    // cannot make an earlier, already dispatched turn into a refused one.
+    function verifyPublishedRetry(startSeq:number,users:TriggeredBatch['users']) {
+      const prior=starts.get(startSeq)
+      if(lastStart!==startSeq||open||!prior?.end||!prior.proposalMatches||prior.firstStepStartSeq!==undefined
+        ||revision>=prior.end.seq||queues['next-turn'].length||queues['next-step'].length
+        ||publications.hasPending()||publications.hasIncomplete())refusal()
+      const refs=prior.marker!.refs
+      if(publications.retryUsers(startSeq,refs)!==users
+        ||refs.some(ref=>entries.get(refIdentity(ref))?.claimTurn!==prior.turn))refusal()
+    }
     // Replay both actual queues across the complete prefix, while freezing the
     // selected completion's entry facts at its own original closing boundary.
     // Later claims/cancellations cannot mutate this old completed comparison.
@@ -282,7 +293,7 @@ export function verifyInheritedCompletedFact(input: MvuInheritedCompletedFactReq
         }
         // Native's publication owner consumes the same message fingerprints.
         // It alone proves the source batch and its actual inbox trigger.
-        publications.append(event as NativeSessionEvent,fingerprints)
+        publications.append(event as NativeSessionEvent,fingerprints,verifyPublishedRetry)
         for(const entry of inserted){
           const published=publications.association(entry.ref)
           if(published){entry.published=published;entry.userSeq=published.userSeq}

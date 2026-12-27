@@ -332,6 +332,7 @@ export interface NativePublishedTriggerV1 {
   readonly encoding:'native-published-trigger-v1'
   readonly operationId:string
   readonly users:readonly NativePublishedUserRefV1[]
+  readonly retryTurnStartSeq?:number
 }
 export interface NativePublishedInputAssociationV1 {
   readonly schemaVersion:1
@@ -377,7 +378,8 @@ export function readNativePublishedTriggerV1(data:unknown):NativePublishedTrigge
   if(value===undefined)return
   const row=publicationRecord(value)
   if(row.schemaVersion!==1||row.encoding!=='native-published-trigger-v1'
-    ||!publicationText(row.operationId)||!Array.isArray(row.users)||!row.users.length)
+    ||!publicationText(row.operationId)||!Array.isArray(row.users)||!row.users.length
+    ||row.retryTurnStartSeq!==undefined&&!publicationCount(row.retryTurnStartSeq))
     throw Error('PUBLISHED_TRIGGER_METADATA_INVALID')
   for(const user of row.users){const ref=publicationRecord(user)
     if(!publicationCount(ref.userSeq)||!publicationText(ref.messageId)||!publicationSha(ref.messageSha256))

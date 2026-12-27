@@ -47,7 +47,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ReactLoopInbox } from './inbox.js'
 import {appendNativePublishedUserInput,nativePublishedTriggerReceipt} from './published-input.js'
 import type {NativePublishedUserInputV1,NativePublishedUserInputResultV1,NativePublishedTriggerInputV1,
-  NativePublishedNumericalSeedV1,NativePublishedTriggerResultV1} from './published-input.js'
+  NativePublishedNumericalSeedV1,TriggeredBatch,NativePublishedTriggerResultV1} from './published-input.js'
 import {randomUUID} from 'node:crypto'
 import type {NativeInputResumeProof} from './inbox.js'
 import {INPUT_ADMISSION_ABORT_REASON, nativeInputLink, nativeInputSha256, nativeInputWorkSha256,
@@ -367,6 +367,12 @@ export class ReactLoopAgent implements Agent {
   #materialSelection?:MaterialSelectionLineage
   private existingInputWork?: NativeExistingInputWork & {receipt?: NativeDurableInputWorkReceiptV1}
   private inputAdmissionBlocked?: {registration: AdmissionRegistration; notice: NativeInputBlocked}
+  // Never reconstruct this authority from history. Only an explicit call by
+  // the current owner can wake an unclaimed, durable retry after remount.
+  private publishedRetry?:{
+    trigger:TriggeredBatch;registration:AdmissionRegistration;proposal?:NativeInputProposal
+    start:PromiseWithResolvers<boolean>;failure?:string
+  }
   private inputWakeStopped = false
   private inputDisposed = false
   private inputOnlyWakeLatched = false
@@ -447,28 +453,72 @@ export class ReactLoopAgent implements Agent {
     return this.runMaintenance(signal=>appendNativePublishedUserInput({session:this.session,input,signal,
       history:()=>this.inbox.publishedHistory(),hash:nativeInputSha256,flush:()=>this.ctx.sessions.flush(this.session)}))
   }
+  private publishedUsersSelected(users:TriggeredBatch['users']):boolean {
+    // Native publications are appended in order, normally at the surface tail.
+    // Look back from the last match instead of allocating a full surface set.
+    const nodes=this.session.surface.nodes
+    let end=nodes.length
+    for(let i=users.length-1;i>=0;i--){
+      const seq=users[i]!.ref.userSeq as SessionSeq
+      if(!end||(end=nodes.lastIndexOf(seq,end-1))<0)return false
+      const event=this.session.eventAt(seq)
+      if(event?.type!=='user/message'||this.session.deriveEventMessage(event)!==event.data
+        ||event.data.authorMetadata?.is_hidden===true)return false
+    }
+    return true
+  }
+  private ownsPublishedRetry(trigger:TriggeredBatch):boolean {
+    const history=this.inbox.publishedHistory()
+    return !history.hasPending()&&!history.hasIncomplete()&&this.inbox.onlyPendingRetry()===trigger
+      &&this.publishedUsersSelected(trigger.users)
+  }
+  canRetryPublishedInput(operationId:string,turnStartSeq:number):boolean {
+    if(this.inputDisposed||this.inputStop||this.inputWakeStopped||this.inputAdmission?.hook.schemaVersion!==2
+      ||this.programmaticTurnPoisoned||this.inputCompletionBlocked||this.openingCompletionBlocked)return false
+    const trigger=this.inbox.publishedHistory().trigger(operationId)
+    if(trigger)return trigger.retryTurnStartSeq===turnStartSeq&&this.ownsPublishedRetry(trigger)
+    const users=this.inbox.retryPublishedUsers(turnStartSeq)
+    return !!users&&this.publishedUsersSelected(users)
+  }
+  isExplicitPublishedRetry(proposal:NativeInputProposal):boolean {
+    const retry=this.publishedRetry
+    return !!retry&&retry.registration===this.inputAdmission&&retry.proposal===proposal
+  }
   async triggerPublishedInput(input:NativePublishedTriggerInputV1):Promise<NativePublishedTriggerResultV1>{
-    const {operationId,numericalSeed,assertCurrent}=input
+    const {operationId,numericalSeed,retryTurnStartSeq,assertCurrent}=input
     if(this.phase.kind!=='idle'||this.inputDisposed||this.isolatedInput||this.programmaticTurnPoisoned
       ||this.inputCompletionBlocked||this.openingCompletionBlocked)return {kind:'blocked',code:'PUBLISHED_INPUT_BUSY'}
     if(!operationId)return {kind:'blocked',code:'PUBLISHED_TRIGGER_OPERATION_REQUIRED'}
+    const retry=retryTurnStartSeq!==undefined
+    if(retry&&this.inputAdmission?.hook.schemaVersion!==2)return {kind:'blocked',code:'PUBLISHED_TRIGGER_RETRY_UNPROVEN'}
     const result=await this.runMaintenance(async signal=>{
       try {
         signal.throwIfAborted();assertCurrent()
         const facts=this.inbox.publishedHistory(),existing=facts.trigger(operationId)
+        if(existing&&existing.retryTurnStartSeq!==retryTurnStartSeq)
+          return {kind:'blocked' as const,code:'PUBLISHED_TRIGGER_OPERATION_CONFLICT'}
         if(!existing){
-          if(this.inputStop||this.inputWakeStopped||this.inbox.hasPending)
+          const pending=this.inbox.hasPending
+          const superseded=pending&&!retry&&facts.hasPending()?this.inbox.onlyPendingRetry():undefined
+          if(this.inputStop||this.inputWakeStopped||pending&&!superseded)
             return {kind:'blocked' as const,code:'PUBLISHED_TRIGGER_STOPPED_OR_BUSY'}
           if(facts.hasIncomplete())return {kind:'blocked' as const,code:'PUBLISHED_TRIGGER_BATCH_INCOMPLETE'}
-          const users=facts.pending()
-          const pendingSeed=facts.pendingNumericalSeed(users)?.ref
-          if(pendingSeed?.userSeq!==numericalSeed?.userSeq||pendingSeed?.messageId!==numericalSeed?.messageId
-            ||pendingSeed?.messageSha256!==numericalSeed?.messageSha256)
-            return {kind:'blocked' as const,code:'PUBLISHED_TRIGGER_NUMERICAL_SEED_CHANGED'}
+          const users=retry?this.inbox.retryPublishedUsers(retryTurnStartSeq):facts.pending()
+          if(!users||retry&&!this.publishedUsersSelected(users))
+            return {kind:'blocked' as const,code:'PUBLISHED_TRIGGER_RETRY_UNPROVEN'}
+          if(!retry){
+            const pendingSeed=facts.pendingNumericalSeed(users)?.ref
+            if(pendingSeed?.userSeq!==numericalSeed?.userSeq||pendingSeed?.messageId!==numericalSeed?.messageId
+              ||pendingSeed?.messageSha256!==numericalSeed?.messageSha256)
+              return {kind:'blocked' as const,code:'PUBLISHED_TRIGGER_NUMERICAL_SEED_CHANGED'}
+          }
           if(!users.length)return {kind:'empty' as const,code:'PUBLISHED_TRIGGER_EMPTY'}
           assertCurrent();signal.throwIfAborted()
+          // A later /send supersedes the old retry. Retire only that pending
+          // claim, after the fresh /trigger has a complete and current batch.
+          if(superseded)this.inbox.splice('next-step',0,superseded.refs.length,[])
           this.inbox.insertPublished(users.map(user=>user.message),{schemaVersion:1,encoding:'native-published-trigger-v1',
-            operationId,users:users.map(user=>user.ref)})
+            operationId,users:users.map(user=>user.ref),...retry?{retryTurnStartSeq}:{}})
         }
         if(!await this.ctx.sessions.flush(this.session))return {kind:'unknown' as const,code:'PUBLISHED_TRIGGER_FLUSH_UNCONFIRMED'}
         const trigger=this.inbox.publishedHistory().trigger(operationId)
@@ -478,14 +528,54 @@ export class ReactLoopAgent implements Agent {
       }catch{return {kind:'unknown' as const,code:'PUBLISHED_TRIGGER_APPEND_OR_FLUSH_FAILED'}}
     })
     if(result.kind!=='triggered')return result
-    // Flush and maintenance release precede normal admission. A replay may
-    // wake its exact still-pending insertion, never consumed or stopped work.
+    // The normal /trigger keeps its wake-only contract. The explicit retry
+    // button must distinguish a real turn start from a pre-admission refusal.
     let wake:NativeInputWakeResult={kind:'blocked'}
     try {
       assertCurrent()
+      if(retry){
+        const trigger=this.inbox.publishedHistory().trigger(operationId)!
+        const registration=this.inputAdmission
+        if(!registration||registration.hook.schemaVersion!==2||this.phase.kind!=='idle'
+          ||!this.ownsPublishedRetry(trigger))return {...result,wake}
+        return await this.startPublishedRetry(result,trigger,registration)
+      }
       if(result.receipt.refs.every(ref=>this.inbox.lookupOwnership(ref).status==='pending'))wake=this.wakePending()
     }catch{ /* Canonical publication survives later Source revocation. */ }
     return {...result,wake}
+  }
+  private async startPublishedRetry(result:Omit<Extract<NativePublishedTriggerResultV1,{kind:'triggered'}>,'wake'>,
+    trigger:TriggeredBatch,registration:AdmissionRegistration):Promise<NativePublishedTriggerResultV1>{
+    const prior=this.activityDone
+    const request:NonNullable<typeof this.publishedRetry>={trigger,registration,start:Promise.withResolvers<boolean>()}
+    this.publishedRetry=request
+    try {
+      const wake=this.wakePending()
+      if(wake.kind==='started'&&this.activityDone!==prior
+        &&await Promise.race([request.start.promise,this.activityDone.then(()=>false)]))return {...result,wake}
+      return {...result,wake:{kind:'blocked'},code:request.failure??'PUBLISHED_TRIGGER_NOT_STARTED'}
+    }finally {
+      if(this.publishedRetry===request)this.publishedRetry=undefined
+    }
+  }
+  private proposeInput(target:InboxTarget):NativeInputProposal {
+    const proposal=this.inbox.propose(target)
+    const retry=this.inbox.publishedHistory().pendingRetry(proposal.refs)
+    if(!retry)return proposal
+    if(this.ownsPublishedRetry(retry)){
+      const grant=this.publishedRetry
+      if(!grant||grant.trigger!==retry||grant.registration!==this.inputAdmission||target!=='next-turn')
+        throw Error('PUBLISHED_TRIGGER_NEEDS_EXPLICIT_RETRY')
+      grant.proposal=proposal
+      return proposal
+    }
+    // A new input can arrive while the retry is flushing. Discard only the
+    // outstanding retry, so that a different player turn cannot consume it.
+    for(const ref of retry.refs){
+      const owner=this.inbox.lookupOwnership(ref)
+      if(owner.status==='pending')this.inbox.splice(owner.target,owner.index,1,[])
+    }
+    return this.inbox.propose(target)
   }
   completeInputWithoutRequest(identity: object, position: {turn: number; step: number}): void {
     const phase = this.phase
@@ -848,6 +938,7 @@ export class ReactLoopAgent implements Agent {
   private blockInput(registration: AdmissionRegistration, code: string, stage: NativeInputBlocked['stage'],
     proposal: NativeInputProposal, partialClaim?: NativeInputClaim, refs = partialClaim?.refs ?? proposal.refs): void {
     const thinCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'INPUT_ADMISSION_BLOCKED'
+    if(this.publishedRetry?.proposal===proposal)this.publishedRetry.failure=thinCode
     this.inputAdmissionBlocked = {registration, notice: {code: thinCode, stage, refs,
       ...(partialClaim ? {partialClaim: {turn: partialClaim.turn, refs: partialClaim.refs,
         spliceSeqs: partialClaim.spliceSeqs, resumed: partialClaim.resumed}} : {})}}
@@ -859,7 +950,8 @@ export class ReactLoopAgent implements Agent {
     const signal = this.phase.abort.signal
     const existing = this.existingInputWork
     let proposal: NativeInputProposal
-    try {proposal = this.inbox.propose(target)} catch {
+    try {proposal = this.proposeInput(target)} catch {
+      if(this.publishedRetry)this.publishedRetry.failure='INPUT_OWNERSHIP_UNKNOWN'
       this.inputAdmissionBlocked = {registration, notice: {code: 'INPUT_OWNERSHIP_UNKNOWN', stage: 'proposal', refs: existing?.refs ?? []}}
       return {kind: 'blocked'}
     }
@@ -2376,6 +2468,10 @@ export class ReactLoopAgent implements Agent {
       const start = this.session.append('turn/start', {turn,
         ...(initialAdmission?.marker ? {nativeInputLink: initialAdmission.marker} : {})})
       if (initialAdmission?.marker) initialAdmission.startSeq = start.seq
+      // A synchronous status listener can submit a different turn before
+      // admission. The retry must not wait for that other model response.
+      if(this.publishedRetry)this.publishedRetry.start.resolve(
+        !!initialAdmission&&this.publishedRetry.proposal===initialAdmission.proposal)
     } catch (error: unknown) {
       this.throwError(error)
     }

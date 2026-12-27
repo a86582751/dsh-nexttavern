@@ -384,6 +384,10 @@ const archivedProviderFailure=(work:Work):boolean=>{
     &&Number.isSafeInteger(failure.turnEndSeq)&&failure.turnEndSeq>failure.checkpoint.firstStepStartSeq
     &&sha(failure.turnEndSha256)
 }
+// A crash can leave the prepared work at "created" after Native flushed
+// the refusal. Only an exact closed Native claim can retire either shape.
+const mayRetireClaimedRefusal=(work:Work)=>work.terminalRequired&&!work.unclaimedRefusal&&!work.checkpoint&&!work.transition
+  &&(work.status==='unknown'||work.status==='created')
 const mayRetireClosedProviderFailure=(work:Work):work is Work&{checkpoint:NativeDurableInputWorkReceiptV1}=>
   work.terminalRequired===true&&!!work.checkpoint&&!work.providerFailure&&!work.transition
   &&(work.status==='unknown'&&work.stop?.code==='INPUT_COMPLETION_TURN_NOT_COMPLETED'
@@ -810,8 +814,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       addRef(gate.workPreparations,canonical(work.preparation),key)
       if(!sameGeneration)gate.generations.set(work.receiptGeneration,(gate.generations.get(work.receiptGeneration)??0)+1)
       gate.latestGeneration=Math.max(gate.latestGeneration,work.receiptGeneration)
-      if(work.terminalRequired&&work.status==='unknown'&&!work.checkpoint&&!work.transition
-        ||mayRetireClosedProviderFailure(work))gate.unknownWorks.add(entry)
+      if(mayRetireClaimedRefusal(work)||mayRetireClosedProviderFailure(work))gate.unknownWorks.add(entry)
       if(work.terminalRequired){gate.structural.add(entry);gate.consumed.add(entry)}
     }
     gate.dirty.clear()
@@ -927,7 +930,8 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       generations:new Map(),latestGeneration:0,unknownWorks:new Set(),malformed:new Set(),structural:new Set(),consumed:new Set()}:undefined
     if(inputIndex)terminalGates.set(sid,inputIndex)
     // A remounted owner cannot know whether old pending refs lost a stop ACK.
-    // Only a future actual Native insertion can obtain a fresh credential.
+    // A durable retry splice by itself is no exception. Only the live Native
+    // button request can authorize that exact, still unclaimed proposal.
     let boundSeq = -1
     for (const event of agent.session.snapshotEvents()) boundSeq = Math.max(boundSeq, Number(event.seq))
     let live = true, hot: Work | undefined, claim: NativeInputAdmissionCheckV2['claim'] | undefined
@@ -1266,7 +1270,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       }).catch(report)
     }
     function archiveClaimedRefusal(work:Work,facts:NativeInputRefusalBeforeFirstStepV1):boolean {
-      if(!work.terminalRequired||work.status!=='unknown'||work.checkpoint||work.transition
+      if(!mayRetireClaimedRefusal(work)
         ||facts.sessionId!==sid||!equal(facts.preparation,work.preparation)||!equal(facts.refs,work.refs))return false
       work.claimedRefusal={schemaVersion:1,kind:'claimed-native-refusal',native:clone(facts)}
       work.status='stopped'
@@ -1443,7 +1447,8 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       async admit(proposal, signal, existing) {
         if (!live || signal.aborted || existing) return blocked(existing ? 'INPUT_COLD_RECOVERY_DISABLED' : 'INPUT_PERMISSION_REVOKED')
         if (!proposal.refs.length || proposal.refs.some(ref => ref.sessionId !== sid)) return blocked('INPUT_REFS_INVALID')
-        if (!Number.isSafeInteger(boundSeq) || proposal.refs.some(ref => ref.insertSeq <= boundSeq)) return blocked('INPUT_PREEXISTING_REFS_UNKNOWN')
+        if (!Number.isSafeInteger(boundSeq) || proposal.refs.some(ref => ref.insertSeq <= boundSeq)
+          && !agent.isExplicitPublishedRetry?.(proposal)) return blocked('INPUT_PREEXISTING_REFS_UNKNOWN')
         const enter=()=>enqueue(async ():Promise<AdmissionDecision|typeof waitForMutation> => {
           if (!live || signal.aborted) return blocked('INPUT_PERMISSION_REVOKED')
           const mutation=mutationCode(agent.session)
@@ -1471,8 +1476,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
           // before-first-step work may now have a durable Native refusal, even
           // when Core Phase A already saved its prepared attempt/snapshot.
           const uncertain=inputIndex?[...inputIndex.unknownWorks].map(entry=>clone(entry.work)):previous!
-          for(const work of uncertain)if(work.terminalRequired&&work.status==='unknown'
-            &&!work.checkpoint&&!work.transition) {
+          for(const work of uncertain)if(mayRetireClaimedRefusal(work)) {
             const lookup=agent.lookupDurableInputWork({preparation:work.preparation,refs:work.refs})
             if(lookup.status==='refused-before-first-step'&&archiveClaimedRefusal(work,lookup.refusal)) {
               await save(work)

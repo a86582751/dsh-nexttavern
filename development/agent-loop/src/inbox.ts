@@ -21,7 +21,7 @@ import {createNativeInboxHistoryOwner, nativeInputLink, nativeInputSha256} from 
 import {nativeCompletedInputReceipt} from './input-completion.js'
 import {readNativeAuthorPublicationV1} from 'dsh-nexttavern-native-session/types'
 import type {NativePublishedTriggerV1} from 'dsh-nexttavern-native-session/types'
-import type {NativePublishedInboxSpliceV1} from './published-input.js'
+import type {NativePublishedInboxSpliceV1,TriggeredBatch} from './published-input.js'
 import type {NativeDurableInputWorkLookup, NativeDurableInputWorkReceiptV1, NativeDurableInputWorkSelector,
   NativeInputClaim, NativeInputOwnership, NativeInputProposal, NativeInputRef,
   NativeInputSupplementV1,NativeCompletedInputWorkReceiptV1} from './input-admission.js'
@@ -299,6 +299,17 @@ export class ReactLoopInbox implements InboxContract {
 
   lookupOwnership(ref: NativeInputRef): NativeInputOwnership {return this.history().ownership(ref)}
   publishedHistory(){return this.history().published}
+  retryPublishedUsers(startSeq:number){return this.history().retryPublishedUsers(startSeq)}
+  /** The trigger's insertion sequence identifies one immutable, ordered
+   * batch. A queued follow-up also invalidates it at a next-step boundary. */
+  onlyPendingRetry():TriggeredBatch|undefined {
+    const history=this.history(),steps=history.pending['next-step']
+    if(history.pending['next-turn'].length||!steps.length)return
+    const trigger=history.published.pendingRetry([steps[0]!.ref])
+    if(trigger&&steps.length===trigger.refs.length&&steps.every(({ref},i)=>
+      ref.insertSeq===trigger.insertSeq&&ref.messageId===trigger.refs[i]!.messageId&&history.ownership(ref).status==='pending'))
+      return trigger
+  }
   isPublished(message:UserMessage,digest:string):boolean{return this.history().published.isPublished(message,digest)}
   insertPublished(messages:readonly UserMessage[],publishedInput:NativePublishedTriggerV1):void {
     this.mutate('next-step',Infinity,0,[...messages],false,undefined,undefined,publishedInput)
