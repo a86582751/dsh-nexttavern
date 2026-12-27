@@ -107,7 +107,8 @@ export interface TaskSpec<S, A> {
   tools?: string[]
   format?: string
   background?: boolean
-  retryBackground?: boolean
+  /** Setting repair uses its current snapshot. Director notes require the exact job id. */
+  retryBackground?: boolean|string
   /** Explicit retry of the current archive (true) or a specific frozen task (id). */
   retryCompaction?: true|string
   requestKey?: unknown

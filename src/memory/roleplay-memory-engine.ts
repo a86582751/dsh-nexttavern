@@ -22,7 +22,7 @@ import {readSessionClassificationIfReady} from '../core/roleplay-context.js'
 import { randomUUID } from 'node:crypto'
 import { createMemoryCompactor, checkpointSummaryFromSurface, durableCompactionArchives, inspectCompactionState, type CompactionSession, type CompactionEvent, type CompactionOptions, type CompactionResult, type CompactionSettings } from './memory-compaction.js'
 export { durableCompactionArchives } from './memory-compaction.js'
-import { createDirectorNotesWriter, type NotesEngine, type NotesSettings, type NotesWriteResult } from './memory-notes-writer.js'
+import { createDirectorNotesWriter, type BackgroundNotesRetry, type NotesEngine, type NotesSettings, type NotesWriteResult } from './memory-notes-writer.js'
 import { createMemoryScheduler } from './memory-scheduler.js'
 import { createMemorySummarizer, type NativeSummaryTask } from './memory-summary.js'
 import { queryMemoryAgreements } from './memory-agreements.js'
@@ -125,7 +125,13 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
   }
 
   const compactor = createMemoryCompactor<MemorySession>({
-    config: cfg, getEngine, memoryForSession, branchSettings, assertBranchActive,
+    config: cfg, getEngine, branchSettings, assertBranchActive,
+    memoryForSession(session, storyText) {
+      const view = memoryLedgerForSession(session, storyText)
+      // An archive can end before the selected notes. Only the compactor
+      // borrows the original checkpoints to match that shorter prefix.
+      return view && { ...view.projected, directorCheckpoints: view.directorCheckpoints }
+    },
     summarizeDetailed: options => summarizeDetailed(options),
     getTokenMeter: () => ctx.tokenMeter,
     flush: async session => { if (typeof ctx.sessions.flush === 'function') await ctx.sessions.flush(session) },
@@ -202,12 +208,20 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       Number(engine?.settings?.(session.id)?.autoNotesEveryTurns)||cfg.autoNotesEveryTurns,
       entries,memoryStorySourceKeys(entries))
   }
-  function memoryLedgerForSession(session: MemorySession,
-    checkpoint=checkpointSummaryFromSurface(session)): MemoryRecordProjection | null {
-    const engine = getEngine()
-    const storedRecord = engine?.memoryHead?.(session.id) ?? null
-    const projected = filterMemoryRecordForBranch(storedRecord, session, checkpoint)
-    if (!projected) return null
+  function memoryLedgerForSession(session: MemorySession, storyText?: MemoryStoryTextView) {
+    const checkpoint = checkpointSummaryFromSurface(session)
+    const stored = getEngine()?.memoryHead?.(session.id)
+    if (!stored && !checkpoint) return null
+
+    // Select from the full head first. Only the selected notes travel with
+    // the ledger through the branch filter's deep copy, never the writer's
+    // cumulative checkpoints or cadence watermark.
+    const history = effectiveHistory(session, storyText)
+    const { directorCheckpoints, notesCadence: _cadence, ...ledger } = stored ?? {}
+    const directorNotes = notesForSession(session, stored, history)
+    ledger.directorNotes = directorNotes
+    const projected = filterMemoryRecordForBranch(ledger, session, checkpoint) as
+      MemoryRecordProjection & { directorNotes: typeof directorNotes }
 
     // Recover only completed compactions whose replacement checkpoint is on
     // this exact surface.  The in-memory head may lag the append-only log, but
@@ -221,17 +235,8 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       ...storedArchives.filter((item) => !seen.has(item?.compactionId || `seq:${item?.atSeq}`)),
       ...durableArchives,
     ].slice(-50)
-    return {
-      ...projected,
-      archives,
-    }
-  }
-
-  function memoryForSession(session: MemorySession,storyText?:MemoryStoryTextView)
-    : (MemoryRecordProjection & { directorNotes: ReturnType<typeof directorNotesForBranch> }) | null {
-    const projected=memoryLedgerForSession(session)
-    if(!projected)return null
-    return {...projected,directorNotes:notesForSession(session,projected,effectiveHistory(session,storyText))}
+    projected.archives = archives
+    return { projected, history, checkpoint, directorCheckpoints }
   }
 
 
@@ -284,7 +289,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       }
       signal?.throwIfAborted?.()
       assertBranchActive(session)
-      if (!proof.complete) throw new Error('窗口检查点未保存完整，保留当前窗口；请重试')
+      if (!proof.complete) throw new Error('窗口检查点未保存完整，保留当前窗口。请在记忆面板选择「立即整理」后重试，整理可能产生费用。')
       return { schemaVersion: 1, status: 'ready', branchId: session.id,
         generationId: proof.notes?.generationId ?? null,
         sourceKeys: memoryStorySourceKeys(proof.entries), sourceSeqs: proof.entries.map(entry => entry.seq) }
@@ -323,10 +328,9 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
     },
     memoryProjection(session: MemorySession | null | undefined) {
       if (!session || !isRoleplaySession(session)) return null
-      const checkpoint = checkpointSummaryFromSurface(session)
-      const projected = memoryLedgerForSession(session,checkpoint)
-      if (!projected) return null
-      const history = effectiveHistory(session)
+      const view = memoryLedgerForSession(session)
+      if (!view) return null
+      const { projected, checkpoint, history } = view
       const live = new Set([...surfaceSeqsOf(session), ...history.map(entry => entry.seq)])
       const scoped = (items: readonly Record<string, unknown>[]) => (Array.isArray(items) ? items : []).filter(item => {
         const seq = provenanceSeqOf(item)
@@ -334,8 +338,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       })
       return { ...projected, summary: checkpoint?.text ?? '',
         deltas: scoped(projected.deltas), pendingConfirmations: scoped(projected.pendingConfirmations),
-        archiveDigests: scoped(projected.archiveDigests),
-        directorNotes: notesForSession(session,projected,history) }
+        archiveDigests: scoped(projected.archiveDigests) }
     },
     async prepareForTurn(agent: MemoryAgent, signal?: AbortSignal) {
       const session = agent?.session
@@ -387,6 +390,14 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       return typeof agent.runMaintenance === 'function' ? agent.runMaintenance(task) : task(signal)
     },
     organizeIfNeeded: organizeAutomatically,
+    async retryBackgroundNotes(agent: MemoryAgent, retryBackground: BackgroundNotesRetry) {
+      const session = agent.session
+      await ensureSessionHistory(session)
+      if (!session || !isRoleplaySession(session)) throw new Error('当前会话不是角色扮演会话')
+      return refreshDirectorNotes(session, agent, undefined, undefined, {
+        automatic: true, background: true, retryBackground,
+      })
+    },
     async rebuildDirectorNotes(agent: MemoryAgent, signal?: AbortSignal, commandId?: unknown) {
       const session = agent?.session
       await ensureSessionHistory(session, signal)
@@ -512,7 +523,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
             const arg = rest.join(' ').trim()
 
             if (!verb || verb === 'view') {
-              const mem = memoryForSession(session)
+              const mem = memoryLedgerForSession(session)?.projected
               if (!mem) return { kind: 'success', text: '（尚无记忆账本）' }
               const lines = []
               lines.push(`记忆账本版本 ${mem.version ?? 1}，增量 ${(mem.deltas ?? []).length} 条，锁定事实 ${(mem.lockedFacts ?? []).length} 条`)
@@ -557,7 +568,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
             if (verb === 'note' || verb === 'lock') {
               if (!arg) return { kind: 'error', text: '用法：/memory lock <要永久锁定的事实>' }
               const engine = getEngine()
-              const mem = memoryForSession(session)
+              const mem = memoryLedgerForSession(session)?.projected
               const facts = [...(mem?.lockedFacts ?? []).map((f) => (typeof f === 'string' ? { text: f } : f))]
               facts.push({ text: arg, atSeq: lastSeqOf(session), sessionId: session.id, lockedBy: 'user' })
               if (engine?.memoryUpdate) await engine.memoryUpdate(session.id, { lockedFacts: facts })
@@ -567,7 +578,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
               const idx = Number(arg)
               if (!Number.isInteger(idx)) return { kind: 'error', text: '用法：/memory unlock <编号>（编号见 /memory view）' }
               const engine = getEngine()
-              const mem = memoryForSession(session)
+              const mem = memoryLedgerForSession(session)?.projected
               const facts = [...(mem?.lockedFacts ?? []).map((f) => (typeof f === 'string' ? { text: f } : f))]
               if (idx < 0 || idx >= facts.length) return { kind: 'error', text: `编号 ${idx} 不存在` }
               const [removed] = facts.splice(idx, 1)

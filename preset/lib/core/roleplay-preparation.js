@@ -1,7 +1,7 @@
 // Generated from runtime/alpha3/src/core/roleplay-preparation.ts; edit the TypeScript source.
 import { randomUUID } from 'node:crypto';
 import { nativeInputSha256 } from 'dsh-nexttavern-native-agent-loop';
-import { keyOf, sha256, recordSha256, textOf, provenanceSeq, estimateTokens, durableSeq, stableJson, cloneRecord } from './roleplay-data.js';
+import { keyOf, sha256, recordSha256, textOf, estimateTokens, stableJson, cloneRecord } from './roleplay-data.js';
 import { eventsOf, surfaceEvents, surfaceEntries, visibleDirectorNotes, lastSeq, visibleCompactionCheckpoint, roleplayWindowCutStartIndex } from './roleplay-context.js';
 import { fenceCardContent } from './tavern-card.js';
 import { activeOpeningSource } from './roleplay-import.js';
@@ -9,7 +9,7 @@ import { internalTaskSeqs } from './tavern-tasks.js';
 import { nativeMvuAuthorRules, nativeMvuLegacyAuthorRules } from './roleplay-author-context.js';
 import { validateMvuSchemaNumericalSnapshot } from './roleplay-mvu-schema-story-types.js';
 import { cloneRoleplayTavernLoreDataV1 } from './roleplay-tavern-lore-data.js';
-import { checkpointSummaryBlock } from '../memory/memory-provenance.js';
+import { checkpointSummaryBlock, filterMemoryRecordForBranch } from '../memory/memory-provenance.js';
 import { StoryMemoryPreparationError } from './roleplay-preparation-types.js';
 /** Check the exact row written by Phase A, including its original input basis.
  * A valid input credential alone cannot prove that a referenced snapshot still
@@ -182,60 +182,15 @@ export function createRoleplayPreparation(deps) {
         const projection = ctx.get('compaction')?.memoryProjection;
         if (typeof projection === 'function')
             return projection(session);
-        const stored = T.memory.get(keyOf(session.id, 'head')) ?? null;
-        if (!stored || typeof session?.header?.parentSession !== 'string')
+        const head = T.memory.get(keyOf(session.id, 'head'));
+        if (!head)
+            return null;
+        // Without the memory engine there is no selected note. The durable
+        // writer state can include a discarded ending, even on the root branch.
+        const { directorNotes: _notes, directorCheckpoints: _checkpoints, notesCadence: _cadence, ...stored } = head;
+        if (typeof session?.header?.parentSession !== 'string')
             return stored;
-        const seedLength = durableSeq(session.inheritedEventCount);
-        const proven = (items) => (Array.isArray(items) ? items : []).filter((item) => {
-            if (!item || typeof item !== 'object')
-                return false;
-            const record = item;
-            const owners = [record.sessionId, record.branchId, record.ownerSessionId]
-                .map((value) => String(value ?? '').trim())
-                .filter(Boolean);
-            if (owners.length > 0 && owners.every((owner) => owner === session.id))
-                return true;
-            const seq = provenanceSeq(item);
-            return seedLength !== null && seq !== null && seq < seedLength;
-        });
-        const checkpoint = visibleCompactionCheckpoint(session);
-        const summarySeq = [stored.summaryAtSeq, stored.summarySeq, stored.surfaceCheckpointSeq, stored.lastCompactedSeq]
-            .map(durableSeq)
-            .find((value) => value !== null) ?? null;
-        // The memory head itself is updated on every Phase-B commit, so its generic
-        // `sessionId` says nothing about who owns an older copied summary.  Only
-        // summary-specific provenance may authorize it; conflicting aliases fail
-        // closed rather than laundering a parent summary into the child branch.
-        const summaryOwners = [stored.summarySessionId, stored.summaryBranchId]
-            .map((value) => String(value ?? '').trim())
-            .filter(Boolean);
-        const summaryOwnerConflict = new Set(summaryOwners).size > 1;
-        const safeInheritedMarker = seedLength !== null
-            && String(stored.inheritedFrom ?? '') === String(session.header.parentSession)
-            && durableSeq(stored.inheritedAtSeedLength) === seedLength
-            && (summarySeq === null || summarySeq < seedLength);
-        const safeStoredSummary = (!summaryOwnerConflict && summaryOwners.includes(session.id))
-            || (seedLength !== null && summarySeq !== null && summarySeq < seedLength)
-            || safeInheritedMarker;
-        const resolvedSummary = checkpoint?.text ?? (safeStoredSummary ? String(stored.summary ?? '') : '');
-        const resolvedSummarySeq = checkpoint?.seq ?? (safeStoredSummary ? summarySeq : null);
-        return {
-            ...stored,
-            // A lazy reader may omit the visible checkpoint, but a ledger summary is
-            // accepted only with child ownership, a pre-seed seq, or the exact durable
-            // inheritance marker written by ensureBranch. Unknown provenance fails
-            // closed instead of leaking post-fork parent facts into this branch.
-            summary: resolvedSummary,
-            surfaceCheckpointSeq: resolvedSummarySeq,
-            lastCompactedSeq: resolvedSummarySeq ?? -1,
-            archives: proven(stored.archives),
-            archiveDigests: proven(stored.archiveDigests),
-            deltas: proven(stored.deltas),
-            pendingConfirmations: proven(stored.pendingConfirmations),
-            lockedFacts: proven(stored.lockedFacts),
-            styleNotes: proven(stored.styleNotes),
-            userPrefs: proven(stored.userPrefs),
-        };
+        return filterMemoryRecordForBranch(stored, session, visibleCompactionCheckpoint(session));
     };
     const memorySettingFields = ['contextWindowTokens', 'continuityTailTokens', 'autoNotesEveryTurns', 'targetContextTokens', 'archiveTokens'];
     function memorySettingsPolicy(sessionId) {

@@ -65,7 +65,11 @@ export interface NotesWriterOptions<S extends StorySession> {
   inspectCompactionState: (session: S) => { openTurn: number | null }
   summarizeDetailed: (options: SummaryOptions<S>) => Promise<SummaryResult>
 }
-interface RefreshOptions { automatic?: boolean; force?: boolean; background?: boolean }
+export interface BackgroundNotesRetry {
+  id: string
+  events: readonly {seq:number}[]
+}
+interface RefreshOptions { automatic?: boolean; force?: boolean; background?: boolean; retryBackground?: BackgroundNotesRetry }
 interface EvidenceProvenance {
   schemaVersion: 1
   sessionId: string
@@ -76,7 +80,7 @@ interface EvidenceProvenance {
   sourceKey: string
 }
 export type NotesWriteResult =
-  | { kind: 'notes'; changed: false; entries: number; reason: 'no-completed-story' | 'up-to-date' }
+  | { kind: 'notes'; changed: false; entries: number; reason: 'no-completed-story' | 'up-to-date' | 'already-covered' }
   | { kind: 'notes'; changed: true; entries: number; batches: number; chars: number }
 
 interface NotesRefresh {
@@ -119,7 +123,7 @@ export function createDirectorNotesWriter<S extends StorySession>(options: Notes
 
   async function performDirectorNotes(session: S, run: NotesRefresh, _agent?: unknown,
     signal?: AbortSignal, commandId?: unknown,
-    { automatic = false, force = false, background = false }: RefreshOptions = {}): Promise<NotesWriteResult> {
+    { automatic = false, force = false, background = false, retryBackground }: RefreshOptions = {}): Promise<NotesWriteResult> {
     notesBusy.add(session.id)
     try {
       const engine = getEngine()
@@ -133,8 +137,6 @@ export function createDirectorNotesWriter<S extends StorySession>(options: Notes
       assertBranchActive(session)
       if (entries.length === 0) return { kind: 'notes', changed: false, entries: 0, reason: 'no-completed-story' }
       const originalKeys = memoryStorySourceKeys(entries)
-      const indexBySeq = new Map<number, number>()
-      entries.forEach((entry, index) => { if (!indexBySeq.has(entry.seq)) indexBySeq.set(entry.seq, index) })
       const stored = engine.memoryHead?.(session.id) ?? {}
       run.edited = false
       const checkEditor = () => {
@@ -142,7 +144,19 @@ export function createDirectorNotesWriter<S extends StorySession>(options: Notes
       }
       const existing = directorNotesForBranch(stored, session, entries,originalKeys)
       let processed = force ? 0 : (existing?.sourceKeys.length ?? 0)
+      if (retryBackground && existing) {
+        // Only the selected, source-verified notes can establish coverage.
+        // The task owner checks the original event hashes for this no-op.
+        const {events} = retryBackground
+        if (entries[processed]?.seq !== events[0]!.seq && Array.isArray(existing.sourceSeqs)) {
+          const start = existing.sourceSeqs.lastIndexOf(events[0]!.seq)
+          if (start >= 0 && start + events.length <= processed && events.every((event,i) => entries[start+i]?.seq === event.seq))
+            return {kind:'notes', changed:false, entries:processed, reason:'already-covered'}
+        }
+      }
       if (!force && processed === entries.length) return { kind: 'notes', changed: false, entries: processed, reason: 'up-to-date' }
+      const indexBySeq = new Map<number, number>()
+      entries.forEach((entry, index) => { if (!indexBySeq.has(entry.seq)) indexBySeq.set(entry.seq, index) })
       let previous = force ? '' : (existing?.text ?? '')
       let predecessor = !force && existing?.branchId === session.id && typeof existing.generationId === 'string'
         ? existing.generationId : undefined
@@ -163,11 +177,14 @@ export function createDirectorNotesWriter<S extends StorySession>(options: Notes
         signal?.throwIfAborted?.()
         const batch: StoryRow[] = [], prose: string[] = []
         let chars = 0
-        while (processed + batch.length < entries.length) {
+        // Later turns can now fit in this batch. Recreate the frozen request
+        // boundary and let the task id decide whether its inputs still match.
+        const end = retryBackground ? Math.min(entries.length, processed + retryBackground.events.length) : entries.length
+        while (processed + batch.length < end) {
           const entry = entries[processed + batch.length]!
           const user = entry.role === 'user'
           const text = user ? entry.text : cleanStoryText(entry.text,entry.role,storyText.capture?.protocolAt?.(entry.seq)).text
-          if (batch.length && batch.at(-1)!.turn !== entry.turn && chars + text.length > batchChars) break
+          if (!retryBackground && batch.length && batch.at(-1)!.turn !== entry.turn && chars + text.length > batchChars) break
           batch.push(entry)
           prose.push(`[${user ? '用户' : '叙事者'} · turn:${entry.turn} · seq:${entry.seq}]\n${text}`)
           chars += text.length
@@ -176,7 +193,8 @@ export function createDirectorNotesWriter<S extends StorySession>(options: Notes
         const appendDelta = Boolean(previous) && !force
         const updateStart = processed
         const result = await summarizeDetailed({ session, previousSummary: previous, sourceText, lockedText, maxTokens, timeoutMs, signal, appendDelta,
-          background, sourceSeqs:batch.map(entry=>entry.seq),taskStage:background?'background-notes':'notes' })
+          background, sourceSeqs:batch.map(entry=>entry.seq),taskStage:background?'background-notes':'notes',
+          ...(retryBackground ? {retryBackground:retryBackground.id} : {}) })
         signal?.throwIfAborted?.()
         processed += batch.length
         // The model handles new evidence and explicit corrections only. Preserve
@@ -190,11 +208,14 @@ export function createDirectorNotesWriter<S extends StorySession>(options: Notes
           if (value && !previous.includes(value)) previous += `\n\n用户锁定事实：\n${value}`
         }
         batches += 1
+        // A later batch may fail. Commit the same story prefix for both
+        // the notes checkpoint and the scheduler's completed turns.
+        const prefix = processed === entries.length ? entries : entries.slice(0, processed)
         const checkpoint: DirectorCheckpoint = {
             schemaVersion: 1, generationId: randomUUID(), branchId: session.id,
             projectionMode: appendDelta ? 'append-delta' : 'full', updateSourceKeys: originalKeys.slice(updateStart, processed),
             ...(appendDelta && predecessor ? {appendedToGenerationId: predecessor} : {}),
-            text: previous, sourceKeys: originalKeys.slice(0, processed), sourceSeqs: entries.slice(0, processed).map((entry) => entry.seq),
+            text: previous, sourceKeys: originalKeys.slice(0, processed), sourceSeqs: prefix.map(entry => entry.seq),
             sessionId: session.id, sourceEntryCount: processed, throughSeq: entries[processed - 1]!.seq,
             updatedAt: Date.now(), commandId: commandId ?? null, validated: true,
         }
@@ -222,7 +243,7 @@ export function createDirectorNotesWriter<S extends StorySession>(options: Notes
           await engine.memoryUpdate(session.id, {
             directorNotes: checkpoint,
             directorCheckpoints: [...previousCheckpoints.filter((item) => item.throughSeq !== checkpoint.throughSeq), checkpoint].slice(-32),
-            notesCadence: { schemaVersion: 1, branchId: session.id, slots: storyCadenceSlots(entries),
+            notesCadence: { schemaVersion: 1, branchId: session.id, slots: storyCadenceSlots(prefix),
               updatedAt: Date.now(), throughSeq: checkpoint.throughSeq },
             ...(background?{
               deltas:merge(head.deltas,result.deltas??[]),
@@ -231,6 +252,8 @@ export function createDirectorNotesWriter<S extends StorySession>(options: Notes
             }:{}),
           })
         })
+        // A retry authorizes exactly this batch. The scheduler owns later turns.
+        if (retryBackground) break
         predecessor = checkpoint.generationId
       }
       return { kind: 'notes', changed: true, entries: processed, batches, chars: previous.length }

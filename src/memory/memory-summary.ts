@@ -21,6 +21,7 @@ export interface SummaryOptions<S extends SummarySession> {
   signal?: AbortSignal
   taskStage?: string
   retryCompaction?: true|string
+  retryBackground?: string
   appendDelta?: boolean
   background?: boolean
   sourceSeqs?: readonly number[]
@@ -37,6 +38,7 @@ export interface NativeSummaryTask<S extends SummarySession> {
   validate: (value: unknown) => unknown
   taskStage?: string
   retryCompaction?: true|string
+  retryBackground?: string
   background: boolean
   sourceSeqs?: readonly number[]
   onResult: (job: { id?: string; actualRoute?: unknown }) => void
@@ -131,7 +133,8 @@ export function validateDetailedSummary(summary: unknown, sourceText: unknown, l
 
 
 async function summarize<S extends SummarySession>(ctx: SummaryContext<S>, {
-  session, system, user, maxTokens, timeoutMs, signal, validate, taskStage, retryCompaction, background = false, appendDelta = false, sourceSeqs,
+  session, system, user, maxTokens, timeoutMs, signal, validate, taskStage, retryCompaction, retryBackground,
+  background = false, appendDelta = false, sourceSeqs,
 }: SummaryRequest<S>): Promise<SummaryResult> {
   // Resolve on each request: the roleplay service may mount later or reload.
   const engine = ctx.get('roleplay')
@@ -165,6 +168,7 @@ async function summarize<S extends SummarySession>(ctx: SummaryContext<S>, {
     session, system, user, kind: 'memory', format: background ? 'json' : 'text', maxTokens, timeoutMs, signal,
     validate: background ? validateCombined : validate, taskStage, background, retryCompaction,
     ...(background ? {sourceSeqs} : {}),
+    ...(retryBackground ? {retryBackground} : {}),
     onResult: job => {
       taskId = job.id
       const route = job.actualRoute as Record<string, unknown> | undefined
@@ -184,7 +188,10 @@ export function createMemorySummarizer<S extends SummarySession>(
   ctx: SummaryContext<S>,
   { agreementElements }: { agreementElements?: 1 } = {},
 ) {
-  async function summarizeDetailed({ session, previousSummary, sourceText, lockedText, maxTokens, timeoutMs, signal, taskStage='notes', retryCompaction, appendDelta=false, background=false, sourceSeqs }: SummaryOptions<S>): Promise<SummaryResult> {
+  async function summarizeDetailed({
+    session, previousSummary, sourceText, lockedText, maxTokens, timeoutMs, signal, taskStage='notes',
+    retryCompaction, retryBackground, appendDelta=false, background=false, sourceSeqs,
+  }: SummaryOptions<S>): Promise<SummaryResult> {
     let system = appendDelta ? APPEND_SUMMARY_SYSTEM : SUMMARY_SYSTEM
     if (background) {
       system = appendDelta ? APPEND_FACTS_SYSTEM : system +
@@ -210,6 +217,7 @@ export function createMemorySummarizer<S extends SummarySession>(
       signal,
       taskStage,
       retryCompaction,
+      retryBackground,
       background,
       appendDelta,
       sourceSeqs,

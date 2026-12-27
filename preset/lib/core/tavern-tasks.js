@@ -809,20 +809,20 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
         if (spec.maxTokens !== undefined && (!Number.isSafeInteger(spec.maxTokens) || spec.maxTokens < 1))
             throw new Error('辅助任务输出上限必须是正整数');
         const id = taskHash({ sessionId: session.id, kind, source, input: spec.requestKey ?? input }), key = keyOf(id);
+        const retryNotes = backgroundNotes && typeof spec.retryBackground === 'string';
+        if (retryNotes && spec.retryBackground !== id)
+            throw Object.assign(Error('后台笔记来源已变化，请从当前剧情重新整理。'), { code: 'BACKGROUND_NOTES_SOURCE_CHANGED' });
         if (isolatedCompaction && typeof spec.retryCompaction === 'string' && spec.retryCompaction !== id)
             throw Error('归档来源已变化，请从当前回合继续。');
-        // A restart may be followed by newer canonical prose before idle recovery.
-        // Rebuild that batch from the new snapshot instead of leaving an orphaned
-        // old "running" row forever. Live in-process work is never superseded here.
-        if ((spec.background || isolatedCompaction) && !authorDialog)
+        // Only a new snapshot of the same work supersedes an interrupted one.
+        // Independent requests (including two setting repairs) recover by their
+        // own task id. One starting first says nothing about the other's source.
+        const replacesSnapshot = isolatedCompaction || (backgroundNotes && !retryNotes) || rubyTask;
+        if (replacesSnapshot)
             for (const previous of activeRecords(session, 'tasks')) {
-                const obsoleteCompaction = isolatedCompaction && previous.kind === 'memory'
-                    && previous.input?.taskStage === 'compaction' && !terminal.has(previous.status);
-                const interruptedBackground = spec.background && previous.background && previous.status === 'running';
-                if (previous.id === id || !(obsoleteCompaction || interruptedBackground)
-                    || running.has(previous.id) || admissions.has(previous.id)
-                    || (['author-dialog', 'ruby-analysis'].includes(kind) || ['author-dialog', 'ruby-analysis'].includes(previous.kind))
-                        && previous.kind !== kind)
+                if (previous.id === id || previous.kind !== kind || previous.input?.taskStage !== input.taskStage
+                    || !isolatedCompaction && (!previous.background || previous.status !== 'running')
+                    || running.has(previous.id) || admissions.has(previous.id))
                     continue;
                 await lock(previous.id, async () => {
                     const live = owned(session, previous.id);
@@ -847,14 +847,20 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                 throw new Error('任务记录损坏或归属不符，保留原记录以便恢复');
             if (found && found.executionPolicy !== spec.executionPolicy)
                 throw Error('任务执行策略不同，请先完成或取消现有任务');
-            if (found?.status === 'failed' && (found.background && spec.retryBackground === true
+            if (retryNotes && found?.status !== 'failed' && found?.status !== 'completed')
+                throw Error('只有失败的后台笔记任务可以重试。');
+            if (found?.status === 'failed' && (found.background && (backgroundNotes ? retryNotes : spec.retryBackground === true)
                 || isolatedCompaction && spec.retryCompaction)) {
                 found = { ...found, generation: randomUUID(), status: 'queued', validationFailures: 0, error: null, failure: null, failedAt: null, updatedAt: Date.now() };
-                await table.put(key, found);
+                if (!backgroundNotes)
+                    await table.put(key, found);
             }
-            if (found?.execution === 'spawn' && found.status === 'running' && !running.has(id) && !admissions.has(id)) {
-                // A started Ruby child may have spent its sole request before restart.
-                // Keep that unknown outcome for explicit retry instead of spending again.
+            // Registration covers the live interval between the notes write and
+            // installing the Native run. A cold reader has no such registration.
+            if (found?.execution === 'spawn' && found.status === 'running' && !running.has(id) && !admissions.has(id)
+                && !(backgroundNotes && registrations.get(session)?.get(id)?.generation === found.generation)) {
+                // A started child may already have spent its request. For director
+                // notes, preserve the job for explicit retry when no result survived.
                 const inspected = authorDialog && (!found.authorNativeResult || !found.authorNativeTerminal)
                     ? await inspectAuthorGeneration?.(found) : undefined, recovered = authorDialog ? found.authorNativeResult ?? inspected?.completion : undefined;
                 if (inspected?.terminal)
@@ -872,7 +878,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                         : independent
                             ? { ...found, status: 'failed', error: 'INDEPENDENT_TASK_COMPLETION_UNKNOWN',
                                 failure: { code: 'INDEPENDENT_TASK_COMPLETION_UNKNOWN' }, failedAt: Date.now(), updatedAt: Date.now() }
-                            : found.fallbackToMain === false
+                            : found.fallbackToMain === false || backgroundNotes
                                 ? { ...found, status: 'failed', error: 'TASK_COMPLETION_UNKNOWN',
                                     failure: { code: 'TASK_COMPLETION_UNKNOWN' }, failedAt: Date.now(), updatedAt: Date.now() }
                                 : rubyTask
@@ -899,6 +905,16 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                     ...(spec.validationFailurePolicy ? { validationFailurePolicy: spec.validationFailurePolicy } : {}),
                     ...(spec.fallbackToMain === false ? { fallbackToMain: false } : {}),
                     status: 'queued', generation: randomUUID(), progress: { done: 0, total: 1 }, createdAt: Date.now(), updatedAt: Date.now() };
+                if (!backgroundNotes)
+                    await table.put(key, found);
+            }
+            if (backgroundNotes && found.status === 'queued') {
+                // Native can consume the prompt inside start(), before returning its
+                // child id. Use the admission write as the dispatch boundary. A failed
+                // write sends nothing, and a restart after ACK cannot spend it again.
+                found.status = 'running';
+                found.startedAt = Date.now();
+                delete found.childSessionId;
                 await table.put(key, found);
             }
             if (isolatedCompaction && found.execution === 'inline' && !terminal.has(found.status)) {
@@ -1130,8 +1146,13 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                     Promise.resolve().then(() => late.dispose()).catch(() => { }); }, () => { });
                 child = await untilAborted(starting, ac.signal);
                 await ensureSessionHistory(child.localAgent?.session, ac.signal);
-                await lock(id, async () => { const live = owned(session, id); if (live.generation === job.generation && !terminal.has(live.status))
-                    await table.put(key, { ...live, status: 'running', childSessionId: child.id, startedAt: Date.now() }); });
+                await lock(id, async () => {
+                    const live = owned(session, id);
+                    if (live.generation === job.generation && !terminal.has(live.status))
+                        await table.put(key, {
+                            ...live, status: 'running', childSessionId: child.id, startedAt: backgroundNotes ? live.startedAt : Date.now(),
+                        });
+                });
                 const result = await untilAborted(child.result, ac.signal);
                 ac.signal.throwIfAborted();
                 if (authorDialog) {
@@ -1162,7 +1183,16 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                     terminalFailure = live.background === true || live.fallbackToMain === false || isolatedCompaction || independent
                         || failure.code === 'INVALID_REQUEST';
                     if (terminalFailure) {
-                        await saveOutcome(session, { ...live, status: 'failed', failure, error: failure.label, failedAt: Date.now(), updatedAt: Date.now() });
+                        try {
+                            await saveOutcome(session, { ...live, status: 'failed', failure, error: failure.label, failedAt: Date.now(), updatedAt: Date.now() });
+                        }
+                        catch (writeError) {
+                            // A failed terminal write leaves a durable running row. The
+                            // finished notes run no longer owns a live dispatch admission.
+                            if (backgroundNotes)
+                                registrations.get(session)?.delete(id);
+                            throw writeError;
+                        }
                         return;
                     }
                     await table.put(key, { ...live, execution: 'inline', actualRoute: copy(live.main), status: 'queued', fallback: { from: job.actualRoute, to: copy(live.main), at: Date.now(), reason: failure.category === 'timeout' ? 'timeout' : 'failed', failure }, error: `${failure.label}，已交回主循环`, updatedAt: Date.now() });
@@ -1227,7 +1257,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
         };
         return { task: assertCurrent(), assertCurrent };
     }
-    return { list, jobRows, completedStatus, pendingSchemaMaintenance, recentBackgroundJobs, request, submit,
+    return { list, jobRows, completedStatus, pendingSchemaMaintenance, recentBackgroundJobs, request, submit, sourceCurrent: isCurrent,
         holdBatch, resolveRegisteredCardImport, telemetryRecords,
         async recordAuthorGenerationEffects(session, id, generation, progress, terminalRef) {
             await lock(id, async () => {

@@ -9,9 +9,11 @@ import type { HostSession, HostAgent, MaintenanceJob } from './roleplay-task-hos
 import type { ContextEvent } from './roleplay-context.js'
 import type { StatusGeneration, StatusRecord } from './roleplay-status-types.js'
 import type { CardAttachmentServices } from './roleplay-card-attachment.js'
+import type {BackgroundNotesRetry,NotesWriteResult} from '../memory/memory-notes-writer.js'
 
 export interface JobRouteAgent extends CardWorkflowAgent {
   session?: HostSession
+  ctx?: MaintenanceAgent['ctx']
   steer(message: ReturnType<typeof taskPhaseMessage>): unknown
 }
 export interface JobRouteBody {
@@ -51,7 +53,7 @@ type TaskHost = ReturnType<typeof createRoleplayTaskHost>
 type Resources = ReturnType<typeof createResourceBridge>
 export interface JobRoutesDependencies {
   ctx: CardAttachmentServices & {
-    get(name: 'compaction'): {compactNow(agent: HostAgent, signal?:AbortSignal, commandId?:unknown, retry?:true|string): PromiseLike<unknown>} | null | undefined
+    get(name: 'compaction'): MaintenanceEngine | null | undefined
     effect(work: () => unknown, label: string): unknown
     connection: {fetch: {register(route: ConnectionFetchRoute): unknown}}
     sessionController: {resolveAgent(id: string): PromiseLike<{agent?: JobRouteAgent} | null | undefined>}
@@ -84,6 +86,7 @@ export interface MaintenanceAgent extends HostAgent {
 export interface MaintenanceEngine {
   compactNow?(agent: MaintenanceAgent, signal?:AbortSignal, commandId?:unknown, retry?:true|string): PromiseLike<unknown>
   organizeNow?(agent: MaintenanceAgent): unknown | PromiseLike<unknown>
+  retryBackgroundNotes?(agent: HostAgent, retry:BackgroundNotesRetry): PromiseLike<NotesWriteResult>
 }
 export interface MaintenanceRouteJob extends MaintenanceJob {
   id: string

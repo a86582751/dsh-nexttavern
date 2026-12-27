@@ -8,7 +8,7 @@ import { createCardAttachmentSources, createMusicAttachmentSources, UploadReceip
 import { jsonResponse } from './roleplay-state.js'
 import type { CardWorkflowSession } from './roleplay-card-workflow-types.js'
 import type { ContextSession } from './roleplay-context.js'
-import type { HostAgent } from './roleplay-task-host-types.js'
+import type { HostAgent, HostSource } from './roleplay-task-host-types.js'
 import { assertWorkspaceSession } from './roleplay-context.js'
 import { assertSteeringAgent } from './roleplay-task-tools.js'
 import type { JobRouteAgent, JobRouteBody, JobRouteRecord, JobRoutesDependencies, MaintenanceRoutesDependencies, MaintenanceRouteJob } from './roleplay-job-routes-types.js'
@@ -29,9 +29,9 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
     }
     return latest
   }
-  const publicJob=(raw: unknown,children:ReturnType<typeof latestChildJobs>)=>{
+  const publicJob=(raw: unknown,children?:ReturnType<typeof latestChildJobs>)=>{
     const job=raw as JobRouteRecord
-    const child=job.source?.workflowId?null:children.get(job.id)
+    const child=job.source?.workflowId?null:children?.get(job.id)
     const retryHint=ownerRetryHint(job)
     return {id:job.id,parentJobId:job.source?.workflowId??null,kind:job.kind,status:job.status,progress:job.progress,
       execution:child?.execution??job.execution,actualRoute:child?.actualRoute??job.actualRoute,
@@ -122,12 +122,33 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
           if(controlled.status==='completed'||controlled.status==='failed')return jsonResponse(200,{ok:true,job:workflowResponse(session,controlled)})
           job=controlled
         }
+        else if(retryTask?.kind==='memory'&&retryTask.input?.taskStage==='background-notes'){
+          const completed=retryTask.status==='completed'
+          if(!completed&&retryTask.status!=='failed')return jsonResponse(409,{ok:false,error:'只有失败的后台笔记任务可以重试。'})
+          // Completion precedes the notes write. Let the writer recover its
+          // saved result, but never run a newer batch on behalf of this id.
+          try {
+            const engine=agent?.ctx?.get?.('compaction')??ctx.get('compaction')
+            if(!engine?.retryBackgroundNotes)return jsonResponse(409,{ok:false,error:'导演笔记服务尚未就绪'})
+            const events=(retryTask.source as HostSource|undefined)?.events
+            if(!events?.length)return jsonResponse(409,{ok:false,error:'该批笔记缺少原始剧情来源，无法重试。'})
+            const result=await engine.retryBackgroundNotes(agent!,{id:retryTask.id,events})
+            if(!result.changed&&!(completed&&result.reason==='already-covered'&&await tavernTasks.sourceCurrent(session,retryTask)))
+              return jsonResponse(409,{ok:false,error:'后台笔记来源已变化，请从当前剧情重新整理。'})
+          } catch(error) {
+            if((error as {code?:string})?.code!=='BACKGROUND_NOTES_SOURCE_CHANGED')throw error
+            return jsonResponse(409,{ok:false,error:(error as Error).message})
+          }
+          return jsonResponse(200,{ok:true,job:publicJob(tavernTasks.contextJob(session,retryTask.id))})
+        }
         else if(retryTask?.kind==='memory'&&retryTask.input?.taskStage==='compaction'){
           // Do not revoke or requeue a paid child before Native can actually
           // take the maintenance lease. Only the exact task can retry below.
           if(retryTask.status!=='completed'){
             if(retryTask.status!=='failed')return jsonResponse(409,{ok:false,error:'只有失败的归档任务可以重试。'})
-            const archived=await ctx.get('compaction')!.compactNow(agent!,undefined,undefined,retryTask.id)
+            const engine=agent?.ctx?.get?.('compaction')??ctx.get('compaction')
+            if(!engine?.compactNow)return jsonResponse(409,{ok:false,error:'剧情归档服务尚未就绪'})
+            const archived=await engine.compactNow(agent!,undefined,undefined,retryTask.id)
             if(!archived)throw Error('当前分支没有可归档的剧情。')
           }
           return jsonResponse(200,{ok:true,job:workflowResponse(session,tavernTasks.contextJob(session,retryTask.id)!)})
