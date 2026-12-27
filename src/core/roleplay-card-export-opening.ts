@@ -4,6 +4,7 @@ import {inspectNativeOpeningGenerationObservationV1,inspectInheritedOpeningGener
   nativeInputSha256} from 'dsh-nexttavern-native-agent-loop'
 import type {SessionEvent,SessionMessageProjection} from 'dsh-nexttavern-native-session'
 import {recordSha256,sha256} from './roleplay-data.js'
+import {createSelectedHistoryReader} from '../memory/memory-history.js'
 import {openingIntentKey} from './roleplay-opening-selection.js'
 import type {OpeningSource} from './roleplay-opening-selection.js'
 import {programOpeningRecordDataV1,validateProgramOpeningSeedV1} from './roleplay-program-opening-records.js'
@@ -19,6 +20,7 @@ export interface NativeCardOpeningExportDataRefV1 {readonly key:string;readonly 
 export interface NativeCardOpeningExportInputV1 {
   readonly observation:{readonly id:string;readonly header:{readonly id?:unknown;readonly parentSession?:unknown};
     readonly inheritedEventCount:number;readonly events:readonly SessionEvent[];readonly surfaceNodes:readonly number[];
+    readonly archivedMessage?:(seq:number)=>boolean|undefined
     readonly deriveEventMessage:(event:SessionEvent)=>unknown}
   readonly source:OpeningSource
   readonly branch:{get(key:string):unknown}
@@ -124,17 +126,20 @@ function storedNativeReceipt(intent:Row):unknown {
     'CARD_EXPORT_OPENING_RECEIPT_INVALID')
   return native['receipt']
 }
-function currentBody(input:NativeCardOpeningExportInputV1,event:SessionEvent) {
+type OpeningOutputs=SessionEvent<'opening/generated-receipt'>['data']['outputs']
+function currentBody(input:NativeCardOpeningExportInputV1,event:SessionEvent,outputs?:OpeningOutputs) {
   requireData(event.type==='assistant/message','CARD_EXPORT_OPENING_MESSAGE_MISSING')
   const message=event.data.message,messageId=String(message.id),events=input.observation.events
+  const selected=createSelectedHistoryReader(events,input.observation.surfaceNodes,input.observation.archivedMessage)
+  const readable=(seq:number,id:string)=>selected(seq)&&!input.deletedMessageIds.includes(id)
   requireData(events.filter(row=>{
       if(row.type==='user/message')return String(row.data.id)===messageId
       const data:unknown=row.data
       return ['assistant/message','system/message','developer/message','tool/result'].includes(row.type)
         &&object(data)&&object(data['message'])&&String(data['message']['id'])===messageId
     }).length===1
-    &&input.observation.surfaceNodes.filter(seq=>seq===event.seq).length===1
-    &&!input.deletedMessageIds.includes(messageId),'CARD_EXPORT_OPENING_MESSAGE_NOT_VISIBLE')
+    &&(outputs?outputs.every(item=>readable(item.eventRef.seq,item.messageId)):readable(event.seq,messageId)),
+    'CARD_EXPORT_OPENING_MESSAGE_NOT_VISIBLE')
   const projected=input.observation.deriveEventMessage(event)
   requireData(object(projected)&&projected['id']===message.id&&projected['role']==='assistant'
     &&same(projected['source'],message.source)&&Array.isArray(projected['content']),
@@ -189,7 +194,7 @@ export function readNativeCardOpeningExportV1(input:NativeCardOpeningExportInput
       savedReceipt=storedNativeReceipt(intent),isInherited=origin.sessionId!==observation.id
     if(isInherited)requireData(inherited&&origin.inheritedEventCount<inherited.cut.seedLength,
       'CARD_EXPORT_OPENING_ORIGIN_OUTSIDE_CUT')
-    let event:SessionEvent,receiptRefs:unknown[],originalTextSha256:string
+    let event:SessionEvent,receiptRefs:unknown[],originalTextSha256:string,outputs:OpeningOutputs|undefined
     if(selected.production==='selected-card-copy') {
       requireData(!events.some(row=>row.type==='opening/invocation'
         &&(row.data.identity.operationId===intent['operationId']||row.data.identity.messageId===intent['messageId'])),
@@ -230,11 +235,12 @@ export function readNativeCardOpeningExportV1(input:NativeCardOpeningExportInput
           &&same(row.data.invocationRef,receipt.invocationRef)).length===1
         &&!events.some(row=>row.type==='turn/start'&&row.data.programmatic?.operationId===identity.operationId),
         'CARD_EXPORT_OPENING_GENERATION_DUPLICATE')
+      outputs=receipt.outputs
       event=events[receipt.terminalOutput.eventRef.seq]!
       originalTextSha256=receipt.terminalOutput.textSha256
       receiptRefs=[inspected.invocation,receiptEvent,ack].map(row=>({seq:row.seq,sha256:nativeInputSha256(row)}))
     }
-    const current=currentBody(input,event),originalMessage=event.type==='assistant/message'?event.data.message:undefined,
+    const current=currentBody(input,event,outputs),originalMessage=event.type==='assistant/message'?event.data.message:undefined,
       provenance=programOpeningRecordDataV1({schemaVersion:1,encoding:'native-card-opening-export-source-v1',
         authority:'consumer-data-only',
         production:selected.production,importTuple:importTuple(source),carrierSessionId:observation.id,

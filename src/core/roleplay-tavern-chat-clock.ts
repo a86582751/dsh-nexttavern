@@ -213,6 +213,15 @@ function canonicalAt(sessionId:string,cut:SessionHistoryCut<SessionEvent>,native
   }else if(cut.length>owner.cut.length)owner.cut=cut
   return {owner,view:owner.cursor.atCut(nativeCut)}
 }
+/** Reuse a mounted selection without constructing a chat clock for a lone
+ * export or reading a newer cursor on behalf of an older observation. */
+export function readTavernArchivedMessageV1(sessionId:string,cut:SessionHistoryCut<SessionEvent>,
+  projections:readonly SessionMessageProjection[],seq:number):boolean|undefined {
+  const current=canonicalReaders.get(cut.owner)?.get(sessionId)
+  if(!current||current.cut.length>cut.length)return
+  return canonicalAt(sessionId,cut,cut.length,projections).owner.cursor.currentMessageSelected(seq)
+}
+
 /** Prompt and clock consumers share the same selected-history owner. The
  * returned cut is immutable DATA; no writer, selector or live cursor escapes. */
 export function readTavernCanonicalChatAtCutV1(sessionId:string,cut:SessionHistoryCut<SessionEvent>,

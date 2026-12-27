@@ -653,6 +653,11 @@ const inheritedAssistantEdit = await callRoute('/api/roleplay/branch', {
 })
 assert.equal(inheritedAssistantEdit.status, 409)
 assert.match(inheritedAssistantEdit.body.error, /继承自祖先分支/)
+const inheritedDeletion = await callRoute('/api/roleplay/branch', {
+  action: 'delete', sessionId: descendant.id, messageId: 'a2',
+})
+assert.equal(inheritedDeletion.status, 409)
+assert.match(inheritedDeletion.body.error, /所属世界线/)
 const childMemberAfterInheritedEdit = [...table('branch').values()]
   .find((value) => value?.groupId && value?.members?.some((member) => member.sessionId === child.id))?.members
   .find((member) => member.sessionId === child.id)

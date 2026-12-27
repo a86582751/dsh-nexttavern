@@ -6,10 +6,12 @@ import type {OpeningIntentV5} from './roleplay-mvu-schema-opening-types.js'
 import type {OpeningIntentV6,PromptTemplateOnlyInheritedSourceInputV2} from './roleplay-prompt-template-only-types.js'
 import {validatePromptTemplateOnlyOpeningIntentV6} from './roleplay-prompt-template-only-data.js'
 import {verifyProgrammaticCardCopySpanV1} from './roleplay-program-copy-span.js'
+import {createSelectedHistoryReader} from '../memory/memory-history.js'
 import type {ReadBranchSession, StoryEvent, WorldlineMessageEdits} from './roleplay-worldline-types.js'
 
 export interface RoleplayMvuNativeDeps {
   getSession(sessionId:string):ReadBranchSession | undefined
+  archivedMessage?(session:ReadBranchSession,seq:number):boolean|undefined
   /** Actual retained Native bytes and registered pure projections. This
    * narrow factual view is never used by opening writes or live permissions. */
   getInheritedNativeObservation?(sessionId:string):RoleplayInheritedNativeObservationV2|undefined
@@ -25,6 +27,7 @@ export interface RoleplayInheritedNativeObservationV2 {
   readonly inheritedEventCount:number
   readonly events:readonly StoryEvent[]
   readonly surfaceNodes:readonly number[]
+  archivedMessage?(seq:number):boolean|undefined
   readonly deletedMessageIds:readonly string[]
   deriveEventMessage(event:StoryEvent):unknown
 }
@@ -86,7 +89,8 @@ export function createRoleplayMvuNative(deps:RoleplayMvuNativeDeps) {
         importId:identity.source.importId,operationId:identity.operationId,requestedMessageId:identity.messageId,
         renderedText:row.renderedText,renderedSha256:identity.renderedSha256},acknowledgedTurn,
         observation:{id:session.id,header:session.header,inheritedEventCount:boundary,seq:session.seq,events,
-          surfaceNodes:session.surface?.nodes,deletedMessageIds:()=>deps.deletedMessageIds(session),
+          surfaceNodes:session.surface?.nodes,archivedMessage:seq=>deps.archivedMessage?.(session,seq),
+          deletedMessageIds:()=>deps.deletedMessageIds(session),
           ...(session.deriveEventMessage?{deriveEventMessage:(event:StoryEvent)=>session.deriveEventMessage!(event)}:{})},
         messageEdits:deps.messageEdits})
       if (matched.kind !== 'matched') return unknown()
@@ -198,7 +202,7 @@ export function createRoleplayMvuNative(deps:RoleplayMvuNativeDeps) {
         ||stepStart.data?.step!==1||stepEnd.data?.step!==1
         ||!(start.seq<stepStart.seq&&stepStart.seq<assistant.seq&&assistant.seq<stepEnd.seq&&stepEnd.seq<end.seq)
         ||span.some(event=>!['turn/start','step/start','system/message','assistant/message','step/end','turn/end'].includes(event.type))
-        ||!Array.isArray(surfaceNodes)||surfaceNodes.filter(seq=>seq===assistant.seq).length!==1
+        ||!Array.isArray(surfaceNodes)||!createSelectedHistoryReader(events,surfaceNodes,observation?.archivedMessage)(assistant.seq)
         ||deps.messageEdits.latest(events,assistant.seq)!==null||deleted.includes(row.messageId)
         ||(observation?!same(observation.deriveEventMessage(assistant),message)
           :session?.deriveEventMessage!==undefined&&!same(session.deriveEventMessage(assistant),message)))return unknown()

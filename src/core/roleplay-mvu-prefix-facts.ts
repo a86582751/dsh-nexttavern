@@ -155,6 +155,22 @@ interface Turn {
 }
 const refIdentity = (ref: NativeInputRef) => `${ref.insertSeq}:${ref.messageId}:${ref.messageSha256}`
 
+/** Idle compaction publishes its checkpoint outside a player turn. The writer
+ * cites its start and summary, then closes the replacement synchronously. */
+function idleCompactionCheckpoint(events: readonly MvuInheritedPrefixEvent[], event: NativeSessionEvent<'user/message'>) {
+  const source: unknown = event.data.source, op = event.surfaceOp
+  if (!object(source) || source.kind !== 'compact-checkpoint' || !object(op) || op.op !== 'replace') return false
+  const [startSeq, summarySeq] = event.sourceEventSeqs ?? []
+  if (startSeq === undefined || summarySeq !== event.seq - 1 || startSeq >= summarySeq) return false
+  const start = events[startSeq], summary = events[summarySeq], end = events[event.seq + 1]
+  if (start?.type !== 'compaction/start' || summary?.type !== 'compaction/summary' || end?.type !== 'compaction/end') return false
+  const id = source.compactionId, opened = data(start), archived = data(summary), closed = data(end)
+  const range = archived.shadowedRange
+  return typeof id === 'string' && !!id && opened.turn === null && opened.compactionId === id
+    && archived.compactionId === id && object(range) && range.start === op.startSeq && range.end === op.endSeq
+    && closed.compactionId === id && closed.turn === null && closed.error === undefined
+}
+
 export function verifyInheritedCompletedFact(input: MvuInheritedCompletedFactRequest,
   deps?: MvuInheritedCompletedFactDeps): boolean {
   try {
@@ -284,7 +300,8 @@ export function verifyInheritedCompletedFact(input: MvuInheritedCompletedFactReq
         if (typeof row.id !== 'string') return false
         const fingerprint=nativeHash(row)
         publications.append(event as NativeSessionEvent,[fingerprint])
-        if(!open&&!publications.hasUser(event.seq))return false
+        if (!open && !publications.hasUser(event.seq)
+          && !idleCompactionCheckpoint(input.events, event as NativeSessionEvent<'user/message'>)) return false
         open?.users.push(event.seq)
         const candidates = [...entries.values()].filter(entry => entry.ref.messageId === row.id)
         const matches = candidates.filter(entry => entry.ref.messageSha256 === fingerprint)

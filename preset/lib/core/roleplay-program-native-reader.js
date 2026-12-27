@@ -4,6 +4,7 @@
 import { recordSha256, sha256 } from './roleplay-data.js';
 import { types as utilTypes } from 'node:util';
 import { inspectNativeOpeningGenerationObservationV1, inspectInheritedOpeningGenerationObservationV1, nativeInputSha256 } from 'dsh-nexttavern-native-agent-loop';
+import { createSelectedHistoryReader } from '../memory/memory-history.js';
 import { verifyProgrammaticCardCopySpanV1, verifyInheritedProgrammaticCardCopySpanV1, verifyInheritedProgrammaticCardCopyPublicationSpanV1 } from './roleplay-program-copy-span.js';
 export { verifyProgrammaticCardCopySpanV1, verifyInheritedProgrammaticCardCopySpanV1 } from './roleplay-program-copy-span.js';
 const unknown = (code) => ({ kind: 'unknown', code });
@@ -53,7 +54,7 @@ export function readProgramGeneratedNativeV1(input) {
             // retain the original short-circuit before materializing the surface.
             observation: { events, get id() { return String(session.id); }, get header() { return session.header; },
                 get seq() { return Number(session.seq); }, get inheritedEventCount() { return Number(session.inheritedEventCount); },
-                get surfaceNodes() { return session.surface.nodes; },
+                get surfaceNodes() { return session.surface.nodes; }, archivedMessage: input.archivedMessage,
                 deriveEventMessage: event => session.deriveEventMessage(event) } });
     }
     catch {
@@ -95,16 +96,22 @@ function readProgramGeneratedNativeFactsV1(input) {
 /** Original bytes establish the receipt. Current sessions and inherited
  * carriers may project later edits without changing that publication. */
 function readGeneratedProjectionFactsV1(input, inspected, mode = 'current-visible') {
-    const { observation, identity, messageEdits } = input, deletedMessageIds = mode !== 'retained-publication'
-        ? input.deletedMessageIds : undefined, events = observation.events;
+    const { observation, identity, messageEdits } = input, current = mode === 'retained-publication' ? undefined : input, events = observation.events;
     if (!inspected.receiptEvent)
         return unknown('PROGRAM_GENERATED_RECEIPT_NOT_PUBLISHED');
-    // A card-copy/other programmatic writer using the same operation or ID
-    // cannot coexist with this actual generated invocation, even later.
-    if (events.some(event => event.type === 'turn/start' && (event.data.programmatic?.operationId === identity.operationId
-        || event.data.programmatic?.messageId === identity.messageId)))
-        return unknown('PROGRAM_GENERATED_OPERATION_DUPLICATE');
-    const { receipt } = inspected, nodes = observation.surfaceNodes;
+    const { receipt } = inspected;
+    // Check all output identities in the same pass as competing invocations.
+    const outputSeqs = new Map(receipt.outputs.map(output => [output.messageId, output.eventRef.seq]));
+    for (const candidate of events) {
+        if (candidate.type === 'turn/start' && (candidate.data.programmatic?.operationId === identity.operationId
+            || candidate.data.programmatic?.messageId === identity.messageId))
+            return unknown('PROGRAM_GENERATED_OPERATION_DUPLICATE');
+        const id = messageIdOf(candidate), expected = id === undefined ? undefined : outputSeqs.get(id);
+        if (expected !== undefined && expected !== candidate.seq)
+            return unknown('PROGRAM_GENERATED_ORIGINAL_OUTPUT_CHANGED');
+    }
+    // Detached carriers and retained publications expand only their own cut.
+    const selected = createSelectedHistoryReader(events, observation.surfaceNodes, current?.observation.archivedMessage);
     const coreEvents = events;
     for (const output of receipt.outputs) {
         const event = events[output.eventRef.seq];
@@ -113,9 +120,8 @@ function readGeneratedProjectionFactsV1(input, inspected, mode = 'current-visibl
             || String(event.data.message.id) !== output.messageId
             || nativeInputSha256(event) !== output.eventRef.sha256
             || nativeInputSha256(event.data.message) !== output.messageSha256
-            || events.filter(candidate => messageIdOf(candidate) === output.messageId).length !== 1
-            || nodes.filter(seq => Number(seq) === output.eventRef.seq).length !== 1
-            || mode !== 'retained-publication' && deletedMessageIds.includes(output.messageId)
+            || !selected(output.eventRef.seq)
+            || current?.deletedMessageIds.includes(output.messageId)
             || mode === 'retained-publication' && (messageEdits.latest(coreEvents, output.eventRef.seq) !== null
                 || nativeInputSha256(observation.deriveEventMessage(event)) !== output.messageSha256)) {
             return unknown('PROGRAM_GENERATED_ORIGINAL_OUTPUT_CHANGED');

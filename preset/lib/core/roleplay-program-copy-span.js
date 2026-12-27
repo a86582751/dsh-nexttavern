@@ -3,6 +3,7 @@
  * seed/input/intent and owns lookup/flush/current permission. No Native runtime
  * import enters the old legacy reader's pure dependency closure. */
 import { recordSha256, sha256 } from './roleplay-data.js';
+import { createSelectedHistoryReader } from '../memory/memory-history.js';
 const unknown = (code) => ({ kind: 'unknown', code });
 const same = (a, b) => recordSha256(a) === recordSha256(b);
 const integer = (value) => typeof value === 'number' && Number.isSafeInteger(value)
@@ -76,9 +77,10 @@ function verifyCopySpanFromOriginV1(input, events, boundary, mode = 'current-vis
         }
         if (mode !== 'original-audit') {
             const current = input, observation = current.observation, currentObservation = observation;
-            // Model-window checkpoints archive original messages without changing
-            // their publication. Edits and navigation tombstones own revocation.
-            if (current.messageEdits.latest(events, assistant.seq) !== null
+            // A closed checkpoint retains the opening. A plain replacement must
+            // revoke the current copy without altering the original publication.
+            const selected = createSelectedHistoryReader(events, observation.surfaceNodes ?? [], mode === 'current-visible' ? currentObservation.archivedMessage : undefined);
+            if (!selected(assistant.seq) || current.messageEdits.latest(events, assistant.seq) !== null
                 || mode === 'current-visible' && (typeof currentObservation.deletedMessageIds === 'function'
                     ? currentObservation.deletedMessageIds() : currentObservation.deletedMessageIds).includes(identity.requestedMessageId)
                 || observation.deriveEventMessage && !same(observation.deriveEventMessage(assistant), message)) {

@@ -33,6 +33,7 @@ interface Dependencies extends Omit<ProgramOpeningDependenciesV1,'branch'|'statu
   readonly projections:()=>Parameters<typeof readProgramGeneratedNativeV1>[0]['projections']
   readonly messageEdits:WorldlineMessageEdits
   readonly deletedMessageIds:(session:ReadBranchSession)=>readonly string[]
+  readonly archivedMessage?:(session:Session,seq:number)=>boolean|undefined
   readonly phaseSnapshot:(session:Session,turn:number)=>CompletionSnapshot|undefined
 }
 const same=(a:unknown,b:unknown)=>recordSha256(a)===recordSha256(b)
@@ -63,13 +64,15 @@ export function createRoleplayProgramOpeningCoreV1(deps:Dependencies) {
         acknowledgedTurn:acknowledgedTurn!,observation:{id:String(session.id),header:session.header,
           inheritedEventCount:Number(session.inheritedEventCount),seq:Number(session.seq),
           events:session.snapshotEvents() as unknown as readonly StoryEvent[],
-          surfaceNodes:session.surface.nodes,deletedMessageIds:deps.deletedMessageIds(session as unknown as ReadBranchSession),
+          surfaceNodes:session.surface.nodes,archivedMessage:seq=>deps.archivedMessage?.(session,seq),
+          deletedMessageIds:deps.deletedMessageIds(session as unknown as ReadBranchSession),
           deriveEventMessage:event=>session.deriveEventMessage(event as never)},messageEdits:deps.messageEdits})
       if(actual.kind!=='complete')return
       return {facts:createProgramOpeningNativeFactsV1({production:'selected-card-copy',receipt:actual.receipt,
         canonical:null},seed,input),closingAcknowledged:true}
     }
     const actual=readProgramGeneratedNativeV1({session,identity:actualIdentity(context),projections:deps.projections(),
+      archivedMessage:seq=>deps.archivedMessage?.(session,seq),
       messageEdits:deps.messageEdits,deletedMessageIds:deps.deletedMessageIds(session as unknown as ReadBranchSession)})
     if(actual.kind!=='complete'||acknowledgedTurn!==undefined&&actual.receipt.turn!==acknowledgedTurn)return
     return {facts:createProgramOpeningNativeFactsV1({production:'generated-opening',receipt:actual.receipt,
@@ -200,6 +203,7 @@ export function createRoleplayProgramOpeningCoreV1(deps:Dependencies) {
     let acknowledgement:ProgramAbsenceOpeningClosureDataV1['acknowledgement']=null
     if(seed.production==='generated-opening') {
       const actual=readProgramGeneratedNativeV1({session,identity:actualIdentity(found.context),
+        archivedMessage:seq=>deps.archivedMessage?.(session,seq),
         projections:deps.projections(),messageEdits:deps.messageEdits,
         deletedMessageIds:deps.deletedMessageIds(session as unknown as ReadBranchSession)})
       if(actual.kind!=='complete'||!actual.closingAck

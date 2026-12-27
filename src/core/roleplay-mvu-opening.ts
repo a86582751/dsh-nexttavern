@@ -77,6 +77,7 @@ export interface MvuOpeningDependencies {
   messageEdits:WorldlineMessageEdits
   projections:()=>readonly import('dsh-nexttavern-native-session/surface').SessionMessageProjection[]
   deletedMessageIds(session:ReadBranchSession):readonly string[]
+  archivedMessage?(session:ReadBranchSession,seq:number):boolean|undefined
   /** Actual owning Agent lookup/idle/flush; never called inside native admission or while holding source lock. */
   nativeLookup(identity:MvuOpeningIdentity,text:string):Promise<{status:'committed';turn:number} | {status:'absent' | 'unknown'}>
   catalog(sessionId:string):OpeningCatalog
@@ -123,7 +124,7 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
   const readIntent = (sessionId:string,importId:string) =>
     deps.tables.branch.get(openingIntentKey(sessionId,importId)) as OpeningIntent | undefined
   const native = createRoleplayMvuNative({getSession:deps.session,getInheritedNativeObservation:deps.inheritedNativeObservation,
-    readIntent,messageEdits:deps.messageEdits,
+    readIntent,messageEdits:deps.messageEdits,archivedMessage:deps.archivedMessage,
     deletedMessageIds:deps.deletedMessageIds,lookup:deps.nativeLookup})
   const basis = createRoleplayMvuBasis({branch:deps.tables.branch,numerical:deps.tables.status,
     session:deps.session,branchReady:deps.branchReady,openingVariantParent:deps.openingVariantParent,nativeCurrent:native.current})
@@ -183,7 +184,7 @@ export function createRoleplayMvuOpening(deps:MvuOpeningDependencies) {
         renderedSha256:intent.renderedSha256},acknowledgedTurn:intent.committedTurn!,
         observation:{id:session.id,header:session.header,inheritedEventCount:Number(session.inheritedEventCount),
           seq:session.seq,events:eventsOf(session),surfaceNodes:session.surface?.nodes,
-          deletedMessageIds:()=>deps.deletedMessageIds(session),
+          archivedMessage:seq=>deps.archivedMessage?.(session,seq),deletedMessageIds:()=>deps.deletedMessageIds(session),
           ...(session.deriveEventMessage?{deriveEventMessage:(event:import('./roleplay-worldline-types.js').StoryEvent)=>
             session.deriveEventMessage!(event)}:{})},messageEdits:deps.messageEdits})
       if(matched.kind!=='matched'||!same({...matched.facts,flushed:true},intent.nativeReceipt))throw Error('NATIVE_NOT_COMMITTED')

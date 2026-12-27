@@ -3,6 +3,7 @@
  * original Native audit and current prose are deliberately separate reads. */
 import { inspectNativeOpeningGenerationObservationV1, inspectInheritedOpeningGenerationObservationV1, nativeInputSha256 } from 'dsh-nexttavern-native-agent-loop';
 import { recordSha256, sha256 } from './roleplay-data.js';
+import { createSelectedHistoryReader } from '../memory/memory-history.js';
 import { openingIntentKey } from './roleplay-opening-selection.js';
 import { programOpeningRecordDataV1, validateProgramOpeningSeedV1 } from './roleplay-program-opening-records.js';
 import { verifyProgrammaticCardCopyOriginalAuditSpanV1 } from './roleplay-program-copy-span.js';
@@ -101,9 +102,11 @@ function storedNativeReceipt(intent) {
         && native['production'] === intent['production'] && hash(factsSha256) && recordSha256(body) === factsSha256, 'CARD_EXPORT_OPENING_RECEIPT_INVALID');
     return native['receipt'];
 }
-function currentBody(input, event) {
+function currentBody(input, event, outputs) {
     requireData(event.type === 'assistant/message', 'CARD_EXPORT_OPENING_MESSAGE_MISSING');
     const message = event.data.message, messageId = String(message.id), events = input.observation.events;
+    const selected = createSelectedHistoryReader(events, input.observation.surfaceNodes, input.observation.archivedMessage);
+    const readable = (seq, id) => selected(seq) && !input.deletedMessageIds.includes(id);
     requireData(events.filter(row => {
         if (row.type === 'user/message')
             return String(row.data.id) === messageId;
@@ -111,8 +114,7 @@ function currentBody(input, event) {
         return ['assistant/message', 'system/message', 'developer/message', 'tool/result'].includes(row.type)
             && object(data) && object(data['message']) && String(data['message']['id']) === messageId;
     }).length === 1
-        && input.observation.surfaceNodes.filter(seq => seq === event.seq).length === 1
-        && !input.deletedMessageIds.includes(messageId), 'CARD_EXPORT_OPENING_MESSAGE_NOT_VISIBLE');
+        && (outputs ? outputs.every(item => readable(item.eventRef.seq, item.messageId)) : readable(event.seq, messageId)), 'CARD_EXPORT_OPENING_MESSAGE_NOT_VISIBLE');
     const projected = input.observation.deriveEventMessage(event);
     requireData(object(projected) && projected['id'] === message.id && projected['role'] === 'assistant'
         && same(projected['source'], message.source) && Array.isArray(projected['content']), 'CARD_EXPORT_OPENING_PROJECTION_UNSUPPORTED');
@@ -166,7 +168,7 @@ export function readNativeCardOpeningExportV1(input) {
         const candidate = found[0], { intent, origin } = candidate, selected = selectedIntent(input, candidate), savedReceipt = storedNativeReceipt(intent), isInherited = origin.sessionId !== observation.id;
         if (isInherited)
             requireData(inherited && origin.inheritedEventCount < inherited.cut.seedLength, 'CARD_EXPORT_OPENING_ORIGIN_OUTSIDE_CUT');
-        let event, receiptRefs, originalTextSha256;
+        let event, receiptRefs, originalTextSha256, outputs;
         if (selected.production === 'selected-card-copy') {
             requireData(!events.some(row => row.type === 'opening/invocation'
                 && (row.data.identity.operationId === intent['operationId'] || row.data.identity.messageId === intent['messageId'])), 'CARD_EXPORT_OPENING_PRODUCTION_CONFLICT');
@@ -208,11 +210,12 @@ export function readNativeCardOpeningExportV1(input) {
                 && events.filter(row => row.type === 'opening/closing-ack'
                     && same(row.data.invocationRef, receipt.invocationRef)).length === 1
                 && !events.some(row => row.type === 'turn/start' && row.data.programmatic?.operationId === identity.operationId), 'CARD_EXPORT_OPENING_GENERATION_DUPLICATE');
+            outputs = receipt.outputs;
             event = events[receipt.terminalOutput.eventRef.seq];
             originalTextSha256 = receipt.terminalOutput.textSha256;
             receiptRefs = [inspected.invocation, receiptEvent, ack].map(row => ({ seq: row.seq, sha256: nativeInputSha256(row) }));
         }
-        const current = currentBody(input, event), originalMessage = event.type === 'assistant/message' ? event.data.message : undefined, provenance = programOpeningRecordDataV1({ schemaVersion: 1, encoding: 'native-card-opening-export-source-v1',
+        const current = currentBody(input, event, outputs), originalMessage = event.type === 'assistant/message' ? event.data.message : undefined, provenance = programOpeningRecordDataV1({ schemaVersion: 1, encoding: 'native-card-opening-export-source-v1',
             authority: 'consumer-data-only',
             production: selected.production, importTuple: importTuple(source), carrierSessionId: observation.id,
             originSessionId: origin.sessionId, operationId: intent['operationId'], messageId: originalMessage?.id,
