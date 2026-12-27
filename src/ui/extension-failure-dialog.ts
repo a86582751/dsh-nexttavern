@@ -56,7 +56,7 @@ export function createExtensionFailureDialog(deps: Dependencies) {
   const h = React.createElement
   interface SessionFailures {
     history: Map<string, RoleplayExtensionFailureV1>
-    reported: Map<string, number>
+    reported: Map<string, {count: number; reloadPage?: () => boolean}>
     activity: Set<string>
     inlineCode?: string
   }
@@ -107,20 +107,25 @@ export function createExtensionFailureDialog(deps: Dependencies) {
       })
     return result as T
   })
-  const reportExtensionFailure = (failure: RoleplayExtensionFailureV1) => {
+  const reportExtensionFailure = (failure: RoleplayExtensionFailureV1, reloadPage?: () => boolean) => {
     const {history, reported} = sessionFailures(failure.sessionId)
     const key = failureKey(failure)
-    const count = reported.get(key) ?? 0
+    const active = reported.get(key) ?? {count: 0}
     history.set(key, failure)
-    reported.set(key, count + 1)
-    if (!count) notify()
+    // History never inherits a callback from an old page or worldline.
+    if (reloadPage) active.reloadPage = reloadPage
+    active.count++
+    if (active.count === 1) reported.set(key, active)
+    if (active.count === 1 || reloadPage) notify()
     let retained = true
     return () => {
       if (!retained) return
       retained = false
-      const count = reported.get(key)!
-      if (count > 1) reported.set(key, count - 1)
-      else {reported.delete(key); notify()}
+      const releasedPage = reloadPage && active.reloadPage === reloadPage
+      if (releasedPage) delete active.reloadPage
+      active.count--
+      if (!active.count) reported.delete(key)
+      if (!active.count || releasedPage) notify()
     }
   }
   const replaceActivityFailures = (sessionId: string, rows: readonly RoleplayExtensionFailureV1[], inlineCode?: string) => {
@@ -252,7 +257,10 @@ export function createExtensionFailureDialog(deps: Dependencies) {
       }
     }, [opened])
     if (!group?.history.size) return null
-    const paused = rows.some(row => row.impact === 'story-paused')
+    const blocked = rows.filter(row => row.impact === 'story-paused')
+    const paused = blocked.length > 0
+    const owner = blocked.length === 1 && group.reported.get(failureKey(blocked[0]!))
+    const reloadPage = !preview && owner && owner.reloadPage
     const unsent = rows.length > 0 && !alerts.length
     let notice = paused ? noticeText.paused : noticeText.partial
     if (!rows.length) notice = noticeText.history
@@ -309,7 +317,9 @@ export function createExtensionFailureDialog(deps: Dependencies) {
         }},
       h('strong', null, notice.title),
       h('p', null, notice.detail),
-      h('p', null, '可以打开酒馆侧聊讨论修复，也可以复制具体诊断反馈给角色卡作者。'),
+      h('p', null, reloadPage
+        ? '作者页面未能启动。重新加载会再次运行本页的作者脚本，不会重发你的剧情消息。'
+        : '可以打开酒馆侧聊讨论修复，也可以复制具体诊断反馈给角色卡作者。'),
       h('pre', {tabIndex: 0}, details),
       preview && paused ? h('section', {'aria-label': '纯文字续玩预览'},
         h('p', null, `将保留 ${preview.retainedCards} 张卡、${preview.retainedWorldbook} 项世界书资料，`
@@ -324,6 +334,15 @@ export function createExtensionFailureDialog(deps: Dependencies) {
       busy ? h('p', {role: 'status'}, '正在处理，请稍候…') : null,
       h('div', {className: 'dsh-rp-confirm-actions'},
         button('关闭', () => showDialog(false), unsent && !preview),
+        reloadPage ? button('重新加载作者页面', () => {
+          if (!current()) return
+          if (owner && owner.reloadPage === reloadPage && reloadPage()) {
+            // A manual attempt deserves its own result even when the same
+            // source fails again. Passive notifications stay deduplicated.
+            seen.delete(failureKey(blocked[0]!))
+            showDialog(false)
+          } else setError('当前页面已切换或还有待确认的操作。请先核对操作结果。')
+        }, true) : null,
         button('打开酒馆侧聊修复', () => {
           showDialog(false)
           deps.repair(sessionId, '请协助排查当前会话的高级扩展故障，并说明可行的修复步骤。\n\n' + details)
@@ -333,7 +352,7 @@ export function createExtensionFailureDialog(deps: Dependencies) {
           if (current()) setCopied(true)
         })),
         paused ? button(preview ? '确认创建纯文字续玩' : '创建纯文字续玩',
-          () => void (preview ? continueText() : showPreview()), !unsent || !!preview) : null)))
+          () => void (preview ? continueText() : showPreview()), !reloadPage && (!unsent || !!preview)) : null)))
   }
   return {Host, reportExtensionFailure, replaceActivityFailures}
 }

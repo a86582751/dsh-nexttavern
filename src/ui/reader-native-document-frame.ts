@@ -22,7 +22,7 @@ export {readerNativeDocumentHtml} from './reader-native-document-sdk.js'
 export type {ReaderNativeDocumentFrameControllerV1} from '../core/reader-native-document-types.js'
 export type ReaderNativeFrameFactoryV1=(outer:HTMLIFrameElement,
   binding:Omit<ReaderRegexDocumentBindingV1,'principal'>,program:{readonly programSha256:string},
-  options:ReaderNativeFrameOptionsV1&{reportExtensionFailure?(failure:RoleplayExtensionFailureV1):void})=>ReaderNativeDocumentFrameControllerV1
+  options:ReaderNativeFrameOptionsV1&{reportExtensionFailure?(failure:RoleplayExtensionFailureV1,scope?:'page'|'document'):void})=>ReaderNativeDocumentFrameControllerV1
 
 /** Reversible factory for the normal Reader session seam. It deliberately
  * refuses to pretend opaque parent access or iframe removal is a hard kill. */
@@ -132,14 +132,22 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
       framesRemoved:new Promise<void>(yes=>{resolveFramesRemoved=yes})}
     const current=()=>active&&options.current()
     const reportFailure=(code:string,plan:ReaderNativeDocumentPlanV1|undefined,impact:RoleplayExtensionFailureV1['impact'],
-      location?:{line?:number;column?:number})=>{
+      location?:{line?:number;column?:number},scope:'page'|'document'='document')=>{
       if(impact==='partial'&&['AUTHOR_GENERATION_CANCELLED','ABORTED'].includes(code))return
       if(code==='READER_BINDING_REVOKED')impact='story-paused'
       options.reportExtensionFailure?.({schemaVersion:1,sessionId:binding.sessionId,id:(plan?.documentPlanSha256??'reader')+':'+code,
         extension:'reader',code,phase:'document',sourceRevision:program.programSha256,impact,
         sourcePointer:plan?.origin.encoding==='reader-regex-document-origin-v1'?plan.origin.regex?.pointer:undefined,
         scriptIdentity:plan?.origin.encoding==='reader-regex-document-origin-v1'?plan.origin.regex?.id:undefined,
-        messageId:plan?.origin.message.messageId,reason:code,...location})
+        messageId:plan?.origin.message.messageId,reason:code,...location},scope)
+    }
+    // The parent may name a particular document even when the entire
+    // program failed. Keep that location without treating it as a sibling.
+    function failPage(code:string,plan?:ReaderNativeDocumentPlanV1,error:Error=Error(code)) {
+      if(!current())return
+      reportFailure(code,plan,'story-paused',undefined,'page')
+      rejectStarted(error)
+      options.failed?.(code)
     }
     function finishDocument(plan:ReaderNativeDocumentPlanV1,row:FrameRow,rendered:boolean):void {
       const messageId=plan.origin.message.messageId
@@ -158,11 +166,7 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
         releaseBootstrap()
         view.clearTimeout(deadline)
         if(frames.size)resolveStarted()
-        else {
-          const code='READER_NATIVE_STARTUP_FAILED'
-          reportFailure(code,undefined,'story-paused')
-          rejectStarted(Error(code));options.failed?.(code)
-        }
+        else failPage('READER_NATIVE_STARTUP_FAILED')
       }
     }
     const deadline=view.setTimeout(()=>{
@@ -174,9 +178,7 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
         for(const row of frames.values())if(!row.ready)failDocument(row,code)
         return
       }
-      rejectStarted(Error(code))
-      reportFailure(code,undefined,'story-paused')
-      options.failed?.(code)
+      failPage(code)
     },options.startupDeadlineMs)
     const send=(row:FrameRow,data:object)=>row.port.postMessage(data)
     function changedFields(fields:ReaderFrameFields,prior?:ReaderFrameFields):ReaderFieldUpdate {
@@ -287,6 +289,12 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
         surface.failDocument(documentPlanSha256,code)
         finishDocument(plan,row,false)
     }
+    function failParent(row:FrameRow,code:string) {
+      // A parent belongs to one document. Keep other connected ports and
+      // their receipts alive, even when this parent cannot start.
+      if(frames.size>1)failDocument(row,code)
+      else failPage(code,row.plan)
+    }
     const receive=(row:FrameRow,data:any)=>{
       const {plan}=row,{documentPlanSha256}=plan
       if(!current()||frames.get(documentPlanSha256)!==row)return
@@ -297,14 +305,11 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
       else if(data.op==='toast')(row.toasts??=createAuthorToasts(outer.ownerDocument)).show(data)
       else if(data.op==='toast-remove')row.toasts?.remove(data.id)
       else if(data.op==='document-error')failDocument(row,data.code,{line:data.line,column:data.column})
-      else if(data.op==='parent-error'){
-        reportFailure(data.code,plan,'story-paused')
-        rejectStarted(Error(data.code));options.failed?.(data.code)
-      }else if(data.op==='parent-ready'){
+      else if(data.op==='parent-error')failParent(row,data.code)
+      else if(data.op==='parent-ready'){
         if(data.sourceDataProtocol!==1){
-          const code='READER_NATIVE_SOURCE_DATA_PROTOCOL_UNAVAILABLE'
-          reportFailure(code,plan,'story-paused')
-          rejectStarted(Error(code));options.failed?.(code);return
+          failParent(row,'READER_NATIVE_SOURCE_DATA_PROTOCOL_UNAVAILABLE')
+          return
         }
         if(plan.attributeData.length){
           const inert=outer.ownerDocument.implementation.createHTMLDocument('')
@@ -702,15 +707,15 @@ export function createReaderNativeDocumentFrameFactory(documents:readonly Reader
         characterLibrary=packet
         if(current())publish({op:'character-library',packet})
       },
-      render(value){if(!options.surface)surface.render(value);void mount().catch(error=>{
-        reportFailure('READER_NATIVE_MOUNT_FAILED',undefined,'story-paused')
-        rejectStarted(error);options.failed?.('READER_NATIVE_MOUNT_FAILED')})},
+      render(value){
+        if(!options.surface)surface.render(value)
+        void mount().catch(error=>failPage('READER_NATIVE_MOUNT_FAILED',undefined,error))
+      },
       publishSnapshot(value){
         snapshot=value
         publish({op:'snapshot',payload:value})
-        void mount().catch(error=>{
-          reportFailure('READER_NATIVE_MOUNT_FAILED',undefined,'story-paused')
-          rejectStarted(error);options.failed?.('READER_NATIVE_MOUNT_FAILED')})},
+        void mount().catch(error=>failPage('READER_NATIVE_MOUNT_FAILED',undefined,error))
+      },
       async waitForAdmittedSourceWrites(){
         if(await waitForReceiptObservation()==='unavailable')throw Error('READER_NATIVE_RECEIPT_UNOBSERVED')
       },

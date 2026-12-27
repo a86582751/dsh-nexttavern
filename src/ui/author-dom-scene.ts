@@ -43,7 +43,7 @@ export interface AuthorDomScene {
 /** The current UI attachment owns the browser partition. Core supplies its
  * grouping identity, while every child retains its independent business port. */
 export function createAuthorDomScene(container:HTMLElement,source:AuthorNativeSceneV1,
-  failed:(code:string)=>void,viewportChanged?:(active:boolean)=>void):AuthorDomScene {
+  failed:(code:string)=>void,viewportChanged?:(active:boolean)=>void,offerDraft?:(text:string)=>void):AuthorDomScene {
   const view=container.ownerDocument.defaultView!,frame=container.ownerDocument.createElement('iframe')
   const channel=crypto.randomUUID(),ports=new view.MessageChannel()
   let active=true,ready=false
@@ -91,6 +91,8 @@ export function createAuthorDomScene(container:HTMLElement,source:AuthorNativeSc
       ready=true;view.clearTimeout(timeout)
       for(const id of pending.keys())attach(id)
       send({op:'scene-height',height})
+    }else if(data.op==='scene-draft'){
+      offerDraft?.(data.text)
     }else if(data.op==='scene-controls'){
       controls=data.controls
       for(const listener of controlListeners)listener()
@@ -108,7 +110,9 @@ export function createAuthorDomScene(container:HTMLElement,source:AuthorNativeSc
   }
   ports.port1.start()
   const url=new URL(source.parentOrigin);url.hash=new URLSearchParams({channel}).toString()
-  frame.addEventListener('load',()=>{if(active)frame.contentWindow!.postMessage({op:'connect-scene',channel},url.origin,[ports.port2])},{once:true})
+  frame.addEventListener('load',()=>{
+    if(active)frame.contentWindow!.postMessage({op:'connect-scene',channel,drafts:!!offerDraft},url.origin,[ports.port2])
+  },{once:true})
   frame.src=url.href;container.append(frame)
   return {identity:source.identity,parentOrigin:source.parentOrigin,frame,
     getControls:()=>controls,

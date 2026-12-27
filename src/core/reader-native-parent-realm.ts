@@ -133,7 +133,7 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
     if((window as any).credentialless!==true){
       port.postMessage({op:'parent-error',code:'READER_NATIVE_CREDENTIALLESS_UNAVAILABLE'});port.close();return
     }
-    if(event.data.op==='connect-scene'){scene(port);return}
+    if(event.data.op==='connect-scene'){scene(port,event.data.drafts);return}
     port.onmessage=message=>{
       if(message.data.op!=='mount'&&message.data.op!=='mount-reader')return
       port.onmessage=null
@@ -142,8 +142,35 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
     port.start();port.postMessage({op:'parent-ready',sourceDataProtocol:1,readerScriptBootstrap:true,
       helperLibraryBootstrap:true,helperDataBootstrap:true})
   }
-  function scene(control:MessagePort):void {
+  function scene(control:MessagePort,drafts:boolean):void {
     document.body.style.isolation='isolate'
+    if(drafts){
+      // A write-only draft target in the author origin. The real input and
+      // its send button stay in Main, including any unsent player text.
+      const input=document.createElement('textarea')
+      input.id='send_textarea'
+      input.hidden=true
+      // A direct .value assignment is already a DOM edit. Deliver its final
+      // value once, even when the author also emits both input and change.
+      const value=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!
+      let queued=false
+      const offer=()=>{
+        if(queued)return
+        queued=true
+        queueMicrotask(()=>{
+          queued=false
+          const text=input.value
+          if(!text)return
+          value.set!.call(input,'')
+          control.postMessage({op:'scene-draft',text})
+        })
+      }
+      Object.defineProperty(input,'value',{configurable:true,get:value.get,
+        set(text){value.set!.call(input,text);offer()}})
+      input.addEventListener('input',offer)
+      input.addEventListener('change',offer)
+      document.body.append(input)
+    }
     const children=new Map<string,{node:HTMLElement;frame:HTMLElement;port?:MessagePort}>()
     const pending=new Map<string,{bridge:MessagePort;kind:string;finish(payload:any):void}>()
     const readerBootstraps=new Map<string,{values:Map<number,ReaderFrameFields>;sdk:string;libraries:readonly string[]}>()

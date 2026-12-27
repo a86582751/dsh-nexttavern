@@ -4,6 +4,7 @@ import {installSchemaTestDependencies} from './mvu-schema-test-dependencies-fixt
 
 after(installSchemaTestDependencies())
 const {createStatusSurface}=await import('../lib/ui/status-surface.js')
+const {createRoleplayActions}=await import('../lib/ui/session-actions.js')
 const {createActivityComponents}=await import('../lib/ui/activity-view.js')
 const {createRoleplayStateStore}=await import('../lib/ui/state-store.js')
 const {fetchRoleplayText}=await import('../lib/ui/panel-state.js')
@@ -31,7 +32,9 @@ const windowEvents=new EventTarget(),documentEvents=new EventTarget(),storage=ne
 globalThis.window=Object.assign(windowEvents,{innerWidth:1200,innerHeight:800})
 globalThis.localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,v)}
 const parent={insertBefore(node){node.parentElement=this},getBoundingClientRect:()=>({})}
-const editor={isConnected:true,closest:selector=>selector==='[data-composer-card]'?parent:null,getClientRects:()=>[{}],parentElement:parent}
+const conversation={dataset:{conversationSession:'a'}}
+const editor={isConnected:true,closest:selector=>selector==='[data-composer-card]'?parent:
+  selector==='[data-conversation-session]'?conversation:null,getClientRects:()=>[{}],parentElement:parent}
 globalThis.document=Object.assign(documentEvents,{hidden:false,body:{classList:{toggle(){},remove(){}}},querySelectorAll:()=>[editor],createElement:()=>({content:{querySelectorAll:()=>[]},setAttribute(){},remove(){this.parentElement=null}})})
 globalThis.MutationObserver=class {observe(){} disconnect(){}}
 const savedInterval=globalThis.setInterval,savedClear=globalThis.clearInterval
@@ -58,8 +61,9 @@ function hooks(){
   const render=()=>{index=0;dirty=false;tree=component(props);const work=pending;pending=[];work.forEach(fn=>fn())}
   return {React,get tree(){return tree},mount(fn,p){component=fn;props=p;render()},async flush(){for(let i=0;i<20;i++){await Promise.resolve();if(dirty)render()}},render,unmount(){cells.forEach(cell=>cell?.cleanup?.())}}
 }
-async function fixture(initial={}){
+async function fixture(initial={},openNativeBranch=async()=>assert.fail('unexpected branch navigation')){
   const runner=hooks(),toasts=[];let sid='a',reads=0,seat=null,activity={sessionId:'a',stage:'story',running:true,storySeq:1},hold=false,release
+  conversation.dataset.conversationSession=sid
   let data={ok:true,sessionId:'a',preset:'roleplay',decision:{seq:1,options:[{label:'Go'}]},...initial}
   const store=createRoleplayStateStore({isRoleplaySession:()=>true,fetchRoleplayText:async()=>{reads++;const reply={response:{ok:true,status:200},raw:JSON.stringify(data)};if(hold){hold=false;return new Promise(resolve=>{release=()=>resolve(reply)})}return reply}})
   globalThis.fetch=async url=>{
@@ -71,11 +75,16 @@ async function fixture(initial={}){
     peekState:store.peekState,invalidateState:store.invalidateState})
   const surface=createStatusSurface({React:runner.React,createRoot:()=>({render:node=>{seat=node},unmount(){}}),resolveActiveSessionId:()=>sid,isRoleplaySession:()=>true,
     useTavernActivity,BackgroundNotesBanner:()=>null,...store,applyImmersive(){},readImmersive:()=>false,runMaintenance:async()=>{},
-    toast:message=>toasts.push(message)})
-  runner.mount(surface.StatusOverlay,{sessionId:sid});await runner.flush()
+    openNativeBranch,toast:message=>toasts.push(message)})
+  // Exercise the overlay publisher and the native input dock with the same
+  // session props. The host keeps the composer mounted across view changes.
+  const mounted=props=>runner.React.createElement(runner.React.Fragment,null,
+    surface.StatusOverlay(props),surface.InterruptedBranchNavigation(props))
+  runner.mount(mounted,{sessionId:sid});await runner.flush()
   return {...runner,toasts,numericalSeat:surface.numericalSeat,get tree(){return runner.tree},get reads(){return reads},get seat(){return seat},
     update(patch,scope='full'){data={...data,...patch};store.invalidateState(sid,scope)},
-    switchSession(next,patch){sid=next;data={ok:true,sessionId:sid,preset:'roleplay',...patch};activity={sessionId:sid};runner.mount(surface.StatusOverlay,{sessionId:sid})},
+    switchSession(next,patch){sid=next;conversation.dataset.conversationSession=sid
+      data={ok:true,sessionId:sid,preset:'roleplay',...patch};activity={sessionId:sid};runner.mount(mounted,{sessionId:sid})},
     oldRead(){hold=true;void store.fetchState('a',true);return ()=>release()},
     async advance(){
       data={...data,decision:{seq:2,options:[{label:'Next'}]}}
@@ -97,6 +106,98 @@ const findClass=(node,name)=>Array.isArray(node)?node.flatMap(value=>findClass(v
 const text=node=>Array.isArray(node)?node.map(text).join(''):node&&typeof node==='object'?text(children(node)):String(node??'')
 const panel=value=>({panel:{title:'{{user}}',fields:[{label:'Position',value}]}})
 try {
+  {
+    const opened=[]
+    const dock=await fixture({decision:null},async target=>{
+      opened.push(target)
+      if(opened.length===1)throw Error('selection refused')
+    })
+    const links=()=>findClass(dock.tree,'dsh-rp-btn').filter(node=>node.type==='button')
+    assert.deepEqual(links(),[])
+    dock.update({interruptedBranchLinks:[{direction:'source',sessionId:'original',ordinal:2}]},'display')
+    await dock.flush()
+    assert.deepEqual(links().map(text),['返回原世界线'])
+    assert.match(text(dock.tree),/原请求未生成回复/)
+    assert.match(text(dock.tree),/重新生成.*续写会保留/)
+    window.dispatchEvent(new Event('dsh-roleplay-view-activated'));await dock.flush()
+    assert.deepEqual(links().map(text),['返回原世界线'])
+    assert.deepEqual(opened,[],'reading the recovery notice never changes branch')
+    const reads=dock.reads
+    links()[0].props.onClick();await dock.flush()
+    assert.match(dock.toasts.at(-1),/切换失败.*重试/)
+    assert.equal(links()[0].props.disabled,false)
+    links()[0].props.onClick();await dock.flush()
+    assert.deepEqual(opened,[{sessionId:'original'},{sessionId:'original'}])
+    assert.equal(dock.reads,reads,'navigation itself does not fetch state')
+    const first={direction:'child',sessionId:'a',ordinal:2},second={direction:'child',sessionId:'b',ordinal:2}
+    dock.switchSession('original',{interruptedBranchLinks:[first,second]})
+    assert.deepEqual(links(),[],'the previous branch is absent while the new session loads')
+    await dock.flush()
+    assert.match(text(dock.tree),/曾中断的分支（2）/)
+    assert.deepEqual(links().map(text),['查看分支 1（第 2 版）','查看分支 2（第 2 版）'])
+    links()[1].props.onClick();await dock.flush()
+    assert.deepEqual(opened.at(-1),{sessionId:'b'})
+    dock.update({interruptedBranchLinks:[first]});await dock.flush()
+    assert.deepEqual(links().map(text),['查看曾中断的第 2 版'])
+    const waiting={...second,pending:true}
+    dock.update({interruptedBranchLinks:[waiting]});await dock.flush()
+    assert.deepEqual(links().map(text),['查看待确认的第 2 版'])
+    assert.match(text(dock.tree),/原请求结果尚未确定/)
+    assert.doesNotMatch(text(dock.tree),/曾中断|未生成回复|重新生成/)
+    dock.update({interruptedBranchLinks:[first,waiting]},'display');await dock.flush()
+    assert.match(text(dock.tree),/待确认 1 · 曾中断 1/)
+    assert.deepEqual(links().map(text),['查看分支 1（第 2 版，曾中断）','查看分支 2（第 2 版，待确认）'])
+    assert.equal(opened.length,3,'pending and interrupted links never open on refresh')
+    links()[1].props.onClick();await dock.flush()
+    assert.deepEqual(opened[3],{sessionId:'b'})
+    dock.update({interruptedBranchLinks:undefined});await dock.flush()
+    assert.deepEqual(links(),[])
+    dock.close()
+  }
+  for(const lateResult of ['success','failure']){
+    const branches={interruptedBranchLinks:[
+      {direction:'child',sessionId:'b',ordinal:2},{direction:'child',sessionId:'c',ordinal:3}]}
+    const pending=[],opened=[],catalogs=[],requests=[]
+    const success=id=>JSON.stringify({ok:true,conversations:{schemaVersion:1,
+      conversations:{root:{activeSessionId:id}},worldlines:{[id]:{conversationId:'root',status:'ready'}}}})
+    const actions=createRoleplayActions({
+      resolveActiveSessionId:()=>'a',isRoleplaySession:()=>true,
+      openSession:id=>opened.push(id),acceptConversations:value=>catalogs.push(value.conversations.root.activeSessionId),
+      fetch:async (url,init)=>{
+        assert.equal(url,'/api/roleplay/branch')
+        requests.push(JSON.parse(init.body))
+        const reply=Promise.withResolvers()
+        pending.push(reply)
+        return {ok:true,status:200,text:()=>reply.promise}
+      },
+    })
+    const dock=await fixture(branches,actions.openNativeBranch)
+    const buttons=()=>findClass(dock.tree,'dsh-rp-btn').filter(node=>node.type==='button')
+    buttons()[0].props.onClick();await dock.flush()
+    dock.update(branches,'display');await dock.flush()
+    assert.deepEqual(buttons().map(text),['查看分支 1（第 2 版）','查看分支 2（第 3 版）'])
+    assert.ok(buttons().every(node=>node.props.disabled),'refresh preserves the pending selection')
+    dock.switchSession('b',{interruptedBranchLinks:[{direction:'source',sessionId:'a',ordinal:2}]})
+    await dock.flush()
+    assert.equal(buttons()[0].props.disabled,false,'the new session can navigate immediately')
+    dock.switchSession('a',branches);await dock.flush()
+    assert.equal(buttons()[1].props.disabled,false,'returning to the same session starts a new selection')
+    buttons()[1].props.onClick();await dock.flush()
+    if(lateResult==='success')pending[0].resolve(success('b'))
+    else pending[0].reject(Error('old selection failed'))
+    await dock.flush()
+    assert.deepEqual(catalogs,[],'a late worldline selection cannot redirect the sidebar')
+    assert.deepEqual(opened,[],'the old visit cannot pull the player back after A → B → A')
+    assert.deepEqual(dock.toasts,[],'an earlier visit cannot report a failure on the current one')
+    assert.equal(buttons()[1].props.disabled,true,'late completion cannot release a newer switch')
+    dock.update(branches,'display');await dock.flush()
+    pending[1].resolve(success('c'));await dock.flush()
+    assert.deepEqual(requests,[{action:'select-worldline',sessionId:'b'},{action:'select-worldline',sessionId:'c'}])
+    assert.deepEqual(catalogs,['c'])
+    assert.deepEqual(opened,['c'],'an ordinary display refresh keeps the active click valid')
+    assert.equal(buttons()[1].props.disabled,false)
+    dock.close()
+  }
   const f=await fixture()
   assert.equal(f.seat.props.decision.seq,1)
   const release=f.oldRead()

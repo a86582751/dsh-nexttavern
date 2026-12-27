@@ -78,7 +78,7 @@ export function createReaderRegexDocumentSession(options:{
     /** Native frame test seam; the session retains pending/ACK ownership. */
     createFrame?:ReaderNativeFrameFactoryV1;
     nativeLibraries?:readonly ReaderNativeLibraryV1[];
-    reportExtensionFailure?(failure:RoleplayExtensionFailureV1):unknown;
+    reportExtensionFailure?(failure:RoleplayExtensionFailureV1,reloadPage?:()=>boolean):unknown;
     eventRouter?:import('../core/author-native-helper-types.js').AuthorNativeSessionEventRoute;
 }) {
     const transport=options.transport??readerRegexDocumentTransportV1;
@@ -100,10 +100,19 @@ export function createReaderRegexDocumentSession(options:{
     const current=()=>active&&!suspended&&options.current();
     const diagnostics=new Map<string,()=>void>();
     const clearDiagnostics=()=>{for(const release of diagnostics.values())release();diagnostics.clear();};
-    const reportExtensionFailure=(failure:RoleplayExtensionFailureV1)=>{
+    const reportExtensionFailure=(failure:RoleplayExtensionFailureV1,scope?:'page'|'document')=>{
         const key=failure.id+':'+failure.sourceRevision+':'+failure.code;
         if(diagnostics.has(key))return;
-        const release=options.reportExtensionFailure?.(failure);
+        // Only a failed whole page may be recaptured. A slow sibling or
+        // unobserved write must not restart the other authors' scripts.
+        const blocked=()=>recovering||held()||pageInFlight();
+        const recapture=scope==='page'&&!blocked()?options.requestRecapture:undefined;
+        const release=options.reportExtensionFailure?.(failure,recapture?()=>{
+            if(!current()||blocked())return false;
+            clearDiagnostics();
+            recapture();
+            return true;
+        }:undefined);
         if(typeof release==='function')diagnostics.set(key,()=>{release();});
     };
     const held=()=>pending&&pending.state!=='terminal'&&!pending.manualReleased
@@ -261,10 +270,15 @@ export function createReaderRegexDocumentSession(options:{
             }else options.status({kind:'ready',code});
         }).finally(()=>{if(sourceEventsAbort===abort)sourceEventsAbort=undefined;});
     }
+    // Command and generation replies belong to the current frame. Capture
+    // this before a whole-page failure disposes its active ports.
+    function pageInFlight() {
+        return frame&&(writing||navigation||frame.awaitingReceipt||frame.pendingGeneration);
+    }
     function deferInvalidation():boolean {
         // A command can publish a new row before the old page gets its reply.
         // Only a display change can wait. Leaving this session still disposes it.
-        if(!frame||!(writing||navigation||frame.awaitingReceipt||frame.pendingGeneration))return false;
+        if(!pageInFlight())return false;
         queued??=null;
         void drainUpdates();
         return true;

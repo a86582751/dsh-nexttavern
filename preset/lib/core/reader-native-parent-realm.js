@@ -144,7 +144,7 @@ function readerNativeParentBootstrap(createControls, readerBootstrapSlot, reader
             return;
         }
         if (event.data.op === 'connect-scene') {
-            scene(port);
+            scene(port, event.data.drafts);
             return;
         }
         port.onmessage = message => {
@@ -157,8 +157,37 @@ function readerNativeParentBootstrap(createControls, readerBootstrapSlot, reader
         port.postMessage({ op: 'parent-ready', sourceDataProtocol: 1, readerScriptBootstrap: true,
             helperLibraryBootstrap: true, helperDataBootstrap: true });
     };
-    function scene(control) {
+    function scene(control, drafts) {
         document.body.style.isolation = 'isolate';
+        if (drafts) {
+            // A write-only draft target in the author origin. The real input and
+            // its send button stay in Main, including any unsent player text.
+            const input = document.createElement('textarea');
+            input.id = 'send_textarea';
+            input.hidden = true;
+            // A direct .value assignment is already a DOM edit. Deliver its final
+            // value once, even when the author also emits both input and change.
+            const value = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+            let queued = false;
+            const offer = () => {
+                if (queued)
+                    return;
+                queued = true;
+                queueMicrotask(() => {
+                    queued = false;
+                    const text = input.value;
+                    if (!text)
+                        return;
+                    value.set.call(input, '');
+                    control.postMessage({ op: 'scene-draft', text });
+                });
+            };
+            Object.defineProperty(input, 'value', { configurable: true, get: value.get,
+                set(text) { value.set.call(input, text); offer(); } });
+            input.addEventListener('input', offer);
+            input.addEventListener('change', offer);
+            document.body.append(input);
+        }
         const children = new Map();
         const pending = new Map();
         const readerBootstraps = new Map();

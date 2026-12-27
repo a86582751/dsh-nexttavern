@@ -21,7 +21,7 @@ export function createReaderDocumentLayoutRealm(document, initial, writeHeight, 
     let config = initial, active = true, blocked = false, authorOwned = authorSized, busy = false, dirty = false;
     let finishFrame, epoch = 0, body = null, lastWidth = 0, lastExtent = 0;
     const original = { transform: html.style.transform, origin: html.style.transformOrigin };
-    let transformed = false;
+    let transformed = false, lastHeight = 0;
     function restore() {
         if (!transformed)
             return;
@@ -29,13 +29,14 @@ export function createReaderDocumentLayoutRealm(document, initial, writeHeight, 
         html.style.transformOrigin = original.origin;
         transformed = false;
     }
-    function extent() {
+    function bodyHeight() {
         const node = document.body;
         if (!node)
             return 0;
         const css = view.getComputedStyle(node);
-        return Math.ceil(node.getBoundingClientRect().height + parseFloat(css.marginTop || '0') + parseFloat(css.marginBottom || '0'));
+        return node.getBoundingClientRect().height + parseFloat(css.marginTop || '0') + parseFloat(css.marginBottom || '0');
     }
+    const extent = () => Math.ceil(bodyHeight());
     // Chromium may suspend paints for a child outside the Reader viewport.
     // Measurement and its post-ACK wait are serial, so they share one wakeup.
     function onFrame(resume) {
@@ -58,6 +59,7 @@ export function createReaderDocumentLayoutRealm(document, initial, writeHeight, 
         dirty = false;
         try {
             restore();
+            let settledExtent;
             if (config.mode === 'fit') {
                 await writeHeight(config.viewportHeight);
                 await nextFrame();
@@ -74,22 +76,67 @@ export function createReaderDocumentLayoutRealm(document, initial, writeHeight, 
                 return;
             }
             else {
-                const candidate = Math.max(1, extent());
-                if (Math.abs(candidate - view.innerHeight) >= 1) {
+                const initialWidth = html.clientWidth;
+                let candidate = Math.max(1, extent()), width = initialWidth, corrected = false;
+                // Keep a settled scrollbar pair through unrelated DOM mutations.
+                if (view.innerHeight === lastHeight && candidate === lastExtent && width === lastWidth)
+                    return;
+                while (Math.abs(candidate - view.innerHeight) >= 1) {
                     await writeHeight(candidate);
                     await nextFrame();
                     if (!current())
                         return;
-                    if (Math.abs(extent() - candidate) > 1) {
+                    const sample = bodyHeight(), measured = Math.max(1, Math.ceil(sample));
+                    if (measured === candidate) {
+                        settledExtent = measured;
+                        break;
+                    }
+                    if (html.clientWidth === width || Math.abs(measured - candidate) === 1) {
+                        // Nested scrollbars can alternate widths even for 100vh + 1px.
+                        // Observe one paint without writing. An unfolding body moves on
+                        // its own. A viewport-dependent body moves only after our write.
+                        // Apply one settled correction, even for a one-pixel difference.
+                        await nextFrame();
+                        if (!current())
+                            return;
+                        if (bodyHeight() !== sample) {
+                            dirty = true;
+                            return;
+                        }
+                        if (!corrected) {
+                            corrected = true;
+                            candidate = measured;
+                            continue;
+                        }
                         blocked = true;
                         await writeHeight(config.viewportHeight);
                         await nextFrame();
+                        break;
                     }
+                    // A scene width change or a disappearing scrollbar can rewrap prose.
+                    // Correct once. If the scrollbar toggles back, keep the taller fit.
+                    if (width !== initialWidth) {
+                        if (measured > candidate) {
+                            await writeHeight(measured);
+                            await nextFrame();
+                            if (!current())
+                                return;
+                        }
+                        // An outside resize during either correction needs its own pass.
+                        if (html.clientWidth !== width && html.clientWidth !== initialWidth) {
+                            dirty = true;
+                            return;
+                        }
+                        break;
+                    }
+                    candidate = measured;
+                    width = html.clientWidth;
                 }
             }
-            if (current()) {
-                lastExtent = extent();
+            if (current() && !blocked) {
+                lastExtent = settledExtent ?? extent();
                 lastWidth = html.clientWidth;
+                lastHeight = view.innerHeight;
             }
         }
         catch {
@@ -112,12 +159,15 @@ export function createReaderDocumentLayoutRealm(document, initial, writeHeight, 
         if (!finishFrame)
             onFrame(measure);
     }
-    const bodyResize = new view.ResizeObserver(() => {
+    // The ACK samples the applied viewport. A resize from that same write
+    // must not start another pass over a settled pair of scrollbar widths.
+    const resized = () => {
         if (busy)
             return;
-        if (html.clientWidth !== lastWidth || Math.abs(extent() - lastExtent) > 1)
+        if (html.clientWidth !== lastWidth || view.innerHeight !== lastHeight || extent() !== lastExtent)
             schedule();
-    });
+    };
+    const bodyResize = new view.ResizeObserver(resized);
     function observeBody() {
         if (body === document.body)
             return;
@@ -139,11 +189,10 @@ export function createReaderDocumentLayoutRealm(document, initial, writeHeight, 
     });
     mutation.observe(document, { childList: true, subtree: true, characterData: true, attributes: true,
         attributeFilter: ['class', 'style', 'src', 'width', 'height'] });
-    // A late image or font can change the body during an ACK. Only a viewport
-    // resize alone can count as feedback from our own height write.
+    // A late image or font can invalidate an ACK.
     const loaded = () => { epoch++; schedule(); };
     document.addEventListener('load', loaded, true);
-    view.addEventListener('resize', schedule);
+    view.addEventListener('resize', resized);
     void document.fonts?.ready.then(() => { if (active)
         schedule(); });
     document.fonts?.addEventListener('loadingdone', loaded);
@@ -154,6 +203,8 @@ export function createReaderDocumentLayoutRealm(document, initial, writeHeight, 
             const previous = config;
             config = next;
             epoch++;
+            if (explicit || previous.mode !== next.mode)
+                lastHeight = 0;
             if (explicit) {
                 blocked = false;
                 authorOwned = false;
@@ -171,7 +222,7 @@ export function createReaderDocumentLayoutRealm(document, initial, writeHeight, 
             mutation.disconnect();
             bodyResize.disconnect();
             document.removeEventListener('load', loaded, true);
-            view.removeEventListener('resize', schedule);
+            view.removeEventListener('resize', resized);
             document.fonts?.removeEventListener('loadingdone', loaded);
             restore();
         },

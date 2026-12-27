@@ -38,6 +38,7 @@ interface Options {
   sessionId?:string
   reportExtensionFailure?(failure:RoleplayExtensionFailureV1):void|(()=>void)
   sceneChanged?(active:boolean,scene?:AuthorDomScene):void
+  offerDraft?(text:string):void
   nativeDocuments?:boolean
   current():boolean
   layout(value:AuthorReaderSurfaceLayout):void
@@ -430,7 +431,7 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     authorViewportActive=false
     sourceScene=createAuthorDomScene(document!.body,source,code=>console.warn('[roleplay-reader] Author scene:',code),active=>{
       authorViewportActive=active;publishFailureLayout(true)
-    })
+    },options.offerDraft)
     sceneUsers=1
     options.sceneChanged?.(true,sourceScene)
     syncBeauty();scheduleLayout();return sourceScene

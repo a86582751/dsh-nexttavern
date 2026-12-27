@@ -16,7 +16,9 @@ import type {PrepareOpeningSource} from './reader-submission-handoff.js';
 interface Position {left: number;top: number;}
 interface Size {w: number;h: number;}
 interface WindowPrefs extends Record<string, unknown> {pos?: Position | null;badgePos?: Position | null;size?: Size;}
+interface InterruptedBranchLink {sessionId:string;direction:'source'|'child';ordinal:number;pending?:boolean}
 export interface StatusSurfaceState extends StateReply {
+    interruptedBranchLinks?: readonly InterruptedBranchLink[];
     programmaticOpeningActionAnchor?: {seq:number} | null;
     assistantActionAnchorsByTurn?: Record<string,{seq:number}>;
     numericalState?: MvuStateObservation;
@@ -30,6 +32,7 @@ interface SurfaceDependencies {
     React: typeof ReactAPI;
     createRoot(element: HTMLElement): SurfaceRoot;
     resolveActiveSessionId(): string | null;
+    openNativeBranch(target:{sessionId:string},assertCurrent:()=>void):Promise<void>;
     useTavernActivity: ActivityComponents['useTavernActivity'];
     BackgroundNotesBanner: ActivityComponents['BackgroundNotesBanner'];
     fetchState(id: string, force?: boolean): Promise<StatusSurfaceState>;
@@ -48,6 +51,7 @@ export function createStatusSurface({
 React,
      createRoot,
      resolveActiveSessionId,
+     openNativeBranch,
      useTavernActivity,
      BackgroundNotesBanner,
      fetchState,
@@ -82,8 +86,65 @@ React,
             },()=>numericalOpened,()=>false)
         }
     }
-
-
+    // Both conversation views share the native composer. Its dock consumes
+    // the active overlay's accepted links without starting another state read.
+    type DockOwner={sessionId:string}
+    let branchDock:{owner:DockOwner;links:readonly InterruptedBranchLink[]}|null=null
+    const listeners=new Set<()=>void>()
+    const subscribeDock=(notify:()=>void)=>{listeners.add(notify);return ()=>{listeners.delete(notify)}}
+    const publishDock=(next:typeof branchDock)=>{branchDock=next;listeners.forEach(notify=>notify())}
+    const releaseDock=(owner:DockOwner)=>{if(branchDock?.owner===owner)publishDock(null)}
+    function InterruptedBranchNavigation({sessionId}:{sessionId:string}) {
+        const dock=React.useSyncExternalStore(subscribeDock,
+            ()=>branchDock?.owner.sessionId===sessionId?branchDock:null,()=>null)
+        const [switching,setSwitching]=React.useState<DockOwner|null>(null)
+        if(!dock)return null
+        const {owner,links}=dock
+        let source:InterruptedBranchLink|undefined,pending=0
+        const children:InterruptedBranchLink[]=[]
+        for(const link of links){
+            if(link.direction==='source')source=link
+            else {
+                children.push(link)
+                if(link.pending)pending++
+            }
+        }
+        const open=async(target:InterruptedBranchLink)=>{
+            const current=()=>branchDock?.owner===owner&&resolveActiveSessionId()===sessionId
+            if(!current())return
+            setSwitching(owner)
+            try {
+                await openNativeBranch({sessionId:target.sessionId},()=>{
+                    if(!current())throw Error('原世界线已切换')
+                })
+            }
+            catch {if(current())toast('世界线切换失败，请重试。')}
+            finally {setSwitching(current=>current===owner?null:current)}
+        }
+        const h=React.createElement
+        const button=(link:InterruptedBranchLink,label:string)=>h('button',{key:link.sessionId,type:'button',
+            className:'dsh-rp-btn',disabled:switching===owner,onClick:()=>void open(link)},label)
+        const row:ReactAPI.CSSProperties={display:'flex',alignItems:'center',flexWrap:'wrap',gap:6}
+        // Ordinals are local to a reply group. Two branches can both be version 2.
+        const interrupted=children.length-pending
+        const summary=pending&&interrupted?`待确认 ${pending} · 曾中断 ${interrupted}`
+            :`${pending?'待确认':'曾中断'}的分支（${children.length}）`
+        const buttons=children.map((link,i)=>{
+            const status=link.pending?'待确认':'曾中断'
+            if(children.length===1)return button(link,`查看${status}的第 ${link.ordinal} 版`)
+            return button(link,`查看分支 ${i+1}（第 ${link.ordinal} 版${pending?'，'+status:''}）`)
+        })
+        const branches=children.length>1?h('details',null,
+            h('summary',{className:'dsh-rp-btn'},summary),h('div',{style:row},buttons)):buttons
+        return h('nav',{key:sessionId,'aria-label':pending?'世界线分支':'中断请求的世界线',style:{...row,
+            alignSelf:'center',maxWidth:'var(--dsh-composer-card-max-width, 100%)',boxSizing:'border-box',
+            paddingInline:'var(--dsh-composer-side-clearance, 8px)',maxHeight:'22vh',overflowY:'auto'}},
+            source&&button(source,'返回原世界线'),branches,
+            h('span',{className:'dsh-rp-muted'},
+                source?'本分支的原请求未生成回复。可返回原版重新生成，手动续写会保留在本分支。':null,
+                interrupted?'曾中断分支的原请求未生成回复。可在原回复上重新生成，分支中的续写会保留。':null,
+                pending?'待确认分支的原请求结果尚未确定，请先打开查看。':null))
+    }
 
     function StatusOverlay({ sessionId: activeSessionId }: {sessionId: string}) {
         const numericalOpen = numericalSeat.useOpen()
@@ -402,6 +463,15 @@ React,
             [activeSessionId]
         );
         const currentState = state?.sessionId === activeSessionId && state?.preset === 'roleplay' ? state : null;
+        const links=currentState?.interruptedBranchLinks
+        // A refreshed array updates the existing menu in place. Only the
+        // owning mount can withdraw it, including across an A → B → A switch.
+        const dockOwner=React.useMemo(()=>({sessionId:activeSessionId}),[activeSessionId])
+        React.useLayoutEffect(()=>()=>releaseDock(dockOwner),[dockOwner])
+        React.useLayoutEffect(()=>{
+            if(!links?.length)releaseDock(dockOwner)
+            else if(resolveActiveSessionId()===dockOwner.sessionId)publishDock({owner:dockOwner,links})
+        },[dockOwner,links])
         const userValues = userValuesFromState(currentState);
         const prepared = React.useMemo(() => {
             if (!currentState) return null;
@@ -747,5 +817,5 @@ React,
     }
 
 
-    return { DecisionCard, decisionSeat, StatusOverlay, numericalSeat };
+    return { DecisionCard, decisionSeat, StatusOverlay, numericalSeat, InterruptedBranchNavigation };
 }
