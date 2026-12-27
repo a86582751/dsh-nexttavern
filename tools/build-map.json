@@ -21738,7 +21738,7 @@
         },
         {
           "artifact": "context-supersession-contract",
-          "path": "tests/context-supersession.test.mjs"
+          "path": "tests/context-supersession.test.mts"
         },
         {
           "artifact": "conversation-projection-test",
@@ -21754,7 +21754,7 @@
         },
         {
           "artifact": "inline-task-delivery-contract",
-          "path": "tests/inline-task-delivery.test.mjs"
+          "path": "tests/inline-task-delivery.test.mts"
         },
         {
           "artifact": "management-fork-completion-contract",
@@ -21814,7 +21814,7 @@
         },
         {
           "artifact": "phase-a-memory-contract",
-          "path": "tests/phase-a-memory.test.mjs"
+          "path": "tests/phase-a-memory.test.mts"
         },
         {
           "artifact": "phase-b-memory-contract",

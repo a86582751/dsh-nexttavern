@@ -3369,7 +3369,7 @@
       }
     },
     {
-      "id": "test:inline-task-delivery.test.mjs",
+      "id": "test:inline-task-delivery.test.mts",
       "action": "test",
       "artifact": "inline-task-delivery-contract",
       "modules": [

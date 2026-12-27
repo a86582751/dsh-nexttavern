@@ -2977,7 +2977,7 @@
     },
     {
       "id": "context-supersession-contract",
-      "source": "tests/context-supersession.test.mjs"
+      "source": "tests/context-supersession.test.mts"
     },
     {
       "id": "controller-browser-vendor-dsh-api-session-controller-lib-types-types-js",
@@ -3105,7 +3105,7 @@
     },
     {
       "id": "inline-task-delivery-contract",
-      "source": "tests/inline-task-delivery.test.mjs"
+      "source": "tests/inline-task-delivery.test.mts"
     },
     {
       "id": "inventory-runtime-alpha3-build-tools-package-json",
@@ -3775,7 +3775,7 @@
     },
     {
       "id": "phase-a-memory-contract",
-      "source": "tests/phase-a-memory.test.mjs"
+      "source": "tests/phase-a-memory.test.mts"
     },
     {
       "id": "phase-b-memory-contract",
