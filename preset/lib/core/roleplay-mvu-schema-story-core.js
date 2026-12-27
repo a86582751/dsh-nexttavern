@@ -16,7 +16,7 @@ import { mvuStateCurrentHeadKey } from './roleplay-mvu-state.js';
 import { createMvuNumericalPublicationOwner, mvuNumericalPublicationLeaf, mvuNumericalPublicationMatches } from './roleplay-mvu-numerical-publication.js';
 import { validateOpeningVariantReplacementEvent, validateOpeningVariantSet, openingVariantReplacementHead, openingVariantReplacementPlanKey, openingVariantReplacementEventKey, openingVariantReplacementCompletionKey, openingVariantReplacementCompletion } from './roleplay-opening-variant-types.js';
 import { createOpeningVariantContinuationReader, createOpeningVariantDataReader, openingVariantActivationEventKey, openingVariantActivationSeedKey } from './roleplay-opening-variant-activation.js';
-import { inputCompletionKey, readInputCompletion, schemaCompletionRef } from './roleplay-input-completion.js';
+import { inputCompletionKey, isInheritedManagementReply, readInputCompletion, schemaCompletionRef } from './roleplay-input-completion.js';
 import { schemaRecordSha256 } from './tavern-mvu-schema-data.js';
 import { inputSnapshotReferenceCurrent } from './roleplay-preparation.js';
 import { createRoleplayMvuSchemaJournal, freezeSchemaJournalData, schemaJournalFrontierSha256, schemaEpochExecution, schemaEpochAuthorIdentity, schemaNativeCutSha256, isAuthorHostJournalReadyV5, schemaJournalServerTailSha256, schemaJournalHostFrontierSha256, isSchemaBrowserFacts } from './roleplay-mvu-schema-journal.js';
@@ -47,7 +47,7 @@ import { readTavernCanonicalChatAtCutV1, readTavernCanonicalChatMatchesAtCutV1 }
 import { mvuSchemaGuest } from './tavern-mvu-schema-types.js';
 import { acceptedMvuDisplayUpdate, formatMvuDisplayUpdates, mvuStructuredProtocol } from './roleplay-mvu-display-facts.js';
 import { createMvuScopeProjectionV2 } from './roleplay-mvu-scope-projection-v2.js';
-import { validateMvuScopeObjectV2, createMvuScopeViewResolverV2 } from './tavern-mvu-scope-view-v2.js';
+import { createMvuScopeViewResolverV2 } from './tavern-mvu-scope-view-v2.js';
 const settledMessageKey = (target) => `${target.seq}:${target.messageId}:${target.versionSha256}`;
 function settledStoryMessage(event) {
     if (!('browser' in event) || !event.browser || event.outcome === 'refused' || !('canonical' in event.plan))
@@ -651,7 +651,7 @@ export function createRoleplayMvuSchemaStoryCore(deps) {
                     return indexedScopeMessage(facts, source, item, native);
                 };
                 const checkMessage = (index) => {
-                    if (index < view.messageCount && !same(view.messageAt(index), expectedMessage(index)))
+                    if (!same(view.messageAt(index), expectedMessage(index)))
                         fail('SCHEMA_SCOPE_HISTORY_UNPROVEN');
                 };
                 if (view.messageCount !== projected.messages.length
@@ -672,51 +672,50 @@ export function createRoleplayMvuSchemaStoryCore(deps) {
                     fail('SCHEMA_SCOPE_HISTORY_UNPROVEN');
                 const sameRef = (left, right) => left.key === right.key
                     && left.sha256 === right.sha256 && left.ownerSessionId === right.ownerSessionId;
-                const cold = !prior || !sameRef(prior.baseRef, reference.baseRef) || projected.cold
-                    || projected.changes.some(change => change.deleteCount !== change.messages.length && change.index < count);
-                if (cold) {
-                    for (let index = 0; index < view.messageCount; index++)
-                        checkMessage(index);
-                }
-                else {
-                    const deltas = [];
-                    let tail = reference.tailRef;
-                    while (!sameRef(tail, prior.tailRef)) {
-                        const object = validateMvuScopeObjectV2(read(tail));
-                        if (object.encoding !== 'native-mvu-scope-delta-v2')
-                            fail('SCHEMA_SCOPE_HISTORY_UNPROVEN');
-                        deltas.push(object);
-                        tail = object.previousRef;
-                    }
-                    let length = count;
-                    for (const delta of deltas.reverse())
-                        for (const change of delta.changes)
-                            if (change.kind === 'message-splice') {
-                                if (change.deleteCount !== change.messages.length && (change.index !== length || change.deleteCount !== 0)) {
-                                    fail('SCHEMA_SCOPE_HISTORY_UNPROVEN');
-                                }
-                                for (let offset = 0; offset < change.messages.length; offset++)
-                                    checkMessage(change.index + offset);
-                                length += change.messages.length - change.deleteCount;
-                            }
-                    if (length !== view.messageCount)
-                        fail('SCHEMA_SCOPE_HISTORY_UNPROVEN');
+                // A revision may combine an old edit and new rows in one splice.
+                // Neither its encoding nor intermediate positions need match Native.
+                // Check every shifted row from the first resize in either history,
+                // and only the changed points before it. Both views are final here.
+                let suffix = prior && sameRef(prior.baseRef, reference.baseRef) && !projected.cold ? count : 0;
+                if (suffix) {
+                    const points = new Set();
+                    const include = (index, removed, inserted) => {
+                        if (index >= suffix)
+                            return;
+                        if (removed !== inserted) {
+                            suffix = index;
+                            return;
+                        }
+                        for (let i = index; i < suffix && i < index + inserted; i++)
+                            points.add(i);
+                    };
+                    // resolve() already checked object links, hashes and each splice range.
+                    for (const { object } of resolved.readObjects)
+                        if (object.encoding === 'native-mvu-scope-delta-v2') {
+                            for (const change of object.changes)
+                                if (change.kind === 'message-splice')
+                                    include(change.index, change.deleteCount, change.messages.length);
+                        }
+                    for (const change of projected.changes)
+                        include(change.index, change.deleteCount, change.messages.length);
                     let changed = facts;
-                    while (changed && changed !== priorFacts) {
+                    while (suffix && changed && changed !== priorFacts) {
                         for (const seq of changed.publishedMessages ?? []) {
                             const index = projected.messages.indexOfNativeSeq(seq);
-                            if (index !== undefined)
-                                checkMessage(index);
+                            if (index !== undefined && index < suffix)
+                                points.add(index);
                         }
                         changed = changed.previous;
                     }
                     if (changed !== priorFacts)
-                        for (let index = 0; index < view.messageCount; index++)
-                            checkMessage(index);
-                    for (const change of projected.changes)
-                        for (let offset = 0; offset < change.messages.length; offset++)
-                            checkMessage(change.index + offset);
+                        suffix = 0;
+                    else
+                        for (const index of points)
+                            if (index < suffix)
+                                checkMessage(index);
                 }
+                for (let index = suffix; index < view.messageCount; index++)
+                    checkMessage(index);
             }
             prior = reference;
             priorFacts = facts;
@@ -2541,13 +2540,14 @@ export function createRoleplayMvuSchemaStoryCore(deps) {
         return fork ? fork.close(finish) : finish().history;
     }
     function assertCompletedForkWork(sid, events, inheritedEventCount, consumed, closedStories) {
-        // A completed Native turn cannot seed a child until Core has settled its numbers.
+        // Every completed work needs its own settlement in this cut. An answered
+        // management turn contributes no numerical step to a child or revision.
         const workPrefix = `${sid}__native-input-v2-work-`;
-        const completedTurns = new Set();
+        const completedTurns = new Map();
         for (const event of events)
             if (event.type === 'turn/end' && event.data.reason.kind === 'completed'
                 && event.seq >= inheritedEventCount)
-                completedTurns.add(event.data.turn);
+                completedTurns.set(event.data.turn, event);
         const includeWork = (key, row) => {
             const work = row, turn = work.checkpoint?.actualTurn;
             return key.startsWith(workPrefix) && work.source?.kind === 'story' && work.source.headRef?.kind === 'schema-head'
@@ -2570,6 +2570,8 @@ export function createRoleplayMvuSchemaStoryCore(deps) {
                     planSha256 = terminal.plan.planSha256;
                 else if (terminal.plan.kind === 'schema-numerical')
                     planSha256 = terminal.plan.plan.planSha256;
+                else if (isInheritedManagementReply(terminal, work, completedTurns.get(terminal.scope.receipt.checkpoint.actualTurn)))
+                    continue;
                 else
                     fail('SCHEMA_DERIVED_HISTORY_UNPROVEN');
             }

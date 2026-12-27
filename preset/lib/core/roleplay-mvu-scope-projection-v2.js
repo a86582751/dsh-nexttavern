@@ -198,11 +198,13 @@ export function createMvuCanonicalAssistantCursor(deps) {
             for (const seq of delta.changedSeqs)
                 mark(seq);
             for (const turn of dirty) {
-                let selected;
+                let selected, answered = false;
+                // This set follows Native event order. Only the last assistant can
+                // answer a management request, not a preamble before a blank reply.
                 for (const seq of byTurn.get(turn) ?? []) {
                     const entry = entries.get(seq);
-                    if (entry.event.data.interrupted === true || !entry.narrative.trim() || tasks.internal(taskFact(entry.event))
-                        || !completed.has(turn) && !tasks.committed(seq))
+                    answered = entry.event.data.interrupted !== true && !!entry.narrative.trim();
+                    if (!answered || tasks.internal(taskFact(entry.event)) || !completed.has(turn) && !tasks.committed(seq))
                         continue;
                     if (!selected || seq > selected.event.seq)
                         selected = entry;
@@ -211,10 +213,11 @@ export function createMvuCanonicalAssistantCursor(deps) {
                     canonical.set(turn, selected);
                 else
                     canonical.delete(turn);
-            }
-            if (event.type === 'turn/end') {
-                const turn = Number(event.data.turn);
-                endings.set(event.seq + 1, { turn, body: body(canonical.get(turn)) });
+                if (event.type === 'turn/end' && Number(event.data.turn) === turn) {
+                    const story = body(selected);
+                    endings.set(event.seq + 1, { turn, body: story, managementOnly: answered && !story && event.data.reason.kind === 'completed'
+                            && tasks.currentTurnIsManagementOnly(turn) });
+                }
             }
         });
     }
@@ -222,6 +225,12 @@ export function createMvuCanonicalAssistantCursor(deps) {
         get length() { return surface.length; },
         /** A recorded end keeps its own projected body after later edits/windows. */
         hasEnd(turn, end) { return endings.get(end)?.turn === turn; },
+        isManagementOnly(turn, end) {
+            if (end > surface.length)
+                advance(end);
+            const closed = endings.get(end);
+            return closed?.turn === turn && closed.managementOnly;
+        },
         read(turn, end) {
             if (end >= surface.length)
                 advance(end);
@@ -291,7 +300,14 @@ export function createMvuScopeProjectionV2(deps) {
                     const index = rank(root, old.candidate.order);
                     root = remove(root, old.candidate.order);
                     published.delete(seq);
-                    changes.push({ kind: 'message-splice', index, deleteCount: 1, messages: [] });
+                    // This advance can tentatively insert a player message before a
+                    // later tool identifies its turn as management. No intervening
+                    // selection used it, so avoid publishing a transient variable row.
+                    const last = changes.at(-1);
+                    if (last?.deleteCount === 0 && last.messages[0] === old.metadata)
+                        changes.pop();
+                    else
+                        changes.push({ kind: 'message-splice', index, deleteCount: 1, messages: [] });
                     return;
                 }
                 const value = metadata(candidate);

@@ -148,7 +148,7 @@ export function createMvuCanonicalAssistantCursor(deps:{
   }
   const entries=new Map<number,Entry>(),byTurn=new Map<number,Set<number>>(),
     byTaskTurn=new Map<TaskProjectionTurn,Set<number>>(),canonical=new Map<number,Entry>(),
-    endings=new Map<number,{turn:number;body:CompletedStoryBody|undefined}>()
+    endings=new Map<number,{turn:number;body:CompletedStoryBody|undefined;managementOnly:boolean}>()
   function refresh(entry:Entry):void {
     const message=surface.deriveEventMessage(entry.event)
     if(message!==entry.message) {
@@ -200,18 +200,21 @@ export function createMvuCanonicalAssistantCursor(deps:{
       for(const turn of delta.dirty)for(const seq of byTaskTurn.get(turn)??[])mark(seq)
       for(const seq of delta.changedSeqs)mark(seq)
       for(const turn of dirty) {
-        let selected:Entry|undefined
+        let selected:Entry|undefined,answered=false
+        // This set follows Native event order. Only the last assistant can
+        // answer a management request, not a preamble before a blank reply.
         for(const seq of byTurn.get(turn)??[]) {
           const entry=entries.get(seq)!
-          if(entry.event.data.interrupted===true||!entry.narrative.trim()||tasks.internal(taskFact(entry.event))
-            ||!completed.has(turn)&&!tasks.committed(seq))continue
+          answered=entry.event.data.interrupted!==true&&!!entry.narrative.trim()
+          if(!answered||tasks.internal(taskFact(entry.event))||!completed.has(turn)&&!tasks.committed(seq))continue
           if(!selected||seq>selected.event.seq)selected=entry
         }
         if(selected)canonical.set(turn,selected);else canonical.delete(turn)
-      }
-      if(event.type==='turn/end') {
-        const turn=Number(event.data.turn)
-        endings.set(event.seq+1,{turn,body:body(canonical.get(turn))})
+        if(event.type==='turn/end'&&Number(event.data.turn)===turn) {
+          const story=body(selected)
+          endings.set(event.seq+1,{turn,body:story,managementOnly:answered&&!story&&event.data.reason.kind==='completed'
+            &&tasks.currentTurnIsManagementOnly(turn)})
+        }
       }
     })
   }
@@ -219,6 +222,11 @@ export function createMvuCanonicalAssistantCursor(deps:{
     get length(){return surface.length},
     /** A recorded end keeps its own projected body after later edits/windows. */
     hasEnd(turn:number,end:number):boolean {return endings.get(end)?.turn===turn},
+    isManagementOnly(turn:number,end:number):boolean {
+      if(end>surface.length)advance(end)
+      const closed=endings.get(end)
+      return closed?.turn===turn&&closed.managementOnly
+    },
     read(turn:number,end:number):CompletedStoryBody|undefined {
       if(end>=surface.length)advance(end)
       else surface.advanceTo(surface.length)
@@ -279,7 +287,13 @@ export function createMvuScopeProjectionV2(deps:{
         if(!present) {
           if(!old)return
           const index=rank(root,old.candidate.order);root=remove(root,old.candidate.order);published.delete(seq)
-          changes.push({kind:'message-splice',index,deleteCount:1,messages:[]});return
+          // This advance can tentatively insert a player message before a
+          // later tool identifies its turn as management. No intervening
+          // selection used it, so avoid publishing a transient variable row.
+          const last=changes.at(-1)
+          if(last?.deleteCount===0&&last.messages[0]===old.metadata)changes.pop()
+          else changes.push({kind:'message-splice',index,deleteCount:1,messages:[]})
+          return
         }
         const value=metadata(candidate)
         if(old&&old.metadata===value)return

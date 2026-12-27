@@ -1,11 +1,30 @@
 // Generated from runtime/alpha3/src/core/roleplay-input-completion.ts; edit the TypeScript source.
 /** One original Native work's terminal ledger. Owner writes are short; the
  * numerical/management publisher runs after that queue has been released. */
+import { isDeepStrictEqual } from 'node:util';
 import { recordSha256 } from './roleplay-data.js';
 import { createRoleplayInputTerminal } from './roleplay-input-terminal.js';
 export function schemaCompletionRef(plan) {
     return { kind: 'schema-reference', planSha256: plan.planSha256,
         realmEpoch: plan.realmEpoch, nativeCut: plan.initialCut.nativeCut };
+}
+// A question admitted while a numerical story is active may end as a
+// management reply. Its original Native receipt is the only terminal effect.
+export function managementReply(scope) {
+    return { schemaVersion: 1, disposition: 'management-only', numericalEffect: 'none', turnEndSha256: scope.receipt.turnEndSha256 };
+}
+export function matchesManagementReply(scope, descriptor, settlement) {
+    return isDeepStrictEqual(descriptor, managementReply(scope)) && isDeepStrictEqual(descriptor, settlement);
+}
+/** A frozen parent owns the settled row and end even if no Agent is open.
+ * An import transition cannot stand in for an answered management question. */
+export function isInheritedManagementReply(row, work, end) {
+    const { scope, plan } = row;
+    return plan.kind === 'management-transition' && !scope.transition && !work.transition && work.status === 'active' && !work.stop
+        && scope.currency.preparationId === work.preparationId && isDeepStrictEqual(work.checkpoint, scope.receipt.checkpoint)
+        && end?.type === 'turn/end' && end.data.reason.kind === 'completed' && end.data.turn === scope.receipt.checkpoint.actualTurn
+        && end.seq === scope.receipt.turnEndSeq && recordSha256(end) === scope.receipt.turnEndSha256
+        && matchesManagementReply(scope, plan.descriptor, row.settlement);
 }
 export const inputCompletionKey = (sid, id) => `${sid}__native-input-v2-terminal-${id}`;
 const same = (a, b) => recordSha256(a) === recordSha256(b);

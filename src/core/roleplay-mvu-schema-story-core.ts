@@ -27,7 +27,8 @@ import type {OpeningVariantReplacementEventV1,OpeningVariantMessageV1} from './r
 import {createOpeningVariantContinuationReader,createOpeningVariantDataReader,openingVariantActivationEventKey,
   openingVariantActivationSeedKey}
   from './roleplay-opening-variant-activation.js'
-import {inputCompletionKey,readInputCompletion,schemaCompletionRef,type SchemaCompletionRef} from './roleplay-input-completion.js'
+import {inputCompletionKey,isInheritedManagementReply,readInputCompletion,schemaCompletionRef,type SchemaCompletionRef}
+  from './roleplay-input-completion.js'
 import {schemaRecordSha256} from './tavern-mvu-schema-data.js'
 import {inputSnapshotReferenceCurrent} from './roleplay-preparation.js'
 import {createRoleplayMvuSchemaJournal,freezeSchemaJournalData,schemaJournalFrontierSha256,schemaEpochExecution,schemaEpochAuthorIdentity,
@@ -173,7 +174,7 @@ import type {MvuScopePublicationChangeV2} from './roleplay-mvu-scope-store-v2.js
 import {createMvuScopeProjectionV2} from './roleplay-mvu-scope-projection-v2.js'
 import type {MvuScopeProjectedMessageV2} from './roleplay-mvu-scope-projection-v2.js'
 import type {MvuScopeReadRefV2} from './tavern-mvu-scope-view-v2.js'
-import {validateMvuScopeObjectV2,createMvuScopeViewResolverV2} from './tavern-mvu-scope-view-v2.js'
+import {createMvuScopeViewResolverV2} from './tavern-mvu-scope-view-v2.js'
 import type {MvuPromptScopeReadDataV1,MvuSelectedPromptScopeDataV2} from './tavern-mvu-scope-read-types.js'
 import type {NativeMaterialSelectedBaseV1} from 'dsh-nexttavern-native-agent-loop'
 
@@ -1036,7 +1037,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
           return indexedScopeMessage(facts,source,item,native)
         }
         const checkMessage=(index:number)=>{
-          if(index<view.messageCount&&!same(view.messageAt(index),expectedMessage(index)))fail('SCHEMA_SCOPE_HISTORY_UNPROVEN')
+          if(!same(view.messageAt(index),expectedMessage(index)))fail('SCHEMA_SCOPE_HISTORY_UNPROVEN')
         }
         if(view.messageCount!==projected.messages.length
           ||!same(view.scopes.chat,schemaScopeReowner(facts.chat,schemaScopeOwner(source,'chat')))
@@ -1053,38 +1054,36 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
         if(scriptCount!==expectedScripts.length)fail('SCHEMA_SCOPE_HISTORY_UNPROVEN')
         const sameRef=(left:typeof reference.tailRef,right:typeof reference.tailRef)=>left.key===right.key
           &&left.sha256===right.sha256&&left.ownerSessionId===right.ownerSessionId
-        const cold=!prior||!sameRef(prior.baseRef,reference.baseRef)||projected.cold
-          ||projected.changes.some(change=>change.deleteCount!==change.messages.length&&change.index<count)
-        if(cold) {
-          for(let index=0;index<view.messageCount;index++)checkMessage(index)
-        }else {
-          const deltas:Extract<ReturnType<typeof validateMvuScopeObjectV2>,{encoding:'native-mvu-scope-delta-v2'}>[]=[]
-          let tail=reference.tailRef
-          while(!sameRef(tail,prior!.tailRef)) {
-            const object=validateMvuScopeObjectV2(read(tail))
-            if(object.encoding!=='native-mvu-scope-delta-v2')fail('SCHEMA_SCOPE_HISTORY_UNPROVEN')
-            deltas.push(object);tail=object.previousRef
+        // A revision may combine an old edit and new rows in one splice.
+        // Neither its encoding nor intermediate positions need match Native.
+        // Check every shifted row from the first resize in either history,
+        // and only the changed points before it. Both views are final here.
+        let suffix=prior&&sameRef(prior.baseRef,reference.baseRef)&&!projected.cold?count:0
+        if(suffix) {
+          const points=new Set<number>()
+          const include=(index:number,removed:number,inserted:number)=>{
+            if(index>=suffix)return
+            if(removed!==inserted){suffix=index;return}
+            for(let i=index;i<suffix&&i<index+inserted;i++)points.add(i)
           }
-          let length=count
-          for(const delta of deltas.reverse())for(const change of delta.changes)if(change.kind==='message-splice') {
-            if(change.deleteCount!==change.messages.length&&(change.index!==length||change.deleteCount!==0)) {
-              fail('SCHEMA_SCOPE_HISTORY_UNPROVEN')
-            }
-            for(let offset=0;offset<change.messages.length;offset++)checkMessage(change.index+offset)
-            length+=change.messages.length-change.deleteCount
+          // resolve() already checked object links, hashes and each splice range.
+          for(const {object} of resolved.readObjects)if(object.encoding==='native-mvu-scope-delta-v2') {
+            for(const change of object.changes)if(change.kind==='message-splice')
+              include(change.index,change.deleteCount,change.messages.length)
           }
-          if(length!==view.messageCount)fail('SCHEMA_SCOPE_HISTORY_UNPROVEN')
+          for(const change of projected.changes)include(change.index,change.deleteCount,change.messages.length)
           let changed:ScopeFacts|undefined=facts
-          while(changed&&changed!==priorFacts) {
+          while(suffix&&changed&&changed!==priorFacts) {
             for(const seq of changed.publishedMessages??[]) {
               const index=projected.messages.indexOfNativeSeq(seq)
-              if(index!==undefined)checkMessage(index)
+              if(index!==undefined&&index<suffix)points.add(index)
             }
             changed=changed.previous
           }
-          if(changed!==priorFacts)for(let index=0;index<view.messageCount;index++)checkMessage(index)
-          for(const change of projected.changes)for(let offset=0;offset<change.messages.length;offset++)checkMessage(change.index+offset)
+          if(changed!==priorFacts)suffix=0
+          else for(const index of points)if(index<suffix)checkMessage(index)
         }
+        for(let index=suffix;index<view.messageCount;index++)checkMessage(index)
       }
       prior=reference;priorFacts=facts;count=projected.messages.length
       anchor={reference,cut,frame,facts}
@@ -2754,13 +2753,14 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
   }
   function assertCompletedForkWork(sid:string,events:Iterable<SessionEvent>,inheritedEventCount:number,
     consumed:ReadonlyMap<string,string>,closedStories?:ReadonlyMap<string,ClosedStoryFacts>):void {
-    // A completed Native turn cannot seed a child until Core has settled its numbers.
+    // Every completed work needs its own settlement in this cut. An answered
+    // management turn contributes no numerical step to a child or revision.
     const workPrefix=`${sid}__native-input-v2-work-`
     type CompletedWork={source?:{kind?:string;headRef?:{kind?:string}};checkpoint?:{actualTurn?:number};
-      preparationId?:string;terminalRequired?:boolean}
-    const completedTurns=new Set<number>()
+      status:string;preparationId?:string;terminalRequired?:boolean}
+    const completedTurns=new Map<number,SessionEvent>()
     for(const event of events)if(event.type==='turn/end'&&event.data.reason.kind==='completed'
-      &&event.seq>=inheritedEventCount)completedTurns.add(event.data.turn)
+      &&event.seq>=inheritedEventCount)completedTurns.set(event.data.turn,event)
     const includeWork=(key:string,row:unknown)=>{
       const work=row as CompletedWork,turn=work.checkpoint?.actualTurn
       return key.startsWith(workPrefix)&&work.source?.kind==='story'&&work.source.headRef?.kind==='schema-head'
@@ -2778,6 +2778,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
         if(!terminal||terminal.status!=='settled')fail('SCHEMA_DERIVED_HISTORY_UNPROVEN')
         if(terminal.plan.kind==='schema-reference')planSha256=terminal.plan.planSha256
         else if(terminal.plan.kind==='schema-numerical')planSha256=terminal.plan.plan.planSha256
+        else if(isInheritedManagementReply(terminal,work,completedTurns.get(terminal.scope.receipt.checkpoint.actualTurn)))continue
         else fail('SCHEMA_DERIVED_HISTORY_UNPROVEN')
       }
       if(!consumed.has(planSha256))fail('SCHEMA_DERIVED_HISTORY_UNPROVEN')
