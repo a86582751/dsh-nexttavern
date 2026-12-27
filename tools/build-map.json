@@ -21866,7 +21866,7 @@
         },
         {
           "artifact": "task-context-retirement-contract",
-          "path": "tests/task-context-retirement.test.mjs"
+          "path": "tests/task-context-retirement.test.mts"
         },
         {
           "artifact": "task-context-legacy-fixture",

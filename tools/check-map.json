@@ -6911,7 +6911,7 @@
     },
     {
       "id": "task-context-retirement-contract",
-      "source": "tests/task-context-retirement.test.mjs"
+      "source": "tests/task-context-retirement.test.mts"
     },
     {
       "id": "task-scheduler-legacy-fixture",

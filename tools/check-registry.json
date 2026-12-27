@@ -3764,7 +3764,7 @@
       }
     },
     {
-      "id": "test:task-context-retirement.test.mjs",
+      "id": "test:task-context-retirement.test.mts",
       "action": "test",
       "artifact": "task-context-retirement-contract",
       "modules": [

@@ -7,15 +7,17 @@ const removeOwnedNativeDependencies=await installOwnedNativeTestDependencies(['s
 afterNativeDependencies(removeOwnedNativeDependencies)
 const { retireCompletedTaskContexts, internalTaskSeqs, taskStorySeqs, inlineTaskInstruction }=await import('../lib/core/tavern-tasks.js')
 const {provenImportPreludeAssistants}=await import('../lib/core/tavern-task-retirement.js')
+const {inlineTaskEnvelope}=await import('../lib/core/tavern-task-context.js')
 const { selectedStoryHistory }=await import('../lib/memory/roleplay-memory-engine.js')
 const {taskHash}=await import('../lib/core/tavern-task-primitives.js')
 {
  const legacy=JSON.parse(readFileSync(new URL('./fixtures/task-context-legacy-v1.json',import.meta.url),'utf8'))
- // Semantic submission now takes identifiers from the current tool contract.
- // Keep the historical fixture intact and adapt only that intentional change.
- const instruction=legacy.instruction.replace('每项按自己的 id、generation、system 与 format 校验',
-   '提交参数遵循当前工具说明，每项按自己的 system 与 format 校验')
- assert.equal(inlineTaskInstruction(legacy.jobs),instruction,'task prompt preserves the frozen payload under the current submission contract')
+ // The native submission instructions can change. The retirement reader
+ // must still see the same jobs, generations, source hashes and complete input.
+ const instruction=inlineTaskInstruction(legacy.jobs)
+ assert.match(instruction,/rp_task_submit/)
+ assert.deepEqual(inlineTaskEnvelope(instruction),inlineTaskEnvelope(legacy.instruction),
+   'inline delivery preserves each frozen task and its provenance')
  // Preserve the frozen business scenarios, but feed the current producer
  // vocabulary. This fixture adaptation is not a runtime historical migrator.
  for(const scenario of legacy.scenarios) {
