@@ -64,6 +64,9 @@ export interface StateDependencies extends StateWorldlines {
   communityPresets?(sessionId:string):{fingerprint:string;presetId:string|null;name:string|null;regexes:number}
   getMaintenanceJob?(sessionId:string):import('./roleplay-task-host-types.js').MaintenanceJob|undefined
   readInputDiagnostic?:ReturnType<typeof import('./roleplay-input-preparation.js').createRoleplayInputPreparation>['readDiagnostic']
+  canRetryPublishedInput?(session:StateSession,turnStartSeq:number):boolean
+  retryPublishedInput?(session:StateSession,turnStartSeq:number,signal:AbortSignal):
+    ReturnType<import('dsh-nexttavern-native-agent-loop').NativeInputAdmissionAgentV2['triggerPublishedInput']>
   extensionFailures?(session:StateSession):readonly import('./roleplay-extension-types.js').RoleplayExtensionFailureV1[]
   preparationRecordKey(id: string): string
   tavernTasks: ReturnType<typeof createRoleplayTaskHost>['tavernTasks']

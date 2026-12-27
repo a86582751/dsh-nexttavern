@@ -136,7 +136,7 @@ export function createRoleplayState({ctx,T,inputState,archivedMessage,awaitImpor
   tavernTasks,contextProjection,cloneContextWindow,contextWindowFor,selectedStatusRecord,selectedStatusGeneration,latestStatusEvent,
   importSummary,chatImportProjection,numericalState,taskArtifact,readerDisplay,readerDocument,readerBeauty,
   readerRenderHtml,readerReleasePhase,
-  communityPresets,readInputDiagnostic,extensionFailures,getMaintenanceJob,
+  communityPresets,readInputDiagnostic,canRetryPublishedInput,retryPublishedInput,extensionFailures,getMaintenanceJob,
   deletedBranchMessageIdsFor,
   normalizeDecisionRecord,userValues,svc,resolveRoleplaySession}:StateDependencies) {
   const readAuthorRows = (sessionId:string) => {
@@ -187,13 +187,22 @@ export function createRoleplayState({ctx,T,inputState,archivedMessage,awaitImpor
     if(!link)return activity
     const diagnostic=readInputDiagnostic?.(session.id,link.refs)
     if(diagnostic?.sourceKind!=='story')return activity
-    const code=diagnostic.stop?.code
-    const memoryRefused=activity.inputRefusedBeforeStep&&code==='STORY_MEMORY_PREPARATION_FAILED'
+    // /send already owns a durable player row. Asking for another submission
+    // would put two independent messages into both Story and memory. Only a
+    // pure publication from this branch can offer continuation of its trigger.
+    const published=activity.inputRefusedBeforeStep&&activity.turnStartSeq!==null
+      &&activity.turnStartSeq>=(session.inheritedEventCount??0)&&link.refs.length>0
+      &&link.refs.every(ref=>ref.insertSeq===link.refs[0]!.insertSeq&&events[ref.insertSeq]?.data?.publishedInput)
+    // Native's durable refusal can precede Core's deferred diagnostic write.
+    // No guest error is invented, and only Native can authorize a new attempt.
+    const interrupted=published&&!diagnostic.stop?.code&&diagnostic.status!=='active'
+    const code=diagnostic.stop?.code??(interrupted?'INPUT_PREPARATION_FAILED':undefined)
+    const memoryRefused=interrupted||activity.inputRefusedBeforeStep&&code==='STORY_MEMORY_PREPARATION_FAILED'
     const previousError=activity.failedBeforeStep&&diagnostic.status==='created'
     const requiresFork=previousError&&diagnostic.completedWorkRequired
     const archive=(memoryRefused||previousError&&!requiresFork)&&activity.turnStartSeq!==null
       ?interruptedArchive(session,events,activity.turnStartSeq):undefined
-    if(!previousError&&!['unknown','stopped'].includes(diagnostic.status))return activity
+    if(!previousError&&!interrupted&&!['unknown','stopped'].includes(diagnostic.status))return activity
     const incompleteTurn=requiresFork||diagnostic.completedWorkRequired&&diagnostic.status==='unknown'
       &&(missingStory||activity.inputRefusedAfterStep||activity.ending==='error'&&code==='INPUT_COMPLETION_TURN_NOT_COMPLETED')
     if(missingStory&&!incompleteTurn)return activity
@@ -217,23 +226,27 @@ export function createRoleplayState({ctx,T,inputState,archivedMessage,awaitImpor
     // Only a captured provider rejection offers the channel-switch card.
     const providerFailure=activity.providerRoleRejection
     if(!archive&&!readerRequired&&!presetRefusal&&!providerFailure&&!incompleteTurn&&!inputFailure)return activity
-    const messages=linkedPlayerMessages(events,link)
+    const messages=published?[]:linkedPlayerMessages(events,link)
     const pendingPlayer=messages.length?{messageId:messages.map(message=>message.id).join(':'),
       text:messages.map(message=>textOf(message.content)).filter(Boolean).join('\n\n'),
       attachmentCount:messages.reduce((total,message)=>total+(message.content??[])
         .filter(block=>block.type==='image'||block.type==='file').length,0),
       time:events[link.refs[0]!.insertSeq]?.time}:activity.pendingPlayer
+    // Distinguish an unavailable published floor from ordinary unsent text.
+    const paused={...activity,stage:'paused',...published
+      ?{retryPublishedTurn:canRetryPublishedInput?.(session,activity.turnStartSeq!)?activity.turnStartSeq:null,
+        pendingPlayer:null}:{pendingPlayer}}
     if(archive){
       const job=archive.status==='failed'?getMaintenanceJob?.(session.id):undefined
       const retry=job?.kind==='retry-archive'&&job.atSeq===archive.turnStartSeq?job:undefined
       const progress=retry?.state==='running'?{...archive,status:'running' as const}
         :retry?.state==='failed'?{...archive,error:'整理未完成，原输入已保留。可以重试或检查记忆设置。'}:archive
-      return {...activity,stage:'paused',pendingPlayer,
+      return {...paused,
         inputFailure:{code:'STORY_ARCHIVE_INTERRUPTED',requestDispatched:false,archive:progress}}
     }
-    if(readerRequired)return {...activity,stage:'paused',pendingPlayer,readerRequired:true}
-    if(presetRefusal)return {...activity,stage:'paused',pendingPlayer,presetFailure:{code,requestDispatched:false}}
-    if(inputFailure)return {...activity,stage:'paused',pendingPlayer,inputFailure:{code:inputFailure,requestDispatched:false}}
+    if(readerRequired)return {...paused,readerRequired:true}
+    if(presetRefusal)return {...paused,presetFailure:{code,requestDispatched:false}}
+    if(inputFailure)return {...paused,inputFailure:{code:inputFailure,requestDispatched:false}}
     const attemptId=`${diagnostic.preparationId}:${diagnostic.attemptGeneration}`
     if(providerFailure)return {...activity,stage:'paused',pendingPlayer,
       protocolFailure:{...providerFailure,requestDispatched:true,recovery:'clean-worldline',attemptId}}
@@ -554,7 +567,32 @@ export function createRoleplayState({ctx,T,inputState,archivedMessage,awaitImpor
     'roleplay: route state'
   )
 
-  ctx.effect(()=>ctx.connection.fetch.register({requestBody: 'buffered',path:'/api/roleplay/activity',methods:['GET'],fetch:async request=>{
+  ctx.effect(()=>ctx.connection.fetch.register({requestBody:'buffered',path:'/api/roleplay/activity',methods:['GET','POST'],fetch:async request=>{
+    if(request.method==='POST'){
+      const body=await request.json().catch(()=>null) as {action?:string;sessionId?:string;turnStartSeq?:number}|null
+      if(body?.action!=='retry-published-input'||!Number.isSafeInteger(body.turnStartSeq))
+        return jsonResponse(400,{ok:false,error:'请从当前会话的失败提示继续。'})
+      const session=await resolveRoleplaySession(body.sessionId??null)
+      if(!session)return jsonResponse(404,{ok:false,error:'角色扮演会话不存在'})
+      const state=readActivity(session)
+      const archive='inputFailure' in state&&state.inputFailure&&'archive' in state.inputFailure
+        ?state.inputFailure.archive:undefined
+      if(!('retryPublishedTurn' in state)||state.retryPublishedTurn!==body.turnStartSeq
+        ||archive&&archive.status!=='completed')
+        return jsonResponse(409,{ok:false,error:'这条输入的状态已变化，请查看当前会话。'})
+      try {
+        const result=await retryPublishedInput?.(session,body.turnStartSeq!,request.signal)
+        if(result?.kind==='triggered'&&result.wake.kind==='started')
+          return jsonResponse(200,{ok:true})
+        const code=result?.code
+        const error=code==='PUBLISHED_TRIGGER_FLUSH_UNCONFIRMED'?'原消息已保留，保存结果尚未确认。请稍后再试。'
+          :code==='INPUT_STOPPED_REFS'||code==='PUBLISHED_TRIGGER_STOPPED_OR_BUSY'?'操作已停止或有任务正在进行，请检查当前会话。'
+          :'未确认剧情已启动。请检查当前世界线和任务状态，原消息仍在会话中。'
+        return jsonResponse(409,{ok:false,code,error})
+      }catch{
+        return jsonResponse(409,{ok:false,error:'当前世界线已切换或操作中断，请查看原会话。'})
+      }
+    }
     const session=await resolveRoleplaySession(new URL(request.url).searchParams.get('sessionId'))
     if(!session)return jsonResponse(404,{ok:false,error:'角色扮演会话不存在'})
     // The host streams Fetch bodies. Without a length even a small progress

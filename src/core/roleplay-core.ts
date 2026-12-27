@@ -4849,7 +4849,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
         chatValues=applyAuthorChatOverlayV3(chatBase.kind==='available'?chatBase.variables:{},data.ordinaryChat),
         chat=binding('chat',sid,{frame:data.scopeFrame.frameSha256,ordinary:data.ordinaryChat.root},chatValues),
         global=sharedBinding('global'),character=sharedBinding('character'),preset=sharedBinding('preset'),
-        selectedMessage=createAuthorNativeMessageVariables(data).resolve({type:'message'}),
+        selectedMessage=createAuthorNativeMessageVariables(data,data.numerical).resolve({type:'message'}),
         message=selectedMessage.message?binding('message',selectedMessage.message.messageId,
           {message:selectedMessage.message.messageVersionSha256,ordinary:selectedMessage.capture?.root??null},
           selectedMessage.values):null,
@@ -5735,6 +5735,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
       sourceRevision=author.kind==='author-data'?author.captured.currentIdentitySha256:undefined
     return [...ruby,...ejs.filter(failure=>failure.sourceRevision===sourceRevision)]
   }
+  const publishedRetryId=(start:number)=>'nexttavern:retry-published:'+start
   const { readRoleplayState, retryableArchiveTurn } = createRoleplayState({
     inputState,archivedMessage,
     extensionFailures:readExtensionFailures,
@@ -5742,6 +5743,24 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     ctx,
     T,
     readInputDiagnostic:(id,refs)=>inputOwner?.readDiagnostic(id,refs),
+    canRetryPublishedInput(session,start){
+      const agent=agentForSession(session),native=agent&&ctx.get('agentLoop')?.getInputAdmissionAgent(agent)
+      const selected=ctx.get('tavernConversations')?.selectionOf(session.id)
+      return !!agent&&native===agent&&(!selected||selected.activeSessionId===session.id)
+        &&storyBranchIsActive(agent.session)&&(native as NativeInputAdmissionAgentV2).canRetryPublishedInput(publishedRetryId(start),start)
+    },
+    async retryPublishedInput(session,retryTurnStartSeq,signal){
+      const sid=session.id,agent=agentForSession(session),current=captureAuthorBrowserOwner(sid)
+      if(!agent||!current)throw Error('PUBLISHED_RETRY_SESSION_UNAVAILABLE')
+      const native=agent as unknown as NativeInputAdmissionAgentV2
+      // A new claim runs normal preparation against today's Source. The
+      // original trigger already published its text and promoted its seed.
+      return native.triggerPublishedInput({operationId:publishedRetryId(retryTurnStartSeq),
+        retryTurnStartSeq,assertCurrent(){
+          signal.throwIfAborted()
+          if(!current())throw Error('PUBLISHED_RETRY_SESSION_CHANGED')
+        }})
+    },
     awaitImportBarrier,
     ensureBranch,
     carryTruncationBoundary,
