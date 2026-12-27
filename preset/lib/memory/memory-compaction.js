@@ -223,22 +223,38 @@ export function createMemoryCompactor(options) {
         }
         if (endPosition < first.position)
             return null;
-        const selected = surface.slice(first.position, endPosition + 1);
-        const shadowedSeqs = selected.map((node) => node.seq);
-        const storySeqs = selected.filter((node) => node.story).map((node) => node.seq);
-        return {
-            // start/end 是 surface 位置的首尾；替换后的 seq 可以非单调，绝不数值排序。
-            start: shadowedSeqs[0],
-            end: shadowedSeqs.at(-1),
-            startPosition: first.position,
-            endPosition,
-            shadowedSeqs,
-            storySeqs,
-            shadowedTokenCount: selected.reduce((sum, node) => sum + (Number(node.measurement?.heuristicTokens) || 0), 0),
-            routeTokenCount: selected.reduce((sum, node) => sum + (Number(node.measurement?.tokens) || Number(node.measurement?.heuristicTokens) || 0), 0),
-            storyTokenCount: selected.filter((node) => node.story).reduce((sum, node) => sum + (Number(node.measurement?.tokens) || Number(node.measurement?.heuristicTokens) || 0), 0),
-            totalTokens: total,
+        const through = (endPosition) => {
+            const shadowedSeqs = [], storySeqs = [];
+            let shadowedTokenCount = 0, routeTokenCount = 0, storyTokenCount = 0;
+            for (let i = first.position; i <= endPosition; i++) {
+                const node = surface[i], heuristic = Number(node.measurement?.heuristicTokens) || 0;
+                const price = Number(node.measurement?.tokens) || heuristic;
+                shadowedSeqs.push(node.seq);
+                shadowedTokenCount += heuristic;
+                routeTokenCount += price;
+                if (node.story) {
+                    storySeqs.push(node.seq);
+                    storyTokenCount += price;
+                }
+            }
+            // Native order can be non-monotonic after a Surface replacement.
+            return { start: shadowedSeqs[0], end: shadowedSeqs.at(-1), startPosition: first.position, endPosition,
+                shadowedSeqs, storySeqs, shadowedTokenCount, routeTokenCount, storyTokenCount, totalTokens: total };
         };
+        const range = through(endPosition);
+        // A saved note can only shorten the cut at a complete turn. Use the
+        // same measured surface and turn boundaries that selected the maximum.
+        function prefix(count) {
+            const last = storyNodes[count - 1];
+            if (!last)
+                return;
+            const turn = Number(last.event?.data?.turn);
+            const end = lastSurfacePositionByTurn.get(turn);
+            if (end === undefined || !completedTurns.has(turn) || end >= endPosition || storyNodes[count].position <= end)
+                return;
+            return through(end);
+        }
+        return { range, prefix, triggerAt };
     }
     // ── 单次压缩 ──────────────────────────────────────────────────────────────
     function storyTextForSeqs(session, seqs, storyText) {
@@ -264,33 +280,74 @@ export function createMemoryCompactor(options) {
             throw new Error('整理期间当前分支的归档区间发生变化，请重试');
         }
     }
-    function reusableSummary(session, range, mem, sourceText, locked, storyText) {
+    function checkpointFor(summaryBlocks, compactionId, sourceCommandId) {
+        const checkpointMessage = {
+            id: randomUUID(),
+            role: 'user',
+            content: [
+                { type: 'text', text: '这是自动生成的剧情记忆检查点。请把它视为已发生的背景，只从后续消息继续剧情，不要复述或提及整理过程。\n\n<compacted-summary>' },
+                ...summaryBlocks,
+                { type: 'text', text: '</compacted-summary>' },
+            ],
+            source: { kind: 'compact-checkpoint', compactionId, ...(sourceCommandId === undefined ? {} : { sourceCommandId }) },
+        };
+        // 用当前路由定价比较实际替换消息；没有 estimateMessage 的兼容环境
+        // 才退回字符启发式。必须真正降低下一次请求压力。
+        const meter = getTokenMeter();
+        const checkpointTokens = typeof meter.estimateMessage === 'function'
+            ? Number(meter.estimateMessage(checkpointMessage))
+            : estimateTokens(checkpointMessage.content.map((block) => block.text ?? '').join('\n'));
+        return { checkpointMessage, checkpointTokens };
+    }
+    function reusableSummary(session, plan, mem, locked, storyText, lifecycle, allowShorter) {
         if (mem.directorNotes?.manual === true)
-            return null;
+            return;
         const selected = {
             id: session.id, header: session.header, events: eventsOf(session),
-            surface: { nodes: range.shadowedSeqs, contentGeneration: session.surface?.contentGeneration },
+            surface: { nodes: plan.range.shadowedSeqs, contentGeneration: session.surface?.contentGeneration },
             deriveEventMessage: session.deriveEventMessage?.bind(session),
         };
-        const history = storyText.rows(selectedStoryHistorySnapshot(selected));
-        const expected = memoryStorySourceKeys(history);
+        const history = storyText.rows(selectedStoryHistorySnapshot(selected)), expected = memoryStorySourceKeys(history);
         if (!expected.length)
-            return null;
+            return;
+        // A newer partial note must not shadow an exact checkpoint. Only price
+        // and render the longest proven prefix, even when the head is also the
+        // latest entry in the writer's checkpoint ring.
         const candidates = [mem.directorNotes, ...(Array.isArray(mem.directorCheckpoints) ? mem.directorCheckpoints.toReversed() : [])];
+        const canTrim = allowShorter && !mem.summary && expected.length === plan.range.storySeqs.length;
+        let best;
         for (const candidate of candidates) {
             if (candidate?.validated !== true || candidate.manual === true || typeof candidate.text !== 'string' || !Array.isArray(candidate.sourceKeys))
                 continue;
-            if (candidate.sourceKeys.length !== expected.length || expected.some((key, index) => candidate.sourceKeys[index] !== key))
+            const keys = candidate.sourceKeys, n = keys.length;
+            if (n <= (best?.count ?? 0) || n > expected.length || (n < expected.length && !canTrim))
                 continue;
-            try {
-                validateDetailedSummary(candidate.text, sourceText, locked);
-            }
-            catch {
+            if (keys.some((key, index) => key !== expected[index]))
                 continue;
-            }
-            return { text: candidate.text, summary: [{ type: 'text', text: candidate.text }], reused: true };
+            best = { text: candidate.text, count: n };
+            if (n === expected.length)
+                break;
         }
-        return null;
+        if (!best)
+            return;
+        const shorter = best.count < expected.length;
+        const range = shorter ? plan.prefix(best.count) : plan.range;
+        if (!range)
+            return;
+        const summaryResult = { text: best.text, summary: [{ type: 'text', text: best.text }], reused: true };
+        const checkpoint = checkpointFor(summaryResult.summary, lifecycle.compactionId, lifecycle.sourceCommandId);
+        // A narrower checkpoint that leaves us over budget would trigger
+        // another archive on the next turn. Keep the original plan instead.
+        if (shorter && range.totalTokens - range.routeTokenCount + checkpoint.checkpointTokens >= plan.triggerAt)
+            return;
+        const sourceText = storyTextForSeqs(session, range.storySeqs, storyText);
+        try {
+            validateDetailedSummary(best.text, sourceText, locked);
+        }
+        catch {
+            return;
+        }
+        return { range, sourceText, summaryResult, ...checkpoint };
     }
     function compact(session, ...args) {
         if (activeCompactions.has(session.id))
@@ -302,7 +359,7 @@ export function createMemoryCompactor(options) {
         activeCompactions.set(session.id, job);
         return job;
     }
-    async function performCompaction(session, _agent, signal, sourceCommandId, { force = false, manual = false } = {}) {
+    async function performCompaction(session, _agent, signal, sourceCommandId, { force = false, manual = false, retryCompaction } = {}) {
         assertBranchActive(session);
         if (busy.has(session.id))
             throw new Error('记忆整理正在进行中，请稍后再试');
@@ -321,8 +378,8 @@ export function createMemoryCompactor(options) {
             if (typeof engine.awaitCommitted === 'function')
                 await engine.awaitCommitted(session.id);
             signal?.throwIfAborted?.();
-            const range = selectArchiveRange(session, { force });
-            if (!range)
+            const plan = selectArchiveRange(session, { force });
+            if (!plan)
                 return null;
             const entryState = inspectCompactionState(session);
             if (entryState.unmatchedStart) {
@@ -335,9 +392,6 @@ export function createMemoryCompactor(options) {
             // 只读取当前 surface 中本次选中的真实 user/assistant 剧情；工具结果、
             // 未选分支、角色卡/世界书存储与插件检查点不进入剧情摘要。
             let storyText = captureMemoryStoryText(session, engine.captureStoryText);
-            const sourceText = storyTextForSeqs(session, range.storySeqs, storyText);
-            if (!sourceText.trim())
-                throw new Error('归档区间没有可用原文');
             const mem = memoryForSession(session, storyText) ?? {};
             // lockedFacts() 会把角色卡/世界书也聚合进来；记忆压缩不得复制这些
             // 独立材料，只保留用户在记忆账本中显式锁定的剧情事实。
@@ -360,48 +414,39 @@ export function createMemoryCompactor(options) {
             const timeoutMs = manual
                 ? Math.max(30000, Number(settings?.summaryTimeoutMs ?? cfg.summaryTimeoutMs) || 300000)
                 : Math.max(1000, Math.min(60000, Number(cfg.autoTimeoutMs) || 30000));
-            const summaryResult = reusableSummary(session, range, mem, sourceText, locked, storyText) ?? await summarizeDetailed({
-                taskStage: 'compaction',
-                session,
-                previousSummary: prevSummary,
-                sourceText,
-                lockedText,
-                maxTokens,
-                timeoutMs,
-                signal,
+            // A retry by task id must enter the exact task owner. An unrelated
+            // saved note cannot satisfy its id or settle the failed generation.
+            // Ordinary commands and player archive recovery still reuse notes.
+            const saved = typeof retryCompaction === 'string' ? undefined :
+                reusableSummary(session, plan, mem, locked, storyText, lifecycle, !manual || retryCompaction === true);
+            const range = saved?.range ?? plan.range;
+            const sourceText = saved?.sourceText ?? storyTextForSeqs(session, range.storySeqs, storyText);
+            if (!sourceText.trim())
+                throw new Error('归档区间没有可用原文');
+            const summaryResult = saved?.summaryResult ?? await summarizeDetailed({
+                taskStage: 'compaction', session, previousSummary: prevSummary, sourceText, lockedText,
+                maxTokens, timeoutMs, signal, retryCompaction,
             });
             const summary = summaryResult.text;
             if (!summary.trim())
                 throw new Error('摘要生成失败');
-            validateDetailedSummary(summary, sourceText, locked);
+            if (!saved)
+                validateDetailedSummary(summary, sourceText, locked);
             const summaryBlocks = summaryResult.summary;
-            const checkpointMessage = {
-                id: randomUUID(),
-                role: 'user',
-                content: [
-                    { type: 'text', text: '这是自动生成的剧情记忆检查点。请把它视为已发生的背景，只从后续消息继续剧情，不要复述或提及整理过程。\n\n<compacted-summary>' },
-                    ...summaryBlocks,
-                    { type: 'text', text: '</compacted-summary>' },
-                ],
-                source: { kind: 'compact-checkpoint', compactionId, ...(sourceCommandId === undefined ? {} : { sourceCommandId }) },
-            };
-            // 用当前路由定价比较实际替换消息；没有 estimateMessage 的兼容环境
-            // 才退回字符启发式。必须真正降低下一次请求压力。
-            const meter = getTokenMeter();
-            const checkpointTokens = typeof meter.estimateMessage === 'function'
-                ? Number(meter.estimateMessage(checkpointMessage))
-                : estimateTokens(checkpointMessage.content.map((block) => block.text ?? '').join('\n'));
+            const { checkpointMessage, checkpointTokens } = saved ?? checkpointFor(summaryBlocks, compactionId, sourceCommandId);
             if (checkpointTokens >= range.routeTokenCount) {
                 throw new Error('摘要不小于被遮蔽内容，放弃本次整理');
             }
             // 只要求被选 span 保持不变；摘要期间追加到尾部的新消息不应让已完成工作作废。
             signal?.throwIfAborted?.();
             assertSelectedSurfaceStable(session, range);
-            // Edits preserve nodes/seq. A summary created from an older body must
-            // never replace the newly edited text after the model request returns.
-            storyText = captureMemoryStoryText(session, engine.captureStoryText, storyText);
-            if (storyTextForSeqs(session, range.storySeqs, storyText) !== sourceText) {
-                throw new Error('整理期间归档正文已编辑，请重试');
+            // A reused note just matched the selected text synchronously. Only
+            // the model path yielded and could have seen a same-seq edit since.
+            if (!saved) {
+                storyText = captureMemoryStoryText(session, engine.captureStoryText, storyText);
+                if (storyTextForSeqs(session, range.storySeqs, storyText) !== sourceText) {
+                    throw new Error('整理期间归档正文已编辑，请重试');
+                }
             }
             assertBranchActive(session);
             const summaryEvent = session.append('compaction/summary', {

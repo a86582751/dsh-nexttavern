@@ -21,7 +21,7 @@ const taskLlmDependency=registerHooks({resolve(specifier,context,next) {
 }})
 try {
 const [{registerSettingTool,savePanelSetting},{createTavernTasks},{createRoleplayService},
-  {recordSha256,sha256,textOf},{importActiveKey},{isSettingManagementCall},{createConversationCatalog},
+  {recordSha256,sha256,textOf,durableSeq},{importActiveKey},{isSettingManagementCall},{createConversationCatalog},
   {createRoleplayCompletion},{canonicalAssistantForTurn,surfaceEntries,surfaceEvents,eventsOf,isCompletedTurnEnd},
   {createRoleplayWorldlines},{registerBranchRoutes},{registerSideChat}]=await Promise.all([
   import('../lib/core/roleplay-panel-routes.js'),import('../lib/core/tavern-tasks.js'),
@@ -33,6 +33,42 @@ const [{registerSettingTool,savePanelSetting},{createTavernTasks},{createRolepla
 ])
 
 const flush=()=>new Promise(resolve=>setImmediate(resolve))
+test('a late cold selection cannot overwrite a later worldline in the same conversation',async()=>{
+  const catalog=createConversationCatalog({read:()=>null,write:async()=>{}})
+  const root='active-conversation',slow='cold-branch',fast='warm-branch',other='independent-conversation'
+  for(const child of [slow,fast]){
+    await catalog.reserve({sourceSessionId:root,childSessionId:child,operationId:'issue-'+child,kind:'regenerate'})
+    await catalog.markReady(child)
+  }
+  let reading=Promise.withResolvers<void>(),cool=Promise.withResolvers<void>()
+  let route!:{fetch(request:Request):Promise<Response>}
+  registerBranchRoutes({resolveRoleplaySession:async(id:string)=>{
+    if(id===slow){reading.resolve();await cool.promise}
+    return {id}
+  },assertStoryBranchActive:()=>{},ctx:{effect:(work:()=>unknown)=>work(),get:()=>catalog,
+    connection:{fetch:{register:(value:typeof route)=>{route=value}}}}} as unknown as BranchRoutesDependencies)
+  const choose=(sessionId:string)=>route.fetch(new Request('https://fixture.test/api/roleplay/branch',{
+    method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'select-worldline',sessionId})}))
+  const pending=choose(slow)
+  await reading.promise
+  try{
+    assert.equal((await choose(fast)).status,200)
+    assert.equal((await choose(other)).status,200)
+  } finally {cool.resolve()}
+  const late=await pending
+  // A subsequent sidebar refresh reads this catalog after both requests.
+  assert.equal(catalog.snapshot().conversations[root]?.activeSessionId,fast)
+  assert.equal(catalog.selectionOf(other).activeSessionId,other)
+  assert.equal(late.status,409)
+  reading=Promise.withResolvers<void>()
+  cool=Promise.withResolvers<void>()
+  const independent=choose(slow)
+  await reading.promise
+  try{assert.equal((await choose(other)).status,200)}finally{cool.resolve()}
+  assert.equal((await independent).status,200)
+  assert.equal(catalog.snapshot().conversations[root]?.activeSessionId,slow,'another conversation cannot abandon this choice')
+})
+
 test('cold fork lookup recovers published groups before ACK from compact operations and exact scoped pointers',async()=>{
   const source:ContextSession={id:'scoped-source',events:[
     {seq:0,type:'assistant/message',data:{message:{id:'shared-reply'}}},
@@ -156,7 +192,7 @@ function fixture({via='event',tool='rp_source_search',invalid='',retry=false}={}
   }
   createRoleplayCompletion(deps)
   const dispatch=()=>via==='event'?hooks.get('session/event')!(session,events.at(-1)):hooks.get('agent/status')!({agent:{session},status:'idle'})
-  return {session,st,dispatch,hooks,reconciled,failed,writes,statuses,get attempts(){return attempts}}
+  return {session,st,deps,dispatch,hooks,reconciled,failed,writes,statuses,get attempts(){return attempts}}
 }
 
 for(const via of ['event','idle'])for(const tool of ['rp_source_status','rp_source_library','rp_source_search','rp_card_draft_check','rp_preset']) {
@@ -205,6 +241,97 @@ for(const invalid of ['', 'internal', 'tool', 'hidden', 'wrong-request']) {
   }
   assert.equal(canonicalAssistantForTurn(h.session,1),null)
 }
+test('refusal before a player message closes exactly the matching fork and leaves both worldlines reachable',async()=>{
+  const source='selected-version',child='interrupted-sibling',operationId='branch-attempt',requestId='new-player-rpc'
+  const groupId='selected-group',old='first-version'
+  const records=new Map<string,any>()
+  const branch={get:(key:string)=>records.get(key),entries:()=>records.entries(),
+    put:async(key:string,value:unknown)=>{records.set(key,structuredClone(value))},
+    delete:async(key:string)=>{records.delete(key)}}
+  const api=createRoleplayWorldlines({ctx:{},T:{branch},safeId:String,keyOf:(id:string,key:string)=>`${id}__${key}`,
+    sha256,textOf,eventsOf,surfaceEvents,isCompletedTurnEnd,cloneBranchRecord:structuredClone,canonicalAssistantForTurn} as unknown as WorldlineDependencies)
+  const groupKey=api.forkGroupKey(groupId),pendingKey=api.forkPendingKey(child,groupId)
+  const pending={groupId,ordinal:3,operationId,requestId}
+  const original={schemaVersion:2,groupId,rootSessionId:old,anchor:{sourceSessionId:old,sourceAssistantMessageId:'first'},
+    members:[{sessionId:old,ordinal:1,assistantMessageId:'first',deleted:false},
+      {sessionId:source,ordinal:2,assistantMessageId:'selected',deleted:false},
+      {sessionId:child,...pending,pending:true,deleted:false,kind:'regenerate'}]}
+  const reset=()=>{
+    records.set(groupKey,structuredClone(original));records.set(pendingKey,pending)
+    records.set(api.forkOperationKey(operationId),{...pending,kind:'regenerate',childSessionId:child,
+      anchor:{sourceSessionId:source,sourceAssistantMessageId:'selected'}})
+  }
+  const interrupted=(rpcId:string,issued=false):ContextEvent[]=>{
+    const message={id:'attempt',role:'user',source:{kind:'user',rpcId},content:[{type:'text',text:'Read the map.'}]}
+    const rows:ContextEvent[]=[
+      {seq:0,type:'agent/inbox/spliced',data:{inserted:[message]}},
+      {seq:1,type:'turn/start',data:{turn:8,nativeInputLink:{refs:[{sessionId:child,insertSeq:0,messageId:message.id}]}}},
+    ]
+    if(issued)rows.push({seq:2,type:'step/start',data:{turn:8,step:1}})
+    rows.push({seq:rows.length,type:'turn/end',data:{turn:8,reason:{kind:'aborted',
+      reason:{kind:'hook',reason:'native-input-admission-before-message'}}}})
+    return rows
+  }
+  const session:ContextSession={id:child,events:[],surface:{nodes:[]}}
+  for(const history of [interrupted('other'),interrupted(requestId,true),interrupted(requestId).slice(0,-1)]){
+    reset()
+    await api.reconcileNativeFork({...session,events:history})
+    assert.equal(records.get(groupKey).members[2].pending,true,'other, in-flight or post-dispatch history is not a refusal')
+  }
+  // When material admission fails after Phase A commits, either completion
+  // feed can close the request before the next status read.
+  for(const via of ['event','idle']){
+    reset()
+    const h=fixture(), refused={...session,events:interrupted(requestId)}
+    const snapshot={branchId:child,turnId:8,userText:'Read the map.',userMessageId:null}
+    h.st.snapshots.clear()
+    h.st.snapshots.set(8,snapshot)
+    h.st.snapshot=snapshot
+    h.st.pendingTurn=8
+    createRoleplayCompletion({...h.deps,sessions:new Map([[child,h.st]]),failPendingNativeFork:api.failPendingNativeFork})
+    if(via==='event')h.hooks.get('session/event')!(refused,refused.events.at(-1))
+    else h.hooks.get('agent/status')!({agent:{session:refused},status:'idle'})
+    await flush()
+    const failed=records.get(groupKey).members[2]
+    assert.equal(failed.pending,false)
+    assert.equal(failed.returnSessionId,source,via+': the terminal failure handler must preserve the route home')
+    assert.equal(records.has(pendingKey),false)
+    assert.deepEqual(h.writes,[])
+  }
+  reset()
+  const events=interrupted(requestId)
+  events.push({seq:3,type:'turn/start',data:{turn:9}},
+    {seq:4,type:'user/message',data:{source:{kind:'user',rpcId:'manual'},id:'resent',content:[{type:'text',text:'Read the map.'}]}},
+    {seq:5,type:'assistant/message',data:{turn:9,message:{id:'independent',content:[{type:'text',text:'Another path.'}]}}},
+    {seq:6,type:'turn/end',data:{turn:9,reason:{kind:'completed'}}})
+  const restored={...session,events,surface:{nodes:[4,5]}}
+  const origin={id:source,events:[],surface:{nodes:[]}}
+  const lookup={groups:[]} as ReturnType<typeof api.buildForkLookupIndex>
+  await api.nativeBranchGroupsFor(origin,lookup)
+  assert.deepEqual(lookup.interruptedBranchLinks,[{sessionId:child,direction:'child',ordinal:3,pending:true}])
+  assert.ok(records.has(pendingKey),'reading the source does not wake or settle an unselected child')
+  await api.reconcileNativeFork(restored)
+  const member=records.get(groupKey).members[2]
+  assert.equal(member.pending,false,'a terminal refusal must stop operation polling')
+  assert.ok(member.failed&&!member.deleted&&!member.assistantMessageId&&member.userSeq==null)
+  assert.equal(records.has(pendingKey),false)
+  // A later descendant can regenerate inherited prose without being a
+  // member of this particular group. The direct source still owns the link.
+  const inherited=records.get(groupKey).members[1]
+  inherited.sessionId='ancestor-of-selected-version'
+  const groups=await api.nativeBranchGroupsFor(restored,lookup)
+  assert.equal(groups.independent,undefined,'a manual resend with identical text does not fulfil regeneration')
+  assert.deepEqual(lookup.interruptedBranchLinks,[{sessionId:source,direction:'source',ordinal:3}])
+  await api.nativeBranchGroupsFor({id:source,events:[],surface:{nodes:[]}},lookup)
+  assert.deepEqual(lookup.interruptedBranchLinks,[{sessionId:child,direction:'child',ordinal:3}])
+  inherited.deleted=true
+  await api.nativeBranchGroupsFor(restored,lookup)
+  assert.equal(lookup.interruptedBranchLinks?.length??0,0,'removed inherited source has no live return route')
+  inherited.deleted=false
+  records.get(groupKey).members[2].deleted=true
+  await api.nativeBranchGroupsFor({id:source,events:[],surface:{nodes:[]}},lookup)
+  assert.equal(lookup.interruptedBranchLinks?.length??0,0,'explicit deletion removes the navigation entry')
+})
 // Exercise the real opening ledger with a completed Native turn while Core's
 // domain/ACK settlement is independently pending. The proof reader's grammar
 // belongs to Core; these assertions cover fork publication and recovery.
@@ -328,6 +455,44 @@ for(const failedTail of ['anchor','delete'] as const)for(const conflict of ['non
   assert.equal(h.member().assistantSeq,conflict==='seq'?3:h.proof.seq)
   if(conflict==='none')assert.equal(h.anchors()[0].groupId,h.records.get(h.groupKey).groupId)
 }
+test('the opening regeneration action follows the selected completed archive',async()=>{
+  const id='archived-card-copy',messageId='first-message',importId='known-card',transactionId='active',
+    normalizedSha256=sha256('active-card'),compactionId='archive'
+  const events:ContextEvent[]=[
+    {seq:0,type:'turn/start',data:{turn:1}},
+    {seq:1,type:'assistant/message',data:{turn:1,message:{id:messageId,source:{kind:'programmatic',schemaVersion:1,
+      producer:'dsh-nexttavern',origin:'card-opening:'+importId,operationId:'first'},content:[{type:'text',text:'Original.'}]}}},
+    {seq:2,type:'turn/end',data:{turn:1,reason:{kind:'completed'}}},
+    {seq:3,type:'compaction/start',data:{turn:null,compactionId}},
+    {seq:4,type:'compaction/summary',data:{compactionId,shadowedSeqs:[1],shadowedRange:{start:1,end:1}}},
+    {seq:5,type:'user/message',data:{source:{kind:'compact-checkpoint',compactionId},content:[{type:'text',text:'Summary.'}]},
+      surfaceOp:{op:'replace',startSeq:1,endSeq:1},sourceEventSeqs:[3,4,1]},
+  ]
+  const session:ContextSession={id,events,surface:{nodes:[5]}}
+  const sessions=new Map([[id,session]])
+  const records=new Map<string,any>()
+  records.set(importActiveKey(id),{importId,transactionId,normalizedSha256})
+  records.set(id+'__import-'+importId,{status:'active',importId,normalizedSha256,activation:{transactionId}})
+  const branch={get:(key:string)=>records.get(key),entries:()=>records.entries(),
+    put:async(key:string,v:unknown)=>{records.set(key,structuredClone(v))}}
+  const api=createRoleplayWorldlines({ctx:{sessions},T:{branch},safeId:String,keyOf:(id:string,key:string)=>id+'__'+key,
+    sha256,eventsOf,surfaceEvents,surfaceEntries,durableSeq,isCompletedTurnEnd,cloneBranchRecord:structuredClone,
+    canonicalAssistantForTurn} as unknown as WorldlineDependencies)
+  let route!:{fetch(request:Request):Promise<Response>}
+  registerBranchRoutes({...api,T:{branch},resolveRoleplaySession:async(sid:string)=>sessions.get(sid),
+    ctx:{effect:(work:()=>unknown)=>work(),connection:{fetch:{register:(value:typeof route)=>{route=value}}}},
+  } as unknown as BranchRoutesDependencies)
+  const prepare=()=>route.fetch(new Request('https://fixture.test/api/roleplay/branch',{
+    method:'POST',body:JSON.stringify({action:'prepare',kind:'opening-regenerate',sessionId:id,messageId,seq:1})}))
+  assert.equal((await prepare()).status,400)
+  events.push({seq:6,type:'compaction/end',data:{turn:null,compactionId}})
+  const accepted=await (await prepare()).json()
+  assert.equal(accepted.ok,true,accepted.error)
+  assert.equal(records.get(api.forkOperationKey(accepted.operationId)).anchor.sourceAssistantSeq,1)
+  session.surface={nodes:[]}
+  assert.equal((await prepare()).status,400,'an unrelated or removed checkpoint confers no selection')
+})
+
 await test('opening reply pager skips failed and pending empty members without changing durable recovery history',async()=>{
   const groupId='opening-reply-pager',playerVariantId=`${groupId}:player:1`
   const originalMessageId='card-opening-copy',generatedMessageId='opening-regenerate-operation-9'

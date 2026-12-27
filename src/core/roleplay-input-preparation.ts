@@ -13,7 +13,8 @@ export type {ColdInputMaterialHistoryV1,ColdNonNumericalInputBranchRowFactV1}
   from './roleplay-input-cold-row-facts.js'
 import type {RoleplayInputMaterialDependenciesV1,RoleplayInputMaterialScopeV1,
   RoleplayInputMaterialScopeInputV1,RoleplayPhaseAStageV1} from './roleplay-input-material.js'
-import type {Session as NativeSession} from 'dsh-nexttavern-native-session'
+import type {Session as NativeSession, SessionEvent} from 'dsh-nexttavern-native-session'
+import {sessionHistoryCut} from './session-history.js'
 import type {DomainChanged} from '@deepseek-ai/dsh-storage-domain'
 import type {InputCompletionProcessor,InputCompletionScope,InputCompletionRecord} from './roleplay-input-completion.js'
 import type {MvuStateTerminalIntent} from './roleplay-mvu-state.js'
@@ -2001,9 +2002,26 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       }
       if(!selected)fail('INPUT_RECOVERY_CURRENT_UNKNOWN')
       const work=clone(selected)
+      // An older pre-step exception closed the turn with no refusal receipt.
+      // Report the unresolved attempt for a clean fork only. Never turn a
+      // missing receipt into permission to write on the original branch.
+      let status=work.status
+      if(status==='created'&&work.terminalRequired&&work.attempt){
+        const session=sessionForRowFacts?.(sessionId)
+        if(session){
+          const cut=sessionHistoryCut<SessionEvent>(session)
+          for(let seq=cut.length-1;seq>=0;seq--){
+            const event=cut.at(seq)
+            if(event?.type==='turn/start')break
+            if(event?.type!=='turn/end')continue
+            if(event.data.turn===work.attempt.turn&&event.data.reason.kind==='error')status='unknown'
+            break
+          }
+        }
+      }
       return {schemaVersion:1,revision:recordSha256(work),preparationId:work.preparationId,
         receiptGeneration:work.receiptGeneration,attemptGeneration:work.attemptGeneration,
-        refs:work.refs,status:work.status,sourceKind:work.source.kind,
+        refs:work.refs,status,sourceKind:work.source.kind,
         ...work.checkpoint?{startSeq:work.checkpoint.startSeq}:{},
         stop:work.stop?{status:work.stop.status,code:work.stop.code??null}:null}
     },

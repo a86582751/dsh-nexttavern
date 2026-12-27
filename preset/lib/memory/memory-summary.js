@@ -60,7 +60,7 @@ export function validateDetailedSummary(summary, sourceText, lockedFacts) {
         }
     }
 }
-async function summarize(ctx, { session, system, user, maxTokens, timeoutMs, signal, validate, taskStage, background = false, appendDelta = false, sourceSeqs, }) {
+async function summarize(ctx, { session, system, user, maxTokens, timeoutMs, signal, validate, taskStage, retryCompaction, background = false, appendDelta = false, sourceSeqs, }) {
     // Resolve on each request: the roleplay service may mount later or reload.
     const engine = ctx.get('roleplay');
     if (!engine?.nativeTask)
@@ -98,7 +98,7 @@ async function summarize(ctx, { session, system, user, maxTokens, timeoutMs, sig
     let taskId;
     const result = await engine.nativeTask({
         session, system, user, kind: 'memory', format: background ? 'json' : 'text', maxTokens, timeoutMs, signal,
-        validate: background ? validateCombined : validate, taskStage, background,
+        validate: background ? validateCombined : validate, taskStage, background, retryCompaction,
         ...(background ? { sourceSeqs } : {}),
         onResult: job => {
             taskId = job.id;
@@ -115,7 +115,7 @@ async function summarize(ctx, { session, system, user, maxTokens, timeoutMs, sig
         ...(combined ? { deltas: combined.deltas, conflicts: combined.conflicts } : {}) };
 }
 export function createMemorySummarizer(ctx, { agreementElements } = {}) {
-    async function summarizeDetailed({ session, previousSummary, sourceText, lockedText, maxTokens, timeoutMs, signal, taskStage = 'notes', appendDelta = false, background = false, sourceSeqs }) {
+    async function summarizeDetailed({ session, previousSummary, sourceText, lockedText, maxTokens, timeoutMs, signal, taskStage = 'notes', retryCompaction, appendDelta = false, background = false, sourceSeqs }) {
         let system = appendDelta ? APPEND_SUMMARY_SYSTEM : SUMMARY_SYSTEM;
         if (background) {
             system = appendDelta ? APPEND_FACTS_SYSTEM : system +
@@ -141,6 +141,7 @@ export function createMemorySummarizer(ctx, { agreementElements } = {}) {
             timeoutMs,
             signal,
             taskStage,
+            retryCompaction,
             background,
             appendDelta,
             sourceSeqs,

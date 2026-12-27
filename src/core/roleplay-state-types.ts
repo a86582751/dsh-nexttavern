@@ -33,8 +33,9 @@ export interface StateContext {
 }
 type Worldlines = ReturnType<typeof createRoleplayWorldlines>
 type Status = ReturnType<typeof createRoleplayStatus>
-type StateWorldlines = Pick<Worldlines, 'buildForkLookupIndex' | 'reconcileCanonicalPlayerVariants' | 'nativeBranchGroupsFor' | 'nativePlayerGroupsFor' | 'assistantMessageId' | 'userForkContext' | 'locatePlayerRecoveryTarget' | 'failedForkMembership' | 'isRecoverySourceMember' | 'backfillRecoverySourceMember' | 'deletedBranchMessageIdsFor' | 'inheritedAssistantMessageIdsFor'>
+type StateWorldlines = Pick<Worldlines, 'buildForkLookupIndex' | 'reconcileCanonicalPlayerVariants' | 'nativeBranchGroupsFor' | 'nativePlayerGroupsFor' | 'assistantMessageId' | 'userForkContext' | 'locatePlayerRecoveryTarget' | 'failedForkMembership' | 'isRecoverySourceMember' | 'backfillRecoverySourceMember' | 'deletedBranchMessageIdsFor'>
 export interface StateDependencies extends StateWorldlines {
+  archivedMessage?(session:StateSession,seq:number):boolean|undefined
   inputState:Pick<import('./roleplay-input-state.js').RoleplayInputStateOwner,'captureClosedHistoricalFacts'>
   ctx: StateContext
   T: Record<'cards' | 'worldbook' | 'memory' | 'branch' | 'status' | 'rules' | 'opening' | 'scene' | 'drafts' | 'decision', StateTable>
@@ -61,6 +62,7 @@ export interface StateDependencies extends StateWorldlines {
   readerBeauty?(source:ReaderNativeBeautySourceV1):Promise<ReaderNativeBeautyExecutionV1>
   readerDocument?(request:ReaderRegexDocumentRequestV1,signal:AbortSignal):Promise<ReaderRegexDocumentReplyV1>
   communityPresets?(sessionId:string):{fingerprint:string;presetId:string|null;name:string|null;regexes:number}
+  getMaintenanceJob?(sessionId:string):import('./roleplay-task-host-types.js').MaintenanceJob|undefined
   readInputDiagnostic?:ReturnType<typeof import('./roleplay-input-preparation.js').createRoleplayInputPreparation>['readDiagnostic']
   extensionFailures?(session:StateSession):readonly import('./roleplay-extension-types.js').RoleplayExtensionFailureV1[]
   preparationRecordKey(id: string): string

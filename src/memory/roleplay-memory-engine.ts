@@ -396,19 +396,20 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
         commandId, { force: true })
       return typeof agent.runMaintenance === 'function' ? agent.runMaintenance(task) : task(signal)
     },
-    async compactNow(agent: MemoryAgent, signal?: AbortSignal, commandId?: unknown) {
+    async compactNow(agent: MemoryAgent, signal?: AbortSignal, commandId?: unknown, retryCompaction?:true|string) {
       const session = agent?.session
       await ensureSessionHistory(session, signal)
       if (!session || !isRoleplaySession(session)) throw new Error('当前会话不是角色扮演会话')
       signal?.throwIfAborted?.()
+      const options = { force:true, manual:true, retryCompaction }
       if (typeof agent.runMaintenance !== 'function') {
-        return compact(session, agent, signal, commandId, { force: true, manual: true })
+        return compact(session, agent, signal, commandId, options)
       }
       return agent.runMaintenance(async (maintenanceSignal) => {
         const operationSignal = signal
           ? AbortSignal.any([maintenanceSignal, signal])
           : maintenanceSignal
-        return compact(session, agent, operationSignal, commandId, { force: true, manual: true })
+        return compact(session, agent, operationSignal, commandId, options)
       })
     },
     async compactIfNeeded(agent: MemoryAgent, trigger: string | AbortSignal = 'pressure', signal?: AbortSignal) {

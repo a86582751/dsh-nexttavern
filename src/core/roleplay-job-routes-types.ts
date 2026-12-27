@@ -51,7 +51,7 @@ type TaskHost = ReturnType<typeof createRoleplayTaskHost>
 type Resources = ReturnType<typeof createResourceBridge>
 export interface JobRoutesDependencies {
   ctx: CardAttachmentServices & {
-    get(name: 'compaction'): {compactNow(agent: HostAgent): PromiseLike<unknown>} | null | undefined
+    get(name: 'compaction'): {compactNow(agent: HostAgent, signal?:AbortSignal, commandId?:unknown, retry?:true|string): PromiseLike<unknown>} | null | undefined
     effect(work: () => unknown, label: string): unknown
     connection: {fetch: {register(route: ConnectionFetchRoute): unknown}}
     sessionController: {resolveAgent(id: string): PromiseLike<{agent?: JobRouteAgent} | null | undefined>}
@@ -82,6 +82,7 @@ export interface MaintenanceAgent extends HostAgent {
   ctx?: {get?(name: 'compaction'): MaintenanceEngine | null | undefined}
 }
 export interface MaintenanceEngine {
+  compactNow?(agent: MaintenanceAgent, signal?:AbortSignal, commandId?:unknown, retry?:true|string): PromiseLike<unknown>
   organizeNow?(agent: MaintenanceAgent): unknown | PromiseLike<unknown>
 }
 export interface MaintenanceRouteJob extends MaintenanceJob {
@@ -95,6 +96,7 @@ export interface MaintenanceRoutesDependencies {
   }
   resolveRoleplaySession(id: string | null | undefined): Promise<HostSession | null | undefined>
   maintenanceJobs: Map<string, MaintenanceRouteJob>
+  retryableArchiveTurn?(session:HostSession):number|undefined
   latestStatusEvent(session: HostSession): ContextEvent | null | undefined
   selectedStatusGeneration?(session: HostSession, event?: ContextEvent | null): StatusGeneration
   runStatusObligation(session: HostSession, event: ContextEvent, reason: string, options: {force: boolean; agent: MaintenanceAgent}): PromiseLike<StatusRecord | null | undefined>

@@ -108,6 +108,8 @@ export interface TaskSpec<S, A> {
   format?: string
   background?: boolean
   retryBackground?: boolean
+  /** Explicit retry of the current archive (true) or a specific frozen task (id). */
+  retryCompaction?: true|string
   requestKey?: unknown
   maxTokens?: number
   timeoutMs?: number

@@ -471,7 +471,7 @@ export function createRoleplayTaskHost({
   async function nativeTask<Result = unknown>({
     session,agent,system,user,promptContext,format='json',kind,signal,timeoutMs,maxTokens,validate,
     source:providedSource,sourceSeqs,selection,generationKey,statusFixedHash,tools:allowedTools,taskStage,background=false,
-    executionPolicy,onResult,onAdmission,validationFailurePolicy,fallbackToMain,
+    executionPolicy,onResult,onAdmission,validationFailurePolicy,fallbackToMain,retryCompaction,
   }: NativeTaskInput<Result>): Promise<Result> {
     if(!session)throw new Error('酒馆任务缺少所属会话')
     const independent=executionPolicy==='independent'
@@ -536,7 +536,7 @@ export function createRoleplayTaskHost({
       return await tavernTasks.request({
         session,agent:main,kind,source,input:{system,user,format,taskStage},promptContext,requestKey,
         format,signal,timeoutMs,maxTokens,selection,background,executionPolicy,tools:allowedTools,
-        onResult:consumeResult,onAdmission,validationFailurePolicy,fallbackToMain,
+        onResult:consumeResult,onAdmission,validationFailurePolicy,fallbackToMain,retryCompaction,
         validate:validate??(value=>{
           if(format==='text'){if(typeof value!=='string'||!value.trim())throw new Error('任务文本为空');return value}
           if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('任务需要 JSON 对象')

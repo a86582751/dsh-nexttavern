@@ -374,12 +374,19 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
             return () => { childObservers.delete(observe); };
         },
     };
-    function activeRecords(session, taskKeysOnly) {
+    function activeRecords(session, view) {
         const jobs = [];
-        for (const [, value] of activityRows(session.id, taskKeysOnly ? 'tavern_job__' : undefined)) {
+        for (const [, value] of activityRows(session.id, view === 'activity' ? undefined : 'tavern_job__')) {
             const job = storedTask(value);
-            if (job?.sessionId === session.id && !terminal.has(job.status) && (!taskKeysOnly || !privateCharacterTask(job.kind)))
-                jobs.push(taskKeysOnly ? copy(job) : job);
+            if (job?.sessionId !== session.id || terminal.has(job.status))
+                continue;
+            if (view !== 'activity' && privateCharacterTask(job.kind))
+                continue;
+            if (view === 'inline' && job.execution !== 'inline')
+                continue;
+            // Projection consumers only borrow rows. Do not clone long inputs when
+            // checking tool availability, reading activity or preparing a dispatch.
+            jobs.push(view === 'tasks' ? copy(job) : job);
         }
         return jobs;
     }
@@ -802,11 +809,13 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
         if (spec.maxTokens !== undefined && (!Number.isSafeInteger(spec.maxTokens) || spec.maxTokens < 1))
             throw new Error('辅助任务输出上限必须是正整数');
         const id = taskHash({ sessionId: session.id, kind, source, input: spec.requestKey ?? input }), key = keyOf(id);
+        if (isolatedCompaction && typeof spec.retryCompaction === 'string' && spec.retryCompaction !== id)
+            throw Error('归档来源已变化，请从当前回合继续。');
         // A restart may be followed by newer canonical prose before idle recovery.
         // Rebuild that batch from the new snapshot instead of leaving an orphaned
         // old "running" row forever. Live in-process work is never superseded here.
         if ((spec.background || isolatedCompaction) && !authorDialog)
-            for (const previous of activeRecords(session, true)) {
+            for (const previous of activeRecords(session, 'tasks')) {
                 const obsoleteCompaction = isolatedCompaction && previous.kind === 'memory'
                     && previous.input?.taskStage === 'compaction' && !terminal.has(previous.status);
                 const interruptedBackground = spec.background && previous.background && previous.status === 'running';
@@ -838,7 +847,8 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                 throw new Error('任务记录损坏或归属不符，保留原记录以便恢复');
             if (found && found.executionPolicy !== spec.executionPolicy)
                 throw Error('任务执行策略不同，请先完成或取消现有任务');
-            if (found?.background && found.status === 'failed' && spec.retryBackground === true) {
+            if (found?.status === 'failed' && (found.background && spec.retryBackground === true
+                || isolatedCompaction && spec.retryCompaction)) {
                 found = { ...found, generation: randomUUID(), status: 'queued', validationFailures: 0, error: null, failure: null, failedAt: null, updatedAt: Date.now() };
                 await table.put(key, found);
             }
@@ -1232,7 +1242,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                     ...terminalRef ? { authorEffectsTerminalRef: terminalRef } : {}, updatedAt: Date.now() });
             });
         },
-        active: (session) => activeRecords(session, true),
+        active: (session) => activeRecords(session, 'tasks'),
         activeCardWorkflowRows: (sessionId) => activityRows(sessionId, cardWorkflowPrefix),
         cardWorkflowRows: (sessionId) => activityRows(sessionId, cardWorkflowPrefix, false),
         novelExportRows: (sessionId) => activityRows(sessionId, 'tavern_novel__', false),
@@ -1254,10 +1264,10 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
             compactLocators.clear();
             childObservers.clear();
         },
-        activity: (session, includePrivate = true) => activeRecords(session, false).flatMap(j => (includePrivate || !privateCharacterTask(j.kind)) && ['queued', 'running'].includes(j.status)
+        activity: (session, includePrivate = true) => activeRecords(session, 'activity').flatMap(j => (includePrivate || !privateCharacterTask(j.kind)) && ['queued', 'running'].includes(j.status)
             ? [{ sessionId: j.sessionId, kind: j.kind, status: j.status, execution: j.execution, background: j.background === true, createdAt: j.createdAt }] : []),
         async invalidate(session) {
-            for (const job of activeRecords(session, true))
+            for (const job of activeRecords(session, 'tasks'))
                 if (!await isCurrent(session, job)
                     && !await liveHistoricalResult(session, owned(session, job.id))) {
                     const admission = admissions.get(job.id), control = controllers.get(job.id);
@@ -1274,10 +1284,10 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                         admission.reject(new Error('任务来源已变化'));
                 }
         },
-        async fail(session, id, error) {
+        async fail(session, id, error, generation) {
             return lock(id, async () => {
                 const job = publicRecord(session, id);
-                if (terminal.has(job.status))
+                if (terminal.has(job.status) || generation !== undefined && job.generation !== generation)
                     return job;
                 const next = { ...job, status: 'failed', error: String(error), failure: taskFailureDetails(error), failedAt: Date.now(), updatedAt: Date.now() };
                 await saveOutcome(session, next);
@@ -1339,7 +1349,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
             }
             return result;
         },
-        pending(session) { return activeRecords(session, true).filter(j => j.execution === 'inline'); },
+        pending(session) { return activeRecords(session, 'inline'); },
     };
 }
 import { ensureSessionHistory, sessionEvents } from './session-history.js';

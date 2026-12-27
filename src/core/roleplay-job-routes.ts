@@ -122,7 +122,16 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
           if(controlled.status==='completed'||controlled.status==='failed')return jsonResponse(200,{ok:true,job:workflowResponse(session,controlled)})
           job=controlled
         }
-        else job=await tavernTasks[action](session,body.jobId!)
+        else if(retryTask?.kind==='memory'&&retryTask.input?.taskStage==='compaction'){
+          // Do not revoke or requeue a paid child before Native can actually
+          // take the maintenance lease. Only the exact task can retry below.
+          if(retryTask.status!=='completed'){
+            if(retryTask.status!=='failed')return jsonResponse(409,{ok:false,error:'只有失败的归档任务可以重试。'})
+            const archived=await ctx.get('compaction')!.compactNow(agent!,undefined,undefined,retryTask.id)
+            if(!archived)throw Error('当前分支没有可归档的剧情。')
+          }
+          return jsonResponse(200,{ok:true,job:workflowResponse(session,tavernTasks.contextJob(session,retryTask.id)!)})
+        }else job=await tavernTasks[action](session,body.jobId!)
         if(novel||card)for(const task of tavernTasks.jobRows(session,{workflowId:job.id})) {
           if(!['completed','cancelled','stale'].includes(task.status))await tavernTasks.cancel(session,task.id)
         }
@@ -132,11 +141,7 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
           await resumeCardWorkflows(session,agent)
           job=findCardWorkflow(session,card.id)!
         }else if(action==='retry') {
-          const task=novel||card?undefined:tavernTasks.contextJob(session,job.id)
-          if(task?.kind==='memory'&&task.input?.taskStage==='compaction') {
-            if(job.status!=='completed')await ctx.get('compaction')!.compactNow(agent!)
-            job=tavernTasks.contextJob(session,job.id)!
-          }else if(job.status!=='completed')wakeJob(session,agent!,job,'继续尚未完成的酒馆任务。',
+          if(job.status!=='completed')wakeJob(session,agent!,job,'继续尚未完成的酒馆任务。',
             novel?'novel-export':card?.kind)
         }
         return jsonResponse(200,{ok:true,job:workflowResponse(session,job)})
@@ -225,12 +230,12 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
   return { startExportJob }
 }
 
-export function registerMaintenanceRoute({ctx, resolveRoleplaySession, maintenanceJobs, latestStatusEvent, selectedStatusGeneration, runStatusObligation, selectedStatusRecord}: MaintenanceRoutesDependencies) {
+export function registerMaintenanceRoute({ctx, resolveRoleplaySession, maintenanceJobs, retryableArchiveTurn, latestStatusEvent, selectedStatusGeneration, runStatusObligation, selectedStatusRecord}: MaintenanceRoutesDependencies) {
   ctx.effect(() => ctx.connection.fetch.register({requestBody: 'buffered',
     path: '/api/roleplay/maintenance', methods: ['POST'],
     fetch: async (request) => {
       try {
-        const body = await request.json() as {sessionId?: string; action?: unknown}
+        const body = await request.json() as {sessionId?: string; action?: unknown;turnStartSeq?:number}
         const session = await resolveRoleplaySession(body.sessionId)
         if (!session) return jsonResponse(404, { ok: false, error: '角色扮演会话不存在' })
         if (body.action === 'status') return jsonResponse(200, { ok: true, job: maintenanceJobs.get(session.id) ?? null })
@@ -248,11 +253,19 @@ export function registerMaintenanceRoute({ctx, resolveRoleplaySession, maintenan
         if (!found?.agent || 'error' in found) return jsonResponse(404, { ok: false, error: '会话尚未就绪' })
         const agent = found.agent
         if (found.agent.status === 'running') return jsonResponse(409, { ok: false, error: '请等待当前剧情生成结束' })
-        const kind = body.action === 'status-rebuild' ? 'status-rebuild' : 'notes'
+        const kind = body.action==='retry-archive'?'retry-archive':body.action==='status-rebuild'?'status-rebuild':'notes'
+        if(kind==='retry-archive'&&(body.turnStartSeq===undefined||retryableArchiveTurn?.(session)!==body.turnStartSeq))
+          return jsonResponse(409,{ok:false,error:'归档状态已变化，请返回当前世界线检查。'})
         const job: MaintenanceRouteJob = { id: randomUUID(), kind, state: 'running', startedAt: Date.now() }
+        if(kind==='retry-archive')job.atSeq=body.turnStartSeq
         maintenanceJobs.set(session.id, job)
         Promise.resolve().then(async () => {
-          if (kind === 'notes') {
+          if(kind==='retry-archive'){
+            const engine=agent.ctx?.get?.('compaction')??ctx.get('compaction')
+            if(!engine?.compactNow)throw Error('剧情归档服务尚未就绪')
+            const checkpoint=await engine.compactNow(agent,undefined,undefined,true)
+            if(!checkpoint)throw Error('当前分支没有可归档的剧情，请检查记忆设置。')
+          }else if (kind === 'notes') {
             const engine = agent.ctx?.get?.('compaction') ?? ctx.get('compaction')
             if (!engine?.organizeNow) throw new Error('导演笔记服务尚未就绪')
             job.result = await engine.organizeNow(agent)

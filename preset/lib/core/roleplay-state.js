@@ -1,12 +1,13 @@
 // Generated from runtime/alpha3/src/core/roleplay-state.ts; edit the TypeScript source.
 import { keyOf, recordSha256, textOf } from './roleplay-data.js';
 import { publishedRecordSha256 } from './roleplay-input-state.js';
-import { eventsOf, canonicalAssistantByTurn, finalAssistantProse, isCompletedTurnEnd, readRoleplayActivity, surfaceEntries } from './roleplay-context.js';
+import { eventsOf, canonicalAssistantByTurn, finalAssistantProse, isCompletedTurnEnd, linkedPlayerMessages, readRoleplayActivity, surfaceEntries } from './roleplay-context.js';
 import { internalTaskSeqs } from './tavern-tasks.js';
 import { importActiveKey, activeOpeningSource } from './roleplay-import.js';
 import { provenImportPreludeAssistants } from './tavern-task-retirement.js';
 import { sdkWorldbookSnapshot, sdkWorldbookRead } from './roleplay-author-worldbook-data.js';
 import { encodeSnapshotRefs, encodeReaderContent, encodeCharacterLibrary } from './roleplay-author-browser-types.js';
+import { createSelectedHistoryReader } from '../memory/memory-history.js';
 // Project only after the full current packet is bound to its read/write owner.
 // Calls without an offer keep the complete Reader response.
 function readerPayload(display, offer) {
@@ -91,7 +92,30 @@ function createReaderTranscript(session, internal) {
             }
         } };
 }
-export function createRoleplayState({ ctx, T, inputState, awaitImportBarrier, ensureBranch, carryTruncationBoundary, buildForkLookupIndex, reconcileCanonicalPlayerVariants, statusRecoveredSessions, recoverStatusObligations, nativeBranchGroupsFor, nativePlayerGroupsFor, assistantMessageId, userForkContext, locatePlayerRecoveryTarget, failedForkMembership, isRecoverySourceMember, backfillRecoverySourceMember, importRecordKey, preparationRecordKey, tavernTasks, contextProjection, cloneContextWindow, contextWindowFor, selectedStatusRecord, selectedStatusGeneration, latestStatusEvent, importSummary, chatImportProjection, numericalState, taskArtifact, readerDisplay, readerDocument, readerBeauty, readerRenderHtml, readerReleasePhase, communityPresets, readInputDiagnostic, extensionFailures, deletedBranchMessageIdsFor, inheritedAssistantMessageIdsFor, normalizeDecisionRecord, userValues, svc, resolveRoleplaySession }) {
+/** Claim keeps the player input in the Native inbox. Before the first
+ * step a failed archive can be retried even when the task was already
+ * terminal, so no new child catalog was emitted. Only a visible, closed
+ * checkpoint after the interruption can tell the player to send again. */
+function interruptedArchive(session, events, start) {
+    const turn = events[start]?.data?.turn;
+    let failed = false, closed, ready = false;
+    for (let i = events.length - 1; i > start; i--) {
+        const { type, data } = events[i];
+        if (type === 'step/start' || type === 'user/message' && data?.source?.kind === 'user')
+            return;
+        if (type === 'compaction/end') {
+            if (data?.turn === turn && data?.error)
+                failed = true;
+            else if (!data?.error && !failed)
+                closed = data?.compactionId;
+        }
+        if (type === 'user/message' && closed && data?.source?.kind === 'compact-checkpoint'
+            && data.source.compactionId === closed && session.surface?.nodes?.includes(events[i].seq))
+            ready = true;
+    }
+    return failed ? { turnStartSeq: start, status: ready ? 'completed' : 'failed' } : undefined;
+}
+export function createRoleplayState({ ctx, T, inputState, archivedMessage, awaitImportBarrier, ensureBranch, carryTruncationBoundary, buildForkLookupIndex, reconcileCanonicalPlayerVariants, statusRecoveredSessions, recoverStatusObligations, nativeBranchGroupsFor, nativePlayerGroupsFor, assistantMessageId, userForkContext, locatePlayerRecoveryTarget, failedForkMembership, isRecoverySourceMember, backfillRecoverySourceMember, importRecordKey, preparationRecordKey, tavernTasks, contextProjection, cloneContextWindow, contextWindowFor, selectedStatusRecord, selectedStatusGeneration, latestStatusEvent, importSummary, chatImportProjection, numericalState, taskArtifact, readerDisplay, readerDocument, readerBeauty, readerRenderHtml, readerReleasePhase, communityPresets, readInputDiagnostic, extensionFailures, getMaintenanceJob, deletedBranchMessageIdsFor, normalizeDecisionRecord, userValues, svc, resolveRoleplaySession }) {
     const readAuthorRows = (sessionId) => {
         const cards = [], worldbookRows = [];
         let currentRules, settings;
@@ -144,16 +168,23 @@ export function createRoleplayState({ ctx, T, inputState, awaitImportBarrier, en
         if (!link)
             return activity;
         const diagnostic = readInputDiagnostic?.(session.id, link.refs);
-        if (diagnostic?.sourceKind !== 'story' || !['unknown', 'stopped'].includes(diagnostic.status))
+        if (diagnostic?.sourceKind !== 'story')
             return activity;
         const code = diagnostic.stop?.code;
-        const incompleteTurn = diagnostic.completedWorkRequired && diagnostic.status === 'unknown'
-            && (missingStory || activity.ending === 'error' && code === 'INPUT_COMPLETION_TURN_NOT_COMPLETED');
+        const memoryRefused = activity.inputRefusedBeforeStep && code === 'STORY_MEMORY_PREPARATION_FAILED';
+        const previousError = activity.failedBeforeStep && diagnostic.status === 'created';
+        const requiresFork = previousError && diagnostic.completedWorkRequired;
+        const archive = (memoryRefused || previousError && !requiresFork) && activity.turnStartSeq !== null
+            ? interruptedArchive(session, events, activity.turnStartSeq) : undefined;
+        if (!previousError && !['unknown', 'stopped'].includes(diagnostic.status))
+            return activity;
+        const incompleteTurn = requiresFork || diagnostic.completedWorkRequired && diagnostic.status === 'unknown'
+            && (missingStory || activity.inputRefusedAfterStep || activity.ending === 'error' && code === 'INPUT_COMPLETION_TURN_NOT_COMPLETED');
         if (missingStory && !incompleteTurn)
             return activity;
         const readerRequired = code === 'BROWSER_GENERATION_READER_REQUIRED';
         const presetRefusal = code === 'COMMUNITY_PRESET_STOP_UNSUPPORTED';
-        const inputFailure = activity.inputRefusedBeforeStep && code;
+        const inputFailure = previousError && !requiresFork ? 'INPUT_PREPARATION_FAILED' : activity.inputRefusedBeforeStep && code;
         const extension = code?.startsWith('TEMPLATE_') || code?.startsWith('LORE_') ? 'ejs'
             : code?.startsWith('SCHEMA_') || code?.startsWith('MVU_') ? 'mvu'
                 : code?.startsWith('RUBY_') ? 'ruby'
@@ -171,19 +202,22 @@ export function createRoleplayState({ ctx, T, inputState, awaitImportBarrier, en
         }
         // Only a captured provider rejection offers the channel-switch card.
         const providerFailure = activity.providerRoleRejection;
-        if (!readerRequired && !presetRefusal && !providerFailure && !incompleteTurn && !inputFailure)
+        if (!archive && !readerRequired && !presetRefusal && !providerFailure && !incompleteTurn && !inputFailure)
             return activity;
-        // These refs already belong to the current refused work. Read only their
-        // exact inbox insertions: a before-first-step refusal has no user/message.
-        const messages = link.refs.flatMap(ref => {
-            const inserted = events[ref.insertSeq]?.data?.inserted;
-            return inserted?.filter(message => message.id === ref.messageId && message.source?.kind === 'user') ?? [];
-        });
+        const messages = linkedPlayerMessages(events, link);
         const pendingPlayer = messages.length ? { messageId: messages.map(message => message.id).join(':'),
             text: messages.map(message => textOf(message.content)).filter(Boolean).join('\n\n'),
             attachmentCount: messages.reduce((total, message) => total + (message.content ?? [])
                 .filter(block => block.type === 'image' || block.type === 'file').length, 0),
             time: events[link.refs[0].insertSeq]?.time } : activity.pendingPlayer;
+        if (archive) {
+            const job = archive.status === 'failed' ? getMaintenanceJob?.(session.id) : undefined;
+            const retry = job?.kind === 'retry-archive' && job.atSeq === archive.turnStartSeq ? job : undefined;
+            const progress = retry?.state === 'running' ? { ...archive, status: 'running' }
+                : retry?.state === 'failed' ? { ...archive, error: '整理未完成，原输入已保留。可以重试或检查记忆设置。' } : archive;
+            return { ...activity, stage: 'paused', pendingPlayer,
+                inputFailure: { code: 'STORY_ARCHIVE_INTERRUPTED', requestDispatched: false, archive: progress } };
+        }
         if (readerRequired)
             return { ...activity, stage: 'paused', pendingPlayer, readerRequired: true };
         if (presetRefusal)
@@ -215,71 +249,92 @@ export function createRoleplayState({ ctx, T, inputState, awaitImportBarrier, en
             recoverStatusObligations(session, 'session-resume');
         }
         const branchGroupsByMessageId = await nativeBranchGroupsFor(session, forkLookup);
+        const { interruptedBranchLinks, inheritedAssistantMessageIds = [] } = forkLookup;
         const userActionsBySeq = await nativePlayerGroupsFor(session, branchGroupsByMessageId, forkLookup);
         const failedTurnRecoveryByTurn = {}, failedTurnBranchGroupByTurn = {}, assistantActionAnchorsByTurn = {};
         const internalMessages = internalTaskSeqs(session);
         const internalAssistantMessageIds = [];
-        const endedTurns = new Set();
+        const endedTurns = new Map();
         let canonicalByTurn = canonicalAssistantByTurn(session);
+        const events = eventsOf(session);
+        const activeOpening = inputState.captureClosedHistoricalFacts(session.id, 'state-opening', () => activeOpeningSource(T.branch, session.id)).data;
+        const importPrelude = provenImportPreludeAssistants(session, activeOpening);
+        const firstVisible = activeOpening ? surfaceEntries(session).find(entry => entry.kind === 'assistant' && !importPrelude.has(entry.seq)) : undefined;
+        const selected = createSelectedHistoryReader(events, session.surface?.nodes ?? [], seq => archivedMessage?.(session, seq));
+        let opening, emptyTurn;
+        let generated;
         const activeImport = T.branch.get(importActiveKey(session.id)) ?? null;
         const readerTranscript = internalMessages.size && !activeImport && !canonicalByTurn.size
             && session.header?.origin !== 'subagent' ? createReaderTranscript(session, internalMessages) : undefined;
-        for (const event of eventsOf(session)) {
+        for (const event of events) {
             readerTranscript?.observe(event);
-            if (event.type === 'assistant/message' && internalMessages.has(event.seq)) {
+            if (event.type === 'turn/start')
+                emptyTurn = Number(event.data?.turn);
+            if (event.type === 'user/message' && event.data?.source?.kind === 'user')
+                emptyTurn = undefined;
+            if (event.type === 'turn/end') {
+                endedTurns.set(Number(event.data?.turn), isCompletedTurnEnd(event));
+                emptyTurn = undefined;
+            }
+            if (event.type === 'opening/generated-receipt') {
+                generated = event.data;
+                if (opening && generated.requestedOutput.messageId === opening.messageId) {
+                    if (selected(generated.terminalOutput.eventRef.seq))
+                        opening.displayMessageId = generated.terminalOutput.messageId;
+                    else
+                        opening = undefined;
+                }
+            }
+            if (event.type !== 'assistant/message')
+                continue;
+            if (internalMessages.has(event.seq)) {
                 const id = assistantMessageId(event);
                 if (id)
                     internalAssistantMessageIds.push(id);
+                continue;
             }
-            if (event.type === 'turn/end')
-                endedTurns.add(Number(event.data?.turn));
+            // Earlier Chat turns remain browsable after a checkpoint replaces the
+            // model window. Navigation belongs to the requested output, not a later
+            // terminal message. Reuse the current group projection for generated IDs.
+            if (opening || !activeOpening || event.data?.interrupted || firstVisible && event.seq > firstVisible.seq
+                || !emptyTurn || event.data?.turn !== emptyTurn)
+                continue;
+            const messageId = assistantMessageId(event), source = event.data.message?.source;
+            if (!messageId)
+                continue;
+            if (source?.kind === 'programmatic' && source.schemaVersion === 1 && source.producer === 'dsh-nexttavern'
+                && source.origin === 'card-opening:' + activeOpening.importId && typeof source.operationId === 'string'
+                && source.operationId && selected(event.seq)) {
+                opening = { messageId, seq: event.seq, turn: emptyTurn };
+            }
+            else if (source?.kind === 'model') {
+                const pager = branchGroupsByMessageId[messageId];
+                if (!pager)
+                    continue;
+                const group = forkLookup.groups.find(group => group.groupId === pager.groupId && group.anchor?.openingOnly);
+                const original = group?.anchor.openingSource;
+                const owner = pager.members[pager.currentOrdinal - 1]?.sessionId;
+                if (original && owner && original.importId === activeOpening.importId && original.normalizedSha256 === activeOpening.normalizedSha256
+                    && original.transactionId === activeOpening.transactionId && group.members.some(member => !member.deleted
+                    && member.sessionId === owner && member.assistantMessageId === messageId && member.assistantSeq === event.seq))
+                    opening = { messageId, seq: event.seq, turn: emptyTurn, ...owner !== session.id ? { inheritedFrom: owner } : {} };
+            }
         }
-        for (const turn of endedTurns) {
+        for (const turn of endedTurns.keys()) {
             const canonical = canonicalByTurn.get(turn);
             const messageId = canonical && assistantMessageId(canonical);
             if (messageId)
                 assistantActionAnchorsByTurn[String(turn)] = { seq: Number(canonical.seq), messageId };
         }
-        const activeOpening = inputState.captureClosedHistoricalFacts(session.id, 'state-opening', () => activeOpeningSource(T.branch, session.id)).data;
-        const importPrelude = provenImportPreludeAssistants(session, activeOpening);
-        const firstStoryAssistant = surfaceEntries(session).find(entry => entry.kind === 'assistant'
-            && !importPrelude.has(entry.seq));
-        const openingEvent = firstStoryAssistant
-            ? eventsOf(session).find(event => event.type === 'assistant/message'
-                && Number(event.seq) === Number(firstStoryAssistant.seq)) : null;
-        const openingSource = openingEvent?.data?.message?.source;
-        const openingSeq = Number(openingEvent?.seq);
-        const openingMessageId = openingEvent ? assistantMessageId(openingEvent) : '';
-        const openingProjection = openingMessageId ? branchGroupsByMessageId[openingMessageId] : null;
-        const openingGroup = openingProjection?.groupId
-            ? T.branch.get(`fork-group-${openingProjection.groupId}`) : null;
-        const generatedOpening = openingSource?.kind === 'model' && openingGroup?.anchor?.openingOnly === true
-            && openingGroup.members?.some(member => !member.deleted && member.sessionId === session.id
-                && member.assistantMessageId === openingMessageId && Number(member.assistantSeq) === openingSeq);
-        const originalOpening = openingSource?.kind === 'programmatic' && openingSource.schemaVersion === 1
-            && openingSource.producer === 'dsh-nexttavern' && typeof openingSource.origin === 'string'
-            && /^card-opening:[a-zA-Z0-9_-]{1,64}$/.test(openingSource.origin)
-            && typeof openingSource.operationId === 'string' && !!openingSource.operationId;
-        const inheritedOpening = generatedOpening ? openingGroup?.anchor?.openingSource : undefined;
-        const openingSourceValid = !!activeOpening && (originalOpening
-            ? openingSource?.origin === `card-opening:${activeOpening.importId}`
-            : generatedOpening && inheritedOpening?.importId === activeOpening.importId
-                && inheritedOpening.normalizedSha256 === activeOpening.normalizedSha256
-                && inheritedOpening.transactionId === activeOpening.transactionId);
-        const openingTurn = Number(openingEvent?.data?.turn);
-        const openingTurnStart = eventsOf(session).findLast(event => event.type === 'turn/start'
-            && Number(event.seq) < openingSeq && Number(event.data?.turn) === openingTurn);
-        const programmaticOpeningActionAnchor = openingEvent && openingTurnStart
-            && Number.isSafeInteger(openingTurn) && openingTurn > 0
-            && (originalOpening || generatedOpening) && openingSourceValid
-            && !surfaceEntries(session).some(entry => entry.kind === 'assistant'
-                && Number(entry.seq) < openingSeq && !importPrelude.has(entry.seq))
-            && !eventsOf(session).some(event => event.type === 'user/message' && event.data?.source?.kind === 'user'
-                && Number(event.seq) > Number(openingTurnStart?.seq) && Number(event.seq) <= openingSeq)
-            && eventsOf(session).some(event => event.type === 'turn/end' && Number(event.data?.turn) === openingTurn
-                && event.data?.reason?.kind === 'completed')
-            && surfaceEntries(session).some(entry => Number(entry.seq) === openingSeq)
-            ? { messageId: openingMessageId, seq: openingSeq, turn: openingTurn } : null;
+        const programmaticOpeningActionAnchor = opening && endedTurns.get(opening.turn) ? opening : null;
+        // The preamble can remain on the surface after the final prose has
+        // entered a checkpoint. Keep its display address for Chat navigation.
+        // Native message edits may only target a current surface node.
+        if (programmaticOpeningActionAnchor && generated && generated.requestedOutput.messageId === programmaticOpeningActionAnchor.messageId) {
+            const key = String(programmaticOpeningActionAnchor.turn), { messageId, eventRef } = generated.terminalOutput;
+            if (assistantActionAnchorsByTurn[key]?.messageId !== messageId)
+                assistantActionAnchorsByTurn[key] = { messageId, seq: eventRef.seq, archived: true };
+        }
         const maintenanceTurns = new Set(), playerTurns = new Set();
         let activeTurn = null;
         for (const event of eventsOf(session)) {
@@ -290,7 +345,8 @@ export function createRoleplayState({ ctx, T, inputState, awaitImportBarrier, en
             if (event?.type === 'user/message' && event.data?.source?.kind === 'user' && Number.isSafeInteger(activeTurn)) {
                 playerTurns.add(activeTurn);
                 try {
-                    if (endedTurns.has(activeTurn) && !(canonicalByTurn ??= canonicalAssistantByTurn(session)).has(activeTurn)) {
+                    // Completed turns outside the window cannot be failed inputs.
+                    if (endedTurns.get(activeTurn) === false && !(canonicalByTurn ??= canonicalAssistantByTurn(session)).has(activeTurn)) {
                         const context = userForkContext(session, Number(event.seq));
                         const recovery = locatePlayerRecoveryTarget(session, Number(context.event.seq), context);
                         if (!recovery)
@@ -350,6 +406,11 @@ export function createRoleplayState({ ctx, T, inputState, awaitImportBarrier, en
             }
         }
         const numericalObservation = await numericalState?.(session.id) ?? null, userinfo = userValues(session.id), deletedBranchMessageIds = deletedBranchMessageIdsFor(session, forkLookup);
+        // A tombstone belongs to the requested branch address. Hide its separate
+        // terminal body too, but preserve valid child-local edits to inherited prose.
+        if (generated && generated.requestedOutput.messageId !== generated.terminalOutput.messageId
+            && deletedBranchMessageIds.includes(generated.requestedOutput.messageId))
+            deletedBranchMessageIds.push(generated.terminalOutput.messageId);
         // These projections share the observed Story cut before origin admission
         // yields. Their owners retain unavailable context as an explicit result.
         const { memory, directorNotes, displayContext, schemaStory } = contextProjection(session, numericalObservation, !deletedBranchMessageIds.length);
@@ -359,6 +420,8 @@ export function createRoleplayState({ ctx, T, inputState, awaitImportBarrier, en
             encoding: 'reader-native-beauty-source-v1', sessionId: session.id, rulesRecordSha256: recordVersions.rules,
             javascript: beautyJavascript }) : undefined;
         for (const anchor of Object.values(assistantActionAnchorsByTurn)) {
+            if (anchor.archived)
+                continue;
             const artifact = taskArtifact?.(session.id, anchor.seq);
             if (artifact)
                 anchor.taskArtifact = artifact;
@@ -406,12 +469,13 @@ export function createRoleplayState({ ctx, T, inputState, awaitImportBarrier, en
             userActionsBySeq,
             failedTurnRecoveryByTurn,
             failedTurnBranchGroupByTurn,
+            interruptedBranchLinks,
             assistantActionAnchorsByTurn,
             programmaticOpeningActionAnchor,
             internalAssistantMessageIds,
             internalMaintenanceTurns: [...maintenanceTurns].filter(turn => endedTurns.has(turn) && !playerTurns.has(turn) && !assistantActionAnchorsByTurn[String(turn)]),
             deletedBranchMessageIds,
-            inheritedAssistantMessageIds: inheritedAssistantMessageIdsFor(session, forkLookup),
+            inheritedAssistantMessageIds,
             // The append-only audit log can contain regenerated/deleted siblings.
             // Reader and memory consumers must address only these authoritative
             // nodes, which are exactly what the next model request sees.
@@ -505,5 +569,11 @@ export function createRoleplayState({ ctx, T, inputState, awaitImportBarrier, en
             const body = JSON.stringify({ ok: true, ...readActivity(session) });
             return new Response(body, { headers: { ...jsonHeaders, 'content-length': String(Buffer.byteLength(body)) } });
         } }), 'roleplay: lightweight activity and deferred player echo');
-    return { collectBranchRecords, recordVersionsFor, readRoleplayState };
+    function retryableArchiveTurn(session) {
+        const state = readActivity(session);
+        const archive = 'inputFailure' in state && state.inputFailure && 'archive' in state.inputFailure
+            ? state.inputFailure.archive : undefined;
+        return archive?.status === 'failed' ? archive.turnStartSeq : undefined;
+    }
+    return { collectBranchRecords, recordVersionsFor, readRoleplayState, retryableArchiveTurn };
 }
