@@ -4,13 +4,29 @@
 
 **公开发行仍为 0.3.0-rc.2。** 本页保留各阶段的实现、验收与兼容性记录。RC2 的当前安装与迁移说明见[项目首页](README.md)，发行页：[v0.3.0-rc.2](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)。
 
-**截至 2026-12-26 的开发状态。** 维护源码已对齐 DeepSeek Harness `0.3.0-rc.5`。NextTavern 仍只发行到 `0.3.0-rc.2`，其最低宿主为 `0.2.2-rc.5`。Windows x64 已验证隔离 Web 环境从公开 RC2 升级和读回，以及既有官方 Desktop 中的插件升级、激活和窗口启动。未测试新安装器或其他平台。公开 RC2 的依赖和发行记录保持不变。当前开发线的来源与修改见[第三方声明](NOTICE.md)。
+**截至 2026-12-27 的开发状态。** 维护源码已对齐 DeepSeek Harness `0.3.0-rc.5`。NextTavern 仍只发行到 `0.3.0-rc.2`，其最低宿主为 `0.2.2-rc.5`。Windows x64 已验证隔离 Web 环境从公开 RC2 升级和读回，以及既有官方 Desktop 中的插件升级、激活和窗口启动。未测试新安装器或其他平台。公开 RC2 的依赖和发行记录保持不变。当前开发线的来源与修改见[第三方声明](NOTICE.md)。
 
-**Development status as of 2026-12-26.** The maintained source is aligned with DeepSeek Harness `0.3.0-rc.5`. NextTavern remains published only at `0.3.0-rc.2`, which requires Harness `0.2.2-rc.5` or newer. On Windows x64 we upgraded an isolated Web profile from RC2 and checked the saved state. We also upgraded the plugin in an existing official Desktop installation and verified startup and plugin activation. New installers and other platforms remain untested.
+**Development status as of 2026-12-27.** The maintained source is aligned with DeepSeek Harness `0.3.0-rc.5`. NextTavern remains published only at `0.3.0-rc.2`, which requires Harness `0.2.2-rc.5` or newer. On Windows x64 we upgraded an isolated Web profile from RC2 and checked the saved state. We also upgraded the plugin in an existing official Desktop installation and verified startup and plugin activation. New installers and other platforms remain untested.
+
+**12 月 27 日长对话测试（开发版）。** 正文请求已移除日常办公及桌面控制工具，宿主的技能目录仍有简短说明。轮后决策可以引用同一条剧情里已验证的导演笔记，只补充新增部分。七张卡配合五份社区预设，在隔离 Web 环境中用 DeepSeek Flash 完成 52 个玩家回合。按服务端返回的输入 token 加权，53 笔正文请求命中 73.83%。一张卡连续 13 轮达到 96.02%。作者把动态世界书放在历史之前时，几个数值的变化就可能让后面的长段历史无法复用，实际效果取决于卡片与预设。
+
+剧情归档后可以从「加载更早」查看原文。已经移出编辑窗口的消息只读，仍可切换版本或重新生成。遇到准备失败时，请先查看输入旁的恢复选项。切换世界线后，确认模型、预设和输入再手动发送。
+
+在主线问完诊断后，玩家的问题和助手回答仍可用于追问。下一轮不再重复发送已用于答复的自诊断技能全文和诊断结果。执行失败、尚未回复的过程和其他技能按原有规则保留。
+
+**Long conversations, December 27 (development builds).** Story requests omit desktop controls and routine work tools. The host can still include short skill descriptions. Follow-up decisions refer to verified director notes already in the selected history and send only the added text when possible. Seven cards and five presets completed 52 player turns on DeepSeek Flash in isolated Web profiles. Across 53 story requests, the provider reported cache reads for 73.83% of input tokens. One card reached 96.02% across 13 consecutive turns. Changes to dynamic world information placed before the conversation can cut reuse even when only a few values change.
+
+After compaction, use Load earlier to read archived messages. Messages outside the editable window are read-only. You can still switch versions or regenerate. If preparation fails, use the recovery controls beside the input. After switching branches, check the model, preset and draft before sending manually.
+
+After a completed diagnostic exchange in the main chat, the next request keeps the question and answer. It omits the full diagnostic guide and the successful read-only tool results used for that answer. Other skills, failures and unfinished exchanges retain their existing history.
 
 **未发布的社区预设更新。** 导入原文、库中版本和当前副本可以分别查看和导出。应用预设与启用采样分开选择。可在面板核对当前分支上一次剧情请求的条目和准备参数。独立正则的写入规则也会影响持久正文和数值提取。用五份原档的受控响应核对了连续请求、重生成、切换和导出。详见[作者手册](COMMUNITY-PRESETS.md)。
 
 **Unreleased preset changes.** The imported file, library version and active copy have separate exports. Applying a preset and enabling its sampling settings are independent choices. The panel shows the selected branch’s most recent story request. Standalone source regexes can change saved replies and numerical updates. Controlled tests covered five presets across consecutive turns, regeneration, switching and export. See the [author guide](COMMUNITY-PRESETS.md).
+
+**排障和恢复（开发版）。** 需要核对预设时，可以把酒馆侧聊的权限设为「只读」，再问“上轮正文用了哪些预设参数，实际读了多少缓存？” 侧聊会区分当前配置、上一次准备的正文请求和已有的用量记录。只有准备记录时，无法确认服务端是否收到了请求。若正文已保存、整个作者页面启动失败，可在当前故障弹窗中手动重新加载该页。重载会再次运行作者脚本。
+
+**Troubleshooting and recovery (development build).** Set side chat to read-only and ask which preset settings were prepared for the last story reply and how many input tokens came from cache. The current selection, prepared request and recorded usage are separate. Preparation alone cannot confirm delivery to the provider. If a saved reply has an author page that failed to start, the live error dialog can offer a manual reload. This runs the page scripts again.
 
 **12 月 25–26 日桌面与网页实测（开发版）。** 在 Windows x64 桌面端，用五份预设搭配九张原卡，每张完成三轮对话、重生成和双向切换。一张卡的第一轮使用 GLM，其余使用 DeepSeek Flash。随后在隔离 Web 环境用 DeepSeek Flash 完成两轮复测。最近一轮核对了 36 份选定正文和 54 次作者页面或状态栏显示，还用鼠标完成了重型前端卡的建角。
 
