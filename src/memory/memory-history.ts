@@ -106,6 +106,8 @@ export function importManagementInputs(session: StorySession, evidence = eventsO
     if (event.type === 'turn/end') turn = null
   }
   for(const turn of activity.turns)exportTurns.add(turn)
+  // Imported prose can only exempt an assistant from a whole-turn exclusion.
+  if (!exportTurns.size) return management
   const resumed=importedStoryProjection(evidence,surfaceSeqsOf(session)).prose
   for(const event of evidence) {
     if(event.type==='assistant/message'&&!resumed.has(event.seq)&&exportTurns.has(Number(event.data?.turn)))management.add(event.seq)
@@ -159,44 +161,55 @@ function afterStoryProofs(session: StorySession, visible = new Set(surfaceSeqsOf
 }
 
 export function canonicalAssistantSeqsOf(session: StorySession, seqs = surfaceSeqsOf(session), evidence = eventsOf(session)) {
+  return assistantSelection(session, seqs, evidence).canonical
+}
+
+function assistantSelection(session: StorySession, seqs: readonly number[], evidence: readonly StoryEvent[]) {
   const visible = new Set(seqs)
   const internal = new Set<number>()
+  const completed = new Set<number>(), failed = new Set<number>()
   let inTask=false
   for(const event of evidence) {
     if(event?.type==='turn/start'||event?.type==='turn/end')inTask=false
+    if (event?.type === 'turn/end') {
+      const turns = isCompletedTurnEnd(event) ? completed : failed
+      turns.add(Number(event.data?.turn))
+    }
     if(event?.type==='user/message'&&event.data?.source?.kind==='roleplay-tasks'&&event.data?.source?.form==='phase')inTask=event.data.source.stage!=='story'
     if(inTask&&event?.type==='assistant/message')internal.add(event.seq)
   }
-  const completedTurns = new Set(evidence
-    .filter(isCompletedTurnEnd)
-    .map((event) => Number(event.data?.turn)))
   const afterStory = afterStoryProofs(session, visible, evidence)
   const lastByTurn = new Map<number, number>()
   for (const original of evidence) {
+    if (original.type !== 'assistant/message' || !visible.has(original.seq) ||
+      internal.has(original.seq) || original.data?.interrupted === true) continue
     const event = projectStoryEvent(session, original)
-    if (event?.type !== 'assistant/message' ||
-      !visible.has(Number(event.seq)) ||
-      internal.has(event.seq) ||
-      event.data?.interrupted === true ||
-      !textOf(contentOfEvent(event)).trim()) continue
+    if (!textOf(contentOfEvent(event)).trim()) continue
     const turn = Number(event.data?.turn)
     if (afterStory.committed.has(Number(event.seq))) lastByTurn.set(turn, Number(event.seq))
     // A durable after-story proof chooses the exact visible body. Never let
     // earlier tool commentary (or any other same-turn assistant output) become
     // a second canonical response merely because the enclosing turn completed.
     else if (afterStory.turns.has(turn)) continue
-    else if (Number.isFinite(turn) && completedTurns.has(turn)) lastByTurn.set(turn, Number(event.seq))
+    else if (Number.isFinite(turn) && completed.has(turn)) lastByTurn.set(turn, Number(event.seq))
   }
-  return new Set(lastByTurn.values())
+  return { canonical: new Set(lastByTurn.values()), completed, failed, proved: afterStory.turns }
 }
 
 /** Restore only archived plot on the selected surface, never edited/deleted alternatives. */
-const selectedStoryCache = new WeakMap<StorySession, {
-  log: readonly StoryEvent[]; id: string; surfaceKey: string; generation: number; rows: readonly Readonly<StoryRow>[]
-}>()
-const selectedChatCache = new WeakMap<StorySession, {
-  log: readonly StoryEvent[]; id: string; surfaceKey: string; generation: number; rows: readonly Readonly<StoryRow>[]
-}>()
+interface RetrievalInput {
+  readonly precedingStories: number
+  readonly row: Readonly<StoryRow>
+}
+interface SelectedHistory {
+  rows: readonly Readonly<StoryRow>[]
+  retrievalInputs: readonly RetrievalInput[]
+}
+interface CachedHistory {
+  log: readonly StoryEvent[]; id: string; surfaceKey: string; generation: number; history: SelectedHistory
+}
+const selectedStoryCache = new WeakMap<StorySession, CachedHistory>()
+const selectedChatCache = new WeakMap<StorySession, CachedHistory>()
 type StorySourceRow = Pick<StoryRow, 'seq' | 'role' | 'text'>
 const ownedStoryRows = new WeakSet<StorySourceRow>()
 const storySourceKeys = new WeakMap<StorySourceRow, string>()
@@ -212,23 +225,28 @@ function immutableStoryValue(value: unknown): boolean {
 function expandSelectedHistorySeqs(surface:readonly number[],eventAt:(seq:number)=>StoryEvent|undefined,
   ended:ReadonlySet<string>,summaries:ReadonlyMap<string,StoryEvent>):number[] {
   const expanded:number[]=[],visited=new Set<number>()
-  function expand(seq:unknown,depth=0):void {
-    if(typeof seq!=='number'||durableSeq(seq)===null||visited.has(seq)||depth>256)return
-    visited.add(seq)
-    const event=eventAt(seq)
-    if(!event||Number(event.seq)!==seq)return
-    if(!isCompactedStoryEvent(event)){expanded.push(seq);return}
-    if(event.data?.source?.kind==='roleplay-context-window') {
-      for(const source of Array.isArray(event.sourceEventSeqs)?event.sourceEventSeqs:[])expand(source,depth+1)
-      return
+  // A hard window can contain its predecessor. Walk the selected receipts
+  // in order without a recursion limit that loses the oldest playable turns.
+  const pending:unknown[]=[]
+  for(const head of surface) {
+    pending.push(head)
+    while(pending.length) {
+      const seq=pending.pop()
+      if(typeof seq!=='number'||durableSeq(seq)===null||visited.has(seq))continue
+      visited.add(seq)
+      const event=eventAt(seq)
+      if(!event||event.seq!==seq)continue
+      if(!isCompactedStoryEvent(event)){expanded.push(seq);continue}
+      let sources=event.sourceEventSeqs
+      if(event.data?.source?.kind!=='roleplay-context-window') {
+        const id=String(event.data?.source?.compactionId??''),summary=summaries.get(id)
+        if(!id||!ended.has(id)||!summary||summary.seq>=seq)continue
+        sources=summary.data?.shadowedSeqs
+        if(!Array.isArray(sources)||sources.some(source=>durableSeq(source)===null||source>=seq))continue
+      }
+      if(Array.isArray(sources))for(let i=sources.length-1;i>=0;i--)pending.push(sources[i])
     }
-    const id=String(event.data?.source?.compactionId??''),summary=summaries.get(id)
-    if(!id||!ended.has(id)||!summary||summary.seq>=seq)return
-    const archived=summary.data?.shadowedSeqs
-    if(!Array.isArray(archived)||archived.some(source=>durableSeq(source)===null||source>=seq))return
-    for(const source of archived)expand(source,depth+1)
   }
-  for(const seq of surface)expand(seq)
   return expanded
 }
 function selectedSequences(log:readonly StoryEvent[],surface:readonly number[],evidence=log) {
@@ -345,7 +363,7 @@ export function createSelectedCanonicalChatCursor(options:{
   const adaptation=createManagementActivityCursor(),importSelection=createImportedStorySelectionIndex(eventAt)
   type Segment={events:StoryEvent[];cursor:ReturnType<typeof createImportedStorySelectionCursor>;processed:number}
   const makeSegment=():Segment=>({events:[],cursor:createImportedStorySelectionCursor(importSelection.visible,importSelection.selected),processed:-1})
-  let segment=makeSegment(),expanded:number[]=[]
+  let segment=makeSegment(),expanded:number[]=[],lastArchive=-1
   const segments=new Map<number,Segment>(),resumed=new Set<number>(),turnAt=new Map<number,number|null>(),
     originalTurns=new Map<number,number|null>(),
     inputs=new Map<number,number>(),inputTurns=new Map<number,number>(),bannedUsers=new Set<number>(),exports=new Set<number|null>(),
@@ -466,6 +484,20 @@ export function createSelectedCanonicalChatCursor(options:{
     root=chatSplice(root,prefix,old.length-prefix-suffix,target.slice(prefix,target.length-suffix))
     indices.clear();for(const [index,item]of target.entries())indices.set(item.row.seq,index)
   }
+  function replaceContextNode(row: StoryEvent, removed: readonly number[]) {
+    if (removed.length !== 1 || !isContextOnlyMessage(row)) return false
+    const prior = removed[0]!
+    // Only later nodes are known to have no second path through an archive.
+    // Receipt ancestry and management changes have already been processed.
+    if (prior <= lastArchive || !isContextOnlyMessage(eventAt(prior)!)) return false
+    const index = order.get(prior)!
+    expanded[index] = row.seq
+    order.delete(prior)
+    order.set(row.seq, index)
+    selected.delete(prior)
+    selected.add(row.seq)
+    return true
+  }
   function advance(event:SessionEvent,transition:SurfaceCursorTransition|undefined) {
     const row=event as unknown as StoryEvent,type=row.type,dirtyTurns=new Set<number|null>(),dirty=new Set<number>()
     if(type==='turn/start'){currentTurn=Number(row.data?.turn);internal=false;segment=makeSegment()}
@@ -533,8 +565,10 @@ export function createSelectedCanonicalChatCursor(options:{
     // inside an archive, so a new head cannot shift or rebuild every chat row.
     const systemOnlyReplacement=transition?.kind==='replace'&&type==='system/message'
       &&transition.removed.every(seq=>eventAt(seq)?.type==='system/message')
-    let positional=transition?.kind==='replace'&&!systemOnlyReplacement
-      ||transition?.kind==='append'&&isCompactedStoryEvent(row)
+    const archive = isCompactedStoryEvent(row)
+    if (archive) lastArchive = row.seq
+    let positional=transition?.kind==='replace'&&!systemOnlyReplacement&&!replaceContextNode(row,removed)
+      ||transition?.kind==='append'&&archive
     if(type==='compaction/summary'){summaries.set(String(row.data?.compactionId??''),row);positional=true}
     if(type==='compaction/end'&&!row.data?.error){endedCompactions.add(String(row.data?.compactionId??''));positional=true}
     if(positional) {
@@ -608,7 +642,7 @@ export function createSelectedCanonicalChatCursor(options:{
   }
 }
 
-function selectedCanonicalHistory(session: StorySession,includeOpenUsers:boolean):readonly Readonly<StoryRow>[] {
+function selectedCanonicalHistory(session: StorySession, includeOpenUsers: boolean): SelectedHistory {
   const log = eventsOf(session)
   const surface = surfaceSeqsOf(session), surfaceKey = surface.join(',')
   const generation = messageViewGeneration(session)
@@ -617,70 +651,82 @@ function selectedCanonicalHistory(session: StorySession,includeOpenUsers:boolean
   const cache=includeOpenUsers?selectedChatCache:selectedStoryCache
   const cached = cache.get(session)
   if (generation !== null && cached?.generation === generation && cached.log === log &&
-    cached.id === session.id && cached.surfaceKey === surfaceKey) return cached.rows
+    cached.id === session.id && cached.surfaceKey === surfaceKey) return cached.history
   // Token chunks contribute only immutable type/seq, not their payload. Story
   // evidence payloads must also be deeply immutable, including legacy callers.
   let cacheable = generation !== null && Object.isFrozen(log)
   const evidence: StoryEvent[] = []
-  const turnBySeq = new Map<number, number | null>()
-  const researchClosures = new Set<string>(), researchStarts = new Set<string>()
+  const turnBySeq = new Map<number, number>()
+  const researchCalls = new Set<string>()
   let turn: number | null = null
   // Scan token-heavy history once; keep full seq addressing for replacement
   // provenance while subsequent evidence passes visit only relevant events.
   for (const event of log) {
     const type = event?.type
-    const nativeCallId=event?.data?.callId??event?.data?.id
-    if(type==='tool/call'&&['rp_source_begin','rp_source_library'].includes(event.data?.name??'')&&typeof nativeCallId==='string')researchStarts.add(nativeCallId)
-    if(type==='tool/call'&&['rp_source_close','rp_commit_card','rp_card_import_begin'].includes(event.data?.name??'')&&typeof nativeCallId==='string')researchClosures.add(nativeCallId)
-    const callId=(event?.data?.message as {source?:{callId?:string}}|undefined)?.source?.callId
-    const relevant = storyDataTypes.has(type)||(type==='tool/result'&&!!callId&&(researchStarts.has(callId)||researchClosures.has(callId)))
+    if (cacheable && !Object.isFrozen(event)) cacheable = false
+    if (type === 'assistant/chunk') continue
+    if (type === 'tool/call') {
+      const id = event.data?.callId ?? event.data?.id
+      if (typeof id === 'string' && ['rp_source_begin', 'rp_source_library', 'rp_source_close',
+        'rp_commit_card', 'rp_card_import_begin'].includes(event.data?.name ?? '')) researchCalls.add(id)
+    }
+    const callId = type === 'tool/result' ? (event.data?.message as {source?:{callId?:string}}|undefined)?.source?.callId : undefined
+    const relevant = storyDataTypes.has(type) || (!!callId && researchCalls.has(callId))
     if (relevant) evidence.push(event)
-    if (cacheable && (!Object.isFrozen(event) || (relevant && !immutableStoryValue(event)))) cacheable = false
+    if (cacheable && relevant && !immutableStoryValue(event)) cacheable = false
     if (type === 'turn/start') turn = Number(event.data?.turn)
-    if (event) turnBySeq.set(event.seq, turn)
+    if (event && turn !== null && !Number.isSafeInteger(event.data?.turn)) turnBySeq.set(event.seq, turn)
     if (type === 'turn/end') turn = null
   }
   const management = importManagementInputs(session, evidence)
-  const expanded = expandedHistorySeqs(session, evidence)
-  const canonical = canonicalAssistantSeqsOf(session, expanded, evidence)
-  const completed = new Set(evidence.filter(isCompletedTurnEnd).map((event) => Number(event.data?.turn)))
-  const afterStory = afterStoryProofs(session, new Set(expanded), evidence)
-  const originalTurn = (event: StoryEvent | null | undefined, seen = new Set<number>()): number | null => {
-    if (!event || seen.has(event.seq)) return null
-    seen.add(event.seq)
+  const expanded = selectedSequences(log, surface, evidence)
+  const { canonical, completed, failed, proved } = assistantSelection(session, expanded, evidence)
+  const originalTurn = (event: StoryEvent | undefined, seen?: Set<number>): number | null => {
+    if (!event) return null
     const direct = Number.isSafeInteger(event.data?.turn) ? Number(event.data?.turn) : turnBySeq.get(event.seq)
-    if (direct !== null && direct !== undefined) return direct
-    if (typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') return originalTurn(log[event.surfaceOp.startSeq], seen)
+    if (direct !== undefined) return direct
+    if (typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') {
+      if (seen?.has(event.seq)) return null
+      return originalTurn(log[event.surfaceOp.startSeq], (seen ?? new Set<number>()).add(event.seq))
+    }
     return null
   }
-  const rows: StoryRow[] = expanded.map((seq) => {
-    const event = log[seq]
-    return event ? projectStoryEvent(session, event) : undefined
-  }).filter((event): event is StoryEvent => {
-    if (!isStoryEvent(event, canonical, management)) return false
+  const rows: StoryRow[] = [], retrievalInputs: RetrievalInput[] = []
+  let visible: Set<number> | undefined
+  for (const seq of expanded) {
+    const event = log[seq]!
+    if (management.has(seq)) continue
+    const user = event.type === 'user/message' && event.data?.source?.kind === 'user'
+    if (!user && !canonical.has(seq)) continue
     const turn = originalTurn(event)
-    if(turn===null)return includeOpenUsers&&event.type==='user/message'
-      &&event.data?.source?.authorPublication?.messageData!==undefined
-    return completed.has(turn) || afterStory.turns.has(turn)
-      ||includeOpenUsers&&event.type==='user/message'
-  }).map((event) => ({
-    id: `${session.id}:${event.seq}`,
-    seq: event.seq,
-    turn: originalTurn(event),
-    role: event.type === 'user/message' ? 'user' : 'assistant',
-    messageId: event.data?.message?.id ?? event.data?.id ?? null,
-    text: textOf(contentOfEvent(event)),
-    time: event.time ?? null,
-  }))
-  const snapshot = Object.freeze(rows.map(row => {
-    const owned = Object.freeze(row)
-    ownedStoryRows.add(owned)
-    return owned
-  }))
+    const accepted = turn === null
+      ? includeOpenUsers && user && event.data?.source?.authorPublication?.messageData !== undefined
+      : completed.has(turn) || proved.has(turn) || (includeOpenUsers && user)
+    const text = textOf(contentOfEvent(projectStoryEvent(session, event)))
+    const story = accepted && text.trim().length > 0
+    // Retrieval also accepts visible player inputs from ended failures and
+    // non-story content blocks such as input_text. Never expand a failed
+    // input from an archive or include it in the evidence for notes.
+    if (!story && (includeOpenUsers || !user || turn === null || (!failed.has(turn) && !completed.has(turn))
+      || !(visible ??= new Set(surface)).has(seq))) continue
+    const row: StoryRow = Object.freeze({
+      id: `${session.id}:${seq}`, seq, turn, role: user ? 'user' : 'assistant',
+      messageId: event.data?.message?.id ?? event.data?.id ?? null, text, time: event.time ?? null,
+    })
+    if (story) {
+      ownedStoryRows.add(row)
+      rows.push(row)
+    } else {
+      // Only expansion knows where an archived row or a later replacement
+      // belongs. Keep this position separate from the evidence for notes.
+      retrievalInputs.push(Object.freeze({precedingStories: rows.length, row}))
+    }
+  }
+  const history = Object.freeze({ rows: Object.freeze(rows), retrievalInputs: Object.freeze(retrievalInputs) })
   if (cacheable && generation !== null) cache.set(session, {
-    log, id: session.id, surfaceKey, generation, rows: snapshot,
+    log, id: session.id, surfaceKey, generation, history,
   })
-  return snapshot
+  return history
 }
 export function selectedStoryHistory(session:StorySession):StoryRow[] {
   return selectedStoryHistorySnapshot(session).map(row => ({...row}))
@@ -688,14 +734,17 @@ export function selectedStoryHistory(session:StorySession):StoryRow[] {
 /** The history owner retains this immutable view until its actual log,
  * selection or projection changes. Export readers can reuse its text index. */
 export function selectedStoryHistorySnapshot(session:StorySession):readonly Readonly<StoryRow>[] {
-  return selectedCanonicalHistory(session,false)
+  return selectedCanonicalHistory(session,false).rows
+}
+export function selectedRetrievalHistory(session: StorySession): SelectedHistory {
+  return selectedCanonicalHistory(session, false)
 }
 /** Full logical selected chat: canonical completed prose plus still selected
  * real player inputs from open/failed turns. Compaction expands proven source
  * events; tool commentary, management and alternative/deleted replies remain
  * governed by the same owner policy used for the original story history. */
 export function selectedCanonicalChatHistory(session:StorySession):StoryRow[] {
-  return selectedCanonicalHistory(session,true).map(row => ({...row}))
+  return selectedCanonicalHistory(session,true).rows.map(row => ({...row}))
 }
 
 function queryHistoryRows(session: StorySession, scope?: string): readonly HistoryRow[] {
@@ -841,6 +890,14 @@ export function directorNotesForBranch(value: unknown, session: StorySession, en
     }
   }
   return notes?{...notes,pendingEntries:entries.length-notes.sourceKeys.length}:null
+}
+
+/** Context anchors do not add history. Phase markers can establish a
+ * completed response, and an archive can change the selected sequence. */
+export function isContextOnlyMessage(event: StoryEvent) {
+  const source = event.data?.source
+  return event.type === 'user/message' && source?.kind !== 'user' && !isCompactedStoryEvent(event)
+    && !(source?.kind === 'roleplay-tasks' && source.form === 'phase')
 }
 
 export function isCompactedStoryEvent(event: StoryEvent | null | undefined) {

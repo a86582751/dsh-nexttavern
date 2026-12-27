@@ -1,6 +1,6 @@
 // Generated from runtime/alpha3/src/memory/memory-story-text.ts; edit the TypeScript source.
 import { createHash } from 'node:crypto';
-import { selectedStoryHistorySnapshot, historySourceKeys, queryStoryHistory, readStoryHistory, StoryHistoryEntryUnavailable, importManagementInputs } from './memory-history.js';
+import { selectedStoryHistorySnapshot, historySourceKeys, queryStoryHistory, readStoryHistory, StoryHistoryEntryUnavailable, selectedRetrievalHistory } from './memory-history.js';
 import { projectStoryEvent } from '../core/roleplay-message-view.js';
 import { storyProseOmissions } from '../core/roleplay-reader-narrative-display.js';
 import { sessionEvents, sessionHistoryCut } from '../core/session-history.js';
@@ -67,8 +67,6 @@ const rowLowerText = new WeakMap();
 const sourceFingerprints = new WeakMap();
 const hash = (text) => createHash('sha256').update(text).digest('hex');
 function ownRetrievalRow(row) {
-    if (ownedRetrievalRows.has(row))
-        return row;
     const owned = Object.freeze({ ...row, spans: Object.freeze(row.spans.map(span => Object.freeze(span))) });
     ownedRetrievalRows.add(owned);
     return owned;
@@ -283,65 +281,47 @@ export function selectedRetrievalRows(session, captureStoryText) {
 /** The story owner checks the actual log/selection/projection (including its
  * live getter) before this derived view can reuse cleaned text and offsets. */
 export function selectedRetrievalRowsSnapshot(session, captureStoryText) {
-    const history = selectedStoryHistorySnapshot(session), events = sessionEvents(session);
+    const { rows: history, retrievalInputs } = selectedRetrievalHistory(session);
+    const events = sessionEvents(session);
     const cached = retrievalSnapshots.get(session);
     const storyText = captureMemoryStoryText(session, captureStoryText, cached?.storyText);
     if (cached?.history === history && cached.events === events && cached.id === session.id
         && cached.storyText.capture === storyText.capture)
         return cached.rows;
     const bySeq = new Map();
-    const project = (row, source) => {
+    const merged = [];
+    const append = (row) => {
+        const source = rawTextFor(session, row, events[row.seq] ?? null);
+        if (!source.raw)
+            return;
+        source.raw = storyText.text(row.seq, source.raw);
         const prior = cached?.bySeq.get(row.seq), protocol = storyText.capture?.protocolAt?.(row.seq);
         if (prior?.raw === source.raw && prior.protocol === protocol && prior.unresolved === source.unresolved
             && prior.row.id === row.id && prior.row.turn === row.turn && prior.row.role === row.role
             && prior.row.messageId === row.messageId && prior.row.time === row.time) {
             bySeq.set(row.seq, prior);
-            return [prior.row];
+            merged.push(prior.row);
+            return;
         }
         const cleaned = cleanStoryText(source.raw, row.role, protocol);
         if (!cleaned.text)
-            return [];
+            return;
         const effective = ownRetrievalRow({ ...row, text: cleaned.text, rawText: source.raw,
             spans: cleaned.spans, unresolved: source.unresolved || cleaned.unresolved });
         bySeq.set(row.seq, { ...source, protocol, row: effective });
-        return [effective];
+        merged.push(effective);
     };
-    const selected = history.flatMap(row => {
-        const source = rawTextFor(session, row, events[row.seq] ?? null);
-        if (!source.raw)
-            return [];
-        source.raw = storyText.text(row.seq, source.raw);
-        return project(row, source);
-    });
-    const endedTurns = new Set(events.filter(event => event?.type === 'turn/end').map(event => Number(event.data?.turn)));
-    const management = importManagementInputs(session, events);
-    const visible = Array.from(session?.surface?.nodes ?? []).filter(value => Number.isSafeInteger(value)).map(Number);
-    const visibleIndex = new Map(visible.map((seq, index) => [seq, index]));
-    const known = new Set(selected.map(row => row.seq));
-    const extra = events.filter(event => event?.type === 'user/message' && event.data?.source?.kind === 'user'
-        && !known.has(event.seq) && !management.has(event.seq) && endedTurns.has(Number(event.data?.turn))
-        && visibleIndex.has(event.seq)).flatMap(event => {
-        const row = { id: `${session.id}:${event.seq}`, seq: event.seq, turn: Number(event.data?.turn), role: 'user',
-            messageId: event.data?.id ?? null, text: '', time: event.time ?? null };
-        const source = rawTextFor(session, row, event);
-        if (!source.raw)
-            return [];
-        return project(row, source);
-    });
-    extra.sort((left, right) => visibleIndex.get(left.seq) - visibleIndex.get(right.seq));
-    const merged = [];
+    // Positions count selected rows before cleaning, even if markup removal
+    // leaves a preceding row without searchable text.
     let cursor = 0;
-    // Keep the selected story's logical order, including expanded compacted rows
-    // absent from the surface. Each extra still precedes its first greater rank.
-    for (const row of selected) {
-        const at = visibleIndex.get(row.seq) ?? Number.POSITIVE_INFINITY;
-        while (cursor < extra.length && visibleIndex.get(extra[cursor].seq) < at)
-            merged.push(extra[cursor++]);
-        merged.push(row);
+    for (const input of retrievalInputs) {
+        while (cursor < input.precedingStories)
+            append(history[cursor++]);
+        append(input.row);
     }
-    while (cursor < extra.length)
-        merged.push(extra[cursor++]);
-    const rows = Object.freeze(merged.map(ownRetrievalRow));
+    while (cursor < history.length)
+        append(history[cursor++]);
+    const rows = Object.freeze(merged);
     ownedRetrievalSnapshots.add(rows);
     retrievalSnapshots.set(session, { events, history, id: session.id, rows, bySeq, storyText });
     return rows;
@@ -378,30 +358,113 @@ function bounds(value, fallback, max) {
     const n = Number(value);
     return Number.isFinite(n) ? Math.max(1, Math.min(max, Math.floor(n))) : fallback;
 }
-function sourceOffset(row, index) { return projectedSourceOffset(row, index); }
-function publicRow(row, text, spans, textOffset, truncated = undefined) {
-    return { id: row.id, seq: row.seq, turn: row.turn, role: row.role, messageId: row.messageId, text, time: row.time, textOffset, ...(truncated === undefined ? {} : { truncated }) };
+function publicRow(row, text, offset, truncated) {
+    return { id: row.id, seq: row.seq, turn: row.turn, role: row.role, messageId: row.messageId, text, time: row.time,
+        textOffset: projectedSourceOffset(row, offset), ...(truncated === undefined ? {} : { truncated }) };
 }
-export function queryRetrievalRows(rows, sessionId, options = {}) {
-    const limit = bounds(options.limit, 12, 100), budget = Math.max(256, Math.min(60000, Number(options.maxChars) || 12000));
-    const before = Number.isSafeInteger(options.beforeSeq) ? Number(options.beforeSeq) : null;
-    const end = before === null ? rows.length : rows.findIndex(row => row.seq === before);
+export function retrievalEnd(rows, beforeSeq) {
+    if (!Number.isSafeInteger(beforeSeq))
+        return rows.length;
+    const end = rows.findIndex(row => row.seq === beforeSeq);
     if (end < 0)
         throw new Error('历史游标不属于当前选中分支');
-    const terms = String(options.query ?? '').trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-    const candidates = rows.slice(0, end).filter(row => terms.every(term => lowerText(row).includes(term)));
-    const found = [];
-    let used = 0;
-    for (let n = candidates.length - 1; n >= 0 && found.length < limit && used < budget; n -= 1) {
-        const row = candidates[n], first = terms.length ? Math.max(0, lowerText(row).indexOf(terms[0]) - 240) : 0;
-        const count = Math.min(row.text.length - first, budget - used), last = first + count;
-        const item = publicRow(row, row.text.slice(first, last), row.spans, sourceOffset(row, first), first > 0 || last < row.text.length);
-        found.push(item);
-        used += count;
+    return end;
+}
+function keywordMatches(rows, end, query, limit, countAll) {
+    const terms = String(query ?? '').trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const matches = [];
+    const first = terms[0];
+    let count = 0;
+    for (let index = end - 1; index >= 0; index--) {
+        const text = first ? lowerText(rows[index]) : '';
+        const position = first ? text.indexOf(first) : 0;
+        if (position < 0 || !terms.every((term, i) => i === 0 || text.includes(term)))
+            continue;
+        count++;
+        if (matches.length < limit)
+            matches.push({ index, position });
+        if (matches.length === limit && (!first || !countAll))
+            break;
     }
-    found.reverse();
-    return { sessionId, totalEntries: rows.length, matchedEntries: candidates.length, entries: found,
-        nextBeforeSeq: candidates.length > found.length ? found[0]?.seq ?? null : null };
+    return { matches, count: first ? count : end, termLength: first?.length ?? 0 };
+}
+function excerpt(row, offset, budget) {
+    const text = row.text.slice(offset, offset + budget);
+    return publicRow(row, text, offset, offset > 0 || text.length < row.text.length);
+}
+// Coordinates stay in the cleaned text until the final excerpt is selected.
+// A short final page should still contain the match, not just its lead-in.
+function keywordStart(position, termLength, budget) {
+    return Math.max(0, position - Math.min(240, Math.max(0, Math.floor((budget - termLength) / 2))));
+}
+export function queryRetrievalRows(rows, sessionId, options = {}) {
+    const limit = bounds(options.limit, 12, 100);
+    let budget = Math.max(256, Math.min(60000, Number(options.maxChars) || 12000));
+    const end = retrievalEnd(rows, options.beforeSeq);
+    const { matches, count, termLength } = keywordMatches(rows, end, options.query, limit, true);
+    const entries = [];
+    for (const { index, position } of matches) {
+        if (budget <= 0)
+            break;
+        const item = excerpt(rows[index], keywordStart(position, termLength, budget), budget);
+        entries.push(item);
+        budget -= item.text.length;
+    }
+    entries.reverse();
+    return { sessionId, totalEntries: rows.length, matchedEntries: count, entries,
+        nextBeforeSeq: count > entries.length ? entries[0]?.seq ?? null : null };
+}
+/** Fuse already authorized matches. Rank owns the budget, story order only
+ * owns presentation. A lexical rescue must bring the matching passage. */
+export function rankedRetrievalRows(rows, end, hits, hybrid, options) {
+    const limit = bounds(options.limit, 8, 100);
+    const ranked = new Map();
+    hits.forEach((hit, i) => ranked.set(hit.id, {
+        score: 1 / (61 + i), offset: hit.offset, semanticScore: hit.score,
+    }));
+    const lexical = hybrid ? keywordMatches(rows, end, options.query, 24, false) : null;
+    const required = [];
+    lexical?.matches.forEach(({ index, position }, i) => {
+        const id = rows[index].id, hit = ranked.get(id);
+        ranked.set(id, { score: (hit?.score ?? 0) + 1 / (61 + i), offset: hit?.offset ?? 0,
+            semanticScore: hit?.semanticScore, position });
+        if (i < 2 && i < limit)
+            required.push(id);
+    });
+    // Reserve places for exact matches without lifting a lower-scoring
+    // rescue above a stronger match already in the result.
+    let otherSlots = limit - required.length;
+    const best = Array.from(ranked.keys()).sort((a, b) => {
+        const left = ranked.get(a), right = ranked.get(b);
+        return right.score - left.score || Number(right.position !== undefined) - Number(left.position !== undefined);
+    }).filter(id => required.includes(id) || otherSlots-- > 0);
+    const positions = new Map();
+    for (let i = 0; i < end && positions.size < best.length; i++) {
+        const id = rows[i].id;
+        if (ranked.has(id) && best.includes(id))
+            positions.set(id, i);
+    }
+    let budget = Math.max(256, Math.min(60000, Number(options.maxChars) || 12000));
+    const literal = String(options.query ?? '').trim().toLocaleLowerCase();
+    const entries = [];
+    for (const id of best) {
+        if (budget <= 0)
+            break;
+        const hit = ranked.get(id), row = rows[positions.get(id)];
+        const size = Math.min(2400, budget);
+        // A vector points at the beginning of a chunk, not the exact phrase.
+        // If the excerpt is shorter than the row, anchor on a literal occurrence
+        // in the winning passage without changing the semantic ranking.
+        const position = hit.position ?? (row.text.length > size ? lowerText(row).indexOf(literal, hit.offset) : -1);
+        const offset = position < 0
+            ? Math.max(0, hit.offset - Math.min(120, Math.floor(size / 4)))
+            : keywordStart(position, hit.position === undefined ? literal.length : lexical.termLength, size);
+        const item = excerpt(row, offset, size);
+        budget -= item.text.length;
+        entries.push({ ...item, rank: entries.length + 1, ...(hit.semanticScore === undefined ? {} : { score: hit.semanticScore }) });
+    }
+    entries.sort((a, b) => positions.get(a.id) - positions.get(b.id));
+    return { matchedEntries: ranked.size, entries, nextBeforeSeq: null };
 }
 export function readRetrievalRows(rows, options = {}) {
     const seq = Number.isSafeInteger(options.seq) ? Number(options.seq) : null, row = rows.find(item => item.seq === seq);
@@ -417,6 +480,6 @@ export function readRetrievalRows(rows, options = {}) {
         cursor += offset - row.spans[start].start;
     start = cursor;
     const end = Math.min(row.text.length, start + budget);
-    return { ...publicRow(row, row.text.slice(start, end), row.spans, sourceOffset(row, start)), totalChars: row.text.length,
-        nextOffset: end < row.text.length ? sourceOffset(row, end) : null };
+    return { ...publicRow(row, row.text.slice(start, end), start), totalChars: row.text.length,
+        nextOffset: end < row.text.length ? projectedSourceOffset(row, end) : null };
 }
