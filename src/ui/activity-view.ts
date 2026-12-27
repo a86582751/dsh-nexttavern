@@ -34,6 +34,7 @@ export interface ActivityState extends Record<string, unknown> {
   backgroundJobs?: unknown
   pendingPlayer?: unknown
   readerRequired?: boolean
+  retryPublishedTurn?:number|null
   emptyStory?:boolean
   presetFailure?: {code:'COMMUNITY_PRESET_STOP_UNSUPPORTED';requestDispatched:false}
   inputFailure?: {code:string;requestDispatched:false;archive?:{
@@ -168,6 +169,7 @@ export interface ActivityComponentDependencies {
   peekState: (sessionId: string) => ActivitySnapshot | null | undefined
   prepareCleanWorldline?(sessionId:string,recoveryKey:string):Promise<{childSessionId:string;refreshWarning?:string}>
   retryStoryArchive?(sessionId:string,turnStartSeq:number):Promise<void>
+  retryPublishedInput?(sessionId:string,turnStartSeq:number):Promise<void>
   readCleanWorldline?(sessionId:string):Promise<{childSessionId?:string;error?:string}|null>
   openPreparedWorldline?(childSessionId:string,sourceSessionId:string):Promise<void>
   invalidateState?(sessionId: string, scope: StateInvalidationScope, cause: 'activity'): void
@@ -197,7 +199,7 @@ export interface ActivityComponents {
 }
 
 export function createActivityComponents({ React, isRoleplaySession, peekState, prepareCleanWorldline, readCleanWorldline, openPreparedWorldline,
-  replaceActivityFailures, invalidateState, retryStoryArchive }: ActivityComponentDependencies): ActivityComponents {
+  replaceActivityFailures, invalidateState, retryStoryArchive, retryPublishedInput }: ActivityComponentDependencies): ActivityComponents {
   // Reader, the status overlay and the deferred input bubble can be mounted
   // together. They must present one observation of a turn, including failures.
   const sessions = new Map<string, ReturnType<typeof watchActivity>>()
@@ -287,7 +289,7 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
   }) => {
     const [now, setNow] = React.useState(Date.now())
     const [copyResult, setCopyResult] = React.useState('')
-    const [archiveAction,setArchiveAction]=React.useState<{key:string;error?:string}|null>(null)
+    const [retryAction,setRetryAction]=React.useState<{key:string;error?:string}|null>(null)
     const [preparation, setPreparation] = React.useState<{
       key:string;status:'preparing'|'ready'|'opening'|'failed'|'unknown';error?:string
       childSessionId?:string;refreshWarning?:string
@@ -319,13 +321,31 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
     const configure=(action:string)=>window.dispatchEvent(new CustomEvent('dsh-roleplay-needs-config',{
       detail:{sessionId:activity?.sessionId,action},
     }))
+    const turn=activity?.retryPublishedTurn
+    const unavailable='原消息已在对话中，当前无法从这条消息继续。请检查所在世界线和消息状态。'
+    const retryKey=turn!=null?String(activity?.sessionId)+':published:'+turn:undefined
+    const published=retryKey&&retryAction?.key===retryKey?retryAction:null
+    const retryButton=retryKey&&turn!=null&&retryPublishedInput?React.createElement('button',{
+      type:'button',className:'dsh-rp-btn',disabled:!!published&&!published.error,onClick:async()=>{
+        const sid=activity?.sessionId
+        if(typeof sid!=='string'||published&&!published.error)return
+        setRetryAction({key:retryKey})
+        try {
+          await retryPublishedInput(sid,turn)
+          setRetryAction(value=>value?.key===retryKey?null:value)
+        }
+        catch(error){
+          setRetryAction({key:retryKey,error:error instanceof Error?error.message:'请先查看原消息的处理状态。'})
+        }finally {sessions.get(sid)?.refresh()}
+      }},published&&!published.error?'正在继续…':'用原消息继续生成'):null
+    const retryError=published?.error?React.createElement('p',{role:'alert'},published.error):null
     const refusal=activity?.presetFailure??activity?.inputFailure
     if(refusal&&!activity?.running&&!awaitingActivity) {
       const stop=!!activity?.presetFailure,limit=refusal.code==='PROMPT_TRANSFORM_LIMIT'
       let title='主剧情准备失败',detail='本轮主剧情请求尚未发出。请先保留输入，解决问题后再手动发送。'
       const archive=activity?.inputFailure?.archive
       const archiveKey=archive?String(activity?.sessionId)+':'+archive.turnStartSeq:undefined
-      const action=archiveAction?.key===archiveKey?archiveAction:null
+      const action=archiveKey&&retryAction?.key===archiveKey?retryAction:null
       const busy=archive?.status==='running'||!!action&&!action.error
       const archiveError=action?.error??archive?.error
       if(archive){
@@ -343,24 +363,35 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
         title='提示词处理超出限制'
         detail='本轮主剧情请求尚未发出。请检查预设和角色卡中的正则替换，或缩短输入后手动重发。'
       }
+      const canResume=turn!=null&&(!archive||archive.status==='completed')
+      if(turn===null)detail=unavailable
+      else if(turn!==undefined&&archive&&!canResume){
+        detail=busy?'正在整理剧情记忆，原消息已保留。':'请先重试剧情归档，完成后可用原消息继续。整理可能调用一次记忆模型。'
+      }else if(canResume){
+        const next=stop?'请先切换渠道或关闭预设采样。':limit?'请先检查预设和角色卡的正则替换。'
+          :refusal.code==='STORY_MEMORY_PREPARATION_FAILED'?'请先检查记忆设置和整理进度。':''
+        detail='本轮主剧情请求尚未发出。'+next+'原消息已在对话中，无需重发。点击继续会重新准备剧情，生成回复可能计费。'
+      }
       return React.createElement('div',{className:'rp-activity rp-protocol-failure',role:'alert'},
         React.createElement('strong',null,title),React.createElement('p',null,detail),
         stop||archive?null:React.createElement('small',null,'错误码 '+refusal.code),
         archive?.status==='failed'&&archiveError?React.createElement('p',{role:'alert'},archiveError):null,
+        retryError,
         pending?.attachmentCount?React.createElement('p',null,'请在重新发送前添加附件。'):null,
         React.createElement('div',{className:'rp-protocol-failure-actions'},
           archive&&archive.status!=='completed'&&archiveKey&&retryStoryArchive?React.createElement('button',{
             type:'button',className:'dsh-rp-btn',disabled:busy,onClick:async()=>{
               const sid=activity?.sessionId
               if(busy||typeof sid!=='string')return
-              setArchiveAction({key:archiveKey})
+              setRetryAction({key:archiveKey})
               try{
                 await retryStoryArchive(sid,archive.turnStartSeq)
-                setArchiveAction(null)
+                setRetryAction(null)
               }catch(error){
-                setArchiveAction({key:archiveKey,error:error instanceof Error?error.message:String(error)})
+                setRetryAction({key:archiveKey,error:error instanceof Error?error.message:String(error)})
               }finally{sessions.get(sid)?.refresh()}
             }},busy?'归档中…':'重试剧情归档'):null,
+          canResume?retryButton:null,
           stop||limit?React.createElement('button',{type:'button',className:'dsh-rp-btn',
             onClick:()=>configure('configure-community-preset')},'打开预设'):null,
           stop?React.createElement('button',{type:'button',className:'dsh-rp-btn',
@@ -371,11 +402,14 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
       return React.createElement('div',{className:'rp-activity rp-protocol-failure',role:'status'},
         React.createElement('strong',null,'请在酒馆继续剧情'),
         React.createElement('p',null,'这张卡需要酒馆的作者脚本才能准备剧情。这次准备尚未发出剧情请求。'),
-        pending?.text?React.createElement('p',null,'可以先复制保留的文字。打开酒馆并等作者界面就绪后，粘贴并手动发送。'):null,
+        turn!==undefined?React.createElement('p',null,turn===null?unavailable:
+          '原消息已在对话中。请等酒馆作者界面就绪后用原消息继续，生成回复可能计费。')
+          :pending?.text?React.createElement('p',null,'可以先复制保留的文字。打开酒馆并等作者界面就绪后，粘贴并手动发送。'):null,
+        retryError,
         pending?.attachmentCount?React.createElement('p',null,'请在酒馆重新添加附件后手动发送。'):null,
         React.createElement('div',{className:'rp-protocol-failure-actions'},
           openReader?React.createElement('button',{type:'button',className:'dsh-rp-btn',onClick:openReader},'打开酒馆'):null,
-          copyButton),
+          openReader?null:retryButton,copyButton),
         copyResult?React.createElement('small',{role:'status'},copyResult):null)
     }
     if(recoveryState?.visible) {

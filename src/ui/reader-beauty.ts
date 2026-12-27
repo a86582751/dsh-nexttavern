@@ -393,23 +393,26 @@ reportExtensionFailure,
     };
     const textFor = (task: ReaderBeautyTask, displayEnabled = false) => cache.get(taskKey(task))?.text
         ?? (displayEnabled && displayRef(task) ? pendingDisplayText : fallbackFor(task).text);
-    const errors = (tasks: readonly ReaderBeautyTask[]) => Array.from(new Set(tasks
-        .map(task=>cache.get(taskKey(task))?.error).filter((code):code is string=>!!code))).join(', ');
-    const failed = (tasks: readonly ReaderBeautyTask[]) => !!errors(tasks);
-    const compilerError=(tasks:readonly ReaderBeautyTask[])=>Array.from(new Set(tasks
-        .map(task=>cache.get(taskKey(task))?.compilerError).filter((code):code is string=>!!code))).join(', ');
+    // Read each committed task once. The key includes the entire message and
+    // settlement, so rendering, errors and styles share this window lookup.
+    function pageFor(tasks:readonly ReaderBeautyTask[]) {
+        const sheets=new Set<string>(),errors=new Set<string>(),compilerErrors=new Set<string>();
+        const entries=new Map(tasks.map(task=>{
+            const value=cache.get(taskKey(task));
+            if(value?.css){sheets.delete(value.css);sheets.add(value.css);}
+            if(value?.error)errors.add(value.error);
+            if(value?.compilerError)compilerErrors.add(value.compilerError);
+            return [task,value] as const;
+        }));
+        return {entries,execution:executionFor(tasks),css:[...sheets].join('\n'),
+            errors:[...errors].join(', '),compilerError:[...compilerErrors].join(', ')};
+    }
+    const errors=(tasks:readonly ReaderBeautyTask[])=>pageFor(tasks).errors;
+    const failed=(tasks:readonly ReaderBeautyTask[])=>!!errors(tasks);
+    const compilerError=(tasks:readonly ReaderBeautyTask[])=>pageFor(tasks).compilerError;
     const fragmentsFor = (task: ReaderBeautyTask) => cache.get(taskKey(task))?.fragments;
     const readerFragmentsFor = (task: ReaderBeautyTask) => cache.get(taskKey(task))?.readerFragments;
-    const cssFor = (tasks: readonly ReaderBeautyTask[]) => {
-        const sheets = new Set<string>();
-        for (const task of tasks) {
-            const css = cache.get(taskKey(task))?.css;
-            // Repeated HUD rows share their sheet. Keep the last occurrence's
-            // order so a later row still wins over an intervening author sheet.
-            if (css) {sheets.delete(css);sheets.add(css);}
-        }
-        return Array.from(sheets).join('\n');
-    };
+    const cssFor=(tasks:readonly ReaderBeautyTask[])=>pageFor(tasks).css;
     const hasDocuments = () => Array.from(cache.values()).some(value => value.fragments?.some(fragment => fragment.kind === 'author-document'));
     function executionFor(tasks?: readonly ReaderBeautyTask[]) {
         if (!tasks) return execution;
@@ -419,6 +422,7 @@ reportExtensionFailure,
         return executionWindowKey === JSON.stringify(messages) ? execution : undefined;
     }
     return { selectScope, run, htmlFor, textFor, cssFor, failed, errors, compilerError,fragmentsFor, hasDocuments, readerFragmentsFor,
+        pageFor,
         dispose(){cancelActive?.();clearDiagnostics();},
         retryCompilation(){forceRead=true;},
         execution: executionFor };

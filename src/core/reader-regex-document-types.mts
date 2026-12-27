@@ -260,6 +260,8 @@ export type ReaderRegexDocumentRenderFragmentV1={readonly kind:'text';readonly h
 export interface ReaderRegexDocumentRenderV1 {
   readonly renderRevision:number
   readonly css:string
+  /** Position in the current Helper snapshot is independent of document identity. */
+  readonly addresses?:readonly (number|undefined)[]
   readonly parts:readonly ({readonly key:string;readonly kind:'user';readonly text:string}
     |{readonly key:string;readonly kind:'user'|'narrator';readonly html:string;
       readonly fragments?:readonly ReaderRegexDocumentRenderFragmentV1[]})[]

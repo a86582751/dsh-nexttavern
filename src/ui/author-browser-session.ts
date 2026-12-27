@@ -1642,6 +1642,8 @@ export function createAuthorBrowserSession(options:{
             notify({...lastStatus,code:warning});await refresh();
         },
         hasFrame,
+        // The selected Helper attachment already owns the absolute message indices.
+        selectedSnapshot:()=>ready&&current()?captured:undefined,
         dispose(){if(!active)return;active=false;clearDiagnostics();revoke();if(!options.eventRouter)eventRouter.dispose();},
     };
 }

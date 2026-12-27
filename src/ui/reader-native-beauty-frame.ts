@@ -16,6 +16,8 @@ export function readerNativeBeautyBootstrap(channel:string,sharedDom=false):void
   const host=sharedDom?frameElement!.parentElement!:readerDocument.body
   const root=readerDocument.createElement('div'),sheet=readerDocument.createElement('style')
   root.className='rp-reader';const viewport=readerDocument.createElement('div');viewport.className='rp-reader-view'
+  // TavernHelper looks up the real message nodes in its shared document.
+  if(sharedDom)root.id='chat'
   viewport.append(root);host.append(sheet,viewport)
   type Row = {node:HTMLElement;actions:HTMLElement;content:string;disposeDocuments?:(()=>void)[]}
   const rows=new Map<string,Row>(),documents=new Map<string,HTMLElement>()
@@ -95,21 +97,28 @@ export function readerNativeBeautyBootstrap(channel:string,sharedDom=false):void
     return frame
   }
   const order:string[]=[]
-  const render=(value:ReaderRegexDocumentRenderV1,keep:number)=>{
+  type FrameUpdate=Omit<ReaderRegexDocumentRenderV1,'css'>&{css?:string}
+  const render=(value:FrameUpdate,keep:number)=>{
     revision=value.renderRevision
-    const css=value.css+(sharedDom?'':'\nhtml,body{margin:0;overflow:hidden}')
-      // Fit the themed padding inside the frame, and keep paragraph margins
-      // inside the box we report to the outer Reader.
-      +'.rp-reader-view{width:100%;box-sizing:border-box;min-height:0;overflow:visible;display:flow-root}'
-      +'.rp-reader{width:100%;max-width:none}'
-    if(sheet.textContent!==css)sheet.textContent=css
+    if(value.css!==undefined){
+      // Fit theme padding and paragraph margins inside the reported height.
+      sheet.textContent=value.css+(sharedDom?'':'\nhtml,body{margin:0;overflow:hidden}')
+        +'.rp-reader-view{width:100%;box-sizing:border-box;min-height:0;overflow:visible;display:flow-root}'
+        +'.rp-reader{width:100%;max-width:none}'
+    }
     order.length=keep
     for(const part of value.parts)order.push(part.key)
     const next=new Set(order)
     for(const [key,row] of rows)if(!next.has(key)){releaseRow(row);row.node.remove();rows.delete(key)}
     documents.clear()
     let cursor=root.firstChild
+    let position=0
     const place=(row:Row)=>{
+      if(sharedDom){
+        const index=value.addresses?.[position++]
+        if(index===undefined)row.node.removeAttribute('mesid')
+        else if(row.node.getAttribute('mesid')!==String(index))row.node.setAttribute('mesid',String(index))
+      }
       if(row.node!==cursor)root.insertBefore(row.node,cursor)
       cursor=row.node.nextSibling
       // Only our finite document placeholders are joined to Main containers.
@@ -118,7 +127,10 @@ export function readerNativeBeautyBootstrap(channel:string,sharedDom=false):void
     }
     for(let index=0;index<keep;index++)place(rows.get(order[index]!)!)
     for(const part of value.parts){
-      const content=JSON.stringify(part),previous=rows.get(part.key)
+      // A Helper may adopt a message index after the body is mounted. Its
+      // controls and listeners belong to the existing DOM, not the address.
+      const previous=rows.get(part.key)
+      const content='text' in part?'text:'+part.text:part.fragments?JSON.stringify(part.fragments):'html:'+part.html
       let row=previous
       if(!row||row.content!==content){
         const node=readerDocument.createElement('section'),actions=readerDocument.createElement('div')
@@ -127,6 +139,11 @@ export function readerNativeBeautyBootstrap(channel:string,sharedDom=false):void
         actions.className='rp-reader-action-space';actions.setAttribute('aria-hidden','true')
         const body=readerDocument.createElement('text' in part?'p':'div')
         body.className=part.kind==='user'?'rp-user-line':'rp-reader-narrative'
+        if(sharedDom){
+          node.classList.add('mes')
+          node.setAttribute('is_user',String(part.kind==='user'))
+          body.classList.add('mes_text')
+        }
         if('text' in part)body.textContent='◈ 你：'+part.text
         else if(part.fragments)for(const fragment of part.fragments){
           const slot=readerDocument.createElement('div')
@@ -196,7 +213,8 @@ export function createReaderNativeBeautyFrame(container:HTMLElement,execution:Re
     // A stream on the same port reuses the immutable, already sent prefix.
     let keep=0
     if(previous)while(keep<latest.parts.length&&latest.parts[keep]===previous.parts[keep])keep++
-    const render=keep?{...latest,parts:latest.parts.slice(keep)}:latest
+    const render=previous?{renderRevision:latest.renderRevision,addresses:latest.addresses,
+      css:previous.css===latest.css?undefined:latest.css,parts:keep?latest.parts.slice(keep):latest.parts}:latest
     const initial=previous?undefined:{source:execution?.source,actionHeights,documentHeights}
     port!.postMessage({op:'render',render,keep,slotRevision,...initial})
   }

@@ -102,13 +102,24 @@ for(const failure of [
     pendingPlayer:{messageId:'unsent-player',text:'Keep my original action.\nSecond line.',attachmentCount:1}},
   {inputFailure:{code:'TEMPLATE_PARENT_TIMEOUT',requestDispatched:false},stage:'paused',
     pendingPlayer:{messageId:'template-player',text:'A fresh start.',attachmentCount:0}},
+  {inputFailure:{code:'TEMPLATE_PARENT_TIMEOUT',requestDispatched:false},retryPublishedTurn:12,stage:'paused'},
+  {presetFailure:{code:'COMMUNITY_PRESET_STOP_UNSUPPORTED',requestDispatched:false},retryPublishedTurn:13},
+  {readerRequired:true,retryPublishedTurn:14,stage:'paused'},
+  {inputFailure:{code:'TEMPLATE_PARENT_TIMEOUT',requestDispatched:false},retryPublishedTurn:null,stage:'paused'},
+  {inputFailure:{code:'STORY_ARCHIVE_INTERRUPTED',requestDispatched:false,archive:{status:'failed',turnStartSeq:9}},
+    stage:'paused',retryPublishedTurn:15},
 ]){
   const closeDependencies=installSchemaTestDependencies()
   let createActivityComponents
   try {({createActivityComponents}=await import('../lib/ui/activity-view.js'))}
   finally {closeDependencies()}
   let preparedOnServer=false
-  const h=actionHarness(body=>{
+  const h=actionHarness((body,_calls,url)=>{
+    if(body.action==='retry-published-input'){
+      assert.equal(url,'/api/roleplay/activity')
+      if(body.turnStartSeq===12&&_calls.length===1)return {http:409,ok:false,error:'保存结果尚未确认'}
+      return {ok:true}
+    }
     if(body.action==='retry-archive'){
       assert.equal(body.turnStartSeq,9)
       assert.equal(body.sessionId,'source')
@@ -134,6 +145,7 @@ for(const failure of [
   const activity={sessionId:'source',running:false,...failure}
   const {ActivityBanner,DeferredPlayerInput}=createActivityComponents({React,isRoleplaySession:()=>true,peekState:()=>({activity}),
     retryStoryArchive:h.controller.retryStoryArchive,
+    retryPublishedInput:h.controller.retryPublishedInput,
     prepareCleanWorldline:h.controller.prepareCleanWorldline,
     readCleanWorldline:h.controller.readCleanWorldline,
     openPreparedWorldline:h.controller.openSessionPreservingView})
@@ -143,6 +155,45 @@ for(const failure of [
   }
   const button=label=>renderBanner().children.find(node=>node?.props?.className==='rp-protocol-failure-actions').children
     .find(node=>node?.type==='button'&&node.children.includes(label))
+  if(failure.retryPublishedTurn!==undefined) {
+    const label='用原消息继续生成'
+    if(activity.inputFailure?.archive){
+      assert.equal(button(label),undefined)
+      assert.ok(button('重试剧情归档'))
+      activity.inputFailure.archive.status='completed'
+    }
+    const banner=renderBanner(),inline=DeferredPlayerInput({sessionId:'source'})
+    assert.ok(inline.children.some(node=>node?.type===ActivityBanner))
+    assert.match(JSON.stringify(banner),/原消息已在对话中/)
+    assert.doesNotMatch(JSON.stringify(banner),/手动发送|手动重发|复制保留/)
+    if(failure.retryPublishedTurn===null){
+      assert.equal(button(label),undefined)
+      assert.match(JSON.stringify(banner),/当前无法/)
+      assert.equal(h.calls.length,0)
+      continue
+    }
+    if(activity.presetFailure)assert.ok(button('切换主模型渠道'))
+    if(activity.readerRequired){
+      hook=0
+      const fromChat=ActivityBanner({activity,openReader:()=>{}})
+      assert.match(JSON.stringify(fromChat),/打开酒馆/)
+      assert.doesNotMatch(JSON.stringify(fromChat),/用原消息继续生成/)
+    }
+    assert.equal(h.calls.length,0)
+    const request=button(label).props.onClick()
+    assert.equal(button('正在继续…').props.disabled,true)
+    await request
+    assert.deepEqual(h.calls,[{sessionId:'source',action:'retry-published-input',turnStartSeq:failure.retryPublishedTurn}])
+    assert.deepEqual(h.events.map(row=>row[0]),['retain','release'],'no new prompt or draft is submitted')
+    if(failure.retryPublishedTurn===12){
+      assert.match(JSON.stringify(renderBanner()),/保存结果尚未确认/)
+      assert.equal(button(label).props.disabled,false)
+      await button(label).props.onClick()
+      assert.doesNotMatch(JSON.stringify(renderBanner()),/保存结果尚未确认/)
+      assert.deepEqual(h.calls[1],h.calls[0])
+    }
+    continue
+  }
   if(failure.inputFailure) {
     const banner=renderBanner(),inline=DeferredPlayerInput({sessionId:'source'})
     assert.equal(banner.props.role,'alert')

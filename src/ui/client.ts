@@ -288,6 +288,7 @@ export function apply(ctx: ClientContext) {
         invalidateState,
         replaceActivityFailures,
         retryStoryArchive:(sessionId,turnStartSeq)=>retryStoryArchive(sessionId,turnStartSeq),
+        retryPublishedInput:(sessionId,turnStartSeq)=>retryPublishedInput(sessionId,turnStartSeq),
         prepareCleanWorldline:(sessionId,recoveryKey)=>prepareCleanWorldline(sessionId,recoveryKey),
         readCleanWorldline:sessionId=>readCleanWorldline(sessionId),
         openPreparedWorldline:async(childSessionId,sourceSessionId)=>{
@@ -329,7 +330,7 @@ export function apply(ctx: ClientContext) {
     }}
   }
   const { saveState, runMaintenance, replaceMessage, readAssistantEditText, forkAndPrompt, regenerateProgrammaticOpening,
-    forkWithoutUserTurn, openNativeBranch, retryBranchMutation, prepareCleanWorldline, readCleanWorldline, retryStoryArchive,
+    forkWithoutUserTurn, openNativeBranch, retryBranchMutation, prepareCleanWorldline, readCleanWorldline, retryStoryArchive, retryPublishedInput,
     openSessionPreservingView } = createRoleplayActions(
     {
       sessionsService,

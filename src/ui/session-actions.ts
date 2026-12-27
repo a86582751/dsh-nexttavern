@@ -251,6 +251,14 @@ export function createRoleplayActions({sessionsService,
   const retryStoryArchive = (sessionId:string,turnStartSeq:number) => withSession(sessionId,async()=>{
     await runMaintenance(sessionId,'retry-archive',turnStartSeq)
   })
+  const retryPublishedInput = (sessionId:string,turnStartSeq:number) => withSession(sessionId,async()=>{
+    const response=await fetch('/api/roleplay/activity',{
+      method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({action:'retry-published-input',sessionId,turnStartSeq}),
+    })
+    const result:{ok:boolean;error?:string}=await response.json()
+    if(!response.ok||!result.ok)throw Error(result.error??'请先查看会话中原消息的处理状态。')
+  })
   const readCleanWorldline = async (sessionId:string) => {
     const status=await branchRequest({action:'current-clean-branch-status',sessionId})
     if(status.status==='ready'&&status.childSessionId)return {childSessionId:status.childSessionId}
@@ -874,6 +882,7 @@ export function createRoleplayActions({sessionsService,
       retryBranchMutation,
       prepareCleanWorldline,
       retryStoryArchive,
+      retryPublishedInput,
       readCleanWorldline,
       repairActiveConversationDraft,
       openSessionPreservingView,
