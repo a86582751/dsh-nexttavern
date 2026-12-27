@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "mode": "checkout",
-  "sourceCommit": "d7c48d5c6154063c1a25fe294f66b4d1025266aa",
+  "sourceCommit": "0fa215c67f45cab18cef3c270d584d2dbff946a8",
   "version": "0.3.0-rc.2.dev.1",
-  "manifestSha256": "af026641ac22ae66a30f6ed089510ff051381cfd3d861367ec2cd7e2308349ae"
+  "manifestSha256": "3b9c48ad6ea4fc019f472c9e5b0d0d1500d3c7858eb16f881a7974550bfbf784"
 }
