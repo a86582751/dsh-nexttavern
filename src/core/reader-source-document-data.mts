@@ -1,7 +1,8 @@
 /** Source/DATA slots only. No CSS analysis, JS capability gate or page compiler. */
 import {Parser,defaultTreeAdapter as base,parseFragment,serialize} from 'parse5'
 import type {DefaultTreeAdapterMap,DefaultTreeAdapterTypes,TreeAdapter} from 'parse5'
-import {readSourceCssComments} from './roleplay-reader-style-parser.mjs'
+import {readSourceCssComments,fitsReaderStyle} from './roleplay-reader-style-parser.mjs'
+import {READER_ALLOWED_TAGS,READER_SAFE_ATTRIBUTES,displayAttributeAllowed} from './tavern-display-html.js'
 import ts from 'dsh-nexttavern-typescript-runtime'
 import {sha256} from './roleplay-data.js'
 import type {ReaderRegexDocumentInputV1,ReaderWorldbookDocumentInputV1,ReaderWorldbookProducerFactsV1} from './reader-regex-document-types.mjs'
@@ -32,6 +33,7 @@ export interface ReaderSourceDocument {
 export interface ReaderSourceTemplateV1 {
   readonly template:string
   readonly htmlSpan:{start:number;end:number}|undefined
+  readonly narrative:boolean
   readonly rawText:readonly TextSpan[]
   readonly document:ReaderSourceDocument
 }
@@ -93,6 +95,30 @@ function parseSourceData(html:string,captureFences=false) {
     markupOffsets:captureFences?elements.flatMap(node=>node.sourceCodeLocation?[node.sourceCodeLocation.startOffset]:[]):[]}
 }
 type TextSpan={start:number;end:number}
+
+// Only Source elements the prose renderer can actually display may share the
+// message. Explicit documents, isolated controls, stylesheets and resources
+// keep their original document owner, including scriptless media.
+function isReaderProse(parsed:ReturnType<typeof parseSourceData>):boolean {
+  if(parsed.document.childNodes.some(base.isDocumentTypeNode))return false
+  for(const element of parsed.elements) {
+    const location=element.sourceCodeLocation
+    if(!location)continue // parse5's implicit html/head/body, not authored roots
+    const tag=element.tagName
+    if(element.namespaceURI!==htmlNamespace||!READER_ALLOWED_TAGS.has(tag.toUpperCase()))return false
+    if(tag==='button'||tag==='a'||tag==='details'||tag==='summary'||tag==='pre')return false
+    // An unclosed wrapper must not absorb the rest of the message.
+    if(!location.endTag&&tag!=='br'&&tag!=='hr'&&tag!=='wbr')return false
+    for(const {name,value} of element.attrs) {
+      if(!displayAttributeAllowed(name,READER_SAFE_ATTRIBUTES))return false
+      // Dynamic selectors and CSS retain the document's own style scope.
+      // DATA in labels and data-* fields remains visible to author scripts.
+      if(value.includes('\ufffc')&&(name==='style'||name==='class'||name==='id'||name==='role'))return false
+      if(name==='style'&&!fitsReaderStyle(value))return false
+    }
+  }
+  return true
+}
 
 /** Some authored regex replacements transport a whole HTML page as encoded
  * code. Only the Source carrier owns that page; ordinary code examples and
@@ -242,7 +268,9 @@ function programUrlDependsOnBase(value:string):boolean {
   try{new URL(value);return false}catch{return true}
 }
 type DisplayParts=readonly TavernPromptDisplayPartV1[]
-const sourceText=(part:TavernPromptDisplayPartV1)=>part.kind==='literal'?part.text:part.kind==='macro'?part.sourceText:''
+// The marked DOM contains only literal Source and numbered DATA slots.
+// Alternating different macros in an identical slot does not change its layout.
+const sourceText=(part:TavernPromptDisplayPartV1)=>part.kind==='literal'?part.text:''
 
 function markSource(parts:DisplayParts) {
   // Keep the Source layout only. No captured text or expanded macro value
@@ -268,6 +296,26 @@ function matchesSource(layout:MarkedSource,parts:DisplayParts):boolean {
 export function createReaderSourceCaptureV1(original:ReaderSourceTemplateV1) {
   const slot:SourceLayoutSlot={}
   return (parts:DisplayParts)=>captureReaderSourceDocumentV1(parts,original,slot)
+}
+
+/** Repeated formatting across a visible batch has one DATA layout per
+ * template. Discard these marked DOMs with the display, never the registry. */
+export function createReaderProseCaptureV1() {
+  const layouts=new Map<ReaderSourceTemplateV1,SourceLayoutSlot>()
+  return (source:ReaderSourceTemplateV1,parts:DisplayParts)=>{
+    if(!source.narrative)return
+    let layout=layouts.get(source)
+    if(!layout){layout={};layouts.set(source,layout)}
+    try {
+      // The regular Reader recognizes named escaped tags and backslash
+      // escapes. Numeric entities keep already captured HTML DATA literal.
+      const {html}=captureReaderSourceDocumentV1(parts,source,layout)
+      return html.replace(/&lt;/gi,'&#60;').replaceAll('\\','&#92;')
+    }catch(error){
+      // The document compiler owns diagnostics for an unsupported DATA slot.
+      if(!(error instanceof Error)||!error.message.startsWith('READER_REGEX_DOCUMENT_'))throw error
+    }
+  }
 }
 function captureReaderSourceDocumentV1(parts:DisplayParts,original:ReaderSourceTemplateV1|undefined,
   slot:SourceLayoutSlot):ReaderSourceDocument {
@@ -517,6 +565,8 @@ export function captureReaderSourceTemplateV1(template:string):ReaderSourceTempl
     removed=htmlFenceLines(body,parsed).map(line=>({start:span.start+line.start,end:span.start+line.end})),
     html=transported??removeFenceLines(template,removed)
   return {template,htmlSpan:parsed.hasSourceMarkup?span:undefined,
+    narrative:parsed.hasSourceMarkup&&!removed.length&&transported===undefined
+      &&!template.slice(0,span.start).trim()&&isReaderProse(parsed),
     rawText:parsed.rawText.map(range=>({start:span.start+range.start,end:span.start+range.end})),
     document:{html,displaySpan:readerSourceHtmlSpan(html),scriptData:new Map(),scripts:[]}}
 }

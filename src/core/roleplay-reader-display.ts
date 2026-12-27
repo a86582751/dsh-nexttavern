@@ -44,7 +44,7 @@ import type {AuthorNativeCommandRequestV1,AuthorNativeCommandResultV1,AuthorNati
   from './roleplay-author-commands.js'
 import type {MvuPlayerEditRequest,MvuPlayerEditResponse} from './roleplay-mvu-player-types.js'
 import type {OpeningVariantMutationRequestV1} from './roleplay-opening-variant-types.js'
-import {ReaderSourceTemplatesV1} from './reader-source-document-data.mjs'
+import {ReaderSourceTemplatesV1,createReaderProseCaptureV1} from './reader-source-document-data.mjs'
 import type {AuthorNativeDiagnosticV1} from './author-native-helper-types.js'
 import {authorMessageBodyRequestValid} from './roleplay-author-message-edit-types.js'
 import type {AuthorMessageBodyRequestV1,AuthorMessageEditInputV1,AuthorMessageEditResultV1,ReaderMessageEditOriginV1}
@@ -101,31 +101,45 @@ function erasedSourceCode(replacement:TavernPromptDisplayReplacementV1,
       if(++editIndex===edits.length)return true
     }
     offset=end
-    sourceOffset+=part.kind==='literal'?part.text.length:part.kind==='macro'?part.sourceText.length:1
+    sourceOffset+=part.kind==='literal'?part.text.length:1
   }
   return false
 }
-/** A document is selected from the applied Source template, never from the
- * mixed final text. Captures cannot join literal pieces into a document tag.
- * The DOM owner separately admits their ordinary text slots. */
+/** Choose the display owner from Source alone. Keep adjacent formatting in a
+ * single paragraph run, cutting it only where an independent page will mount. */
 export function projectReaderDisplayFragments(text:string,replacements:readonly TavernPromptDisplayReplacementV1[],
-  sourceTemplate=new ReaderSourceTemplatesV1([]).forDisplay())
+  sourceTemplate=new ReaderSourceTemplatesV1([]).forDisplay(),literalStyle?:(text:string)=>void,
+  captureProse=createReaderProseCaptureV1())
   :readonly ReaderDisplayFragment[]|undefined {
-  const fragments:ReaderDisplayFragment[]=[]
-  let cursor=0,documents=0
+  const fragments:ReaderDisplayFragment[]=[],prose:string[]=[]
+  let cursor=0
+  const flush=(end:number)=>{
+    if(end>cursor)prose.push(text.slice(cursor,end))
+    if(prose.length){fragments.push({kind:'text',text:prose.join('')});prose.length=0}
+  }
   for(const replacement of replacements){
-    const template=replacement.parts.map(part=>part.kind==='literal'?part.text
-      :part.kind==='macro'?part.sourceText:'\ufffc').join('')
+    const template=replacement.parts.map(part=>part.kind==='literal'?part.text:'\ufffc').join('')
     const source=sourceTemplate(template)
-    if(!source.htmlSpan||replacement.erasures&&!erasedSourceCode(replacement,source.rawText))continue
-    if(replacement.start>cursor)fragments.push({kind:'text',text:text.slice(cursor,replacement.start)})
+    if(!source.htmlSpan){
+      if(literalStyle&&!replacement.erasures)for(const part of replacement.parts)
+        if(part.kind==='literal')literalStyle(part.text)
+      continue
+    }
+    if(replacement.erasures&&!erasedSourceCode(replacement,source.rawText))continue
+    const html=captureProse(source,replacement.parts)
+    if(html!==undefined){
+      if(replacement.start>cursor)prose.push(text.slice(cursor,replacement.start))
+      prose.push(html);cursor=replacement.end
+      continue
+    }
+    flush(replacement.start)
     const {ruleId,sourcePointer,sourceSnapshotSha256}=replacement
     fragments.push({kind:'author-document',origin:{ruleId,sourcePointer,sourceSnapshotSha256,
       displaySpan:{start:replacement.start,end:replacement.end}},parts:replacement.parts})
-    documents++;cursor=replacement.end
+    cursor=replacement.end
   }
-  if(!documents)return
-  if(cursor<text.length)fragments.push({kind:'text',text:text.slice(cursor)})
+  if(!fragments.length&&!prose.length)return
+  flush(text.length)
   return fragments
 }
 
@@ -930,7 +944,10 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     const transformed=rules.length
       ?await transformTavernRegexRowsV1(input,{assertCurrent:current,signal,displayProvenance:true}):undefined
     current()
-    const sourceTemplate=read.data.templates.forDisplay()
+    const sourceTemplate=read.data.templates.forDisplay(),captureProse=createReaderProseCaptureV1()
+    // Non-dynamic AFTER entries search the actual regex output, before any
+    // HTML encoding for the display transport. Dynamic entries receive HTML.
+    const afterRows=worldbook&&!worldbook.dynamic?[] as {displayText:string}[]:undefined
     let rows:ReaderDisplayRow[]=selected.rows.map((row,index)=>{
       // Optional transforms can leave unresolved macros and partial markup.
       // Fall back only this row, without attaching fragments from that output.
@@ -948,20 +965,18 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
       // A depth/placement rule can leave the display-only suffix unconsumed.
       const narrative=insertedStatusSlots.has(index)&&output.endsWith(MVU196_STATUS_PLACEHOLDER)
         ?output.slice(0,-MVU196_STATUS_PLACEHOLDER.length).replace(/\n{1,2}$/,''):output
-      const displayText=narrative+(updateDetails[index]?.details??''),
+      const outputText=narrative+(updateDetails[index]?.details??''),
         replacements=deferred?[]:transformed?.displayProvenance?.[index]?.replacements??[],
-        fragments=projectReaderDisplayFragments(displayText,replacements,sourceTemplate),styles=new Set<string>()
-      for(const replacement of replacements) {
-        if(replacement.erasures)continue
-        if(fragments?.some(fragment=>fragment.kind==='author-document'
-          &&'displaySpan' in fragment.origin
-          &&fragment.origin.displaySpan.start===replacement.start&&fragment.origin.displaySpan.end===replacement.end))continue
-        for(const part of replacement.parts)if(part.kind==='literal') {
-          let css=read.data.literalStyles.get(part.text)
-          if(css===undefined){css=sourceLiteralReaderCss(part.text);if(css)read.data.literalStyles.set(part.text,css)}
-          if(css){styles.delete(css);styles.add(css)}
-        }
-      }
+        styles=new Set<string>()
+      afterRows?.push({displayText:outputText})
+      const projected=projectReaderDisplayFragments(outputText,replacements,sourceTemplate,literal=>{
+        let css=read.data.literalStyles.get(literal)
+        if(css===undefined){css=sourceLiteralReaderCss(literal);if(css)read.data.literalStyles.set(literal,css)}
+        if(css){styles.delete(css);styles.add(css)}
+      },captureProse)
+      // Single prose rows use the same whole-row slot on both HTML passes.
+      const whole=projected?.length===1&&projected[0]?.kind==='text'?projected[0]:undefined,
+        displayText=whole?.text??outputText,fragments=whole?undefined:projected
       const css=Array.from(styles).join('\n')
       const {effectiveText:_effectiveText,terminalCode,...original}=row
       return {...original,displayText,...terminalCode?{terminalDiagnostic:{code:terminalCode}}:{},
@@ -969,7 +984,7 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     })
     let execution:ReaderDisplayExecution|undefined,documentDiagnostics:readonly AuthorNativeDiagnosticV1[]|undefined
     let worldbookProjections=worldbook?.before??[]
-    if(worldbook&&!worldbook.dynamic)try {worldbookProjections=[...worldbookProjections,...await worldbook.after(rows)]}
+    if(worldbook&&afterRows)try {worldbookProjections=[...worldbookProjections,...await worldbook.after(afterRows)]}
     catch(error){renderFailure(error)}
     for(const [index,diagnostics] of worldbook?.diagnostics??[])
       renderDiagnostics.set(index,[...renderDiagnostics.get(index)??[],...diagnostics])
