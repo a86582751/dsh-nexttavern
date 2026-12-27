@@ -131,14 +131,14 @@ export function composeOwnedRubyTaskActivationV1(ctx, child, activation, owner) 
             ...(activation.frequencyPenalty === undefined ? {} : { frequencyPenalty: activation.frequencyPenalty }),
             ...(activation.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(activation.reasoningEffort) }),
         })));
-        // Workspace instructions belong to the inherited Main preset. Remove its
-        // post-step contribution before Native selects this task's frozen input;
-        // keep the actual admitted user object and the rest of the decision.
+        // Inherited middleware can add guidance even with tools disabled. Only
+        // direct user input belongs to this child. Native still checks the one
+        // selected message against the admitted identity before any request.
         cleanup.push(ctx.on('agent/pre-step', async (_input, next) => {
             const decision = await next();
             if (decision.kind !== 'enter')
                 return decision;
-            return { ...decision, messages: decision.messages.filter(message => message.source.kind !== 'agent-instructions') };
+            return { ...decision, messages: decision.messages.filter(message => message.source.kind === 'user') };
         }, { prepend: true }));
         if (leadingSystem)
             cleanup.push(ctx.systemPrompt.section({ name: prefixName,
