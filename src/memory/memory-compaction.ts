@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { estimateTokens, durableSeq, textOf } from './memory-provenance.js'
-import { surfaceSeqsOf, contentOfEvent, importManagementInputs, isStoryEvent, isCompletedTurnEnd, canonicalAssistantSeqsOf, selectedStoryHistorySnapshot, isCompactedStoryEvent, type StorySession, type StoryEvent, type NotesRecord } from './memory-history.js'
+import {surfaceSeqsOf,contentOfEvent,captureCompactionStorySelection,isPublishedPlayer,isStoryEvent,
+  selectedStoryHistorySnapshot,isCompactedStoryEvent,type StorySession,type StoryEvent,type NotesRecord} from './memory-history.js'
 import { validateDetailedSummary, type SummaryOptions, type SummaryResult } from './memory-summary.js'
 import { projectStoryEvent, type StorySurfaceReplacement } from '../core/roleplay-message-view.js'
 import {sessionEvents} from '../core/session-history.js'
@@ -72,7 +73,10 @@ export interface ArchiveRange {
   storyTokenCount: number
   totalTokens: number
 }
-interface SurfaceNode { seq: number; position: number; event: CompactionEvent | undefined; measurement: MeasuredNode | undefined; story: boolean; context: boolean }
+interface SurfaceNode {
+  seq:number;position:number;event:CompactionEvent|undefined;measurement:MeasuredNode|undefined
+  story:boolean;checkpoint:boolean
+}
 interface Lifecycle extends Record<string, unknown> { compactionId: string; sourceCommandId?: unknown; turn: number | null }
 interface CompactionRun {
   force?:boolean
@@ -203,35 +207,32 @@ export function createMemoryCompactor<S extends CompactionSession>(options: Comp
   const { config: cfg, getEngine, memoryForSession, branchSettings, assertBranchActive, summarizeDetailed, getTokenMeter } = options
   const busy = new Set<string>()
   const activeCompactions = new Map<string, Promise<CompactionResult | null>>()
-  function storySurface(session: S, measurement: TokenMeasurement): SurfaceNode[] {
+  function storySurface(session: S, measurement: TokenMeasurement) {
     const log = eventsOf(session)
-    const management = importManagementInputs(session)
     const surfaceSeqs = surfaceSeqsOf(session)
-    const canonicalAssistantSeqs = canonicalAssistantSeqsOf(session)
     const measured = Array.isArray(measurement?.nodes) ? measurement.nodes : []
     if (surfaceSeqs.length !== measured.length || surfaceSeqs.some((seq, index) => seq !== measured[index]?.seq)) {
       throw new Error('roleplay-memory: token meter 与当前会话 surface 不一致')
     }
-    return surfaceSeqs.map((seq, position) => {
+    const selection=captureCompactionStorySelection(session,log,surfaceSeqs)
+    const surface=surfaceSeqs.map((seq, position) => {
       const original = log[seq]
       const event = original ? projectStoryEvent(session, original) : undefined
-      const story = isStoryEvent(event, canonicalAssistantSeqs, management)
       return {
         seq,
         position,
         event,
         measurement: measured[position],
-        story,
-        // 已归档摘要仍占模型上下文，因此参与阈值计算；但它不是新的剧情
-        // 原文，绝不再次送入摘要器或作为可归档范围的起点。
-        context: story || isCompactedStoryEvent(event),
+        story:isStoryEvent(event,selection.canonicalAssistants,selection.management),
+        checkpoint:isCompactedStoryEvent(event),
       }
     })
+    return {surface,selection}
   }
 
   function branchTokens(surface: readonly SurfaceNode[]) {
     return surface
-      .filter((node) => node.context)
+      .filter((node) => node.story||node.checkpoint)
       .reduce((total, node) => total + (Number(node.measurement?.tokens) || Number(node.measurement?.heuristicTokens) || 0), 0)
   }
 
@@ -239,7 +240,7 @@ export function createMemoryCompactor<S extends CompactionSession>(options: Comp
     // Trigger from the complete routed request pressure so a large immutable
     // card/worldbook cannot silently consume the model window. Selection and
     // summarization below remain plot-only.
-    return Math.max(Number(measurement?.totalTokens) || 0, branchTokens(storySurface(session, measurement)))
+    return Math.max(Number(measurement?.totalTokens) || 0, branchTokens(storySurface(session, measurement).surface))
   }
 
   // ── 选择待归档区间（头锚定，仅本分支活区）─────────────────────────────────
@@ -251,15 +252,23 @@ export function createMemoryCompactor<S extends CompactionSession>(options: Comp
     } catch (error) {
       throw new Error(`无法计量当前分支上下文，未修改会话：${errorMessage(error)}`, { cause: error })
     }
-    const surface = storySurface(session, measurement)
-    const storyNodes = surface.filter((node) => node.story)
-    if (storyNodes.length === 0) return null
+    const {surface,selection} = storySurface(session, measurement)
     const settings = branchSettings(session)
     const target = Number(settings?.targetContextTokens) || Number(cfg.targetContextTokens) || 262144
     const hysteresis = Math.max(0, Number(settings?.hysteresisTokens ?? cfg.hysteresisTokens) || 0)
     const triggerAt = Math.max(1, target - Math.min(target - 1, hysteresis))
     const total = Math.max(Number(measurement?.totalTokens) || 0, branchTokens(surface))
     if (!force && total < triggerAt) return null
+
+    // Visible pending input contributed to pressure. Only resolve original
+    // published floors once an archive is actually being selected.
+    const storyNodes:SurfaceNode[]=[]
+    for(const node of surface) {
+      if(!node.story)continue
+      if(isPublishedPlayer(node.event!)&&!selection.publishedStory(node.seq))node.story=false
+      else storyNodes.push(node)
+    }
+    if (!storyNodes.length) return null
 
     const archiveTarget = Number(settings?.archiveTokens) || Number(cfg.archiveTokens) || 100000
     const rawStoryTokens = storyNodes.reduce((sum, node) =>
@@ -270,10 +279,7 @@ export function createMemoryCompactor<S extends CompactionSession>(options: Comp
     // target-archive 保留线而永远选不出范围。
     const emergencyTail = Math.min(archiveTarget, Math.floor(target / 4), Math.floor(rawStoryTokens / 4))
     const retainFloor = Math.min(rawStoryTokens, Math.max(emergencyTail, rawStoryTokens - archiveTarget))
-    const log = eventsOf(session)
-    const completedTurns = new Set(
-      log.filter(isCompletedTurnEnd).map((event) => Number(event.data?.turn)),
-    )
+    const completedTurns = selection.completedTurns
     const lastSurfacePositionByTurn = new Map<number, number>()
     for (const node of surface) {
       const turn = Number(node.event?.data?.turn)
@@ -289,7 +295,7 @@ export function createMemoryCompactor<S extends CompactionSession>(options: Comp
     // 后续整理必须同时替换之前的 compacted-summary；新摘要已经合并了
     // previousSummary，若把旧摘要留在 surface，会重复占上下文并让模型看到
     // 两份不同代际的记忆。只把位于首段待归档剧情之前的 context 节点纳入。
-    const first = surface.find((node) => node.context && node.position <= firstStory.position) ?? firstStory
+    const first = surface.find((node) => node.checkpoint && node.position <= firstStory.position) ?? firstStory
     let storyAcc = 0
     let endPosition = -1
     for (let position = first.position; position < surface.length; position += 1) {

@@ -3,8 +3,9 @@ import { durableSeq, textOf, createManagementActivityCursor, importedStoryProjec
   createImportedStorySelectionCursor,createImportedStorySelectionIndex } from './memory-provenance.js'
 import { projectStoryEvent, messageViewGeneration, type MessageViewSession, type StorySurfaceOp } from '../core/roleplay-message-view.js'
 import {sessionEvents} from '../core/session-history.js'
+import type {NativePublishedTriggerV1,NativePublishedUserRefV1} from 'dsh-nexttavern-native-session/types'
 import type {createSurfaceCursor,SurfaceCursorTransition} from 'dsh-nexttavern-native-session/surface'
-import type {SessionEvent} from 'dsh-nexttavern-native-session'
+import type {NativeInputLinkV1,SessionEvent} from 'dsh-nexttavern-native-session'
 import type {SessionHistoryCut} from '../core/session-history.js'
 
 export interface StoryBlock { type?: string; [field: string]: unknown }
@@ -22,6 +23,8 @@ export interface StoryEvent {
     name?: string
     arguments?: unknown
     interrupted?: unknown
+    nativeInputLink?: NativeInputLinkV1
+    publishedInput?: NativePublishedTriggerV1
     reason?: { kind?: string }
     compactionId?: unknown
     error?: unknown
@@ -84,14 +87,14 @@ export function contentOfEvent(event: StoryEvent | null | undefined) {
   return []
 }
 
-export function importManagementInputs(session: StorySession, evidence = eventsOf(session)) {
+function managementSelection(session:StorySession,evidence:readonly StoryEvent[]) {
   const inputs = new Map<number, number>(), management = new Set<number>()
-  const exportTurns = new Set<number | null>()
+  const exportTurns = new Set<number | null>(),publishedInputTurns=new Set<number>()
   const activity=createManagementActivityCursor()
   let turn: number | null = null
   for (const event of evidence) {
     if (event.type === 'turn/start') turn = Number(event.data?.turn)
-    if (event.type === 'user/message' && event.data?.source?.kind === 'user' && turn !== null) inputs.set(turn,event.seq)
+    if (event.type === 'user/message' && event.data?.source?.kind === 'user' && !isPublishedPlayer(event) && turn !== null) inputs.set(turn,event.seq)
     activity.advance(event)
     if(activity.excluded) {
       const id=event.data?.turn??turn
@@ -100,6 +103,7 @@ export function importManagementInputs(session: StorySession, evidence = eventsO
         else {
           const seq=inputs.get(id)
           if(seq!==undefined)management.add(seq)
+          else publishedInputTurns.add(id)
         }
       }
     }
@@ -107,13 +111,17 @@ export function importManagementInputs(session: StorySession, evidence = eventsO
   }
   for(const turn of activity.turns)exportTurns.add(turn)
   // Imported prose can only exempt an assistant from a whole-turn exclusion.
-  if (!exportTurns.size) return management
-  const resumed=importedStoryProjection(evidence,surfaceSeqsOf(session)).prose
-  for(const event of evidence) {
-    if(event.type==='assistant/message'&&!resumed.has(event.seq)&&exportTurns.has(Number(event.data?.turn)))management.add(event.seq)
+  if(exportTurns.size) {
+    const resumed=importedStoryProjection(evidence,surfaceSeqsOf(session)).prose
+    for(const event of evidence) {
+      if(event.type==='assistant/message'&&!resumed.has(event.seq)&&exportTurns.has(Number(event.data?.turn)))management.add(event.seq)
+    }
+    for(const turnId of exportTurns){const seq=inputs.get(turnId!);if(Number.isSafeInteger(seq))management.add(seq!)}
   }
-  for(const turnId of exportTurns){const seq=inputs.get(turnId!);if(Number.isSafeInteger(seq))management.add(seq!)}
-  return management
+  return {management,exportTurns,publishedInputTurns}
+}
+export function importManagementInputs(session: StorySession, evidence = eventsOf(session)) {
+  return managementSelection(session,evidence).management
 }
 
 export function isStoryEvent(event: StoryEvent | null | undefined, canonicalAssistantSeqs: ReadonlySet<number> | null = null, management: ReadonlySet<number> = new Set()): event is StoryEvent {
@@ -135,6 +143,63 @@ export function isCompletedTurnEnd(event: StoryEvent | null | undefined) {
   return event?.type === 'turn/end' && event.data?.reason?.kind === 'completed'
 }
 
+export function isPublishedPlayer(event:StoryEvent):boolean {
+  return event.type==='user/message'&&event.data?.source?.kind==='user'&&event.data.source.authorPublication!==undefined
+}
+
+/** The selected log owns the original floor, including inherited reads. A
+ * new attempt can claim it again. A failed dispatch can identify a chat input
+ * but never supersedes the accepted turn or becomes story evidence. */
+function createPublishedStoryTurns(eventAt:(seq:number)=>StoryEvent|undefined,observeSplice?:(event:StoryEvent)=>void) {
+  const candidates=new Map<number,readonly number[]>(),accepted=new Map<number,number>()
+  const attempted=new Set<number>(),failed=new Map<number,number>()
+  return {
+    candidates,
+    observe(event:StoryEvent) {
+      if(event.type!=='turn/start'){
+        if(event.type!=='assistant/attempt'&&event.type!=='assistant/message')return
+        // Native settles an interrupted stream with partial output as an
+        // assistant/message instead of an assistant/attempt.
+        const turn=event.data?.turn
+        if(typeof turn==='number'&&candidates.has(turn))attempted.add(turn)
+        return
+      }
+      const link=event.data?.nativeInputLink,turn=event.data?.turn
+      if(typeof turn!=='number'||link?.mode!=='claim')return
+      let seqs:number[]|undefined
+      let last:StoryEvent|undefined,users:Map<string,NativePublishedUserRefV1>|undefined
+      for(const ref of link.refs){
+        const splice=eventAt(ref.insertSeq),marker=splice?.data?.publishedInput
+        if(splice?.type!=='agent/inbox/spliced')continue
+        // Native already bound the inserted batch to these floor identities.
+        // Resolve the marker once, without hashing or copying either message body.
+        if(last!==splice){
+          observeSplice?.(splice)
+          users=marker&&new Map(marker.users.map(user=>[user.messageId,user]))
+          last=splice
+        }
+        const original=users?.get(ref.messageId)
+        if(!original||original.messageSha256!==ref.messageSha256)continue
+        const floor=eventAt(original.userSeq)
+        if(floor&&isPublishedPlayer(floor)&&floor.data?.id===ref.messageId)(seqs??=[]).push(floor.seq)
+      }
+      if(seqs)candidates.set(turn,seqs)
+    },
+    turn(seq:number) {return accepted.get(seq)??failed.get(seq)??null},
+    settle(turn:number,isStory:boolean,ended:boolean,dirty?:Set<number>) {
+      for(const seq of candidates.get(turn)??[]) {
+        // A management call can hide an already proved floor without
+        // changing its turn. Published floors live outside byTurn.
+        dirty?.add(seq)
+        const prior=accepted.get(seq)
+        if(isStory&&prior===undefined)accepted.set(seq,turn)
+        else if(!isStory&&prior===turn)accepted.delete(seq)
+        if(!isStory&&ended&&attempted.has(turn)&&(failed.get(seq)??-1)<turn)failed.set(seq,turn)
+      }
+    },
+  }
+}
+
 /**
  * A roleplay-tasks after-story phase is emitted only after the core has chosen
  * and appended its visible story response.  It is therefore a narrow durable
@@ -143,16 +208,18 @@ export function isCompletedTurnEnd(event: StoryEvent | null | undefined) {
  * state: malformed, hidden, interrupted, cross-turn, or off-surface markers
  * are ignored.
  */
-function afterStoryProofs(session: StorySession, visible = new Set(surfaceSeqsOf(session)), evidence = eventsOf(session)) {
+function afterStoryProofs(session:StorySession,evidence:readonly StoryEvent[],
+  visibleFor:(turn:number)=>ReadonlySet<number>|undefined) {
   const log = eventsOf(session), committed = new Set<number>(), turns = new Set<number>()
   for (const marker of evidence) {
     const source = marker?.type === 'user/message' ? marker.data?.source : null
     if (source?.kind !== 'roleplay-tasks' || source?.form !== 'phase' || source?.stage !== 'after-story') continue
     const seq = Number(source.storySeq), turn = Number(source.turn)
+    const visible=visibleFor(turn)
+    if (!visible?.has(marker.seq) || !visible.has(seq) || marker.seq <= seq) continue
     const original = Number.isSafeInteger(seq) ? log[seq] : null
     const story = original ? projectStoryEvent(session, original) : null
-    if (!visible.has(Number(marker.seq)) || !visible.has(seq) || Number(marker.seq) <= seq ||
-      !story || story.type !== 'assistant/message' || Number(story.seq) !== seq ||
+    if (!story || story.type !== 'assistant/message' || Number(story.seq) !== seq ||
       story.data?.interrupted === true || !textOf(contentOfEvent(story)).trim() ||
       !Number.isFinite(turn) || Number(story.data?.turn) !== turn) continue
     committed.add(seq); turns.add(turn)
@@ -178,7 +245,7 @@ function assistantSelection(session: StorySession, seqs: readonly number[], evid
     if(event?.type==='user/message'&&event.data?.source?.kind==='roleplay-tasks'&&event.data?.source?.form==='phase')inTask=event.data.source.stage!=='story'
     if(inTask&&event?.type==='assistant/message')internal.add(event.seq)
   }
-  const afterStory = afterStoryProofs(session, visible, evidence)
+  const afterStory = afterStoryProofs(session,evidence,()=>visible)
   const lastByTurn = new Map<number, number>()
   for (const original of evidence) {
     if (original.type !== 'assistant/message' || !visible.has(original.seq) ||
@@ -193,7 +260,17 @@ function assistantSelection(session: StorySession, seqs: readonly number[], evid
     else if (afterStory.turns.has(turn)) continue
     else if (Number.isFinite(turn) && completed.has(turn)) lastByTurn.set(turn, Number(event.seq))
   }
-  return { canonical: new Set(lastByTurn.values()), completed, failed, proved: afterStory.turns }
+  return { canonical: new Set(lastByTurn.values()), completed, failed, proved: afterStory.turns, visible }
+}
+
+function settlePublishedSelection(published:ReturnType<typeof createPublishedStoryTurns>,
+  {completed,failed,proved}:ReturnType<typeof assistantSelection>,
+  {exportTurns,publishedInputTurns}:ReturnType<typeof managementSelection>) {
+  for(const turn of published.candidates.keys())published.settle(turn,completed.has(turn)||proved.has(turn),failed.has(turn))
+  return (seq:number)=>{
+    const turn=published.turn(seq)
+    return turn!==null&&(exportTurns.has(turn)||publishedInputTurns.has(turn))?undefined:turn
+  }
 }
 
 /** Restore only archived plot on the selected surface, never edited/deleted alternatives. */
@@ -360,6 +437,7 @@ export function createSelectedCanonicalChatCursor(options:{
   let cut=options.read(),root:ChatTree|undefined,disposed=false,currentTurn:number|null=null,internal=false
   const surface=options.surface,
     eventAt=(seq:number)=>seq>=0&&seq<surface.length?cut.at(seq) as unknown as StoryEvent|undefined:undefined
+  const published=createPublishedStoryTurns(eventAt)
   const adaptation=createManagementActivityCursor(),importSelection=createImportedStorySelectionIndex(eventAt)
   type Segment={events:StoryEvent[];cursor:ReturnType<typeof createImportedStorySelectionCursor>;processed:number}
   const makeSegment=():Segment=>({events:[],cursor:createImportedStorySelectionCursor(importSelection.visible,importSelection.selected),processed:-1})
@@ -367,6 +445,7 @@ export function createSelectedCanonicalChatCursor(options:{
   const segments=new Map<number,Segment>(),resumed=new Set<number>(),turnAt=new Map<number,number|null>(),
     originalTurns=new Map<number,number|null>(),
     inputs=new Map<number,number>(),inputTurns=new Map<number,number>(),bannedUsers=new Set<number>(),exports=new Set<number|null>(),
+    publishedInputTurns=new Set<number>(),
     nativeTurnEnds=new Map<number,StoryEvent>(),provedTurns=new Set<number>(),taskInternal=new Set<number>(),starts=new Set<string>(),closes=new Set<string>(),
     endedCompactions=new Set<string>(),summaries=new Map<string,StoryEvent>(),
     markers=new Map<number,StoryEvent[]>(),byTurn=new Map<number|null,Set<number>>(),
@@ -375,7 +454,7 @@ export function createSelectedCanonicalChatCursor(options:{
   const roots:(ChatTree|undefined)[]=[undefined],versions:number[]=[0],
     changes:CanonicalChatChange[]=[]
   function turnOf(event:StoryEvent|undefined,seen=new Set<number>()):number|null {
-    if(!event||seen.has(event.seq))return null
+    if(!event||seen.has(event.seq)||isPublishedPlayer(event))return null
     const cached=originalTurns.get(event.seq)
     if(cached!==undefined)return cached
     seen.add(event.seq)
@@ -389,9 +468,10 @@ export function createSelectedCanonicalChatCursor(options:{
   function itemAt(seq:number):CanonicalChatEntry|undefined {
     const event=eventAt(seq)
     if(!event||event.type!=='user/message'&&event.type!=='assistant/message')return
-    const message=surface.deriveEventMessage(cut.at(seq)!),prior=entries.get(seq)
-    if(prior?.message===message)return prior.item
-    const projected=projectStoryEvent({deriveEventMessage:()=>message},event),turn=turnOf(projected),
+    const message=surface.deriveEventMessage(cut.at(seq)!),prior=entries.get(seq),
+      turn=isPublishedPlayer(event)?published.turn(seq):turnOf(event)
+    if(prior?.message===message&&prior.item.row.turn===turn)return prior.item
+    const projected=projectStoryEvent({deriveEventMessage:()=>message},event),
       row=Object.freeze({id:`${options.sessionId}:${seq}`,seq,turn,role:event.type==='user/message'?'user' as const:'assistant' as const,
         messageId:projected.data?.message?.id??projected.data?.id??null,text:textOf(contentOfEvent(projected)),time:event.time??null})
     ownedStoryRows.add(row)
@@ -405,6 +485,10 @@ export function createSelectedCanonicalChatCursor(options:{
   function management(seq:number):boolean {
     const event=eventAt(seq)!
     if(event.type==='user/message') {
+      if(isPublishedPlayer(event)) {
+        const turn=published.turn(seq)
+        return turn!==null&&(exports.has(turn)||adaptation.turns.has(turn)||publishedInputTurns.has(turn))
+      }
       const inputTurn=inputTurns.get(seq)
       return bannedUsers.has(seq)||inputTurn!==undefined
         &&(exports.has(inputTurn)||adaptation.turns.has(inputTurn))&&inputs.get(inputTurn)===seq
@@ -455,6 +539,7 @@ export function createSelectedCanonicalChatCursor(options:{
         &&Number(story.data?.turn)===Number(source.turn))proofs.add(seq)
     }
     if(proofs.size)provedTurns.add(turn);else provedTurns.delete(turn)
+    published.settle(turn,proofs.size>0||isCompletedTurnEnd(nativeTurnEnds.get(turn)),nativeTurnEnds.has(turn),dirty)
     let last:number|undefined
     for(const seq of byTurn.get(turn)??[]) {
       dirty.add(seq)
@@ -484,24 +569,30 @@ export function createSelectedCanonicalChatCursor(options:{
     root=chatSplice(root,prefix,old.length-prefix-suffix,target.slice(prefix,target.length-suffix))
     indices.clear();for(const [index,item]of target.entries())indices.set(item.row.seq,index)
   }
-  function replaceContextNode(row: StoryEvent, removed: readonly number[]) {
+  function replaceContextNode(row: StoryEvent, removed: readonly number[],dirtyTurns:Set<number|null>) {
     if (removed.length !== 1 || !isContextOnlyMessage(row)) return false
-    const prior = removed[0]!
+    const prior = removed[0]!,previous=eventAt(prior)!
     // Only later nodes are known to have no second path through an archive.
     // Receipt ancestry and management changes have already been processed.
-    if (prior <= lastArchive || !isContextOnlyMessage(eventAt(prior)!)) return false
+    if (prior <= lastArchive || !isContextOnlyMessage(previous)) return false
     const index = order.get(prior)!
     expanded[index] = row.seq
     order.delete(prior)
     order.set(row.seq, index)
     selected.delete(prior)
     selected.add(row.seq)
+    const source=previous.data?.source
+    if(source?.kind==='roleplay-tasks'&&source.form==='phase'&&source.stage==='after-story')dirtyTurns.add(Number(source.turn))
     return true
   }
   function advance(event:SessionEvent,transition:SurfaceCursorTransition|undefined) {
     const row=event as unknown as StoryEvent,type=row.type,dirtyTurns=new Set<number|null>(),dirty=new Set<number>()
+    const dirtyEntry=(value:StoryEvent|undefined)=>{
+      if(value&&isPublishedPlayer(value))dirty.add(value.seq)
+      else dirtyTurns.add(turnOf(value))
+    }
     if(type==='turn/start'){currentTurn=Number(row.data?.turn);internal=false;segment=makeSegment()}
-    if(type!=='assistant/chunk')turnAt.set(row.seq,currentTurn)
+    if(type!=='assistant/chunk'){turnAt.set(row.seq,currentTurn);published.observe(row)}
     const callId=row.data?.callId??row.data?.id,name=row.data?.name??''
     if(type==='tool/call'&&typeof callId==='string') {
       if(['rp_source_begin','rp_source_library'].includes(name))starts.add(callId)
@@ -512,7 +603,7 @@ export function createSelectedCanonicalChatCursor(options:{
     if(relevant) {
       segment.events.push(row);segments.set(row.seq,segment)
       for(const turn of adaptation.advance(row))dirtyTurns.add(turn)
-      if(type==='user/message'&&row.data?.source?.kind==='user'&&currentTurn!==null) {
+      if(type==='user/message'&&row.data?.source?.kind==='user'&&!isPublishedPlayer(row)&&currentTurn!==null) {
         const previous=inputs.get(currentTurn);if(previous!==undefined)dirty.add(previous)
         inputTurns.set(row.seq,currentTurn)
         inputs.set(currentTurn,row.seq);dirtyTurns.add(currentTurn)
@@ -523,6 +614,7 @@ export function createSelectedCanonicalChatCursor(options:{
           if(adaptation.excluded==='input'){
             const input=inputs.get(id)
             if(input!==undefined){bannedUsers.add(input);dirty.add(input)}
+            else if(!publishedInputTurns.has(id)){publishedInputTurns.add(id);dirtyTurns.add(id)}
           }else if(!exports.has(id)){exports.add(id);dirtyTurns.add(id)}
         }
       }
@@ -539,7 +631,7 @@ export function createSelectedCanonicalChatCursor(options:{
       }
       if(type==='assistant/message'&&internal)taskInternal.add(row.seq)
     }
-    if(type==='user/message'||type==='assistant/message') {
+    if((type==='user/message'||type==='assistant/message')&&!isPublishedPlayer(row)) {
       const turn=turnOf(row),bucket=byTurn.get(turn)??new Set<number>()
       bucket.add(row.seq);byTurn.set(turn,bucket)
     }
@@ -567,7 +659,7 @@ export function createSelectedCanonicalChatCursor(options:{
       &&transition.removed.every(seq=>eventAt(seq)?.type==='system/message')
     const archive = isCompactedStoryEvent(row)
     if (archive) lastArchive = row.seq
-    let positional=transition?.kind==='replace'&&!systemOnlyReplacement&&!replaceContextNode(row,removed)
+    let positional=transition?.kind==='replace'&&!systemOnlyReplacement&&!replaceContextNode(row,removed,dirtyTurns)
       ||transition?.kind==='append'&&archive
     if(type==='compaction/summary'){summaries.set(String(row.data?.compactionId??''),row);positional=true}
     if(type==='compaction/end'&&!row.data?.error){endedCompactions.add(String(row.data?.compactionId??''));positional=true}
@@ -575,15 +667,15 @@ export function createSelectedCanonicalChatCursor(options:{
       const next=expandSelectedHistorySeqs(surface.nodes,eventAt,endedCompactions,summaries)
         .filter(seq=>eventAt(seq)?.type!=='system/message')
       if(next.length!==expanded.length||next.some((seq,index)=>seq!==expanded[index])) {
-        for(const seq of expanded)dirtyTurns.add(turnOf(eventAt(seq)))
+        for(const seq of expanded)dirtyEntry(eventAt(seq))
         expanded=next;selected.clear();order.clear()
-        for(const [index,seq]of expanded.entries()){selected.add(seq);order.set(seq,index);dirtyTurns.add(turnOf(eventAt(seq)))}
+        for(const [index,seq]of expanded.entries()){selected.add(seq);order.set(seq,index);dirtyEntry(eventAt(seq))}
       }else positional=false
     }else if(transition?.kind==='append'&&type!=='system/message') {
-      selected.add(row.seq);order.set(row.seq,expanded.length);expanded.push(row.seq);dirtyTurns.add(turnOf(row))
+      selected.add(row.seq);order.set(row.seq,expanded.length);expanded.push(row.seq);dirtyEntry(row)
     }
     if(transition?.kind==='project')for(const seq of transition.changedSeqs) {
-      entries.delete(seq);dirtyTurns.add(turnOf(eventAt(seq)))
+      entries.delete(seq);dirtyEntry(eventAt(seq))
     }
     for(const turn of dirtyTurns) {
       if(turn!==null){const input=inputs.get(turn);if(input!==undefined)dirty.add(input)}
@@ -643,8 +735,7 @@ export function createSelectedCanonicalChatCursor(options:{
 }
 
 function selectedCanonicalHistory(session: StorySession, includeOpenUsers: boolean): SelectedHistory {
-  const log = eventsOf(session)
-  const surface = surfaceSeqsOf(session), surfaceKey = surface.join(',')
+  const log=eventsOf(session),surface=surfaceSeqsOf(session),surfaceKey=surface.join(',')
   const generation = messageViewGeneration(session)
   // Native snapshots are immutable and replaced on every append. Cache only
   // that contract, never mutable legacy/mock logs; selection is a separate key.
@@ -652,11 +743,15 @@ function selectedCanonicalHistory(session: StorySession, includeOpenUsers: boole
   const cached = cache.get(session)
   if (generation !== null && cached?.generation === generation && cached.log === log &&
     cached.id === session.id && cached.surfaceKey === surfaceKey) return cached.history
-  // Token chunks contribute only immutable type/seq, not their payload. Story
-  // evidence payloads must also be deeply immutable, including legacy callers.
+  // Only the attempt's turn and the splice's published references affect
+  // selection. Neither the raw stream nor the inbox copy owns story text.
   let cacheable = generation !== null && Object.isFrozen(log)
   const evidence: StoryEvent[] = []
   const turnBySeq = new Map<number, number>()
+  const published=createPublishedStoryTurns(seq=>log[seq],event=>{
+    const marker=event.data?.publishedInput
+    if(cacheable&&(!Object.isFrozen(event.data)||!Object.isFrozen(marker)||!immutableStoryValue(marker?.users)))cacheable=false
+  })
   const researchCalls = new Set<string>()
   let turn: number | null = null
   // Scan token-heavy history once; keep full seq addressing for replacement
@@ -674,15 +769,19 @@ function selectedCanonicalHistory(session: StorySession, includeOpenUsers: boole
     const relevant = storyDataTypes.has(type) || (!!callId && researchCalls.has(callId))
     if (relevant) evidence.push(event)
     if (cacheable && relevant && !immutableStoryValue(event)) cacheable = false
+    if(cacheable&&type==='assistant/attempt'&&!Object.isFrozen(event.data))cacheable=false
+    published.observe(event)
     if (type === 'turn/start') turn = Number(event.data?.turn)
     if (event && turn !== null && !Number.isSafeInteger(event.data?.turn)) turnBySeq.set(event.seq, turn)
     if (type === 'turn/end') turn = null
   }
-  const management = importManagementInputs(session, evidence)
+  const activity=managementSelection(session,evidence)
   const expanded = selectedSequences(log, surface, evidence)
-  const { canonical, completed, failed, proved } = assistantSelection(session, expanded, evidence)
+  const assistants=assistantSelection(session,expanded,evidence)
+  const publishedTurn=settlePublishedSelection(published,assistants,activity)
+  const {canonical,completed,failed,proved}=assistants
   const originalTurn = (event: StoryEvent | undefined, seen?: Set<number>): number | null => {
-    if (!event) return null
+    if (!event||isPublishedPlayer(event)) return null
     const direct = Number.isSafeInteger(event.data?.turn) ? Number(event.data?.turn) : turnBySeq.get(event.seq)
     if (direct !== undefined) return direct
     if (typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') {
@@ -695,10 +794,11 @@ function selectedCanonicalHistory(session: StorySession, includeOpenUsers: boole
   let visible: Set<number> | undefined
   for (const seq of expanded) {
     const event = log[seq]!
-    if (management.has(seq)) continue
+    if (activity.management.has(seq)) continue
     const user = event.type === 'user/message' && event.data?.source?.kind === 'user'
     if (!user && !canonical.has(seq)) continue
-    const turn = originalTurn(event)
+    const turn=isPublishedPlayer(event)?publishedTurn(seq):originalTurn(event)
+    if(turn===undefined)continue
     const accepted = turn === null
       ? includeOpenUsers && user && event.data?.source?.authorPublication?.messageData !== undefined
       : completed.has(turn) || proved.has(turn) || (includeOpenUsers && user)
@@ -722,11 +822,46 @@ function selectedCanonicalHistory(session: StorySession, includeOpenUsers: boole
       retrievalInputs.push(Object.freeze({precedingStories: rows.length, row}))
     }
   }
-  const history = Object.freeze({ rows: Object.freeze(rows), retrievalInputs: Object.freeze(retrievalInputs) })
+  const history = Object.freeze({rows:Object.freeze(rows),retrievalInputs:Object.freeze(retrievalInputs)})
   if (cacheable && generation !== null) cache.set(session, {
     log, id: session.id, surfaceKey, generation, history,
   })
   return history
+}
+
+/** The compactor's live window keeps its ordinary-input policy. A published
+ * floor is plot only if the same selected history accepts its original seq. */
+export function captureCompactionStorySelection(session:StorySession,log:readonly StoryEvent[],surface:readonly number[]) {
+  const evidence=log.filter(event=>event.type!=='assistant/chunk')
+  const activity=managementSelection(session,evidence),assistants=assistantSelection(session,surface,evidence)
+  function resolvePublished() {
+    const published=createPublishedStoryTurns(seq=>log[seq])
+    // Only successful assignments matter here. The live floor's text has
+    // already been projected and checked by the compactor.
+    for(const event of evidence)if(event.type==='turn/start')published.observe(event)
+    const needsProof=(turn:number)=>!assistants.completed.has(turn)&&!assistants.proved.has(turn)
+      &&published.candidates.get(turn)?.some(seq=>assistants.visible.has(seq))
+    function unresolvedLiveFloor(){
+      for(const turn of published.candidates.keys())if(needsProof(turn))return true
+      return false
+    }
+    if(unresolvedLiveFloor()&&surface.some(seq=>isCompactedStoryEvent(log[seq]))) {
+      // An older window may contain the proof but leave its floor live.
+      // Expand only for an actual marker that can change a live assignment.
+      let selected:Set<number>|undefined
+      const archived=afterStoryProofs(session,evidence,turn=>{
+        if(!needsProof(turn))return
+        return selected??=new Set(selectedSequences(log,surface,evidence))
+      })
+      for(const turn of archived.turns)assistants.proved.add(turn)
+    }
+    return settlePublishedSelection(published,assistants,activity)
+  }
+  let publishedTurn:ReturnType<typeof resolvePublished>|undefined
+  return {
+    management:activity.management,canonicalAssistants:assistants.canonical,completedTurns:assistants.completed,
+    publishedStory(seq:number) {return (publishedTurn??=resolvePublished())(seq)!=null},
+  }
 }
 export function selectedStoryHistory(session:StorySession):StoryRow[] {
   return selectedStoryHistorySnapshot(session).map(row => ({...row}))
