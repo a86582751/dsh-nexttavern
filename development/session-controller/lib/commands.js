@@ -271,12 +271,13 @@ export class SessionCommandController {
                         ? {}
                         : { reasoningEffort: ReasoningEffortId(request.reasoningEffort) }),
                 });
+                // A branch inherits the player's selection, not the adapter's resolved
+                // default. Omission lets each subsequent request apply its own preset.
+                const effort = saveDefault || request.reasoningEffort !== undefined ? resolved.reasoningEffort : undefined;
                 const selected = {
                     provider: resolved.provider,
                     model: resolved.model,
-                    ...(resolved.reasoningEffort === undefined
-                        ? {}
-                        : { reasoningEffort: resolved.reasoningEffort }),
+                    ...(effort === undefined ? {} : { reasoningEffort: effort }),
                 };
                 this.agents.selectForNextRequest(agent, selected);
                 if (saveDefault)

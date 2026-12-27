@@ -65,11 +65,15 @@ export function isReplacementSurfaceEvent(event) {
     return isSurfaceEvent(event) && event.surfaceOp !== 'append';
 }
 function isRetiredTaskReceipt(message) {
+    if (message.role !== 'user' || message.content.length !== 0)
+        return false;
     const source = message.source;
-    return message.role === 'user' && message.content.length === 0
-        && source.kind === 'roleplay-tasks' && source.schemaVersion === 1
-        && (source.form === 'maintenance-receipt' || source.form === 'read-evidence-receipt')
-        && typeof source.sourceReceiptSeq === 'number';
+    if (source.schemaVersion !== 1)
+        return false;
+    if (source.kind === 'roleplay-context')
+        return source.form === 'retired' && typeof source.sourceSeq === 'number';
+    return source.kind === 'roleplay-tasks' && (source.form === 'maintenance-receipt' && (typeof source.sourcePhaseSeq === 'number' || typeof source.sourceReceiptSeq === 'number')
+        || source.form === 'read-evidence-receipt' && typeof source.sourceReceiptSeq === 'number');
 }
 /**
  * Project a single event into the LLM message it derives to, or null when it

@@ -2,11 +2,12 @@
 import { randomUUID } from 'node:crypto';
 import { recordSha256 } from './roleplay-data.js';
 import { recordsAtPrefix } from './roleplay-storage.js';
-import { completedAssistantReceiptForTurn } from './roleplay-context.js';
+import { completedAssistantReceiptForTurn, linkedPlayerMessages, refusedBeforeFirstStep } from './roleplay-context.js';
 import { createWorldlineSurface, createWorldlineNativeHistory } from './roleplay-worldline-surface.js';
 import { isUnpublishedFailedPlayerReservation } from './roleplay-worldline-player-save.js';
 import { activeOpeningSource } from './roleplay-import.js';
 import { tavernSourceOwnedRecordKeysV1 } from './roleplay-tavern-source-inheritance-data.js';
+import { createSelectedHistoryReader } from '../memory/memory-history.js';
 import { provenImportPreludeAssistants } from './tavern-task-retirement.js';
 export { assertBranchSession } from './roleplay-worldline-surface.js';
 export function createRoleplayWorldlines(deps) {
@@ -89,6 +90,28 @@ export function createRoleplayWorldlines(deps) {
             const operation = T.branch.get(forkOperationKey(pending.operationId));
             if (operation?.childSessionId === sessionId && operation.kind === 'regenerate')
                 return true;
+        }
+        return false;
+    }
+    // The inbox is the only durable player address on a pre-message refusal.
+    // Later submissions (even with identical text) have a different RPC id.
+    function refusedForkRequest(session, requestId) {
+        const events = eventsOf(session), seed = session.inheritedEventCount ?? 0;
+        let end, step;
+        for (let index = events.length - 1; index >= seed; index--) {
+            const event = events[index];
+            if (event.type === 'turn/end')
+                end = event;
+            else if (event.type === 'step/start')
+                step = event;
+            else if (event.type === 'turn/start') {
+                const link = event.data?.nativeInputLink;
+                if (link && linkedPlayerMessages(events, link).some(message => message.source?.rpcId === requestId)) {
+                    return end?.data?.turn === event.data?.turn && refusedBeforeFirstStep(end, step);
+                }
+                end = undefined;
+                step = undefined;
+            }
         }
         return false;
     }
@@ -235,7 +258,7 @@ export function createRoleplayWorldlines(deps) {
             // Hydration clones all player variants. Unrelated conversations cannot
             // participate in this session's pointer recovery or failure navigation.
             if (!lineage.has(raw?.rootSessionId) && !lineage.has(raw?.anchor?.sourceSessionId) &&
-                !(Array.isArray(raw?.members) && raw.members.some(member => lineage.has(member?.sessionId))))
+                !(Array.isArray(raw?.members) && raw.members.some(member => lineage.has(member?.sessionId) || lineage.has(member?.returnSessionId))))
                 continue;
             const group = hydrateForkGroup(raw);
             if (!group)
@@ -391,6 +414,7 @@ export function createRoleplayWorldlines(deps) {
             && (!inheritedSource || (inheritedSource.normalizedSha256 === active.normalizedSha256
                 && inheritedSource.transactionId === active.transactionId));
         const importPrelude = provenImportPreludeAssistants(session, active);
+        const selected = createSelectedHistoryReader(events, session.surface?.nodes ?? [], id => deps.archivedMessage?.(session, id));
         if (!messageId || event?.type !== 'assistant/message' || assistantMessageId(event) !== messageId
             || (!originalOpening && !generatedOpening) || !sourceMatches
             || !Number.isSafeInteger(turn) || turn < 1
@@ -402,7 +426,7 @@ export function createRoleplayWorldlines(deps) {
                 && Number(item.seq) <= seq && turnForEvent(session, item) === turn)
             || !events.some(item => item.type === 'turn/end' && Number(item.data?.turn) === turn
                 && item.data?.reason?.kind === 'completed')
-            || !surfaceEvents(session).some(item => Number(item.seq) === seq)) {
+            || seq === null || !selected(seq)) {
             throw Object.assign(new Error('目标不是可重新生成的首条程序开场'), { code: 'ROLEPLAY_NOT_STORY' });
         }
         return {
@@ -689,6 +713,7 @@ export function createRoleplayWorldlines(deps) {
             const member = {
                 operationId: operation.operationId,
                 requestId: operation.requestId,
+                ...(!group.anchor.openingOnly && operation.requestId ? { returnSessionId: operation.anchor.sourceSessionId } : {}),
                 sessionId: child.id,
                 ordinal,
                 kind: operation.kind,
@@ -965,6 +990,7 @@ export function createRoleplayWorldlines(deps) {
             group.members.push({
                 operationId: operation.operationId,
                 requestId: operation.requestId,
+                returnSessionId: operation.anchor.sourceSessionId,
                 sessionId: child.id,
                 ordinal,
                 kind: operation.kind,
@@ -1018,6 +1044,21 @@ export function createRoleplayWorldlines(deps) {
             && (proof.messageId !== messageId || proof.seq !== seq || proof.turn !== turn))
             return null;
         return { messageId, seq, turn, programOpening: proof !== undefined };
+    }
+    // Reconciliation and turn-end cleanup can win in either order. Both use
+    // the registered RPC, never the wording of a later manual continuation.
+    function recordRefusal(member, requestId) {
+        const operation = T.branch.get(forkOperationKey(member.operationId));
+        if (member.requestId !== requestId || operation?.childSessionId !== member.sessionId
+            || operation.requestId !== requestId || !operation.anchor)
+            return false;
+        member.failed = true;
+        member.failedAt = Date.now();
+        member.returnSessionId = operation.anchor.sourceSessionId;
+        if (operation.anchor.sourceAssistantMessageId)
+            member.returnAssistantMessageId = operation.anchor.sourceAssistantMessageId;
+        member.failureReason = '分支在首次请求前停止，原回复已保留。';
+        return true;
     }
     async function reconcileNativeFork(session, completedAssistant = null) {
         const prefix = `${session.id}__fork-pending-`;
@@ -1082,7 +1123,8 @@ export function createRoleplayWorldlines(deps) {
                 : turn === null ? null : completedAssistantReceiptForTurn(session, turn);
             const messageId = assistantMessageId(candidate);
             const userBeforeAssistant = userEvent && candidate && Number(userEvent.seq) < Number(candidate.seq);
-            if (requestId && userBeforeAssistant && messageId) {
+            const refused = !userEvent && !!requestId && refusedForkRequest(session, requestId);
+            if (refused || requestId && userBeforeAssistant && messageId) {
                 await withForkMutationLock(forkGroupLockKey(pending.groupId), async () => {
                     const group = hydrateForkGroup(T.branch.get(forkGroupKey(pending.groupId)));
                     const member = group?.members?.find((item) => item.sessionId === session.id &&
@@ -1096,13 +1138,20 @@ export function createRoleplayWorldlines(deps) {
                         return;
                     }
                     if (member.pending) {
-                        member.assistantMessageId = messageId;
-                        member.assistantSeq = Number(candidate.seq);
-                        member.userMessageId = String(userEvent.data?.id ?? '');
-                        member.userSeq = Number(userEvent.seq);
-                        member.playerAppliedRevision = Number(member.playerTextRevision) || 1;
+                        if (refused) {
+                            if (!recordRefusal(member, requestId))
+                                return;
+                        }
+                        else if (userEvent && candidate) {
+                            delete member.returnSessionId;
+                            member.assistantMessageId = messageId;
+                            member.assistantSeq = Number(candidate.seq);
+                            member.userMessageId = String(userEvent.data?.id ?? '');
+                            member.userSeq = Number(userEvent.seq);
+                            member.playerAppliedRevision = Number(member.playerTextRevision) || 1;
+                            member.completedAt = Date.now();
+                        }
                         member.pending = false;
-                        member.completedAt = Date.now();
                         group.updatedAt = Date.now();
                         await T.branch.put(forkGroupKey(group.groupId), group);
                     }
@@ -1144,13 +1193,19 @@ export function createRoleplayWorldlines(deps) {
             await withForkMutationLock(forkGroupLockKey(pending.groupId), async () => {
                 const group = hydrateForkGroup(T.branch.get(forkGroupKey(pending.groupId)));
                 const member = group?.members?.find((item) => item.sessionId === session.id && Number(item.ordinal) === Number(pending.ordinal));
-                if (group && member && member.pending) {
+                if (group && member?.pending && !member.deleted) {
+                    const requestId = pending.requestId;
+                    if (!group.anchor.openingOnly && requestId && refusedForkRequest(session, requestId)) {
+                        if (member.operationId !== pending.operationId || !recordRefusal(member, requestId))
+                            return;
+                    }
+                    else {
+                        member.failed = true;
+                        delete member.returnSessionId;
+                        member.failureReason = String(reason ?? '生成未完成').slice(0, 500);
+                        member.failedAt = Date.now();
+                    }
                     member.pending = false;
-                    member.failed = true;
-                    // A provider failure is a recoverable worldline, not user deletion.
-                    member.deleted = false;
-                    member.failureReason = String(reason ?? '生成未完成').slice(0, 500);
-                    member.failedAt = Date.now();
                     group.updatedAt = Date.now();
                     await T.branch.put(forkGroupKey(group.groupId), group);
                 }
@@ -1167,20 +1222,61 @@ export function createRoleplayWorldlines(deps) {
             lookup.groups = repaired.groups;
         else
             lookup = repaired;
+        // A failed reservation has no visible message to carry the usual pager.
+        // Keep both directions available even if the player later sends new text.
+        const links = [];
+        for (const group of lookup.groups)
+            for (const member of group.members) {
+                if (member.deleted || group.anchor?.openingOnly)
+                    continue;
+                let from = member.returnSessionId;
+                if (member.pending) {
+                    // Cold opening the source must not resume every sibling. Offer a
+                    // visit, never a failure verdict, until the child reconciles its RPC.
+                    if (!from && member.operationId && member.requestId) {
+                        const operation = T.branch.get(forkOperationKey(member.operationId));
+                        if (operation?.childSessionId === member.sessionId && operation.requestId === member.requestId)
+                            from = operation.anchor?.sourceSessionId;
+                    }
+                    if (from === session.id)
+                        links.push({ sessionId: member.sessionId, direction: 'child', ordinal: member.ordinal, pending: true });
+                    continue;
+                }
+                if (!from || !member.failed)
+                    continue;
+                if (session.id === from)
+                    links.push({ sessionId: member.sessionId, direction: 'child', ordinal: member.ordinal });
+                else if (session.id === member.sessionId) {
+                    const removed = group.members.some(row => row.deleted && (row.sessionId === from
+                        || member.returnAssistantMessageId && row.assistantMessageId === member.returnAssistantMessageId));
+                    if (!removed)
+                        links.push({ sessionId: from, direction: 'source', ordinal: member.ordinal });
+                }
+            }
+        lookup.interruptedBranchLinks = links.length ? links : undefined;
         const result = {};
-        for (const event of surfaceEvents(session)) {
-            if (event?.type !== 'assistant/message')
-                continue;
+        const inherited = [];
+        lookup.inheritedAssistantMessageIds = inherited;
+        if (!lookup.groups.length)
+            return result;
+        // Only ledger members can own a pager or inherited edit restriction.
+        // Resolve both from the same repaired projection, including Chat rows
+        // that are outside the model window after a compaction.
+        const groups = new Map(lookup.groups.map(group => [group.groupId, group]));
+        const selected = createSelectedHistoryReader(eventsOf(session), session.surface?.nodes ?? [], seq => deps.archivedMessage?.(session, seq));
+        for (const event of forkAssistantEvents(session, lookup)) {
             const messageId = assistantMessageId(event);
-            if (!messageId)
+            if (!messageId || !selected(event.seq))
                 continue;
             const pointer = forkPointerFor(session, messageId, lookup);
-            const group = pointer?.groupId ? hydrateForkGroup(T.branch.get(forkGroupKey(pointer.groupId))) : null;
+            const group = pointer?.groupId ? groups.get(pointer.groupId) : undefined;
             if (!group)
                 continue;
             const current = groupMemberForSession(group, session, messageId);
             if (!current)
                 continue;
+            if (current.sessionId !== session.id && !group.members.some(member => member.sessionId === session.id && member.assistantMessageId === messageId))
+                inherited.push(messageId);
             // Assistant paging belongs to the currently selected player wording.
             // The durable group retains every player variant for navigation, while
             // this projection exposes only confirmed sibling replies to that variant.
@@ -1302,23 +1398,6 @@ export function createRoleplayWorldlines(deps) {
         const error = Object.assign(new Error('当前剧情分支已删除；请切换到仍然活动的分支'), { code: 'ROLEPLAY_SOURCE_CHANGED' });
         throw error;
     }
-    function inheritedAssistantMessageIdsFor(session, lookup = null) {
-        const inherited = [];
-        for (const event of surfaceEvents(session)) {
-            if (event?.type !== 'assistant/message')
-                continue;
-            const messageId = assistantMessageId(event);
-            const pointer = forkPointerFor(session, messageId, lookup);
-            const group = pointer?.groupId ? hydrateForkGroup(T.branch.get(forkGroupKey(pointer.groupId))) : null;
-            if (!group)
-                continue;
-            const exact = group.members.find((member) => member.sessionId === session.id && member.assistantMessageId === messageId);
-            const ancestor = groupMemberForSession(group, session, messageId);
-            if (!exact && ancestor)
-                inherited.push(messageId);
-        }
-        return inherited;
-    }
     const { replaceAuthorMessageText, confirmAuthorMessageEdit, nativePlayerGroupsFor, readOwnedEditCompletionRows, replaceAssistantText, reconcileCanonicalPlayerVariants, playerMemberAddress, userForkContext, locatePlayerRecoveryTarget, replaceUserText, recoverPlayerSave, } = createWorldlineSurface(deps, {
         forkGroupKey, forkAnchorKey, forkAnchorLockKey, withForkMutationLock,
         nativeMessages, forkAssistantEvents,
@@ -1347,7 +1426,6 @@ export function createRoleplayWorldlines(deps) {
         isRecoverySourceMember,
         backfillRecoverySourceMember,
         deletedBranchMessageIdsFor,
-        inheritedAssistantMessageIdsFor,
         withForkMutationLock,
         forkOperationKey,
         forkPointerFor,

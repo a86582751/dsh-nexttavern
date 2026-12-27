@@ -96,6 +96,9 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     requestUserEvent, forkPendingKey, reconcileNativeFork, failPendingNativeFork, replaceAssistantText, replaceUserText,
     recoverPlayerSave,
     prepareWorldlineInheritance,releaseWorldlineInheritance,numericalForkBlockCode} = deps
+  // Restoring a cold target can finish after a second click. Only the latest
+  // selection for this conversation should enter the catalog's write queue.
+  const loadingSelections=new Map<string,Request>()
   const readOperation=(key: string)=>cloneBranchRecord(T.branch.get(key)) as StoredBranchOperation | undefined
   const updateOperation=(key: string,work: (current: StoredBranchOperation | undefined) => object)=>T.branch.update(key,current=>work(current as StoredBranchOperation | undefined)) as PromiseLike<StoredBranchOperation>
   const routeError=(message:string,httpStatus=409,code?:string)=>Object.assign(Error(message),{httpStatus,...code?{code}:{}})
@@ -533,11 +536,21 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
               if(code)return jsonResponse(409,{ok:false,code,error:'该角色卡的数值世界线尚不能复制'})
             }
             if(action==='select-worldline') {
-              const session=await resolveRoleplaySession(body.sessionId),catalog=ctx.get('tavernConversations')
-              if(!session||!catalog)return jsonResponse(404,{ok:false,error:'酒馆会话尚未就绪'})
-              assertStoryBranchActive(session)
+              const target=String(body.sessionId??'').trim(),catalog=ctx.get('tavernConversations')
+              if(!catalog||!target)return jsonResponse(404,{ok:false,error:'酒馆会话尚未就绪'})
               await catalog.ready
-              return jsonResponse(200,{ok:true,conversations:await catalog.activate(session.id),executionSessionId:session.id})
+              const root=catalog.rootOf(target)
+              loadingSelections.set(root,request)
+              try{
+                const session=await resolveRoleplaySession(target)
+                if(loadingSelections.get(root)!==request)
+                  return jsonResponse(409,{ok:false,error:'已选择其他世界线，先前的切换已取消'})
+                if(!session)return jsonResponse(404,{ok:false,error:'酒馆会话尚未就绪'})
+                assertStoryBranchActive(session)
+                return jsonResponse(200,{ok:true,conversations:await catalog.activate(session.id),executionSessionId:session.id})
+              }finally{
+                if(loadingSelections.get(root)===request)loadingSelections.delete(root)
+              }
             }
             if(action==='create-worldline')return await withForkMutationLock(`operation:${body.operationId}`,async()=>{
               try {return jsonResponse(200,{ok:true,...await createWorldline(String(body.operationId??''))})}
@@ -1001,6 +1014,9 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                 const group = hydrateForkGroup(T.branch.get(forkGroupKey(initialGroup.groupId)))
                 if (!group) return jsonResponse(404, { ok: false, error: '分支组已被移除，请刷新后重试' })
                 const exactMember = groupMemberForSession(group, session, messageId, { includeDeleted: true })
+                if (exactMember && exactMember.sessionId !== session.id) {
+                  return jsonResponse(409, {ok:false,error:'该回复继承自上级世界线，请切换到所属世界线再删除。'})
+                }
                 if (exactMember?.deleted && exactMember.deleteResult) {
                   const activeNow = group.members.filter((member) => !member.deleted && !!member.assistantMessageId)
                   const preferred = activeNow.find((member) => member.sessionId === exactMember.deleteResult!.nextSessionId)

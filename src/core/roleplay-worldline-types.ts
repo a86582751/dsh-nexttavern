@@ -67,6 +67,10 @@ export interface ForkMember extends PlayerTarget {
   failed?: boolean
   failureReason?: string
   failedAt?: number
+  /** Direct route home until this request has a reply or a player anchor. */
+  returnSessionId?:string
+  /** A descendant can return to a reply owned by an ancestor of that session. */
+  returnAssistantMessageId?:string
   deletedAt?: number
   deleteResult?: {nextSessionId: string; remaining: number; deletedOrdinal: number}
   completedAt?: number
@@ -143,6 +147,8 @@ export interface RecordTable<T> {
 }
 export interface ForkLookup {
   groups: ForkGroup[]
+  inheritedAssistantMessageIds?:string[]
+  interruptedBranchLinks?:{sessionId:string;direction:'source'|'child';ordinal:number;pending?:boolean}[]
 }
 export interface BranchProjection {
   groupId: string
@@ -228,6 +234,7 @@ export interface WorldlineDependencies {
   T: { branch: RecordTable<BranchRecord> } & Record<'cards' | 'worldbook' | 'rules' | 'opening' | 'status' | 'decision' | 'scene' | 'memory', RecordTable<Record<string, unknown>>>
   eventsOf(session: ReadBranchSession): readonly StoryEvent[]
   eventAt?(session:ReadBranchSession,seq:number):StoryEvent|undefined
+  archivedMessage?(session:ReadBranchSession,seq:number):boolean|undefined
   nativeHistory?:Pick<SessionHistoryReader,'cut'>
   projections?:()=>readonly SessionMessageProjection[]
   isCompletedTurnEnd(event: StoryEvent): boolean
