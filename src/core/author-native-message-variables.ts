@@ -67,15 +67,20 @@ export function createAuthorNativeMessageReads(initial:string,mixedReadError:str
 export function createAuthorNativeMessageVariables(
   snapshot:Pick<AuthorNativeSnapshotDataV1,'messages'|'ordinaryMessages'|'context'>,
   live?:AuthorNativeSnapshotDataV1['numerical']) {
-  // GENERATION_AFTER_COMMANDS already shows the submitted player text before
-  // its Native sequence exists. Carry MVU state across that read-only window
-  // and the unsettled turn. Only an actual capture can authorize a write.
+  // During submission the last floor may not have a Native address yet.
+  // After a refusal only the matching, still-selected Story may show the
+  // retained values. Neither projection changes the physical write target.
   const latest=snapshot.messages.at(-1)
-  const carried=live?.kind==='schema-ready'&&live.editBlockCode==='MVU_PLAYER_BUSY'
+  const retained=live?.kind==='schema-ready'?live.retainedStory:undefined
+  type MessageKey=Pick<PromptCapturedMessageV1,'ownerSessionId'|'nativeSeq'|'messageId'|'messageVersionSha256'>
+  const isLatest=(row:MessageKey|undefined)=>!!row&&(row===latest||!!latest
+    &&row.nativeSeq===latest.nativeSeq&&row.ownerSessionId===latest.ownerSessionId
+    &&row.messageId===latest.messageId&&row.messageVersionSha256===latest.messageVersionSha256)
+  const carried=live?.kind==='schema-ready'&&(live.editBlockCode==='MVU_PLAYER_BUSY'||isLatest(retained))
     &&latest?.variables.kind==='available'
     &&latest.variables.provenance.kind==='initialized-empty'?live.values:undefined
-  const projectBusyTail=(messageId:string|undefined,values:MvuJsonObject):MvuJsonObject=>
-    carried&&messageId===latest?.messageId?{...values,stat_data:carried}:values
+  const projectLiveTail=(row:MessageKey|undefined,values:MvuJsonObject):MvuJsonObject=>
+    carried&&isLatest(row)?{...values,stat_data:carried}:values
   type Target=NonNullable<AuthorOrdinaryMessageCaptureV1['root']['namespace']['target']>
   const key=(target:Target)=>{
     const identity=target.identity,variant=identity.variant
@@ -106,7 +111,7 @@ export function createAuthorNativeMessageVariables(
     const capture=captured(message?.ordinary?.selectedTarget)
     const base=message?.variables.kind==='available'?message.variables.variables:undefined
     const values=overlay(base,capture)
-    return {message,capture,values:forWrite?values:projectBusyTail(message?.messageId,values)}
+    return {message,capture,values:forWrite?values:projectLiveTail(message,values)}
   }
   // TavernHelper reads 'latest' from non-system messages, but replaces at
   // physical -1. Explicit numbers always address the physical chat.
@@ -171,7 +176,7 @@ export function createAuthorNativeMessageVariables(
     for(const key of Object.keys(rightObj))if(key!==omit&&rightObj[key]!==undefined)count--
     return count===0
   }
-  // Echoing the visible floor or busy projection is not a numerical edit.
+  // Echoing the visible floor or live projection is not a numerical edit.
   // Keep the physical target's value (including absence) on ordinary writes.
   // An actual change still goes through the numerical owner or its refusal.
   type StatData=MvuJsonObject['stat_data']|undefined
@@ -186,7 +191,7 @@ export function createAuthorNativeMessageVariables(
     // Only the updater's input follows getVariables. The write basis and
     // numerical authority always belong to the actual replaceVariables target.
     const read=selectMessage(selector.message_id)
-    const current=read!==message?project(read,forMessage(read).values):projectBusyTail(read?.messageId,previous)
+    const current=read!==message?project(read,forMessage(read).values):projectLiveTail(read,previous)
     const forTarget=current===previous?undefined
       :(next:MvuJsonObject)=>restoreTargetData(next,current.stat_data,previous.stat_data)
     // A published stat_data does not prove that the ordinary message container
@@ -483,7 +488,7 @@ export function createAuthorNativeMessageVariables(
       throw Error('AUTHOR_NATIVE_CREATE_CHAT_MESSAGES_OPTIONS_UNSUPPORTED')
     return {index:0,kind:'create-user-message' as const,text:row.message,data:(row.data??{}) as MvuJsonObject,readRevision}
   }
-  return {selectMessage,resolve,captureUpdate,sameJson,forMessage,projectBusyTail,swipeData,chatMessage,
+  return {selectMessage,resolve,captureUpdate,sameJson,forMessage,projectLiveTail,swipeData,chatMessage,
     contextChatMessage,contextChatDraft,contextView,tavernFacade,
     isCharacterTavernRegexesEnabled,substitudeMacros,planSetChatMessages,legacySetChatMessage,planCreateChatMessages}
 }

@@ -209,8 +209,9 @@ export function schemaScopeAuthorFloorPublication(source:MvuScopeSourceIdentityV
   return {operationId:publication.operationId,values:data.values}
 }
 
+type MessagePublications=Pick<ReadonlyMap<string,MvuScopeVariablesV1>,'get'>
 export function schemaScopeMessageVariables(source:MvuScopeSourceIdentityV1,seq:number,messageId:string,
-  messageVersionSha256:string,nativeOwner:string,published:ReadonlyMap<string,MvuScopeVariablesV1>,messageSource:unknown) {
+  messageVersionSha256:string,nativeOwner:string,published:MessagePublications,messageSource:unknown) {
   const key=schemaScopeMessageKey(nativeOwner,seq,messageId,messageVersionSha256),publication=published.get(key)
   // The Native origin still locates this message/version. A revised value
   // belongs to its actual child publication, while untouched inherited DATA
@@ -239,7 +240,7 @@ export function schemaScopeMessageVariables(source:MvuScopeSourceIdentityV1,seq:
 }
 
 function scopedMessage(source:MvuScopeSourceIdentityV1,position:number,seq:number,messageId:string,
-  messageVersionSha256:string,nativeOwner:string,published:ReadonlyMap<string,MvuScopeVariablesV1>,
+  messageVersionSha256:string,nativeOwner:string,published:MessagePublications,
   messageSource:unknown):MvuScopedMessageV1 {
   const {ownerSessionId,variables}=schemaScopeMessageVariables(source,seq,messageId,messageVersionSha256,nativeOwner,published,messageSource)
   return {position,ownerSessionId,nativeSeq:seq,messageId,messageVersionSha256,
@@ -248,12 +249,12 @@ function scopedMessage(source:MvuScopeSourceIdentityV1,position:number,seq:numbe
 /** The canonical cursor already owns each immutable message/version. Only
  * output rows and their current published variables are assembled here. */
 export function schemaScopeCanonicalMessages(view:CanonicalChatCut,source:MvuScopeSourceIdentityV1,
-  ownerForSeq:(seq:number)=>string,published:ReadonlyMap<string,MvuScopeVariablesV1>):readonly MvuScopedMessageV1[] {
+  ownerForSeq:(seq:number)=>string,published:MessagePublications):readonly MvuScopedMessageV1[] {
   return canonicalMessages(view.range(),source,ownerForSeq,published)
 }
 export function schemaScopeSelectedCanonicalMessages(matches:readonly(readonly CanonicalChatEntry[])[],
   source:MvuScopeSourceIdentityV1,ownerForSeq:(seq:number)=>string,
-  published:ReadonlyMap<string,MvuScopeVariablesV1>):readonly MvuScopedMessageV1[] {
+  published:MessagePublications):readonly MvuScopedMessageV1[] {
   // Repeating a selected reference does not create a second Native row. Real
   // duplicate id/version rows retain distinct seqs and remain ambiguous.
   const entries=new Map<number,CanonicalChatEntry>()
@@ -263,7 +264,7 @@ export function schemaScopeSelectedCanonicalMessages(matches:readonly(readonly C
 /** Match ambiguity belongs to the selected Native supplier. Variable values
  * are assembled only at the points the variable selector actually consumes. */
 export function schemaScopeSelectedMessagePoints(matches:readonly(readonly CanonicalChatEntry[])[],
-  source:MvuScopeSourceIdentityV1,ownerForSeq:(seq:number)=>string,published:ReadonlyMap<string,MvuScopeVariablesV1>) {
+  source:MvuScopeSourceIdentityV1,ownerForSeq:(seq:number)=>string,published:MessagePublications) {
   for(const matching of matches)if(matching.length>1)fail('INPUT_MATERIAL_SCOPE_MESSAGE_AMBIGUOUS')
   return (index:number):MvuScopedMessageV1|undefined=>{
     const entry=matches[index]?.[0]
@@ -276,7 +277,7 @@ export function schemaScopeSelectedMessagePoints(matches:readonly(readonly Canon
   }
 }
 function canonicalMessages(entries:Iterable<CanonicalChatEntry>,source:MvuScopeSourceIdentityV1,
-  ownerForSeq:(seq:number)=>string,published:ReadonlyMap<string,MvuScopeVariablesV1>):readonly MvuScopedMessageV1[] {
+  ownerForSeq:(seq:number)=>string,published:MessagePublications):readonly MvuScopedMessageV1[] {
   const messages:MvuScopedMessageV1[]=[]
   for(const entry of entries) {
     const {seq,messageId}=entry.row,nativeOwner=ownerForSeq(seq)
@@ -289,7 +290,7 @@ function canonicalMessages(entries:Iterable<CanonicalChatEntry>,source:MvuScopeS
 }
 export function schemaScopeVisibleMessages(events:readonly SessionEvent[],projectPrefix:WorldlineMessageEdits['projectPrefix'],
   source:MvuScopeSourceIdentityV1,ownerForSeq:(seq:number)=>string,
-  published:ReadonlyMap<string,MvuScopeVariablesV1>,selection:'visible'|'canonical-chat'='visible'):readonly MvuScopedMessageV1[] {
+  published:MessagePublications,selection:'visible'|'canonical-chat'='visible'):readonly MvuScopedMessageV1[] {
   const projected=projectPrefix(events as never)
   const session={id:source.sessionId,events,surface:{nodes:projected.nodes},
     deriveEventMessage:(entry:ContextEvent)=>projected.projectedMessageAt(entry.seq)} as ContextSession

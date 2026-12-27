@@ -280,7 +280,7 @@ function readerNativeBootstrap(initial:ReaderRegexDocumentSnapshotV1,channel:str
     if(!prefix)throw Error('READER_VARIABLE_TARGET_UNAVAILABLE')
     // Only the mounted tail can have a live value after the last published
     // message. Historical HUDs keep their canonical selected-page prefix.
-    const values=messageData().projectBusyTail(prefix.target.messageId,prefix.values)
+    const values=messageData().projectLiveTail(prefix.target,prefix.values)
     return {...variables({type:'global'}),...snapshot.sharedScopes?.character?variables({type:'character'}):{},...clone(values)}
   }
   realm.getCurrentMessageId=()=>snapshot.messages.find((row:any)=>row.messageId===mounted.messageId)?.index

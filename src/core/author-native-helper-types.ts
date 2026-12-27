@@ -65,7 +65,9 @@ export interface AuthorNativeChatMessageSnapshotV1 {
 export type AuthorNativeNumericalSnapshotV1=
   |{readonly kind:'ready'|'schema-ready';readonly values:MvuJsonObject;
     readonly expected:MvuPlayerEditExpected;readonly canEdit:boolean;readonly editBlockCode?:string;
-    readonly currentMessageCarrier?:MvuMessageTargetV1}
+    readonly currentMessageCarrier?:MvuMessageTargetV1
+    /** A retained read is never an address for a numerical write. */
+    readonly retainedStory?:MvuMessageTargetV1}
   |{readonly kind:'blocked'|'unknown';readonly code:string;readonly canEdit:false}
 /** Actual Core capture DATA shared by helpers and the independent Reader. */
 export type AuthorNativeTavernRegexV1=Readonly<Record<string,MvuJsonValue>>
