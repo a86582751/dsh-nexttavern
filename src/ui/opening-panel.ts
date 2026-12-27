@@ -81,7 +81,7 @@ export function createOpeningPanel({React,jsonFetch,toast,prepareSource}:Opening
     const ticket = React.useRef(0)
     const sourceRevision = React.useRef(0)
     const inFlight = React.useRef(false)
-    const load = React.useCallback(async (visibleError = false) => {
+    const load = React.useCallback(async () => {
       const current = ++ticket.current
       setError('')
       try {
@@ -98,9 +98,9 @@ export function createOpeningPanel({React,jsonFetch,toast,prepareSource}:Opening
       } catch (cause) {
         if (current !== ticket.current) return
         setData(null)
-        if (visibleError || presentation==='card') setError(String((cause as Error).message ?? cause))
+        setError(String((cause as Error).message ?? cause))
       }
-    },[sessionId,presentation,expectedSource?.importId,expectedSource?.rawSha256,expectedSource?.transactionId])
+    },[sessionId,expectedSource?.importId,expectedSource?.rawSha256,expectedSource?.transactionId])
     React.useEffect(() => {
       setData(null)
       setIndex(0)
@@ -112,21 +112,22 @@ export function createOpeningPanel({React,jsonFetch,toast,prepareSource}:Opening
       void load()
     },[load,refreshToken])
     if (!data) {
-      if(presentation!=='card')return error ? React.createElement('p',{className:'dsh-rp-error',role:'alert'},error) : null
+      const feedback=React.createElement('div',{className:'dsh-rp-import-feedback'},
+        error ? React.createElement('span',{role:'alert',className:'dsh-rp-error'},'开场读取失败：'+error)
+          : React.createElement('span',{role:'status'},'正在读取作者开场…'),
+        error ? React.createElement('button',{className:'dsh-rp-btn',type:'button',onClick:(event:ReactAPI.MouseEvent<HTMLButtonElement>)=>{
+          event.currentTarget.closest('section')?.focus()
+          void load()
+        }},'重试读取开场')
+          : React.createElement('progress',{className:'dsh-rp-import-progress','aria-label':'开场读取进度','aria-busy':true}))
+      if(presentation!=='card')return feedback
       return React.createElement('section',{
         className:'dsh-rp-decision-card dsh-rp-opening-choice',role:'region','aria-label':'准备故事开场',tabIndex:-1},
         React.createElement('div',{className:'dsh-rp-opening-choice-head'},
           React.createElement('h3',null,'角色卡已载入'),
           React.createElement('button',{className:'dsh-rp-decision-close',type:'button',
             'aria-label':'稍后选择开场',onClick:onDismiss},'×')),
-        React.createElement('div',{className:'dsh-rp-import-feedback'},
-          error ? React.createElement('span',{role:'alert',className:'dsh-rp-error'},'开场读取失败：'+error)
-            : React.createElement('span',{role:'status'},'正在读取作者开场…'),
-          error ? React.createElement('button',{className:'dsh-rp-btn',type:'button',onClick:(event:ReactAPI.MouseEvent<HTMLButtonElement>)=>{
-            event.currentTarget.closest('section')?.focus()
-            void load(true)
-          }},'重试读取开场')
-            : React.createElement('progress',{className:'dsh-rp-import-progress','aria-label':'开场读取进度','aria-busy':true})))
+        feedback)
     }
     if (data.candidates.length===0) {
       if(presentation==='card')return null
@@ -167,11 +168,11 @@ export function createOpeningPanel({React,jsonFetch,toast,prepareSource}:Opening
           onCompleted?.()
           return
         }
-        await load(true)
+        await load()
       } catch (cause) {
         if (mutationTicket !== sourceRevision.current) return
         setActionError('开场选择失败：' + String((cause as Error).message ?? cause))
-        await load(true)
+        await load()
       } finally {prepared?.close();inFlight.current = false;setBusy(false)}
     }
     const recover = async () => {
@@ -184,7 +185,7 @@ export function createOpeningPanel({React,jsonFetch,toast,prepareSource}:Opening
         await jsonFetch('/api/roleplay/openings',{method:'POST',headers:{'content-type':'application/json'},
           body:JSON.stringify({sessionId,action:'recover',expectedSource:data.source})})
         if (mutationTicket !== sourceRevision.current) return
-        await load(true)
+        await load()
       } catch (cause) {if (mutationTicket === sourceRevision.current) setActionError('开场核对失败：' + String((cause as Error).message ?? cause))}
       finally {inFlight.current = false;setBusy(false)}
     }
@@ -223,7 +224,7 @@ export function createOpeningPanel({React,jsonFetch,toast,prepareSource}:Opening
         type:'button',disabled:busy,onClick:() => void recover()},'核对原选择') : null)
     return React.createElement('section',{className:'dsh-rp-item'},
       React.createElement('div',{className:'dsh-rp-item-head'},'选择角色卡开场',
-        React.createElement('button',{className:'dsh-rp-btn',onClick:() => void load(true)},'刷新')),
+        React.createElement('button',{className:'dsh-rp-btn',onClick:() => void load()},'刷新')),
       React.createElement('p',{className:'dsh-rp-muted'},
         fixed ? selectionMessage(fixed) : '开场来自已激活角色卡。选择后作为一条原生助理消息写入，不请求模型。'),
       actionFeedback,

@@ -2,6 +2,15 @@ import type * as ReactAPI from 'react';
 import type { NormalizedDecision } from './reader-model.js';
 
 
+const selector = '[data-composer-input]';
+
+/** RC5 may retain hidden composers alongside the active conversation. */
+export function visibleComposerInput(document: Document, sessionId?: string | null) {
+    return Array.from(document.querySelectorAll<HTMLElement>(selector)).find(editor =>
+        (!sessionId || editor.closest<HTMLElement>('[data-conversation-session]')?.dataset.conversationSession === sessionId)
+        && !editor.closest('[hidden], [aria-hidden="true"]') && editor.getClientRects().length > 0);
+}
+
 interface Offset {x: number;y: number;}
 
 export interface SurfaceRoot {render(node: ReactAPI.ReactNode): void;unmount(): void;}
@@ -306,9 +315,7 @@ export function createDecisionSeat({ React, createRoot, resolveActiveSessionId, 
              props: DecisionSeatProps | null = null,
              observer: MutationObserver | null = null,
              disposed = false;
-        const selector = '[data-composer-input]';
-        const editorForSeat = () => Array.from(document.querySelectorAll<HTMLElement>(selector))
-            .find(editor => editor.isConnected && !editor.closest('[hidden], [aria-hidden="true"]') && editor.getClientRects().length > 0);
+        const editorForSeat = () => visibleComposerInput(document, props?.sessionId);
         const containsEditor = (node: Node) => {
             if (node.nodeType !== 1) return false;
             const element = node as Element;
@@ -395,7 +402,7 @@ export function createDecisionSeat({ React, createRoot, resolveActiveSessionId, 
                 render();
                 observer ??= new MutationObserver(followComposer);
                 observer.observe(document.body, {
-                    childList: true, subtree: true, attributeFilter: ['hidden', 'aria-hidden', 'data-composer-input']
+                    childList: true, subtree: true, attributeFilter: ['hidden', 'aria-hidden', 'data-composer-input', 'data-conversation-session']
                 });
             },
 

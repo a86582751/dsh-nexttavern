@@ -1,4 +1,4 @@
-import {createOpeningPanel} from './opening-panel.js'
+import {createOpeningPanel,type OpeningSourceView} from './opening-panel.js'
 import {createCardUploadPanel} from './card-upload-panel.js'
 import {createNativeCardConversionPanel} from './native-card-conversion-panel.js'
 import type {CardUploadPanelDependencies,PendingImportArchive} from './card-upload-panel.js'
@@ -47,6 +47,7 @@ function fieldName(pointer:string):string {
 export interface CardImportStateDependencies {
   fetchState(sessionId:string,force?:boolean):Promise<{
     sessionId?:string
+    openingSource?:OpeningSourceView | null
     cardImport?:{capabilityReport?:CapabilityReport;pendingArchive?:PendingImportArchive} | null
     numericalState?:{kind:string;unavailableExternalAddons?:readonly UnavailableAddon[]}
   }>
@@ -61,6 +62,7 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies & CardImp
   const Conversion=createNativeCardConversionPanel({React,jsonFetch,toast})
   return function CardImportPanel({sessionId,onImported}:{sessionId:string;onImported?():void}) {
     const [refresh,setRefresh] = React.useState(0)
+    const [openingSource,setOpeningSource] = React.useState<OpeningSourceView|null>(null)
     const [report,setReport] = React.useState<CapabilityReport | null>(null)
     const [pendingArchive,setPendingArchive]=React.useState<PendingImportArchive|null>(null)
     const [unavailableAddons,setUnavailableAddons] = React.useState<readonly UnavailableAddon[]>([])
@@ -73,6 +75,7 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies & CardImp
       try {
         const reply = await fetchState(sessionId,force)
         if (ticket !== sequence.current) return
+        setOpeningSource(reply.openingSource??null)
         setReport(reply.cardImport?.capabilityReport ?? null)
         setPendingArchive(reply.cardImport?.pendingArchive ?? null)
         setUnavailableAddons(reply.numericalState?.kind==='schema-ready'
@@ -80,6 +83,7 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies & CardImp
         setError('')
       } catch {
         if (ticket !== sequence.current) return
+        setOpeningSource(null)
         setReport(null);setUnavailableAddons([]);setError('暂时无法读取角色卡能力，请稍后刷新。')
       } finally {if (ticket === sequence.current) setLoading(false)}
     },[sessionId])
@@ -91,6 +95,7 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies & CardImp
     // Replace the chooser immediately while retaining the upload's recovery ticket.
     const refreshImport=()=>{
       invalidateState(sessionId)
+      setOpeningSource(null)
       setRefresh(value=>value+1)
     }
     const h = React.createElement
@@ -104,9 +109,9 @@ export function createCardImportPanel(deps:CardUploadPanelDependencies & CardImp
         else refreshImport()
       }}),
       h(Conversion,{sessionId}),
-      h('section',{className:'dsh-rp-card-import-section','aria-label':'选择开场'},
+      h('section',{className:'dsh-rp-card-import-section','aria-label':'选择开场',tabIndex:-1},
         h('div',{className:'dsh-rp-card-import-heading'},h('span',null,'选择开场'),h('small',null,'导入后，从作者提供的开场中选一个')),
-        h(Opening,{key:refresh,sessionId,refreshToken:refresh,onCompleted:()=>{
+        openingSource && h(Opening,{sessionId,refreshToken:refresh,expectedSource:openingSource,onCompleted:()=>{
           invalidateState(sessionId)
           void load()
         }})),
