@@ -1,9 +1,17 @@
 # dsh-debug 1.8.0
 
-Python 3.14 stdlib CLI for the current 0.3 development line. On Harness
-`0.2.2-rc.5`, `create` and `state --no-wake` have been verified on Web and
-official Windows Desktop. The Web test used the owner cookie issued at launch.
-The credential adapter retains the documented legacy `.credentials.yaml` and
+Python 3.14 stdlib CLI for the current 0.3 development line. Commands target
+the configured DSH endpoint and an exact session ID. `target=local` runs the
+worker in the CLI process against a directly reachable host and port;
+`target=ssh` runs the same worker on the configured SSH host. Neither mode
+selects a session from the browser.
+
+Recorded live verification remains narrow. On Harness `0.2.2-rc.5`, `create`
+and `state --no-wake` were checked on Web and official Windows Desktop. The
+Web test used the owner cookie issued at launch. This historical result does
+not qualify every CLI action or later 0.3 candidates. A separate D25
+read-only Web check is recorded below. The credential adapter retains the
+documented legacy `.credentials.yaml` and
 `~/.dsh` layout.
 Install with PowerShell `-File install.ps1` beside this file.
 This copies a durable command into `~/.local/bin`, adds it to the user PATH and
@@ -56,6 +64,11 @@ response cap, redaction and no-auto-retry rules apply. A local config needs
 the target host. `upload-card --import` now uses official raw HTTP upload;
 the general `upload` command still stages through the Linux service worker.
 
+The command surface and route plan are shared by local and SSH targets, but
+the operator must configure the intended endpoint explicitly. The D25
+`last-request` check covers one local isolated Web instance. It does not
+establish SSH behavior or validation for other commands.
+
 An ephemeral Python process runs through SSH, exchanges the current native
 launch token when logged, or signs a 60-second loopback-only native browser
 cookie from the existing server credential. That fallback is tied to native
@@ -86,6 +99,7 @@ dsh-debug sessions --limit 10
 dsh-debug resolve --query session-b719
 dsh-debug conversations
 dsh-debug state --session session-ID
+dsh-debug community-presets --session session-ID --action last-request --no-wake
 dsh-debug activity --session session-ID
 dsh-debug models --session session-ID
 dsh-debug history --session session-ID --through-seq 10000 --limit 10
@@ -128,9 +142,11 @@ it uses the existing model workflow to organize card Markdown or novel chapters.
 The selected mode is included in the jobs POST and in `--dry-run` output.
 
 Side chat uses an independent Native session. Read its `sideSessionId` from
-`/api/roleplay/side-chat?sessionId=MAIN_ID`, then add `--no-wake` to `send`
-and `history` when addressing that ID. This sends each operation straight to
-the Native session without invoking the main Tavern's wake route.
+`/api/roleplay/side-chat?sessionId=MAIN_ID`, then use that exact ID with
+`send` or `history`. `--no-wake` skips only dsh-debug's implicit pre-command
+wake. It does not grant extra side-chat permissions or invoke the Tavern's
+`rp_diagnose` model tool. `rp_diagnose` is a tool in the Tavern's model-facing
+workflow, separate from this operator CLI.
 
 `sessions` and `resolve` use native session metadata, projected on-server before
 SSH transfer: only IDs, title/preset/model, status, workspace and parent fields.
@@ -206,6 +222,8 @@ chain. Use `--no-wake` when that direct send should not wake the named session.
 `community-presets` reads the policy and library. Add `--preset-id ID` to read
 one preset; `--action export|export-plans` exports that preset or its plan pack
 and requires an ID. `--action card-mapping` reads the current card mapping.
+`--action last-request` reads the latest matching saved main-story request
+metadata for the named branch. It is read-only and does not call a model.
 `preset-import --file preset.json --expected-revision N` imports a JSON preset
 into the library without selecting it; `--name` can override its imported name.
 Select it separately with `preset-select --preset-id ID --expected-revision N`
@@ -223,11 +241,41 @@ selection.
 dsh-debug community-presets --session SESSION_ID
 dsh-debug community-presets --session SESSION_ID --preset-id PRESET_ID --action export
 dsh-debug community-presets --session SESSION_ID --action card-mapping
+dsh-debug community-presets --session SESSION_ID --action last-request --no-wake
 dsh-debug preset-import --session SESSION_ID --file preset.json --expected-revision 12 --dry-run
 dsh-debug preset-select --session SESSION_ID --preset-id PRESET_ID --expected-revision 13 --dry-run
 dsh-debug preset-select --session SESSION_ID --off --expected-revision 14 --dry-run
 dsh-debug preset-inherit --session SESSION_ID --expected-revision 15 --dry-run
 ```
+
+`last-request` follows the branch's saved prompt request material to its
+prepared plan and request header. The response can identify the request
+sequence, turn and step, preset ID, prompt entry identifiers and dispositions,
+adaptation notes, candidate sampling values, and prepared provider, model and
+sampling values. Candidate values come from the saved preset plan; prepared
+values come from the matching request header. A null request value means no
+matching material was found. The current preset selection and this historical
+request are separate. Changing the selection does not rewrite the request
+record.
+
+D25 source dsh-debug 1.8.0 was run against a D24-installed RC5 Web isolated
+test instance. `doctor` and `community-presets --action last-request --no-wake`
+both succeeded using owner authorization supplied at process start and limited
+to that process. The response contained 32 entries. Compared with the test's
+own archived turn 12, `seq`, `turn`, `step`, preset presence and `temperature`
+matched. The latest turn's start and end boundaries were unchanged before and
+after the read. This does not establish SSH behavior or a personal Desktop run.
+
+This view is metadata, not the full prompt or preset snapshot, and not proof
+that the provider completed generation. It does not report cache-read usage,
+response stop reason or a restorable historical preset revision. Use
+`usage-requests` and `logs` for provider usage and recorded response details
+where available, and `history` for the visible conversation. Missing provider
+usage or stop data remains unknown. To preserve a preset version before
+editing, export its JSON and keep the revision from the policy read. Restoring
+a known preset takes an explicit revision-checked `preset-select`, or an import
+followed by selection. The CLI does not reconstruct an old version from
+`last-request`.
 
 For an explicit community action, `preset-set --body-file action.json` accepts
 `update`, `copy`, `delete`, `configure`, `select`, `control`, `import-plans`,

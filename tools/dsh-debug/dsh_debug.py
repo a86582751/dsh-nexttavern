@@ -126,7 +126,7 @@ def parse(argv):
             'history': 'Read a bounded native session page',
             'settings': 'Read current roleplay settings and revision',
             'settings-set': 'Update roleplay context settings with revision checking',
-            'community-presets': 'Read community policy, one preset, export data or card mapping',
+            'community-presets': 'Read community policy, one preset, export data, card mapping or last story request metadata',
             'preset-import': 'Import community preset data without selecting it',
             'preset-select': 'Switch/disable a community preset with the same option reset as the UI',
             'preset-inherit': 'Clear the conversation community override',
@@ -172,7 +172,7 @@ def parse(argv):
                 p.add_argument('--limit', type=int, default=50)
         if command == 'community-presets':
             p.add_argument('--preset-id')
-            p.add_argument('--action', choices=['export', 'export-plans', 'card-mapping'])
+            p.add_argument('--action', choices=['export', 'export-plans', 'card-mapping', 'last-request'])
         if command in ['preset-import', 'preset-select', 'preset-inherit', 'regex-import']:
             p.add_argument('--expected-revision', type=int, required=True,
                 help='Revision from community-presets/regexes; conflicts never auto-retry')

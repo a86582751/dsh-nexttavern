@@ -6,7 +6,8 @@ description: >-
   community presets, regexes, Native card conversion, and export/download;
   queue input and regenerate in isolated test sessions. Prefer this over
   browser automation for API behavior; use the browser for rendering and click
-  behavior.
+  behavior. This operator CLI is separate from Tavern model tools such as
+  `rp_diagnose`.
 ---
 
 Verify `Get-Command dsh-debug` and check `dsh-debug --version` or `--help`.
@@ -17,13 +18,12 @@ For a cold-first-read qualification, use offline `--version`/`--help` only
 before the first business GET: do not run `doctor`, `state`, or open the browser
 first. Read the exact session directly with `mvu-state --no-wake` or
 `state --no-wake` so diagnostics do not prewarm the host.
-Canonical operations source remains in the DSH maintenance repository.
-The maintained source is CLI 1.8.0 for the 0.3 development line. On Harness
-0.2.2-rc.5, `create` and `state --no-wake` have been verified on Web and official
-Windows Desktop. The Web test used the owner cookie issued at launch. Check
+Canonical operations source remains in the DSH maintenance repository. The
+maintained source is CLI 1.8.0 for the 0.3 development line. Check
 `dsh-debug --version` before using newer commands.
-The target is selectable: `init --ssh-host ... --ssh-key ... [--ssh-port N]`
-keeps the remote contract, and `init --target local [--host H] [--scheme S]
+The command target is the configured DSH endpoint, never an implicit browser
+session. `init --ssh-host ... --ssh-key ... [--ssh-port N]` runs the worker at
+the configured SSH host. `init --target local [--host H] [--scheme S]
 --port PORT [--cookie-file FILE] --dsh-home DIR --harness-root DIR` runs the
 identical worker inside the CLI process against a directly reachable host and
 port. A loopback host uses that machine's native credential; a non-loopback
@@ -33,6 +33,14 @@ run) and continues to refuse `upload-card`/`upload` on non-loopback direct targe
 `DSH_DEBUG_COOKIE_FILE`, `DSH_DEBUG_SSH_PORT`, `DSH_DEBUG_DSH_HOME` and
 `DSH_DEBUG_HARNESS_ROOT` override the saved config per invocation, so one
 installed CLI can serve a remote server and several direct ports.
+
+Historical live verification covered `create` and `state --no-wake` on Web and
+official Windows Desktop using Harness `0.2.2-rc.5`. The D25 `last-request`
+check then succeeded on one D24-installed RC5 Web isolated instance with the
+source CLI and startup-scoped owner authorization. It matched 32 entries to
+its own archived turn 12 and left the latest turn boundaries unchanged. This
+does not cover SSH or a personal Desktop run. See the README for the comparison
+fields and limits.
 
 1. Discover native sessions with `sessions`; `resolve --query` matches title or
    ID using server-side metadata projection before SSH transfer. `--limit` and
@@ -94,6 +102,7 @@ named session.
 dsh-debug community-presets --session ID
 dsh-debug community-presets --session ID --preset-id PRESET_ID --action export
 dsh-debug community-presets --session ID --action card-mapping
+dsh-debug community-presets --session ID --action last-request --no-wake
 dsh-debug preset-import --session ID --file preset.json --expected-revision 12
 dsh-debug preset-select --session ID --preset-id PRESET_ID --expected-revision 13
 dsh-debug preset-select --session ID --off --expected-revision 14
@@ -127,6 +136,26 @@ accepts `update`, `copy`, `delete`, `configure`, `select`, `control`,
 for read-only `preview-plans`. `regex-set` accepts only `update` or `delete` and
 requires the revision returned by `regexes`. The README has complete JSON body
 examples and the exact pagination and export boundaries.
+
+Use `community-presets --action last-request` to read the latest matching
+saved main-story request metadata for the exact branch. It follows saved
+request material to its plan and request header, reporting fields such as
+turn/step, selected preset ID, prompt entry disposition and counts, adaptation
+notes, candidate sampling, and prepared provider/model/sampling. The request is
+read-only and does not issue a model call. With `--no-wake`, the CLI skips only
+its implicit pre-command wake and still performs the requested GET. This option
+does not suppress an explicit wake inside a compound workflow.
+
+The request view is not a full prompt or preset snapshot, and is not proof that
+the provider completed a response. It does not expose provider cache usage or
+response stop reason. Use `usage-requests` and `logs` for settled provider
+usage or response details when present, and `history` for the visible result.
+If those sources omit cache/stop data, leave it unknown. A later change to the
+current selection does not modify the historical request. Export a preset
+before editing if its exact JSON is needed for recovery. To apply a known
+version, use a current revision with `preset-select`, or import the saved JSON
+and then select it. `last-request` alone cannot restore an older library
+revision.
 
 `regex-preview` evaluates supplied text without storing it. `regex-display`
 takes `{ "messages": [{ "seq": 123, "messageId": "MESSAGE_ID" }] }` and
@@ -229,6 +258,12 @@ it never contacts the server.
 Auth uses SSH settings from `~/.dsh-debug/config.json`, env overrides first.
 The launch token or short-lived native browser cookie stays on the server.
 Do not print credentials or copy them into a command line.
+
+The Tavern's `rp_diagnose` is a model-facing roleplay tool. Do not describe or
+invoke it as a dsh-debug subcommand. Side chat is an independent Native session
+with its own exact `sideSessionId`; direct `history` and `send` against that ID
+do not grant permissions from the main session. `--no-wake` only prevents the
+CLI's implicit pre-command wake request.
 
 ```powershell
 dsh-debug --json resolve --query session-b719
