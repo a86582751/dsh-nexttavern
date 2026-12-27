@@ -1,27 +1,49 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { apply } from '../lib/core/roleplay-core.js'
-import {ownedPackages} from './plugin-owned-packages-fixture.mts'
+import {openNativeTestPackages} from './plugin-owned-packages-fixture.mts'
+import {installSchemaTestDependencies} from './mvu-schema-test-dependencies-fixture.mts'
+import {createTestDirectory,cleanupTestDirectory} from '../src/operations/test-temp.mts'
 
-const formatFixture = await ownedPackages(['session-format'])
-process.once('exit', () => formatFixture.close())
-const {appendMessageEdit, latestMessageEdit, currentMessageEdits} = await formatFixture.load('dsh-nexttavern-session-format')
+await using dependencies=new AsyncDisposableStack()
+dependencies.defer(installSchemaTestDependencies())
+const packages=await openNativeTestPackages(['session-format','session','llm','agent-loop','typescript-runtime'])
+dependencies.defer(packages.close)
+const format=await packages.load('dsh-nexttavern-session-format')
+const {apply}=await import('../lib/core/roleplay-core.js')
+const cwd=createTestDirectory('phase-a-memory-')
+dependencies.defer(()=>cleanupTestDirectory(cwd))
 
 const text = value => [{ type: 'text', text: value }]
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return {promise, resolve} }
 const tick = () => new Promise(r => setTimeout(r, 280))
-class Table extends Map {
-  async put(key,value) { this.set(key, structuredClone(value)) }
+class Table extends Map<string,any> {
+  readonly changed:(key:string,value:unknown)=>void
+  beforePut?:(key:string)=>void
+  constructor(changed:(key:string,value:unknown)=>void) {super();this.changed=changed}
+  async put(key:string,value:unknown) {
+    this.beforePut?.(key)
+    const saved=structuredClone(value)
+    this.set(key,saved)
+    this.changed(key,saved)
+  }
   async update(key,fn) { await this.put(key,fn(this.get(key))); return this.get(key) }
 }
 async function harness(memoryResult, config = {}) {
   const tables = new Map(), hooks = new Map(), services = new Map(), cleanup = [], calls = [], toolHandlers = new Map(), sections = new Map(), routes = new Map()
-  const table = n => { if (!tables.has(n)) tables.set(n,new Table()); return tables.get(n) }
-  const session = {id:'phase-a-fixture',header:{agentPreset:'roleplay'},events:[],surface:{nodes:[]},seq:0}
+  const table = (name:string) => {
+    if (!tables.has(name)) tables.set(name,new Table((key,value)=>{
+      for(const notify of hooks.get('domain/changed')??[])notify({domain:'roleplay',table:name,key,operation:'put',value})
+    }))
+    return tables.get(name)
+  }
+  const id='phase-a-fixture'
+  const session = {id,header:{id,agentPreset:'roleplay',cwd},inheritedEventCount:0,seq:0,
+    events:[] as any[],surface:{nodes:[] as number[]}}
   const ctx = {
-    nexttavernMessageEdits: {append: appendMessageEdit, latest: latestMessageEdit, current: currentMessageEdits},
     storageDomain:{async open(){return {table,close(){}}}},
-    sessions:{get:id=>id===session.id?session:null}, sessionController:{},
+    sessions:{get:id=>id===session.id?session:null,messageProjections:[] as unknown[],
+      registerMessageProjection(projection:unknown){this.messageProjections.push(projection)}},
+    sessionController:{registerOrdinaryForkPreparation(){return ()=>{}}},
     tools:{register(tool){if(tool?.name&&tool?.execute)toolHandlers.set(tool.name,tool.execute);return ()=>{}}}, commands:{register(){return ()=>{}}},
     systemPrompt:{variable(){return ()=>{}},section(spec){sections.set(spec.name,spec);return ()=>{}}},
     connection:{fetch:{register(route){routes.set(route.path,route);return ()=>{}}}},tokenMeter:{measure(){return {nodes:[]}}},
@@ -43,8 +65,9 @@ async function harness(memoryResult, config = {}) {
     },
     effect(fn){const c=fn();if(typeof c==='function')cleanup.push(c)},
     on(n,fn){if(!hooks.has(n))hooks.set(n,[]);hooks.get(n).push(fn);return ()=>{}},
-    provide(n,s){services.set(n,s)},get:n=>services.get(n),
+    provide(n,s){services.set(n,s);this[n]=s},get:n=>services.get(n),
   }
+  format.apply(ctx)
   await apply(ctx,{workerProvider:'fixture-worker',workerModel:'worker',phaseAForegroundMs:1,memoryWorkerTimeoutMs:2000,sceneWorkerTimeoutMs:2000,...config})
   const append=(type,data,surfaceOp)=>{const e={seq:session.seq++,type,data,surfaceOp};session.events.push(e);if(surfaceOp==='append')session.surface.nodes.push(e.seq);else if(surfaceOp?.op==='replace'){const start=session.surface.nodes.indexOf(surfaceOp.startSeq),end=session.surface.nodes.indexOf(surfaceOp.endSeq);assert.ok(start>=0&&end>=start,'fixture replacement range is visible and contiguous');session.surface.nodes.splice(start,end-start+1,e.seq)}return e}
   session.append=(type,data,options={})=>{const event=append(type,data,options.surfaceOp);event.sourceEventSeqs=options.sourceEventSeqs;return event}
@@ -246,7 +269,6 @@ const anchor=(messages,form)=>messages.find(m=>m.source?.kind==='roleplay-contex
   assert.ok(!h.session.surface.nodes.includes(notes.seq)&&!h.session.surface.nodes.includes(state.seq)&&!h.session.surface.nodes.includes(oldUser.seq),'old anchors and their first player input leave the hard window together')
  } finally {h.dispose()}
 }
-console.log('phase-a-memory=ok (zero model preparation, full direct notes, opt-in main-agent lore tools, checkpoint barrier)')
 
 for (const mutate of [false,true]) {
  const h=await harness(()=>{}, {contextWindowEnabled:true,contextWindowTokens:1000,continuityTailTokens:1000})
@@ -295,11 +317,10 @@ for (const failure of ['cancel','deleted','initial-write','window-write']) {
    directorNotes:()=>({text:'VERIFIED_NOTES'}),
    async ensureWindowCheckpoint(){entered.resolve();await gate.promise;return {status:'ready',branchId:h.session.id,sourceKeys:[],sourceSeqs:[]}}
   })
-  const put=branch.put.bind(branch)
+  // The current Domain captures a stable writer during Core installation.
   let failWrite=failure.endsWith('write')
-  branch.put=async(key,value)=>{
+  branch.beforePut=(key:string)=>{
    if(key===windowKey&&failWrite){failWrite=false;throw new Error('fixture window write failed')}
-   return put(key,value)
   }
   h.begin(3)
   const pending=assert.rejects(h.prepare(3,undefined,controller.signal),failure==='cancel'?/fixture cancel/:failure==='deleted'?/分支已删除/:/fixture window write failed/)
@@ -338,11 +359,10 @@ for(const failure of ['source-changed','cancel','ordinary']) {
   const error=Object.assign(new Error(`fixture prepare ${failure}`),{code:failure==='source-changed'?'ROLEPLAY_SOURCE_CHANGED':'FIXTURE'})
   h.services.set('compaction',{async prepareForTurn(){if(failure==='cancel')controller.abort(error);throw error}})
   h.begin(1)
-  if(failure==='ordinary')assert.ok((await h.prepare(1,undefined,controller.signal)).some(m=>m.source?.stage==='story'))
-  else {
-   await assert.rejects(h.prepare(1,undefined,controller.signal),e=>e===error)
-   assert.equal(h.table('branch').get(`${h.session.id}__task-snapshot-1`),undefined)
-  }
+  // prepareForTurn owns pressure compaction. Its failures must reach the loop
+  // before Phase A can admit the same oversized context to the story request.
+  await assert.rejects(h.prepare(1,undefined,controller.signal),e=>e===error)
+  assert.equal(h.table('branch').get(`${h.session.id}__task-snapshot-1`),undefined)
  } finally {h.dispose()}
 }
 
@@ -382,3 +402,4 @@ for(const failure of ['source-changed','cancel','ordinary']) {
   assert.equal(h.calls.length,0)
  } finally {h.dispose()}
 }
+console.log('phase-a-memory=ok (zero model preparation, full direct notes, opt-in lore tools, checkpoint barrier and failure recovery)')

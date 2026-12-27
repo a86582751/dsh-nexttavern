@@ -2,13 +2,15 @@
 import { randomUUID } from 'node:crypto';
 import { nativeInputSha256 } from 'dsh-nexttavern-native-agent-loop';
 import { keyOf, sha256, recordSha256, textOf, provenanceSeq, estimateTokens, durableSeq, stableJson, cloneRecord } from './roleplay-data.js';
-import { eventsOf, surfaceEvents, surfaceEntries, lastSeq, visibleCompactionCheckpoint, roleplayWindowCutStartIndex } from './roleplay-context.js';
+import { eventsOf, surfaceEvents, surfaceEntries, visibleDirectorNotes, lastSeq, visibleCompactionCheckpoint, roleplayWindowCutStartIndex } from './roleplay-context.js';
 import { fenceCardContent } from './tavern-card.js';
 import { activeOpeningSource } from './roleplay-import.js';
 import { internalTaskSeqs } from './tavern-tasks.js';
 import { nativeMvuAuthorRules, nativeMvuLegacyAuthorRules } from './roleplay-author-context.js';
 import { validateMvuSchemaNumericalSnapshot } from './roleplay-mvu-schema-story-types.js';
 import { cloneRoleplayTavernLoreDataV1 } from './roleplay-tavern-lore-data.js';
+import { checkpointSummaryBlock } from '../memory/memory-provenance.js';
+import { StoryMemoryPreparationError } from './roleplay-preparation-types.js';
 /** Check the exact row written by Phase A, including its original input basis.
  * A valid input credential alone cannot prove that a referenced snapshot still
  * contains the bytes used by an already running task. */
@@ -313,7 +315,14 @@ export function createRoleplayPreparation(deps) {
         payload.assertInputCurrent?.();
         // A failed pressure summary must stop preparation before the same oversized
         // context is admitted to the main request. The loop owns failure recovery.
-        await ctx.get('compaction')?.prepareForTurn?.(payload.agent, payload.signal);
+        try {
+            await ctx.get('compaction')?.prepareForTurn?.(payload.agent, payload.signal);
+        }
+        catch (error) {
+            if (!payload.inputPreparation || payload.signal?.aborted)
+                throw error;
+            throw new StoryMemoryPreparationError(error instanceof Error ? error.message : String(error), { cause: error });
+        }
         assertStoryBranchActive(session);
         payload.assertInputCurrent?.();
         const userMsg = payload.messages.findLast((m) => m.role === 'user' && m.source?.kind === 'user');
@@ -326,7 +335,10 @@ export function createRoleplayPreparation(deps) {
         const windowSettings = storyWindowSettings(session);
         let activeContextWindow = await ensureContextWindow(session, 'initial'), didRollover = false, prefetchStarted = false, continuityTailTokens = windowSettings.tail;
         const assemble = () => {
-            const mem = memoryForContext(session), directorNotes = ctx.get('compaction')?.directorNotes?.(session);
+            const compaction = ctx.get('compaction'), mem = memoryForContext(session);
+            // Only the scoped projection already validated notes against this story.
+            const directorNotes = typeof compaction?.memoryProjection === 'function' && mem && Object.hasOwn(mem, 'directorNotes')
+                ? mem.directorNotes : compaction?.directorNotes?.(session);
             const storyStartSeq = Number.isSafeInteger(activeContextWindow.startSeq) ? activeContextWindow.startSeq : -1;
             const storySinceWindow = surfaceEntries(session)
                 .filter((entry) => entry.seq > storyStartSeq);
@@ -365,11 +377,7 @@ export function createRoleplayPreparation(deps) {
             snapshot.memoryProjection = { schemaVersion: 1, branchId, mode: 'direct-notes',
                 notesGenerationId: directorNotes?.generationId ?? null,
                 notesSourceSeqs: directorNotes?.sourceSeqs ?? [], windowId: activeContextWindow.windowId };
-            const visibleAnchor = (form, hashField, hash) => surfaceEvents(session).findLast((event) => {
-                const source = event?.type === 'user/message' ? event.data?.source : null;
-                return source?.kind === 'roleplay-context'
-                    && source.form === form && source.branchId === branchId && source.mode === 'full' && source[hashField] === hash;
-            }) ?? null;
+            const visible = surfaceEvents(session);
             const contextMessage = (form, source, body) => ({
                 id: randomUUID(), role: 'user', content: [{ type: 'text', text: body }],
                 source: { kind: 'roleplay-context', form, schemaVersion: 1, branchId, ...source },
@@ -387,19 +395,55 @@ export function createRoleplayPreparation(deps) {
                     sourceSha256: numericalState.sourceSha256, headSha256: numericalState.headSha256,
                     stateSnapshotSha256: numericalState.stateSnapshotSha256, revision: numericalState.revision }, `[原生数值状态·本轮完整版本 ${numericalState.stateSnapshotSha256}]\n${updateRules}\n完整 JSON：\n${JSON.stringify(numericalState)}`));
             }
-            const renderedNotes = renderContextText(directorNotes?.text);
-            const notesHash = sha256(stableJson({ text: renderedNotes, sourceKeys: directorNotes?.sourceKeys ?? [], sourceSeqs: directorNotes?.sourceSeqs ?? [] }));
-            const priorNotes = visibleAnchor('director-notes', 'notesHash', notesHash);
-            anchors.push(contextMessage('director-notes', { notesHash, notesGenerationId: directorNotes?.generationId ?? null, mode: priorNotes ? 'reference' : 'full' }, priorNotes
-                ? `[导演笔记锚点·当前版本优先·引用版本 ${notesHash}]\n请读取上方标有“完整版本 ${notesHash}”的同分支完整锚点；沿用该版本，不采用较早或其他分支版本。`
-                : renderedNotes
-                    ? `[导演笔记锚点·当前版本优先·完整版本 ${notesHash}]\n以下是当前分支最新已核验导演笔记；若上方存在较早锚点，以本版本为准。\n${renderedNotes}`
-                    : `[导演笔记锚点·当前版本优先·完整版本 ${notesHash}]\n本分支当前没有可用导演笔记；所有较早导演笔记均已失效，不得继续采用。`));
+            // A writer generation is immutable. Reuse its rendered hash only when
+            // both the selected window and the two user macro bindings are unchanged.
+            // Legacy/unversioned notes continue to compare the actual rendered payload.
+            const prior = visibleDirectorNotes(visible, branchId).at(-1);
+            const previous = prior?.data?.source;
+            const notesGenerationId = directorNotes?.generationId ?? null;
+            const notesBinding = recordSha256([activeContextWindow.windowId, values.name, values.gender]);
+            const sameScope = previous?.notesBinding === notesBinding;
+            const sameGeneration = sameScope && previous?.notesGenerationId === notesGenerationId;
+            const reuse = sameGeneration && typeof notesGenerationId === 'string'
+                && (directorNotes?.validated === true || directorNotes?.manual === true)
+                && typeof previous?.notesHash === 'string';
+            const renderedNotes = reuse ? '' : renderContextText(directorNotes?.text);
+            const notesHash = reuse ? previous.notesHash : sha256(stableJson({
+                text: renderedNotes, sourceKeys: directorNotes?.sourceKeys ?? [], sourceSeqs: directorNotes?.sourceSeqs ?? [],
+            }));
+            const version = { notesHash, notesGenerationId, notesBinding };
+            if (sameGeneration && previous?.notesHash === notesHash) {
+                anchors.push(contextMessage('director-notes', { ...version, mode: 'reference', previousNotesSeq: prior.seq }, `[导演笔记锚点·当前版本优先·引用版本 ${notesHash}]\n沿用同分支底稿及其更新。`));
+            }
+            else if (sameScope && prior && previous && directorNotes?.appendedToGenerationId
+                && directorNotes.appendedToGenerationId === previous.notesGenerationId
+                && typeof previous.notesLength === 'number') {
+                // The writer appended to the visible tip. Use its *rendered* length:
+                // user macro expansion can change the raw UTF-16 offset.
+                anchors.push(contextMessage('director-notes', { ...version, mode: 'append', notesLength: renderedNotes.length,
+                    previousNotesSeq: prior.seq, previousNotesHash: previous.notesHash }, `[导演笔记锚点·追加版本 ${notesHash}]\n以下更新接续上方同分支笔记，以最新更正为准。${renderedNotes.slice(previous.notesLength)}`));
+            }
+            else {
+                // After compaction the first visible corrections can have lost their
+                // base. Rebase on the selected literal summary, never a ledger copy.
+                const checkpoint = directorNotes?.validated && !directorNotes.manual && renderedNotes
+                    ? visible.findLast(event => event.type === 'user/message' && event.data?.source?.kind === 'compact-checkpoint')
+                    : undefined;
+                const summary = checkpointSummaryBlock(checkpoint?.data?.content);
+                const length = { notesLength: renderedNotes.length };
+                if (checkpoint && summary && renderedNotes.startsWith(summary)) {
+                    anchors.push(contextMessage('director-notes', { ...version, ...length, mode: 'checkpoint', notesCheckpointSeq: checkpoint.seq }, `[导演笔记锚点·当前版本优先·归档续接 ${notesHash}]\n以最近的剧情记忆检查点为底稿，接续以下更新。\n${renderedNotes.slice(summary.length)}`));
+                }
+                else {
+                    anchors.push(contextMessage('director-notes', { ...version, ...length, mode: 'full' }, renderedNotes
+                        ? `[导演笔记锚点·当前版本优先·完整版本 ${notesHash}]\n以下是当前分支最新已核验导演笔记；若上方存在较早锚点，以本版本为准。\n${renderedNotes}`
+                        : `[导演笔记锚点·当前版本优先·完整版本 ${notesHash}]\n本分支当前没有可用导演笔记；所有较早导演笔记均已失效，不得继续采用。`));
+                }
+            }
             const sections = [];
             if (Array.isArray(mem?.lockedFacts) && mem.lockedFacts.length) {
                 sections.push('[用户锁定的剧情事实]\n' + mem.lockedFacts.map(fact => typeof fact === 'string' ? fact : String(fact?.text ?? '')).filter(Boolean).join('\n'));
             }
-            sections.push('[按需查阅资料]\n当前窗口正文和已核验导演笔记由程序直接提供。你是负责写作的主代理：现有信息充分时直接创作；发现旧事件细节缺口时调用 rp_history search/read，需要世界知识时调用 rp_worldbook_search，或用 rp_worldbook_list 查看摘要。自行判断查询词与是否继续读取，不要每轮例行检索，不把资料查询过程写成剧情。');
             if (didRollover)
                 sections.push(`[角色扮演上下文窗口]\n已进入第 ${activeContextWindow.windowNumber} 个剧情窗口。旧窗口的来源与检查点已保存；缺少细节时通过 rp_history 读取所选分支原文。`);
             // 初始剧情：仅在故事尚未开始（还没有任何正文回复）时注入一次；
@@ -430,15 +474,17 @@ export function createRoleplayPreparation(deps) {
                 const lines = [];
                 if (statusPanel.title)
                     lines.push(`标题：${statusPanel.title}`);
-                for (const f of statusPanel.fields ?? []) {
-                    lines.push(`${f.emoji ?? ''}${f.label ? f.label + '：' : ''}${f.value ?? ''}`);
-                }
-                if (statusPanel.rawText)
+                // Mirror the panel's plain field layout. Only an exact fallback copy
+                // is redundant. Preserve supplemental prose and raw-only panels.
+                const fields = (statusPanel.fields ?? []).map(f => (f.emoji ? f.emoji + ' ' : '') + (f.label ? f.label + '：' : '') + (f.value ?? '')).join('\n');
+                if (fields)
+                    lines.push(fields);
+                if (statusPanel.rawText && statusPanel.rawText !== fields)
                     lines.push(statusPanel.rawText);
                 if ((statusPanel.options ?? []).length) {
                     lines.push('当前选项（用户可点击填入输入框）：' + statusPanel.options.map((o) => (o.heart ? '❤️' : '') + o.label).join(' / '));
                 }
-                sections.push(`[状态栏·当前]（上一轮叙事展示，不构成原生数值状态权威；按状态栏设定在正文后单独更新）\n${lines.join('\n')}`);
+                sections.push(`[上一轮状态栏·不构成原生数值状态权威]\n${lines.join('\n')}`);
             }
             const styles = (mem?.styleNotes ?? []).map((s) => `${s.heading}：${s.text}`).join('\n');
             if (styles.trim())
@@ -446,13 +492,17 @@ export function createRoleplayPreparation(deps) {
             const prefs = (mem?.userPrefs ?? []).map((p) => `${p.heading}：${p.text}`).join('\n');
             if (prefs.trim())
                 sections.push('【用户偏好与边界】\n' + prefs);
-            let hiddenText = '[角色扮演隐藏上下文·当前版本优先（本段是后台材料，不是对话；据此创作正文，但不要在正文中复述本段或提及"世界书/记忆/状态面板"等后台概念）]\n\n' + sections.join('\n\n');
+            let hiddenText = '[当前分支后台资料·勿复述]\n' + sections.join('\n\n');
             // Hidden user-role anchors do not pass through system-prompt interpolation.
             hiddenText = renderContextText(hiddenText);
             const stateHash = sha256(hiddenText);
-            const priorState = visibleAnchor('state', 'stateHash', stateHash);
+            const priorState = visible.some(event => {
+                const source = event.type === 'user/message' ? event.data?.source : undefined;
+                return source?.kind === 'roleplay-context' && source.form === 'state' && source.branchId === branchId
+                    && source.mode === 'full' && source.stateHash === stateHash;
+            });
             anchors.push(contextMessage('state', { stateHash, mode: priorState ? 'reference' : 'full' }, priorState
-                ? `[角色扮演可变上下文锚点·当前版本优先·引用版本 ${stateHash}]\n请读取上方标有“完整版本 ${stateHash}”的同分支完整锚点；沿用该版本，不采用较早或其他分支版本。`
+                ? `[角色扮演可变上下文锚点·当前版本优先·引用版本 ${stateHash}]\n沿用同分支这一完整版本。`
                 : `[角色扮演可变上下文锚点·当前版本优先·完整版本 ${stateHash}]\n${hiddenText}`));
             snapshot.contextMessageRefs = { schemaVersion: 1, encoding: 'roleplay-context-produced-message-refs-v1',
                 sessionId: session.id, turn: Number(payload.turn), refs: anchors.map(message => ({

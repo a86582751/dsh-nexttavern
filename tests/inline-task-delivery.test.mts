@@ -5,7 +5,9 @@ import assert from 'node:assert/strict'
 const removeOwnedNativeDependencies=await installOwnedNativeTestDependencies(['session'])
 afterNativeDependencies(removeOwnedNativeDependencies)
 const { inlineTaskInstruction, inlineTaskMessages, taskPhaseMessage, awaitTaskAdmissions, InlinePending, tavernTaskToolBoundary }=await import('../lib/core/tavern-tasks.js')
-const {maintenancePrompt,maintenanceTaskInputs}=await import('../lib/core/tavern-task-context.js')
+const {maintenancePrompt,maintenanceTaskInputs,inlineTaskEnvelope}=await import('../lib/core/tavern-task-context.js')
+type DeliveredTask={id:string;completeSource?:boolean;input?:unknown;readWith?:string;totalChars?:number}
+const delivered=(text:string)=>inlineTaskEnvelope(text) as DeliveredTask[]
 {
  const admitted=[]
  const first=Promise.resolve().then(()=>{admitted.push('first');throw new InlinePending('first')})
@@ -41,18 +43,21 @@ const job=(id,input,extra={})=>({schemaVersion:1,id,generation:`g-${id}`,kind:'m
 const small=job('a',{system:'check source evidence',user:'whole source\nwith conditions',format:'json'})
 const other=job('b',{system:'second independent contract',user:'another source',format:'json'})
 const result=inlineTaskInstruction([small,other])
-assert.ok(result.includes(small.input.user.replaceAll('\n','\\n')),'complete small source is available on the first maintenance model step')
 assert.ok(result.includes('rp_task_submit'))
 assert.ok(!result.includes('HIDDEN_SERVER_HASH'))
-assert.equal((result.match(/"id":"[ab]"/g)||[]).length,2,'each compatible obligation appears once')
-assert.ok(result.includes('不需要再次调用 rp_task_read'))
+assert.deepEqual(delivered(result).map(({id,input,completeSource,readWith})=>({id,input,completeSource,readWith})),
+  [small,other].map(({id,input})=>({id,input,completeSource:true,readWith:undefined})),
+  'both complete inputs are present once and neither needs another model step to read it')
 const prepared=inlineTaskInstruction([job('recall',{user:'r'.repeat(15000)}),job('scene',{user:'s'.repeat(58000)})])
 assert.equal((prepared.match(/"completeSource":true/g)||[]).length,2,'representative recall and scene inputs arrive together instead of an extra read-only model step')
 const huge=job('huge',{system:'contract',user:'large'.repeat(30_000),format:'text'})
 const limited=inlineTaskInstruction([huge,other],{maxChars:4000})
-assert.ok(!limited.includes(huge.input.user),'large source is not partially injected')
-assert.ok(limited.includes('rp_task_read'))
-assert.ok(limited.includes(other.input.user),'large job does not block a small independent obligation')
+const [paged,embedded]=delivered(limited)
+assert.equal(paged.id,huge.id)
+assert.equal(paged.input,undefined,'large source is not partially injected')
+assert.equal(paged.readWith,'rp_task_read')
+assert.equal(paged.totalChars,JSON.stringify(huge.input).length)
+assert.deepEqual(embedded.input,other.input,'large job does not block a small independent obligation')
 for(const kind of ['card-import','card-export','novel-export']) {
  assert.ok(!inlineTaskInstruction([job(kind,{system:'full workflow',user:'KEEP_EXPLICIT_REVIEW'}, {kind})]).includes('KEEP_EXPLICIT_REVIEW'),'card/novel review workflow remains explicit')
 }

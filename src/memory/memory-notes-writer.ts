@@ -144,6 +144,8 @@ export function createDirectorNotesWriter<S extends StorySession>(options: Notes
       let processed = force ? 0 : (existing?.sourceKeys.length ?? 0)
       if (!force && processed === entries.length) return { kind: 'notes', changed: false, entries: processed, reason: 'up-to-date' }
       let previous = force ? '' : (existing?.text ?? '')
+      let predecessor = !force && existing?.branchId === session.id && typeof existing.generationId === 'string'
+        ? existing.generationId : undefined
       const settings = branchSettings(session)
       const batchChars = Math.max(10000, Number(settings?.notesBatchChars ?? cfg.notesBatchChars) || 100000)
       const maxTokens = background ? undefined : Math.max(1024, Number(settings?.maxSummaryTokens ?? cfg.maxSummaryTokens) || 16384)
@@ -191,6 +193,7 @@ export function createDirectorNotesWriter<S extends StorySession>(options: Notes
         const checkpoint: DirectorCheckpoint = {
             schemaVersion: 1, generationId: randomUUID(), branchId: session.id,
             projectionMode: appendDelta ? 'append-delta' : 'full', updateSourceKeys: originalKeys.slice(updateStart, processed),
+            ...(appendDelta && predecessor ? {appendedToGenerationId: predecessor} : {}),
             text: previous, sourceKeys: originalKeys.slice(0, processed), sourceSeqs: entries.slice(0, processed).map((entry) => entry.seq),
             sessionId: session.id, sourceEntryCount: processed, throughSeq: entries[processed - 1]!.seq,
             updatedAt: Date.now(), commandId: commandId ?? null, validated: true,
@@ -228,6 +231,7 @@ export function createDirectorNotesWriter<S extends StorySession>(options: Notes
             }:{}),
           })
         })
+        predecessor = checkpoint.generationId
       }
       return { kind: 'notes', changed: true, entries: processed, batches, chars: previous.length }
     } finally {
