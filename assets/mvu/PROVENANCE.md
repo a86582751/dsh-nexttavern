@@ -30,6 +30,8 @@ Yield descriptors carry actual mutable argument references, full Command and com
 
 No dependency implementation is copied or replaced. The environment must inject the actual compatible lodash, JSON5, YAML, klona and mathjs APIs plus the original-compatible parseString, deterministic macro substitution, translations and diagnostics. The fixed package declared lodash ^4.17.21, JSON5 ^2.2.3, klona ^2.0.6, mathjs ^12.4.1 and YAML ^2.8.0. The source manifest and the schema runtime asset builder pin the bundled dependencies and licenses.
 
+**Array targets.** Upstream translates JSON Patch `replace` to `set`, and `add` or `insert` to collection insertion. The adapter reads the old value along the write path and rejects array properties such as `length` and gaps before the next slot. The DATA transport cannot represent these as elements. Zod can still create missing fields. A keyed insertion into an array accepts the upstream `-` append token, and an object can contain a literal `-` key. The existing command error and batch refusal path keeps the previous state readable after reopening. The released `mvu-196` guest is unchanged.
+
 ## Published records
 
 The active `mvu-201` guest uses the scanner from this revision, including the local `isEscaped` helper from `src/util/regex.ts`. The Reader applies the same two differences in reverse for `mvu-196-d03` display facts. It treats backticks as plain text in reasoning and only pops a matching top frame. Published numerical programs continue to run with their original archived component and recorded library digests.

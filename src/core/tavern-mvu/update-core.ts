@@ -853,6 +853,38 @@ function isNullOrWhiteSpace(str: string): boolean {
     return str == null || str.trim().length === 0;
 }
 
+function arraySlot(key: string, length: number): boolean {
+    return /^(?:0|[1-9]\d*)$/.test(key) && Number(key) <= length;
+}
+
+const invalidTarget = Symbol('invalid array or missing target');
+
+function writePath(root: StatData, path: string): string[] {
+    // Like Lodash, prefer a literal key, including the empty string. An
+    // empty selector must not let remove('', key) mutate the entire root.
+    return path === '' || (root != null && Object.hasOwn(root, path)) ? [path] : _.toPath(path);
+}
+
+// Read the existing value and locate missing slots in the same descent.
+// Lodash sees "length" and inherited methods as array properties. Neither
+// is an element that the DATA transport can deliver to SINGLE callbacks.
+function writeTarget(root: StatData, path: string | string[], allowNew: boolean) {
+    let parent: any = root;
+    const keys = Array.isArray(path) ? path : writePath(root, path);
+    for (const key of keys) {
+        if (Array.isArray(parent)) {
+            if (!arraySlot(key, allowNew ? parent.length : parent.length - 1)) return invalidTarget;
+        } else if (!allowNew) {
+            if (parent == null || !Object.hasOwn(parent, key)) return invalidTarget;
+        } else if (!_.isObject(parent) && /^[1-9]\d*$/.test(key) && Number(key) < Number.MAX_SAFE_INTEGER) {
+            // Lodash would create a new array here, beginning above zero.
+            return invalidTarget;
+        }
+        parent = parent?.[key];
+    }
+    return parent;
+}
+
 function isJsonPatch(patch: any): patch is any[] {
     if (!Array.isArray(patch)) {
         return false;
@@ -987,17 +1019,12 @@ function* applyCommands(frame: MvuUpdateFrame): Generator<MvuUpdateEvent, void, 
             command.type // 根据命令类型执行不同操作
         ) {
             case 'set': {
-                // _.has 检查，确保路径存在
-                if (!zodManaged && path !== '' && !_.has(variables.stat_data, path)) {
-                    outError(
-                        tr('runtime.variableUpdate.setPathMissing', { path, reason: reason_str })
-                    );
+                let oldValue =
+                    path === '' ? klona(variables.stat_data) : writeTarget(variables.stat_data, path, zodManaged);
+                if (oldValue === invalidTarget) {
+                    outError(tr('runtime.variableUpdate.setPathMissing', { path, reason: reason_str }));
                     continue;
                 }
-
-                // 获取路径上的旧值，可能为 undefined（路径不存在）
-                let oldValue =
-                    path === '' ? klona(variables.stat_data) : _.get(variables.stat_data, path);
 
                 // 支持两种格式：_.set(path, newValue) 或 _.set(path, oldValue, newValue)
                 //   解析新值，支持字符串、数字、布尔值、JSON 对象等
@@ -1078,7 +1105,11 @@ function* applyCommands(frame: MvuUpdateFrame): Generator<MvuUpdateEvent, void, 
                 const existingValue =
                     targetPath === ''
                         ? variables.stat_data
-                        : _.get(variables.stat_data, targetPath);
+                        : writeTarget(variables.stat_data, targetPath, true);
+                if (existingValue === invalidTarget) {
+                    outError(tr('runtime.variableUpdate.assignInvalidArguments', { path }));
+                    continue;
+                }
                 const targetSchema = getSchemaForPath(schema, targetPath);
 
                 // 验证1：目标是否为原始类型？如果是，则无法插入。
@@ -1160,8 +1191,15 @@ function* applyCommands(frame: MvuUpdateFrame): Generator<MvuUpdateEvent, void, 
                     continue;
                 }
                 const keyed = command.args.length >= 3;
-                let valueToAssign = parseCommandValue(command.args[keyed ? 2 : 1]);
                 const keyOrIndex = keyed ? parseCommandValue(command.args[1]) : undefined;
+                // Numeric insertion and "-" use splice. A named object field
+                // is only writable on an object, not as a hidden array property.
+                if (keyed && Array.isArray(existingValue) && typeof keyOrIndex !== 'number' &&
+                    keyOrIndex !== '-' && !arraySlot(String(keyOrIndex), existingValue.length)) {
+                    outError(tr('runtime.variableUpdate.assignInvalidArguments', { path }));
+                    continue;
+                }
+                let valueToAssign = parseCommandValue(command.args[keyed ? 2 : 1]);
                 if (valueToAssign instanceof Date) {
                     valueToAssign = valueToAssign.toISOString();
                 }
@@ -1227,12 +1265,12 @@ function* applyCommands(frame: MvuUpdateFrame): Generator<MvuUpdateEvent, void, 
             case 'delete':
             case 'remove': {
                 // --- handle array element removal correctly ---
-                const pathParts = _.toPath(path);
-                const lastPart = pathParts[pathParts.length - 1];
+                const removalParts = writePath(variables.stat_data, path);
+                const lastPart = removalParts.at(-1);
                 const isArrayElementPath = /^\d+$/.test(lastPart as string);
 
                 if (command.args.length === 1 && isArrayElementPath) {
-                    const containerPath = pathSegmentsToLodashPath(pathParts.slice(0, -1));
+                    const containerPath = pathSegmentsToLodashPath(removalParts.slice(0, -1));
                     //根对象必不是一个数组，在下面 isArray 部分会失败
                     const container = _.get(variables.stat_data, containerPath);
                     const indexToRemove = parseInt(lastPart!, 10);
@@ -1241,7 +1279,7 @@ function* applyCommands(frame: MvuUpdateFrame): Generator<MvuUpdateEvent, void, 
                         const originalArray = klona(container);
                         container.splice(indexToRemove, 1);
                         frame.mutationEffects.push({kind: 'remove-member',
-                            parent: pathParts.slice(0, -1), collection: 'array', index: indexToRemove});
+                            parent: removalParts.slice(0, -1), collection: 'array', index: indexToRemove});
                         display_str = `REMOVED item from '${containerPath}' at index ${indexToRemove} ${reason_str}`;
                         console.info(display_str);
                         yield event(
@@ -1255,15 +1293,13 @@ function* applyCommands(frame: MvuUpdateFrame): Generator<MvuUpdateEvent, void, 
                     }
                 }
 
-                // 验证路径存在，防止无效删除
-                // 不允许 _.remove('', 'val');
-                if (!_.has(variables.stat_data, path)) {
+                // Use the same resolved property for the removal and its
+                // callback. Array metadata is never a removable element.
+                const removedTarget = writeTarget(variables.stat_data, removalParts, false);
+                if (removedTarget === invalidTarget) {
                     outError(tr('runtime.variableUpdate.removePathUndefined', { path }));
                     continue;
                 }
-                // Lodash resolves an own dotted/bracketed key before parsing
-                // the selector. Retain that actual identity for merge cleanup.
-                const removalParts = Object.hasOwn(variables.stat_data, path) ? [path] : pathParts;
 
                 // --- 模式校验开始 ---
                 let containerPath = path;
@@ -1278,11 +1314,9 @@ function* applyCommands(frame: MvuUpdateFrame): Generator<MvuUpdateEvent, void, 
                     }
                 } else {
                     // _.remove('path.to.key[index]')
-                    const pathParts = _.toPath(path);
-                    const lastPart = pathParts.pop();
                     if (lastPart) {
                         keyOrIndexToRemove = /^\d+$/.test(lastPart) ? Number(lastPart) : lastPart;
-                        containerPath = pathSegmentsToLodashPath(pathParts);
+                        containerPath = pathSegmentsToLodashPath(removalParts.slice(0, -1));
                     }
                 }
 
@@ -1347,7 +1381,6 @@ function* applyCommands(frame: MvuUpdateFrame): Generator<MvuUpdateEvent, void, 
                 if (targetToRemove === undefined) {
                     // _.remove('path.to.key')
                     // 删除整个路径
-                    const oldValue = _.get(variables.stat_data, path);
                     _.unset(variables.stat_data, path);
                     frame.mutationEffects.push({kind: 'remove-member', parent: removalParts.slice(0, -1),
                         collection: 'object', key: removalParts.at(-1)!});
@@ -1357,12 +1390,12 @@ function* applyCommands(frame: MvuUpdateFrame): Generator<MvuUpdateEvent, void, 
                         variable_events.SINGLE_VARIABLE_UPDATED,
                         variables.stat_data,
                         path,
-                        oldValue,
+                        removedTarget,
                         undefined
                     );
                 } else {
                     // _.remove('path.to.array', value_or_index)
-                    const collection = _.get(variables.stat_data, path);
+                    const collection = removedTarget;
 
                     // 当从一个集合中删除元素时，必须确保目标路径确实是一个集合
                     // 如果目标是原始值（例如字符串），则无法执行删除操作
@@ -1449,8 +1482,8 @@ function* applyCommands(frame: MvuUpdateFrame): Generator<MvuUpdateEvent, void, 
             }
 
             case 'add': {
-                // 验证路径存在
-                if (!_.has(variables.stat_data, path)) {
+                const oldValue = writeTarget(variables.stat_data, path, false);
+                if (oldValue === invalidTarget) {
                     outError(
                         tr('runtime.variableUpdate.addPathMissing', {
                             path,
@@ -1460,8 +1493,7 @@ function* applyCommands(frame: MvuUpdateFrame): Generator<MvuUpdateEvent, void, 
                     continue;
                 }
                 // 获取当前值
-                const initialValue = klona(_.get(variables.stat_data, path));
-                const oldValue = _.get(variables.stat_data, path);
+                const initialValue = klona(oldValue);
                 let valueToAdd = oldValue;
                 const isVWD =
                     isValueWithDescriptionStatData(oldValue) && typeof oldValue[0] !== 'object';
