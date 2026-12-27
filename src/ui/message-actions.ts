@@ -43,6 +43,8 @@ function messageActionError(error: unknown, currentSaved = false): string {
 export interface MessageActionState extends StateReply {
     programmaticOpeningActionAnchor?: {
         messageId: string;
+        displayMessageId?: string;
+        inheritedFrom?: string;
         seq: number;
         turn: number;
     } | null;
@@ -60,6 +62,7 @@ export interface MessageActionState extends StateReply {
     assistantActionAnchorsByTurn?: Record<string, {
         messageId: string;
         seq: number;
+        archived?: true;
         taskArtifact?: TaskArtifactSummary;
     }>;
     numericalState?: {lastTaskResultCanonicalSeq?: number};
@@ -119,7 +122,7 @@ interface AssistantActionProps {
 }
 export function isProgrammaticOpeningAction(state: MessageActionState | null, turn: number | undefined, messageId: string) {
     const anchor = state?.programmaticOpeningActionAnchor;
-    return !!anchor && !!messageId && messageId === anchor.messageId
+    return !!anchor && !!messageId && (messageId === anchor.messageId || messageId === anchor.displayMessageId)
         && Number.isSafeInteger(anchor.seq) && anchor.seq >= 0
         && Number.isSafeInteger(anchor.turn) && anchor.turn >= 0 && turn === anchor.turn;
 }
@@ -427,6 +430,7 @@ export function createMessageActionComponents({
         if (state === null || state?.preset !== 'roleplay')
             return React.createElement('span');
         const info = state?.userActionsBySeq?.[String(seq)] ?? null;
+        const outsideWindow = !!state.userActionsBySeq && !info;
         const deleted = Array.isArray(state?.deletedBranchMessageIds)
             &&
                 state.deletedBranchMessageIds.includes(String(info?.assistantMessageId ?? ''));
@@ -507,10 +511,11 @@ export function createMessageActionComponents({
             actionIconButton('下一个玩家消息分支', ICONS.chevronRight, () => perform(() => openNativeBranch(members[currentIndex + 1])), {
                 key: 'upr', disabled: busy || currentIndex < 0 || currentIndex >= members.length - 1
             }),
-        ] : null, actionIconButton(info?.editConflict ? '上次保存未应用，打开草稿重新保存' : '修改玩家消息',
+        ] : null, actionIconButton(outsideWindow ? '这条玩家消息已移出剧情窗口，只能查看'
+            : info?.editConflict ? '上次保存未应用，打开草稿重新保存' : '修改玩家消息',
             info?.editConflict ? React.createElement('span', {'aria-hidden': true}, '!') : ICONS.edit,
             () => setEditDraft({text: info?.editConflict?.requestedText ?? initialText, conflict: !!info?.editConflict}), {
-            disabled: busy || !Number.isSafeInteger(seq)
+            disabled: busy || outsideWindow || !Number.isSafeInteger(seq)
         }), actionIconButton('删除这条玩家消息及其全部后续内容', ICONS.removeTurn, () => perform(async () => {
             if (!await confirmWithDialog(document, '从这里截断当前剧情？这条玩家消息及全部后续内容不会进入新分支；原始审计日志仍可恢复。', {
                 title: '截断当前剧情', confirmLabel: '确认截断'
@@ -537,6 +542,10 @@ export function createMessageActionComponents({
         const affectedSuffix = !!taskArtifact || (anchor?.messageId === messageId
             && lastTaskSeq !== undefined && anchor.seq <= lastTaskSeq);
         const programmaticOpening = isProgrammaticOpeningAction(state, props.turn, messageId);
+        // Branch navigation owns the requested opening. Edits still target
+        // the displayed terminal prose, which may be a later model step.
+        const branchMessageId = programmaticOpening ? state!.programmaticOpeningActionAnchor!.messageId : messageId;
+        const openingOwner = programmaticOpening ? state?.programmaticOpeningActionAnchor?.inheritedFrom : undefined;
         const initialText = props.messageId === messageId ? String(props.text ?? '') : '';
         const [busy, setBusy] = React.useState(false);
         const [editDraft, setEditDraft] = React.useState<{
@@ -554,15 +563,19 @@ export function createMessageActionComponents({
         const recoverySeq = validRecoverySeq(stateRecoverySeq) ? stateRecoverySeq : null;
         const recoveryAvailable = recoverySeq !== null;
         const failureGroup = recoveryAvailable ? state?.failedTurnBranchGroupByTurn?.[String(props.turn)] ?? null : null;
-        const group = failureGroup ?? state?.branchGroupsByMessageId?.[messageId] ?? null;
+        const group = failureGroup ?? state?.branchGroupsByMessageId?.[branchMessageId] ?? null;
         const deleted = !recoveryAvailable && Array.isArray(state?.deletedBranchMessageIds)
             && (state.deletedBranchMessageIds.includes(renderedMessageId) || state.deletedBranchMessageIds.includes(messageId));
         if (deleted)
             return React.createElement('span', {
                 className: 'dsh-rp-deleted'
             }, '此回复版本已删除（只读）');
-        const inherited = Array.isArray(state?.inheritedAssistantMessageIds)
-            && (state.inheritedAssistantMessageIds.includes(renderedMessageId) || state.inheritedAssistantMessageIds.includes(messageId));
+        const inheritedIds = state.inheritedAssistantMessageIds;
+        const inherited = inheritedIds?.includes(messageId) || (!programmaticOpening && inheritedIds?.includes(renderedMessageId));
+        const inheritedVersion = inherited || !!openingOwner;
+        const outsideWindow = !recoveryAvailable && !!state.assistantActionAnchorsByTurn && (!anchor || !!anchor.archived);
+        const editTitle = outsideWindow ? '这条回复已移出剧情窗口，只能查看原文或重新生成'
+            : inherited ? '请先切换到该版本所属会话再编辑' : '直接修改当前 Agent 回复';
         const members = Array.isArray(group?.members) ? group.members : [];
         const currentIndex = group ? Math.max(0, Number(group.currentOrdinal) - 1) : -1;
         const perform = async (operation: () => unknown | PromiseLike<unknown>) => {
@@ -609,19 +622,22 @@ export function createMessageActionComponents({
         }, group && members.length > 0
             ? [
                 actionIconButton('上一版 Agent 回复', ICONS.chevronLeft, () => perform(() => openNativeBranch(members[currentIndex - 1])), {
-                    disabled: busy || currentIndex <= 0
+                    key: 'previous', disabled: busy || currentIndex <= 0
                 }),
                 React.createElement('span', {
                     key: 'p', className: 'dsh-rp-pager'
                 }, `${currentIndex + 1}/${members.length}`),
                 actionIconButton('下一版 Agent 回复', ICONS.chevronRight, () => perform(() => openNativeBranch(members[currentIndex + 1])), {
-                    disabled: busy || currentIndex < 0 || currentIndex >= members.length - 1
+                    key: 'next', disabled: busy || currentIndex < 0 || currentIndex >= members.length - 1
                 }),
             ]
-            : null, actionIconButton(recoveryAvailable ? '恢复失败轮次并生成 Agent 回复' : '重新生成 Agent 回复', ICONS.regenerate, () => {
+            : null, openingOwner
+            ? actionIconButton('切换到开场所属世界线', ICONS.chevronLeft,
+                () => perform(() => openNativeBranch({sessionId: openingOwner})), {disabled: busy})
+            : actionIconButton(recoveryAvailable ? '恢复失败轮次并生成 Agent 回复' : '重新生成 Agent 回复', ICONS.regenerate, () => {
             perform(() => programmaticOpening ? regenerateProgrammaticOpening!({
                 sourceSessionId: sessionId,
-                messageId,
+                messageId: branchMessageId,
                 seq: state!.programmaticOpeningActionAnchor!.seq
             }) : forkAndPrompt({
                 sourceSessionId: sessionId,
@@ -634,11 +650,11 @@ export function createMessageActionComponents({
             disabled: busy || (!messageId && !recoveryAvailable) || (programmaticOpening && !regenerateProgrammaticOpening)
         // Polling can change attached operations without changing the prose.
         // Keep the user's opening snapshot so a concurrent edit is reported.
-        }), actionIconButton(inherited ? '请先切换到该版本所属会话再编辑' : '直接修改当前 Agent 回复', ICONS.edit, () => perform(async () => {
+        }), actionIconButton(editTitle, ICONS.edit, () => perform(async () => {
             const text = initialText || (anchor ? await readAssistantEditText(sessionId, messageId, anchor.seq) : '');
             setEditDraft({messageId,text,taskArtifact:taskArtifact ? {...taskArtifact} : undefined,affectedSuffix});
         }), {
-            disabled: busy || recoveryAvailable || inherited || !messageId || (!initialText && !anchor)
+            disabled: busy || recoveryAvailable || inherited || outsideWindow || !messageId || (!initialText && !anchor)
         }), actionIconButton(group && members.length > 1 ? '删除当前回复分支' : '至少生成两个版本后才能删除', ICONS.trash, () => {
             perform(async () => {
                 if (recoveryAvailable || !group || members.length <= 1)
@@ -648,7 +664,7 @@ export function createMessageActionComponents({
                 }))
                     return;
                 const result = await retryBranchMutation({
-                    action: 'delete', sessionId, messageId
+                    action: 'delete', sessionId, messageId: branchMessageId
                 });
                 invalidateState(sessionId);
                 await openNativeBranch({
@@ -656,7 +672,7 @@ export function createMessageActionComponents({
                 });
             });
         }, {
-            disabled: busy || recoveryAvailable || !group || members.length <= 1
+            disabled: busy || recoveryAvailable || inheritedVersion || !group || members.length <= 1
         }), actionIconButton('导出小说稿', ICONS.download, () => runCommand(sessionId, '/export-novel'))), editor);
     }
     return {

@@ -33,6 +33,7 @@ import {COMMUNITY_READER_WINDOW_MESSAGES} from '../core/community-preset-types.j
 import type { ReaderRule } from './reader-regex.js';
 import type {ReaderSubmissionClaim,ReaderSubmissionHandoff} from './reader-submission-handoff.js';
 import {createReaderFrontendSettings,type ReaderFrontendSettings} from './reader-frontend-settings.js';
+import {visibleComposerInput} from './decision-seat.js';
 
 
 interface ReaderNode extends Record<string, unknown> {
@@ -117,7 +118,7 @@ interface ReaderViewProps {
 }
 type MessageComponents = ReturnType<typeof createMessageActionComponents>;
 interface ReaderDependencies extends Pick<MessageComponents, 'UserActions' | 'AssistantActions' | 'actionIconButton' | 'ICONS'> {
-    reportExtensionFailure?(failure:RoleplayExtensionFailureV1):void;
+    reportExtensionFailure?(failure:RoleplayExtensionFailureV1,reloadPage?:()=>boolean):void;
     authorTransport?:AuthorBrowserTransport;
     React: typeof ReactAPI;
     resolveActiveSessionId(): string | null;
@@ -149,14 +150,18 @@ interface ReaderDependencies extends Pick<MessageComponents, 'UserActions' | 'As
 
 /** The UI alone owns the real editor. A guest receives only this narrow
  * capability; it cannot traverse Main DOM or dispatch a send action. */
-export function createReaderComposerAccess(document:Document,current:()=>boolean):AuthorNativeComposerAccessV1 {
+export function createReaderComposerAccess(document:Document,current:()=>boolean,sessionId?:string|null):AuthorNativeComposerAccessV1 {
     const editor=()=>{
         if(!current())throw Error('BROWSER_COMPOSER_SESSION_CHANGED');
-        const value=document.querySelector<HTMLElement>('[data-composer-input]');
+        const value=visibleComposerInput(document,sessionId);
         if(!value)throw Error('BROWSER_COMPOSER_UNAVAILABLE');
         return value;
     };
-    const text=(value:HTMLElement)=>value.innerText??value.textContent??'';
+    const text=(value:HTMLElement)=>{
+        const content=value.innerText??value.textContent??'';
+        // Chromium leaves a placeholder BR after deleting the last character.
+        return content==='\n'&&!value.textContent?'':content;
+    };
     const replace=(target:HTMLElement,value:string)=>{
         target.focus();
         const selection=document.defaultView!.getSelection();
@@ -316,6 +321,7 @@ React,
         const nativeBusy = Boolean(submissionId || historySnapshot?.running);
         const activity = useTavernActivity(eligible ? sessionId : null, state?.activity, nativeBusy);
         const recoveryState = turnRecovery(activity, nativeBusy);
+        const showRecovery = recoveryState?.visible || (!nativeBusy && !activity?.running && !!activity?.inputFailure?.archive);
         const [beautyRevision, refreshBeauty] = React.useState(0);
         const [communityReload,reloadCommunity]=React.useState(0);
         const [readerCompilationReload,reloadReaderCompilation]=React.useState(0);
@@ -524,7 +530,7 @@ React,
                 toast('请先切换到此对话，再填入输入框');
                 return;
             }
-            const editor = document.querySelector<HTMLElement>('[data-composer-input]');
+            const editor = visibleComposerInput(document,sessionId);
             if (editor) {
                 try {
                     editor.focus();
@@ -554,13 +560,18 @@ React,
             &&state.readerBeauty.source.rulesRecordSha256===state.recordVersions?.rules?state.readerBeauty:undefined;
         const numerical = state?.sessionId === sessionId ? state.numericalState : undefined;
         const displayEnabled = state?.sessionId === sessionId && state.readerDisplay?.enabled === true;
-        // The selected Source/Native scope owns document fragments and normal
-        // beauty results together, including the author frame's history window.
-        const beautyScope = sessionId + '\0' + JSON.stringify([rules,state?.communityPresets?.fingerprint, displayEnabled
-            ? [state.surfaceNodes, state.recordVersions,state.displayContext, numerical?.kind,numerical?.storyTextBlockCode,
-                numerical?.snapshot?.revision, numerical?.snapshot?.stateSnapshotSha256,
-                numerical?.snapshot?.valuesSha256, numerical?.snapshot?.sourceSha256]
-            : null]);
+        // A notes publication affects the next prompt, not the visible
+        // documents. Keep the writer's basis and all other Source versions.
+        // Stream deltas reuse the same state until a new projection arrives.
+        const beautyScope = React.useMemo(() => {
+            const versions = state?.recordVersions;
+            return sessionId + '\0' + JSON.stringify([rules,state?.communityPresets?.fingerprint, displayEnabled
+                ? [state.surfaceNodes, versions && {...versions,memory:undefined},state.displayContext,
+                    numerical?.kind,numerical?.storyTextBlockCode,numerical?.snapshot?.revision,
+                    numerical?.snapshot?.stateSnapshotSha256,numerical?.snapshot?.valuesSha256,
+                    numerical?.snapshot?.sourceSha256]
+                : null]);
+        }, [sessionId,state]);
         const beautyCache = beautyCacheRef.current;
         beautyCache.selectScope(beautyScope);
         const helperHasFrame = browserControllerRef.current?.hasFrame() === true;
@@ -892,6 +903,19 @@ React,
         const beautyRunKey = React.useMemo(() =>
             (nativeBeauty?.source.rulesRecordSha256??'')+'\0'+readerDocumentPayload,
             [nativeBeauty?.source.rulesRecordSha256,readerDocumentPayload]);
+        const composer=React.useMemo(()=>createReaderComposerAccess(document,
+            ()=>!!sessionId&&resolveActiveSessionId()===sessionId,sessionId),[sessionId]);
+        const offerDraft=(text:string)=>{
+            try {
+                composer.replace(text,'');
+            } catch(error) {
+                toast(error instanceof Error&&error.message==='BROWSER_COMPOSER_CHANGED'
+                    ?'输入框已有草稿。请先处理草稿，再从作者页面填入。'
+                    :'未能填入当前对话。请切回原对话后重试。');
+                return;
+            }
+            toast('已填入输入框，请检查后发送');
+        };
         React.useEffect(() => {
             if (!sessionId || !mountAuthor || !readerDocumentContainerRef.current) return;
             const container = readerDocumentContainerRef.current;
@@ -903,7 +927,7 @@ React,
                 outer.className = 'rp-author-guard-frame';outer.title = '作者交互阅读内容';container.append(outer);
                 const created = createAuthorReaderSurface(outer,{
                     sessionId:sessionId??undefined,reportExtensionFailure,
-                    nativeDocuments:true,
+                    nativeDocuments:true,offerDraft,
                     sceneChanged:(value,scene)=>{
                         releaseAuthorControls?.();releaseAuthorControls=undefined;
                         if(!active)return;
@@ -1033,7 +1057,7 @@ React,
                 documentLayout:readerSurfaceFactoryRef.current!().documentLayout,
                 scene:source=>readerSurfaceFactoryRef.current!().authorScene(source),
                 releaseScene:scene=>readerSurfaceFactoryRef.current?.().releaseAuthorScene(scene),
-                composer:createReaderComposerAccess(document,()=>resolveActiveSessionId()===sessionId),
+                composer,
                 current: () => readerSessionRef.current === sessionId && browserControllerRef.current === controller,
                 status: setBrowserStatus,
                 preparation: value=>readerSubmission?.publish(value),
@@ -1329,7 +1353,7 @@ React,
             },
 
             React.createElement('style', null, scopedCss + ACTIVITY_CSS),
-            recoveryState?.visible ? React.createElement('div', {className: 'rp-reader-history rp-protocol-failure-actions'},
+            showRecovery ? React.createElement('div', {className: 'rp-reader-history rp-protocol-failure-actions'},
                 React.createElement('button', {
                     type: 'button', className: 'dsh-rp-btn', onClick: () => {
                         // Feedback belongs to every page. Keep the selected history window.
@@ -1475,7 +1499,7 @@ React,
                     key: `${part.kind}:${part.seq ?? index}:${part.messageId ?? ''}`,
                 })))),
 
-            React.createElement('div', {className:'rp-reader-feedback',ref:feedbackRef,tabIndex:recoveryState?.visible?-1:undefined},
+            React.createElement('div', {className:'rp-reader-feedback',ref:feedbackRef,tabIndex:showRecovery?-1:undefined},
                 pendingPlayerBubble(activity, nodes),
                 React.createElement(ActivityBanner, {activity, awaitingActivity:nativeBusy, recoveryState}))
 

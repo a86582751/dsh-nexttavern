@@ -96,6 +96,8 @@ for(const failure of [
     reason:'System messages must be first'}},
   {incompleteTurnRecovery:{code:'INPUT_COMPLETION_TURN_NOT_COMPLETED',attemptId:'partial-input'}},
   {presetFailure:{code:'COMMUNITY_PRESET_STOP_UNSUPPORTED',requestDispatched:false},pendingPlayer:{text:'Player action'}},
+  {inputFailure:{code:'STORY_ARCHIVE_INTERRUPTED',requestDispatched:false,archive:{status:'failed',turnStartSeq:9}},
+    stage:'paused',pendingPlayer:{messageId:'archive-player',text:'Save this action.',attachmentCount:0}},
   {inputFailure:{code:'PROMPT_TRANSFORM_LIMIT',requestDispatched:false},stage:'paused',
     pendingPlayer:{messageId:'unsent-player',text:'Keep my original action.\nSecond line.',attachmentCount:1}},
   {inputFailure:{code:'TEMPLATE_PARENT_TIMEOUT',requestDispatched:false},stage:'paused',
@@ -107,6 +109,11 @@ for(const failure of [
   finally {closeDependencies()}
   let preparedOnServer=false
   const h=actionHarness(body=>{
+    if(body.action==='retry-archive'){
+      assert.equal(body.turnStartSeq,9)
+      assert.equal(body.sessionId,'source')
+      return {ok:true,job:{id:'archive',kind:'retry-archive',state:'running'}}
+    }
     if(body.action==='current-clean-branch-status')return preparedOnServer
       ?{ok:true,status:'ready',childSessionId:'clean-child'}:{ok:true,status:null}
     if(body.action==='inspect-clean-branch')return {ok:true,operationId:'clean-operation',revision:'observed'}
@@ -126,6 +133,7 @@ for(const failure of [
       return [state[index],next=>{state[index]=typeof next==='function'?next(state[index]):next}]}}
   const activity={sessionId:'source',running:false,...failure}
   const {ActivityBanner,DeferredPlayerInput}=createActivityComponents({React,isRoleplaySession:()=>true,peekState:()=>({activity}),
+    retryStoryArchive:h.controller.retryStoryArchive,
     prepareCleanWorldline:h.controller.prepareCleanWorldline,
     readCleanWorldline:h.controller.readCleanWorldline,
     openPreparedWorldline:h.controller.openSessionPreservingView})
@@ -138,7 +146,16 @@ for(const failure of [
   if(failure.inputFailure) {
     const banner=renderBanner(),inline=DeferredPlayerInput({sessionId:'source'})
     assert.equal(banner.props.role,'alert')
-    if(failure.inputFailure.code==='TEMPLATE_PARENT_TIMEOUT'){
+    if(failure.inputFailure.archive){
+      assert.match(JSON.stringify(banner),/剧情归档.*本轮主剧情请求尚未发出/)
+      await button('重试剧情归档').props.onClick()
+      assert.deepEqual(h.calls,[{sessionId:'source',action:'retry-archive',turnStartSeq:9}])
+      Object.assign(activity.inputFailure,{archive:{status:'running',turnStartSeq:9}})
+      assert.equal(button('归档中…').props.disabled,true)
+      Object.assign(activity.inputFailure,{archive:{status:'completed',turnStartSeq:9}})
+      assert.equal(button('重试剧情归档'),undefined)
+      assert.match(JSON.stringify(renderBanner()),/归档已完成.*手动/)
+    }else if(failure.inputFailure.code==='TEMPLATE_PARENT_TIMEOUT'){
       assert.match(JSON.stringify(banner),/主剧情准备失败.*本轮主剧情请求尚未发出.*TEMPLATE_PARENT_TIMEOUT/)
       assert.equal(button('打开预设'),undefined)
     }else assert.match(JSON.stringify(banner),/提示词处理超出限制.*本轮主剧情请求尚未发出.*PROMPT_TRANSFORM_LIMIT.*添加附件/)
@@ -156,7 +173,9 @@ for(const failure of [
     }
     assert.deepEqual(copied,[failure.pendingPlayer.text])
     for(const effect of effects)effect()
-    assert.equal(h.calls.length,0,'the alert and copy action neither create a branch nor resend')
+    if(failure.inputFailure.archive)assert.doesNotMatch(JSON.stringify(bubble),/手动重新发送/)
+    assert.deepEqual(h.calls.map(call=>call.action),failure.inputFailure.archive?['retry-archive']:[],
+      'only an explicit retry can issue a request and it never creates a branch or resends')
     continue
   }
   if(failure.presetFailure) {

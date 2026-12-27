@@ -39,7 +39,7 @@ type BranchReply<A extends string> = BranchResult & (A extends 'prepare' ? {oper
 interface Registration {operationId: string; childSessionId: string; requestId?: string; promptText: string}
 export type MaintenanceJob = {id: string; state: string; error?: string | null} & (
   | {kind: 'notes'; result?: NotesWriteResult}
-  | {kind: 'status-rebuild'}
+  | {kind: 'status-rebuild'|'retry-archive'}
 )
 type RemoteResult<T> = {ok: true; value: T; error?: never} | {ok?: false; value?: never; error?: {code?: string; message?: string}}
 interface Selection {provider?: string; model?: string; reasoningEffort?: string}
@@ -158,11 +158,11 @@ export function createRoleplayActions({sessionsService,
 
   const delay = wait
 
-  const runMaintenance = async (sessionId: string, action: string) => {
+  const runMaintenance = async (sessionId: string, action: string, turnStartSeq?:number) => {
     const request = async (nextAction: string) => {
       const response = await fetch('/api/roleplay/maintenance', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId, action: nextAction }),
+        body: JSON.stringify({sessionId,action:nextAction,...nextAction==='retry-archive'?{turnStartSeq}:{}}),
       })
       const data: {ok?: boolean; error?: string; job?: MaintenanceJob} = await response.json()
       if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`)
@@ -171,8 +171,12 @@ export function createRoleplayActions({sessionsService,
     let job = await request(action)
     // The route returns the active job for this session, even for a different action.
     if (job && job.kind !== action) {
+      if(job.kind==='retry-archive')throw new Error('正在整理剧情记忆，请稍后再试')
       throw new Error(job.kind === 'notes' ? '正在整理导演笔记，请稍后再试' : '正在重建状态栏，请稍后再试')
     }
+    // Both Reader and chat already share the activity poll. Let it follow
+    // this job through publication, including across page changes.
+    if(action==='retry-archive'&&job)return job
     const jobId = job?.id
     const deadline = now() + 15 * 60 * 1000
     while (['running','waiting-main'].some(state=>state === job?.state) && now() < deadline) {
@@ -244,6 +248,9 @@ export function createRoleplayActions({sessionsService,
     if(status.status==='prepared'&&status.operationId&&status.expectedRevision)
       cleanPreparations.set(recoveryKey,{operationId:status.operationId,revision:status.expectedRevision})
   }
+  const retryStoryArchive = (sessionId:string,turnStartSeq:number) => withSession(sessionId,async()=>{
+    await runMaintenance(sessionId,'retry-archive',turnStartSeq)
+  })
   const readCleanWorldline = async (sessionId:string) => {
     const status=await branchRequest({action:'current-clean-branch-status',sessionId})
     if(status.status==='ready'&&status.childSessionId)return {childSessionId:status.childSessionId}
@@ -361,14 +368,17 @@ export function createRoleplayActions({sessionsService,
       } catch {}
     }
   }
-  const selectAndOpenSession = async (targetSessionId: string, beforeOpen?: () => void) => {
-    await branchRequest({action:'select-worldline',sessionId:targetSessionId})
+  const selectAndOpenSession = async (targetSessionId: string, beforeOpen?: () => void, beforeCatalog?: () => void) => {
+    await branchRequest({action:'select-worldline',sessionId:targetSessionId},beforeCatalog)
     beforeOpen?.()
     openSession(targetSessionId)
   }
-  const openSessionPreservingView = async (targetSessionId: string, sourceSessionId = resolveActiveSessionId()) => {
+  const openSessionPreservingView = async (targetSessionId: string, sourceSessionId = resolveActiveSessionId(),
+    assertCurrent?: () => void) => {
     copyViewPreference(targetSessionId,sourceSessionId)
-    await selectAndOpenSession(targetSessionId)
+    // The sidebar can follow an accepted catalog before the explicit open.
+    // A dock click owns both effects only while its original visit is active.
+    await selectAndOpenSession(targetSessionId,assertCurrent,assertCurrent)
   }
 
   const workspaceIdForSession = (sessionId: string) => {
@@ -842,7 +852,8 @@ export function createRoleplayActions({sessionsService,
     return childId
   }
 
-  const openNativeBranch = async (member: {sessionId?: string;draftText?:string} | null | undefined) => {
+  const openNativeBranch = async (member: {sessionId?: string;draftText?:string} | null | undefined,
+    assertCurrent?: () => void) => {
     if (!member?.sessionId) return
     if(member.draftText) {
       try {
@@ -852,7 +863,7 @@ export function createRoleplayActions({sessionsService,
         toast('草稿暂时未能填入。可返回原世界线的故障记录再次恢复。')
       }
     }
-    await openSessionPreservingView(member.sessionId)
+    await openSessionPreservingView(member.sessionId,undefined,assertCurrent)
   }
 
 
@@ -862,6 +873,7 @@ export function createRoleplayActions({sessionsService,
       registerBranchOperation,
       retryBranchMutation,
       prepareCleanWorldline,
+      retryStoryArchive,
       readCleanWorldline,
       repairActiveConversationDraft,
       openSessionPreservingView,

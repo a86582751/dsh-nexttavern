@@ -287,6 +287,7 @@ export function apply(ctx: ClientContext) {
         peekState,
         invalidateState,
         replaceActivityFailures,
+        retryStoryArchive:(sessionId,turnStartSeq)=>retryStoryArchive(sessionId,turnStartSeq),
         prepareCleanWorldline:(sessionId,recoveryKey)=>prepareCleanWorldline(sessionId,recoveryKey),
         readCleanWorldline:sessionId=>readCleanWorldline(sessionId),
         openPreparedWorldline:async(childSessionId,sourceSessionId)=>{
@@ -328,7 +329,7 @@ export function apply(ctx: ClientContext) {
     }}
   }
   const { saveState, runMaintenance, replaceMessage, readAssistantEditText, forkAndPrompt, regenerateProgrammaticOpening,
-    forkWithoutUserTurn, openNativeBranch, retryBranchMutation, prepareCleanWorldline, readCleanWorldline,
+    forkWithoutUserTurn, openNativeBranch, retryBranchMutation, prepareCleanWorldline, readCleanWorldline, retryStoryArchive,
     openSessionPreservingView } = createRoleplayActions(
     {
       sessionsService,
@@ -1005,11 +1006,12 @@ export function apply(ctx: ClientContext) {
     // ── 状态栏悬浮窗（仅 roleplay 会话；可最小化）────────────────────────────
     const SessionBgmControls = createSessionBgmControls({React, player: sessionBgm, jsonFetch, uploadFile})
     const {Controls: SessionImageControls, Scene: SessionImageScene} = createSessionImageComponents({React, images: sessionImages})
-    const { decisionSeat, StatusOverlay, numericalSeat } = createStatusSurface(
+    const { decisionSeat, StatusOverlay, numericalSeat, InterruptedBranchNavigation } = createStatusSurface(
       {
         React,
         createRoot: require('react-dom/client').createRoot,
         resolveActiveSessionId,
+        openNativeBranch,
         useTavernActivity,
         BackgroundNotesBanner,
         onSourceAccepted: state => {
@@ -1028,6 +1030,10 @@ export function apply(ctx: ClientContext) {
         prepareSource
       })
     ctx.effect(() => () => decisionSeat.dispose(), 'roleplay-ui: composer decision seat')
+    if (slots !== undefined) slots.inject('conversation.input.dock', () => slots.register({
+      name: 'conversation.input.dock', id: 'roleplay-interrupted-branches', order: 10,
+      inject: sessionId => ({sessionId}),
+    }, InterruptedBranchNavigation))
 
     // ── 沉浸阅读视图（conversation.view 新视图；仅 roleplay 会话可用）────────
     // 渲染管线：正文正则 → HTML/Markdown → 未命中正则回退 → 作用域 CSS（默认
