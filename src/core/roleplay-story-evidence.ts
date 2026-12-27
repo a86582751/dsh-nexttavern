@@ -8,7 +8,7 @@ import type {SessionHistoryCut} from './session-history.js'
 import {createTaskHistoryClassification} from './tavern-task-context.js'
 import type {TaskEvent,TaskProjectionTurn} from './tavern-task-context.js'
 import {projectStoryEvent} from './roleplay-message-view.js'
-import {surfaceEntries,surfaceStoryEntry,surfaceStoryTurnAllowed,eventsOf,readSessionClassification} from './roleplay-context.js'
+import {surfaceEntries,surfaceStoryEntry,surfaceStoryTurnAllowed,eventsOf,readSessionClassification,visibleDirectorNotes} from './roleplay-context.js'
 import type {ContextSession,ContextEvent,ContextStoryEntryReader,StoryEntry} from './roleplay-context.js'
 import {createSelectedCanonicalChatCursor} from '../memory/memory-history.js'
 
@@ -138,6 +138,40 @@ class NativeStoryEvidence {
     const seq=this.canonical.get(turn)
     return seq===undefined?[]:this.points([seq])
   }
+  /** Follow this turn's selected pointer only. A dropped base disappears
+   * from rows, even though it remains in the append-only session log. */
+  notesForTurn(branchId:string,turn:number) {
+    if(this.latestTurn!==turn)return
+    for(const seq of this.effectiveTurns.get(turn)??[]) {
+      const current=this.rows.get(seq)!.event
+      const source=current.type==='user/message'?current.data?.source:undefined
+      if(source?.kind!=='roleplay-context'||source.form!=='director-notes'||source.branchId!==branchId)continue
+      let part:ContextEvent|undefined=current
+      if(source.mode==='reference') {
+        part=this.rows.get(source.previousNotesSeq as number)?.event
+        const tip=part?.data?.source
+        if(!tip||tip.notesHash!==source.notesHash||tip.notesGenerationId!==source.notesGenerationId)return
+      }
+      const parts:ContextEvent[]=[]
+      while(part) {
+        const item=part.data?.source
+        if(!item||item.notesBinding!==source.notesBinding)return
+        parts.push(part)
+        if(item.mode==='full')break
+        if(item.mode==='checkpoint') {
+          const checkpoint=this.rows.get(item.notesCheckpointSeq as number)?.event
+          if(!checkpoint)return
+          parts.push(checkpoint)
+          break
+        }
+        const prev=item.previousNotesSeq
+        if(item.mode!=='append'||typeof prev!=='number'||prev>=part.seq)return
+        part=this.rows.get(prev)?.event
+      }
+      const selected=visibleDirectorNotes(parts.reverse(),branchId)
+      if(selected.length===parts.length)return selected
+    }
+  }
   evidence(session:ContextSession,seqs:readonly number[]):TaskStoryEvidencePoints {
     const entries:{seq:number;text:string}[]=[]
     for(const item of this.story.currentEntries(seqs))entries.push({seq:item.row.seq,text:item.row.text})
@@ -179,6 +213,9 @@ export function createRoleplayStoryEvidenceReader(options:{projections():readonl
       if(state)return state.points(seqs)
       const wanted=new Set(seqs)
       return surfaceEntries(session).filter(entry=>wanted.has(entry.seq))
+    },
+    directorNotesForTurn(session,turn) {
+      return native(session)?.notesForTurn(session.id,turn)
     },
     surfaceEntriesForTurn(session,turn) {
       const state=native(session)

@@ -160,11 +160,20 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
   const policies=new Map<string,ReturnType<typeof buildPolicy>>()
   const catalogEntries=new Map<string,CommunityAuthorPresetCatalogV1['presets'][number]>()
   const catalogs=new Map<string,CommunityAuthorPresetCatalogV1>()
+  // Scoped storage lends an unleased record through WeakRef. Keep one live
+  // library per owner, not one per worldline. Always go through the table:
+  // captures track this access, and a same-revision write can settle a receipt.
+  let resident:CommunityPresetStateV1|undefined
   function stored():CommunityPresetStateV1 {
     const raw=table.get(COMMUNITY_PRESETS_KEY)
-    if(raw==null)return {schemaVersion:1,revision:0,presets:[],global:emptySelection(),conversations:{},planPacks:{},regexes:[],configurationWrites:[]}
+    if(raw==null){
+      resident=undefined
+      return {schemaVersion:1,revision:0,presets:[],global:emptySelection(),conversations:{},planPacks:{},regexes:[],configurationWrites:[]}
+    }
+    if(raw===resident)return resident!
     const state=raw as CommunityPresetStateV1
     if(state.schemaVersion!==1)throw Error('社区预设存储版本不受支持，未覆盖原记录')
+    resident=state
     return state
   }
   function read():CommunityPresetStateV1 {
@@ -217,8 +226,8 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
   // The actual working document has a single public slot (preset/globalPreset).
   // Do not serialize it again under every selection or copy unrelated roots.
   function controlsOf({current:_working,...options}:CommunitySelection):CommunitySelection {return copy(options)}
-  function buildPolicy(sessionId:string) {
-    const state=stored(),conversationId=rootOf(sessionId),local=state.conversations[conversationId]??null
+  function buildPolicy(sessionId:string,state:CommunityPresetStateV1,conversationId:string) {
+    const local=state.conversations[conversationId]??null
     const executionEnabled=runtime?.executionEnabled?.(sessionId)!==false,
       effective=executionEnabled?local??state.global:emptySelection(),
       selectedId=effective.presetId
@@ -262,7 +271,7 @@ export function createCommunityPresets(table:CommunityPresetTable,rootOf:(id:str
     if(source.revision!==policyRevision){policies.clear();catalogs.clear();policyRevision=source.revision}
     let value=policies.get(root)
     if(!value||value.executionEnabled!==(runtime?.executionEnabled?.(sessionId)!==false)) {
-      value=buildPolicy(sessionId);policies.set(root,value)
+      value=buildPolicy(sessionId,source,root);policies.set(root,value)
     }
     return value
   }

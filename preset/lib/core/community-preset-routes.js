@@ -1,5 +1,6 @@
 // Generated from runtime/alpha3/src/core/community-preset-routes.ts; edit the TypeScript source.
 import { sessionHistoryCut } from './session-history.js';
+import { isCardManagementCall } from './tavern-task-context.js';
 import { jsonResponse } from './roleplay-state.js';
 import { applyCommunityRegex, communityRegexEntry, communityRegexMacros } from './community-regex.js';
 import { createCommunityPresetDisplay, communityDisplayPolicy } from './community-preset-display.js';
@@ -9,16 +10,44 @@ function samplingView(options) {
 }
 /** The resolved Session already owns the history cut. Only an explicit inspection
  * walks its local tail, then follows the exact plan and header of one attempt. */
-function lastStoryRequest(session, branch) {
+export function lastStoryRequest(session, branch, beforeSeq) {
     const cut = sessionHistoryCut(session), start = session.inheritedEventCount ?? 0;
     const prefix = `${session.id}__tavern-prompt-v1-`;
-    for (let seq = cut.length - 1; seq >= start; seq--) {
-        const event = cut.at(seq);
-        if (event?.type !== 'request/material' || event.data.schemaVersion === 3 || !event.data.plan.key.startsWith(prefix))
+    // An earlier tool call may reclassify all later steps. Defer plan access
+    // until the turn boundary so missing management material cannot hide a story.
+    function* candidates() {
+        const requests = [];
+        let management = false;
+        for (let seq = (beforeSeq ?? cut.length) - 1; seq >= start; seq--) {
+            const event = cut.at(seq);
+            if (event?.type === 'turn/start') {
+                if (!management)
+                    yield* requests;
+                management = false;
+                requests.length = 0;
+            }
+            else if (!management && event?.type === 'request/material')
+                requests.push(event);
+            else if ((event?.type === 'tool/call' || event?.type === 'tool/ptc-dispatch') && isCardManagementCall(event.data))
+                management = true;
+        }
+        if (!management)
+            yield* requests;
+    }
+    for (const event of candidates()) {
+        if (event.data.schemaVersion === 3 || !event.data.plan.key.startsWith(prefix))
             continue;
+        const { seq } = event;
         const { turn, step, header, plan, delta } = event.data;
-        const record = branch.get(plan.key), source = cut.at(header.seq);
-        if (record?.sessionId !== session.id || source?.type !== 'request/header')
+        const record = branch.get(plan.key);
+        if (record?.sessionId !== session.id)
+            throw Error('本次剧情的请求材料不可用');
+        // Auxiliary steps may project settled MVU text under the same key prefix.
+        // Their plan is history-only and does not replace the last Story request.
+        if (record.payload.promptPlan.encoding === 'native-settled-story-text-plan-v1')
+            continue;
+        const source = cut.at(header.seq);
+        if (source?.type !== 'request/header')
             throw Error('本次剧情的请求材料不可用');
         const { community } = record.payload.promptPlan, story = record.payload.nativeTransform.story;
         const config = source.data.header.config, local = delta.requestLocalSampling, policy = story?.modelPolicy;

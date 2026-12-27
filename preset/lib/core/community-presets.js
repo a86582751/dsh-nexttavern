@@ -104,13 +104,22 @@ export function createCommunityPresets(table, rootOf, runtime) {
     const policies = new Map();
     const catalogEntries = new Map();
     const catalogs = new Map();
+    // Scoped storage lends an unleased record through WeakRef. Keep one live
+    // library per owner, not one per worldline. Always go through the table:
+    // captures track this access, and a same-revision write can settle a receipt.
+    let resident;
     function stored() {
         const raw = table.get(COMMUNITY_PRESETS_KEY);
-        if (raw == null)
+        if (raw == null) {
+            resident = undefined;
             return { schemaVersion: 1, revision: 0, presets: [], global: emptySelection(), conversations: {}, planPacks: {}, regexes: [], configurationWrites: [] };
+        }
+        if (raw === resident)
+            return resident;
         const state = raw;
         if (state.schemaVersion !== 1)
             throw Error('社区预设存储版本不受支持，未覆盖原记录');
+        resident = state;
         return state;
     }
     function read() {
@@ -176,8 +185,8 @@ export function createCommunityPresets(table, rootOf, runtime) {
     // The actual working document has a single public slot (preset/globalPreset).
     // Do not serialize it again under every selection or copy unrelated roots.
     function controlsOf({ current: _working, ...options }) { return copy(options); }
-    function buildPolicy(sessionId) {
-        const state = stored(), conversationId = rootOf(sessionId), local = state.conversations[conversationId] ?? null;
+    function buildPolicy(sessionId, state, conversationId) {
+        const local = state.conversations[conversationId] ?? null;
         const executionEnabled = runtime?.executionEnabled?.(sessionId) !== false, effective = executionEnabled ? local ?? state.global : emptySelection(), selectedId = effective.presetId;
         const preset = effectivePreset(state, effective), globalPreset = !executionEnabled ? null : local ? effectivePreset(state, state.global) : preset;
         // A text-only worldline keeps the real shared library readable. Its
@@ -222,7 +231,7 @@ export function createCommunityPresets(table, rootOf, runtime) {
         }
         let value = policies.get(root);
         if (!value || value.executionEnabled !== (runtime?.executionEnabled?.(sessionId) !== false)) {
-            value = buildPolicy(sessionId);
+            value = buildPolicy(sessionId, source, root);
             policies.set(root, value);
         }
         return value;

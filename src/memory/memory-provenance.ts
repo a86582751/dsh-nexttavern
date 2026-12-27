@@ -1,4 +1,25 @@
 import {sessionEvents} from '../core/session-history.js'
+/** Scheduling/read-only setting work can accompany prose; synchronous edits are management turns. */
+export function isSettingManagementCall(data: {
+    name?: unknown;
+    arguments?: unknown;
+} | undefined) {
+    if (data?.name !== 'rp_setting')
+        return false;
+    try {
+        const args: unknown = typeof data.arguments === 'string' ? JSON.parse(data.arguments) : data.arguments;
+        return !!args && typeof args === 'object' && 'action' in args
+            && ['patch', 'append', 'create'].includes(String(args.action));
+    }
+    catch {
+        return false;
+    }
+}
+/** These calls reclassify even earlier messages in the same turn. */
+export function isTaskManagementCall(data: {name?: string; arguments?: unknown} | undefined) {
+    return /^(?:rp_card_export_(?:begin|chunk|finalize)|rp_novel_export|rp_diagnose|rp_preset|rp_card_draft_check)$/.test(data?.name ?? '')
+        || isSettingManagementCall(data);
+}
 export interface BranchScope { isFork: boolean; seedLength: number | null }
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const eventsOf = (session: unknown): readonly Record<string, unknown>[] => {
@@ -15,6 +36,12 @@ export function estimateTokens(text: unknown): number { return Math.ceil(String(
 export function textOf(content: unknown): string {
   if (!Array.isArray(content)) return ''
   return content.filter(record).filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text as string).join('\n')
+}
+/** Only the current compactor's single literal summary is reusable as a
+ * prefix. Other checkpoint layouts keep their ordinary full note input. */
+export function checkpointSummaryBlock(content?: readonly {type?:unknown;text?:unknown}[]) {
+  const block=content?.length===3?content[1]:undefined
+  return block?.type==='text'&&typeof block.text==='string'?block.text:''
 }
 export function branchScope(session: unknown): BranchScope {
   const header = record(session) && record(session.header) ? session.header : null
@@ -111,9 +138,12 @@ export function adaptationToolResult(value: unknown): {text:string;failed:boolea
   return {text:(result.content as unknown[]).flatMap(b=>record(b)&&b.type==='text'&&typeof b.text==='string'?[b.text]:[]).join('\n'),failed:value.isError===true||result.isError===true}
 }
 /** Only a successful, explicit adaptation start opens research mode. Never infer it from novel/user text. */
-export interface AdaptationActivityEvent {type:string;data?:{turn?:unknown;name?:unknown;id?:unknown;callId?:unknown;message?:unknown}}
-export function createAdaptationActivityCursor() {
-  const turns=new Set<number>(),pending=new Map<string,{name:string;turn:number}>(),closing=new Map<string,{name:string;turn:number}>()
+export interface AdaptationActivityEvent {
+  type:string
+  data?:{turn?:unknown;name?:unknown;id?:unknown;callId?:unknown;message?:unknown;subCallId?:unknown;content?:unknown;isError?:unknown}
+}
+export function createAdaptationActivityCursor(onHandoff?:(mode:'authoring'|'roleplay')=>void) {
+  const turns=new Set<number>(),pending=new Map<string,{name:string;turn:number}>()
   let active=false,turn=-1
   let changed=new Set<number>()
   function mark(value:number,present=true) {
@@ -123,43 +153,78 @@ export function createAdaptationActivityCursor() {
   function advance(e:AdaptationActivityEvent) {
     changed=new Set()
     if(e.type==='turn/start'){turn=Number(e.data?.turn);if(active)mark(turn)}
-    const callId=e.data?.callId??e.data?.id
-    const name=String(e.data?.name)
-    if(e.type==='tool/call'&&['rp_source_begin','rp_source_library'].includes(name)&&typeof callId==='string') {
-      pending.set(callId,{name,turn:Number(e.data?.turn??turn)})
-    }
-    // A source-status consultation is a management turn even though it does
-    // not open persistent research mode or constrain later original writing.
-    if(e.type==='tool/call'&&/^rp_source_/.test(name))mark(Number(e.data?.turn??turn))
-    if(e.type==='tool/call'&&['rp_commit_card','rp_card_import_begin','rp_source_close'].includes(String(e.data?.name))
-      &&typeof callId==='string')closing.set(callId,{name:String(e.data?.name),turn:Number(e.data?.turn??turn)})
-    if(e.type==='tool/result'){
-      const message=e.data?.message as {source?:{callId?:string};isError?:boolean;content?:{text?:string}[]}|undefined
-      const resultId=message?.source?.callId
-      const start=resultId?pending.get(resultId):undefined
-      if(start){
-        pending.delete(resultId!)
-        try{const proof=adaptationToolResult(message),result=proof&&!proof.failed?JSON.parse(proof.text):null
-          // begin freezes/chooses a source; library only starts after an explicit attach.
-          if(result?.sourceId&&(start.name==='rp_source_begin'||result?.attached===true)){active=true;mark(start.turn)}
-        }catch{}
+    // Native separates a root call from its result. PTC logs both in one
+    // settled sub-dispatch and the enclosing run_code owns a different result.
+    const nested=e.type==='tool/ptc-dispatch'
+    let call:{name:string;turn:number}|undefined
+    if(e.type==='tool/call'||nested) {
+      const name=String(e.data?.name),current=Number(e.data?.turn??turn)
+      if(/^rp_source_/.test(name))mark(current)
+      if(['rp_source_begin','rp_source_library','rp_commit_card','rp_card_import_begin','rp_source_close'].includes(name)) {
+        call={name,turn:current}
+        const id=e.data?.callId??e.data?.id
+        if(!nested&&typeof id==='string')pending.set(id,call)
       }
-      const close=resultId?closing.get(resultId):undefined
-      if(close){
-        closing.delete(resultId!)
-        // Failed or unproven commits must retain research isolation and allow recovery.
-        try {
-          const proof=adaptationToolResult(message),result=proof&&!proof.failed?JSON.parse(proof.text):null
-          if(result?.ok===true&&(close.name!=='rp_source_close'||['roleplay','authoring'].includes(result.mode))) {
-            active=false;mark(close.turn,false)
-          }
-        } catch {}
+    }
+    let message=e.data?.message as {source?:{callId?:string};isError?:unknown;content?:unknown}|undefined
+    if(e.type==='tool/result') {
+      const id=message?.source?.callId
+      if(id){call=pending.get(id);pending.delete(id)}
+    }else if(nested&&call){
+      message={source:{callId:e.data?.subCallId as string},content:e.data?.content,isError:e.data?.isError}
+    }else return changed
+    if(call){
+      const proof=adaptationToolResult(message)
+      if(!proof||proof.failed)return changed
+      let result
+      try{result=JSON.parse(proof.text)}catch{return changed}
+      // Opening or leaving research needs a successful result on either transport.
+      if(call.name==='rp_source_begin'||call.name==='rp_source_library') {
+        if(result?.sourceId&&(call.name==='rp_source_begin'||result.attached===true)){active=true;mark(call.turn)}
+      }else if(result?.ok===true&&(call.name!=='rp_source_close'||['roleplay','authoring'].includes(result.mode))) {
+        active=false;mark(call.turn,false)
+        onHandoff?.(call.name==='rp_source_close'?result.mode:'roleplay')
       }
     }
     return changed as ReadonlySet<number>
   }
   return {turns,get active(){return active},advance}
 }
+type ManagementEvent=AdaptationActivityEvent&{
+  data?:{name?:string;arguments?:unknown;source?:{kind?:string;stage?:string;jobKind?:string}}
+}
+
+/** Questionnaires span turns, but collaboration tools belong only to the
+ * active authoring turn. A failed handoff never closes either one. */
+export function createManagementActivityCursor(){
+  let questionnaire=false,authoringThisTurn=false
+  let excluded:'turn'|'input'|undefined
+  const research=createAdaptationActivityCursor(mode=>{
+    authoringThisTurn=questionnaire=mode==='authoring'
+  })
+  return {
+    turns:research.turns,
+    get active(){return research.active},
+    get authoringThisTurn(){return authoringThisTurn},
+    get excluded(){return excluded},
+    advance(event:ManagementEvent){
+      const dirty=research.advance(event),data=event.data
+      excluded=undefined
+      if(event.type==='turn/start'||event.type==='turn/end')authoringThisTurn=false
+      if(event.type==='tool/call'||event.type==='tool/ptc-dispatch'){
+        if(data?.name==='rp_card_draft_check')authoringThisTurn=questionnaire=true
+        // An import command can still hand off to a selected opening.
+        if(data?.name==='rp_card_import_begin')excluded='input'
+        else if(isTaskManagementCall(data)||questionnaire&&data?.name==='ask_user_question')excluded='turn'
+      }else if(event.type==='user/message'&&data?.source?.kind==='roleplay-tasks'){
+        if(data.source.stage==='after-story')authoringThisTurn=questionnaire=false
+        if(data.source.jobKind==='card-export'||data.source.jobKind==='novel-export')excluded='turn'
+      }
+      return dirty
+    },
+  }
+}
+
 function adaptationActivity(events:readonly AdaptationActivityEvent[]) {
   const cursor=createAdaptationActivityCursor()
   for(const event of events)cursor.advance(event)

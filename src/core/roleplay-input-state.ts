@@ -146,9 +146,9 @@ const address=(table:string,key:string)=>table+'\0'+key
 const namespace=(table:string,sid:string)=>table+'\0'+sid
 function forkSubjects(value:unknown):string[] {
   const group=value as {rootSessionId?:unknown;anchor?:{sourceSessionId?:unknown};
-    members?:readonly {sessionId?:unknown}[]}|undefined
+    members?:readonly {sessionId?:unknown;returnSessionId?:unknown}[]}|undefined
   const subjects=[group?.rootSessionId,group?.anchor?.sourceSessionId]
-  if(Array.isArray(group?.members))for(const member of group.members)subjects.push(member?.sessionId)
+  if(Array.isArray(group?.members))for(const member of group.members)subjects.push(member?.sessionId,member?.returnSessionId)
   return [...new Set(subjects.filter((id):id is string=>typeof id==='string'))]
 }
 const sessionOf=(key:string)=>{

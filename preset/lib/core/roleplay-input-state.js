@@ -38,7 +38,7 @@ function forkSubjects(value) {
     const subjects = [group?.rootSessionId, group?.anchor?.sourceSessionId];
     if (Array.isArray(group?.members))
         for (const member of group.members)
-            subjects.push(member?.sessionId);
+            subjects.push(member?.sessionId, member?.returnSessionId);
     return [...new Set(subjects.filter((id) => typeof id === 'string'))];
 }
 const sessionOf = (key) => {

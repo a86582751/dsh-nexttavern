@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createAdaptationActivityCursor, importedStoryProjection,createImportedStorySelectionCursor,
+import { checkpointSummaryBlock, isTaskManagementCall, createManagementActivityCursor, importedStoryProjection,createImportedStorySelectionCursor,
     createImportedStorySelectionIndex } from '../memory/memory-provenance.js';
 import type {SurfaceCursorTransition} from 'dsh-nexttavern-native-session/surface';
 import { createTaskRetirement, taskContextRecord } from './tavern-task-retirement.js';
@@ -7,6 +7,8 @@ import { taskHash, isInlinePending } from './tavern-task-primitives.js';
 import { remainingValidationAttempts, taskValidationFailure } from './tavern-task-support.js';
 import { fenceCardContent } from './tavern-card.js';
 import type { StorySurfaceReplacement } from './roleplay-message-view.js';
+import type { ContextEvent } from './roleplay-context.js';
+import { textOf } from './roleplay-data.js';
 import {sessionEvents,sessionHistoryCut} from './session-history.js';
 /** Optional transport description; full frozen input remains the audit/retry source. */
 export interface MaintenancePromptContext {
@@ -15,6 +17,7 @@ export interface MaintenancePromptContext {
     context: unknown;
     after: string;
     domain: string;
+    notes?: {generationId:string;appendedToGenerationId?:string};
 }
 export function maintenancePrompt(context: unknown, before: string, after: string, domain = 'status') {
     const promptContext: MaintenancePromptContext = {
@@ -58,12 +61,50 @@ function mapPromptStrings(value: unknown, visit: (text: string) => unknown): unk
 type ResidentParts = readonly {name:string;text:string}[]
 type ResidentInput = ResidentParts | (() => ResidentParts)
 
+type ResidentNotes = () => readonly ContextEvent[] | undefined;
+
+/** Only the decision task's transport may refer to the notes already in
+ * this request. Keep the full input for reads, retries and other routes. */
+function decisionPrompt(prompt:MaintenancePromptContext, read:ResidentNotes) {
+    const context=taskContextRecord(prompt.context);
+    const notes=prompt.notes, text=context?.directorNotes;
+    if(!notes||typeof text!=='string'||text.length<256)return prompt;
+    const parts=read(), tip=parts?.at(-1)?.data?.source;
+    if(!parts||!tip||typeof tip.notesGenerationId!=='string')return prompt;
+    const same=notes.generationId===tip.notesGenerationId;
+    if(!same&&notes.appendedToGenerationId!==tip.notesGenerationId)return prompt;
+    // Lengths are cumulative after player macro expansion. Compare each
+    // visible segment to the frozen literal without concatenating history.
+    let start=0;
+    for(const part of parts) {
+        const source=part.data?.source;
+        if(source?.kind==='compact-checkpoint'){
+            const base=checkpointSummaryBlock(part.data?.content);
+            if(!base||!text.startsWith(base))return prompt;
+            start=base.length;
+            continue;
+        }
+        const end=source?.notesLength;
+        if(source?.mode==='checkpoint'&&end===start)continue;
+        if(typeof end!=='number'||end<=start||end>text.length
+            ||!textOf(part.data?.content).endsWith(text.slice(start,end)))return prompt;
+        start=end;
+    }
+    if(same!==(start===text.length))return prompt;
+    const base=parts[0]?.data?.source?.kind==='compact-checkpoint'?'剧情记忆检查点':'完整底稿';
+    const currentContextRef=`当前分支导演笔记，按顺序读取${base}和后续追加至版本 ${tip.notesHash}`;
+    const directorNotes=same?{currentContextRef}:{currentContextRef,append:text.slice(start)};
+    return {...prompt,context:{...context,directorNotes}};
+}
+
 /** Exact leaf equality only. No fuzzy merging of facts, branch IDs or instructions. */
-export function maintenanceTaskInputs(jobs: readonly {
-    input?: unknown;
-    promptContext?: unknown;
-}[], resident: ResidentInput = []) {
-    const prompts = jobs.map(checkedPrompt), counts = new Map<string, number>();
+type PromptJob = {input?:unknown;promptContext?:unknown}
+export function maintenanceTaskInputs(jobs:readonly PromptJob[], resident:ResidentInput = [], directorNotes?:ResidentNotes) {
+    const prompts=jobs.map(job=>{
+        const prompt=checkedPrompt(job);
+        return directorNotes&&prompt?.domain==='decision'?decisionPrompt(prompt,directorNotes):prompt;
+    });
+    const counts = new Map<string, number>();
     for (const prompt of prompts)
         if (prompt)
             mapPromptStrings(prompt.context, text => {
@@ -103,25 +144,27 @@ export function maintenanceTaskInputs(jobs: readonly {
             user: renderMaintenancePrompt(prompt, mapPromptStrings(prompt.context, text => references.get(text) ?? text))
         } : job.input;
     });
-    return {
-        inputs, sharedContext
-    };
+    return {inputs,sharedContext,prompts};
 }
-/** Scheduling/read-only setting work can accompany prose; synchronous edits are management turns. */
-export function isSettingManagementCall(data: {
-    name?: unknown;
-    arguments?: unknown;
-} | undefined) {
-    if (data?.name !== 'rp_setting')
-        return false;
-    try {
-        const args: unknown = typeof data.arguments === 'string' ? JSON.parse(data.arguments) : data.arguments;
-        return !!args && typeof args === 'object' && 'action' in args
-            && ['patch', 'append', 'create'].includes(String(args.action));
+export { isTaskManagementCall, isSettingManagementCall } from '../memory/memory-provenance.js'
+/** These tools select an authoring/management workflow. This decision
+ * controls the current phase and request inspection, not historical import
+ * text (which has its own handoff and selected-prose evidence). */
+export function isCardManagementCall(data:{name?:string;arguments?:unknown}|undefined){
+    return isTaskManagementCall(data)
+        || /^(rp_source_|rp_card_(import|export|draft)|rp_commit_card|ask_user_question)/.test(data?.name??'')
+}
+/** Nested PTC dispatches have no turn field. The open Native turn is the
+ * shared boundary for both casting and the end-of-turn reminder. */
+export function currentTurnManagesCard(session:TaskContextSession) {
+    const history=session.events??sessionHistoryCut<TaskEvent>(session);
+    for(let index=history.length-1;index>=0;index--) {
+        const event=history.at(index)!;
+        if(event.type==='turn/start'||event.type==='turn/end')break;
+        if(event.type!=='tool/call'&&event.type!=='tool/ptc-dispatch')continue;
+        if(isCardManagementCall(event.data))return true;
     }
-    catch {
-        return false;
-    }
+    return false;
 }
 // Native Session snapshots and accepted events are immutable. Stream chunks
 // never change task/story ownership; keep their append-only audit out of these
@@ -185,6 +228,7 @@ export interface TaskBlock {
     [key: string]: unknown;
 }
 export interface TaskMessage {
+    id?: unknown;
     source?: TaskSource;
     content?: readonly TaskBlock[];
     isError?: boolean;
@@ -318,26 +362,64 @@ export function inlineTaskEnvelope(text: string): unknown {
         throw Error('Invalid inline shared context');
     return JSON.parse(payload.slice(0, suffix));
 }
-export function inlineTaskInstruction(jobs: readonly InlineContextJob[], { sessionId, maxChars = 128000, resident = [] }: {
+/** When the provider answered in prose, the next request still contains
+ * the actual instructions. Only walk a failed attempt's visible tail. Tool
+ * results, missing source and changed jobs require the normal full dispatch. */
+export function unansweredInlineReminder(session:TaskContextSession,turn:number,fingerprint:string) {
+    const nodes=session.surface?.nodes
+    if(!nodes)return
+    const events=session.events??sessionHistoryCut<TaskEvent>(session)
+    let answered=false
+    for(let index=nodes.length-1;index>=0;index--){
+        const event=events.at(nodes[index]!)!
+        if(event.type==='assistant/message'){
+            if(event.data?.turn!==turn||event.data.interrupted
+                ||event.data.message?.content?.some(block=>block.type==='tool-call'))return
+            answered=true
+            continue
+        }
+        if(event.type==='tool/result')return
+        if(event.type!=='user/message')continue
+        const message=event.data as TaskMessage,source=message.source
+        if(source?.kind==='runtime-context'||source?.kind==='skill-catalog')continue
+        if(!answered||source?.kind!=='roleplay-tasks'||source.form!=='phase'||source.stage!=='after-story'
+            ||source.turn!==turn||source.dispatchFingerprint!==fingerprint)return
+        // A third attempt must refer directly to the still-visible full input.
+        if(source.reminder)continue
+        const text=message.content?.[0]?.text
+        if(!text)return
+        const tasks=inlineTaskEnvelope(text) as InlineEnvelope[]|null
+        if(!tasks?.length||tasks.some(task=>!task.completeSource||!task.input))return
+        const input={currentContextRef:'本轮此前完整待办中同一任务的 input'}
+        return '上一步只收到普通文字，任务尚未提交。现在调用原生函数 rp_task_submit。'
+            + '按上文完整待办和工具定义填写参数，把结果放进 result。回复正文保持为空。'
+            + '普通文字中的 XML、JSON 或代码块不会执行。'
+            + INLINE_TASK_MARKER+JSON.stringify(tasks.map(task=>({...task,input})))
+    }
+}
+export function inlineTaskInstruction(jobs: readonly InlineContextJob[], { sessionId, maxChars = 128000, resident = [], directorNotes }: {
     sessionId?: string;
     maxChars?: number;
     resident?: ResidentInput;
+    directorNotes?:ResidentNotes;
 } = {}) {
     let remaining = Math.max(0, Math.min(128000, Number(maxChars) || 0));
     const eligible = jobs.filter(job => job.execution === 'inline' && ['queued', 'running'].includes(job.status)
         && (!sessionId || job.sessionId === sessionId));
-    const prepared = maintenanceTaskInputs(eligible, resident);
-    const compact = eligible.some(job => ['status', 'decision', 'schema-maintenance'].includes(job.kind) && checkedPrompt(job))
-        && eligible.every(job => ['status', 'decision', 'memory', 'schema-maintenance'].includes(job.kind))
-        && JSON.stringify(prepared).length <= remaining;
-    const inputs = new Map(compact ? eligible.map((job, index) => [job.id, prepared.inputs[index]]) : []);
-    if (compact)
-        remaining -= JSON.stringify(prepared.sharedContext).length;
+    const embeds = (job: InlineContextJob) => ['status', 'decision', 'memory', 'schema-maintenance'].includes(job.kind);
+    // Card/novel work reads pages by ID. Don't reconstruct or search its prompt.
+    const prepared = eligible.every(embeds) && eligible.some(job => job.kind !== 'memory' && job.promptContext)
+        ? maintenanceTaskInputs(eligible, resident, directorNotes) : undefined;
+    const candidate = prepared?.prompts.some((prompt,i) => prompt && eligible[i]!.kind !== 'memory') ? prepared : undefined;
+    const sharedText = candidate ? JSON.stringify(candidate.sharedContext) : '';
+    const sizes = candidate?.inputs.map(input => JSON.stringify(input)?.length);
+    // Keep the same envelope budget, using the lengths below for each task too.
+    const compact = candidate && sizes && '{"inputs":[],"sharedContext":}'.length + sharedText.length
+        + sizes.length - 1 + sizes.reduce<number>((size, length) => size + (length ?? 4), 0) <= remaining;
+    const shared = compact ? sharedText : '';
+    remaining -= shared.length;
     const tasks: InlineEnvelope[] = [];
-    for (const job of jobs) {
-        if (job.execution !== 'inline' || !['queued', 'running'].includes(job.status)
-            || sessionId && job.sessionId !== sessionId)
-            continue;
+    for (const [index,job] of eligible.entries()) {
         const failure = taskValidationFailure(job);
         const task: InlineEnvelope = {
             id: job.id,
@@ -350,19 +432,24 @@ export function inlineTaskInstruction(jobs: readonly InlineContextJob[], { sessi
                 remainingValidationAttempts: remainingValidationAttempts(job)
             } : {})
         };
-        const input = inputs.get(job.id) ?? job.input, text = JSON.stringify(input);
-        if (['memory', 'status', 'decision', 'schema-maintenance'].includes(job.kind) && typeof text === 'string' && text.length <= remaining) {
+        const input = compact ? candidate.inputs[index] : job.input;
+        const length = compact ? sizes[index] : JSON.stringify(input)?.length;
+        if (embeds(job) && length !== undefined && length <= remaining) {
             task.input = input;
             task.completeSource = true;
-            remaining -= text.length;
+            remaining -= length;
         }
         else {
             task.readWith = 'rp_task_read';
-            task.totalChars = text?.length ?? 0;
+            task.totalChars = length ?? 0;
         }
         tasks.push(task);
     }
-    return '当前是系统维护阶段，尚不能生成或续写剧情。下面 completeSource=true 的任务已经附带完整冻结来源与结果契约，不需要再次调用 rp_task_read，直接完成并用 rp_task_submit 分别提交结果。仅未附带 input 的任务需要 rp_task_read 分页完整读取。同一步可调用多个 rp_task_submit；提交参数遵循当前工具说明，每项按自己的 system 与 format 校验。不要输出维护报告或复述任务资料，不改变模型、调用 spawn 或检查实现代码。' + INLINE_TASK_MARKER + JSON.stringify(tasks) + (compact ? INLINE_SHARED_MARKER + JSON.stringify(prepared.sharedContext) : '');
+    return '当前为维护阶段。回复正文保持为空，使用原生工具调用 rp_task_submit 逐项提交。'
+        + '各任务的 system 和 format 只约束工具的 result 参数，JSON 直接作为参数值。'
+        + '普通回复中的 XML 标签或 JSON 文本不会执行。completeSource=true 时用已附的完整来源直接提交，'
+        + '仅缺少 input 时先用 rp_task_read 分页读全。同一步可提交多项。不要续写剧情、复述资料、改变模型或检查实现代码。'
+        + INLINE_TASK_MARKER + JSON.stringify(tasks) + (shared ? INLINE_SHARED_MARKER + shared : '');
 }
 export function inlineTaskMessages(session: TaskContextSession, stage: string, jobs: readonly InlineContextJob[], { force = false, maxChars, resident }: {
     force?: boolean;
@@ -421,14 +508,21 @@ export type TaskProjectionTurn = number | null | undefined;
  * Imported-story selection is supplied separately from the exact surface cut. */
 export function createTaskActivityCursor() {
     const management = new Set<TaskProjectionTurn>(), internalSeqs = new Set<number>();
-    const turns = new Map<number, TaskProjectionTurn>(), adaptation = createAdaptationActivityCursor();
-    let internal = false, turn: TaskProjectionTurn = null, authoring = false;
-    return {internalSeqs, turns,
+    const turns = new Map<number, TaskProjectionTurn>();
+    let internal = false, turn: TaskProjectionTurn = null;
+    const adaptation = createManagementActivityCursor();
+    const isManagementTurn = (value: TaskProjectionTurn) =>
+        management.has(value) || typeof value === 'number' && adaptation.turns.has(value);
+    return {internalSeqs, turns, isManagementTurn,
+        workflows: {
+            get authoringThisTurn() {return adaptation.authoringThisTurn},
+            get adapting() {return adaptation.active},
+            adaptingAt: (turn: number) => adaptation.turns.has(turn),
+        },
         effectiveTurn(event: TaskEvent): TaskProjectionTurn {return event.data?.turn ?? turns.get(event.seq)},
         isInternal(event: TaskEvent, importedProse: boolean) {
             const actualTurn = event.data?.turn ?? turns.get(event.seq);
-            return internalSeqs.has(event.seq) || !importedProse
-                && (management.has(actualTurn) || typeof actualTurn === 'number' && adaptation.turns.has(actualTurn))
+            return internalSeqs.has(event.seq) || !importedProse && isManagementTurn(actualTurn)
                 && (event.type === 'assistant/message' || event.type === 'user/message' && event.data?.source?.kind === 'user');
         },
         advance(event: TaskEvent) {
@@ -438,16 +532,7 @@ export function createTaskActivityCursor() {
             }
             if (event.type === 'turn/start') turn = event.data?.turn;
             turns.set(event.seq, turn);
-            if (event.type === 'tool/call' && event.data?.name === 'rp_card_draft_check') authoring = true;
-            if (event.type === 'tool/call' && ['rp_card_import_begin', 'rp_commit_card'].includes(event.data?.name ?? '')) authoring = false;
-            if (event.type === 'user/message' && event.data?.source?.kind === 'roleplay-tasks'
-                && event.data.source.stage === 'after-story') authoring = false;
-            if (authoring && event.type === 'tool/call' && event.data?.name === 'ask_user_question') mark(event.data.turn ?? turn);
-            if (event.type === 'tool/call'
-                && (/^(?:rp_card_export_(?:begin|chunk|finalize)|rp_novel_export|rp_diagnose|rp_preset|rp_card_draft_check)$/.test(event.data?.name ?? '')
-                    || isSettingManagementCall(event.data))) mark(event.data?.turn ?? turn);
-            if (event.type === 'user/message' && event.data?.source?.kind === 'roleplay-tasks'
-                && ['card-export', 'novel-export'].includes(event.data.source.jobKind ?? '')) mark(turn);
+            if (adaptation.excluded === 'turn') mark(event.data?.turn ?? turn);
             if (event.type === 'turn/start' || event.type === 'turn/end') internal = false;
             if (event.type === 'user/message' && event.data?.source?.kind === 'roleplay-tasks' && event.data.source.form === 'phase') {
                 internal = event.data.source.stage !== 'story';
@@ -468,8 +553,10 @@ export function createTaskHistoryClassification(eventAt:(seq:number)=>TaskEvent|
     interface Segment {events:TaskEvent[];cursor:ImportCursor;processed:number}
     const bySeq=new Map<number,Segment>()
     const make=():Segment=>({events:[],processed:-1,cursor:createImportedStorySelectionCursor(selection.visible,selection.selected)})
-    let current=make()
+    let current=make(),storyCommitted=false
     return {
+        workflows:activity.workflows,
+        currentTurnIsManagementOnly:(turn:number)=>!storyCommitted&&activity.isManagementTurn(turn),
         committed:(seq:number)=>story.story.has(seq),
         effective:(event:TaskEvent)=>activity.effectiveTurn(event),
         internal:(event:TaskEvent)=>activity.isInternal(event,bySeq.get(event.seq)?.cursor.prose.has(event.seq)??false),
@@ -477,11 +564,11 @@ export function createTaskHistoryClassification(eventAt:(seq:number)=>TaskEvent|
             const dirty=new Set<TaskProjectionTurn>(),changedSeqs=new Set<number>(),replay=new Set<Segment>()
             const relevant=event.type!=='assistant/chunk'
             if(relevant) {
-                if(event.type==='turn/start')current=make()
+                if(event.type==='turn/start'){current=make();storyCommitted=false}
                 current.events.push(event);bySeq.set(event.seq,current)
                 for(const turn of activity.advance(event))dirty.add(turn)
                 const storySeq=story.advance(event)
-                if(storySeq!==undefined)changedSeqs.add(storySeq)
+                if(storySeq!==undefined){storyCommitted=true;changedSeqs.add(storySeq)}
             }
             const removed=transition?.kind==='replace'?transition.removed:[],
                 added=transition?.kind==='append'||transition?.kind==='replace'?[transition.seq]:[]

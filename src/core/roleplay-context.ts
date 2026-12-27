@@ -1,5 +1,6 @@
 import { fenceCardContent } from './tavern-card.js'
 import { randomUUID } from 'node:crypto'
+import type {NativeInputLinkV1} from 'dsh-nexttavern-native-session'
 import { internalTaskSeqs, taskStorySeqs } from './tavern-tasks.js'
 import { taskProjectionEvents } from './tavern-task-context.js'
 import { textOf, estimateTokens, sha256 } from './roleplay-data.js'
@@ -9,7 +10,6 @@ import {sessionEvents,nativeSessionClassification} from './session-history.js'
 import type {SessionClassificationData} from './session-history.js'
 
 export interface ContextMessage extends TaskMessage {
-  id?: unknown
   role?: string
   callId?: unknown
   message?: { id?: unknown }
@@ -84,6 +84,7 @@ export interface ContextStoryEntryReader {
   currentTurn(session:ContextSession):number|undefined
   surfaceEntriesAt(session:ContextSession,seqs:readonly number[]):readonly StoryEntry[]
   surfaceEntriesForTurn(session:ContextSession,turn:number):readonly StoryEntry[]
+  directorNotesForTurn(session:ContextSession,turn:number):readonly ContextEvent[]|undefined
 }
 
 
@@ -180,6 +181,24 @@ export function createStableRoleplayFence(options:{interpolate?:boolean}={}) {
     return fenced
   }
 }
+// The same hook can abort a continuation. Only a turn with no committed
+// step proves that the first request was never dispatched.
+function admissionHookRefused(end:ContextEvent|undefined) {
+  const reason=end?.data?.reason
+  const cause=reason?.kind==='aborted'?(reason as {reason?:{kind:string;reason?:string}}).reason:undefined
+  return cause?.kind==='hook'&&cause.reason==='native-input-admission-before-message'
+}
+
+export function refusedBeforeFirstStep(end:ContextEvent|undefined,step:ContextEvent|undefined) {
+  return !step&&admissionHookRefused(end)
+}
+
+export function linkedPlayerMessages(events:readonly ContextEvent[],link:NativeInputLinkV1) {
+  return link.refs.flatMap(ref=>{
+    const inserted=events[ref.insertSeq]?.data?.inserted as readonly ContextMessage[]|undefined
+    return inserted?.filter(message=>message.id===ref.messageId&&message.source?.kind==='user')??[]
+  })
+}
 export function readRoleplayActivity(session: ContextSession,preparation: ContextPreparation | null | undefined,jobs: readonly ActivityJob[]=[],now=Date.now()) {
   const events=eventsOf(session),startIndex=events.findLastIndex(e=>e.type==='turn/start'),start=events[startIndex],turn=start?.data?.turn??null
   const timestamp=(value:number|undefined)=>typeof value==='number'&&Number.isFinite(value)?value:null
@@ -236,16 +255,15 @@ export function readRoleplayActivity(session: ContextSession,preparation: Contex
   const provenSeq=proofBody?.type==='assistant/message'&&proofBody.data?.turn===turn&&visibleNodes.has(proofBody.seq)?proofBody.seq:null
   const reason=end?.data?.reason
   const error=reason?.kind==='error'?reason.error:undefined
-  // The same hook can also abort a later step. Only a turn with no step
-  // start can report that its initial Story request was never dispatched.
-  const cause=reason?.kind==='aborted'?(reason as {kind:'aborted';reason?:{kind:string;reason?:string}}).reason:undefined
-  const inputRefusedBeforeStep=!step&&cause?.kind==='hook'&&cause.reason==='native-input-admission-before-message'
+  const refused=admissionHookRefused(end)
   const providerRoleRejection=error?.code==='REQUEST_MATERIAL_ROLE_POSITION_REJECTED'
     ?{code:error.code,reason:error.message?.slice(0,400)??null}:undefined
   const startedAt=timestamp(start?.time)
   return {schemaVersion:1,sessionId:session.id,turn,turnStartSeq:start?.seq??null,running,stage,
     ending:reason?.kind??null,startedAt,
-    ...(inputRefusedBeforeStep?{inputRefusedBeforeStep:true}:{}),
+    ...(error&&!step?{failedBeforeStep:true}:{}),
+    ...(refused&&!step?{inputRefusedBeforeStep:true}:{}),
+    ...(refused&&step?{inputRefusedAfterStep:true}:{}),
     ...(providerRoleRejection?{providerRoleRejection}:{}),
     ...(error?.code==='STORY_REASONING_ONLY'?{emptyStory:true}:{}),
     phaseSeq:phase?.seq??null,storyStep,
@@ -254,11 +272,41 @@ export function readRoleplayActivity(session: ContextSession,preparation: Contex
     jobs:work.map(j=>({kind:j.kind,status:j.status,execution:j.execution??null})),
     backgroundJobs:backgroundJobs.map(j=>({kind:j.kind,status:j.status,execution:j.execution??null,createdAt:timestamp(j.createdAt)}))}
 }
+/** A window may retain a tail of the previous notes. Only an uninterrupted
+ * chain rooted in a visible full message or its selected archive can back
+ * a reference or an update. The latter includes the checkpoint itself. */
+export function visibleDirectorNotes(events: readonly ContextEvent[], branchId: string) {
+  const parts: ContextEvent[] = []
+  let checkpoint:ContextEvent|undefined
+  for (const event of events) {
+    const source = event.type === 'user/message' ? event.data?.source : undefined
+    if (source?.kind === 'compact-checkpoint') {
+      checkpoint=event
+      continue
+    }
+    if (source?.kind !== 'roleplay-context' || source.form !== 'director-notes'
+      || source.branchId !== branchId || source.schemaVersion !== 1) continue
+    if (source.mode === 'full') parts.length = 0
+    else if (source.mode === 'checkpoint') {
+      parts.length=0
+      if(!checkpoint||source.notesCheckpointSeq!==checkpoint.seq)continue
+      parts.push(checkpoint)
+    } else if (source.mode === 'append') {
+      const previous = parts.at(-1)
+      if (!previous || previous.seq !== source.previousNotesSeq || previous.data?.source?.notesHash !== source.previousNotesHash) {
+        parts.length = 0
+        continue
+      }
+    } else continue
+    parts.push(event)
+  }
+  return parts
+}
 export function retireRoleplayContexts(session: ContextSession & Pick<TaskContextSession,'append'>,turn: number,
   prepared:readonly ContextMessage[]=[],options:{retireNumerical?:boolean}={}) {
   // Phase A supplies replacements; an exact management scope can instead
   // explicitly revoke numerical anchors without inventing a replacement. Preserve
-  // the full anchor backing an unchanged reference; never guess a replacement
+  // the backing for a reference or append; never guess a replacement
   // from an unfinished preparation or remove legacy/fixed-setting injections.
   if(!session.append||!Number.isSafeInteger(turn))return 0
   const visible=surfaceEvents(session)
@@ -266,7 +314,8 @@ export function retireRoleplayContexts(session: ContextSession & Pick<TaskContex
   for(const form of ['director-notes','state','native-mvu-state']) {
     const field=form==='native-mvu-state'?'stateSnapshotSha256':form==='state'?'stateHash':'notesHash'
     const valid=(source:TaskMessage['source'])=>source?.kind==='roleplay-context'
-      &&source.schemaVersion===1&&source.form===form&&['full','reference'].includes(String(source.mode))
+      &&source.schemaVersion===1&&source.form===form
+      &&(source.mode==='full'||source.mode==='reference'||form==='director-notes'&&(source.mode==='append'||source.mode==='checkpoint'))
       &&typeof source.branchId==='string'&&/^[a-f0-9]{64}$/.test(String(source[field]??''))
     const next=prepared.filter(m=>valid(m.source)&&m.source?.branchId===session.id&&textOf(m.content).trim())
     const numericalRetirement=form==='native-mvu-state'&&next.length===0&&(options.retireNumerical===true
@@ -276,13 +325,27 @@ export function retireRoleplayContexts(session: ContextSession & Pick<TaskContex
     const source=next[0]?.source
     if(form==='native-mvu-state'&&source&&source.mode!=='full')continue
     const old=visible.filter(e=>e.type==='user/message'&&valid(e.data?.source))
-    const backing=source?.mode==='reference'?old.findLast(e=>e.data?.source?.branchId===session.id
-      &&e.data.source.mode==='full'&&e.data.source[field]===source[field]):undefined
-    if(source?.mode==='reference'&&!backing)continue
+    let backing: ContextEvent[] = []
+    if(form==='director-notes'&&(source?.mode==='reference'||source?.mode==='append')){
+      backing=visibleDirectorNotes(visible,session.id)
+      const tip=backing.at(-1)
+      if(!tip)continue
+      const previous=tip.data?.source?.notesHash
+      if(source.mode==='append'
+        ? source.previousNotesSeq!==tip.seq||source.previousNotesHash!==previous
+        : source.notesHash!==previous)continue
+    }else if(source?.mode==='reference'){
+      const anchor=old.findLast(e=>e.data?.source?.branchId===session.id
+        &&e.data.source.mode==='full'&&e.data.source[field]===source[field])
+      if(!anchor)continue
+      backing.push(anchor)
+    }
+    // Archive lifetime belongs to the surface, never to context retirement.
+    let retained=backing[0]?.data?.source?.kind==='compact-checkpoint'?1:0
     for(const event of old) {
-      if(event===backing)continue
+      if(event===backing[retained]){retained++;continue}
       session.append('user/message',{id:randomUUID(),role:'user',source:{kind: 'roleplay-context',form:'retired',schemaVersion:1,
-        retiredForm:form,retiredAtTurn:turn,branchId:session.id,sourceSeq:event.seq},content:[{type:'text',text:'[旧动态上下文已回收；以当前锚点为准。]'}]},
+        retiredForm:form,retiredAtTurn:turn,branchId:session.id,sourceSeq:event.seq},content:[]},
         {surfaceOp:{op:'replace',startSeq:event.seq,endSeq:event.seq},sourceEventSeqs:[event.seq]})
       retired++
     }
@@ -488,27 +551,6 @@ function roleplayMessageIsStory(message: ContextMessage | undefined) {
   return message.role === 'user' && message.source?.kind === 'user'
 }
 
-/**
- * Keep fixed roleplay injections plus the newest complete story tail.  This
- * intentionally differs from Codex's empty new-context window: RP needs the
- * latest prose to preserve voice, active gestures, and immediate state-bar
- * continuity.  Historical messages remain durable and are recalled through
- * rp_history instead of being silently deleted.
- */
-function retainRoleplayContinuityTail<M extends ContextMessage>(messages: readonly M[], budgetTokens: number): M[] {
-  const list: readonly M[] = Array.isArray(messages) ? messages : []
-  const story = list.filter(roleplayMessageIsStory)
-  const keep = new Set()
-  let used = 0
-  for (let index = story.length - 1; index >= 0; index -= 1) {
-    const cost = estimateTokens(roleplayMessageText(story[index]))
-    if (keep.size > 0 && used + cost > budgetTokens) break
-    keep.add(story[index])
-    used += cost
-  }
-  return list.filter((message) => !roleplayMessageIsStory(message) || keep.has(message))
-}
-
 function messageIdOf(message: ContextMessage | undefined) {
   const value = message?.id ?? message?.message?.id
   return value === undefined || value === null ? '' : String(value)
@@ -516,7 +558,7 @@ function messageIdOf(message: ContextMessage | undefined) {
 
 function internalMaintenanceMessageIds(session: ContextSession) {
   const ids = new Set(), calls = new Set()
-  const events = eventsOf(session), internal = internalTaskSeqs(session)
+  const events = taskProjectionEvents(session), internal = internalTaskSeqs(session)
   let inMaintenance = false
   for (const event of events) {
     if (event?.type === 'turn/start' || event?.type === 'turn/end') inMaintenance = false
@@ -524,8 +566,10 @@ function internalMaintenanceMessageIds(session: ContextSession) {
     if (source?.kind === 'roleplay-tasks' && source.form === 'phase') {
       inMaintenance = source.stage !== 'story'
     }
-    if (event?.type === 'assistant/message' && internal.has(Number(event.seq))) {
-      const id = messageIdOf(event.data?.message)
+    // A tool can classify the player's question as management after it was
+    // admitted. Keep the live question, but never select it as a story variable owner.
+    if ((event.type === 'assistant/message' || event.type === 'user/message') && internal.has(event.seq)) {
+      const id = messageIdOf(event.type === 'user/message' ? event.data : event.data?.message)
       if (id) ids.add(id)
       for (const block of event.data?.message?.content ?? []) {
         if (block?.type === 'tool-call' && block.id !== undefined && block.id !== null) calls.add(String(block.id))
@@ -535,9 +579,8 @@ function internalMaintenanceMessageIds(session: ContextSession) {
       const callId = event.data?.callId ?? event.data?.id
       if (callId !== undefined && callId !== null) calls.add(String(callId))
     }
-  }
-  for (const event of events) {
-    if (event?.type !== 'tool/result') continue
+    // Native appends a result only after its own call.
+    if (event.type !== 'tool/result') continue
     const callId = event.data?.message?.source?.callId ?? event.data?.callId
     if (callId === undefined || callId === null || !calls.has(String(callId))) continue
     const id = messageIdOf(event.data?.message)
@@ -546,9 +589,11 @@ function internalMaintenanceMessageIds(session: ContextSession) {
   return { ids, calls }
 }
 
-/** The hard-window tail contains prose plus selected player context only.
- * Internal results are identified from durable phase/call provenance, never text. */
-export function retainRoleplayWindowContinuity<M extends ContextMessage>(session: ContextSession, messages: readonly M[], budgetTokens: number): M[] {
+/** Prompt variables and display need the full selected story. Only window
+ * rollover requests the newest complete tail within a token budget. */
+export function retainRoleplayWindowContinuity<M extends ContextMessage>(
+  session: ContextSession, messages: readonly M[], budgetTokens?: number,
+): M[] {
   const maintenance = internalMaintenanceMessageIds(session)
   const list: readonly M[] = Array.isArray(messages) ? messages : []
   const selected = list.filter((message) => {
@@ -563,7 +608,14 @@ export function retainRoleplayWindowContinuity<M extends ContextMessage>(session
     if ((message?.content ?? []).some((block) => block?.type === 'tool-call' || block?.type === 'tool-result')) return false
     return roleplayMessageIsStory(message)
   })
-  return retainRoleplayContinuityTail(selected, budgetTokens)
+  if (budgetTokens === undefined) return selected
+  let used = 0
+  for (let index = selected.length - 1; index >= 0; index--) {
+    const cost = estimateTokens(roleplayMessageText(selected[index]))
+    if (index < selected.length - 1 && used + cost > budgetTokens) return selected.slice(index + 1)
+    used += cost
+  }
+  return selected
 }
 
 /** Include only contiguous old-window roleplay anchors immediately before the

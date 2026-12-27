@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
-import * as core from '../lib/core/roleplay-context.js'
+import {openNativeTestPackages} from './plugin-owned-packages-fixture.mts'
+
+await using dependencies=new AsyncDisposableStack()
+const packages=await openNativeTestPackages(['session'])
+dependencies.defer(packages.close)
+const core=await import('../lib/core/roleplay-context.js')
 
 assert.equal(typeof core.retireRoleplayContexts,'function','context retention remains a native policy boundary')
 const session={id:'selected-branch',events:[],surface:{nodes:[]},seq:0}
@@ -81,14 +86,24 @@ const derived=[
 ]
 const continuity=core.retainRoleplayWindowContinuity(windowSession,derived,1000)
 assert.deepEqual(continuity.map(message=>message.id),['old-player','old-story'])
+addWindow('turn/end',{turn:1})
+addWindow('turn/start',{turn:2})
+const ask=addWindow('user/message',{id:'advice',role:'user',source:{kind:'user'},content:[{type:'text',text:'Check the preset.'}]})
+addWindow('tool/call',{turn:2,callId:'inspect',name:'rp_diagnose'})
+addWindow('turn/end',{turn:2})
+addWindow('turn/start',{turn:3})
+const play=addWindow('user/message',{id:'next',role:'user',source:{kind:'user'},content:[{type:'text',text:'Continue.'}]})
+addWindow('tool/call',{turn:3,callId:'recall',name:'rp_history'})
+assert.deepEqual(core.retainRoleplayWindowContinuity(windowSession,[...derived,ask.data,play.data],1000).map(row=>row.id),
+  ['old-player','old-story','next'],'management questions stay out of story history without hiding a player using recall')
 const anchors=[
  {type:'user/message',data:{source:{kind: 'roleplay-context',form:'director-notes'}}},
  {type:'user/message',data:{source:{kind: 'roleplay-context',form:'state'}}},
  {type:'user/message',data:{source:{kind:'user'}}},
 ]
 assert.equal(core.roleplayWindowCutStartIndex(anchors,2),0,'the first old-window anchors leave with their first story input')
-if(process.env.DSH_NATIVE_SESSION_MODULE){
- const {Session}=await import(process.env.DSH_NATIVE_SESSION_MODULE)
+{
+ const {Session}=await packages.load('dsh-nexttavern-native-session')
  const native=Session.create('dynamic-context-native')
  const source=(form,n,mode)=>({kind: 'roleplay-context',schemaVersion:1,branchId:native.id,form,mode,[form==='state'?'stateHash':'notesHash']:n.toString(16).padStart(64,'0')})
  const add=(id,src,value)=>native.append('user/message',{id,role:'user',source:src,content:[{type:'text',text:value}]},{surfaceOp:'append'})
@@ -96,9 +111,10 @@ if(process.env.DSH_NATIVE_SESSION_MODULE){
   const noteVersion=Math.ceil(turn/3),full=turn%3===1
   const messages=[{source:source('director-notes',noteVersion,full?'full':'reference'),content:[{type:'text',text:full?`NOTES_${noteVersion}_PAYLOAD`:'reference'}]},
    {source:source('state',turn,'full'),content:[{type:'text',text:`STATE_${turn}_PAYLOAD`}]}]
-  const before=JSON.stringify(native.events),length=native.events.length
-  core.retireRoleplayContexts(native,turn,messages)
-  assert.equal(JSON.stringify(native.events.slice(0,length)),before)
+  // Read one loaded cut per turn. Native owns every append and surface change.
+  const events=await native.readEvents(),through=native.seq,before=JSON.stringify(events)
+  core.retireRoleplayContexts({id:native.id,events,surface:native.surface,append:native.append.bind(native)},turn,messages)
+  assert.equal(JSON.stringify(await native.readEvents(undefined,through)),before)
   messages.forEach((m,i)=>add(`anchor-${turn}-${i}`,m.source,m.content[0].text))
   add(`player-${turn}`,{kind:'user'},`PLAYER_${turn}`)
   const derived=JSON.stringify(native.deriveMessages())
@@ -108,6 +124,31 @@ if(process.env.DSH_NATIVE_SESSION_MODULE){
   if(noteVersion>1)assert.ok(!derived.includes(`NOTES_${noteVersion-1}_PAYLOAD`))
   assert.ok(derived.includes('PLAYER_1'),'ordinary player history is not a dynamic snapshot')
  }
+}
+// The Native journal, not an in-memory note cache, owns the retained chain.
+{
+ const {Session}=await packages.load('dsh-nexttavern-native-session')
+ let branch=Session.create('restored-director-chain')
+ const source=(mode:string,digit:string)=>({kind:'roleplay-context',form:'director-notes',
+   branchId:branch.id,schemaVersion:1,mode,notesHash:digit.repeat(64)})
+ async function publish(next:ReturnType<typeof source>,value:string){
+   const message={role:'user',id:'notes-'+branch.seq,source:next,content:[{type:'text',text:value}]}
+   const events=await branch.readEvents()
+   core.retireRoleplayContexts({id:branch.id,events,surface:branch.surface,append:branch.append.bind(branch)},
+     branch.seq+1,[message])
+   const seq=branch.append('user/message',message,{surfaceOp:'append'}).seq
+   branch=Session.create(branch.id,await branch.readEvents())
+   return {previousNotesSeq:seq,previousNotesHash:next.notesHash}
+ }
+ const base=await publish(source('full','a'),'The river')
+ const first=await publish({...source('append','b'),...base},'flows north')
+ await publish(source('reference','b'),'read the preceding notes')
+ await publish({...source('append','c'),...first},'past a lighthouse')
+ const visible=()=>branch.deriveMessages().map(message=>message.content[0].text)
+ assert.deepEqual(visible(),['The river','flows north','past a lighthouse'])
+ await publish(source('full','d'),'The corrected account')
+ assert.deepEqual(visible(),['The corrected account'])
+ assert.ok((await branch.readEvents()).some(event=>event.data?.id==='notes-0'),'the unselected base remains in the audit')
 }
 const numerical=append({kind:'roleplay-context',schemaVersion:1,form:'native-mvu-state',branchId:session.id,
  mode:'full',stateSnapshotSha256:'b'.repeat(64)},'STALE_NUMERICAL_AUTHORITY')

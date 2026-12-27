@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { durableSeq, textOf, adaptationTurns, importedStoryProjection,createAdaptationActivityCursor,
+import { durableSeq, textOf, createManagementActivityCursor, importedStoryProjection,
   createImportedStorySelectionCursor,createImportedStorySelectionIndex } from './memory-provenance.js'
 import { projectStoryEvent, messageViewGeneration, type MessageViewSession, type StorySurfaceOp } from '../core/roleplay-message-view.js'
 import {sessionEvents} from '../core/session-history.js'
@@ -20,6 +20,7 @@ export interface StoryEvent {
     id?: unknown
     callId?: unknown
     name?: string
+    arguments?: unknown
     interrupted?: unknown
     reason?: { kind?: string }
     compactionId?: unknown
@@ -49,6 +50,8 @@ export interface StoryRow {
 interface ToolRow { id: string; seq: number; role: 'tool'; eventType: string; text: string; time: unknown }
 type HistoryRow = StoryRow | ToolRow
 export interface DirectorNotes {
+  /** Set by the writer only when the complete prior text is an exact prefix. */
+  appendedToGenerationId?: string
   text?: unknown
   sourceKeys?: readonly unknown[]
   validated?: unknown
@@ -84,24 +87,25 @@ export function contentOfEvent(event: StoryEvent | null | undefined) {
 export function importManagementInputs(session: StorySession, evidence = eventsOf(session)) {
   const inputs = new Map<number, number>(), management = new Set<number>()
   const exportTurns = new Set<number | null>()
-  for(const turn of adaptationTurns(evidence))exportTurns.add(turn)
-  let authoring = false
+  const activity=createManagementActivityCursor()
   let turn: number | null = null
   for (const event of evidence) {
     if (event.type === 'turn/start') turn = Number(event.data?.turn)
     if (event.type === 'user/message' && event.data?.source?.kind === 'user' && turn !== null) inputs.set(turn,event.seq)
-    if (event.type === 'tool/call' && event.data?.name === 'rp_card_import_begin') {
-      const seq = inputs.get(Number(event.data?.turn))
-      if (Number.isSafeInteger(seq)) management.add(seq!)
+    activity.advance(event)
+    if(activity.excluded) {
+      const id=event.data?.turn??turn
+      if(typeof id==='number'){
+        if(activity.excluded==='turn')exportTurns.add(id)
+        else {
+          const seq=inputs.get(id)
+          if(seq!==undefined)management.add(seq)
+        }
+      }
     }
-    if(event.type==='tool/call'&&event.data?.name==='rp_card_draft_check')authoring=true
-    if(event.type==='tool/call'&&['rp_card_import_begin','rp_commit_card'].includes(event.data?.name ?? ''))authoring=false
-    if(event.type==='user/message'&&event.data?.source?.kind==='roleplay-tasks'&&event.data.source.stage==='after-story')authoring=false
-    if(authoring&&event.type==='tool/call'&&event.data?.name==='ask_user_question')exportTurns.add(Number(event.data?.turn??turn))
-    if(event.type==='tool/call' && /^(?:rp_card_export_(begin|chunk|finalize)|rp_novel_export|rp_diagnose|rp_preset|rp_card_draft_check)$/.test(event.data?.name??''))exportTurns.add(Number(event.data?.turn??turn))
-    if(event.type==='user/message'&&event.data?.source?.kind==='roleplay-tasks'&&['card-export','novel-export'].includes(event.data?.source?.jobKind ?? ''))exportTurns.add(turn)
     if (event.type === 'turn/end') turn = null
   }
+  for(const turn of activity.turns)exportTurns.add(turn)
   const resumed=importedStoryProjection(evidence,surfaceSeqsOf(session)).prose
   for(const event of evidence) {
     if(event.type==='assistant/message'&&!resumed.has(event.seq)&&exportTurns.has(Number(event.data?.turn)))management.add(event.seq)
@@ -197,7 +201,7 @@ type StorySourceRow = Pick<StoryRow, 'seq' | 'role' | 'text'>
 const ownedStoryRows = new WeakSet<StorySourceRow>()
 const storySourceKeys = new WeakMap<StorySourceRow, string>()
 const immutableStoryValues = new WeakSet()
-const storyDataTypes = new Set(['turn/start','turn/end','user/message','assistant/message','tool/call','compaction/end','compaction/summary'])
+const storyDataTypes = new Set(['turn/start','turn/end','user/message','assistant/message','tool/call','tool/ptc-dispatch','compaction/end','compaction/summary'])
 function immutableStoryValue(value: unknown): boolean {
   if (value === null || typeof value !== 'object') return true
   if (immutableStoryValues.has(value)) return true
@@ -227,13 +231,28 @@ function expandSelectedHistorySeqs(surface:readonly number[],eventAt:(seq:number
   for(const seq of surface)expand(seq)
   return expanded
 }
-function expandedHistorySeqs(session: StorySession, evidence = eventsOf(session)) {
-  const log = eventsOf(session), surface = surfaceSeqsOf(session)
-  const ended = new Set(evidence.filter((event) => event?.type === 'compaction/end' && !event.data?.error)
-    .map((event) => String(event.data?.compactionId ?? '')))
-  const summaries = new Map(evidence.filter((event) => event?.type === 'compaction/summary')
-    .map((event) => [String(event.data?.compactionId ?? ''), event]))
+function selectedSequences(log:readonly StoryEvent[],surface:readonly number[],evidence=log) {
+  const ended=new Set<string>(),summaries=new Map<string,StoryEvent>()
+  for(const event of evidence){
+    if(event?.type==='compaction/end'&&!event.data?.error)ended.add(String(event.data?.compactionId??''))
+    if(event?.type==='compaction/summary')summaries.set(String(event.data?.compactionId??''),event)
+  }
   return expandSelectedHistorySeqs(surface,seq=>log[seq],ended,summaries)
+}
+function expandedHistorySeqs(session:StorySession,evidence=eventsOf(session)) {
+  return selectedSequences(eventsOf(session),surfaceSeqsOf(session),evidence)
+}
+
+/** Archive selection belongs to one observation. Reuse the mounted
+ * selection, or expand a detached surface once for all opening outputs. */
+export function createSelectedHistoryReader(events:readonly (SessionEvent|StoryEvent)[],surface:readonly number[],
+  archivedMessage?:(seq:number)=>boolean|undefined) {
+  let expanded:readonly number[]|undefined
+  return (seq:number):boolean=>{
+    const index=surface.indexOf(seq)
+    if(index!==-1)return surface.indexOf(seq,index+1)===-1
+    return archivedMessage?.(seq)??(expanded??=selectedSequences(events as readonly StoryEvent[],surface)).includes(seq)
+  }
 }
 
 export interface CanonicalChatMessageFacts {
@@ -320,10 +339,10 @@ export function createSelectedCanonicalChatCursor(options:{
   onAcceptedEvent?(event:SessionEvent,transition:SurfaceCursorTransition|undefined):void
 }) {
   const owner=options.read().owner
-  let cut=options.read(),root:ChatTree|undefined,disposed=false,currentTurn:number|null=null,internal=false,authoring=false
+  let cut=options.read(),root:ChatTree|undefined,disposed=false,currentTurn:number|null=null,internal=false
   const surface=options.surface,
     eventAt=(seq:number)=>seq>=0&&seq<surface.length?cut.at(seq) as unknown as StoryEvent|undefined:undefined
-  const adaptation=createAdaptationActivityCursor(),importSelection=createImportedStorySelectionIndex(eventAt)
+  const adaptation=createManagementActivityCursor(),importSelection=createImportedStorySelectionIndex(eventAt)
   type Segment={events:StoryEvent[];cursor:ReturnType<typeof createImportedStorySelectionCursor>;processed:number}
   const makeSegment=():Segment=>({events:[],cursor:createImportedStorySelectionCursor(importSelection.visible,importSelection.selected),processed:-1})
   let segment=makeSegment(),expanded:number[]=[]
@@ -466,19 +485,15 @@ export function createSelectedCanonicalChatCursor(options:{
         inputTurns.set(row.seq,currentTurn)
         inputs.set(currentTurn,row.seq);dirtyTurns.add(currentTurn)
       }
-      if(type==='tool/call'&&name==='rp_card_import_begin') {
-        const input=inputs.get(Number(row.data?.turn));if(input!==undefined){bannedUsers.add(input);dirty.add(input)}
+      if(adaptation.excluded){
+        const id=row.data?.turn??currentTurn
+        if(typeof id==='number'){
+          if(adaptation.excluded==='input'){
+            const input=inputs.get(id)
+            if(input!==undefined){bannedUsers.add(input);dirty.add(input)}
+          }else if(!exports.has(id)){exports.add(id);dirtyTurns.add(id)}
+        }
       }
-      if(type==='tool/call'&&name==='rp_card_draft_check')authoring=true
-      if(type==='tool/call'&&['rp_card_import_begin','rp_commit_card'].includes(name))authoring=false
-      if(type==='user/message'&&row.data?.source?.kind==='roleplay-tasks'&&row.data.source.stage==='after-story')authoring=false
-      let exported:number|null|undefined
-      if(authoring&&type==='tool/call'&&name==='ask_user_question')exported=Number(row.data?.turn??currentTurn)
-      if(type==='tool/call'&&/^(?:rp_card_export_(begin|chunk|finalize)|rp_novel_export|rp_diagnose|rp_preset|rp_card_draft_check)$/.test(name))
-        exported=Number(row.data?.turn??currentTurn)
-      if(type==='user/message'&&row.data?.source?.kind==='roleplay-tasks'
-        &&['card-export','novel-export'].includes(row.data.source.jobKind??''))exported=currentTurn
-      if(exported!==undefined&&!exports.has(exported)){exports.add(exported);dirtyTurns.add(exported)}
       if(type==='turn/end'){
         nativeTurnEnds.set(Number(row.data?.turn),row)
         internal=false;dirtyTurns.add(Number(row.data?.turn))
@@ -580,6 +595,9 @@ export function createSelectedCanonicalChatCursor(options:{
       return roots[from]===roots[through]
     },
     /** Current selected DATA after atCut; retained cut views keep their own root. */
+    // Selection precedes chat filtering. A management message can be
+    // physically archived without ever being a canonical story row.
+    currentMessageSelected(seq:number) {return selected.has(seq)},
     currentPosition(seq:number):number|undefined {return indices.get(seq)},
     currentEntries(seqs:readonly number[]):readonly CanonicalChatEntry[] {
       const positions:number[]=[]
