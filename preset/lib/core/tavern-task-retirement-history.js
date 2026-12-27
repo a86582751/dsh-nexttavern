@@ -21,10 +21,32 @@ export function createRetirementHistory({ projections, createClassification }) {
         return owner;
     };
 }
+export function isInlinePhase(event) {
+    const source = event.type === 'user/message' ? event.data?.source : undefined;
+    return source?.kind === 'roleplay-tasks' && source.form === 'phase'
+        && ['after-story', 'prepare', 'management'].includes(source.stage ?? '');
+}
+export function isStoryRead(block) {
+    return block.name === 'rp_history' || block.name === 'rp_worldbook_list' || block.name === 'rp_worldbook_search';
+}
+function isDiagnosisRead(block) {
+    if (block.name !== 'skill')
+        return block.name === 'rp_diagnose';
+    // Skills may be instructions for a longer workflow. Only our read-only
+    // diagnosis guide is consumed by its answer, never an arbitrary skill.
+    try {
+        const args = typeof block.arguments === 'string' ? JSON.parse(block.arguments) : block.arguments;
+        return args?.name === 'roleplay-self-diagnosis';
+    }
+    catch {
+        return false;
+    }
+}
 export class RetirementHistory {
     cut;
     surface;
     classification;
+    get workflows() { return this.classification.workflows; }
     turns = [];
     currentTurn;
     rows = new Map();
@@ -76,7 +98,7 @@ export class RetirementHistory {
     categoriesFor(event) {
         const source = event.type === 'user/message' ? event.data?.source : undefined, categories = [];
         if (source?.kind === 'roleplay-tasks') {
-            if (source.form === 'phase' && ['after-story', 'prepare', 'management'].includes(source.stage ?? ''))
+            if (isInlinePhase(event))
                 categories.push('phase');
             if (source.form === 'coarse-research-evidence')
                 categories.push('coarse-evidence');
@@ -87,8 +109,10 @@ export class RetirementHistory {
         if (source?.form === 'adaptation-receipt')
             categories.push('adaptation-receipt');
         const calls = event.type === 'assistant/message' ? (event.data?.message?.content ?? []).filter(block => block.type === 'tool-call') : [];
-        if (calls.some(block => ['rp_history', 'rp_worldbook_list', 'rp_worldbook_search'].includes(block.name ?? '')))
+        if (calls.length && calls.every(isStoryRead))
             categories.push('read');
+        else if (calls.length && calls.every(isDiagnosisRead))
+            categories.push('diagnosis-read');
         if (calls.some(block => /^rp_source_(?:read|search|notes|note|status|index)$/.test(block.name ?? '')))
             categories.push('research-read');
         if (calls.some(block => /^rp_source_/.test(block.name ?? ''))
@@ -212,8 +236,16 @@ export class RetirementHistory {
                 turn.completed = event.data?.reason?.kind === 'completed';
                 if (turn.turn !== undefined) {
                     this.ended.add(turn.turn);
-                    if (turn.completed)
+                    if (turn.completed) {
                         this.completed.add(turn.turn);
+                        if (this.lastRow !== undefined && turn.visible.has(this.lastRow)
+                            && this.classification.currentTurnIsManagementOnly(turn.turn)) {
+                            const last = this.cut.at(this.lastRow);
+                            if (last?.type === 'assistant/message' && !last.data?.interrupted
+                                && last.data?.message?.content?.some(b => b.type === 'text' && b.text?.trim()))
+                                turn.managementReply = last.seq;
+                        }
+                    }
                 }
                 this.currentTurn = undefined;
             }
@@ -271,26 +303,6 @@ export class RetirementHistory {
     }
     contiguous(selected) {
         return selected.every((seq, index) => this.rows.has(seq) && (index === selected.length - 1 || this.next(seq) === selected[index + 1]));
-    }
-    inlineGroups(currentTurn) {
-        const groups = [];
-        for (const start of this.selected('phase')) {
-            const owner = this.owner.get(start);
-            if (owner === undefined || owner >= currentTurn || !this.ended.has(owner))
-                continue;
-            const selected = [start];
-            let seq = this.next(start);
-            while (seq !== undefined && this.owner.get(seq) === owner) {
-                const event = this.cut.at(seq);
-                if (event.type === 'tool/result' || event.type === 'assistant/message' && this.internal.has(seq))
-                    selected.push(seq);
-                else
-                    break;
-                seq = this.next(seq);
-            }
-            groups.push(selected);
-        }
-        return groups;
     }
     foldNative(identity, create) {
         let state = this.nativeFolds.get(identity);
