@@ -89,6 +89,25 @@ const childResult = value => ({ stopReason: 'completed', output: [{ type: 'text'
   assert.equal(engine.list(session)[0].status, 'completed')
 }
 
+// A malformed child result can still be corrected inline. Neither error
+// should expose any fragment of the original model reply.
+{
+  const broken='{"title":"A "private fragment" in JSON"}'
+  const engine=createTavernTasks({table:new Table(),policy:nonInlinePolicy,subagents:{async start(){
+    return {id:'malformed',result:Promise.resolve({stopReason:'completed',output:[{type:'text',text:broken}]}),dispose(){}}
+  }}})
+  await assert.rejects(engine.request({...makeRequest('broken-json'),format:'json'}),InlinePending)
+  const [job]=engine.pending(session)
+  assert.equal(job.execution,'inline')
+  assert.equal(job.fallback.failure.code,'INVALID_TASK_JSON')
+  const submit=value=>engine.submit({session,id:job.id,generation:job.generation,value})
+  await assert.rejects(submit(broken),/模型返回的 JSON 格式有误/)
+  const [correction]=engine.pending(session)
+  assert.equal(correction.failure.code,'TASK_RESULT_INVALID')
+  assert.equal(correction.failure.issues[0].actual,'invalid-json')
+  assert.doesNotMatch(JSON.stringify(correction),/private fragment/)
+  assert.deepEqual(await submit('{"title":"recovered"}'),{title:'recovered'})
+}
 // A storage failure leaves the same validation contract available. Once
 // committed, repeated submissions and cold consumers read the saved result.
 {

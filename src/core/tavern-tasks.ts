@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { taskHash, isInlinePending, decodeTaskRecord, untilAborted } from './tavern-task-primitives.js'
 export { taskHash, isInlinePending, decodeTaskRecord }
 import {TaskValidationError, taskValidationFailure, FAILURE_LABELS, taskFailureDetails, isTaskRequestRejection, ownerRetryHint,
-  remainingValidationAttempts,
+  remainingValidationAttempts,storedTaskFailure,
   withTavernLock, nativeTaskOutputBudget} from './tavern-task-support.js'
 import {PURPOSES, selectedMainRoute, createModelPolicy} from './tavern-model-policy.js'
 import {isTavernTaskRecordKey,readTavernTaskLocatorAddress,tavernTaskLocatorKey,tavernTaskRecordPrefixes} from './roleplay-storage.js'
@@ -30,6 +30,25 @@ function taskResultText(result: TaskResult,format?: string) {
   const text=(result.output??[]).filter(block=>block.type==='text').map(block=>block.text??'').join('\n')
   if(format!=='workflow'&&result.structured==null&&!text.trim())throw Object.assign(new Error('模型返回空结果'),{code:'EMPTY_TASK_RESULT'})
   return text
+}
+
+function parseTaskJson(text:string, mode:'result'|'text'|'inline'): unknown {
+  try {return JSON.parse(text)}
+  catch {
+    if(mode==='text')return undefined
+    // SyntaxError may quote the private response. Inline submissions keep
+    // their validation retry contract, while failed child results are terminal
+    // for this dispatch and must not consume a validation attempt.
+    const message=FAILURE_LABELS['invalid-json']
+    if(mode==='inline')throw new TaskValidationError(message,[
+      {path:'result',rule:'json',expected:'valid-json',actual:'invalid-json'},
+    ])
+    throw Object.assign(new Error(message),{code:'INVALID_TASK_JSON'})
+  }
+}
+
+function taskResultJson(result:TaskResult, text:string, allowPlainText=false) {
+  return result.structured??parseTaskJson(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g,''),allowPlainText?'text':'result')
 }
 import {InlinePending, awaitTaskAdmissions, taskPhaseMessage, inlineTaskInstruction, inlineTaskMessages, taskStorySeqs, retireCompletedTaskContexts, internalTaskSeqs, tavernTaskToolBoundary, maintenanceTaskInputs} from './tavern-task-context.js'
 export {InlinePending, awaitTaskAdmissions, taskPhaseMessage, inlineTaskInstruction, inlineTaskMessages, taskStorySeqs, retireCompletedTaskContexts, internalTaskSeqs, tavernTaskToolBoundary}
@@ -136,6 +155,19 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
     }
   }
   const list=(session:S)=>[...sessionRecords(session)].map(copy)
+  function isNotesJob(job:{kind?:unknown;background?:unknown;input?:unknown}) {
+    return job.kind==='memory'&&job.background===true&&taskObject(job.input)?.taskStage==='background-notes'
+  }
+  function latestBackgroundNotes(session:S):Readonly<StoredTask>|undefined {
+    let latest:StoredTask|undefined
+    // Cold locators have no hints. On warm reads skip unrelated job bodies
+    // and never clone the stored prompts just to inspect one batch.
+    for(const job of sessionRecords(session,(_,row)=>!!row.notes)) {
+      if(!isNotesJob(job))continue
+      if(!latest||(job.updatedAt??job.createdAt??0)>=(latest.updatedAt??latest.createdAt??0))latest=job
+    }
+    return latest
+  }
   // Route projection only. Public responses never include the task inputs,
   // so avoid copying large prompts merely to select a child or show progress.
   function jobRows(session:S,scope?:'workflows'|{workflowId:string}):Readonly<StoredTask>[] {
@@ -174,17 +206,17 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         -(time(a.updatedAt)??time(a.failedAt)??time(a.createdAt)??0)).slice(0,8).map(job=>{
         const createdAt=time(job.createdAt),startedAt=time(job.startedAt),finishedAt=time(job.completedAt)??time(job.failedAt)
         const from=startedAt??createdAt
-        const failure=job.status==='failed'?taskFailureDetails(job.failure??job.error):null
+        const failure=job.status==='failed'?storedTaskFailure(job):null
         return {id:job.id,kind:job.kind,purpose:job.input?.taskStage==='background-notes'?'director-notes':job.kind,
           status:job.status,execution:job.execution??null,provider:job.actualRoute?.provider??null,
           model:job.actualRoute?.model??null,createdAt,startedAt,finishedAt,
           durationMs:from!==null&&finishedAt!==null?Math.max(0,finishedAt-from):null,
-          failure:failure?{category:failure.category,label:failure.label,code:failure.code,status:failure.status}:null}
+          failure}
       })
   }
   // The index never retains task bodies. Absent input on a completed
   // Status record (null) still requires a full id comparison.
-  type JobMembership={order:number;active:boolean|undefined;statusLength?:number|null;workflowId?:string}
+  type JobMembership={order:number;active:boolean|undefined;statusLength?:number|null;workflowId?:string;notes?:boolean}
   type Candidate=(key:string,row:JobMembership)=>boolean
   type ChildMembership={child:string;id:string;owner?:string}
   const positions=new Map<string,number>(),members=new Map<string,string>(),
@@ -242,15 +274,15 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
     }
     const parent=taskObject(job?.source)?.workflowId
     indexAddress(key,owner,typeof job?.status==='string'?!terminal.has(job.status):false,
-      statusLength,typeof parent==='string'?parent:undefined)
+      statusLength,typeof parent==='string'?parent:undefined,job!=null&&isNotesJob(job))
   }
-  function indexAddress(key:string,owner:string|undefined,active:boolean|undefined,statusLength?:number|null,workflowId?:string) {
+  function indexAddress(key:string,owner:string|undefined,active:boolean|undefined,statusLength?:number|null,workflowId?:string,notes?:boolean) {
     removeMember(key)
     if(!positions.has(key))positions.set(key,nextPosition++)
     if(!owner)return
     let keys=recordsBySession.get(owner)
     if(!keys)recordsBySession.set(owner,keys=new Map())
-    keys.set(key,{order:positions.get(key)!,active,statusLength,workflowId});members.set(key,owner)
+    keys.set(key,{order:positions.get(key)!,active,statusLength,workflowId,notes});members.set(key,owner)
   }
   const stopObserving=observeRecords?.(change=>{
     if(change.table!=='branch'||!activityKey(change.key))return
@@ -412,10 +444,6 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       return failure
     })
   }
-  function resultValue(item: Admission<S,A>,result: TaskResult): unknown {
-    const text=taskResultText(result,item.spec.format)
-    return item.spec.format==='workflow'?{finished:true}:item.spec.format==='text'?text:result.structured??JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g,''))
-  }
   function batchPrompt(active: Admission<S,A>[]) {
     if(active.length===1) {
       const {job}=active[0]!
@@ -469,14 +497,15 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         const end=sessionEvents(child.localAgent?.session).findLast(event=>event.type==='turn/end')
         throw Object.assign(new Error('辅助模型未完成'),{failure:end?.data?.reason??{code:result.stopReason}})
       }
-      let payload: unknown=result.structured
-      if(payload==null) {
-        const text=taskResultText(result).replace(/^\s*```(?:json)?\s*|\s*```\s*$/g,'')
-        try {payload=JSON.parse(text)}catch(error){if(active.length>1||active[0]!.spec.format!=='text')throw error}
-      }
+      const single=active.length===1?active[0]:undefined
+      const plain=single?.spec.format==='text'
+      const text=result.structured==null||plain?taskResultText(result):''
+      const payload=taskResultJson(result,text,plain)
       const envelope=taskObject(payload)
-      if(active.length===1&&(!payload||(!Array.isArray(envelope?.results)&&!Array.isArray(envelope?.failures)))) {
-        const value=resultValue(active[0]!,result);active[0]!.resolve(await submit({session:batch.session,id:active[0]!.job.id,generation:active[0]!.job.generation,value}));return
+      if(single&&!Array.isArray(envelope?.results)&&!Array.isArray(envelope?.failures)) {
+        const value=plain?text:payload
+        single.resolve(await submit({session:batch.session,id:single.job.id,generation:single.job.generation,value}))
+        return
       }
       const results=new Map(batchEntries(envelope?.results,'value'))
       const failures=new Map(batchEntries(envelope?.failures,'failure'))
@@ -615,7 +644,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       try {
         // Spawn paths already decode JSON; parsing again would reinterpret string values.
         const submitted=job.execution==='inline'&&registration.format==='json'&&typeof value==='string'
-          ?JSON.parse(value):copy(value)
+          ?parseTaskJson(value,'inline'):copy(value)
         result=registration.validate?await registration.validate(submitted):submitted
         if (result===undefined || result===null) throw new Error('任务结果没有通过校验')
       }catch(error){
@@ -625,7 +654,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         const now=Date.now()
         const exhausted=remainingValidationAttempts(job,failures)===0
         const outcome:StoredTask={...job,validationFailures:failures,failure:rejected.failure,status:exhausted?'failed':job.status,
-          error:rejected.message,...(exhausted?{failedAt:now}:{}),updatedAt:now}
+          error:isNotesJob(job)?rejected.failure.label:rejected.message,...(exhausted?{failedAt:now}:{}),updatedAt:now}
         await saveOutcome(session,outcome)
         const hint=exhausted
           ? ownerRetryHint(outcome)??'已保留检查点，请勿重复提交。重试请使用原任务入口。'
@@ -662,7 +691,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
   }
   async function request(spec: TaskSpec<S,A>): Promise<unknown> {
     const {session,agent,kind,source,input,signal}=spec
-    const backgroundNotes=kind==='memory'&&spec.background===true&&input.taskStage==='background-notes'
+    const backgroundNotes=isNotesJob(spec)
     const isolatedCompaction=kind==='memory'&&input.taskStage==='compaction'
     const independent=spec.executionPolicy==='independent'
     const authorDialog=kind==='author-dialog'&&input?.taskStage==='author-dialog-submit'?spec.authorDialog:undefined
@@ -766,6 +795,10 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         if(!backgroundNotes)await table.put(key,found)
       }
       if(backgroundNotes&&found.status==='queued') {
+        // One child returns one answer. Invalid notes cannot be revised via
+        // an inline tool. Publish one terminal failure, not a running draft.
+        found.validationFailurePolicy='terminal'
+        if(spec.renderSystem)found.input.system=spec.renderSystem(String(found.input.system))
         // Native can consume the prompt inside start(), before returning its
         // child id. Use the admission write as the dispatch boundary. A failed
         // write sends nothing, and a restart after ACK cannot spend it again.
@@ -981,7 +1014,10 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
           throw Object.assign(new Error('辅助模型未完成'),{failure:end?.data?.reason??{code:result.stopReason}})
         }
         const text=taskResultText(result,spec.format)
-        const value=spec.format==='workflow'?{finished:true}:spec.format==='text'?text:result.structured??JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g,''))
+        let value:unknown
+        if(spec.format==='workflow')value={finished:true}
+        else if(spec.format==='text')value=text
+        else value=taskResultJson(result,text)
         return await submit({session,id,generation:job.generation,value},nativeResult(id,job.generation))
       } catch(error) {
         let terminalFailure=false
@@ -1052,7 +1088,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
     }
     return {task:assertCurrent(),assertCurrent}
   }
-  return {list,jobRows,completedStatus,pendingSchemaMaintenance,recentBackgroundJobs,request,submit,sourceCurrent:isCurrent,
+  return {list,jobRows,latestBackgroundNotes,completedStatus,pendingSchemaMaintenance,recentBackgroundJobs,request,submit,sourceCurrent:isCurrent,
     holdBatch,resolveRegisteredCardImport,telemetryRecords,
     async recordAuthorGenerationEffects(session:S,id:string,generation:string,
       progress:import('dsh-nexttavern-session-format').AuthorGenerationEffectsProgressV1,

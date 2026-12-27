@@ -11,7 +11,12 @@ for (const sample of fixture.cases) {
   const signal = new AbortController().signal
   const execute = createMemorySummarizer({ get: () => ({ nativeTask: async spec => {
     calls++
-    const { validate, onResult, signal: forwarded, sourceSeqs, retryCompaction, ...rest } = spec
+    const { validate, onResult, signal: forwarded, sourceSeqs, retryCompaction, renderSystem, ...rest } = spec
+    if (sample.input.background) {
+      const example = JSON.parse(renderSystem(spec.system).split('仅返回 JSON 对象：')[1].split('。')[0])
+      assert.equal(typeof example.deltas[0].evidenceSeq,'number')
+      assert.equal(example.conflicts[0].severity, 'low')
+    } else assert.equal(renderSystem, undefined)
     assert.equal(retryCompaction, undefined, 'ordinary notes must not request a compaction retry')
     assert.deepEqual(sourceSeqs, sample.input.background ? sample.input.sourceSeqs : undefined,
       'only background notes bind their task to this exact evidence batch')
@@ -26,7 +31,7 @@ for (const sample of fixture.cases) {
         assert.ok(user.includes(source), 'append keeps complete evidence and continuity context')
       }
     } else {
-      assert.deepEqual(request, sample.request, 'non-append legacy prompt bytes and native task options')
+      assert.deepEqual(request, sample.request, 'non-append task identity and native options remain stable')
     }
     const route = { ...sample.route }
     onResult({ actualRoute: route })

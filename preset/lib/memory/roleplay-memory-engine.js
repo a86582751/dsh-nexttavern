@@ -323,6 +323,12 @@ export async function apply(ctx, config = {}) {
                 return null;
             return notesForSession(session, getEngine()?.memoryHead?.(session.id));
         },
+        isNextNotesBatch(session, events) {
+            const entries = effectiveHistory(session);
+            const notes = notesForSession(session, getEngine()?.memoryHead?.(session.id), entries);
+            const offset = notes?.sourceKeys.length ?? 0;
+            return events.every((event, i) => entries[offset + i]?.seq === event.seq);
+        },
         saveDirectorNotes: notesWriter.saveDirectorNotes,
         history(session, options) {
             if (!session || !isRoleplaySession(session))

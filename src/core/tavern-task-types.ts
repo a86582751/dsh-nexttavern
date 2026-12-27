@@ -112,6 +112,8 @@ export interface TaskSpec<S, A> {
   /** Explicit retry of the current archive (true) or a specific frozen task (id). */
   retryCompaction?: true|string
   requestKey?: unknown
+  /** Expand the owned template when a notes dispatch is actually admitted. */
+  renderSystem?(frozen: string): string
   maxTokens?: number
   timeoutMs?: number
   selection?: TaskSelection

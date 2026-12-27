@@ -16,6 +16,7 @@ export interface HostSession extends ContextSession {
 }
 export interface HostAgent extends TaskAgent {
   session?: HostSession
+  ctx?: {get?(name: 'compaction'): TaskHostCompaction | null | undefined}
   options?: NonNullable<TaskAgent['options']> & {tavernTaskId?: string; [key: string]: unknown}
   status?: string
   whenIdle?(): Promise<void>

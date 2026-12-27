@@ -88,8 +88,13 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
         main: (session, agent) => selectedMainRoute(session, agent ?? taskAgents.get(session.id), ctx.agentDefaultModel.currentSelection()),
         canonicalize: canonicalModelRoute,
     });
+    function sessionCompaction(session, agent = taskAgents.get(session.id)) {
+        // A resumed preset can own the only copy of archived story evidence.
+        // A previous Agent with the same id cannot supply this Session's archive.
+        return (agent?.session === session ? agent.ctx?.get?.('compaction') : undefined) ?? ctx.get('compaction');
+    }
     function taskStoryRows(session, seqs) {
-        const compaction = ctx.get('compaction');
+        const compaction = sessionCompaction(session);
         let wanted;
         const includes = (row) => (wanted ??= new Set(seqs)).has(row.seq);
         const archived = seqs
@@ -551,7 +556,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
         };
         return { session, job, assertCurrent };
     }
-    async function nativeTask({ session, agent, system, user, promptContext, format = 'json', kind, signal, timeoutMs, maxTokens, validate, source: providedSource, sourceSeqs, selection, generationKey, statusFixedHash, tools: allowedTools, taskStage, background = false, executionPolicy, onResult, onAdmission, validationFailurePolicy, fallbackToMain, retryCompaction, retryBackground, }) {
+    async function nativeTask({ session, agent, system, renderSystem, user, promptContext, format = 'json', kind, signal, timeoutMs, maxTokens, validate, source: providedSource, sourceSeqs, selection, generationKey, statusFixedHash, tools: allowedTools, taskStage, background = false, executionPolicy, onResult, onAdmission, validationFailurePolicy, fallbackToMain, retryCompaction, retryBackground, }) {
         if (!session)
             throw new Error('酒馆任务缺少所属会话');
         const independent = executionPolicy === 'independent';
@@ -618,7 +623,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
         };
         try {
             return await tavernTasks.request({
-                session, agent: main, kind, source, input: { system, user, format, taskStage }, promptContext, requestKey,
+                session, agent: main, kind, source, input: { system, user, format, taskStage }, promptContext, requestKey, renderSystem,
                 format, signal, timeoutMs, maxTokens, selection, background, executionPolicy, tools: allowedTools,
                 onResult: consumeResult, onAdmission, validationFailurePolicy, fallbackToMain, retryCompaction, retryBackground,
                 validate: validate ?? (value => {
@@ -700,7 +705,7 @@ export function createRoleplayTaskHost({ T, ctx, config, taskAgents, storyBranch
             return;
         if (workflowTurn !== undefined && record.taskStage !== 'notes')
             return;
-        const engine = ctx.get('compaction');
+        const engine = sessionCompaction(session, agent);
         if (typeof engine?.resumeTask !== 'function')
             return;
         const taskId = record.source?.taskId;

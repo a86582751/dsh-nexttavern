@@ -1,6 +1,7 @@
 import type * as ReactAPI from 'react';
 import type { StateReply, StateView } from './state-store.js';
 import type { MaintenanceJob } from './session-actions.js';
+import type { BackgroundNotesJob } from '../core/roleplay-job-routes-types.js';
 import {
     createRefreshScheduler,
     updatePanelDraft,
@@ -91,7 +92,9 @@ export interface AuthorState extends StateReply {
     recordVersions?: RecordVersions;
     directorNotes?: {
         text?: string;
-    };
+        sourceEntryCount?: number;
+        pendingEntries?: number;
+    } | null;
     memory?: {
         summary?: string;
         lockedFacts?: (string | {
@@ -452,11 +455,42 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
             placeholder: '尚无导演笔记',
             style: {minHeight: '260px', height: 'clamp(260px, 45vh, 460px)', resize: 'vertical'},
         });
-        const [organizing, setOrganizing] = React.useState(false);
-        const organize = async () => {
-            setOrganizing(true);
+        const [work, setWork] = React.useState<'organize' | 'lookup' | 'retry' | null>(null);
+        const [lookup, setLookup] = React.useState<{revision: unknown; job?: BackgroundNotesJob} | null>(null);
+        const active = React.useRef(sessionId);
+        React.useLayoutEffect(() => {
+            active.current = sessionId;
+            return () => { active.current = undefined; };
+        }, [sessionId]);
+        const revision = data?.recordVersions?.memory;
+        const latest = lookup?.revision === revision ? lookup : null;
+        const batch = latest?.job;
+        const disabled = !!work || memory.saving || loading || !data;
+        const run = async (action: NonNullable<typeof work>) => {
+            if (disabled || !sessionId || active.current !== sessionId) return;
+            setWork(action);
+            setLookup(null);
             try {
+                if (action === 'lookup') {
+                    const url = '/api/roleplay/jobs?sessionId=' + encodeURIComponent(sessionId) + '&view=background-notes';
+                    const {jobs} = await jsonFetch<{jobs: BackgroundNotesJob[]}>(url, {cache: 'no-store'});
+                    if (active.current === sessionId) setLookup({revision, job: jobs[0]});
+                    return;
+                }
+                if (action === 'retry') {
+                    if (!batch?.retryable) return;
+                    await jsonFetch('/api/roleplay/jobs', {
+                        method: 'POST', headers: {'content-type': 'application/json'},
+                        body: JSON.stringify({sessionId, action: 'retry', jobId: batch.id})
+                    });
+                    invalidateState(sessionId);
+                    if (active.current !== sessionId) return;
+                    state.reload();
+                    toast('这批导演笔记已保存');
+                    return;
+                }
                 const job = await runMaintenance(sessionId, 'notes');
+                if (active.current !== sessionId) return;
                 // An organizer publishes a separate revision. Leave any manual
                 // draft at its own base so the user can compare both texts.
                 state.reload();
@@ -466,12 +500,40 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                 else toast(result.reason === 'no-completed-story' ? '当前分支暂无已完成的剧情' : '导演笔记已是最新状态');
             }
             catch (error) {
-                toast('记忆整理失败：' + String(errorMessage(error)));
+                if (active.current !== sessionId) return;
+                if (action === 'lookup') toast('暂时无法查看后台笔记任务');
+                else if (action === 'retry') {
+                    const code = (error as {code?: string})?.code;
+                    if (code === 'BACKGROUND_NOTES_RETRY_FAILED' && batch) {
+                        setLookup({revision, job: {...batch, failureLabel: String(errorMessage(error))}});
+                        toast('这批笔记重试失败，本次请求可能已收费。');
+                        return;
+                    }
+                    refresh();
+                    toast(code === 'BACKGROUND_NOTES_SOURCE_CHANGED'
+                        ? '这批笔记的来源已变化，请按当前剧情重新整理。'
+                        : '未能确认保存结果，请重新查看后台笔记任务。');
+                } else toast('记忆整理失败：' + String(errorMessage(error)));
             }
             finally {
-                setOrganizing(false);
+                if (active.current === sessionId) setWork(null);
             }
         };
+        const {sourceEntryCount, pendingEntries} = data?.directorNotes ?? {};
+        const progress = [
+            typeof sourceEntryCount === 'number' && `已整理 ${sourceEntryCount} 条`,
+            typeof pendingEntries === 'number' && `待整理 ${pendingEntries} 条`
+        ].filter(Boolean).join(' · ');
+        const failed = batch?.status === 'failed';
+        const taskRow = React.createElement('div', {className: 'dsh-rp-row'},
+            progress && React.createElement('span', {className: 'dsh-rp-muted'}, progress),
+            btn(work === 'lookup' ? '查询中…' : '查看后台笔记任务', () => run('lookup'), {disabled}),
+            latest && React.createElement('span', {role: 'status', className: failed ? 'dsh-rp-error' : 'dsh-rp-muted'},
+                batch ? `最近一批（${batch.entries} 条）` : '暂无已结束的后台笔记任务',
+                batch && (failed ? `整理失败，${batch.failureLabel}` : '已生成'),
+                batch && !batch.retryable && '。这批笔记已覆盖或暂时无法恢复。'),
+            batch?.retryable && btn(failed ? '仅重试这批（可能收费）' : '恢复已生成结果', () => run('retry'), {disabled}),
+            work === 'retry' && React.createElement('span', {role: 'status'}, '正在处理这批笔记…'));
         const facts = data?.memory?.lockedFacts ?? [];
         const deltas = data?.memory?.deltas ?? [];
         return React.createElement(PanelShell, {
@@ -481,11 +543,9 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
             error,
             refresh,
             loading,
-            extra: btn(organizing ? '整理中…' : '立即整理', organize, {
-                disabled: organizing || memory.saving || loading || !data
-            }),
-        }, summary.node, memory.submit('保存总结', [summary], () =>
-            ({summary: summary.value, directorNotes: true}), '记忆已保存', organizing),
+            extra: btn(work === 'organize' ? '整理中…' : '立即整理', () => run('organize'), {disabled}),
+        }, taskRow, summary.node, memory.submit('保存总结', [summary], () =>
+            ({summary: summary.value, directorNotes: true}), '记忆已保存', !!work),
         React.createElement('h4', null, '锁定事实（压缩时永不被改写）'), facts.length
             ? facts.map((f, i) => React.createElement('div', {
                 key: i, className: 'dsh-rp-item'

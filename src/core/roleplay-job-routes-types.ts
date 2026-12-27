@@ -5,7 +5,7 @@ import type { createNovelExports } from './novel-export.js'
 import type { createRoleplayTaskHost } from './roleplay-task-host.js'
 import type { createResourceBridge } from './roleplay-resource-bridge.js'
 import type { taskPhaseMessage } from './tavern-tasks.js'
-import type { HostSession, HostAgent, MaintenanceJob } from './roleplay-task-host-types.js'
+import type { HostSession, HostAgent, MaintenanceJob, TaskHostCompaction } from './roleplay-task-host-types.js'
 import type { ContextEvent } from './roleplay-context.js'
 import type { StatusGeneration, StatusRecord } from './roleplay-status-types.js'
 import type { CardAttachmentServices } from './roleplay-card-attachment.js'
@@ -26,6 +26,13 @@ export interface JobRouteBody {
   attachment?: unknown
   requestId?: string
   mode?: 'original' | 'organized'
+}
+export interface BackgroundNotesJob {
+  id: string
+  status: 'failed' | 'completed'
+  entries: number
+  retryable: boolean
+  failureLabel?: string
 }
 // Shared storage contains task, workflow and import/export records.
 export interface JobRouteRecord {
@@ -83,7 +90,8 @@ export interface JobRoutesDependencies {
 export interface MaintenanceAgent extends HostAgent {
   ctx?: {get?(name: 'compaction'): MaintenanceEngine | null | undefined}
 }
-export interface MaintenanceEngine {
+export interface MaintenanceEngine extends TaskHostCompaction {
+  isNextNotesBatch?(session: HostSession, events: BackgroundNotesRetry['events']): boolean
   compactNow?(agent: MaintenanceAgent, signal?:AbortSignal, commandId?:unknown, retry?:true|string): PromiseLike<unknown>
   organizeNow?(agent: MaintenanceAgent): unknown | PromiseLike<unknown>
   retryBackgroundNotes?(agent: HostAgent, retry:BackgroundNotesRetry): PromiseLike<NotesWriteResult>

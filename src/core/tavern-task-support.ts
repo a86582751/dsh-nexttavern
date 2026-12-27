@@ -27,7 +27,7 @@ export class TaskValidationError extends Error {
   constructor(message: string, issues: readonly unknown[] = [], code = 'TASK_RESULT_INVALID') {
     super(message)
     this.code = code
-    this.failure = {schemaVersion:1,category:'validation',label:'任务结果校验失败',stage:'validate',code,status:null,issues:copy(issues)}
+    this.failure = {schemaVersion:1,category:'validation',label:FAILURE_LABELS.validation,stage:'validate',code,status:null,issues:copy(issues)}
   }
 }
 export function remainingValidationAttempts(job: {validationFailurePolicy?:'terminal'; validationFailures?:number}, failures=job.validationFailures??0) {
@@ -42,7 +42,21 @@ export function taskValidationFailure(job: {failure?: unknown; error?: unknown})
     [{path:'html',rule:'author-template',expected:'author-template',actual:'mismatch'}],'STATUS_TEMPLATE_MISMATCH').failure
   return null
 }
-export const FAILURE_LABELS=Object.freeze({timeout:'任务超时',truncated:'输出达到上限，结果被截断','empty-response':'模型返回空结果',authentication:'认证失败',permission:'访问被拒绝',balance:'余额不足',quota:'配额不足','rate-limit':'请求限流','request-header':'请求头错误','invalid-request':'请求参数错误',overloaded:'模型服务繁忙',upstream:'服务端错误',cancelled:'请求已取消',unknown:'原因未提供'})
+export const FAILURE_LABELS=Object.freeze({
+  timeout:'任务超时',truncated:'输出达到上限，结果被截断','empty-response':'模型返回空结果',
+  'invalid-json':'模型返回的 JSON 格式有误',validation:'任务结果校验失败',
+  authentication:'认证失败',permission:'访问被拒绝',balance:'余额不足',quota:'配额不足',
+  'rate-limit':'请求限流','request-header':'请求头错误','invalid-request':'请求参数错误',
+  overloaded:'模型服务繁忙',upstream:'服务端错误',cancelled:'请求已取消',unknown:'原因未提供',
+})
+// A saved result already has a local classification. Live provider errors
+// can also carry a "category" field, but it has no authority over retries.
+export function storedTaskFailure(job: {failure?: unknown; error?: unknown}): TaskFailure {
+  const failure=job.failure as TaskFailure|undefined
+  if(!failure||!Object.hasOwn(FAILURE_LABELS,failure.category))return taskFailureDetails(failure??job.error)
+  const category=failure.category as keyof typeof FAILURE_LABELS
+  return {category,label:FAILURE_LABELS[category],code:failure.code??null,status:failure.status??null}
+}
 // Classify locally; never persist provider response bodies or request headers.
 export function taskFailureDetails(raw: unknown): TaskFailure {
   if (raw instanceof TaskValidationError) return copy(raw.failure)
@@ -65,6 +79,7 @@ export function taskFailureDetails(raw: unknown): TaskFailure {
   const category=/timeout|timed.out|超时/.test(hint)?'timeout':/insufficient.*(?:balance|fund)|余额不足/.test(hint)||status===402?'balance'
     :/max[-_ ]?tokens|truncat/.test(hint)?'truncated'
     :/^EMPTY_(?:TASK_RESULT|RESPONSE)$/.test(code??'')?'empty-response'
+    :code==='INVALID_TASK_JSON'?'invalid-json'
     :/insufficient.quota|quota.exceeded|配额/.test(hint)?'quota'
     :/invalid.*header|header.*invalid|请求头/.test(hint)?'request-header'
     :status===401||/auth|invalid.api.key/.test(hint)?'authentication':status===403?'permission':status===429?'rate-limit'

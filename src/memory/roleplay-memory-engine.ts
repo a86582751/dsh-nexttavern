@@ -367,6 +367,12 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       if (!session || !isRoleplaySession(session)) return null
       return notesForSession(session,getEngine()?.memoryHead?.(session.id))
     },
+    isNextNotesBatch(session: MemorySession, events: BackgroundNotesRetry['events']) {
+      const entries = effectiveHistory(session)
+      const notes = notesForSession(session, getEngine()?.memoryHead?.(session.id), entries)
+      const offset = notes?.sourceKeys.length ?? 0
+      return events.every((event, i) => entries[offset + i]?.seq === event.seq)
+    },
     saveDirectorNotes: notesWriter.saveDirectorNotes,
     history(session: MemorySession, options?: Parameters<typeof queryStoryHistory>[1] & { kind?: 'agreements' }) {
       if (!session || !isRoleplaySession(session)) throw new Error('当前会话不是角色扮演会话')

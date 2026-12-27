@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { taskPhaseMessage, taskValidationFailure, isInlinePending } from './tavern-tasks.js'
-import { ownerRetryHint } from './tavern-task-support.js'
+import { ownerRetryHint, storedTaskFailure } from './tavern-task-support.js'
 import { previewTavernPng } from './tavern-card.js'
 import {libraryContentDisposition,resourceErrorMessage} from './tavern-library-input.js'
 import {IMPORT_ARCHIVE_WARNING,pendingArchiveImportId} from './roleplay-resource-bridge.js'
@@ -8,10 +8,12 @@ import { createCardAttachmentSources, createMusicAttachmentSources, UploadReceip
 import { jsonResponse } from './roleplay-state.js'
 import type { CardWorkflowSession } from './roleplay-card-workflow-types.js'
 import type { ContextSession } from './roleplay-context.js'
-import type { HostAgent, HostSource } from './roleplay-task-host-types.js'
+import type { HostAgent, HostSession, HostSource } from './roleplay-task-host-types.js'
 import { assertWorkspaceSession } from './roleplay-context.js'
 import { assertSteeringAgent } from './roleplay-task-tools.js'
-import type { JobRouteAgent, JobRouteBody, JobRouteRecord, JobRoutesDependencies, MaintenanceRoutesDependencies, MaintenanceRouteJob } from './roleplay-job-routes-types.js'
+import type {
+  BackgroundNotesJob, JobRouteAgent, JobRouteBody, JobRouteRecord, JobRoutesDependencies, MaintenanceRoutesDependencies, MaintenanceRouteJob
+} from './roleplay-job-routes-types.js'
 
 export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports, modelPolicy, beginCardWorkflow,
   resumeCardWorkflows,controlCardWorkflow,cardWorkflows,findCardWorkflow,tavernTasks,taskAgents,deferJobWake,libraryFor,migrateResources,
@@ -44,6 +46,28 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
   }
   function workflowResponse(session:ContextSession,job:{id:string}) {
     return publicJob(job,latestChildJobs(tavernTasks.jobRows(session,{workflowId:job.id})))
+  }
+  async function backgroundNotesJobs(session:HostSession):Promise<BackgroundNotesJob[]> {
+    const latest=tavernTasks.latestBackgroundNotes(session)
+    // A running replacement must not reveal an older failed batch as actionable.
+    if(!latest||latest.status!=='failed'&&latest.status!=='completed')return []
+    const events=(latest.source as HostSource|undefined)?.events
+    if(!events?.length)return []
+    const row:BackgroundNotesJob={id:latest.id,status:latest.status,entries:events.length,retryable:false}
+    if(latest.status==='failed')row.failureLabel=storedTaskFailure(latest).label
+    else if(latest.result==null)return [row]
+    // The reader resumes the session before TaskHost necessarily sees its
+    // agent. Share that owner so the source lookup can also read the archive.
+    let agent=taskAgents.get(session.id)
+    if(agent?.session!==session) {
+      agent=(await ctx.sessionController.resolveAgent(session.id))?.agent
+      if(agent?.session!==session)return [row]
+      taskAgents.set(session.id,agent)
+    }
+    const engine=agent.ctx?.get?.('compaction')??ctx.get('compaction')
+    row.retryable=!!engine?.retryBackgroundNotes&&!!engine.isNextNotesBatch?.(session,events)
+      &&await tavernTasks.sourceCurrent(session,latest)
+    return [row]
   }
   function wakeJob(session:ContextSession,agent:HostAgent & {steer:NonNullable<HostAgent['steer']>},
     {id,generation}:{id:string;generation?:string},prompt:string,kind?:string) {
@@ -87,7 +111,9 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
           const jobs=card?[workflowResponse(session,card)]:[]
           return jsonResponse(200,{ok:true,jobs})
         }
-        const tasks=tavernTasks.jobRows(session,url.searchParams.get('view')==='workflows'?'workflows':undefined)
+        const view=url.searchParams.get('view')
+        if(view==='background-notes')return jsonResponse(200,{ok:true,jobs:await backgroundNotesJobs(session)})
+        const tasks=tavernTasks.jobRows(session,view==='workflows'?'workflows':undefined)
         const jobs=[...cardWorkflows(session),...await novelExports.refresh(session),...tasks]
         const children=latestChildJobs(tasks)
         return jsonResponse(200,{ok:true,jobs:jobs.map(job=>publicJob(job,children)),
@@ -134,10 +160,14 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
             if(!events?.length)return jsonResponse(409,{ok:false,error:'该批笔记缺少原始剧情来源，无法重试。'})
             const result=await engine.retryBackgroundNotes(agent!,{id:retryTask.id,events})
             if(!result.changed&&!(completed&&result.reason==='already-covered'&&await tavernTasks.sourceCurrent(session,retryTask)))
-              return jsonResponse(409,{ok:false,error:'后台笔记来源已变化，请从当前剧情重新整理。'})
+              return jsonResponse(409,{ok:false,code:'BACKGROUND_NOTES_SOURCE_CHANGED',error:'后台笔记来源已变化，请从当前剧情重新整理。'})
           } catch(error) {
-            if((error as {code?:string})?.code!=='BACKGROUND_NOTES_SOURCE_CHANGED')throw error
-            return jsonResponse(409,{ok:false,error:(error as Error).message})
+            if((error as {code?:string})?.code==='BACKGROUND_NOTES_SOURCE_CHANGED')
+              return jsonResponse(409,{ok:false,code:'BACKGROUND_NOTES_SOURCE_CHANGED',error:(error as Error).message})
+            const current=tavernTasks.contextJob(session,retryTask.id)
+            if(current?.status!=='failed'||current.generation===retryTask.generation)throw error
+            return jsonResponse(400,{ok:false,code:'BACKGROUND_NOTES_RETRY_FAILED',
+              error:storedTaskFailure(current).label})
           }
           return jsonResponse(200,{ok:true,job:publicJob(tavernTasks.contextJob(session,retryTask.id))})
         }

@@ -53,8 +53,13 @@ export function createRoleplayTaskHost({
     main:(session,agent)=>selectedMainRoute(session,agent??taskAgents.get(session.id),ctx.agentDefaultModel.currentSelection()),
     canonicalize:canonicalModelRoute,
   })
+  function sessionCompaction(session:HostSession,agent=taskAgents.get(session.id)) {
+    // A resumed preset can own the only copy of archived story evidence.
+    // A previous Agent with the same id cannot supply this Session's archive.
+    return (agent?.session===session?agent.ctx?.get?.('compaction'):undefined)??ctx.get('compaction')
+  }
   function taskStoryRows(session:HostSession,seqs?:readonly number[]) {
-    const compaction=ctx.get('compaction')
+    const compaction=sessionCompaction(session)
     let wanted:Set<number>|undefined
     const includes=(row:{seq:number})=>(wanted??=new Set(seqs)).has(row.seq)
     const archived=seqs
@@ -469,7 +474,7 @@ export function createRoleplayTaskHost({
     return {session,job,assertCurrent}
   }
   async function nativeTask<Result = unknown>({
-    session,agent,system,user,promptContext,format='json',kind,signal,timeoutMs,maxTokens,validate,
+    session,agent,system,renderSystem,user,promptContext,format='json',kind,signal,timeoutMs,maxTokens,validate,
     source:providedSource,sourceSeqs,selection,generationKey,statusFixedHash,tools:allowedTools,taskStage,background=false,
     executionPolicy,onResult,onAdmission,validationFailurePolicy,fallbackToMain,retryCompaction,retryBackground,
   }: NativeTaskInput<Result>): Promise<Result> {
@@ -534,7 +539,7 @@ export function createRoleplayTaskHost({
     }
     try {
       return await tavernTasks.request({
-        session,agent:main,kind,source,input:{system,user,format,taskStage},promptContext,requestKey,
+        session,agent:main,kind,source,input:{system,user,format,taskStage},promptContext,requestKey,renderSystem,
         format,signal,timeoutMs,maxTokens,selection,background,executionPolicy,tools:allowedTools,
         onResult:consumeResult,onAdmission,validationFailurePolicy,fallbackToMain,retryCompaction,retryBackground,
         validate:validate??(value=>{
@@ -592,7 +597,7 @@ export function createRoleplayTaskHost({
     const key=keyOf(session.id,'task-memory-resume'),record=T.branch.get(key)
     if(record?.sessionId!==session.id||record.status!=='pending')return
     if(workflowTurn!==undefined&&record.taskStage!=='notes')return
-    const engine=ctx.get('compaction')
+    const engine=sessionCompaction(session,agent)
     if(typeof engine?.resumeTask!=='function')return
     const taskId=(record.source as {taskId?:string}|undefined)?.taskId
     // Only a new claim, task or committed notes checkpoint needs the
