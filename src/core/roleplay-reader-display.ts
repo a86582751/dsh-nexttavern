@@ -68,7 +68,7 @@ import type {ReaderNativeDocumentExecutionV1,ReaderNativeDocumentProgramV1}
 import type {TavernEjsRuntime} from './tavern-template-ejs-runtime-types.mjs'
 import type {ReaderWorldbookDocumentOriginV1} from './reader-regex-document-types.mjs'
 import type {CaptureRoleplayStoryText} from './roleplay-story-text.js'
-import type {CanonicalChatMessageFacts} from '../memory/memory-history.js'
+import type {CanonicalChatCut,CanonicalChatMessageFacts} from '../memory/memory-history.js'
 import type {AuthorNamedWorldbookViewV3} from './roleplay-author-worldbook-data.js'
 import type {AuthorWorldbookHelperCaptureV1} from './roleplay-author-worldbook-types.js'
 import type {ReaderWorldbookReadRequestV1} from './reader-regex-document-types.mjs'
@@ -268,29 +268,44 @@ export function capturePlainReaderDocumentFacts(read:ReaderDocumentSourceRead,
   numerical:Exclude<MvuNumericalObservation,{kind:'ready'}>,
   ordinary:{readonly data:ReaderRegexDocumentReadFactsV1['data']['ordinaryChat'];current():boolean;
     nativeOwnerForSeq(seq:number):string;
+    selectedHistory():CanonicalChatCut;
     messageView<T extends AuthorMessageMetadataV1>(messages:readonly T[],opening:AuthorPromptOpeningFactsV1,
       targetSetIdentity:string,current:()=>boolean):AuthorMessageViewV1<T>})
   :ReaderRegexDocumentReadFactsV1 {
   const {source,session,events,entries,cardData}=read,receipt=opening,
     start=entries.findIndex(entry=>entry.seq===receipt.assistantSeq&&entry.messageId===receipt.messageId)
-  if(start<0)fail('READER_DISPLAY_MESSAGE_UNAVAILABLE')
-  const originalOpening=events[receipt.assistantSeq]!.data!.message as ContextMessage,
-    originalOpeningVersion=read.selectedMessageFacts?.(originalOpening)?.messageVersionSha256??recordSha256(originalOpening),
-    variables={kind:'unavailable' as const,code:'MESSAGE_STATE_UNAVAILABLE' as const},
-    messages=entries.slice(start).map((entry,index)=>{
-      const event=events[entry.seq]!,message=(session.deriveEventMessage?.(event)
+  const originalOpening=events[receipt.assistantSeq]?.data?.message as ContextMessage|undefined
+  if(!originalOpening)fail('READER_DISPLAY_MESSAGE_UNAVAILABLE')
+  const originalOpeningVersion=read.selectedMessageFacts?.(originalOpening)?.messageVersionSha256??recordSha256(originalOpening),
+    variables={kind:'unavailable' as const,code:'MESSAGE_STATE_UNAVAILABLE' as const}
+  function capture(index:number,seq:number,messageId:string,role:'assistant'|'user',message:ContextMessage,
+    raw=read.selectedMessageFacts?.(message)) {
+    const ownerSessionId=ordinary.nativeOwnerForSeq(seq),metadata=message.authorMetadata as Message['authorMetadata'],
+      version=raw?.messageVersionSha256??recordSha256(message)
+    return {index,ownerSessionId,nativeSeq:seq,messageId,messageVersionSha256:version,role,
+      ...metadata?.name!==undefined?{name:metadata.name}:{},
+      ...metadata?.is_hidden!==undefined?{is_hidden:metadata.is_hidden}:{},
+      ...metadata?.extra?{extra:metadata.extra as AuthorMessageMetadataV1['extra']}:{},
+      message:raw?.text??textOf(message.content),variables,
+      variants:messageId===opening.messageId&&version===originalOpeningVersion?opening.copiedCandidates??null:null}
+  }
+  const messages:ReturnType<typeof capture>[]=[]
+  if(start>=0) {
+    for(let i=start;i<entries.length;i++){
+      const entry=entries[i]!,event=events[entry.seq]!,message=(session.deriveEventMessage?.(event)
         ??(entry.kind==='assistant'?event.data?.message:event.data)) as ContextMessage
-      const ownerSessionId=ordinary.nativeOwnerForSeq(entry.seq),metadata=message.authorMetadata as Message['authorMetadata'],
-        raw=read.selectedMessageFacts?.(message),version=raw?.messageVersionSha256??recordSha256(message)
-      return {index,ownerSessionId,nativeSeq:entry.seq,messageId:entry.messageId,
-        messageVersionSha256:version,role:entry.kind,
-        ...metadata?.name!==undefined?{name:metadata.name}:{},
-        ...metadata?.is_hidden!==undefined?{is_hidden:metadata.is_hidden}:{},
-        ...metadata?.extra?{extra:metadata.extra as AuthorMessageMetadataV1['extra']}:{},
-        message:raw?.text??textOf(message.content),variables,
-        variants:entry.messageId===opening.messageId&&version===originalOpeningVersion?opening.copiedCandidates??null:null}
-    }),
-    basis={sessionId:session.id,sourceSnapshotSha256:source.sourceSha256,materialSha256:source.current.materialSha256,
+      messages.push(capture(messages.length,entry.seq,entry.messageId,entry.kind,message))
+    }
+  }else{
+    // A checkpoint changes the Reader window but not the author's message
+    // addresses. Use the same selected chat and projected bytes as Main.
+    for(const {row,message,messageFacts} of ordinary.selectedHistory().range()){
+      if(!messages.length&&(row.seq!==receipt.assistantSeq||row.messageId!==receipt.messageId))continue
+      messages.push(capture(messages.length,row.seq,row.messageId as string,row.role,message as ContextMessage,messageFacts))
+    }
+    if(!messages.length)fail('READER_DISPLAY_MESSAGE_UNAVAILABLE')
+  }
+  const basis={sessionId:session.id,sourceSnapshotSha256:source.sourceSha256,materialSha256:source.current.materialSha256,
       // Reuse the owner's completed absence identity, never an MVU head.
       numericalSnapshotSha256:opening.absenceScopeSha256,
       nativeCut:events.length,nativePrefixSha256:read.nativePrefixSha256??recordSha256(events)},

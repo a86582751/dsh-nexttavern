@@ -80,20 +80,39 @@ export function projectReaderDisplayFragments(text, replacements, sourceTemplate
  * Reuse the Reader's current Source and Native projection without schema replay. */
 export function capturePlainReaderDocumentFacts(read, opening, numerical, ordinary) {
     const { source, session, events, entries, cardData } = read, receipt = opening, start = entries.findIndex(entry => entry.seq === receipt.assistantSeq && entry.messageId === receipt.messageId);
-    if (start < 0)
+    const originalOpening = events[receipt.assistantSeq]?.data?.message;
+    if (!originalOpening)
         fail('READER_DISPLAY_MESSAGE_UNAVAILABLE');
-    const originalOpening = events[receipt.assistantSeq].data.message, originalOpeningVersion = read.selectedMessageFacts?.(originalOpening)?.messageVersionSha256 ?? recordSha256(originalOpening), variables = { kind: 'unavailable', code: 'MESSAGE_STATE_UNAVAILABLE' }, messages = entries.slice(start).map((entry, index) => {
-        const event = events[entry.seq], message = (session.deriveEventMessage?.(event)
-            ?? (entry.kind === 'assistant' ? event.data?.message : event.data));
-        const ownerSessionId = ordinary.nativeOwnerForSeq(entry.seq), metadata = message.authorMetadata, raw = read.selectedMessageFacts?.(message), version = raw?.messageVersionSha256 ?? recordSha256(message);
-        return { index, ownerSessionId, nativeSeq: entry.seq, messageId: entry.messageId,
-            messageVersionSha256: version, role: entry.kind,
+    const originalOpeningVersion = read.selectedMessageFacts?.(originalOpening)?.messageVersionSha256 ?? recordSha256(originalOpening), variables = { kind: 'unavailable', code: 'MESSAGE_STATE_UNAVAILABLE' };
+    function capture(index, seq, messageId, role, message, raw = read.selectedMessageFacts?.(message)) {
+        const ownerSessionId = ordinary.nativeOwnerForSeq(seq), metadata = message.authorMetadata, version = raw?.messageVersionSha256 ?? recordSha256(message);
+        return { index, ownerSessionId, nativeSeq: seq, messageId, messageVersionSha256: version, role,
             ...metadata?.name !== undefined ? { name: metadata.name } : {},
             ...metadata?.is_hidden !== undefined ? { is_hidden: metadata.is_hidden } : {},
             ...metadata?.extra ? { extra: metadata.extra } : {},
             message: raw?.text ?? textOf(message.content), variables,
-            variants: entry.messageId === opening.messageId && version === originalOpeningVersion ? opening.copiedCandidates ?? null : null };
-    }), basis = { sessionId: session.id, sourceSnapshotSha256: source.sourceSha256, materialSha256: source.current.materialSha256,
+            variants: messageId === opening.messageId && version === originalOpeningVersion ? opening.copiedCandidates ?? null : null };
+    }
+    const messages = [];
+    if (start >= 0) {
+        for (let i = start; i < entries.length; i++) {
+            const entry = entries[i], event = events[entry.seq], message = (session.deriveEventMessage?.(event)
+                ?? (entry.kind === 'assistant' ? event.data?.message : event.data));
+            messages.push(capture(messages.length, entry.seq, entry.messageId, entry.kind, message));
+        }
+    }
+    else {
+        // A checkpoint changes the Reader window but not the author's message
+        // addresses. Use the same selected chat and projected bytes as Main.
+        for (const { row, message, messageFacts } of ordinary.selectedHistory().range()) {
+            if (!messages.length && (row.seq !== receipt.assistantSeq || row.messageId !== receipt.messageId))
+                continue;
+            messages.push(capture(messages.length, row.seq, row.messageId, row.role, message, messageFacts));
+        }
+        if (!messages.length)
+            fail('READER_DISPLAY_MESSAGE_UNAVAILABLE');
+    }
+    const basis = { sessionId: session.id, sourceSnapshotSha256: source.sourceSha256, materialSha256: source.current.materialSha256,
         // Reuse the owner's completed absence identity, never an MVU head.
         numericalSnapshotSha256: opening.absenceScopeSha256,
         nativeCut: events.length, nativePrefixSha256: read.nativePrefixSha256 ?? recordSha256(events) }, unavailable = { kind: 'unavailable', code: 'SCOPE_SOURCE_UNAVAILABLE' }, scopeFrame = createMvuScopeReadFrameV1({ schemaVersion: 1, encoding: 'native-mvu-scope-read-frame-v1',
