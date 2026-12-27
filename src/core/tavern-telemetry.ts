@@ -12,7 +12,7 @@ import {
     telemetryOutcome as outcome,
     publicTelemetryError,
 } from './tavern-telemetry-normalize.js';
-import { foldSessionCalls } from './tavern-telemetry-fold.js';
+import { createSessionCallFold, foldSessionCalls, matchesAttempt, settleStream } from './tavern-telemetry-fold.js';
 import { createTelemetryIngest, TELEMETRY_USAGE_PREFIX as PREFIX,
     TELEMETRY_LOG_PREFIX as LOG, TELEMETRY_META_PREFIX as META } from './tavern-telemetry-ingest.js';
 import type {DomainChanged} from '@deepseek-ai/dsh-storage-domain';
@@ -297,7 +297,6 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         sessionStreams ??= sessionStreamsOf(s.id);
         const streamsByStart = new Map<StoredCall['source']['startSeq'], StoredCall[]>();
         for (const stream of sessionStreams) {
-            if (stream.source.purpose) continue;
             const start = stream.source.startSeq, sameStart = streamsByStart.get(start);
             if (sameStart) sameStart.push(stream);
             else streamsByStart.set(start, [stream]);
@@ -306,24 +305,10 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         let attempts = foldSessionCalls(s);
         for (const call of attempts) {
             call.ownerSessionId = ownerSessionId;
-            const actual = streamsByStart.get(call.source.startSeq)?.find(r => r.startedAt >= call.startedAt
-                && r.startedAt <= (call.completedAt ?? Infinity));
+            const actual = streamsByStart.get(call.source.startSeq)?.find(row=>matchesAttempt(row,call));
             if (actual) {
                 if (!active.has(actual.id))
-                    await put({
-                        ...actual,
-                        status: call.status,
-                        completedAt: call.completedAt,
-                        durationMs: call.durationMs,
-                        firstTokenMs: call.firstTokenMs ?? actual.firstTokenMs,
-                        usage: call.usage ?? actual.usage,
-                        error: call.error ?? actual.error,
-                        provider: call.provider ?? actual.provider,
-                        model: call.model ?? actual.model,
-                        source: {
-                            ...actual.source, evidenceSeq: call.source.evidenceSeq, taskIds: call.source.taskIds ?? actual.source.taskIds
-                        }
-                    });
+                    await put(settleStream(actual,call));
                 if (table.get(PREFIX + call.id))
                     await put({
                         ...call, superseded: true
@@ -728,6 +713,11 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
     };
     const jobsIn = (scope: string | null) => scope === null ? jobs()
         : taskRecords?.byOwner?.(scope) ?? jobs().filter(job => (job.sessionId ?? job.branchId) === scope);
+    type ObservedCall=Omit<StoredCall,'status'>&{status:string};
+    function observedCall(call:ObservedCall) {
+        return call.status==='running'&&!active.has(call.id)&&call.source?.kind==='stream'
+            ?{...call,status:'interrupted' as const}:call;
+    }
     function callsWithJobs(allJobs: readonly TelemetryJob[], scope: string | null) {
         const index = sharedJobIndex(allJobs);
         return records().filter(row => scope === null || row.ownerSessionId === scope).map(r => {
@@ -736,9 +726,7 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
                     ...r.source, jobIds: [...new Set([...(r.source.jobIds ?? []), ...jobIds])]
                 }
             } : r;
-            return value.status === 'running' && !active.has(value.id) && value.source?.kind === 'stream' ? {
-                ...value, status: 'interrupted'
-            } : value;
+            return observedCall(value);
         });
     }
     const calls = (scope: string | null = null) => callsWithJobs(jobsIn(scope), scope);
@@ -814,13 +802,49 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
           && (call.sessionId===job.childSessionId || !!call.sessionId&&job.childSessionIds?.includes(call.sessionId)
             || call.source.jobId===job.id || call.source.jobIds?.includes(job.id) || call.source.taskIds?.includes(job.id));
     }
+    // Only the selected story step, including its retries. Reuse ingest's
+    // Native timing and identity even after its old charge was superseded.
+    function attemptsForStep(id:string,events:readonly TelemetryEvent[],first:number,history?:readonly ObservedCall[]) {
+        const fold=createSessionCallFold({id});
+        for(let i=first;i<events.length;i++) {
+            const event=events[i]!;
+            if(i!==first&&event.type==='step/start')break;
+            fold.advance(event);
+            if(event.type==='step/end'||event.type==='turn/end')break;
+        }
+        // Main diagnosis already reads the ledger for its job totals. On a
+        // cold read, select all its retries in one pass, without indexing the
+        // entire profile again. A warm index can look up just those starts.
+        const at=history&&!incremental.streamsReady?undefined:incremental.streamsAt;
+        const local=new Map<number,ObservedCall[]>();
+        if(!at) {
+            for(const call of fold.calls)local.set(call.source.startSeq!,[]);
+            for(const row of history??sessionStreamsOf(id))
+                if(row.sessionId===id&&row.source?.kind==='stream')local.get(row.source.startSeq!)?.push(row);
+        }
+        const attempts:ObservedCall[]=[];
+        for(const call of fold.calls) {
+            if(call.source.kind!=='session-attempt')continue;
+            const start=call.source.startSeq!;
+            const rows=at?at(id,start):local.get(start)!;
+            const actual=rows.find(row=>row.ownerSessionId===id&&matchesAttempt(row,call));
+            // A stream written before the first ingest can be the only
+            // persisted row. The selected Native step still owns its own
+            // attempts after a lost write. Never recreate a charge here.
+            if(!actual)attempts.push(call);
+            else if((actual.status==='running'||actual.status==='interrupted')&&!active.has(actual.id)
+                &&call.completedAt!=null&&call.status!=='unknown')attempts.push(settleStream(actual,call));
+            else attempts.push(observedCall(actual));
+        }
+        return attempts;
+    }
     function callsForJob(job:JobLink,offset:number) {
         const limit=12;
         const linked=records().filter(call=>linkedCall(job,call))
           .sort((a,b)=>b.startedAt-a.startedAt||a.id.localeCompare(b.id));
         const rows=linked.slice(offset,offset+limit).map(call=>({id:call.id,kind:call.kind,
           provider:safeId(call.provider),model:safeId(call.model),
-          status:call.status==='running'&&!active.has(call.id)&&call.source.kind==='stream'?'interrupted':call.status,
+          status:observedCall(call).status,
           startedAt:n(call.startedAt),completedAt:n(call.completedAt),durationMs:n(call.durationMs),
           firstTokenMs:n(call.firstTokenMs),usage:usageOf(call.usage),error:publicTelemetryError(call.error)}));
         return {rows,total:linked.length,nextOffset:offset+rows.length<linked.length?offset+rows.length:null};
@@ -894,6 +918,7 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         ingest,
         recordEmbedding,
         calls,
+        attemptsForStep,
         callsForJob,
         logs,
         prices,

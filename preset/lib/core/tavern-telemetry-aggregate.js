@@ -4,6 +4,15 @@ import { timeRange } from './tavern-telemetry-time-range.js';
 import { nonNegativeFinite as n } from './tavern-telemetry-normalize.js';
 const fields = ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens'];
 const empty = () => ({ calls: 0, successes: 0, failures: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, unknownUsage: 0, unknownFields: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }, knownCost: 0, pricedCalls: 0, unpricedCalls: 0, cost: null, costComplete: true, durationMs: 0, timedCalls: 0, cacheRateCalls: 0, cacheRateIncompleteCalls: 0, cacheRateInputTokens: 0, cacheRateHitTokens: 0, cacheHitRate: null, speedCalls: 0, speedOutputTokens: 0, generationMs: 0, tokensPerSecond: null });
+/** Provider totals include cache reads. A fresh-input count alone is not
+ * the prompt size. Keep unknown or partially reported usage distinguishable. */
+export function reportedPromptTokens(usage) {
+    const total = n(usage?.totalTokens), output = n(usage?.outputTokens);
+    if (total !== null && output !== null && total >= output)
+        return total - output;
+    const fresh = n(usage?.inputTokens), read = n(usage?.cacheReadTokens), write = n(usage?.cacheWriteTokens);
+    return fresh !== null && read !== null && write !== null ? fresh + read + write : null;
+}
 const add = (total, call, cost) => {
     total.calls++;
     if (call.status === 'completed')
@@ -32,9 +41,9 @@ const add = (total, call, cost) => {
         total.durationMs += timing;
         total.timedCalls++;
     }
-    const usage = call.usage, read = n(usage?.cacheReadTokens), fresh = n(usage?.inputTokens), write = n(usage?.cacheWriteTokens), output = n(usage?.outputTokens), exact = n(usage?.totalTokens);
+    const usage = call.usage, read = n(usage?.cacheReadTokens), output = n(usage?.outputTokens);
     if (call.kind !== 'embedding') {
-        const prompt = exact !== null && output !== null && exact >= output ? exact - output : fresh !== null && read !== null && write !== null ? fresh + read + write : null;
+        const prompt = reportedPromptTokens(usage);
         if (read !== null && prompt !== null && read <= prompt) {
             total.cacheRateCalls++;
             total.cacheRateHitTokens += read;

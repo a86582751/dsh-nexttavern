@@ -140,12 +140,14 @@ class IdentityTable extends Map {
 
   // Same Native count: an actual stream can replace the native echo, and an
   // external job update must change the next stream's purpose immediately.
-  const echo=foldSessionCalls({id:current.id,events:current.snapshotEvents()})[0]
+  const [echo,retry]=foldSessionCalls({id:current.id,events:current.snapshotEvents()})
   const stream={...echo,id:'external-stream',status:'running',startedAt:echo.startedAt,
    source:{kind:'stream',sessionId:current.id,startSeq:echo.source.startSeq,purpose:null}}
   await durable.put('tavern_usage__external-stream',stream);await check()
   assert.equal(durable.get('tavern_usage__external-stream').status,echo.status)
   assert.equal(durable.get('tavern_usage__'+echo.id).superseded,true)
+  const observed=()=>api.attemptsForStep(current.id,current.snapshotEvents(),echo.source.startSeq)
+  assert.deepEqual(observed().map(call=>call.id),[stream.id,retry.id])
   await durable.put('tavern_cardjob__one',{id:'one',sessionId:current.id,childSessionId:current.id,kind:'card-export',status:'running',createdAt:1})
   await api.ingest(current)
   assert(durable.get('tavern_usage__external-stream').source.jobIds.includes('one'))
@@ -155,7 +157,16 @@ class IdentityTable extends Map {
   await durable.delete('tavern_cardjob__one')
   for await(const _chunk of api.observe({sessionId:current.id,purpose:'after-delete'},async function*(){yield {type:'finish',reason:{kind:'stop'}}})){}
   assert.equal(api.calls().find(row=>row.source.purpose==='after-delete').kind,'after-delete')
-  await durable.delete('tavern_usage__external-stream');await check()
+  await durable.delete('tavern_usage__external-stream')
+  // A read-only diagnosis must not have to ingest or charge the session
+  // again just to see the retained attempt behind a missing stream.
+  api.dispose();api=create()
+  const firstRead=api.attemptsForStep(current.id,current.snapshotEvents(),echo.source.startSeq,api.calls(current.id))
+  assert.deepEqual(firstRead.map(row=>[row.source.kind,row.usage]),[['session-attempt',echo.usage],['session-attempt',retry.usage]])
+  assert.equal(durable.get('tavern_usage__'+echo.id).superseded,true)
+  await check()
+  assert.deepEqual(observed().map(row=>[row.source.kind,row.usage]),[['session-attempt',echo.usage],['session-attempt',retry.usage]],
+    'a missing stream restores the original event-based usage with its own evidence label')
   assert.equal(durable.get('tavern_usage__'+echo.id).superseded,undefined,'deleting a matching stream restores the Native charge at the same cut')
   const damaged={...durable.get('tavern_usage__'+echo.id),provider:'external-damage'}
   await durable.put('tavern_usage__'+echo.id,damaged);await check()
@@ -284,6 +295,11 @@ const usage={inputTokens:100,outputTokens:20,cacheReadTokens:900,cacheWriteToken
   ['second-match',7,1750,null],
  ])await table.put('tavern_usage__'+id,{...native[0],id,status:'running',startedAt,source:{kind:'stream',startSeq,purpose}})
  const api=createTelemetry({table,sessions:{get:()=>s,list:()=>[s]}})
+ const cold=api.attemptsForStep(s.id,s.events,0,api.calls(s.id))
+ assert.deepEqual(cold.map(row=>[row.id,row.status,row.usage]),
+   [['first-match','failed',native[0].usage],['retry-match','completed',native[1].usage]],
+   'a stream left running on disk cannot hide the final result in the accepted session')
+ assert.equal(table.get('tavern_usage__retry-match').status,'running','read-only inspection does not repair billing')
  await api.ingest(s)
  assert.equal(table.get('tavern_usage__first-match').status,'failed','the first eligible stream in table order wins its native time window')
  assert.equal(table.get('tavern_usage__later-match').status,'running','later eligible streams do not replace the first match')
@@ -291,6 +307,8 @@ const usage={inputTokens:100,outputTokens:20,cacheReadTokens:900,cacheWriteToken
  assert.equal(table.get('tavern_usage__too-late').status,'running')
  assert.equal(table.get('tavern_usage__purpose-call').status,'running','purpose streams remain independent charges')
  assert.equal(table.get('tavern_usage__retry-match').status,'completed')
+ assert.deepEqual(api.attemptsForStep(s.id,s.events,0).map(row=>row.id),['first-match','retry-match'],
+   'diagnosis selects the same streams as the Native ledger and excludes independent charges')
  assert(native.every(call=>table.get('tavern_usage__'+call.id).superseded===true),'native echoes remain superseded by actual stream charges')
  const logs=api.logs().filter(row=>row.source?.kind==='session-event')
  assert.equal(logs.find(row=>row.source.seq===5).provider,'retry','same-step retries use the last matching attempt')

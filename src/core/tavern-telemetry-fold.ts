@@ -8,6 +8,20 @@ export interface TelemetrySession { id: string; inheritedEventCount?: unknown; h
 export interface TelemetryChunk { type: string; usage?: unknown; reason?: { kind?: string } | null }
 export type TelemetryEvent = ContextEvent
 const hash=(value: unknown): string=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
+/** Explicit-purpose calls (titles, background work) have their own charge.
+ * A Native attempt selects the first unlabelled stream in its time window. */
+export function matchesAttempt(stream:Pick<TelemetryCallRecord,'source'|'startedAt'>,
+  attempt:Pick<TelemetryCallRecord,'startedAt'|'completedAt'>) {
+  return !stream.source.purpose&&stream.startedAt>=attempt.startedAt&&stream.startedAt<=(attempt.completedAt??Infinity)
+}
+/** A completed attempt supplies the same facts to cold diagnostics and
+ * both ledger writers. Preserve stream-only measurements and attribution. */
+export function settleStream(stream:Omit<TelemetryCallRecord,'status'>&{status:string},call:TelemetryCallRecord):TelemetryCallRecord {
+  return {...stream,status:call.status,completedAt:call.completedAt,durationMs:call.durationMs,
+    firstTokenMs:call.firstTokenMs??stream.firstTokenMs,usage:call.usage??stream.usage,
+    error:call.error??stream.error,provider:call.provider??stream.provider,model:call.model??stream.model,
+    source:{...stream.source,evidenceSeq:call.source.evidenceSeq,taskIds:call.source.taskIds??stream.source.taskIds}}
+}
 const events=(session: TelemetrySession): readonly TelemetryEvent[]=>sessionEvents(session)
 /** Fold raw attempts, never the selected story surface. Seeded parent events
  * only establish lifecycle state; they never create a second charge. */

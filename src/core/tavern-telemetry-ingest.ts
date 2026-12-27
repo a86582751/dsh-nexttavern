@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto'
 import type {DomainChanged} from '@deepseek-ai/dsh-storage-domain'
 import {nativeSessionClassification,sessionHistoryCut} from './session-history.js'
-import {createSessionCallFold, type TelemetryEvent} from './tavern-telemetry-fold.js'
+import {createSessionCallFold, matchesAttempt, settleStream, type TelemetryEvent} from './tavern-telemetry-fold.js'
 import {failureText, safeTelemetryId, type TelemetryCallRecord} from './tavern-telemetry-normalize.js'
 import type {LogRecord, RuntimeSession, StoredCall, TelemetryJob, TelemetryTable} from './tavern-telemetry.js'
 
@@ -263,14 +263,10 @@ export function createTelemetryIngest(deps:Dependencies) {
       if(pending) {
         const [id,version]=pending,call=state.byId.get(id)!
         const value={...call,ownerSessionId:state.ownerSessionId}
-        const actual=streamRows(session.id,call.source.startSeq,true).find(row=>!row.source.purpose
-          &&row.startedAt>=call.startedAt&&row.startedAt<=(call.completedAt??Infinity))
+        const actual=streamRows(session.id,call.source.startSeq,true).find(row=>matchesAttempt(row,call))
         if(actual) {
           if(!deps.active.has(actual.id)) {
-            await writeChanged(USAGE+actual.id,{...actual,status:call.status,completedAt:call.completedAt,
-              durationMs:call.durationMs,firstTokenMs:call.firstTokenMs??actual.firstTokenMs,usage:call.usage??actual.usage,
-              error:call.error??actual.error,provider:call.provider??actual.provider,model:call.model??actual.model,
-              source:{...actual.source,evidenceSeq:call.source.evidenceSeq,taskIds:call.source.taskIds??actual.source.taskIds}})
+            await writeChanged(USAGE+actual.id,settleStream(actual,call))
             refresh()
           }
           if(table.get(USAGE+call.id)){await writeChanged(USAGE+call.id,{...value,superseded:true});refresh()}
@@ -302,6 +298,8 @@ export function createTelemetryIngest(deps:Dependencies) {
     }
   }
   return {ingest,writeChanged,
+    get streamsReady(){return streamIndexReady},
+    streamsAt:enabled?(id:string,seq:number)=>streamRows(id,seq,true):undefined,
     recent(session:object) {
       if(!enabled)return
       const cut=sessionHistoryCut<TelemetryEvent>(session)
