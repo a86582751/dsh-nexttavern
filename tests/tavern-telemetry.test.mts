@@ -418,8 +418,12 @@ for(const trackedRead of [false,true]){
  table.set('tavern_usage__notes-call',{schemaVersion:1,id:'notes-call',sessionId:'notes-child',ownerSessionId:sessionId,
   provider:'q',model:'flash',kind:'memory',status:'truncated',startedAt:106,completedAt:300032,durationMs:299926,
   firstTokenMs:984,usage:null,source:{kind:'stream',jobId:job.id}})
- const api=createTelemetry({table,sessions:{get:()=>null},jobs:()=>[job]})
- const log=api.logs().find(row=>row.id==='job-notes-job')
+ const validation={...job,id:'notes-validation',failure:{
+  category:'validation',code:'TASK_RESULT_INVALID',label:'PRIVATE_FAILURE'}}
+ const api=createTelemetry({table,sessions:{get:()=>null},jobs:()=>[job,validation]})
+ const logs=api.logs()
+ const log=logs.find(row=>row.id==='job-notes-job')
+ assert.equal(logs.find(row=>row.id==='job-notes-validation').error,'任务结果校验失败 · TASK_RESULT_INVALID')
  assert.equal(log.label,'后台导演笔记')
  assert.equal(log.completedAt,job.failedAt)
  assert.equal(log.durationMs,299912)

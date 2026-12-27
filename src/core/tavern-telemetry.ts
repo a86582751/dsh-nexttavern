@@ -1,6 +1,6 @@
 import {ensureSessionHistory, sessionEvents} from './session-history.js'
 import { createHash, randomUUID } from 'node:crypto';
-import { withTavernLock, taskFailureDetails, FAILURE_LABELS } from './tavern-tasks.js';
+import { withTavernLock, storedTaskFailure, taskFailureDetails, FAILURE_LABELS } from './tavern-task-support.js';
 import {isTelemetryJob, type TelemetryJob, type TelemetryRoute} from './tavern-task-types.js';
 export type {TelemetryJob} from './tavern-task-types.js';
 import {
@@ -9,6 +9,7 @@ import {
     normalizeUsage as usageOf,
     safeTelemetryId as safeId,
     failureText as reasonText,
+    formatTaskFailure,
     telemetryOutcome as outcome,
     publicTelemetryError,
 } from './tavern-telemetry-normalize.js';
@@ -899,7 +900,7 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
                 completedAt: finishedAt,
                 durationMs: finishedAt===null ? null : Math.max(0,finishedAt-(j.startedAt??j.createdAt)),
                 error: j.failure?.category === 'truncated' ? FAILURE_LABELS.truncated
-                    : j.failure ? reasonText(j.failure) : j.error ? '任务失败，请查看关联模型调用' : null,
+                    : j.failure ? formatTaskFailure(storedTaskFailure(j)) : j.error ? '任务失败，请查看关联模型调用' : null,
                 progress: j.progress,
                 fallback: publicFallback(j),
                 source: {
