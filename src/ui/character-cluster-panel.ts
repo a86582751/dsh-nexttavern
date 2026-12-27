@@ -157,7 +157,11 @@ export function createCharacterClusterPanel({React, sessionDrafts, api,
       }).catch(reason => {if (alive) {setError(String(reason)); setDetailUnavailable(true)}})
       return () => {alive = false}
     }, [sessionId, selected, offset, refresh])
-    const select = (id: string) => {setSelected(id); setDetail(null); setOffset(0); setTab(0)}
+    const select = (id: string) => {
+      setTab(0)
+      if (selected === id) return
+      setSelected(id); setDetail(null); setOffset(0)
+    }
     const change = (patch: Partial<EditDraft>) => {
       if (!draft && !detail) return
       const initial = {text: '', category: 'belief' as const, certainty: 'unconfirmed' as const}
@@ -238,7 +242,8 @@ export function createCharacterClusterPanel({React, sessionDrafts, api,
       error && h('p', {role: 'alert', className:'dsh-rp-error'}, error),
       loadedBranch === sessionId && perception?.retryable && h('section', {'aria-label': '共享感知恢复',className:'dsh-rp-item'},
         perception.reason && h('p', {role: 'alert'}, perception.reason),
-        button('重新请求共享感知（按模型计费）', () => act(() => api.retryPerception(sessionId)), busy || !enabled)),
+        button(perception.status === 'queued' ? '继续共享感知（按模型计费）' : '重新请求共享感知（按模型计费）',
+          () => act(() => api.retryPerception(sessionId)), busy || !enabled)),
       h('div', {role: 'tablist', 'aria-label': '角色集群分类',className:'dsh-rp-subtabs'}, ...tabs.map((label, index) => h('button', {
         key: label, id: `${prefix}-tab-${index}`, role: 'tab', type: 'button', className:'dsh-rp-btn', 'aria-selected': tab === index,
         'aria-controls': `${prefix}-panel-${index}`, tabIndex: tab === index ? 0 : -1,

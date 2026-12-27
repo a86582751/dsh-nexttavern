@@ -131,7 +131,7 @@ interface Run {
 }
 interface Head {schemaVersion:1;pending:string[];latest?:string;inputIntents?:CharacterInputIntent[]}
 interface OffscreenResult {schemaVersion:1;task:CharacterTaskReference;text:string;input?:CharacterPrivateInput}
-const retryable=(job:Run)=>job.status==='failed'||job.status==='interrupted'||job.members.some(member=>member.status==='stale')
+const settled=(job:Run)=>job.status==='failed'||job.status==='interrupted'||job.status==='completed'
 const referenceOf=({result:_result,...reference}:CharacterTaskResult):CharacterTaskReference=>reference
 const materialSourceKey=(value:unknown)=>{
   const key=(value as {sourceKey?:unknown}|undefined)?.sourceKey
@@ -197,6 +197,64 @@ export function createRoleplayCharacterPrivate(deps:CharacterPrivateDependencies
     return !!row?.available&&row.identity===member.identity&&row.materialId===member.materialId
       &&same(memory.view(scope(branch,member.id)),member.view)
   }
+  // Earlier heads kept partial completions only in latest. Carry that anchor
+  // forward on the next write, without replaying the branch's Run history.
+  function perceptions(value:Head) {
+    const jobs=value.pending.map(id=>run(id)!)
+    const latest=value.latest?run(value.latest):undefined
+    if(latest?.status==='completed'&&!value.pending.includes(latest.id)&&latest.members.some(member=>member.status==='stale'))
+      jobs.push(latest)
+    return {jobs,latest}
+  }
+  function retryMember(job:Run,member:Member,row?:CharacterMaterial) {
+    if(member.status==='published'||!row?.available||member.identity!==row.identity||member.materialId!==row.materialId)return
+    const target=scope(job.branchId,row.id)
+    // A later body can already have supplied an absent initial persona.
+    if(!job.canonical)return !row.requiresPublishedMaterial&&!memory.view(target).ready?member:undefined
+    const key=materialSourceKey(job.authorMaterial)
+    if(row.requiresPublishedMaterial&&!key)return
+    if(memory.acceptsSources(target,key?[job.canonical.key,key]:[job.canonical.key]))return member
+  }
+  function memberState(job:Run,member:Member,row:CharacterMaterial,latest?:Run) {
+    if(member.status==='published')return
+    if(!settled(job))return 'pending'
+    if(retryMember(job,member,row))return 'retry'
+    if(job.id!==latest?.id||member.status!=='stale')return
+    // Prior persona remains inspectable, but cannot stand in for a missing
+    // dynamic author publication on this body. An obsolete source is retired.
+    if(!memory.view(scope(job.branchId,row.id)).ready||row.requiresPublishedMaterial&&member.identity===row.identity
+      &&!materialSourceKey(job.authorMaterial))return 'unavailable'
+  }
+  function pendingFor({jobs,latest}:ReturnType<typeof perceptions>,row:CharacterMaterial,failuresOnly=false) {
+    for(const job of jobs) {
+      if(failuresOnly&&!settled(job))continue
+      const member=job.members.find(item=>item.id===row.id)
+      if(member&&memberState(job,member,row,latest))return {job,member}
+    }
+  }
+  function panelQueue(branch:string) {
+    const {jobs,latest}=perceptions(head(branch)),characters=roster(branch)
+    const pending=new Map<string,Run>()
+    let retry:{job:Run;rows:CharacterMaterial[]}|undefined
+    if(jobs.length) {
+      const rosterById=new Map(characters.map(row=>[row.id,row]))
+      const idle=!queues.has(branch)&&!inputBarrier(branch)
+      for(const job of jobs) {
+        for(const member of job.members) {
+          const row=rosterById.get(member.id)
+          if(!row)continue
+          const state=memberState(job,member,row,latest)
+          if(!state)continue
+          if(!pending.has(row.id))pending.set(row.id,job)
+          if(idle&&(state==='retry'||job.status==='queued'&&!job.task)) {
+            retry??={job,rows:[]}
+            if(retry.job===job)retry.rows.push(row)
+          }
+        }
+      }
+    }
+    return {jobs,latest,characters,pending,retry}
+  }
   function parseResult(value:unknown,job:Run):PerceptionCharacter[] {
     const parsed=typeof value==='string'?JSON.parse(value):value
     const rows=(parsed as {characters?:PerceptionCharacter[]})?.characters,members=job.members.filter(member=>member.status==='pending')
@@ -230,8 +288,7 @@ export function createRoleplayCharacterPrivate(deps:CharacterPrivateDependencies
     }else {job.status='interrupted';job.reason='进程中断；未自动再次请求模型'}
     await saveRun(job)
   }
-  async function publish(job:Run) {
-    await locked(job.branchId,async()=>{
+  async function publishLocked(job:Run) {
       await synchronize(job.branchId)
       const failures:unknown[]=[]
       for(const member of job.members) {
@@ -292,19 +349,16 @@ export function createRoleplayCharacterPrivate(deps:CharacterPrivateDependencies
         member.status='published';await saveRun(job)
       }
       if(failures.length)throw new AggregateError(failures,'部分角色记忆发布失败，已生成结果保留供恢复')
-      job.status='completed';await saveRun(job)
-      const current=head(job.branchId)
-      await deps.branchTable.put(headKey(job.branchId),{...current,pending:current.pending.filter(id=>id!==job.id)})
+      await saveRun({...job,status:'completed'})
       generated.delete(job.id)
-    })
   }
   async function load(branch:string) {
     await synchronize(branch)
     if(loaded.has(branch))return
     for(const id of head(branch).pending) {
-      const stored=run(id),job=stored&&structuredClone(stored)
-      if(!job)throw Error('角色感知待处理记录缺失')
-      await restoreRun(job)
+      const stored=run(id)
+      if(!stored)throw Error('角色感知待处理记录缺失')
+      if(!settled(stored))await restoreRun(structuredClone(stored))
     }
     loaded.add(branch)
   }
@@ -361,46 +415,66 @@ export function createRoleplayCharacterPrivate(deps:CharacterPrivateDependencies
         throw error
       }finally {if(controllers.get(job.branchId)===controller)controllers.delete(job.branchId)}
     }
-    if(job.status==='generated')await publish(job)
+    if(job.status==='generated')await locked(job.branchId,()=>publishLocked(job))
   }
-  function kick(branch:string) {
+  async function retireLocked(branch:string) {
+    const value=head(branch)
+    let rows:Map<string,CharacterMaterial>|undefined
+    const pending=value.pending.filter(id=>{
+      const job=run(id)!
+      return !settled(job)||job.members.some(member=>{
+        if(member.status==='published')return false
+        rows??=new Map(roster(branch).map(row=>[row.id,row]))
+        return !!retryMember(job,member,rows.get(member.id))
+      })
+    })
+    if(pending.length!==value.pending.length)await deps.branchTable.put(headKey(branch),{...value,pending})
+  }
+  function kick(branch:string,onlyId?:string) {
     const previous=queues.get(branch)??Promise.resolve()
     const next=previous.catch(()=>{}).then(async()=>{
       if(disposed||!enabled(branch))return
       const ids=await locked(branch,async()=>{await load(branch);return [...head(branch).pending]})
       if(inputBarrier(branch))return
-      for(const id of ids) {
-        const stored=run(id),job=generated.get(id)??(stored&&structuredClone(stored))
-        if(!job)continue
-        await execute(job)
-        if(job.status==='completed')await locked(branch,async()=>{
-          const value=head(branch)
-          if(value.pending.includes(id))await deps.branchTable.put(headKey(branch),{...value,pending:value.pending.filter(key=>key!==id)})
-        })
+      try {
+        for(const id of ids) {
+          if(onlyId&&id!==onlyId)continue
+          const stored=run(id)
+          if(!stored||settled(stored))continue
+          await execute(generated.get(id)??structuredClone(stored))
+        }
+      }finally {
+        // A later failed request must not retain previously completed work.
+        if(ids.length)await locked(branch,()=>retireLocked(branch))
+        await offscreen.flush(branch)
       }
-      await offscreen.flush(branch)
     })
     queues.set(branch,next)
     void next.finally(()=>{if(queues.get(branch)===next)queues.delete(branch)}).catch(()=>{})
     return next
   }
-  async function registerLocked({branch,id,inputId,canonical,authorMaterial,original,intent,ordinal}:{
+  async function registerLocked({branch,id,inputId,canonical,authorMaterial,retry,intent,ordinal}:{
     branch:string;id:string;inputId:string;canonical?:Run['canonical'];authorMaterial?:unknown;
-    original?:Run;intent?:CharacterInputIntent;ordinal?:number}) {
+    retry?:{job:Run;rows:CharacterMaterial[]};intent?:CharacterInputIntent;ordinal?:number}) {
       if(!intent&&!enabled(branch))return
-      const oldMaterialKey=original&&materialSourceKey(original.authorMaterial)
-      const retryAllowed=(row:CharacterMaterial)=>!original||original.members.some(member=>member.id===row.id&&member.identity===row.identity)
-        &&(!original.canonical||row.sourceKeys.includes(original.canonical.key))&&(!oldMaterialKey||row.sourceKeys.includes(oldMaterialKey))
-      if(original) {
-        if(!roster(branch).some(row=>row.available&&retryAllowed(row)))
-          throw Error('原感知来源已失效，请使用当前正文的感知任务')
+      const prior=run(id),value=head(branch)
+      const consumed=intent?{inputIntents:value.inputIntents!.filter(item=>item.inputId!==intent.inputId)}:{}
+      // A repeated observer notification cannot revive a settled Run after
+      // its obligation has been handed to a retry or its source was retired.
+      // A Run born completed without a task may still need its first Head ACK.
+      const bornCompleted=intent&&prior?.status==='completed'&&!prior.task
+      if(prior&&settled(prior)&&!bornCompleted) {
+        if(intent) {
+          await deps.branchTable.put(headKey(branch),{...value,...consumed})
+          states(branch).delete(intent.inputId)
+        }
+        return
       }
-      const prior=run(id)
       let job=prior&&structuredClone(prior)
       if(!job) {
         const publishedMaterial=materialSourceKey(authorMaterial)
-        const candidates=intent?.members??roster(branch).filter(row=>row.available&&retryAllowed(row)
-          &&(!row.requiresPublishedMaterial||!!canonical&&!!publishedMaterial))
+        const candidates=intent?.members??(retry?.rows??roster(branch).filter(row=>row.available
+          &&(!row.requiresPublishedMaterial||!!canonical&&!!publishedMaterial)))
           .map(row=>({id:row.id,identity:row.identity,materialId:row.materialId,
             sourceKeys:[...row.authorSourceKeys??row.sourceKeys],view:identity(memory.view(scope(branch,row.id)))}))
         const members:Member[]=candidates.map(captured=>{
@@ -422,27 +496,24 @@ export function createRoleplayCharacterPrivate(deps:CharacterPrivateDependencies
         if(additional.length)for(const member of members)if(member.status==='pending')
           await memory.extendSources(scope(branch,member.id),additional)
         await saveRun(job)
-      }else if(!head(branch).pending.includes(id))await restoreRun(job)
-      const value=head(branch)
+      }else if(!value.pending.includes(id))await restoreRun(job)
       if(!prior||intent||job.status!=='completed'&&!value.pending.includes(id)) {
-        const pending=job.status==='completed'?value.pending.filter(key=>key!==id)
-          :value.pending.includes(id)?[...value.pending]:[...value.pending,id]
-        const order=(key:string)=>(key===id?job:run(key))?.ordinal??-1
-        pending.sort((left,right)=>order(left)-order(right))
-        // One Head put transfers the accepted-input obligation to the existing
-        // Run queue. A failed write keeps the original intent recoverable.
-        await deps.branchTable.put(headKey(branch),{...value,schemaVersion:1,pending,latest:id,
-          ...(intent?{inputIntents:(value.inputIntents??[]).filter(item=>item.inputId!==intent.inputId)}:{})})
+        const jobs=perceptions(value).jobs.filter(item=>item.id!==retry?.job.id&&item.id!==id)
+        if(job.status!=='completed')jobs.push(job)
+        const pending=jobs.sort((left,right)=>(left.ordinal??-1)-(right.ordinal??-1)).map(item=>item.id)
+        // Transfer the intent or failed Run in one Head write. Until it lands
+        // the old anchor is authoritative and the new Run cannot dispatch.
+        await deps.branchTable.put(headKey(branch),{...value,schemaVersion:1,pending,latest:id,...consumed})
       }
       if(job.status==='queued'&&!job.task)fresh.add(id)
       if(intent)states(branch).delete(intent.inputId)
   }
   async function register(branch:string,id:string,inputId:string,canonical?:Run['canonical'],
-    authorMaterial?:unknown,original?:Run,ordinal?:number) {
+    authorMaterial?:unknown,ordinal?:number) {
     await locked(branch,async()=>{
       await load(branch)
       const intent=(head(branch).inputIntents??[]).find(item=>item.inputId===inputId)
-      await registerLocked({branch,id,inputId,canonical,authorMaterial,original,intent,ordinal})
+      await registerLocked({branch,id,inputId,canonical,authorMaterial,intent,ordinal})
     })
   }
   async function recoverInputs(branch:string) {
@@ -494,16 +565,31 @@ export function createRoleplayCharacterPrivate(deps:CharacterPrivateDependencies
     await recoverInputs(branch)
     await kick(branch)
   }
-  function rejectedMember(branch:string,characterId:string) {
-    const latest=head(branch).latest,job=latest?run(latest):undefined
-    return job?.status==='completed'?job.members.find(member=>member.id===characterId&&member.status==='stale'):undefined
+  // A panel read can finish a durable transfer or publish an existing result.
+  // It must never join the model queue or dispatch the unstarted Run.
+  async function readPanel(branch:string) {
+    await locked(branch,()=>load(branch))
+    if(!enabled(branch)||queues.has(branch))return
+    if(head(branch).inputIntents?.length)await recoverInputs(branch)
+    if(inputBarrier(branch))return
+    if(head(branch).pending.length)await locked(branch,async()=>{
+      if(queues.has(branch)||!enabled(branch))return
+      let published=false
+      for(const id of head(branch).pending) {
+        const job=generated.get(id)??run(id)
+        if(job?.status!=='generated')continue
+        await publishLocked(generated.get(id)??structuredClone(job))
+        published=true
+      }
+      if(published)await retireLocked(branch)
+    })
+    await offscreen.recover(branch)
   }
   function current(view:CharacterPrivateView) {
     const row=material(view.branchId,view.characterId)
-    const rejected=rejectedMember(view.branchId,view.characterId)
     return enabled(view.branchId)&&!!row?.available&&boundaries.get(scopeKey(view.branchId,view.characterId))===view.boundaryId
       &&sourceVersions.get(scopeKey(view.branchId,view.characterId))===sourceVersion(row)
-      &&!inputBarrier(view.branchId,view.characterId)&&!rejected
+      &&!inputBarrier(view.branchId,view.characterId)&&!pendingFor(perceptions(head(view.branchId)),row,true)
       &&memory.current(view)
   }
   async function prepare(branch:string,id:string,signal?:AbortSignal) {
@@ -513,15 +599,14 @@ export function createRoleplayCharacterPrivate(deps:CharacterPrivateDependencies
     const unresolved=inputBarrier(branch,id)
     if(unresolved)throw Error(inputStates.get(branch)?.get(unresolved.inputId)?.kind==='unavailable'
       ?(inputStates.get(branch)!.get(unresolved.inputId) as {reason:string}).reason:'原输入正文感知登记尚未完成')
-    const rejected=rejectedMember(branch,id)
-    if(rejected)throw Error(`${rejected.reason??'角色材料尚未准备'}，建议暂不可用`)
-    if(material(branch,id)?.requiresPublishedMaterial&&!memory.view(scope(branch,id)).ready)
+    const row=material(branch,id),pending=row&&pendingFor(perceptions(head(branch)),row)
+    if(pending)throw Error(`${pending.job.reason??pending.member.reason??'角色材料尚未准备'}，建议暂不可用`)
+    if(row?.requiresPublishedMaterial&&!memory.view(scope(branch,id)).ready)
       throw Error('动态人物尚未取得实际发表材料，建议暂不可用')
     if(!memory.view(scope(branch,id)).ready)await initialize(branch)
     signal?.throwIfAborted()
     const view=memory.view(scope(branch,id))
-    const pending=head(branch).pending.map(runId=>run(runId)).find(job=>job?.members.some(member=>member.id===id&&member.status==='pending'))
-    if(pending||!current(view))throw Error(pending?.reason??'角色感知尚未完成，建议暂不可用')
+    if(!current(view))throw Error('角色感知尚未完成，建议暂不可用')
     return view
   }
   const offscreen=createCharacterOffscreen({table:deps.branchTable,settings:deps.settings,main:deps.mainRoute,
@@ -566,13 +651,14 @@ export function createRoleplayCharacterPrivate(deps:CharacterPrivateDependencies
     publish:async(batch,member)=>locked(batch.branchId,async()=>{
       await synchronize(batch.branchId)
       const view=member.view as CharacterPrivateView
-      if(inputBarrier(batch.branchId)||head(batch.branchId).pending.some(id=>run(id)?.status!=='completed'))
-        return {status:'pending' as const,reason:'等待共享感知完成'}
       const task={...batch,member},stored=deps.branchTable.get(offscreenKey(task)) as OffscreenResult|undefined
       if(!stored?.task)throw Error('场外 Native 任务身份缺失')
       const publicationId=`${stored.task.taskId}:${stored.task.generation}:${member.characterId}`
       if(memory.generatedReceipt(scope(batch.branchId,member.characterId),publicationId))
         return {status:'published' as const,publicationId}
+      const row=material(batch.branchId,member.characterId)
+      if(inputBarrier(batch.branchId,member.characterId)||row&&pendingFor(perceptions(head(batch.branchId)),row))
+        return {status:'pending' as const,reason:'等待本人感知完成'}
       if(!current(view))return {status:'stale' as const,reason:'本人人格、记忆或来源已变化'}
       if(!stored.input)return {status:'stale' as const,reason:'已生成结果缺少原消费依赖，保留结果供检查'}
       await memory.publishGenerated(scope(batch.branchId,member.characterId),view,{id:publicationId,input:stored.input,records:[{
@@ -593,7 +679,7 @@ export function createRoleplayCharacterPrivate(deps:CharacterPrivateDependencies
       await locked(input.branchId,()=>load(input.branchId))
       await recoverInputs(input.branchId)
       const id=`body:${recordSha256({branch:input.branchId,key:input.canonical.key})}`
-      await register(input.branchId,id,input.inputId,input.canonical,input.authorMaterial,undefined,input.ordinal)
+      await register(input.branchId,id,input.inputId,input.canonical,input.authorMaterial,input.ordinal)
       void kick(input.branchId).catch(()=>{})
     },
     async acceptedInput(input:CharacterAcceptedInput) {
@@ -616,34 +702,45 @@ export function createRoleplayCharacterPrivate(deps:CharacterPrivateDependencies
       return offscreen.accepted(input)
     },
     async retryPerception(branch:string) {
-      const latest=head(branch).latest,prior=latest&&run(latest)
-      if(!prior)throw Error('没有可重试的感知任务')
-      if(!retryable(prior))throw Error('当前感知任务不需要重新请求')
-      await register(branch,`${prior.id}:retry:${randomUUID()}`,prior.inputId,prior.canonical,prior.authorMaterial,prior,prior.ordinal)
-      await locked(branch,async()=>{
-        const value=head(branch)
-        await deps.branchTable.put(headKey(branch),{...value,pending:value.pending.filter(id=>id!==prior.id)})
+      await readPanel(branch)
+      const selected=await locked(branch,async()=>{
+        if(!enabled(branch))throw Error('角色集群未启用')
+        const {latest,jobs,retry}=panelQueue(branch)
+        if(!retry) {
+          if(!latest)throw Error('没有可重试的感知任务')
+          // Cleanup retires invalidated failures from pending. An already
+          // open panel can still be asking to retry that last failure.
+          if(jobs.some(settled)||latest.status==='failed'||latest.status==='interrupted')
+            throw Error('原感知来源已失效，请使用当前正文的感知任务')
+          throw Error('当前感知任务不需要重新请求')
+        }
+        const {id,inputId,canonical,authorMaterial,ordinal}=retry.job
+        if(retry.job.status==='queued')return id
+        const nextId=`${id}:retry:${randomUUID()}`
+        await registerLocked({branch,id:nextId,inputId,canonical,authorMaterial,ordinal,retry})
+        return nextId
       })
-      await kick(branch)
+      await kick(branch,selected)
     },
     beforeCast:(branch:string,ids:readonly string[])=>offscreen.cancel(branch,'前台选角抢占',ids),
     async cancel(branch:string) {controllers.get(branch)?.abort(Error('角色功能关闭或世界线离开'));await offscreen.cancel(branch,'角色功能关闭或世界线离开')},
     async list(branch:string) {
-      await locked(branch,()=>load(branch))
-      const latest=head(branch).latest,perception=latest?run(latest):undefined
+      await readPanel(branch)
+      const {characters,pending,retry,latest}=panelQueue(branch),perception=retry?.job??latest
       return {enabled:enabled(branch),...perception?{perception:{status:perception.status,
-        reason:perception.reason??perception.members.find(member=>member.status==='stale')?.reason,
-        retryable:retryable(perception)}}:{},characters:roster(branch).map(row=>{
+        reason:retry?.job.status==='queued'?'已有正文等待感知，尚未发送模型请求。'
+          :perception.reason??perception.members.find(member=>member.status==='stale')?.reason,
+        retryable:!!retry}}:{},characters:characters.map(row=>{
         const view=memory.view(scope(branch,row.id))
-        const pending=head(branch).pending.map(id=>run(id)).find(job=>job?.members.some(member=>member.id===row.id&&member.status==='pending'))
+        const job=pending.get(row.id)
         const unresolved=inputBarrier(branch,row.id),unavailable=unresolved
           &&inputStates.get(branch)?.get(unresolved.inputId)?.kind==='unavailable'
         return {id:row.id,name:row.name,state:unresolved?unavailable?'error':'pending'
-          :pending?pending.status==='failed'||pending.status==='interrupted'?'error':'pending':view.ready?'ready':'unavailable'}
+          :job?settled(job)?'error':'pending':view.ready?'ready':'unavailable'}
       })}
     },
     async detail(branch:string,id:string,offset=0) {
-      await ready(branch)
+      await readPanel(branch)
       const view=memory.view(scope(branch,id)),history=memory.history(scope(branch,id),offset,20)
       return {view:{...identity(view),persona:view.persona,ready:view.ready},history:history.entries,nextOffset:history.nextOffset}
     },
