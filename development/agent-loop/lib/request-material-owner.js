@@ -172,11 +172,12 @@ function nativeMaterialTransformData(value, draft) {
         return fail();
     const hasAnchors = Object.hasOwn(value, 'anchoredInsertions');
     const version = Object.getOwnPropertyDescriptor(value, 'schemaVersion')?.value;
-    const hasProjection = Object.hasOwn(value, 'messageProjection'), hasStory = Object.hasOwn(value, 'story'), hasFinalText = Object.hasOwn(value, 'finalTextProjection');
+    const hasProjection = Object.hasOwn(value, 'messageProjection'), hasStory = Object.hasOwn(value, 'story'), hasRequestTool = Object.hasOwn(value, 'requestTool'), hasFinalText = Object.hasOwn(value, 'finalTextProjection');
     const row = object(value, [...draft ? [] : ['kind', 'snapshot', 'plan', 'captureSha256'], 'schemaVersion', 'encoding',
         'expectedAssemblySha256', 'expectedSelectedBaseSha256', 'requiredSections', 'sections', 'insertions',
         ...hasAnchors ? ['anchoredInsertions'] : [], ...version === 2 ? ['messageTextProjections'] : [],
-        ...hasProjection ? ['messageProjection'] : [], ...hasStory ? ['story'] : [], ...hasFinalText ? ['finalTextProjection'] : []]);
+        ...hasProjection ? ['messageProjection'] : [], ...hasRequestTool ? ['requestTool'] : [],
+        ...hasStory ? ['story'] : [], ...hasFinalText ? ['finalTextProjection'] : []]);
     if (!(version === 1 && row['encoding'] === 'native-request-material-owner-transform-v1'
         || version === 2 && row['encoding'] === 'native-request-material-owner-transform-v2'))
         return fail();
@@ -268,6 +269,7 @@ function nativeMaterialTransformData(value, draft) {
         expectedAssemblySha256: sha(row['expectedAssemblySha256']), expectedSelectedBaseSha256: sha(row['expectedSelectedBaseSha256']),
         requiredSections, sections, insertions, ...anchoredInsertions ? { anchoredInsertions } : {},
         ...hasProjection ? { messageProjection: messageProjection(row['messageProjection']) } : {},
+        ...hasRequestTool ? { requestTool: identity(row['requestTool']) } : {},
         ...hasStory ? { story: storyPolicy(row['story']) } : {},
         ...hasFinalText ? { finalTextProjection: finalTextProjection(row['finalTextProjection']) } : {} };
     return messageTextProjections ? deepFreeze({ ...common, schemaVersion: 2, encoding: 'native-request-material-owner-transform-v2', messageTextProjections }) :

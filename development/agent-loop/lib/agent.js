@@ -67,6 +67,12 @@ export function nativeProgrammaticOpeningCapability(agent) {
 export function nativeIsolatedInputCapability(agent) {
     return agent instanceof ReactLoopAgent && nativeAdmissionAgents.has(agent) ? agent : undefined;
 }
+/** The bound adapter alone can assert that off produces a non-thinking wire request. */
+function canSelectNamedTool(call) {
+    return call?.requestSampling?.namedToolWhenOff === true && call.config.reasoningEffort === 'off'
+        && call.config.toolChoice === undefined && call.config.responseFormat === undefined
+        && call.withRequestLocalSampling !== undefined;
+}
 /** Remove adapter-derived values before plugins propose the next request config. */
 function requestProposal(header) {
     if (header.adapterDefaults === undefined)
@@ -1678,6 +1684,13 @@ export class ReactLoopAgent {
             return { kind: 'enter', messages: [], assembly, selection, toolStep, admission: inputStep.admission, completedWithoutRequest: true };
         }
         if (decision.kind === 'reject') {
+            // A preparation owner may explicitly decline a claimed first input.
+            // Close it through the same Native receipt as a material refusal. A
+            // generic rejection or a throw carries no such disposition.
+            if (position.step === 1 && admission?.preparation && 'inputRefusal' in decision
+                && typeof decision.inputRefusal === 'string') {
+                this.abortInput(admission, decision.inputRefusal, 'final', admission.claim);
+            }
             return decision;
         }
         if (!generation && !opening)
@@ -2198,7 +2211,8 @@ export class ReactLoopAgent {
         const { assembly: finalAssembly, sha256: assemblySha256 } = captureNativeMaterialAssemblyV1(decision.assembly);
         const common = { schemaVersion: 1, ...position, signal, finalAssembly, assemblySha256, selected,
             boundModel: Object.freeze({ provider: prepared.config.provider, model: prepared.config.model,
-                systemAtDepth: prepared.preparedCall?.requestMaterialText?.systemAtDepth === 'role-and-position' }),
+                systemAtDepth: prepared.preparedCall?.requestMaterialText?.systemAtDepth === 'role-and-position',
+                ...canSelectNamedTool(prepared.preparedCall) ? { namedToolChoice: true } : {} }),
             selectedCaptureV2: this.#captureSelected(selected) };
         let candidate, candidateMessages;
         let active = true, previews = 0;
@@ -2274,9 +2288,9 @@ export class ReactLoopAgent {
             if (candidate.kind === 'material')
                 for (const message of candidate.result.messages) {
                     const originals = 'requestProjection' in message ? message.requestProjection?.originalMessages : undefined;
-                    if (originals?.length !== 1)
+                    if (originals?.length !== 1 && message.source.kind !== 'request-material-projection')
                         continue;
-                    const original = originals[0], target = original.source.kind === 'request-material-projection'
+                    const original = originals?.[0] ?? message, target = original.source.kind === 'request-material-projection'
                         ? original.source.target.id : String(original.id), tokens = prices.get(String(message.id));
                     if (tokens !== undefined)
                         prices.set(target, tokens);
@@ -2671,21 +2685,7 @@ export class ReactLoopAgent {
                 this.checkInput(admission, decision.messages);
             const story = this.storyRequests.get(request);
             const projectStream = story ? createNativeStoryStreamProjectionV1(story) : undefined;
-            let visibleStreamIndex = 0;
-            const live = new AssistantStreamAttempt(this.session.id, ++this.assistantAttemptCounter, () => ++this.assistantStreamRevision, turn, step, (frame) => {
-                if (!projectStream) {
-                    this.dispatch.emit('agent/assistant-stream', { frame });
-                    return;
-                }
-                if (frame.type !== 'chunk') {
-                    this.dispatch.emit('agent/assistant-stream', { frame: frame.type === 'end' ? { ...frame, index: visibleStreamIndex } : frame });
-                    return;
-                }
-                for (const chunk of projectStream(frame.chunk))
-                    this.dispatch.emit('agent/assistant-stream', {
-                        frame: { ...frame, index: visibleStreamIndex++, revision: ++this.assistantStreamRevision, chunk }
-                    });
-            });
+            const live = new AssistantStreamAttempt(this.session.id, ++this.assistantAttemptCounter, () => ++this.assistantStreamRevision, turn, step, frame => this.dispatch.emit('agent/assistant-stream', { frame }), projectStream);
             let started = false;
             const observation = { request, turn, step, signal, started: performance.now(), firstOutputMs: null };
             this.requestObservation = observation;
@@ -3090,6 +3090,15 @@ export class ReactLoopAgent {
                 }
             }
             effectiveConfig = preparedCall?.config ?? nativeStorySamplingConfigV1(config, plan.story);
+        }
+        else if (plan.requestTool && !plan.story && firstAttempt && requestOwner.kind === 'player-input'
+            && requestOwner.admission.supplement?.step === step && canSelectNamedTool(preparedCall)
+            && assembly.tools.some(tool => tool.name === plan.requestTool)) {
+            // A retry keeps its original route, not this one dispatch's requested call.
+            // The recorded base also restores the next proposal after cold reattachment.
+            requestLocalSampling = nativeStorySamplingBaseV1(config, undefined, preparedCall.adapterDefaults);
+            preparedCall = preparedCall.withRequestLocalSampling({ toolChoice: { type: 'function', function: { name: plan.requestTool } } });
+            effectiveConfig = preparedCall.config;
         }
         const envelope = planNativeRequestEnvelope({ config: effectiveConfig, ...preparedCall ? { preparedCall } : {}, tools: assembly.tools,
             position: { turn, step }, startsSeries: true, requestHeaderLogged: this.requestHeaderLogged,

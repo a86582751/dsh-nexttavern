@@ -33,6 +33,7 @@ export class AssistantStreamAttempt {
    * @param turn - durable turn owning the request.
    * @param step - durable step owning the request.
    * @param emit - agent-scoped notification publisher.
+   * @param project - optional display transform. Raw chunks still own assembly and replay.
    */
   constructor(
     sessionId: SessionId,
@@ -41,6 +42,7 @@ export class AssistantStreamAttempt {
     readonly turn: number,
     readonly step: number,
     private readonly emit: (frame: AssistantStreamFrame) => void,
+    private readonly project?: (chunk: StreamChunk) => readonly StreamChunk[],
   ) {
     this.attemptId = LlmAttemptId(`${sessionId}:${attempt}`)
   }
@@ -60,13 +62,21 @@ export class AssistantStreamAttempt {
   push(chunk: StreamChunk): void {
     const timed = this.accumulator.push({ time: Date.now(), chunk })
     this.assembler.push(timed.chunk)
+    // Web follow treats a missing revision as lost data and reopens history.
+    // Allocate both counters only after a transform has buffered or split input.
+    if (this.project) {
+      for (const visible of this.project(timed.chunk)) this.publish(visible, timed.time)
+    } else this.publish(timed.chunk, timed.time)
+  }
+
+  private publish(chunk: StreamChunk, time: number): void {
     this.emit({
       type: 'chunk',
       attemptId: this.attemptId,
       revision: this.nextRevision(),
       index: this.index++,
-      time: timed.time,
-      chunk: timed.chunk,
+      time,
+      chunk,
     })
   }
 

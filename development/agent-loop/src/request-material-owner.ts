@@ -146,7 +146,8 @@ export interface NativeMaterialTextDraftV1 {
 export type NativeRequestMaterialPrepareInputV1=Omit<NativeRequestMaterialInputV1,'preparedRoute'|'firstAttempt'>&{
   /** Live binding for conditional prompt material. No connection configuration
    * or prepared handle crosses the material-owner boundary. */
-  readonly boundModel?:{readonly provider:string;readonly model:string;readonly systemAtDepth?:boolean}
+  readonly boundModel?:{readonly provider:string;readonly model:string;readonly systemAtDepth?:boolean;
+    readonly namedToolChoice?:true}
   /** Hot, call-local planning only. Native captures the selected basis before
    * invoking the builder; this function grants no dispatch permission. */
   readonly candidate?:{
@@ -190,6 +191,9 @@ export interface NativeRequestMaterialTransformV1 {
    * its bound Core plan retains these original explanatory anchor records. */
   readonly anchoredInsertions?:readonly NativeOwnedMaterialAnchoredInsertionV1[]
   readonly messageProjection?:NativeMessageProjectionV1
+  /** One named choice on the first dispatch of a newly claimed continuation.
+   * This is independent of Story response transforms and does not grant tools. */
+  readonly requestTool?:string
   readonly story?:NativeStoryRequestPolicyV1
   readonly finalTextProjection?:NativeMaterialFinalTextProjectionV1
 }
@@ -416,11 +420,13 @@ function nativeMaterialTransformData(value:unknown,draft:boolean) {
   const hasAnchors=Object.hasOwn(value,'anchoredInsertions')
   const version=Object.getOwnPropertyDescriptor(value,'schemaVersion')?.value
   const hasProjection=Object.hasOwn(value,'messageProjection'),hasStory=Object.hasOwn(value,'story'),
+    hasRequestTool=Object.hasOwn(value,'requestTool'),
     hasFinalText=Object.hasOwn(value,'finalTextProjection')
   const row=object(value,[...draft?[]:['kind','snapshot','plan','captureSha256'],'schemaVersion','encoding',
     'expectedAssemblySha256','expectedSelectedBaseSha256','requiredSections','sections','insertions',
     ...hasAnchors?['anchoredInsertions']:[],...version===2?['messageTextProjections']:[],
-    ...hasProjection?['messageProjection']:[],...hasStory?['story']:[],...hasFinalText?['finalTextProjection']:[]])
+    ...hasProjection?['messageProjection']:[],...hasRequestTool?['requestTool']:[],
+    ...hasStory?['story']:[],...hasFinalText?['finalTextProjection']:[]])
   if(!(version===1&&row['encoding']==='native-request-material-owner-transform-v1'
     ||version===2&&row['encoding']==='native-request-material-owner-transform-v2'))return fail()
   const requiredSections=array(row['requiredSections'],NATIVE_REQUEST_OWNER_BOUNDS.sections).map(item=>{
@@ -493,6 +499,7 @@ function nativeMaterialTransformData(value:unknown,draft:boolean) {
     expectedAssemblySha256:sha(row['expectedAssemblySha256']),expectedSelectedBaseSha256:sha(row['expectedSelectedBaseSha256']),
     requiredSections,sections,insertions,...anchoredInsertions?{anchoredInsertions}:{},
     ...hasProjection?{messageProjection:messageProjection(row['messageProjection'])}:{},
+    ...hasRequestTool?{requestTool:identity(row['requestTool'])}:{},
     ...hasStory?{story:storyPolicy(row['story'])}:{},
     ...hasFinalText?{finalTextProjection:finalTextProjection(row['finalTextProjection'])}:{}}
   return messageTextProjections?deepFreeze({...common,schemaVersion:2,encoding:'native-request-material-owner-transform-v2',messageTextProjections}):
