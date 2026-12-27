@@ -1332,10 +1332,13 @@ function inheritanceFixture(seedLength=5) {
  assert.deepEqual(rows.memory.get(grand.id+'__head').lockedFacts,[{...first,sessionId:grand.id}])
  assert.equal(rows.memory.get(parent+'__head').lockedFacts[0].sessionId,parent)
 }
-for(const startSeq of [2,5]) {
+for(const [startSeq,checkpointSeq,restart] of [
+ [2,undefined,false],[5,undefined,true],[2,4,false],[2,5,true],
+] as const) {
  const h=inheritanceFixture(),{rows,child}=h,p='inherit-parent',c=child.id
  rows.branch.set(`${c}__meta`,{inheritanceState:'ready',inheritedFrom:p,inheritedAtSeedLength:4})
- rows.branch.set(`${p}__context-window`,{windowNumber:3,windowId:'parent-window',startSeq,throughSeq:8})
+ rows.branch.set(`${p}__context-window`,{windowNumber:3,windowId:'parent-window',startSeq,throughSeq:8,
+   ...(checkpointSeq===undefined?{}:{checkpointSeq})})
  rows.branch.set(`${p}__settings`,{contextWindowTokens:2000})
  rows.branch.set(`${p}__import-active`,{importId:'root-card'})
  for(const name of ['cards','worldbook','rules','opening'])rows[name].set(`${p}__spec`,{text:`full ${name}`})
@@ -1358,8 +1361,8 @@ for(const startSeq of [2,5]) {
  assert.deepEqual(rows.rolls.get(`${c}__log`).entries,[{atSeq:4,total:1}])
  assert.equal(rows.branch.get(`${c}__import-active`).sourceRecordSessionId,p)
  const window=rows.branch.get(`${c}__context-window`)
- assert.equal(window.startSeq,startSeq>=5?-1:startSeq)
- assert.equal(window.windowNumber,startSeq>=5?1:3)
+ assert.equal(window.startSeq,restart?-1:startSeq)
+ assert.equal(window.windowNumber,restart?1:3)
  assert.equal(window.throughSeq,4)
  assert.equal(rows.branch.get(`${c}__meta`).inheritedAtSeedLength,5,'wrong seed ready marker must replay')
  const grandchild={...child,id:`${c}-grandchild`,header: {parentSession:c}, inheritedEventCount: 5}
