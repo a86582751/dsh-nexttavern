@@ -93,6 +93,7 @@ export interface LoopContext {
 }
 type TaskHost = ReturnType<typeof createRoleplayTaskHost>
 export interface LoopDependencies {
+  nativeOwnerForSeq?(session:HostSession,seq:number):string
   ownsStoryMemoryCompletion?(sessionId:string):boolean
   storyEntryReader?:ContextStoryEntryReader
   projections?():readonly SessionMessageProjection[]

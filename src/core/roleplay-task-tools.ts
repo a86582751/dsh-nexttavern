@@ -1,10 +1,11 @@
 import type {ObjectJsonSchema} from '@deepseek-ai/dsh-tools'
+import type {NativeRequestMaterialPrepareInputV1} from 'dsh-nexttavern-native-agent-loop'
 import { keyOf, textOf } from './roleplay-data.js'
 import { recordsAtPrefix } from './roleplay-storage.js'
 import { adaptationTurns } from '../memory/memory-provenance.js'
 import { eventsOf, surfaceEntries } from './roleplay-context.js'
 import { taskPhaseMessage, withTavernLock } from './tavern-tasks.js'
-import { isSettingManagementCall, inlineTaskEnvelope } from './tavern-task-context.js'
+import { currentTurnManagesCard, inlineTaskEnvelope } from './tavern-task-context.js'
 import type { HostSession, HostAgent } from './roleplay-task-host-types.js'
 import type { TaskToolArguments, TaskToolExecution, TaskToolsDependencies, TaskReadArguments, TaskSubmitArguments } from './roleplay-task-tools-types.js'
 import type { CharacterInputSource } from './character-cluster-projection.js'
@@ -13,7 +14,7 @@ import type { ContextEvent } from './roleplay-context.js'
 import { queryCharacterPrivateView, type CharacterPrivateView } from '../memory/character-private-memory.js'
 import { isAgentLoopRequest, type GenerateOptions } from 'dsh-nexttavern-native-llm'
 
-const submissionValue='JSON 结果直接填入 result，不要再编码为字符串。文本结果传原文。'
+const submissionValue='必须调用此工具。JSON 结果直接填入 result，不要再编码为字符串。文本结果传原文。普通回复不会被提交。'
 const semanticTaskSubmitDescription='提交本次维护请求的结果。kind 使用任务中的种类。'+submissionValue+'任务标识由程序绑定，无需填写 id 或 generation。'
 export const semanticTaskSubmitParameters={type:'object',properties:{
   kind:{type:'string'},result:{},
@@ -26,13 +27,16 @@ export const legacyTaskSubmitParameters={type:'object',properties:{id:{type:'str
 
 type TaskIdentity=Readonly<{id:string;generation:string;kind:string}>
 type RequestMessage=GenerateOptions['messages'][number]
+function isInlinePhase(message:RequestMessage):message is RequestMessage & {
+  source:{stage?:string;reminder?:boolean;dispatchFingerprint?:string}
+} {
+  const source=message.source as unknown as {kind?:string;form?:string;schemaVersion?:number}
+  return source?.kind==='roleplay-tasks'&&source.form==='phase'&&source.schemaVersion===1
+}
 function inlinePhase(messages:readonly RequestMessage[],claimedIds?:ReadonlySet<unknown>) {
   for(let index=messages.length-1;index>=0;index--) {
-    const message=messages[index]!,source=message.source as unknown as
-      {kind?:string;form?:string;schemaVersion?:number}
-    if(source?.kind!=='roleplay-tasks'||source.form!=='phase'||source.schemaVersion!==1
-      ||claimedIds&&!claimedIds.has(message.id))continue
-    return message as RequestMessage & {source:{stage?:string}}
+    const message=messages[index]!
+    if(isInlinePhase(message)&&(!claimedIds||claimedIds.has(message.id)))return message
   }
 }
 
@@ -45,6 +49,35 @@ function inlineIdentities(phase:RequestMessage):readonly TaskIdentity[] {
   }catch{return []}
 }
 
+/** A reminder already requires the full unchanged input and a tool-free reply.
+ * Match its live claim to the preceding full phase. A second reminder, a retry
+ * without that claim or a new generation cannot borrow this dispatch. */
+export function firstSchemaSubmissionCorrection(native:NativeRequestMaterialPrepareInputV1) {
+  const supplement=native.admission.supplement
+  if(!native.boundModel?.namedToolChoice||supplement?.step!==native.step)return
+  const current=supplement.claims.at(-1)?.claim.messages,previous=supplement.claims.at(-2)?.claim.messages
+  if(current?.length!==1||previous?.length!==1)return
+  const phase=inlinePhase(current),prior=inlinePhase(previous)
+  if(phase?.source.stage!=='after-story'||!phase.source.reminder||prior?.source.stage!=='after-story'||prior.source.reminder
+    ||!phase.source.dispatchFingerprint||phase.source.dispatchFingerprint!==prior.source.dispatchFingerprint)return
+  const tasks=inlineIdentities(phase)
+  if(tasks.length!==1||tasks[0]!.kind!=='schema-maintenance')return
+  // An intervening checkpoint can remove the full phase. Require both
+  // messages and the actual plain answer on this selected request's tail.
+  const rows=native.selected.messages
+  let reminder=false,answered=false
+  for(let index=rows.length-1;index>=0;index--){
+    const row=rows[index]!
+    if(row.id===phase.id)reminder=true
+    else if(row.role==='assistant')answered=row.message.content.some(block=>block.type==='text'&&block.text.trim())
+    else if(row.role==='user'&&isInlinePhase(row.message)){
+      if(row.id===prior.id&&reminder&&answered&&native.finalAssembly.tools.some(tool=>tool.name==='rp_task_submit'))
+        return 'rp_task_submit'
+      return
+    }
+  }
+}
+
 function boundTaskTools(phase:RequestMessage & {source:{stage?:string}}) {
   const kinds=inlineIdentities(phase).map(task=>task.kind)
   // Native captures tools before pre-step. A manual save or a workflow
@@ -54,9 +87,15 @@ function boundTaskTools(phase:RequestMessage & {source:{stage?:string}}) {
   if(kinds.length>1&&phase.source.stage==='management')return
   if(!kinds.length||new Set(kinds).size!==kinds.length)return
   const kind={type:'string' as const,enum:kinds}
+  // The schema task accepts only an object. An untyped result left Chat
+  // models guessing whether to serialize it as text. Mixed jobs can also
+  // deliver plain text, so keep their general result contract.
+  const result=kinds.length===1&&kinds[0]==='schema-maintenance'
+    ?{type:'object' as const,description:'按任务要求填入含 schemaVersion 的结果对象。变量候选和选项均放在该对象内。'}
+    :{}
   return {
     submit:{description:semanticTaskSubmitDescription,parameters:{...semanticTaskSubmitParameters,
-      properties:{kind,result:{}}}},
+      properties:{kind,result}}},
     read:{description:taskReadDescription+' 按当前任务的 kind 读取。',parameters:{
       type:'object',properties:{kind,...pageParameters},required:['kind'],additionalProperties:false
     } satisfies ObjectJsonSchema},
@@ -306,11 +345,10 @@ export function registerTaskTools({
       assertClusterSource?.(session)
       assertSteeringAgent(agent)
       if(Number(agent.options?.subagentDepth)>0)throw new Error('角色不能递归创建集群')
-      const turn=Number(eventsOf(session).findLast(e=>e.type==='turn/start')?.data?.turn)
+      const events=eventsOf(session),turn=Number(events.findLast(e=>e.type==='turn/start')?.data?.turn)
       const snapshot=T.branch.get(keyOf(session.id,`task-snapshot-${turn}`))
       if(!snapshot||activeCardWorkflow(session))throw new Error('集群只用于正式剧情回合')
-      const imported=eventsOf(session).some(e=>e.type==='tool/call'&&e.data?.turn===turn&&(/^rp_source_/.test(e.data?.name??'')||['rp_card_import_begin','rp_card_import_finalize','rp_commit_card','rp_card_draft_check','rp_diagnose','rp_preset'].includes(e.data?.name??'')||isSettingManagementCall(e.data)))
-      if(imported||adaptationTurns(eventsOf(session)).has(turn))throw new Error('读卡、创作或管理回合不执行角色推演')
+      if(currentTurnManagesCard(session)||adaptationTurns(events).has(turn))throw new Error('读卡、创作或管理回合不执行角色推演')
       const roster=characterRoster(session),ids=[...new Set(args.character_ids??[])]
       if(ids.length>24||ids.some(id=>!roster.some(c=>c.id===id)))throw new Error('选角含未知人物，请刷新人物列表或先登记新重要人物')
       const planKey=keyOf(session.id,`cluster-plan-${turn}`)

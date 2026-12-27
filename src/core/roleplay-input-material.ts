@@ -81,6 +81,7 @@ export interface RoleplayInputMaterialBasisV1 {
   readonly anchoredInsertions?:NativeRequestMaterialTransformV1['anchoredInsertions']
   readonly messageTextProjections?:NativeRequestMaterialTransformV2['messageTextProjections']
   readonly messageProjection?:NativeRequestMaterialTransformV1['messageProjection']
+  readonly requestTool?:NativeRequestMaterialTransformV1['requestTool']
   readonly story?:NativeRequestMaterialTransformV1['story']
   readonly responseHooks?:NonNullable<NativeRequestMaterialOwnerV2['story']>
   /** Actual input owner and captured Source/state/settings/scope currency.
@@ -192,7 +193,7 @@ interface Ready {
   readonly checks:Pick<RoleplayInputMaterialBuildV1,'assertCurrent'|'assertSelected'|'release'>
   readonly renderedAuthorMaterial?:TavernRenderedAuthorMaterialV1
   readonly material:Pick<NativeRequestMaterialTransformV1,
-    'requiredSections'|'sections'|'insertions'|'anchoredInsertions'|'messageProjection'|'story'>
+    'requiredSections'|'sections'|'insertions'|'anchoredInsertions'|'messageProjection'|'requestTool'|'story'>
     &{readonly messageTextProjections?:NativeRequestMaterialTransformV2['messageTextProjections']}
     &{readonly finalTextProjection?:NativeMaterialFinalTextProjectionV1}
   readonly responseHooks?:RoleplayInputMaterialBuildV1['responseHooks']
@@ -239,6 +240,7 @@ function candidateTransform(row:MaterialCandidate):NativeRequestMaterialTransfor
     ...row.material.finalTextProjection?{finalTextProjection:row.material.finalTextProjection}:{},
     ...row.material.anchoredInsertions?{anchoredInsertions:row.material.anchoredInsertions}:{},
     ...row.material.messageProjection?{messageProjection:row.material.messageProjection}:{},
+    ...row.material.requestTool?{requestTool:row.material.requestTool}:{},
     ...row.material.story?{story:row.material.story}:{}}
 }
 function checkpointForPreview(candidate:PhaseACandidate,basis:NativeMaterialCandidateBasisV1,
@@ -451,7 +453,8 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
           sections:data.sections,insertions:data.insertions,
           ...data.anchoredInsertions?{anchoredInsertions:data.anchoredInsertions}:{},
           ...data.messageTextProjections?{messageTextProjections:data.messageTextProjections}:{},
-          ...data.messageProjection?{messageProjection:data.messageProjection}:{},...data.story?{story:data.story}:{}}))
+          ...data.messageProjection?{messageProjection:data.messageProjection}:{},
+          ...data.requestTool?{requestTool:data.requestTool}:{},...data.story?{story:data.story}:{}}))
         const basis={schemaVersion:1 as const,encoding:'core-input-material-record-v1' as const,
           authority:'consumer-data-only' as const,sessionId:scope.session.id,branchId:scope.session.id,
           preparation:scope.preparation,currency:scope.phaseA?.current().reference
@@ -684,6 +687,7 @@ export function createRoleplayInputMaterialOwnerV1(deps:RoleplayInputMaterialDep
           ...row.material.finalTextProjection?{finalTextProjection:row.material.finalTextProjection}:{},
           ...row.material.anchoredInsertions?{anchoredInsertions:row.material.anchoredInsertions}:{},
           ...row.material.messageProjection?{messageProjection:row.material.messageProjection}:{},
+          ...row.material.requestTool?{requestTool:row.material.requestTool}:{},
           ...row.material.story?{story:row.material.story}:{}}
         row.transformed={decisionSha256:nativeInputSha256(decision)}
         return decision

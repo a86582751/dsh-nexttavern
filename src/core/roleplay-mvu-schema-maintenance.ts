@@ -37,7 +37,7 @@ export interface MvuSchemaMaintenancePublishedMaterialV1 {
   /** The accepted first request was ordinary Story author material. */
   readonly firstStoryRequest?:true
   readonly authorGroups:readonly {readonly id:string;readonly text:string}[]
-  readonly finalLore:readonly unknown[]
+  readonly finalLore:MvuSchemaMaintenanceAnalysisMaterialV1['finalLore']
   readonly analysisSource?:MvuAnalysisSourceBasisV1
   readonly analysisPlayerInput?:MvuAnalysisPlayerInputV1
 }
@@ -79,7 +79,7 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
   const jobs=new Map<string,MvuSchemaMaintenanceJob>()
   const firstStoryMaterials=new WeakMap<RoleplaySchemaStoryExecutionOwnerV1['session'],MvuSchemaMaintenanceBasisV1>()
   function continuationAuthorMaterial(scope:RoleplayInputMaterialScopeV1):TavernSourceMaterialPublicationV1|undefined {
-    if(scope.stepToken.kind!=='maintenance'||scope.step!==2)return
+    if(scope.stepToken.kind!=='maintenance')return
     const known=firstStoryMaterials.get(scope.session)
     if(!known||known.turn!==scope.turn||!same(known.currency,scope.currency))return
     // The live binder proved the current Work. The accepted Story publication
@@ -202,7 +202,10 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
   }
   function proposalPrompt({base,body,analysis}:Awaited<ReturnType<typeof captureBasis>>,
     material:MvuSchemaMaintenancePublishedMaterialV1,requiresProposal:boolean) {
-    const context={authorGroups:material.authorGroups,finalLore:analysis?.finalLore??material.finalLore,
+    // The published plan already owns the digests. The model needs the
+    // ordered identities and rendered text, including authored whitespace.
+    const finalLore=(analysis?.finalLore??material.finalLore).map(({entryId,text})=>({entryId,text}))
+    const context={authorGroups:material.authorGroups,finalLore,
       currentValues:base.values,...analysis?.playerInput!==undefined?{playerInput:analysis.playerInput}:{},
       completedStory:analysis?mvuAnalysisStoryText(body.narrative):body.narrative}
     const contract=!requiresProposal

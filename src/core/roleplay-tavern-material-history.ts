@@ -814,6 +814,14 @@ export const captureRoleplayTavernMaterialHistoryV1=(deps:TavernMaterialHistoryD
 /** Registry folds committed effects and Reader regex without owning request bodies. */
 export const captureRoleplayTavernRegistryHistoryV1=(deps:TavernMaterialHistoryDependenciesV1)=>
   captureMaterialHistory(deps,false,registryMaterialView)
+/** Maintenance needs the previous publication only. The checked Registry
+ * already owns its order, references and lifetime. Expand just that row. */
+export function captureLatestTavernMaterialV1(deps:TavernMaterialHistoryDependenciesV1) {
+  const catalog=captureRoleplayTavernRegistryHistoryV1(deps),sequence=catalog.publicationSequence,
+    last=sequence.at(sequence.length-1),previous=last?fullMaterialPublication(deps,last):undefined,
+    snapshot=previous&&fullSnapshotReads.get(previous)
+  return {previous,assertCurrent(){catalog.assertCurrent();snapshot?.assertCurrent()}}
+}
 /** Complete factual catalog at a real cut. This is used by Source freeze;
  * current request injection consumers always use the separate own catalog. */
 export const captureRoleplayTavernMaterialPrefixV1=(deps:TavernMaterialHistoryDependenciesV1)=>

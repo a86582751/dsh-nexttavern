@@ -14,6 +14,7 @@ import type {MvuSchemaNumericalSnapshotV2,MvuSchemaStoryCanonical} from './rolep
 import type {TaskJob,TaskRoute,TaskSelection} from './tavern-task-types.js'
 import type {TavernSourceMaterialPublicationV1} from './roleplay-tavern-source-inheritance-types.js'
 import type {DecisionOption} from './roleplay-decision-types.js'
+import type {TavernNativeFinalLoreTextV1} from './roleplay-tavern-layout.js'
 
 export interface MvuSchemaMaintenanceAdmissionV1 {
   readonly schemaVersion:1
@@ -31,7 +32,7 @@ export interface MvuSchemaMaintenanceAnalysisMaterialV1 {
   readonly sourceSha256:string
   readonly evaluationInputSha256:string
   readonly evaluationPlanSha256:string
-  readonly finalLore:readonly unknown[]
+  readonly finalLore:readonly TavernNativeFinalLoreTextV1[]
   readonly playerInput?:string
 }
 export interface MvuSchemaMaintenanceBasisV1 {

@@ -10,6 +10,7 @@ import {recordSha256,sha256,textOf} from './roleplay-data.js'
 import {recordsAtPrefix} from './roleplay-storage.js'
 import type {RoleplayInputSourceDataWindowV1} from './roleplay-input-preparation.js'
 import {createStableRoleplayFence} from './roleplay-context.js'
+import {firstSchemaSubmissionCorrection} from './roleplay-task-tools.js'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
 import {captureRoleplayTavernPromptSourceDataV1,captureTavernAuthorMetadataV1,captureTavernEjsCurrentCharacterV1}
   from './roleplay-tavern-prompt-source.js'
@@ -25,7 +26,7 @@ import {captureTavernCanonicalChatClockV2} from './roleplay-tavern-chat-clock.js
 import type {TavernCanonicalChatClockCaptureV1,TavernCanonicalChatClockCaptureV2} from './roleplay-tavern-chat-clock.js'
 import type {AuthorMessageViewV1} from './roleplay-author-message-capture.js'
 import type {AuthorChatNamespaceV3} from './roleplay-author-chat-state-types.js'
-import {captureRoleplayTavernMaterialHistoryV1,isTavernHistoryTextOnlyMaterialV1,
+import {captureLatestTavernMaterialV1,captureRoleplayTavernMaterialHistoryV1,isTavernHistoryTextOnlyMaterialV1,
   tavernMaterialPublicationRefV1} from './roleplay-tavern-material-history.js'
 import {createRoleplayTavernInjectionRegistryV1,createTavernNativeInjectionConsumptionV1,
   releaseTavernNativeInjectionConsumptionV1,TAVERN_NATIVE_FILTER_RECAPTURE,TAVERN_NATIVE_FILTER_SOURCE_SUCCESSOR}
@@ -422,6 +423,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
   const openingGenerations=new WeakMap<RoleplayOpeningMaterialScopeV1['owner'],Map<number,TavernGenerationMemo>>()
   const prepareHistoryText=async(native:NativeRequestMaterialPrepareInputV1,scope:RoleplayInputMaterialScopeV1)
     :Promise<RoleplayInputMaterialBuildResultV1>=>{
+    const requestTool=scope.stepToken.kind==='maintenance'?firstSchemaSubmissionCorrection(native):undefined
     const read=deps.inputState.captureInput({session:scope.session,signal:scope.signal,
       assertOwnerFactsCurrent:scope.assertOwnerFactsCurrent,outputRows:scope.outputRows},
     ()=>{
@@ -442,15 +444,14 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
           return textEdits.length?[{target:{id:row.id,role:'assistant' as const,messageSha256:row.messageSha256},
             textEdits,projectionSha256:nativeInputSha256(projectNativeMessageTextV2(row.message,textEdits))}]:[]
         }):[]
-      // When all selected text already matches its settled body, Native
-      // publishes no projection record and needs no author-material reference.
-      if(!messageTextProjections.length)return {storyText,messageTextProjections}
+      // A tool-only correction also publishes a material. Forward the Story
+      // reference so subsequent steps keep the same accepted author input.
+      if(!messageTextProjections.length&&!requestTool)return {storyText,messageTextProjections}
       const continuationMaterial=deps.continuationAuthorMaterial?.(scope)
       if(continuationMaterial)return {storyText,messageTextProjections,authorMaterial:continuationMaterial}
-      const history=captureRoleplayTavernMaterialHistoryV1({sessionId:scope.session.id,table:deps.branch,inputState:deps.inputState,
+      const history=captureLatestTavernMaterialV1({sessionId:scope.session.id,table:deps.branch,inputState:deps.inputState,
         session:scope.session,events:()=>scope.session.snapshotEvents(),projections:deps.projections,
-        assertOwnerCurrent:scope.assertOwnerFactsCurrent}),sequence=history.publicationSequence,
-        previous=sequence?.at(sequence.length-1)??history.publications.at(-1)
+        assertOwnerCurrent:scope.assertOwnerFactsCurrent}),{previous}=history
       // The exact prior material in this input owns the author contribution.
       // A further history-only step forwards that same real reference in O(1).
       const currency=previous?.snapshot.encoding==='core-input-material-record-v1'?previous.snapshot.currency:undefined,
@@ -463,21 +464,23 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
       return {storyText,messageTextProjections,history,authorMaterial}
     }),{storyText,messageTextProjections}=read.data
     try {
-      if(!messageTextProjections.length) {
+      if(!messageTextProjections.length&&!requestTool) {
         read.release()
         return {kind:'outside-declared-domain',reason:'NO_SETTLED_STORY_TEXT_PROJECTION'}
       }
       // Maintenance and its return-to-Story step must see the same accepted
       // history. They do not rerun author programs or publish prompt effects.
       // Native owns these per-request text edits, budgeting and cold replay.
-      return {kind:'prepared-data',requiredSections:[],sections:[],insertions:[],messageTextProjections,
+      return {kind:'prepared-data',requiredSections:[],sections:[],insertions:[],
+        ...messageTextProjections.length?{messageTextProjections}:{},
+        ...requestTool?{requestTool}:{},
         snapshot:{schemaVersion:1,encoding:'native-settled-story-text-capture-v1',authority:'consumer-data-only',
           initialNativeSelected:native.selectedCaptureV2??native.selected,
           ...read.data.authorMaterial?{authorMaterial:read.data.authorMaterial}:{}},
         plan:{schemaVersion:1,encoding:'native-settled-story-text-plan-v1',
           policy:'accepted-canonical-story-text-only-v1'},
         assertCurrent(){read.assertCurrent();read.data.history?.assertCurrent()
-          if(!storyText!.current())fail('INPUT_MATERIAL_STORY_TEXT_CHANGED')},
+          if(storyText&&!storyText.current())fail('INPUT_MATERIAL_STORY_TEXT_CHANGED')},
         assertSelected(selected,firstAttempt){
           if(selected===native.selected) {
             if(!firstAttempt)fail('INPUT_MATERIAL_INITIAL_SELECTION_CHANGED')
