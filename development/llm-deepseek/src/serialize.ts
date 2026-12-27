@@ -48,7 +48,7 @@ function assistant(message: Extract<RequestMessage, { role: 'assistant' }>, mode
  * `tool_addition` and `tool_removal` references to the declared tool.
  * @param options - provider-neutral request.
  * @param connection - validated defaults and thinking policy.
- * @param history - image-projected history with complete system snapshots; durable messages remain unchanged.
+ * @param history - projected history with native system snapshots and positioned request-only text.
  * @param images - request versions for retained images.
  * @param access - execution-world paths for image descriptions.
  * @param onReplayDegrade - diagnostic for discarded native replay metadata.
@@ -80,28 +80,29 @@ export function serialize(
   })
   const messages: WireMessage[] = []
   let historySystem: string | undefined
-  let activeSystem: string | undefined
-  let materialSystem=''
   const adjacentMaterial: string[] = []
-  const systemSnapshot=()=>[options.system,activeSystem,materialSystem].filter(Boolean).join('\n\n')
   const systemUpdates: WireMessage[] = []
+  let afterInput = false
   // Harness admits system updates before user input. Messages places the same
   // update after that user/tool-result turn and before the next assistant.
   const flushSystemUpdates = () => {
     if (systemUpdates.length === 0) return
-    if (messages.at(-1)?.role !== 'user') return unsupported('system update without a preceding user or tool-result turn')
+    // Other instructions at this boundary do not consume the user turn.
+    if (!afterInput) return unsupported('system update without a preceding user or tool-result turn')
     messages.push(...systemUpdates.splice(0))
   }
   const flushAdjacentMaterial = () => {
     flushSystemUpdates()
-    // An in-history update is a full prompt. Adjacent injections occupy one
-    // boundary, so replay only their combined snapshot at that boundary.
+    // Request-only instructions are positioned text, not a new resident
+    // system snapshot. Neighbours share a boundary, earlier groups do not.
     const text = adjacentMaterial.join('\n\n')
-    materialSystem = materialSystem ? `${materialSystem}\n\n${text}` : text
-    messages.push({ role: 'system', content: [{ type: 'text', text: systemSnapshot() }] })
+    messages.push({ role: 'system', content: [{ type: 'text', text }] })
     adjacentMaterial.length = 0
   }
   for (const message of history) {
+    // Final author transforms can erase a request-only text row. It no
+    // longer separates two instructions or advances the conversation.
+    if (message.source?.kind === 'request-material' && message.content[0]?.type === 'text' && !message.content[0].text) continue
     if (adjacentMaterial.length > 0 && (message.role !== 'system' || message.source?.kind !== 'request-material')) {
       flushAdjacentMaterial()
     }
@@ -125,17 +126,12 @@ export function serialize(
       if (texts.length !== message.content.length) return unsupported('non-text system message')
       const text = texts.flatMap(block => block.type === 'text' ? [block.text] : []).join('')
       if (message.source?.kind === 'request-material') {
-        if (inHistory) adjacentMaterial.push(text)
-        else {
-          flushSystemUpdates()
-          messages.push({ role: 'system', content: [{ type: 'text', text }] })
-        }
+        adjacentMaterial.push(text)
         continue
       }
-      activeSystem=text
       if (inHistory && messages.length > 0) {
         if (text.length === 0) return unsupported('empty in-history system update')
-        systemUpdates.push({ role: 'system', content: [{ type: 'text', text:materialSystem.length?systemSnapshot():text }] })
+        systemUpdates.push({ role: 'system', content: [{ type: 'text', text }] })
       } else {
         historySystem = text
       }
@@ -150,6 +146,7 @@ export function serialize(
         : message.content.flatMap((block): WireBlock[] => input([block]))
     if (message.role === 'user' && content.length === 0) continue
     const wireRole = message.role === 'tool' ? 'user' : message.role
+    afterInput = wireRole === 'user'
     const previous = messages.at(-1)
     if (previous?.role === wireRole) previous.content.push(...content)
     else messages.push({ role: wireRole, content })

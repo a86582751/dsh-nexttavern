@@ -33,9 +33,9 @@ export interface DeepSeekCatalogModel {
   /** Encoded-byte target for one deterministic request preview; the smallest quality-ladder output is used when no quality fits. */
   imageTargetBytes?: number
   /**
-   * `'in-history'` declares that the endpoint reads the latest `system`
-   * message at any position of the conversation as the complete effective
-   * system prompt; omission means only a leading system message is read.
+   * `'in-history'` lets Harness send its full updated system instructions
+   * in the conversation. Otherwise it supplies a single leading snapshot.
+   * Request-only text has an independent role and position contract.
    */
   systemPromptUpdate?: SystemPromptUpdate
   /**
