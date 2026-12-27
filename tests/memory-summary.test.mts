@@ -11,7 +11,8 @@ for (const sample of fixture.cases) {
   const signal = new AbortController().signal
   const execute = createMemorySummarizer({ get: () => ({ nativeTask: async spec => {
     calls++
-    const { validate, onResult, signal: forwarded, sourceSeqs, ...rest } = spec
+    const { validate, onResult, signal: forwarded, sourceSeqs, retryCompaction, ...rest } = spec
+    assert.equal(retryCompaction, undefined, 'ordinary notes must not request a compaction retry')
     assert.deepEqual(sourceSeqs, sample.input.background ? sample.input.sourceSeqs : undefined,
       'only background notes bind their task to this exact evidence batch')
     const request = { ...rest, signalForwarded: forwarded === signal }
@@ -61,6 +62,15 @@ for (const response of invalid) {
   assert.equal(calls, 1, 'a refused native result cannot trigger an automatic paid retry')
 }
 const normal = fixture.cases[0]
+for (const retryCompaction of [true, 'failed-archive-task']) {
+  const compact = createMemorySummarizer({ get: () => ({ nativeTask: async spec => {
+    assert.equal(spec.taskStage, 'compaction')
+    assert.equal(spec.retryCompaction, retryCompaction, 'a named retry must reach the original task')
+    return spec.validate(normal.response)
+  } }) })
+  const result = await compact({ ...normal.input, taskStage: 'compaction', retryCompaction })
+  assert.equal(result.text, normal.response)
+}
 for (const response of [42, {}, undefined, 'incomplete summary']) {
   await assert.rejects(createMemorySummarizer({ get: () => ({ nativeTask: async spec => spec.validate(response) }) })(normal.input), /记忆摘要/)
 }
