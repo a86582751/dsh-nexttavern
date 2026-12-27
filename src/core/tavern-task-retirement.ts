@@ -394,6 +394,26 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
         for(const start of phases) {
             const owner=owners.get(start);
             if(owner===undefined||owner>=currentTurn||!ended.has(owner))continue;
+            const instruction=lookup.get(start)?.data,phase=instruction?.source
+            // Only the leading phase can be a user node in an inline span.
+            // A plain management instruction (including public rc.2) lasts
+            // one turn. Keep the player's exchange and every workflow wake.
+            let tasks:unknown
+            try {
+                const text=(instruction?.content as readonly TaskBlock[] | undefined ?? [])
+                    .filter(block=>block.type==='text').map(block=>block.text??'').join('\n')
+                tasks=inlineTaskEnvelope(text)
+            } catch {continue}
+            if (tasks===null) {
+                if (phase?.stage!=='management'||phase.jobId||phase.jobKind||phase.instructionHash)continue
+                session.append('user/message', {
+                    id: randomUUID(), role: 'user', content: [],
+                    source: {kind: 'roleplay-tasks', form: 'maintenance-receipt', schemaVersion: 1,
+                        sessionId: session.id, sourceTurn: owner, sourcePhaseSeq: start},
+                }, {surfaceOp: {op: 'replace', startSeq: start, endSeq: start}, sourceEventSeqs: [start]})
+                retired++
+                continue
+            }
             // A new tool step can publish host metadata between the dispatch
             // and the response. Keep it on the surface, outside replaced spans.
             const spans:number[][]=[[start]];
@@ -443,17 +463,6 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                             break;
                         }
                     }
-                    const text = (e.data?.content as readonly TaskBlock[] | undefined ?? []).filter(b => b.type === 'text').map(b => b.text ?? '').join('\n');
-                    let tasks: unknown;
-                    try {
-                        tasks = inlineTaskEnvelope(text);
-                    }
-                    catch {
-                        valid = false;
-                        break;
-                    }
-                    if (tasks === null)
-                        continue;
                     const ownerId = inherited ? inheritedOwnerForSeq?.(seq) : session.id;
                     if (!ownerId || !Array.isArray(tasks) || !tasks.length) {
                         valid = false;

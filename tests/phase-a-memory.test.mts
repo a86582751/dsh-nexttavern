@@ -229,6 +229,38 @@ const anchor=(messages,form)=>messages.find(m=>m.source?.kind==='roleplay-contex
   assert.equal(anchor(afterWindow,'director-notes').source.mode,'full','a retained reference cannot outlive the full anchor it names')
  } finally {h.dispose()}
 }
+// Compaction can insert a new checkpoint ahead of a surviving full note.
+// Its literal prefix replaces the duplicate, while a different summary cannot.
+for (const aligned of [true,false]) {
+  const h=await harness(()=>{throw Error('unexpected recall')})
+  try {
+    const prefix='船长把密信交给沈青。'.repeat(100)
+    const notes={generationId:'unchanged-version',text:prefix+'约定在次日黎明重逢。',
+      validated:true,sourceSeqs:[1],sourceKeys:['1:note']}
+    h.services.set('compaction',{directorNotes:()=>notes})
+    const first=h.begin(1)
+    const full=anchor(await h.prepare(1),'director-notes')
+    const stored=h.append('user/message',full,'append')
+    h.append('turn/end',{turn:1,reason:{kind:'completed'}})
+    const compact=h.session.append('user/message',{role:'user',id:'archive',
+      source:{kind:'compact-checkpoint',compactionId:'short'},
+      content:[...text('<compacted-summary>'),...text(aligned?prefix:'不同的归档。'),...text('</compacted-summary>')]},
+      {surfaceOp:{op:'replace',startSeq:first.seq,endSeq:first.seq},sourceEventSeqs:[first.seq]})
+    h.begin(2)
+    const rebased=anchor(await h.prepare(2),'director-notes')
+    assert.equal(rebased.source.mode,aligned?'checkpoint':'full')
+    assert.ok(rebased.content[0].text.includes('约定在次日黎明重逢。'))
+    assert.equal(rebased.content[0].text.includes(prefix),!aligned)
+    assert.ok(h.session.surface.nodes.includes(compact.seq))
+    assert.ok(!h.session.surface.nodes.includes(stored.seq))
+    assert.ok(h.session.events[stored.seq].data.content[0].text.includes(prefix),'the old note remains in the audit log')
+    h.append('user/message',rebased,'append')
+    h.append('turn/end',{turn:2,reason:{kind:'completed'}})
+    h.begin(3)
+    assert.equal(anchor(await h.prepare(3),'director-notes').source.mode,'reference')
+    assert.equal(h.calls.length,0)
+  } finally {h.dispose()}
+}
 // A parent branch's visible full anchor is never eligible for a child branch.
 {
  const h=await harness(()=>{throw new Error('no recall worker')})
@@ -295,6 +327,21 @@ for (const mutate of [false,true]) {
    assert.equal(checkpoint.data.source.schemaVersion,1)
    assert.match(hiddenText(messages),/NEW_CHECKPOINT_NOTES/)
    assert.doesNotMatch(hiddenText(messages),/OLD_CHECKPOINT_NOTES/)
+   // Prior notices sit behind turn markers and a Native tool registry.
+   for (let turn=3;turn<=7;turn++) {
+    const body=h.append('assistant/message',{turn,message:{id:`a${turn}`,content:text(`第${turn}轮`+'连续正文。'.repeat(300))}},'append')
+    const phase=(stage:string,line:string)=>h.append('user/message',{
+      source:{kind:'roleplay-tasks',form:'phase',stage,turn,storySeq:body.seq},content:text(line)},'append')
+    phase('after-story','【正文已保存】')
+    h.append('turn/end',{turn,reason:{kind:'completed'}})
+    h.append('developer/message',{message:{source:{kind:'tool-registry'},content:[]}},'append')
+    phase('story','【玩家回合】')
+    h.begin(turn+1)
+    await h.prepare(turn+1)
+    const surface=h.session.surface.nodes.map(seq=>h.session.events[seq])
+    assert.equal(surface.filter(e=>e.data?.source?.kind==='roleplay-context-window').length,1)
+    assert.ok(surface.includes(body),'a rollover preserves the latest complete reply')
+   }
   }
  } finally {h.dispose()}
 }

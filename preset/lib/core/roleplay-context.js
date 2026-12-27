@@ -227,13 +227,21 @@ export function visibleDirectorNotes(events, branchId) {
         const source = event.type === 'user/message' ? event.data?.source : undefined;
         if (source?.kind === 'compact-checkpoint') {
             checkpoint = event;
+            if (parts.length && parts[0].seq < event.seq)
+                parts.length = 0;
             continue;
         }
         if (source?.kind !== 'roleplay-context' || source.form !== 'director-notes'
             || source.branchId !== branchId || source.schemaVersion !== 1)
             continue;
-        if (source.mode === 'full')
+        if (source.mode === 'full') {
             parts.length = 0;
+            // A newer archive can replace an earlier surface span while this
+            // complete note survives farther down the surface. Rebase once so
+            // preparation can reuse the literal prefix or issue a fresh full note.
+            if (checkpoint && checkpoint.seq > event.seq)
+                continue;
+        }
         else if (source.mode === 'checkpoint') {
             parts.length = 0;
             if (!checkpoint || source.notesCheckpointSeq !== checkpoint.seq)
@@ -614,18 +622,41 @@ export function retainRoleplayWindowContinuity(session, messages, budgetTokens) 
     }
     return selected;
 }
-/** Include only contiguous old-window roleplay anchors immediately before the
- * first evicted player/body node; cards and user facts remain untouched. */
+/** Collapse preceding window notices only across the spent story delimiters
+ * between them. A real interaction, open maintenance prompt or author message
+ * is a boundary. Native retains tool definitions in the append-only log. */
 export function roleplayWindowCutStartIndex(surface, storyStartIndex) {
-    let index = Math.max(0, Number(storyStartIndex) || 0);
-    while (index > 0) {
-        const event = surface[index - 1];
-        const source = event?.type === 'user/message' ? event.data?.source : null;
-        if (source?.kind !== 'roleplay-context')
+    let start = Math.max(0, Number(storyStartIndex) || 0);
+    while (start > 0) {
+        const event = surface[start - 1];
+        if (event?.type !== 'user/message' || event.data?.source?.kind !== 'roleplay-context')
             break;
-        index -= 1;
+        start--;
     }
-    return index;
+    for (let i = start - 1; i >= 0; i--) {
+        const event = surface[i];
+        if (event.type === 'developer/message' && event.data?.message?.source?.kind === 'tool-registry')
+            continue;
+        if (event.type !== 'user/message')
+            break;
+        const source = event.data?.source;
+        if (source?.kind === 'roleplay-context-window') {
+            start = i;
+            continue;
+        }
+        if (source?.kind === 'roleplay-context')
+            continue;
+        if (source?.kind !== 'roleplay-tasks')
+            break;
+        if (source.form === 'phase' && (source.stage === 'story'
+            || source.stage === 'after-story' && typeof source.storySeq === 'number'))
+            continue;
+        if ((source.form === 'maintenance-receipt' || source.form === 'read-evidence-receipt')
+            && event.data?.content?.length === 0)
+            continue;
+        break;
+    }
+    return start;
 }
 /** 指定 seq 集合的表面原文（供记忆引擎压缩时取文）。 */
 export function surfaceTextForSeqs(session, seqs) {
