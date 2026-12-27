@@ -112,13 +112,14 @@ function supportsRequestMaterialText(profile:ResolvedPiAiProviderProfile,model:M
 
 /** Reflect the typed stream mappings below, including API-level rejections.
  * Custom routes may override an API's defaults in their model compat flags. */
-async function requestSampling(model:Model<Api>):Promise<RequestSamplingCapabilityV1> {
+async function requestSampling(profile:ResolvedPiAiProviderProfile,model:Model<Api>):Promise<RequestSamplingCapabilityV1> {
   switch(model.api){
     case 'openai-completions':{
-      const {supportsCompletionsPenaltiesV1}=await import('dsh-nexttavern-pi-ai/api/openai-completions')
+      const {completionsSamplingSupportV1}=await import('dsh-nexttavern-pi-ai/api/openai-completions')
+      const support=completionsSamplingSupportV1(model as Model<'openai-completions'>)
       return {schemaVersion:1,unsupported:['topK'],
-        ...supportsCompletionsPenaltiesV1(model as Model<'openai-completions'>)
-          ?{}:{ignored:['frequencyPenalty','presencePenalty'] as const}}
+        ...support.namedToolWhenOff&&profile.requestMaterialSerialization===undefined?{namedToolWhenOff:true}:{},
+        ...support.penalties?{}:{ignored:['frequencyPenalty','presencePenalty'] as const}}
     }
     case 'openai-responses':return {schemaVersion:1,unsupported:['topK','frequencyPenalty','presencePenalty','stop']}
     case 'anthropic-messages':return {schemaVersion:1,unsupported:['frequencyPenalty','presencePenalty','stop']}
@@ -542,7 +543,7 @@ export class PiAiAdapter extends LlmAdapter {
       inputModalities: [...resolvedModel.input],
       context: { contextWindow: resolvedModel.contextWindow },
       // Catalog enumeration does not need the SDK's sampling compatibility resolution.
-      ...preparing?{requestSampling:await requestSampling(resolvedModel)}:{},
+      ...preparing?{requestSampling:await requestSampling(profile,resolvedModel)}:{},
       requestMaterialText:{schemaVersion:1,
         user:materialText?'role-and-position':'unsupported',
         assistant:materialText?'role-and-position':'unsupported',

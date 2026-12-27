@@ -505,6 +505,8 @@ export interface RequestSamplingCapabilityV1 {
   readonly schemaVersion:1
   readonly unsupported:readonly (RequestSamplingFieldV1|'stop')[]
   readonly ignored?:readonly RequestSamplingFieldV1[]
+  /** Effective effort must be explicitly off on this prepared route. */
+  readonly namedToolWhenOff?:true
 }
 /** Model policy is not part of the provider-neutral sampling payload. */
 export interface RequestLocalModelPolicyV1 {

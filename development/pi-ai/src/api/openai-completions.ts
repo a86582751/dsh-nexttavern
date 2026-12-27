@@ -215,6 +215,16 @@ type PreparedCompletionInput = {
 	| { kind: "ordered-v2"; serialization: OrderedCompletionsSerializationV2 }
 );
 
+function isDeepSeekChatEndpoint(baseUrl: string): boolean {
+	try {
+		const endpoint = new URL(baseUrl);
+		return endpoint.origin === "https://api.deepseek.com" && !endpoint.username && !endpoint.password
+			&& !endpoint.search && !endpoint.hash && ["", "/v1"].includes(endpoint.pathname.replace(/\/$/, ""));
+	} catch {
+		return false;
+	}
+}
+
 function assertOrderedModelDomain(
 	model: Model<"openai-completions">,
 	compat: ResolvedOpenAICompletionsCompat,
@@ -233,11 +243,7 @@ function assertOrderedModelDomain(
 			reject("$/model/compat", "ordered v1 requires explicit role/bridge/thinking flags false");
 		}
 	} else {
-		let endpoint: URL;
-		try { endpoint = new URL(model.baseUrl); }
-		catch { return reject("$/model/baseUrl", "ordered v2 requires the official DeepSeek completions endpoint"); }
-		if (endpoint.origin !== "https://api.deepseek.com" || endpoint.username || endpoint.password
-			|| endpoint.search || endpoint.hash || !["", "/v1"].includes(endpoint.pathname.replace(/\/$/, ""))) {
+		if (!isDeepSeekChatEndpoint(model.baseUrl)) {
 			reject("$/model/baseUrl", "ordered v2 requires the official DeepSeek completions endpoint");
 		}
 		if (model.api !== "openai-completions" || model.reasoning !== true || model.provider === "github-copilot") {
@@ -1911,15 +1917,21 @@ function detectCompat(model: Model<"openai-completions">): ResolvedOpenAIComplet
 	};
 }
 
-/**
- * Get resolved compatibility settings for a model.
- * Auto-detects from provider/URL then overrides with explicit model.compat.
- */
-/** Use the same normalized compatibility flags as the request serializer. */
-export function supportsCompletionsPenaltiesV1(model: Model<"openai-completions">): boolean {
-	return getCompat(model).thinkingFormat !== "deepseek";
+/** Match the serializer's explicit thinking.disabled path. A missing effort on
+ * an ordinary compatible model does not prove that the server disables it. */
+export function completionsSamplingSupportV1(model: Model<"openai-completions">) {
+	const deepSeek = getCompat(model).thinkingFormat === "deepseek";
+	const namedToolWhenOff = deepSeek && model.reasoning && model.thinkingLevelMap?.off !== null
+		&& isDeepSeekChatEndpoint(model.baseUrl)
+		&& model.samplingParams === undefined && model.samplingParamsByThinkingLevel === undefined;
+	return { penalties: !deepSeek, namedToolWhenOff };
 }
 
+export function supportsCompletionsPenaltiesV1(model: Model<"openai-completions">): boolean {
+	return completionsSamplingSupportV1(model).penalties;
+}
+
+/** Auto-detect from provider/URL, then apply the model's explicit compatibility overrides. */
 function getCompat(model: Model<"openai-completions">): ResolvedOpenAICompletionsCompat {
 	const detected = detectCompat(model);
 	if (!model.compat) return detected;

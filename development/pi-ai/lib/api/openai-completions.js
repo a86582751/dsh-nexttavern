@@ -68,6 +68,16 @@ function isToolCallBlock(block) {
 function isImageContentBlock(block) {
     return block.type === "image";
 }
+function isDeepSeekChatEndpoint(baseUrl) {
+    try {
+        const endpoint = new URL(baseUrl);
+        return endpoint.origin === "https://api.deepseek.com" && !endpoint.username && !endpoint.password
+            && !endpoint.search && !endpoint.hash && ["", "/v1"].includes(endpoint.pathname.replace(/\/$/, ""));
+    }
+    catch {
+        return false;
+    }
+}
 function assertOrderedModelDomain(model, compat, version = 1) {
     function reject(path, reason) {
         throw new OrderedCompletionsInputError(path, reason);
@@ -83,15 +93,7 @@ function assertOrderedModelDomain(model, compat, version = 1) {
         }
     }
     else {
-        let endpoint;
-        try {
-            endpoint = new URL(model.baseUrl);
-        }
-        catch {
-            return reject("$/model/baseUrl", "ordered v2 requires the official DeepSeek completions endpoint");
-        }
-        if (endpoint.origin !== "https://api.deepseek.com" || endpoint.username || endpoint.password
-            || endpoint.search || endpoint.hash || !["", "/v1"].includes(endpoint.pathname.replace(/\/$/, ""))) {
+        if (!isDeepSeekChatEndpoint(model.baseUrl)) {
             reject("$/model/baseUrl", "ordered v2 requires the official DeepSeek completions endpoint");
         }
         if (model.api !== "openai-completions" || model.reasoning !== true || model.provider === "github-copilot") {
@@ -1476,14 +1478,19 @@ function detectCompat(model) {
             isAntLing),
     };
 }
-/**
- * Get resolved compatibility settings for a model.
- * Auto-detects from provider/URL then overrides with explicit model.compat.
- */
-/** Use the same normalized compatibility flags as the request serializer. */
-export function supportsCompletionsPenaltiesV1(model) {
-    return getCompat(model).thinkingFormat !== "deepseek";
+/** Match the serializer's explicit thinking.disabled path. A missing effort on
+ * an ordinary compatible model does not prove that the server disables it. */
+export function completionsSamplingSupportV1(model) {
+    const deepSeek = getCompat(model).thinkingFormat === "deepseek";
+    const namedToolWhenOff = deepSeek && model.reasoning && model.thinkingLevelMap?.off !== null
+        && isDeepSeekChatEndpoint(model.baseUrl)
+        && model.samplingParams === undefined && model.samplingParamsByThinkingLevel === undefined;
+    return { penalties: !deepSeek, namedToolWhenOff };
 }
+export function supportsCompletionsPenaltiesV1(model) {
+    return completionsSamplingSupportV1(model).penalties;
+}
+/** Auto-detect from provider/URL, then apply the model's explicit compatibility overrides. */
 function getCompat(model) {
     const detected = detectCompat(model);
     if (!model.compat)
