@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url'
 import { LOCAL_MODELS, localTokenBudget, type LocalTextRange } from './memory-local-catalog.js'
 import { localRuntime } from './memory-local-runtime.js'
 import { onlineEmbedding, onlineEmbeddingProfile, validateVectors } from './memory-embedding-api.js'
-import type { WorkerRequest, EmbeddingProvider, EmbeddingCall, VectorSource, WorldbookVectorSourceV1 } from './memory-retrieval-types.js'
+import type {
+  WorkerControl, WorkerRequest, EmbeddingProvider, EmbeddingCall, VectorSource, VectorReadRow, StoryChunks, WorldbookVectorSourceV1
+} from './memory-retrieval-types.js'
 
 const home = resolve(process.argv[2]!); mkdirSync(home, {recursive: true, mode: 0o700})
 const db = new DatabaseSync(join(home, 'vectors.sqlite'))
@@ -30,9 +32,20 @@ if(db.prepare('SELECT 1 FROM conversation_scope WHERE version<>1 LIMIT 1').get()
 db.exec('CREATE TABLE IF NOT EXISTS local_chunk_plans(workspace TEXT,space TEXT,session TEXT,rowid TEXT,version INTEGER,sourceHash TEXT,ranges TEXT,error TEXT,PRIMARY KEY(workspace,space,session,rowid))')
 if(db.prepare('SELECT 1 FROM local_chunk_plans WHERE version<>1 LIMIT 1').get())throw Error('Unsupported local chunk plan schema')
 db.exec('CREATE INDEX IF NOT EXISTS local_chunk_plan_content ON local_chunk_plans(workspace,space,sourceHash) WHERE error IS NULL')
+// Sync replaces a single row and the dispatcher polls queued jobs, even
+// when thousands of other rows in the same conversation are already done.
+db.exec(`CREATE INDEX IF NOT EXISTS source_row ON sources(workspace,session,rowid);
+  CREATE INDEX IF NOT EXISTS source_key ON sources(workspace,key);
+  CREATE INDEX IF NOT EXISTS jobs_by_status ON jobs(workspace,space,status)`)
+const localRanges = db.prepare(`SELECT ranges FROM local_chunk_plans
+  WHERE workspace=? AND space=? AND sourceHash=? AND error IS NULL LIMIT 1`)
+const failedSplit = db.prepare(`SELECT 1 FROM local_chunk_plans
+  WHERE workspace=? AND space=? AND session=? AND rowid=? AND sourceHash=? AND error IS NOT NULL`)
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 const archivedSessions=new Set<string>(),retiredBooks=new Set<string>(),archivedStorySpaces=new Set<string>()
+type StoryDispatch = {synced:Set<string>; revision:number; idle:boolean}
 const spaces = new Map<string, {provider: EmbeddingProvider; generation: string; enabled: boolean; guardOwner?:string; sharedOriginal?:boolean;
+  story?: StoryDispatch;
   worldbookBooks?:Map<string,readonly WorldbookVectorSourceV1[]>}>()
 let sourceCheckSerial=0
 const sourceChecks=new Map<number,(allowed:boolean)=>void>()
@@ -68,12 +81,11 @@ const embeddingOf=(p:EmbeddingProvider)=>{
       ?{version:'worldbook-entry-v1',maxTokens:m?localTokenBudget(p.model,p.localMaxTokens):null,truncation:false}
       :{version:'story-v1',chunkChars:chunks.chars,overlapChars:chunks.overlap,maxTokens:m?localTokenBudget(p.model,p.localMaxTokens):null,...(m?{segmentation:'tokenizer-scalar-v1',modelMaxTokens:m.maxInputTokens,addSpecialTokens:true,truncation:false}:{})}}
 }
-function sourceRanges(p:EmbeddingProvider,workspace:string,source:VectorSource,sourceHash?:string):LocalTextRange[]|null {
+function sourceRanges(p:EmbeddingProvider,workspace:string,source:Pick<VectorSource,'text'>,sourceHash?:string,space?:string):LocalTextRange[]|null {
   if(p.kind==='online'){const chunks=chunking(p),result=[];for(let offset=0;offset<source.text.length;offset+=chunks.stride)result.push({offset,end:Math.min(source.text.length,offset+chunks.chars)});return result}
   // Offsets depend only on the exact text and embedding recipe. Candidates
   // remain the caller's selected rows, even when a sibling calculated the plan.
-  const saved=db.prepare('SELECT ranges FROM local_chunk_plans WHERE workspace=? AND space=? AND sourceHash=? AND error IS NULL LIMIT 1')
-    .get(workspace,spaceOf(p,workspace),sourceHash??hash(source.text)) as {ranges:string}|undefined
+  const saved=localRanges.get(workspace,space??spaceOf(p,workspace),sourceHash??hash(source.text)) as {ranges:string}|undefined
   if(!saved)return null
   let ranges:LocalTextRange[]
   const invalid=(message:string)=>Object.assign(Error(message),{code:'EMBEDDING_INDEX_INVALID'})
@@ -177,12 +189,13 @@ function indexIdentity(p:EmbeddingProvider,workspace:string){
   const fingerprint=spaceOf(p,workspace),vectors=(db.prepare('SELECT COUNT(*) AS n FROM vectors WHERE space=?').get(fingerprint) as {n:number}).n
   const known=db.prepare('SELECT space FROM spaces WHERE workspace=? UNION SELECT DISTINCT space FROM jobs WHERE workspace=?').all(workspace,workspace) as {space:string}[]
   let staleVectors=0;for(const {space} of known)if(space!==fingerprint)staleVectors+=(db.prepare('SELECT COUNT(*) AS n FROM vectors WHERE space=?').get(space) as {n:number}).n
-  return {fingerprint,embedding:embeddingOf(p),stale:vectors===0&&staleVectors>0,staleVectors}
+  return {fingerprint,vectors,embedding:embeddingOf(p),stale:vectors===0&&staleVectors>0,staleVectors}
 }
 /** Reuse only content authorized by the current conversation; preserve legacy shared caches for other conversations. */
 function importLegacy(message:WorkerRequest){
   const workspace=message.workspace!,legacy=message.legacyWorkspace,p=message.provider??spaces.get(workspace)?.provider
-  if(!legacy||legacy===workspace||!p||!message.sources?.length||db.prepare('SELECT 1 FROM conversation_scope WHERE workspace=? AND legacyBlocked=1').get(workspace))return
+  const sources=message.storyRows??message.sources
+  if(!legacy||legacy===workspace||!p||!sources?.length||db.prepare('SELECT 1 FROM conversation_scope WHERE workspace=? AND legacyBlocked=1').get(workspace))return
   registerSpace(p,legacy)
   const old=db.prepare('SELECT space,family,recipe FROM spaces s WHERE workspace=? AND EXISTS(SELECT 1 FROM vectors v WHERE v.space=s.space)')
     .all(legacy) as {space:string;family:string;recipe:string}[]
@@ -190,7 +203,7 @@ function importLegacy(message:WorkerRequest){
   const current=spaceOf(p,workspace),family=familyOf(p),find=db.prepare('SELECT data FROM vectors WHERE space=? AND key=?'),insert=db.prepare('INSERT OR IGNORE INTO vectors VALUES(?,?,?)')
   db.exec('BEGIN')
   try{
-    for(const source of message.sources)for(let offset=0;offset<source.text.length;offset+=400){
+    for(const source of sources)if('text' in source)for(let offset=0;offset<source.text.length;offset+=400){
       const key=hash(`${source.role}\n${source.text.slice(offset,offset+480)}`)
       if(find.get(current,key))continue
       for(const row of old){const stored=find.get(row.space,key) as {data:Uint8Array}|undefined;if(!stored)continue
@@ -303,32 +316,75 @@ const record = (call: EmbeddingCall) => {
   db.prepare('INSERT OR REPLACE INTO calls VALUES(?,?)').run(call.id, JSON.stringify(call))
   process.send?.({call})
 }
-async function encode(p: EmbeddingProvider, texts: string[], purpose: EmbeddingCall['purpose'], workspace: string, session: string | null, timeout: number,
+async function encode(p: EmbeddingProvider, input: string[] | (()=>string[]), purpose: EmbeddingCall['purpose'],
+  workspace: string, session: string | null, timeout: number,
   options:{signal?:AbortSignal;callId?:string}={}) {
   options.signal?.throwIfAborted()
-  if (p.kind === 'online') return onlineEmbedding(p, texts, purpose, workspace, session, record, timeout,options)
+  if (p.kind === 'online') {
+    const texts=typeof input==='function'?input():input
+    return texts.length ? onlineEmbedding(p,texts,purpose,workspace,session,record,timeout,options) : []
+  }
   return withLocalModel(async()=>{
     // Keep the old model's RSS ceiling until its inference and disposal finish.
     // Test/query/index requests share this lane, so another request cannot lower it mid-call.
+    options.signal?.throwIfAborted()
     if(localModel!==p.model)await unloadLocal()
     localModel = p.model
     options.signal?.throwIfAborted()
-    const result=validateVectors(await localRequest('encode', {modelId: p.model, texts, purpose,localMaxTokens:localTokenBudget(p.model,p.localMaxTokens)}, timeout), texts.length, p.dimensions)
+    const texts=typeof input==='function'?input():input
+    if (!texts.length) return []
+    const result=validateVectors(await localRequest('encode', {
+      modelId:p.model,texts,purpose,localMaxTokens:localTokenBudget(p.model,p.localMaxTokens)
+    },timeout),texts.length,p.dimensions)
     options.signal?.throwIfAborted()
     return result
   })
 }
+// Eligibility is rebuilt by the current conversation's own branch scans.
+// A persisted queued row alone may still describe prose edited while paused.
+const queued = "SELECT key,text,owner FROM jobs WHERE workspace=? AND space=? AND status='queued'"
+const nextJobs = db.prepare(queued+' LIMIT ?')
+const nextStoryJobs = db.prepare(queued+` AND EXISTS (
+  SELECT 1 FROM sources s WHERE s.workspace=jobs.workspace AND s.key=jobs.key
+    AND s.session IN (SELECT value FROM json_each(?))
+) LIMIT ?`)
+const claimJob = db.prepare("UPDATE jobs SET status='running' WHERE workspace=? AND space=? AND key=? AND status='queued'")
+const orphanedJob = `DELETE FROM jobs WHERE workspace=? AND space=? AND key=?
+  AND NOT EXISTS (SELECT 1 FROM sources WHERE workspace=jobs.workspace AND key=jobs.key)`
+const discardPending = db.prepare(orphanedJob+" AND status IN ('queued','failed','unknown')")
+const discardFinished = db.prepare(orphanedJob+" AND status='running'")
+function withdrawStory(story: StoryDispatch, session: string) {
+  story.revision++
+  story.synced.delete(session)
+}
+function resumeStory(story: StoryDispatch, session: string) {
+  story.synced.add(session)
+  story.idle=false
+}
+let holds = new Set<string>()
+const held = (workspace:string, provider:EmbeddingProvider) =>
+  holds.size > 0 && (holds.has('*') || holds.has(workspace) || holds.has(provider.id))
 let pumping = false
 async function pump() {
   if (pumping) return; pumping = true
   try {
     for (const [workspace, config] of spaces) {
-      if (!config.enabled||(!config.sharedOriginal&&staleIndex(config.provider,workspace))) continue
+      const story=config.story, revision=story?.revision
+      if (!config.enabled || (story && (story.idle || !story.synced.size || held(workspace,config.provider)))) continue
       const space = spaceOf(config.provider,workspace)
       const epoch=indexEpochs.get(workspace)??0
-      const largeLocal=config.provider.kind==='local'&&((LOCAL_MODELS.find(m=>m.id===config.provider.model)?.estimatedMiB??0)>=800||localTokenBudget(config.provider.model,config.provider.localMaxTokens)>512)
-      const rows = db.prepare("SELECT key,text,owner FROM jobs WHERE workspace=? AND space=? AND status='queued' LIMIT ?").all(workspace,space,largeLocal?1:4) as {key:string;text:string;owner:string|null}[]
-      if (!rows.length) continue
+      const largeLocal=config.provider.kind==='local'&&((LOCAL_MODELS.find(m=>m.id===config.provider.model)?.estimatedMiB??0)>=800
+        ||localTokenBudget(config.provider.model,config.provider.localMaxTokens)>512)
+      const limit=largeLocal?1:4
+      const rows = (story ? nextStoryJobs.all(workspace,space,JSON.stringify([...story.synced]),limit)
+        : nextJobs.all(workspace,space,limit)) as {key:string;text:string;owner:string|null}[]
+      if (!rows.length) {
+        // Paused or unopened siblings can have a long queue of their own.
+        // Revisit it on a source sync or requeue, not every polling tick.
+        if (story) story.idle=true
+        continue
+      }
+      if (!config.sharedOriginal && staleIndex(config.provider,workspace)) continue
       let batch = rows.filter(r => r.owner === rows[0]!.owner)
       if(config.provider.inputProfile==='worldbook-entry-v1') {
         const allowed=await authorizedWorldbookKeys(workspace,batch.map(row=>row.key))
@@ -340,16 +396,35 @@ async function pump() {
       if(config.guardOwner&&!(await sourceActive(config.guardOwner))){config.enabled=false;continue}
       if(spaces.get(workspace)!==config||!config.enabled)continue
       if (statSync(join(home, 'vectors.sqlite')).size > 2*1024**3) {config.enabled = false; continue}
-      const claim=db.prepare("UPDATE jobs SET status='running' WHERE workspace=? AND space=? AND key=? AND status='queued'")
-      batch=batch.filter(row=>claim.run(workspace,space,row.key).changes!==0)
-      if(!batch.length)continue
+      // An encoder waiting in the local lane has not sent its input yet.
+      // Claim at dispatch, after any withdrawal or model change in the wait.
+      const claim = () => {
+        if (spaces.get(workspace)!==config || !config.enabled || (story && (story.revision!==revision || held(workspace,config.provider)))) batch=[]
+        else batch=batch.filter(row=>claimJob.run(workspace,space,row.key).changes!==0)
+        return batch.map(row=>row.text)
+      }
       try {
-        const vectors = await encode(config.provider,batch.map(r=>r.text),'index',workspace,batch[0]!.owner,largeLocal?60000:30000)
+        const vectors = await encode(config.provider,claim,'index',workspace,batch[0]!.owner,largeLocal?60000:30000)
+          .finally(()=>{
+            // An in-flight job remains reusable if the edit was undone or a
+            // sibling owns the same key. Never install a late orphaned result.
+            if (story && story.revision!==revision) {
+              for (const row of batch) discardFinished.run(workspace,space,row.key)
+            }
+          })
+        if (!batch.length) continue
         if(config.guardOwner&&!(await sourceActive(config.guardOwner)))config.enabled=false
         if((indexEpochs.get(workspace)??0)!==epoch)continue
         // Branch selection does not cancel encoding; provider/index generation does.
-        if (spaces.get(workspace)?.generation !== config.generation || !spaces.get(workspace)?.enabled) {
-          for (const row of batch) db.prepare("UPDATE jobs SET status='queued' WHERE workspace=? AND space=? AND key=?").run(workspace,space,row.key)
+        const current=spaces.get(workspace)
+        if (!current?.enabled || (story ? current!==config : current.generation!==config.generation)) {
+          // A late online response is billable even when the pause or model
+          // change revoked publication. Resume must not purchase it again.
+          const paid = story && config.provider.kind==='online'
+          const release=db.prepare("UPDATE jobs SET status=?,error=? WHERE workspace=? AND space=? AND key=? AND status='running'")
+          for (const row of batch) release.run(paid?'failed':'queued',
+            paid?'旧结果在暂停或更换模型后到达，可能已计费。需要时请手动补齐历史。':null,workspace,space,row.key)
+          if (!paid && current?.story) current.story.idle=false
           continue
         }
         db.exec('BEGIN')
@@ -369,72 +444,165 @@ async function pump() {
   } finally {pumping = false}
 }
 const timer = setInterval(()=>{void pump()},250); timer.unref()
-async function sync(workspace: string, sources: VectorSource[],billingSession?:string,retry=false,reportSourceFailure=true) {
+async function sync(message: WorkerRequest, signal?:AbortSignal, requestId?:number) {
+  const {workspace='',sources=[],sessionId:billingSession,replaceStoryRows}=message
+  const retry=message.action==='retry',reportSourceFailure=message.includeProgress!==false
   const config = spaces.get(workspace); if (!config) return
   const chunks=chunking(config.provider)
   if(!config.sharedOriginal&&staleIndex(config.provider,workspace))return
   const space = spaceOf(config.provider,workspace)
   const epoch=indexEpochs.get(workspace)??0
-  const plans=new Map<VectorSource,{sourceHash:string;ranges:LocalTextRange[]}>()
+  const plans=new Map<VectorSource,{sourceHash:string;ranges:LocalTextRange[]|null;error?:string}>()
+  if (config.story && billingSession) withdrawStory(config.story,billingSession)
   let firstFailure:unknown
-  const current=()=>spaces.get(workspace)===config&&(indexEpochs.get(workspace)??0)===epoch
+  let reportedAt=Date.now()
+  const current=()=>!signal?.aborted&&spaces.get(workspace)===config&&(indexEpochs.get(workspace)??0)===epoch
     && !(billingSession && archivedSessions.has(billingSession))
   for(const source of sources){
-    const sourceHash=config.provider.kind==='local'?hash(source.text):source.hash
+    const sourceHash=hash(source.text)
     try {
-      let ranges=sourceRanges(config.provider,workspace,source,sourceHash)
+      let ranges=sourceRanges(config.provider,workspace,source,sourceHash,space)
       if(!ranges){
-        if(!retry&&db.prepare('SELECT 1 FROM local_chunk_plans WHERE workspace=? AND space=? AND session=? AND rowid=? AND sourceHash=? AND error IS NOT NULL')
-          .get(workspace,space,source.sessionId,source.id,sourceHash))continue
+        if(!retry && failedSplit.get(workspace,space,source.sessionId,source.id,sourceHash)){
+          plans.set(source,{sourceHash,ranges:null})
+          continue
+        }
         ranges=await withLocalModel(async()=>{
           if(localModel!==config.provider.model)await unloadLocal()
           localModel=config.provider.model
-          const result=await localRequest('split',{modelId:config.provider.model,texts:[source.text],chunkChars:chunks.chars,localMaxTokens:localTokenBudget(config.provider.model,config.provider.localMaxTokens)}) as LocalTextRange[][]
+          const result=await localRequest('split',{
+            modelId:config.provider.model,texts:[source.text],chunkChars:chunks.chars,
+            localMaxTokens:localTokenBudget(config.provider.model,config.provider.localMaxTokens)
+          }) as LocalTextRange[][]
           return result[0]!
         })
+        // A large cold scan can exceed the parent's 30s request timeout.
+        // Signal completed splits only. A stuck tokenizer still times out.
+        const now=Date.now()
+        if (now-reportedAt>=5_000 && requestId!==undefined) {
+          process.send?.({splitProgress:requestId})
+          reportedAt=now
+        }
       }
       plans.set(source,{sourceHash,ranges})
     }catch(error){
       if(!current()||archivedSessions.has(source.sessionId)||config.provider.kind!=='local')throw error
-      db.prepare('INSERT OR REPLACE INTO local_chunk_plans VALUES(?,?,?,?,1,?,NULL,?)')
-        .run(workspace,space,source.sessionId,source.id,sourceHash,String((error as Error).message).slice(0,160))
+      plans.set(source,{sourceHash,ranges:null,error:String((error as Error).message).slice(0,160)})
       firstFailure??=error
     }
     if(!current()||archivedSessions.has(source.sessionId))throw Error('索引配置或来源已变化，丢弃过期分段')
   }
-  if(!plans.size){if(firstFailure&&reportSourceFailure)throw firstFailure;return}
+  if (!plans.size && !replaceStoryRows) {
+    // A markup edit can leave the identical projected rows in place.
+    if (config.story && billingSession) resumeStory(config.story,billingSession)
+    return
+  }
   if(archivedSessions.size && sources.some(source=>archivedSessions.has(source.sessionId)))throw Error('索引来源已永久删除')
+  // A row can move, or another branch can still own the same chunk.
+  // Reconcile references for the whole batch before dropping unsent work.
+  const replaced = new Set<string>()
+  const learned = message.learnChunks ? [] as (StoryChunks | null)[] : undefined
+  const linked = db.prepare('SELECT id,seq,key FROM sources WHERE workspace=? AND session=? AND rowid=?')
+  const remove = db.prepare('DELETE FROM sources WHERE workspace=? AND session=? AND id=?')
+  const attach = db.prepare('INSERT OR REPLACE INTO sources VALUES(?,?,?,?,?,?,?)')
+  const savePlan = config.provider.kind === 'local'
+    ? db.prepare(`INSERT INTO local_chunk_plans VALUES(?,?,?,?,1,?,?,?)
+      ON CONFLICT(workspace,space,session,rowid) DO UPDATE
+      SET sourceHash=excluded.sourceHash,ranges=excluded.ranges,error=excluded.error
+      WHERE sourceHash IS NOT excluded.sourceHash OR ranges IS NOT excluded.ranges OR error IS NOT excluded.error`) : undefined
+  const hasVector = db.prepare('SELECT 1 FROM vectors WHERE space=? AND key=?')
+  const enqueue = db.prepare(`INSERT INTO jobs VALUES(?,?,?,?,?,'queued',NULL)
+    ON CONFLICT(workspace,space,key) DO UPDATE SET status='queued', error=NULL, owner=excluded.owner, text=excluded.text
+    WHERE ? AND status IN ('failed','unknown')`)
   db.exec('BEGIN')
   try {
-    for (const [source,{sourceHash,ranges}] of plans) {
-      // Replace references for this exact durable row, never mutate raw history or other worlds.
-      db.prepare('DELETE FROM sources WHERE workspace=? AND session=? AND rowid=?').run(workspace,source.sessionId,source.id)
-      if(config.provider.kind==='local')db.prepare('INSERT OR REPLACE INTO local_chunk_plans VALUES(?,?,?,?,1,?,?,NULL)').run(workspace,space,source.sessionId,source.id,sourceHash,JSON.stringify(ranges))
-      for (const {offset,end} of ranges) {
-        const text=source.text.slice(offset,end); if (!text.trim()) continue
-        const key=hash(`${source.role}\n${text}`), id=hash(`${source.id}:${source.hash}:${offset}`)
-        db.prepare('INSERT OR REPLACE INTO sources VALUES(?,?,?,?,?,?,?)').run(workspace,source.sessionId,id,source.id,source.seq,key,offset)
-        if (!db.prepare('SELECT 1 FROM vectors WHERE space=? AND key=?').get(space,key)) db.prepare("INSERT OR IGNORE INTO jobs VALUES(?,?,?,?,?,'queued',NULL)").run(workspace,space,key,billingSession??source.sessionId,text)
+    if (replaceStoryRows && billingSession) {
+      const full = replaceStoryRows === 'all'
+      const ids = JSON.stringify(full ? sources.map(source => source.id) : replaceStoryRows)
+      const clause = `workspace=? AND session=? AND rowid ${full ? 'NOT IN' : 'IN'} (SELECT value FROM json_each(?))`
+      const dropped = db.prepare(`DELETE FROM sources WHERE ${clause} RETURNING key`).all(workspace,billingSession,ids)
+      for (const old of dropped) replaced.add(old.key as string)
+      db.prepare(`DELETE FROM local_chunk_plans WHERE space=? AND ${clause}`).run(space,workspace,billingSession,ids)
+    }
+    for (const [source,{sourceHash,ranges,error}] of plans) {
+      // A cold reopen still needs the selected content and current recipe.
+      // Read the row's links once and write only its actual additions/removals.
+      const prior = new Map<string,{seq:number;key:string}>()
+      for (const row of linked.all(workspace,source.sessionId,source.id)) {
+        prior.set(row.id as string, row as {seq:number;key:string})
+      }
+      if (ranges || error!==undefined) {
+        savePlan?.run(workspace,space,source.sessionId,source.id,sourceHash,ranges && JSON.stringify(ranges),error??null)
+      }
+      const addresses: [number,string][] | null = learned && ranges ? [] : null
+      for (const {offset,end} of ranges??[]) {
+        const text=source.text.slice(offset,end)
+        if (!text.trim()) continue
+        const key=hash(`${source.role}\n${text}`), id=hash(`${source.id}:${sourceHash}:${offset}`)
+        addresses?.push([offset,key])
+        const saved=prior.get(id)
+        prior.delete(id)
+        if (saved?.key!==key || saved.seq!==source.seq) {
+          if (saved) replaced.add(saved.key)
+          attach.run(workspace,source.sessionId,id,source.id,source.seq,key,offset)
+        }
+        if (!hasVector.get(space,key)) enqueue.run(workspace,space,key,billingSession??source.sessionId,text,retry?1:0)
+      }
+      learned?.push(addresses)
+      // A failed split also revokes the previous text. Drop its unsent jobs
+      // only after all surviving branches and moved chunks have been linked.
+      for (const [id, old] of prior) {
+        remove.run(workspace,source.sessionId,id)
+        replaced.add(old.key)
       }
     }
+    for (const key of replaced) discardPending.run(workspace,space,key)
     db.exec('COMMIT')
   } catch(error) {db.exec('ROLLBACK');throw error}
+  if (billingSession && config.story) resumeStory(config.story,billingSession)
   if(firstFailure&&reportSourceFailure)throw firstFailure
+  return learned
 }
-function progress(workspace: string, sources: VectorSource[] = []) {
+// Compute addresses once per immutable text and embedding recipe. Missing
+// tokenizer ranges remain unresolved so a later indexing pass can supply them.
+function readChunks(provider: EmbeddingProvider, workspace: string, space: string, source: VectorReadRow,
+  learned?: (StoryChunks | null)[]): StoryChunks | null {
+  if ('chunks' in source) return source.chunks
+  const ranges=sourceRanges(provider,workspace,source,undefined,space)
+  const chunks: [number,string][] | null = ranges && []
+  if (ranges) for (const {offset,end} of ranges) {
+    const text=source.text.slice(offset,end)
+    if (text.trim()) chunks!.push([offset, hash(`${source.role}\n${text}`)])
+  }
+  learned?.push(chunks)
+  return chunks
+}
+
+function progress(workspace: string, sources: VectorReadRow[] = [], learned?: (StoryChunks | null)[]) {
   const config=spaces.get(workspace),space=config?spaceOf(config.provider,workspace):''
   const counts: Record<string,number>={}
   for (const row of db.prepare('SELECT status,COUNT(*) AS count FROM jobs WHERE workspace=? AND space=? GROUP BY status').all(workspace,space) as {status:string;count:number}[]) counts[row.status]=row.count
   const planFailures=db.prepare('SELECT error FROM local_chunk_plans WHERE workspace=? AND space=? AND error IS NOT NULL').all(workspace,space) as {error:string}[]
   counts.failed=(counts.failed??0)+planFailures.length
   let covered=0
-  for (const source of sources) {
-    const ranges=config?sourceRanges(config.provider,workspace,source):null
-    let complete=!!source.text.trim()&&ranges!==null
-    for(const {offset,end} of ranges??[]){const text=source.text.slice(offset,end);if(text.trim()&&!db.prepare('SELECT 1 FROM vectors WHERE space=? AND key=?').get(space,hash(`${source.role}\n${text}`)))complete=false}
-    if(complete)covered++
+  if (config && sources.length) {
+    const hasVector = db.prepare('SELECT 1 FROM vectors WHERE space=? AND key=?')
+    db.exec('BEGIN')
+    try {
+      for (const source of sources) {
+        const chunks=readChunks(config.provider,workspace,space,source,learned)
+        if (chunks?.length && chunks.every(([,key])=>hasVector.get(space,key))) covered++
+      }
+    } finally { db.exec('COMMIT') }
   }
-  return {...(config?indexIdentity(config.provider,workspace):{}),enabled:config?.enabled===true,vectors:(db.prepare('SELECT COUNT(*) AS n FROM vectors WHERE space=?').get(space) as {n:number}).n,sources:sources.length,covered,pending:counts.queued??0,running:counts.running??0,failed:counts.failed??0,unknown:counts.unknown??0,bytes:statSync(join(home,'vectors.sqlite')).size,lastError:planFailures[0]?.error??(db.prepare('SELECT error FROM jobs WHERE workspace=? AND space=? AND error IS NOT NULL LIMIT 1').get(workspace,space) as {error?:string}|undefined)?.error??null}
+  const identity=config?indexIdentity(config.provider,workspace):undefined
+  const error = (counts.failed || counts.unknown) && !planFailures.length
+    ? db.prepare("SELECT error FROM jobs WHERE workspace=? AND space=? AND status IN ('failed','unknown') AND error IS NOT NULL LIMIT 1")
+      .get(workspace,space) : undefined
+  return {...identity,enabled:config?.enabled===true,
+    vectors:identity?.vectors??0,sources:sources.length,covered,pending:counts.queued??0,running:counts.running??0,
+    failed:counts.failed??0,unknown:counts.unknown??0,bytes:statSync(join(home,'vectors.sqlite')).size,
+    lastError:planFailures[0]?.error??error?.error??null}
 }
 function worldbookProgress(workspace:string,candidates?:readonly WorldbookVectorSourceV1[]):Record<string,unknown> {
   const config=spaces.get(workspace)
@@ -478,15 +646,31 @@ async function authorizedWorldbookKeys(workspace:string,keys:readonly string[]):
   }
   return allowed
 }
-async function dispatch(message: WorkerRequest,signal?:AbortSignal): Promise<unknown> {
+function vectorScore(data: Uint8Array, query: number[]): number {
+  const invalid = () => Object.assign(Error('已保存向量的数据格式或维度无效，请重建索引'),{code:'EMBEDDING_INDEX_INVALID'})
+  if (data.byteLength !== query.length * 4) throw invalid()
+  let values: Float32Array
+  try { values = new Float32Array(data.buffer, data.byteOffset, query.length) }
+  catch { throw invalid() }
+  let score = 0
+  for (let i=0; i<values.length; i++) score += values[i]! * query[i]!
+  // A non-finite component also makes the dot product non-finite.
+  if (!Number.isFinite(score)) throw invalid()
+  return score
+}
+async function dispatch(message: WorkerRequest,signal?:AbortSignal,requestId?:number): Promise<unknown> {
   const workspace=message.workspace??''
   if(message.action==='purge-archive')return purgeArchive(message.archive!)
   assertArchiveCurrent(message)
   if(['sync','status','query'].includes(message.action))importLegacy(message)
   if(message.action==='reset'){if(message.workspace)spaces.delete(message.workspace);else spaces.clear();releaseUnusedLocal();return true}
   if(message.action==='configure') {
-    if(message.provider){registerSpace(message.provider,workspace);spaces.set(workspace,{provider:message.provider,generation:message.generation!,enabled:!!message.enabled,guardOwner:message.guardOwner,sharedOriginal:message.sharedOriginal})}
-    else spaces.delete(workspace)
+    if(message.provider){
+      registerSpace(message.provider,workspace)
+      spaces.set(workspace,{provider:message.provider,generation:message.generation!,enabled:!!message.enabled,
+        guardOwner:message.guardOwner,sharedOriginal:message.sharedOriginal,
+        story:message.storyIndex?{synced:new Set(),revision:0,idle:true}:undefined})
+    } else spaces.delete(workspace)
     // Online novel research may run alongside local story retrieval. Configuring
     // one consumer must not repeatedly evict the other's single local encoder.
     if(message.provider?.kind!=='local')releaseUnusedLocal()
@@ -609,21 +793,30 @@ async function dispatch(message: WorkerRequest,signal?:AbortSignal): Promise<unk
   }
   if(message.action==='import-original'){importOriginal(message);return true}
   if(message.action==='sync'){
-    await sync(workspace,message.sources??[],message.sessionId,false,message.includeProgress!==false)
-    return message.includeProgress===false?true:progress(workspace,message.sources)
+    const learned=await sync(message,signal,requestId)
+    return message.includeProgress===false ? learned??true : progress(workspace,message.sources)
   }
   if(message.action==='status') {
     if (existsSync(localStateFile)) {try {catalog=JSON.parse(readFileSync(localStateFile,'utf8')) as Record<string,unknown>[]}catch{}}
-    return {progress:progress(workspace,message.sources),catalog,rss:process.memoryUsage().rss}
+    const learned = message.storyRows ? [] as (StoryChunks | null)[] : undefined
+    const info=progress(workspace,message.storyRows??message.sources,learned)
+    const result={progress:info,catalog,rss:process.memoryUsage().rss}
+    return learned ? {result,learned} : result
   }
   if(message.action==='calls') return db.prepare('SELECT data FROM calls').all().map(row=>JSON.parse(String(row.data)))
   if(message.action==='retry') {
     const config=spaces.get(workspace)
     if(!config)throw Error('没有启用的向量来源')
-    const space=spaceOf(config.provider,workspace)
-    db.prepare("UPDATE jobs SET status='queued',error=NULL WHERE workspace=? AND space=? AND status IN ('failed','unknown')").run(workspace,space)
-    if(message.sources?.length)await sync(workspace,message.sources,undefined,true)
-    else db.prepare('DELETE FROM local_chunk_plans WHERE workspace=? AND space=? AND error IS NOT NULL').run(workspace,space)
+    // Story retries arrive with the selected rows, never a blanket resend
+    // of failed input. A paused original-library job can resume by reference.
+    if (message.sources?.length || message.replaceStoryRows) {
+      return (await sync(message,signal,requestId))??true
+    } else {
+      const space=spaceOf(config.provider,workspace)
+      db.prepare(`UPDATE jobs SET status='queued',error=NULL WHERE workspace=? AND space=? AND status IN ('failed','unknown')
+        AND EXISTS (SELECT 1 FROM sources WHERE workspace=jobs.workspace AND key=jobs.key)`).run(workspace,space)
+      db.prepare('DELETE FROM local_chunk_plans WHERE workspace=? AND space=? AND error IS NOT NULL').run(workspace,space)
+    }
     return true
   }
   if(message.action==='test') return {dimensions:(await encode(message.provider!,['她把旧姓藏在信封后。','She hid her former surname behind the envelope.'],'test',workspace,null,30000))[0]!.length}
@@ -633,7 +826,8 @@ async function dispatch(message: WorkerRequest,signal?:AbortSignal): Promise<unk
   }
   if(message.action==='query') {
     if(!message.query?.trim())return []
-    const p=message.provider!,space=spaceOf(p,workspace),sources=message.sources??[]
+    const p=message.provider!,space=spaceOf(p,workspace),sources=message.storyRows??message.sources??[]
+    const learned = message.storyRows ? [] as (StoryChunks | null)[] : undefined
     if(staleIndex(p,workspace))throw Object.assign(Error('Embedding 配置已变化，索引已过期（stale），请重建向量数据库'),{code:'EMBEDDING_INDEX_STALE'})
     registerSpace(p,workspace);const epoch=indexEpochs.get(workspace)??0
     const cacheKey=space+':'+hash(`${p.revision}:${message.query}`)
@@ -642,48 +836,61 @@ async function dispatch(message: WorkerRequest,signal?:AbortSignal): Promise<unk
     const seen=new Map<string,number|null>()
     const findVector=db.prepare('SELECT data FROM vectors WHERE space=? AND key=?')
     // Authorize candidates BEFORE top-k. Unselected sibling entries never participate.
-    for(const source of sources){
-      let best: (typeof hits)[number]|undefined
-      for(const {offset,end} of sourceRanges(p,workspace,source)??[]){
-        const key=hash(`${source.role}\n${source.text.slice(offset,end)}`)
-        let score=seen.get(key)
-        if(score===undefined){
-          const stored=findVector.get(space,key) as {data:Uint8Array}|undefined
-          if(!stored){seen.set(key,null);continue}
-          if(!query){
-            query=queryCache.get(cacheKey)?.vector??(await encode(p,[message.query!],'query',workspace,message.sessionId!,3000))[0]!
-            assertArchiveCurrent(message)
-            if((indexEpochs.get(workspace)??0)!==epoch)throw Error('向量索引已清空或重建，请重新查询')
-            queryCache.delete(cacheKey);queryCache.set(cacheKey,{vector:query,sessionId:message.sessionId})
-            if(queryCache.size>128)queryCache.delete(queryCache.keys().next().value!)
+    // Encoding can wait on the shared CPU lane. Do not hold a SQLite
+    // transaction while awaiting that lane or a provider. Once the first
+    // stored candidate and query are available, score the rest in one read.
+    let reading = false
+    try {
+      for(const source of sources){
+        let best: (typeof hits)[number]|undefined
+        for(const [offset,key] of readChunks(p,workspace,space,source,learned)??[]){
+          let score=seen.get(key)
+          if(score===undefined){
+            const stored=findVector.get(space,key) as {data:Uint8Array}|undefined
+            if(!stored){seen.set(key,null);continue}
+            if(!query){
+              query=queryCache.get(cacheKey)?.vector
+                ??(await encode(p,[message.query!],'query',workspace,message.sessionId!,3000,{signal}))[0]!
+              assertArchiveCurrent(message)
+              if((indexEpochs.get(workspace)??0)!==epoch)throw Error('向量索引已清空或重建，请重新查询')
+              queryCache.delete(cacheKey)
+              queryCache.set(cacheKey,{vector:query,sessionId:message.sessionId})
+              if(queryCache.size>128)queryCache.delete(queryCache.keys().next().value!)
+              db.exec('BEGIN')
+              reading = true
+            }
+            score=vectorScore(stored.data,query)
+            seen.set(key,score)
           }
-          const invalid=()=>Object.assign(Error('已保存向量的数据格式或维度无效，请重建索引'),{code:'EMBEDDING_INDEX_INVALID'})
-          if(stored.data.byteLength!==query.length*4)throw invalid()
-          let data:Float32Array
-          try{data=new Float32Array(stored.data.buffer,stored.data.byteOffset,stored.data.byteLength/4)}catch{throw invalid()}
-          if(data.some(value=>!Number.isFinite(value)))throw invalid()
-          score=0;for(let i=0;i<data.length;i++)score+=data[i]!*query[i]!
-          seen.set(key,score)
+          if(score===null)continue
+          const hit={id:source.id,offset,score}
+          if(!message.groupBySource)hits.push(hit)
+          else if(!best||score>best.score)best=hit
         }
-        if(score===null)continue
-        const hit={id:source.id,offset,score}
-        if(!message.groupBySource)hits.push(hit)
-        else if(!best||score>best.score)best=hit
+        if(best)hits.push(best)
       }
-      if(best)hits.push(best)
-    }
-    return hits.sort((a,b)=>b.score-a.score).slice(0,message.limit??24)
+    } finally { if (reading) db.exec('COMMIT') }
+    const result=hits.sort((a,b)=>b.score-a.score).slice(0,message.limit??24)
+    return learned ? {result,learned} : result
   }
   throw Error('未知向量操作')
 }
 process.on('message',(raw:unknown)=>{
-  const cancel=raw as {cancelId?:number}
-  if(cancel.cancelId){requests.get(cancel.cancelId)?.abort();return}
-  const guard=raw as {sourceCheckId?:number;allowed?:boolean}
-  if(guard.sourceCheckId){sourceChecks.get(guard.sourceCheckId)?.(guard.allowed===true);return}
-  const {id,...message}=raw as WorkerRequest&{id:number}
+  const control = raw as WorkerControl | (WorkerRequest & {id:number})
+  if ('cancelId' in control) { requests.get(control.cancelId)?.abort(); return }
+  if ('storyHolds' in control) { holds=new Set(control.storyHolds); return }
+  if ('withdrawStory' in control) {
+    const story=spaces.get(control.workspace)?.story
+    if(story)withdrawStory(story,control.withdrawStory)
+    return
+  }
+  if ('sourceCheckId' in control) { sourceChecks.get(control.sourceCheckId)?.(control.allowed); return }
+  const {id,...message}=control
   const controller=new AbortController();requests.set(id,controller)
-  void dispatch(message,controller.signal).then(result=>{if(!controller.signal.aborted)process.send?.({id,result})},error=>process.send?.({id,error:String(error.message).slice(0,200),code:['EMBEDDING_INDEX_STALE','EMBEDDING_INDEX_INVALID'].includes(error.code)?error.code:undefined}))
+  void dispatch(message,controller.signal,id).then(result=>{
+    if(!controller.signal.aborted)process.send?.({id,result})
+  },error=>process.send?.({id,error:String(error.message).slice(0,200),
+    code:['EMBEDDING_INDEX_STALE','EMBEDDING_INDEX_INVALID'].includes(error.code)?error.code:undefined}))
     .finally(()=>requests.delete(id))
 })
 process.on('disconnect',()=>{local?.kill();downloader?.kill();db.close();process.exit(0)})

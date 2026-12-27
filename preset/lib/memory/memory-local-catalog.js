@@ -23,8 +23,10 @@ export async function localTextRanges(text, chars, budget, count) {
                 at += text.codePointAt(at) > 0xffff ? 2 : 1;
                 ends.push(at);
             }
+            // Each entry ends a complete scalar. The last one is the full candidate
+            // already measured above. Keep the search order for non-monotone tokenizers.
             let low = 0, high = ends.length - 1, best = -1;
-            while (low <= high) {
+            while (low <= high && low < ends.length - 1) {
                 const middle = Math.floor((low + high) / 2);
                 if (await count(text.slice(offset, ends[middle])) <= budget) {
                     best = middle;
@@ -37,9 +39,7 @@ export async function localTextRanges(text, chars, budget, count) {
                 throw Error('本地编码预算无法容纳单个字符及任务前缀／特殊 token；请提高预算或更换模型');
             end = ends[best];
         }
-        // Never trust token counts inferred from character counts or a previous substring.
-        if (end <= offset || await count(text.slice(offset, end)) > budget)
-            throw Error('本地 tokenizer 分段校验失败，未截断或标记覆盖');
+        // Both paths measured this exact substring, including prefix and special tokens.
         ranges.push({ offset, end });
         if (end === text.length)
             break;

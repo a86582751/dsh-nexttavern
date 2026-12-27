@@ -9,10 +9,10 @@ import { fileURLToPath } from 'node:url';
 import {
     selectedRetrievalRowsSnapshot,
     retrievalSourceFingerprint,
-    retrievalRowHash,
     queryRetrievalRows,
     readRetrievalRows,
-    projectedSourceOffset,
+    rankedRetrievalRows,
+    retrievalEnd,
 } from './memory-story-text.js';
 import type { RetrievalReadRow } from './memory-story-text.js';
 import type { StorySession, StoryEvent } from './memory-history.js';
@@ -23,8 +23,8 @@ import type {
     EmbeddingProvider,
     EmbeddingCall,
     RetrievalMode,
-    VectorSource,
-    WorkerRequest,
+    VectorSource, VectorReadRow, StoryChunks, StoryReadReply,
+    WorkerControl, WorkerRequest,
     WorldbookVectorSettingsV1, WorldbookVectorSourceV1, WorldbookVectorResultV1,
 } from './memory-retrieval-types.js';
 type Session = StorySession & {
@@ -77,6 +77,7 @@ interface Dependencies {
     }>;
     active(session: Session): boolean;
     scopeOf?(session: Session): string;
+    parentOf?(sessionId: string): string | undefined;
 }
 interface RebuildOffer {
     kind: 'story' | 'novel';
@@ -219,7 +220,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
     mutation = migration;
     void migration.catch(() => {
     }); // Report through the owning API; an upgrade write failure must not crash the host.
-    const scans = new Map<string, Promise<void>>();
+    const scans = new Map<string, {owner: IndexConfiguration; done: Promise<void>}>();
     const localRebuilds = new Map<string, {
         generation: string;
         startedAt: number;
@@ -230,7 +231,20 @@ export function createMemoryRetrieval(deps: Dependencies) {
         reject(error: Error): void;
         timer: ReturnType<typeof setTimeout>;
     }>();
-    const configured = new Map<string, {generation: string; indexed?: WeakMap<Session, WeakSet<RetrievalReadRow>>}>(), modelLists = new Map<string, {
+    type StorySync = {
+        rows: readonly RetrievalReadRow[];
+        controller: AbortController;
+        retry: boolean;
+        done: Promise<void>;
+    };
+    type IndexConfiguration = {
+        generation: string;
+        storyEnabled?: boolean;
+        indexed?: WeakMap<Session, readonly RetrievalReadRow[]>;
+        pending?: Map<string, StorySync>;
+        plans?: WeakMap<RetrievalReadRow, StoryChunks>;
+    };
+    const configured = new Map<string, IndexConfiguration>(), modelLists = new Map<string, {
         ids: string[];
         fetchedAt: number;
         error?: string;
@@ -316,26 +330,22 @@ export function createMemoryRetrieval(deps: Dependencies) {
         await request(message);
         if ((configurationEpochs.get(ws) ?? 0) !== epoch)
             throw Error('向量模型设置已变化，请重试');
-        configured.set(ws, {generation});
+        configured.set(ws, {generation, storyEnabled: message.storyIndex && message.enabled && !!message.provider});
     }
     const delayed = new Map<string, ReturnType<typeof setTimeout>>();
-    function modeFor(session: Session, cfg: Settings): RetrievalMode {
-        let current: Session | undefined = session;
+    function modeFor(session: Session, cfg: Settings) {
+        // A loaded parent and one evicted after a restart have the same
+        // overrides. Follow the catalog without opening ancestral sessions.
         const seen = new Set<string>();
-        while (current && !seen.has(current.id)) {
-            seen.add(current.id);
-            const own = cfg.overrides[current.id];
-            if (own)
-                return own === 'inherit' ? cfg.globalMode : own;
-            const parent: string | undefined = current.header?.parentSession;
-            if (!parent)
-                break;
-            const inherited = cfg.overrides[parent];
-            if (inherited)
-                return inherited === 'inherit' ? cfg.globalMode : inherited;
-            current = deps.session(parent) ?? undefined;
+        let id: string | undefined = session.id;
+        while (id && !seen.has(id)) {
+            seen.add(id);
+            const own = cfg.overrides[id];
+            if (own === 'inherit') break;
+            if (own) return {mode: own, scope: 'session' as const};
+            id = (id === session.id ? session : deps.session(id))?.header?.parentSession ?? deps.parentOf?.(id);
         }
-        return cfg.globalMode;
+        return {mode: cfg.globalMode, scope: 'global' as const};
     }
     function settings(): Settings {
         const value = deps.table.get(SETTINGS) as Settings | undefined;
@@ -396,6 +406,21 @@ export function createMemoryRetrieval(deps: Dependencies) {
     const secret = (p: EmbeddingProvider, cfg: Settings) => ({
         ...p, chunkChars: cfg.chunkChars, apiKey: existsSync(keyPath(p.id)) ? readFileSync(keyPath(p.id), 'utf8') : undefined
     });
+    function sendControl(control: WorkerControl) {
+        if (worker?.connected) worker.send(control);
+    }
+    // The settings lane outlives the worker. Overlapping requests keep their
+    // own claims; a newly started worker inherits the entire active set.
+    const dispatchHolds = new Map<number, string>();
+    function holdDispatch(scope: string) {
+        const token = ++serial;
+        dispatchHolds.set(token, scope);
+        sendControl({storyHolds: [...dispatchHolds.values()]});
+        return () => {
+            dispatchHolds.delete(token);
+            sendControl({storyHolds: [...dispatchHolds.values()]});
+        };
+    }
     function request(message: WorkerRequest, timeout = 10000, signal?:AbortSignal): Promise<unknown> {
         signal?.throwIfAborted();
         if (disposed)
@@ -413,6 +438,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
             worker = fork(fileURLToPath(new URL('./memory-vector-worker.mjs', import.meta.url)), [home], {
                 stdio: ['ignore', 'ignore', 'ignore', 'ipc'], execArgv: ['--max-old-space-size=256']
             });
+            if (dispatchHolds.size) sendControl({storyHolds: [...dispatchHolds.values()]});
             worker.on('message', (raw: unknown) => {
                 const message = raw as {
                     id?: number;
@@ -420,7 +446,14 @@ export function createMemoryRetrieval(deps: Dependencies) {
                     error?: string;
                     code?: string;
                     call?: EmbeddingCall;
+                    splitProgress?: number;
                 };
+                if (message.splitProgress !== undefined) {
+                    // The worker completed more real tokenizer work. Only its
+                    // pending index request gets another stall interval.
+                    waiting.get(message.splitProgress)?.timer.refresh();
+                    return;
+                }
                 const guard = raw as {
                     sourceCheck?: {
                         id: number;
@@ -439,9 +472,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
                     }
                     catch {
                     }
-                    worker?.send({
-                        sourceCheckId: guard.sourceCheck.id, allowed
-                    });
+                    sendControl({sourceCheckId: guard.sourceCheck.id, allowed});
                     return;
                 }
                 if (message.call) {
@@ -475,12 +506,12 @@ export function createMemoryRetrieval(deps: Dependencies) {
         return new Promise((resolve, reject) => {
             const abort=()=>{
                 waiting.delete(id);clearTimeout(timer);
-                worker?.send({cancelId:id});
+                sendControl({cancelId:id});
                 reject(signal?.reason??Error('向量请求已取消'));
             };
             const finish=()=>signal?.removeEventListener('abort',abort);
             const timer = setTimeout(() => {
-                waiting.delete(id);finish();worker?.send({cancelId:id});
+                waiting.delete(id);finish();sendControl({cancelId:id});
                 reject(Error('检索服务超时'));
             }, timeout);
             waiting.set(id, {
@@ -492,14 +523,42 @@ export function createMemoryRetrieval(deps: Dependencies) {
             });
         });
     }
-    const vectorSources = (session: Session, rows: readonly RetrievalReadRow[]): VectorSource[] => eligible(session) ? rows.filter(r => !r.unresolved).map(row => ({
-        id: row.id, sessionId: session.id, seq: row.seq, role: row.role, text: row.text, hash: retrievalRowHash(row)
-    })) : [];
-    async function configure(session: Session) {
-        await ensureSessionHistory(session);
-        await migration;
-        const cfg = settings(),
-            ws = workspace(session),
+    function rememberChunks(plans: WeakMap<RetrievalReadRow, StoryChunks>, rows: readonly RetrievalReadRow[],
+        learned: readonly (StoryChunks | null)[]) {
+        learned.forEach((chunks, i) => {
+            const row = rows[i]!;
+            if (chunks) plans.set(row, chunks);
+            else plans.delete(row);
+        });
+    }
+    // The selection is always rebuilt from the current immutable rows. Only
+    // chunk addresses travel back on unchanged rows, never a saved score,
+    // source permission or assertion that the database contains those keys.
+    async function readStoryVectors<T>(session: Session, rows: readonly RetrievalReadRow[],
+        message: WorkerRequest & {workspace: string}, timeout?: number): Promise<T> {
+        const config = configured.get(message.workspace);
+        const plans = config && (config.plans ??= new WeakMap());
+        const storyRows: VectorReadRow[] = [], fresh: RetrievalReadRow[] = [];
+        for (const row of rows) {
+            if (row.unresolved) continue;
+            const chunks = plans?.get(row);
+            if (chunks) storyRows.push({id: row.id, chunks});
+            else {
+                fresh.push(row);
+                storyRows.push({id: row.id, role: row.role, text: row.text});
+            }
+        }
+        const {result, learned} = await request({
+            ...message, sessionId: session.id, legacyWorkspace: fresh.length ? message.legacyWorkspace : undefined, storyRows,
+        }, timeout) as StoryReadReply<T>;
+        // A read-only diagnostic cannot import legacy data, so it must not
+        // mark new rows as already imported for a subsequent real lookup.
+        if (plans && message.legacyWorkspace) rememberChunks(plans, fresh, learned);
+        return result;
+    }
+    // Scope configuration needs the catalog identity, never a whole story log.
+    async function configure(session: Session, cfg: Settings) {
+        const ws = workspace(session),
             provider = cfg.providers.find(p => p.id === cfg.activeProviderId),
             enabled = sessionEnabled(cfg, session),
             generation = hash(JSON.stringify([
@@ -510,123 +569,198 @@ export function createMemoryRetrieval(deps: Dependencies) {
                 cfg.chunkChars,
             ]));
         workspaceKinds.set(ws, 'story');
-        if (!worker && !provider)
-            return {
-                cfg, ws, provider, generation
-            };
+        if (!worker && !provider) return;
         if (configured.get(ws)?.generation !== generation)
             await setConfiguration(ws, {
-                action: 'configure', workspace: ws, provider: provider?.ready ? secret(provider, cfg) : undefined, enabled, generation
+                action: 'configure', workspace: ws, storyIndex: true,
+                provider: provider?.ready ? secret(provider, cfg) : undefined, enabled, generation
             }, generation);
-        return {
-            cfg, ws, provider, generation
-        };
     }
-    async function sync(session: Session) {
+    async function sync(session: Session, retry = false, reselect = false) {
         await ensureSessionHistory(session);
+        await migration;
         if (disposed || archivedSessions.has(session.id) || !eligible(session) || !deps.active(session))
             return;
         const cfg = settings(), ws = workspace(session);
         if (!sessionEnabled(cfg, session) || !cfg.activeProviderId)
             return;
-        await configure(session);
+        await configure(session, cfg);
         const configuration = configured.get(ws);
-        if (!configuration) return;
+        if (!configuration?.storyEnabled) return;
         const bySession = configuration.indexed ??= new WeakMap();
-        let indexed = bySession.get(session);
-        if (!indexed) bySession.set(session, indexed = new WeakSet());
+        const pending = configuration.pending ??= new Map();
+        const active = pending.get(session.id);
         const rows = selectedRetrievalRowsSnapshot(session, deps.captureStoryText);
-        const pending = rows.filter(row => !row.unresolved && !indexed.has(row));
-        if (!pending.length) return;
-        await request({
-            action: 'sync', workspace: ws, legacyWorkspace: pathWorkspace(session),
-            sources: vectorSources(session, pending), includeProgress: false
-        }, 30000);
-        for (const row of pending) indexed.add(row);
+        if (active?.rows === rows && !active.controller.signal.aborted && (!retry || active.retry)) return active.done;
+        // A tokenizer can yield mid-sync. A second edit supersedes that work
+        // and reconciles the whole branch, even if it undid the first edit.
+        active?.controller.abort();
+        const previous = retry || active ? undefined : bySession.get(session);
+        if (previous === rows && !reselect) return;
+        // The history owner reuses unchanged rows. Append only the new tail,
+        // and on edits pass the displaced identities (including vanished text).
+        let start = previous === rows ? rows.length : 0, priorEnd = previous?.length ?? 0, end = rows.length;
+        if (previous) {
+            while (start < priorEnd && previous[start] === rows[start]) start++;
+            while (priorEnd > start && end > start && previous[priorEnd-1] === rows[end-1]) {
+                priorEnd--;
+                end--;
+            }
+        }
+        const selected = eligible(session) ? rows.slice(start, end).filter(row => !row.unresolved) : [];
+        const sources = selected.map(row => ({
+            id: row.id, sessionId: session.id, seq: row.seq, role: row.role, text: row.text
+        }));
+        let replaceStoryRows: WorkerRequest['replaceStoryRows'];
+        if (!previous) replaceStoryRows = 'all';
+        else if (start < priorEnd) {
+            const updated = new Set(sources.map(source => source.id));
+            const removed = previous.slice(start, priorEnd).filter(row => !row.unresolved && !updated.has(row.id));
+            if (removed.length) replaceStoryRows = removed.map(row => row.id);
+        }
+        if (!sources.length && !replaceStoryRows && !reselect) {
+            bySession.set(session, rows);
+            return;
+        }
+        // A timeout can race a committed SQLite transaction. Only a completed
+        // sync supplies a base for a subsequent incremental update.
+        bySession.delete(session);
+        const controller = new AbortController();
+        const done = request({
+            action: retry ? 'retry' : 'sync', workspace: ws, legacyWorkspace: pathWorkspace(session),
+            sessionId: session.id, sources, replaceStoryRows, includeProgress: false,
+            // A cold backfill's temporary session won't be read again.
+            learnChunks: sources.length > 0 && deps.session(session.id) === session,
+        }, 30000, controller.signal).then(learned => {
+            if (controller.signal.aborted) return;
+            bySession.set(session, rows);
+            if (Array.isArray(learned)) rememberChunks(configuration.plans ??= new WeakMap(), selected, learned);
+        }, error => {
+            if (!controller.signal.aborted) throw error;
+        }).finally(() => {
+            if (pending.get(session.id)?.controller === controller) pending.delete(session.id);
+        });
+        pending.set(session.id, {rows, controller, retry, done});
+        return done;
     }
-    async function changed(session: Session) {
+    async function changed(session: Session, edited = false) {
         // Most notifications cannot be indexed. Keep this cheap gate ahead of
         // history readiness so disabled/irrelevant streams never read a log.
         if (disposed || archivedSessions.has(session.id) || !session.header?.cwd || !sessionEnabled(settings(), session))
             return;
+        if (delayed.has(session.id)) {
+            clearTimeout(delayed.get(session.id));
+            delayed.delete(session.id);
+        }
+        if (edited) {
+            // The worker runs concurrently with history loading and projection.
+            // Withdraw this branch before yielding, including during a slow edit.
+            const ws = workspace(session);
+            configured.get(ws)?.pending?.get(session.id)?.controller.abort();
+            sendControl({withdrawStory: session.id, workspace: ws});
+            void sync(session, false, true).catch(() => {});
+            return;
+        }
         await ensureSessionHistory(session);
         if (disposed || archivedSessions.has(session.id) || !eligible(session))
             return;
-        if (delayed.has(session.id))
-            clearTimeout(delayed.get(session.id));
         delayed.set(session.id, setTimeout(() => {
             delayed.delete(session.id);
             void sync(session).catch(() => {
             });
         }, 500));
     }
-    async function backfill(session: Session) {
-        const ws = workspace(session), pending = scans.get(ws);
-        if (pending)
-            return pending;
+    async function loadBranch(id: string) {
+        const live = deps.session(id);
+        if (live) return live;
+        const snapshot = await deps.read?.(id);
+        // A branch opened and edited while the cold read was in flight now
+        // owns its selection, both on startup and on explicit backfill.
+        return deps.session(id) ?? (snapshot
+            ? snapshot.view ?? retrievalColdSession(id, snapshot.session, snapshot.events) : null);
+    }
+    function listedBranch(header: Session['header']) {
+        if (!header?.id || !header.cwd || header.origin === 'subagent' || header.agentPreset !== 'roleplay')
+            return;
+        return {id: header.id, header, events: []} as Session;
+    }
+    async function siblingIds(session: Session) {
+        const ids: string[] = [], root = conversation(session), cwd = resolve(session.header!.cwd!);
+        for (const item of await deps.list?.() ?? []) {
+            const branch = listedBranch(item.header);
+            if (branch && branch.id !== session.id && resolve(branch.header!.cwd!) === cwd && conversation(branch) === root)
+                ids.push(branch.id);
+        }
+        return ids;
+    }
+    async function backfill(session: Session, retry = false, restoring?: readonly string[]): Promise<void> {
+        const ws = workspace(session);
+        // Bind cold scans before the first disk read. Otherwise a read begun
+        // before a pause could enqueue an old snapshot after a quick resume.
+        if (!configured.has(ws)) {
+            await migration;
+            const cfg = settings();
+            if (!sessionEnabled(cfg, session) || !cfg.providers.some(p => p.id === cfg.activeProviderId && p.ready)) return;
+            await configure(session, cfg);
+        }
+        const pending = scans.get(ws), owner = configured.get(ws);
+        if (!owner?.storyEnabled) return;
+        if (pending) {
+            if (!retry && owner === pending.owner) return pending.done;
+            await pending.done.catch(() => {});
+            if (owner !== configured.get(ws)) return;
+            return backfill(session, retry, restoring);
+        }
         const scan = (async () => {
             let initialFailure: unknown;
-            try { await sync(session); }
-            catch (error) { initialFailure = error; }
-            for (const item of await deps.list?.() ?? []) {
-                const header = item.header;
-                if (!header?.id || header.id === session.id || !header.cwd || resolve(header.cwd) !== resolve(session.header!.cwd!)
-                    || header.origin === 'subagent'
-                    || header.agentPreset !== 'roleplay')
-                    continue;
-                if (disposed || !sessionEnabled(settings(), session))
-                    break;
-                if (conversation({
-                    id: header.id, header, events: []
-                } as Session) !== conversation(session))
-                    continue;
+            // An explicit operation can index the open branch while the
+            // catalog loads. Startup already has all ids from one inventory.
+            if (!restoring) {
+                try { await sync(session, retry); }
+                catch (error) { initialFailure = error; }
+            }
+            for (const id of restoring ?? await siblingIds(session)) {
+                if (disposed || owner !== configured.get(ws)) break;
                 try {
-                    const live = deps.session(header.id);
-                    if (live) {
-                        await sync(live);
-                        continue;
-                    }
-                    const snapshot = await deps.read?.(header.id);
-                    if (snapshot)
-                        await sync(snapshot.view ?? retrievalColdSession(header.id, snapshot.session, snapshot.events));
+                    const branch = await loadBranch(id);
+                    if (owner !== configured.get(ws)) break;
+                    if (branch) await sync(branch, retry);
                 }
-                catch { /* Invalid source remains absent; never guess its worldline. */ }
+                catch { /* An unavailable sibling cannot authorize content or block others. */ }
             }
             if (initialFailure) throw initialFailure;
         })();
-        scans.set(ws, scan);
+        scans.set(ws, {owner, done: scan});
         try {
             await scan;
         }
         finally {
-            if (scans.get(ws) === scan)
+            if (scans.get(ws)?.done === scan)
                 scans.delete(ws);
         }
     }
     async function restoreEnabled() {
-        const seen = new Set<string>();
-        for (const item of await deps.list?.() ?? []) {
-            const h = item.header;
-            if (disposed)
-                return;
-            if (!h?.id || !h.cwd || h.origin === 'subagent' || h.agentPreset !== 'roleplay')
-                continue;
-            const candidate = {
-                id: h.id, header: h, events: []
-            } as Session, ws = workspace(candidate);
-            if (seen.has(ws) || !sessionEnabled(settings(), candidate))
-                continue;
-            try {
-                const live = deps.session(h.id), snapshot = live ? null : await deps.read?.(h.id);
-                const session = live ?? (snapshot
-                    ? snapshot.view ?? retrievalColdSession(h.id, snapshot.session, snapshot.events) : null);
-                if (session) {
-                    seen.add(ws);
-                    await backfill(session);
-                }
-            }
-            catch { /* A corrupt session must not prevent another workspace from restoring. */
-            }
+        await migration;
+        const cfg = settings();
+        if (!cfg.providers.some(provider => provider.id === cfg.activeProviderId && provider.ready)) return;
+        const inventory = await deps.list?.() ?? [];
+        const scopes = new Map<string, {session: Session; ids: string[]}>();
+        for (const {header} of inventory) {
+            const session = listedBranch(header);
+            if (!session || !sessionEnabled(cfg, session)) continue;
+            const ws = workspace(session);
+            const scope = scopes.get(ws);
+            if (scope) scope.ids.push(session.id);
+            else scopes.set(ws, {session, ids: [session.id]});
+        }
+        for (const [ws, {session, ids}] of scopes) {
+            // Defer an unopened group while its pause is being persisted. Do
+            // this before registering a scan: clearing the index joins scans.
+            if (dispatchHolds.size && [...dispatchHolds.values()].includes(ws))
+                await mutation.catch(() => {});
+            if (disposed) return;
+            try { await backfill(session, false, ids); }
+            catch { /* A corrupt session must not prevent another workspace from restoring. */ }
         }
     }
     async function view(session: Session) {
@@ -639,13 +773,11 @@ export function createMemoryRetrieval(deps: Dependencies) {
             rss?: number;
         } = {};
         if (worker || cfg.activeProviderId) {
-            await configure(session);
-            status = await request({
-                action: 'status',
-                workspace: ws,
-                legacyWorkspace: pathWorkspace(session),
-                sources: vectorSources(session, selectedRetrievalRowsSnapshot(session, deps.captureStoryText))
-            }) as typeof status;
+            await configure(session, cfg);
+            const rows = eligible(session) ? selectedRetrievalRowsSnapshot(session, deps.captureStoryText) : [];
+            status = await readStoryVectors(session, rows, {
+                action: 'status', workspace: ws, legacyWorkspace: pathWorkspace(session),
+            });
         }
         if(worker&&deps.worldbookProfileId&&configured.has(worldbookWorkspace()))await worldbookIndex(session,'status');
         return {
@@ -653,8 +785,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
             revision: cfg.revision,
             chunkChars: cfg.chunkChars,
             effectiveChunkChars: cfg.chunkChars,
-            mode: modeFor(session, cfg),
-            scope: cfg.overrides[session.id] && cfg.overrides[session.id] !== 'inherit' ? 'session' : 'global',
+            ...modeFor(session, cfg),
             indexEnabled: sessionEnabled(cfg, session) && status.progress?.stale !== true,
             autoIndexNewConversations: cfg.autoIndexNewConversations,
             autoRebuildLocalOnRetrieval: cfg.autoRebuildLocalOnRetrieval,
@@ -706,11 +837,10 @@ export function createMemoryRetrieval(deps: Dependencies) {
         let progress: Record<string, unknown> | null = null;
         if (worker && configured.get(ws)?.generation === generation) {
             try {
-                const reply = await request({
-                    action: 'status', workspace: ws, sources: vectorSources(session, selectedRetrievalRowsSnapshot(session, deps.captureStoryText))
-                }, 3000) as {
-                    progress: Record<string, unknown>;
-                };
+                const rows = eligible(session) ? selectedRetrievalRowsSnapshot(session, deps.captureStoryText) : [];
+                const reply = await readStoryVectors<{progress: Record<string, unknown>}>(session, rows, {
+                    action: 'status', workspace: ws,
+                }, 3000);
                 if (settings().revision === cfg.revision)
                     progress = Object.fromEntries([
                         'fingerprint', 'stale', 'staleVectors', 'vectors', 'sources', 'covered', 'pending', 'running', 'failed', 'unknown'
@@ -722,7 +852,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
         return {
             revision: cfg.revision,
             conversationId: conversation(session),
-            mode: modeFor(session, cfg),
+            mode: modeFor(session, cfg).mode,
             indexAutoUpdateRequested: enabled,
             autoIndexNewConversations: cfg.autoIndexNewConversations,
             autoRebuildLocalOnRetrieval: cfg.autoRebuildLocalOnRetrieval,
@@ -744,6 +874,18 @@ export function createMemoryRetrieval(deps: Dependencies) {
         };
     }
     async function mutate(session: Session, body: Record<string, unknown>) {
+        const action = String(body.action), id = String(body.providerId ?? '');
+        const editedId = action === 'save-provider' ? String((body.provider as Record<string, unknown>)?.id ?? '') : id;
+        const providerChanged = ['save-provider', 'delete-provider', 'test-provider'].includes(action);
+        const switchesStory = action === 'activate-provider' || action === 'index-chunk-size';
+        const pausing = (action === 'index' && !body.enabled) || action === 'clear-index' || action === 'rebuild-index';
+        // Settings may take longer to commit than the next dispatch interval.
+        // Hold new work only; an invalid or failed write leaves the old queue
+        // intact. Provider changes span conversations, pauses affect just one.
+        let releaseHold: (() => void) | undefined;
+        if (pausing) releaseHold = holdDispatch(workspace(session));
+        else if (switchesStory) releaseHold = holdDispatch('*');
+        else if (providerChanged && editedId) releaseHold = holdDispatch(editedId);
         // Claim the lane synchronously. An awaited gate in front of it would let a
         // rebuild queued in the same tick register first and clear the space the
         // caller is still switching away from; readiness is verified in-lane.
@@ -754,7 +896,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
             const cfg = settings();
             if (body.expectedRevision !== (body.action === 'activate-adaptation-provider' ? cfg.adaptationRevision : cfg.revision))
                 throw Error('检索设置已更新，请刷新后重试');
-            const action = String(body.action), ws = workspace(session), id = String(body.providerId ?? '');
+            const ws = workspace(session);
             if(action==='worldbook-index') {
                 await worldbookIndex(session,body.indexAction as 'retry'|'clear'|'status');
                 return view(session);
@@ -913,7 +1055,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
                 cfg.revision++;
                 await deps.table.put(SETTINGS, cfg);
                 configured.delete(ws);
-                await configure(session);
+                await configure(session, cfg);
                 try {
                     await request({
                         action: 'clear-index', workspace: ws
@@ -923,7 +1065,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
                     throw Error('自动更新已暂停，但清空结果尚未确认；请刷新进度后再操作');
                 }
                 configured.delete(ws);
-                await scans.get(ws)?.catch(() => {
+                await scans.get(ws)?.done.catch(() => {
                 });
                 if (action === 'rebuild-index')
                     cfg.conversationIndex[conversation(session)] = true;
@@ -933,13 +1075,9 @@ export function createMemoryRetrieval(deps: Dependencies) {
                     throw Error('请先启用可用向量来源');
                 if ((await view(session)).progress?.stale)
                     throw Error('Embedding 配置已变化，请先重建向量数据库');
+                // Revisit each selected branch through the existing scan. Old jobs
+                // alone no longer grant permission to send an edited source.
                 cfg.conversationIndex[conversation(session)] = true;
-                await configure(session);
-                await request({
-                    action: 'retry', workspace: ws
-                });
-                const configuration = configured.get(ws);
-                if (configuration) configuration.indexed = undefined;
             }
             else if (action === 'refresh-models') {
                 if (!provider || provider.kind !== 'online')
@@ -1006,9 +1144,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
             }
             else
                 throw Error('检索操作无效');
-            const editedId = action === 'save-provider' ? String((body.provider as Record<string, unknown>)?.id ?? '') : id;
-            const providerChanged = ['save-provider', 'delete-provider', 'test-provider'].includes(action);
-            const storyChanged = action === 'activate-provider' || action === 'index-chunk-size' || (providerChanged && editedId === priorStory);
+            const storyChanged = switchesStory || (providerChanged && editedId === priorStory);
             const novelChanged = action === 'activate-adaptation-provider' || action === 'index-chunk-size' || (providerChanged && editedId === priorNovel);
             if (novelChanged)
                 cfg.adaptationRevision++;
@@ -1028,15 +1164,14 @@ export function createMemoryRetrieval(deps: Dependencies) {
                     }
             if (action === 'activate-adaptation-provider')
                 return adaptationModels(session);
-            await configure(session);
+            await configure(session, cfg);
             if (sessionEnabled(cfg, session) && ['index', 'reindex', 'activate-provider', 'rebuild-index'].includes(action))
-                void backfill(session).catch(() => {
-                });
+                void backfill(session, action === 'reindex').catch(() => {});
             if (['activate-provider', 'delete-provider', 'save-provider'].includes(action))
                 void restoreEnabled().catch(() => {
                 });
             return view(session);
-        });
+        }).finally(releaseHold);
         mutation = run;
         return run;
     }
@@ -1059,7 +1194,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
             return !disposed && eligible(session) && deps.active(session) && cfg.revision === captured.revision
                 && cfg.autoRebuildLocalOnRetrieval
                 && sessionEnabled(cfg, session)
-                && modeFor(session, cfg) !== 'keyword'
+                && modeFor(session, cfg).mode !== 'keyword'
                 && p?.id === provider.id
                 && p.revision === provider.revision
                 && p.ready
@@ -1069,7 +1204,7 @@ export function createMemoryRetrieval(deps: Dependencies) {
         }).then(async () => {
             if (!valid())
                 return;
-            await configure(session);
+            await configure(session, captured);
             const status = await request({
                 action: 'status', workspace: ws
             }) as {
@@ -1085,10 +1220,10 @@ export function createMemoryRetrieval(deps: Dependencies) {
                 action: 'clear-index', workspace: ws, expectedFingerprint: status.progress.fingerprint
             }, 30000);
             configured.delete(ws);
-            await scans.get(ws)?.catch(() => {
+            await scans.get(ws)?.done.catch(() => {
             });
             if (valid())
-                await configure(session);
+                await configure(session, captured);
         });
         mutation = run;
         // Enqueue source work outside the settings lane; encoding stays in the existing bounded worker.
@@ -1102,49 +1237,49 @@ export function createMemoryRetrieval(deps: Dependencies) {
         return true;
     }
     async function search(session: Session, options: Record<string, unknown> = {}) {
+        const started = Date.now();
         await ensureSessionHistory(session);
         if (options.scope && options.scope !== 'story')
             throw Error('剧情检索只允许玩家输入和有效正文');
         if (!eligible(session) || !deps.active(session))
             throw Error('当前世界线已失效');
-        const rows = selectedRetrievalRowsSnapshot(session, deps.captureStoryText), cfg = settings(), mode = modeFor(session, cfg);
-        const keyword = queryRetrievalRows(rows, session.id, options), started = Date.now();
+        const rows = selectedRetrievalRowsSnapshot(session, deps.captureStoryText), cfg = settings(), {mode} = modeFor(session, cfg);
+        const keyword = (fallback?: string) => ({
+            ...queryRetrievalRows(rows, session.id, options),
+            mode: 'keyword', requestedMode: mode, ...(fallback ? {fallback} : {}), elapsedMs: Date.now() - started,
+        });
+        if (mode === 'keyword' || !String(options.query ?? '').trim()) return keyword();
         const p = cfg.providers.find(p => p.id === cfg.activeProviderId);
-        if (mode === 'keyword' || !String(options.query ?? '').trim())
-            return {
-                ...keyword, mode: 'keyword', requestedMode: mode, elapsedMs: Date.now() - started
-            };
-        if (!p?.ready)
-            return {
-                ...keyword, mode: 'keyword', requestedMode: mode, fallback: '向量来源未就绪'
-            };
-        const fingerprint = retrievalSourceFingerprint(rows);
-        try {
-            await configure(session);
-            const before = Number.isSafeInteger(options.beforeSeq) ? rows.findIndex(r => r.seq === options.beforeSeq) : rows.length;
-            if (before < 0)
-                throw Error('历史游标不属于当前选中分支');
-            const hits = await request({
-                action: 'query',
-                workspace: workspace(session),
-                legacyWorkspace: pathWorkspace(session),
-                provider: secret(p, cfg),
-                sessionId: session.id,
-                query: p.kind === 'local' ? String(options.query) : String(options.query).slice(0, 4000),
-                sources: vectorSources(session, rows.slice(0, before)),
-                groupBySource: true,
-                limit: 24
-            }, 4000) as {
-                id: string;
-                score: number;
-                offset: number;
-            }[];
-            if (!deps.active(session)
-                || fingerprint !== retrievalSourceFingerprint(selectedRetrievalRowsSnapshot(session, deps.captureStoryText))
-                || settings().activeProviderId !== p.id
-                || settings().providers.find(x => x.id === p.id)?.revision !== p.revision
-                || settings().chunkChars !== cfg.chunkChars)
+        if (!p?.ready) return keyword('向量来源未就绪');
+        const before = retrievalEnd(rows, options.beforeSeq);
+        // The projection owner reuses immutable rows only while the actual
+        // source, offsets and eligibility still agree. Text alone misses edits
+        // to markup. Appended non-story events may leave all these rows intact.
+        function sameSelection() {
+            if (!deps.active(session)) return false;
+            const current = selectedRetrievalRowsSnapshot(session, deps.captureStoryText);
+            return current === rows || current.length === rows.length && rows.every((row, i) => row === current[i]);
+        }
+        const requireRecipe = () => {
+            const selected = settings(), provider = selected.providers.find(item => item.id === selected.activeProviderId);
+            if (!provider?.ready || provider.id !== p.id || provider.revision !== p.revision
+                || provider.dimensions !== p.dimensions || selected.chunkChars !== cfg.chunkChars)
                 throw Error('查询期间来源已变化，请重新查询');
+        }
+        try {
+            await migration;
+            await configure(session, settings());
+            // A switch can finish during the worker round trip. Only the
+            // currently applied recipe can authorize sending the query.
+            requireRecipe();
+            const candidates = before === rows.length ? rows : rows.slice(0, before);
+            const hits = await readStoryVectors<{id:string;score:number;offset:number}[]>(session, candidates, {
+                action: 'query', workspace: workspace(session), provider: secret(p, cfg),
+                legacyWorkspace: pathWorkspace(session),
+                query: p.kind === 'local' ? String(options.query) : String(options.query).slice(0, 4000),
+                groupBySource: true, limit: 24,
+            }, 4000);
+            requireRecipe();
             if (!hits.length) {
                 const status = await request({
                     action: 'status', workspace: workspace(session)
@@ -1160,83 +1295,20 @@ export function createMemoryRetrieval(deps: Dependencies) {
                     throw Object.assign(Error('当前对话尚未建立语义索引'), {
                         code: 'EMBEDDING_INDEX_EMPTY'
                     });
-                return {
-                    ...keyword, mode: 'keyword', requestedMode: mode, fallback: '当前正文尚无可用向量，正在等待后台索引', elapsedMs: Date.now() - started
-                };
+                if (!sameSelection()) throw Error('查询期间来源已变化，请重新查询');
+                return keyword('当前正文尚无可用向量，正在等待后台索引');
             }
-            const ranked = new Map<string, {
-                score: number;
-                offset: number;
-                semanticScore?: number;
-            }>();
-            hits.forEach((h, i) => ranked.set(h.id, {
-                score: 1 / (60 + i + 1), offset: h.offset, semanticScore: h.score
-            }));
-            const lexical = queryRetrievalRows(rows, session.id, {
-                ...options, limit: 24, maxChars: 60000
-            });
-            if (mode === 'hybrid')
-                lexical.entries.slice().reverse().forEach((r, i) => {
-                    const old = ranked.get(r.id);
-                    ranked.set(r.id, {
-                        score: (old?.score ?? 0) + 1 / (60 + i + 1), offset: old?.offset ?? 0, semanticScore: old?.semanticScore
-                    });
-                });
-            const cap = Math.max(1, Math.min(100, Number(options.limit) || 8)), best = [...ranked].sort((a, b) => b[1].score - a[1].score).slice(0, cap);
-            if (mode === 'hybrid')
-                for (const entry of lexical.entries.slice(-Math.min(2, cap))) {
-                    if (best.some(([id]) => id === entry.id))
-                        continue;
-                    best.pop();
-                    best.unshift([entry.id, ranked.get(entry.id)!]);
-                }
-            let budget = Math.max(256, Math.min(60000, Number(options.maxChars) || 12000));
-            const entries = best.map(([id, hit], rank) => {
-                const row = rows.find(r => r.id === id)!;
-                return {
-                    row, hit, rank: rank + 1
-                };
-            }).sort((a, b) => rows.indexOf(a.row) - rows.indexOf(b.row)).flatMap(({ row, hit, rank }) => {
-                if (budget <= 0)
-                    return [];
-                const offset = Math.max(0, hit.offset - 120), text = row.text.slice(offset, offset + Math.min(2400, budget));
-                budget -= text.length;
-                return [
-                    {
-                        id: row.id,
-                        seq: row.seq,
-                        role: row.role,
-                        turn: row.turn,
-                        messageId: row.messageId,
-                        time: row.time,
-                        text,
-                        textOffset: projectedSourceOffset(row, offset),
-                        truncated: offset > 0 || text.length < row.text.length,
-                        rank,
-                        ...(Number.isFinite(hit.semanticScore) ? {
-                            score: hit.semanticScore
-                        } : {})
-                    }
-                ];
-            });
+            if (!sameSelection()) throw Error('查询期间来源已变化，请重新查询');
             return {
-                sessionId: session.id,
-                mode,
-                requestedMode: mode,
-                totalEntries: rows.length,
-                matchedEntries: ranked.size,
-                entries,
-                nextBeforeSeq: null,
+                sessionId: session.id, mode, requestedMode: mode, totalEntries: rows.length,
+                ...rankedRetrievalRows(rows, before, hits, mode === 'hybrid', options),
                 pagination: 'none',
                 elapsedMs: Date.now() - started
             };
         }
         catch (error) {
-            if (!deps.active(session)
-                || fingerprint !== retrievalSourceFingerprint(selectedRetrievalRowsSnapshot(session, deps.captureStoryText)))
-                throw Error('查询期间来源已变化，请重新查询');
-            if (/来源已变化|世界线/.test(String((error as Error).message)))
-                throw error;
+            if (/来源已变化|世界线/.test(String((error as Error).message))) throw error;
+            if (!sameSelection()) throw Error('查询期间来源已变化，请重新查询');
             const repairable = ['EMBEDDING_INDEX_STALE', 'EMBEDDING_INDEX_INVALID', 'EMBEDDING_INDEX_EMPTY'].includes((error as {
                 code?: string;
             }).code ?? '');
@@ -1244,7 +1316,10 @@ export function createMemoryRetrieval(deps: Dependencies) {
                 && scheduleLocalRebuild(session, cfg, p, (error as {
                     code?: string;
                 }).code === 'EMBEDDING_INDEX_INVALID');
-            const confirmation = repairable && !rebuilding && thisIsCurrent() ? rebuildConfirmation(session, {
+            // Only an outstanding rebuild confirmation needs a durable content
+            // comparison. Ordinary successful queries retain no extra digest.
+            const fingerprint = repairable && !rebuilding && thisIsCurrent() ? retrievalSourceFingerprint(rows) : undefined;
+            const confirmation = fingerprint && rebuildConfirmation(session, {
                 kind: 'story',
                 target: '当前对话的剧情历史索引',
                 model: p.name + ' · ' + p.model,
@@ -1254,15 +1329,11 @@ export function createMemoryRetrieval(deps: Dependencies) {
                 confirm: () => mutate(session, {
                     action: 'rebuild-index', expectedRevision: cfg.revision, confirmProviderId: p.id
                 })
-            }) : null;
-            return {
-                ...keyword,
-                mode: 'keyword',
-                requestedMode: mode,
-                ...confirmation,
-                fallback: rebuilding ? '本地模型配置已变化，已安排当前对话后台重建；本轮使用关键词检索' : confirmation ? `${String((error as Error).message)}；等待玩家在确认框中决定重建，当前只提供关键词结果，不代表语义查询成功` : String((error as Error).message),
-                elapsedMs: Date.now() - started
-            };
+            }) || null;
+            const message = String((error as Error).message);
+            const fallback = rebuilding ? '本地模型配置已变化，已安排当前对话后台重建；本轮使用关键词检索'
+                : confirmation ? `${message}；等待玩家在确认框中决定重建，当前只提供关键词结果，不代表语义查询成功` : message;
+            return {...keyword(fallback), ...confirmation};
         }
         function thisIsCurrent() {
             return deps.active(session) && settings().revision === cfg.revision;

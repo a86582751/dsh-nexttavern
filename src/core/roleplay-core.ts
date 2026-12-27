@@ -26,7 +26,7 @@ import {applyTavernPromptTransformsV1,selectTavernPlacementRulesV1} from './tave
 import {projectCapturedNamedTavernWorldbookV1} from './tavern-source-render-catalog.mjs'
 import type {TavernEjsReadSupplierFactoryV1} from './roleplay-tavern-ejs-preparation.js'
 import type {AuthorNativeSourceEventV1} from './author-native-helper-types.js'
-import type {CanonicalChatChange} from '../memory/memory-history.js'
+import {isContextOnlyMessage, type CanonicalChatChange} from '../memory/memory-history.js'
 import type { InheritanceOptions } from './roleplay-inheritance-types.js'
 import type {BranchRecord,ForkOperation,ForkPreparationOperation,ReadBranchSession} from './roleplay-worldline-types.js'
 import type {ForkReservation,StoredBranchOperation} from './roleplay-branch-routes-types.js'
@@ -2513,6 +2513,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     record: call => telemetry.recordEmbedding(call),
     session:liveSession,
     scopeOf: session => ctx.get('tavernConversations')?.rootOf(session.id) ?? session.id,
+    parentOf: id => ctx.get('tavernConversations')?.parentOf(id),
     list: async () => await ctx.sessionQuery?.listSessions?.() ?? [],
     read: async id => {
       const view = await readProjectedStory(ctx, id)
@@ -2546,7 +2547,9 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
   ctx.on('session/event', async (session, event) => {
     if (['turn/end', 'user/message', 'compaction/end', 'roleplay/message-edit'].includes(event.type)) {
       if(event.type==='turn/end'&&mvuOpening.hasSchemaOpening(session.id))return
-      await retrieval.changed(session)
+      // Replacements may displace story rows. A plain context append cannot.
+      if(event.surfaceOp==='append' && isContextOnlyMessage(event))return
+      await retrieval.changed(session, event.type === 'roleplay/message-edit')
     }
   }, { global: true })
   ctx.provide('roleplay', svc)

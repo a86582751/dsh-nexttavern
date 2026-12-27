@@ -243,6 +243,10 @@ export function createConversationCatalog({read,write}: {
       ;(next.purgedConversations??={})[intent.root]=true
     }),
     kindOf:(sessionId:string)=>state.worldlines[id(sessionId)]?.kind,
+    parentOf(sessionId:string) {
+      const member=state.worldlines[id(sessionId)]
+      return member?.status==='ready'?member.sourceSessionId:undefined
+    },
     operationOf:(sessionId:string)=>state.worldlines[id(sessionId)]?.operationId,
     findChildOperation:(sourceSessionId:string,kind:string,matches:(operationId:string)=>boolean)=>
       Object.values(state.worldlines).find(member=>member?.sourceSessionId===sourceSessionId
