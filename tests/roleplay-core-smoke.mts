@@ -1314,6 +1314,24 @@ function inheritanceFixture(seedLength=5) {
  assert.equal(h.writes.length,count,'a cold exact ready marker skips repeat copies')
  assert.equal(rows.cards.get(`${child.id}__npc`).content,'complete author text')
 }
+{
+ const {api,child,rows}=inheritanceFixture()
+ const parent=child.header.parentSession
+ const first={text:'locked before the first event',atSeq:-1,sessionId:parent,lockedBy:'user'}
+ const ordinary={text:'later lock',atSeq:4,sessionId:parent,lockedBy:'user'}
+ const locks=[first,{...first,sessionId:'unrelated'},{...first,ownerSessionId:'unrelated'},{...first,lockedBy:'assistant'},
+   {...first,atSeq:-2},{...first,evidenceSeq:5},{text:'missing provenance'},ordinary]
+ rows.memory.set(parent+'__head',{lockedFacts:locks,deltas:[first],pendingConfirmations:[first]})
+ await api.ensureBranch(child)
+ const inherited=rows.memory.get(child.id+'__head')
+ assert.deepEqual(inherited.lockedFacts,[{...first,sessionId:child.id},ordinary])
+ assert.deepEqual(inherited.deltas,[])
+ assert.deepEqual(inherited.pendingConfirmations,[])
+ const grand={...child,id:'inherit-grandchild',header:{parentSession:child.id},inheritedEventCount:4}
+ await api.ensureBranch(grand)
+ assert.deepEqual(rows.memory.get(grand.id+'__head').lockedFacts,[{...first,sessionId:grand.id}])
+ assert.equal(rows.memory.get(parent+'__head').lockedFacts[0].sessionId,parent)
+}
 for(const startSeq of [2,5]) {
  const h=inheritanceFixture(),{rows,child}=h,p='inherit-parent',c=child.id
  rows.branch.set(`${c}__meta`,{inheritanceState:'ready',inheritedFrom:p,inheritedAtSeedLength:4})

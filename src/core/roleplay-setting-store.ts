@@ -1,6 +1,7 @@
 import { keyOf, recordSha256 } from './roleplay-data.js';
 import { MemoryRevisionConflict } from './roleplay-service.js';
 import { lastSeq } from './roleplay-context.js';
+import { provenanceSeqOf, scopedLedgerItems } from '../memory/memory-provenance.js';
 import { jsonResponse, stateRowRevision } from './roleplay-state.js';
 import { withTavernLock } from './tavern-tasks.js';
 import type { PanelRouteBody, PanelRoutesDependencies } from './roleplay-panel-routes-types.js';
@@ -25,6 +26,26 @@ function panelRevision(T: PanelRoutesDependencies['T'], id: string, body: PanelR
         case 'status': return stateRowRevision(T.status, keyOf(id, 'spec'));
         case 'opening': return stateRowRevision(T.opening, keyOf(id, 'scene'));
     }
+}
+
+// Only an already visible stored fact can carry an older source across a save.
+// Match equal texts in their original order, consuming each old record once.
+function panelLockedFacts(session: HostSession, stored: unknown, input: readonly (string | {text: string})[]) {
+    const atSeq = lastSeq(session)
+    const prior = scopedLedgerItems(stored, session)
+    const byText = new Map<string, Record<string, unknown>[]>()
+    for (let i = prior.length - 1; i >= 0; i--) {
+        const fact = prior[i]!, seq = provenanceSeqOf(fact)
+        const beforeFirst = fact.atSeq === -1 && fact.sessionId === session.id
+        if (typeof fact.text !== 'string' || (seq === null ? !beforeFirst : seq > atSeq)) continue
+        const matches = byText.get(fact.text)
+        if (matches) matches.push(fact)
+        else byText.set(fact.text, [fact])
+    }
+    return input.map(item => {
+        const text = typeof item === 'string' ? item : item.text
+        return byText.get(text)?.pop() ?? {text, atSeq, sessionId: session.id, lockedBy: 'user'}
+    })
 }
 
 // Shared by the panel and bounded agent edits: one revision check and one mutation path.
@@ -152,7 +173,7 @@ export async function savePanelSetting({ ctx,
             }
             else if (kind === 'memory') {
                 const lockedFacts = Array.isArray(body.lockedFacts)
-                    ? body.lockedFacts.map(f => typeof f === 'string' ? {text: f} : f)
+                    ? panelLockedFacts(session, svc.memoryHead(session.id)?.lockedFacts, body.lockedFacts)
                     : undefined;
                 const expectedRevision = body.expectedRevision;
                 try {

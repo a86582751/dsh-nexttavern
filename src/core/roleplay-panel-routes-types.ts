@@ -52,7 +52,7 @@ export interface PanelRoutesDependencies {
   withDecisionMutationLock<R>(id: string, work: () => Promise<R>): Promise<R>
   normalizeDecisionRecord: Status['normalizeDecisionRecord']
   readRoleplayState: State['readRoleplayState']
-  svc: Pick<ReturnType<typeof createRoleplayService>, 'memoryUpdate' | 'setSettings' | 'setStatusSpec' | 'setRules' | 'setOpening'>
+  svc: Pick<ReturnType<typeof createRoleplayService>, 'memoryHead' | 'memoryUpdate' | 'setSettings' | 'setStatusSpec' | 'setRules' | 'setOpening'>
   RULE_TEXT_FIELDS: readonly string[]
 }
 
