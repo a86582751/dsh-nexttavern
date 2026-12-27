@@ -20,6 +20,16 @@ After compaction, use Load earlier to read archived messages. Messages outside t
 
 After a completed diagnostic exchange in the main chat, the next request keeps the question and answer. It omits the full diagnostic guide and the successful read-only tool results used for that answer. Other skills, failures and unfinished exchanges retain their existing history.
 
+**12 月 27 日记忆与恢复（开发版）。** 新分支会继承玩家在开场前锁定的事实。长对话连续换窗后只保留当前窗口提示。旧剧情归档后，遇到失败回合仍能向前翻。不论关键词在长消息的开头还是末尾，命中的片段都能按原文位置回读。
+
+导演笔记分批保存。若任务中断，已保存的进度仍可用。打开或刷新人物详情不会请求模型，已有的感知结果可直接恢复。尚未发出的任务可以点「继续共享感知」，失败或中断后可以点「重新请求共享感知」。两种操作都有计费提示，已成功的人物无需重算。
+
+修改正文时，已失效且尚未派发的索引任务会撤回，其他世界线仍在使用的内容会保留。暂停前发出的在线嵌入请求仍可能计费。若结果在暂停后才返回，重新开启不会重发这批请求。需要时可在「索引与进度」选择「补齐历史 / 重试失败」。
+
+**Memory and recovery, December 27 (development builds).** New branches inherit facts the player locked before the opening. Long chats keep one current window notice. Search brings back the matching passage even near the end of a long message. Editing a message withdraws unsent indexing work for the old text unless another branch still uses it.
+
+Director notes resume from the last saved batch. An interrupted request with an unknown outcome requires an explicit retry. Opening a character’s memories can restore a saved result without calling the model. The panel warns you before you request another paid perception run.
+
 **未发布的社区预设更新。** 导入原文、库中版本和当前副本可以分别查看和导出。应用预设与启用采样分开选择。可在面板核对当前分支上一次剧情请求的条目和准备参数。独立正则的写入规则也会影响持久正文和数值提取。用五份原档的受控响应核对了连续请求、重生成、切换和导出。详见[作者手册](COMMUNITY-PRESETS.md)。
 
 **Unreleased preset changes.** The imported file, library version and active copy have separate exports. Applying a preset and enabling its sampling settings are independent choices. The panel shows the selected branch’s most recent story request. Standalone source regexes can change saved replies and numerical updates. Controlled tests covered five presets across consecutive turns, regeneration, switching and export. See the [author guide](COMMUNITY-PRESETS.md).
