@@ -13,7 +13,9 @@ export interface SchemaTaskEditIntent {
   suffix: 'retain'
 }
 
-interface ActionError extends Error {status?: number; payload?: unknown; operationStateUnknown?: boolean; safeToAbort?: boolean}
+interface ActionError extends Error {
+  status?: number; payload?: unknown; operationStateUnknown?: boolean; safeToAbort?: boolean; preTurnRefusal?: string
+}
 const errorDetails = (value: unknown): Partial<ActionError> => value && typeof value === 'object' ? value : {}
 const branchAlreadyEnded = (error: unknown) => (errorDetails(error).payload as BranchResult | undefined)?.code === 'BRANCH_ALREADY_ENDED'
 interface SaveReply extends Record<string, unknown> {ok?: boolean; error?: string}
@@ -30,6 +32,7 @@ interface BranchResult extends SaveReply {
   assistantMessageId?: string
   registered?: boolean
   requestAccepted?: boolean
+  preTurnRefusal?: string
   alreadyAccepted?: boolean
   nextSessionId?: string
 }
@@ -438,6 +441,7 @@ export function createRoleplayActions({sessionsService,
   const waitForBranchOperation = async (operationId: string,
        timeoutMs = 15 * 60 * 1000,
        options: {requireRequestAdmission?: boolean;
+       promptAcknowledged?: boolean;
        admissionGraceMs?: number;
        openingRetryChildId?: string} = {}) => {
     const deadline = now() + timeoutMs
@@ -457,6 +461,15 @@ export function createRoleplayActions({sessionsService,
       }
       if (result?.status === 'completed') return result
       if (result?.status === 'failed') throw new Error(result.error || '分支生成失败')
+      // Only the successful prompt ACK proves that this registration reached
+      // Native. A missing transport reply still follows admission recovery.
+      if(options.promptAcknowledged&&result?.status==='pending'&&result.registered&&result.requestAccepted===false)
+        throw Error('输入已不在新分支队列中，已停止等待。分支已保留，可返回原世界线。')
+      if(result?.preTurnRefusal) {
+        const error:ActionError=new Error(`新分支的剧情准备已停止（${result.preTurnRefusal}）。输入保留在新分支队列中。`)
+        error.preTurnRefusal=result.preTurnRefusal
+        throw error
+      }
       if (options.openingRetryChildId && result?.status === 'pending'
         && result.operationState === 'waiting-agent'
         && result.registered === true && result.requestAccepted === false
@@ -553,7 +566,7 @@ export function createRoleplayActions({sessionsService,
     const fromReader=sourceView==='roleplay-reader'
     const ticket=readerHandoff?.capture(sourceSessionId,{sourceReader:fromReader,requireWaiting:true})
     if(fromReader&&!ticket)throw Error('酒馆阅读视图尚未就绪，请打开后再操作。')
-    let operationId: string | undefined, promptDispatched = false
+    let operationId: string | undefined, dispatchedChildId: string | undefined
     try {
       const prepared = await branchRequest({
         action: 'prepare', sessionId: sourceSessionId, messageId, userSeq, kind,
@@ -636,13 +649,13 @@ export function createRoleplayActions({sessionsService,
           let result
           try {
             const dispatch = () => {
-              promptDispatched = true
+              dispatchedChildId = childId
               return childBinding.session.prompt(
                 [{type:'text',text:promptText}], 'queue', undefined, submission.requestId)
             }
             result = await (ticket ? ticket.consume(dispatch, requiresReader) : dispatch())
           } catch (error) {
-            if(!promptDispatched) {
+            if(!dispatchedChildId) {
               submission.abandon()
               throw error
             }
@@ -658,6 +671,7 @@ export function createRoleplayActions({sessionsService,
               invalidateState(childId)
               return childId
             } catch (observedError) {
+              if(errorDetails(observedError).preTurnRefusal)throw observedError
               if (errorDetails(observedError).safeToAbort) return abortAfterDispatch(observedError,true)
               await openSessionPreservingView(sourceSessionId, childId)
               throw new Error(`${String(errorDetails(error).message ?? error)}；且未能确认分支最终状态：${String(errorDetails(observedError).message ?? observedError)}`)
@@ -667,7 +681,7 @@ export function createRoleplayActions({sessionsService,
             return abortAfterDispatch(remoteFailure(kind === 'player-edit' ? '修改后发送失败' : '重新生成失败', result),false)
           }
           try {
-            await waitForBranchOperation(prepared.operationId)
+            await waitForBranchOperation(prepared.operationId,undefined,{promptAcknowledged:true})
           } finally {
             invalidateState(sourceSessionId)
             invalidateState(childId)
@@ -676,9 +690,16 @@ export function createRoleplayActions({sessionsService,
         })
       })
     } catch(error) {
+      if(errorDetails(error).preTurnRefusal&&dispatchedChildId&&resolveActiveSessionId()===dispatchedChildId) {
+        try {await openSessionPreservingView(sourceSessionId,dispatchedChildId,()=>{
+          const active=resolveActiveSessionId()
+          if(active!==dispatchedChildId&&active!==sourceSessionId)throw Error('已切换到其他世界线')
+        })}
+        catch {throw Error(`${String(errorDetails(error).message??error)} 可手动切回原世界线。`)}
+      }
       // The operation ID owns rollback. Lost registration may already have
       // committed, so keep its recovery record and never submit a new request.
-      if(!promptDispatched&&operationId&&!errorDetails(error).operationStateUnknown) {
+      if(!dispatchedChildId&&operationId&&!errorDetails(error).operationStateUnknown) {
         let aborted: BranchResult
         try {
           aborted=await branchRequest({action:'abort',operationId,sessionId:sourceSessionId})

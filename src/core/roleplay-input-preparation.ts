@@ -461,7 +461,10 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
   /** Actual Native stop revokes the manual lease before any awaited write. */
   onMutationStop?(session:Session,notice:NativeInputStopNoticeV1):void
 }) {
-  type LiveBinding=RoleplayInputBinding&{pendingRefusal(work:Work):string|undefined}
+  type LiveBinding=RoleplayInputBinding&{
+    pendingRefusal(work:Work):string|undefined
+    preTurnRefusal(requestId:string):string|undefined
+  }
   const owners = new WeakMap<object, LiveBinding>()
   const closingViews=new WeakMap<object,InputClosingView>()
   // The input owner admits one Native Schema publication per session. Only
@@ -477,7 +480,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
   }
   const leases = new Map<string, RoleplayInputTransitionLease>()
   const reservationLeases = new Map<string, RoleplayInputTransitionLease>()
-  const sessionOwners = new Map<string, object>()
+  const sessionOwners = new Map<string, NativeInputAdmissionAgentV2>()
   const liveRevocations=new Map<string,Set<string>>()
   const terminalOwners=new Map<string,ReturnType<typeof createRoleplayInputCompletion>>()
   // Only the actual binding and durable Domain feed own this inventory.
@@ -935,6 +938,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
     let boundSeq = -1
     for (const event of agent.session.snapshotEvents()) boundSeq = Math.max(boundSeq, Number(event.seq))
     let live = true, hot: Work | undefined, claim: NativeInputAdmissionCheckV2['claim'] | undefined
+    let preTurnBlock:NativeInputBlocked|undefined
     let claimedMaintenance:ClaimedMaintenanceInput|undefined
     let revoked = false
     let currentStep: RoleplayInputStep | undefined
@@ -1251,6 +1255,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       })()
     }
     const onBlocked = (notice: NativeInputBlocked) => {
+      if(notice.stage==='proposal'&&notice.refs.length)preTurnBlock=notice
       if (!hot||hot.providerFailure||!continuation.ownsRefs(notice.refs)
         &&!notice.refs.some(ref => hot!.refs.some(owned => equal(ref, owned)))) return
       continuation.close()
@@ -1445,6 +1450,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       onContinuationControl:control=>continuation.setControl(control),
       recognizeSupplement:input=>continuation.recognize(input),
       async admit(proposal, signal, existing) {
+        preTurnBlock=undefined
         if (!live || signal.aborted || existing) return blocked(existing ? 'INPUT_COLD_RECOVERY_DISABLED' : 'INPUT_PERMISSION_REVOKED')
         if (!proposal.refs.length || proposal.refs.some(ref => ref.sessionId !== sid)) return blocked('INPUT_REFS_INVALID')
         if (!Number.isSafeInteger(boundSeq) || proposal.refs.some(ref => ref.insertSeq <= boundSeq)
@@ -1629,6 +1635,18 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       }catch{return undefined}
     }
     const binding: LiveBinding = {
+      preTurnRefusal(requestId) {
+        if(!live||!preTurnBlock)return undefined
+        // Editing a queued prompt replaces its insertion ref, but preserves the
+        // message and RPC identities. This reports a stopped request only.
+        // Native still owns the exact ref needed to admit or cancel input.
+        const matches=(message:typeof agent.inbox.nextTurn[number])=>{
+          const source=message.source
+          return source.kind==='user'&&'rpcId' in source&&source.rpcId===requestId
+        }
+        const message=agent.inbox.nextTurn.find(matches)??agent.inbox.nextStep.find(matches)
+        return message&&preTurnBlock.refs.some(ref=>ref.messageId===message.id)?preTurnBlock.code:undefined
+      },
       // Native reports a refused turn at idle, just before the queued Domain
       // publication. A status read in that gap still belongs to this attempt.
       pendingRefusal(work) {
@@ -2028,6 +2046,11 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         refs:work.refs,status,sourceKind:work.source.kind,
         ...work.checkpoint?{startSeq:work.checkpoint.startSeq}:{},
         stop:work.stop?{status:work.stop.status,code:work.stop.code??null}:null}
+    },
+    /** The live proposal refusal belongs to the current Session, not its durable work. */
+    readPreTurnRefusal(session:{id:string},requestId:string) {
+      const agent=sessionOwners.get(session.id)
+      return agent&&agent.session===session?owners.get(agent)?.preTurnRefusal(requestId):undefined
     },
     /** Exact Native refs address the admitted work; diagnostics never grant a lease. */
     readDiagnostic(sessionId:string,refs:readonly NativeInputRef[]|undefined) {

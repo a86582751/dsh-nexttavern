@@ -991,12 +991,16 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                   : member.assistantMessageId
                     ? 'completed'
                     : 'pending'
+              const accepted=status==='failed'?undefined:requestAccepted(operation,member,child)
+              const preTurnRefusal=status==='pending'&&accepted&&child&&operation.requestId
+                ?deps.readPreTurnRefusal?.(child,operation.requestId):undefined
               return jsonResponse(200, {
                 ok: true,
                 status,
                 operationState: operation.state ?? 'registered',
                 registered: true,
-                ...(status==='failed'?{}:{requestAccepted:requestAccepted(operation,member,child)}),
+                ...(accepted===undefined?{}:{requestAccepted:accepted}),
+                ...(preTurnRefusal?{preTurnRefusal}:{}),
                 childSessionId: operation.childSessionId,
                 assistantMessageId: member.assistantMessageId ?? null,
                 error: status === 'failed' ? String(member.failureReason ?? '分支生成失败') : undefined,

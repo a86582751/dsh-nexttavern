@@ -144,6 +144,7 @@ export interface BranchRoutesDependencies extends Pick<Worldlines,
   numericalForkBlockCode?(sessionId:string):string|undefined
   /** Clean recovery consumes these owners' DATA, never side-authored state or an execution lease. */
   readInputRecoveryDiagnostic?(sessionId:string):RoleplayInputRecoveryDiagnosticV1|null
+  readPreTurnRefusal?(session:BranchRouteSession,requestId:string):string|undefined
   readMainModelSelection?(session:BranchRouteSession):CleanBranchModelSelection
   captureCleanBranchSource?(session:BranchRouteSession):{revision:string;assertCurrent():void}
   pendingOpeningClosing?(sessionId:string,operationId:string):(()=>Promise<string|undefined>)|undefined
