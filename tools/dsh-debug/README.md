@@ -141,13 +141,6 @@ valid, but may require semantic classification otherwise. Use
 it uses the existing model workflow to organize card Markdown or novel chapters.
 The selected mode is included in the jobs POST and in `--dry-run` output.
 
-Side chat uses an independent Native session. Read its `sideSessionId` from
-`/api/roleplay/side-chat?sessionId=MAIN_ID`, then use that exact ID with
-`send` or `history`. `--no-wake` skips only dsh-debug's implicit pre-command
-wake. It does not grant extra side-chat permissions or invoke the Tavern's
-`rp_diagnose` model tool. `rp_diagnose` is a tool in the Tavern's model-facing
-workflow, separate from this operator CLI.
-
 `sessions` and `resolve` use native session metadata, projected on-server before
 SSH transfer: only IDs, title/preset/model, status, workspace and parent fields.
 Match titles or ID prefixes with `--query`; `--cursor` and `--limit` bound output.
@@ -175,11 +168,9 @@ is added.
 Model policy body is `{ "scope":"session", "settings":{...},
 "expectedRevision": 1 }`, using the revision returned by `models`.
 Set `settings:null` to clear the session override. Global scope is explicit.
-`model-route` reads the current policy, preserves `allMain` and every other
-route, replaces only the selected `status`, `decision`, or `memory` route, and
-writes with the revision it just read. Its default scope is `session`; use
-`--scope global` explicitly for global policy. The backend remains responsible
-for validating provider/model/effort capability (for example Qwen low/medium).
+`model-route` defaults to `--scope session`. Select `--scope global` when
+editing global policy. Available purposes and write behavior are listed under
+[Memory and model settings](#memory-and-model-settings).
 
 Regeneration/edit-send mirrors existing UI prepare → create-worldline → wake →
 copy main selection → register → native queued prompt. It preserves operation
@@ -201,6 +192,26 @@ Reads of Agent-owned routes explicitly wake only that named Agent (zero model
 requests). Resource listing can migrate legacy resource metadata using the
 existing route. No CLI writes directly to stories, memories or worldline files.
 `--dry-run` connects nowhere and shows the plan; multi-step plans list stages.
+
+### Independent side chat
+
+Use the active story worldline ID as `MAIN_ID` and read its current binding.
+If `sideSessionId` is `null`, open the side-chat panel once to create it. To
+initialize it through the CLI, POST to `/api/roleplay/side-chat` with
+`--method POST --body-file` and the JSON `{"sessionId":"MAIN_ID","action":"ensure"}`.
+Read the current binding after opening or resetting the side chat.
+
+```powershell
+dsh-debug --json request '/api/roleplay/side-chat?sessionId=MAIN_ID'
+dsh-debug --json send --session SIDE_ID --no-wake --text-file side-message.txt
+dsh-debug --json history --session SIDE_ID --through-seq SIDE_SEQ
+```
+
+Use the returned `sideSessionId` as `SIDE_ID` and the side Session's durable
+sequence boundary as `SIDE_SEQ`. `send` requires `--no-wake` here because its
+implicit wake calls a roleplay-only route, while side chat is a standard Native
+Session. `history` reads directly. The side Session keeps its own permissions.
+The Tavern exposes `rp_diagnose` to its model separately from this CLI.
 
 ## 0.3 development commands (CLI 1.8.0)
 
@@ -634,7 +645,7 @@ send/regenerate/export invoke exactly the existing pipeline, not an extra CLI
 model. No model-driven selector, warmup, cache padding or automatic retry.
 
 
-## Current settings and character cluster
+## Memory and model settings
 
 Memory settings use `settings` / `settings-set`: window size, complete-story tail budget and notes cadence are primary. Target/archive options are legacy compatibility controls. Preserve revisions and scope; `0` restores inheritance as documented above.
 
@@ -644,36 +655,15 @@ including `card-import`, `card-export`, `novel-export`, `author-dialog` and
 purpose validation. The command preserves the existing `allMain` switch and
 other routes and adds no model requests, retries or fallback requests.
 
-The character cluster is default off. The GET response exposes effective `settings`
-plus raw `session` and `global` records. The CLI writes the owning scope explicitly:
-session toggles and character overrides are conversation-scoped; a default route
-without `--character` is the global policy shared by conversations.
-
-```powershell
-dsh-debug request '/api/roleplay/character-cluster?sessionId=session-ID'
-dsh-debug request '/api/roleplay/character-cluster' --method POST --body-file cluster.json --dry-run
-```
-
-Raw scope records carry the revision used by POST: session writes contain
-`enabled`, `defaultRoute` and `characters`; global writes contain only
-`defaultRoute`. Preserve returned character settings when changing one route.
-Null routes inherit; `{main:true}` follows the writer, optionally with
-`reasoningEffort`; explicit routes contain `provider`, `model` and optional
-`reasoningEffort`. Preference changes do not generate a story; future enabled
-stories may start paid children, even with the writer's model.
-
-See the maintainer notes `docs/archive/2026-09/character-cluster-20260910.md`, `docs/operations.md`
-and `project.md` for the cluster evidence, operations contract and current
-baseline. Admission, HTTP success, model completion and browser rendering remain
-separate observations.
-
 ## Character-agent cluster
 
-These commands use the existing `/api/roleplay/character-cluster` endpoint. A
-session ID is always required, and no model request is created by changing
-settings. The CLI rejects an old response without raw `session`/`global`
-records before sending a write, so it cannot accidentally overwrite effective
-settings.
+These commands use `/api/roleplay/character-cluster`. The cluster is off by
+default. Supply the active worldline Session ID to address its visible
+conversation. The toggle and individual character routes apply to that
+conversation and are shared across its worldlines. A route change without
+`--character` writes the global default shared by conversations. Saving these
+settings makes no model requests. Later story runs may incur model charges for
+character work, including work that follows the writer's model.
 
 ```powershell
 dsh-debug cluster --session session-ID
@@ -686,14 +676,17 @@ dsh-debug cluster-route --session session-ID --inherit
 dsh-debug cluster-set --session session-ID --enabled false --dry-run
 ```
 
-`cluster` returns effective settings, raw scope revisions and roster IDs/names.
-Obtain model IDs and supported effort values from `models`; the server validates
-them. Omitting `--character` selects the global default route. `--main` follows
-the writer dynamically; `--inherit` clears the override (character → default,
-default → main). Omitted effort uses the selected provider/model default; supply
-an explicit effort when required. Unknown roster IDs are rejected before writing.
+`cluster` returns effective `settings`, raw `session` and `global` records with
+their revisions, and roster IDs and names. Obtain supported models and effort
+values from `models`. `--main` follows the writer dynamically. `--inherit`
+clears the individual override or global default, according to the selected
+scope. Omitted effort uses the selected provider/model default. The CLI
+rejects unknown roster IDs or old responses missing unmerged scope records
+before writing.
 
-Writes read the current revision and preserve all untouched fields and other characters, then submit one revision-checked write. Conflicts/timeouts do not auto-retry. Refresh settings before deciding whether another write is needed. No browser, raw JSON or direct storage edits are needed.
+Writes merge the selected change into its owning scope and submit it with that
+scope's revision. A conflict or timeout requires a fresh read before another
+write. Use `--dry-run` for an offline preview.
 
 ## Release archive
 

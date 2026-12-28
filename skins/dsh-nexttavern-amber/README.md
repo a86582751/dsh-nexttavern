@@ -12,12 +12,12 @@ NextTavern 自有皮肤 `dsh-nexttavern-amber` 遵循 DSH 官方皮肤协议：`
 
 ## 宿主钩子优先级
 
-优先使用应用自带、跨构建稳定的属性，而不是 CSS module 的哈希类名：
+阅读区首先匹配稳定的类名后缀。侧栏与正文等其余钩子优先使用宿主属性。
 
 | 用途 | 首选 | 兜底 |
 | --- | --- | --- |
-| 阅读滚动容器 | `[data-conversation-scroll]` | `[class*="_scrollBody"]` |
-| 场景宿主 / 相位 | 最近带有 `data-phase` 的祖先 | `[data-slot='conversation.session']` |
+| 阅读滚动容器 | 含以 `_scrollBody` 结尾的类名的元素 | `[data-conversation-scroll]` |
+| 场景宿主 / 相位 | 滚动容器最近的 `[data-phase]` 或 `[data-slot='conversation.session']` 祖先 | 滚动容器父元素 |
 | 品牌行 / 字标 | `[data-slot='sidebar.brand.mark']`、`[data-slot='sidebar.brand.name']` | `[class*="_brandMark"]`、`[class*="_brandName"]` |
 | 侧栏 | `[data-slot='sidebar'] > *` | 由 `[class*="_logoRow"]` 向上找高而窄的祖先 |
 | 正文行 / 输入区 | `[data-chat-flow-kind]`、`[data-composer-seat]`、`[data-composer-card]` | — |
@@ -68,6 +68,6 @@ dsh plugin --profile web add <此目录>
 
 正式用户应按 NextTavern 官方插件包的发行说明安装和更新；不要将历史手工复制目录步骤当作通用升级流程。每次实际部署须完成目标 audit、精确备份，并留存当次文件哈希与服务健康证据。
 
-琥珀酒馆默认关闭。选择 NextTavern 预设后，进入 **酒馆管理 → 用户信息 → 界面 · 内置皮肤** 即可开关。也可以从侧栏的 **插件 → 已安装** 打开 `dsh-nexttavern-amber` 详情，在「包含的组件」里切换皮肤。市场中的包开关不会自动开启默认停用的组件。选择保存在当前 profile，如果页面仍显示旧样式，请刷新。整页皮肤一次只启用一个。
+RC2 发行安装默认关闭。RC5 开发候选中，先选 NextTavern 预设，再进入 **酒馆管理 → 用户信息 → 界面 · 内置皮肤** 切换，也可在侧栏的 **插件 → 已安装** 打开 `dsh-nexttavern-amber` 详情，从「包含的组件」切换皮肤。市场中的包开关和皮肤组件各有自己的启用状态。选择保存在当前 profile。如果页面仍显示旧样式，请刷新。整页皮肤一次只启用一个。
 
 该皮肤没有独立上游更新仓库；更新应随 NextTavern 官方插件版本进行。

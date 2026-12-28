@@ -259,11 +259,11 @@ Auth uses SSH settings from `~/.dsh-debug/config.json`, env overrides first.
 The launch token or short-lived native browser cookie stays on the server.
 Do not print credentials or copy them into a command line.
 
-The Tavern's `rp_diagnose` is a model-facing roleplay tool. Do not describe or
-invoke it as a dsh-debug subcommand. Side chat is an independent Native session
-with its own exact `sideSessionId`; direct `history` and `send` against that ID
-do not grant permissions from the main session. `--no-wake` only prevents the
-CLI's implicit pre-command wake request.
+Read the active `sideSessionId` using **Independent side chat** in the
+installed README. Refresh the binding after a reset. A side-chat send must
+use that ID and `--no-wake`: `dsh-debug send --session SIDE_ID --no-wake --text-file side-message.txt`.
+Side chat retains its own permissions. `rp_diagnose` is exposed separately to
+the Tavern model.
 
 ```powershell
 dsh-debug --json resolve --query session-b719
@@ -273,4 +273,8 @@ dsh-debug --json send --session session-ID --text-file player.txt --dry-run
 
 ## Cluster settings (CLI 1.8.0)
 
-Use `cluster --session ID` for settings/revision and roster IDs. `cluster-set --session ID --enabled true|false` toggles this conversation only. `cluster-route --session ID [--character ID] --provider PROVIDER --model MODEL [--effort LEVEL]` sets default/individual routes; `--main` follows the main model, `--inherit` clears the override. Read `models` for supported values. Writes preserve other characters, enforce revisions, and never automatically retry. Use `--dry-run` for a network-free request preview.
+Use `cluster --session ID` for settings and roster IDs. The toggle and
+`cluster-route --character ID` write the visible conversation's settings.
+Omitting `--character` from `cluster-route` writes the global default. See
+**Character-agent cluster** in the installed README for flags, model selection
+and revision handling.
