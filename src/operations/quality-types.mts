@@ -7,6 +7,9 @@ export interface CheckTask {
   nodeArgs?: string[]
   modules: string[]
   inputs?: string[]
+  // For self-contained Node built-in tests only. The declared inputs trigger
+  // the test and fully determine its file dependencies, alongside the test itself.
+  directInputs?: boolean
   requires?: string[]
   depends?: string[]
   gate?: boolean

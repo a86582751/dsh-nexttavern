@@ -49,7 +49,18 @@
         "native-input-link*",
         "native-input-stop*",
         "development/llm-deepseek/*",
-        "deepseek-request-material*"
+        "deepseek-request-material*",
+        "development/storage-json/*",
+        "development/llm-deepseek-api-key/*",
+        "development/llm-deepseek-account/*",
+        "development/subagent/*",
+        "development/subagent-in-process-driver/*",
+        "development/subagent-spawn-in-process/*",
+        "development/native-http/*",
+        "deepseek-terminal-*",
+        "native-ordered-*",
+        "ordered-sdk-*",
+        "request-wire-*"
       ]
     },
     {
@@ -83,7 +94,8 @@
         "preset/reference/dragon-empress.native.json",
         "preset/reference/steam-tide.native.json",
         "preset/reference/README.md",
-        "author-native-commands*"
+        "author-native-commands*",
+        "steam-tide-*"
       ]
     },
     {
@@ -114,7 +126,13 @@
         "roleplay-input-cold-row-facts*",
         "nexttavern-program-source*",
         "roleplay-prompt-opening-*",
-        "native-card-docx-import-record*"
+        "native-card-docx-import-record*",
+        "roleplay-source-media*",
+        "roleplay-chat-card-*",
+        "roleplay-opening-variant*",
+        "card-import-request*",
+        "tavern-source-entry-*",
+        "chat-card-source-*"
       ]
     },
     {
@@ -124,7 +142,8 @@
       ],
       "patterns": [
         "card-export*",
-        "native-card-original-download*"
+        "native-card-original-download*",
+        "roleplay-card-export-*"
       ]
     },
     {
@@ -147,7 +166,13 @@
         "tavern-core-timing-schema-caller-fixture*",
         "tavern-author-external-addons*",
         "roleplay-native-persona-core*",
-        "tavern-mvu-scope-*"
+        "tavern-mvu-scope-*",
+        "mvu-analysis-*",
+        "native-persona-owner*",
+        "tavern-core-numerical-*",
+        "roleplay-native-persona-*",
+        "src/core/tavern-mvu/*",
+        "lib/core/tavern-mvu/*"
       ]
     },
     {
@@ -208,7 +233,16 @@
         "roleplay-tavern-source-inheritance*",
         "tavern-core-extended-caller-*",
         "tavern-core-program-derived-support*",
-        "roleplay-text-only*"
+        "roleplay-text-only*",
+        "roleplay-storage*",
+        "roleplay-tavern-source-*",
+        "roleplay-tavern-legacy-*",
+        "roleplay-tavern-shared-*",
+        "roleplay-tavern-derived-*",
+        "roleplay-tavern-content*",
+        "tavern-legacy-write-*",
+        "tavern-program-*",
+        "tavern-core-program-*"
       ]
     },
     {
@@ -232,7 +266,14 @@
         "tavern-prompt-transform*",
         "roleplay-program-absence-*",
         "roleplay-program-inherited-absence*",
-        "tavern-named-worldbook-data*"
+        "tavern-named-worldbook-data*",
+        "roleplay-worldbook-*",
+        "roleplay-tavern-ejs-*",
+        "roleplay-tavern-injections*",
+        "roleplay-tavern-generate-*",
+        "roleplay-prompt-template-*",
+        "tavern-prompt-text-*",
+        "prompt-template-only-*"
       ]
     },
     {
@@ -301,7 +342,20 @@
         "session-images*",
         "native-persona-host-ui*",
         "roleplay-extension*",
-        "extension-failure-dialog*"
+        "extension-failure-dialog*",
+        "tavern-author-reader-*",
+        "tavern-display-*",
+        "tavern-reader-*",
+        "tavern-source-render-*",
+        "author-dom-*",
+        "author-chat-*",
+        "tavern-author-html-*",
+        "native-helper-session-*",
+        "pending-opening-*",
+        "preset/reader-native/*",
+        "tavern-registry-reader-*",
+        "retired-author-runtime-*",
+        "author-native-*"
       ]
     },
     {
@@ -352,7 +406,24 @@
         "prompt-prefix*",
         "task-context*",
         "activity-view*",
-        "tavern-model-policy"
+        "tavern-model-policy",
+        "roleplay-tavern-chat-*",
+        "roleplay-tavern-layout*",
+        "roleplay-tavern-ordinary-*",
+        "roleplay-tavern-token-count*",
+        "roleplay-tavern-current-overlay*",
+        "roleplay-depth-prompt*",
+        "roleplay-story-text*",
+        "roleplay-message-view*",
+        "roleplay-maintenance-*",
+        "session-history*",
+        "tavern-core-caller-*",
+        "tavern-core-native-startup-*",
+        "tavern-core-source-reading-*",
+        "core-timing-schema-*",
+        "task-scheduler-*",
+        "model-policy-*",
+        "tavern-core-timing-schema-*"
       ]
     },
     {
@@ -377,7 +448,8 @@
       ],
       "patterns": [
         "character-cluster*",
-        "character-private-*"
+        "character-private-*",
+        "roleplay-character-routes*"
       ]
     },
     {
@@ -495,10 +567,13 @@
         "licenses/parse5-LICENSE",
         "licenses/entities-LICENSE",
         "tools/native-fork-host-activation.mjs",
-        "*",
+        "src/native-fork-host-activation.mts",
         "tools/native-fork-host-apply.mjs",
+        "src/native-fork-host-apply.mts",
         "tools/native-fork-host-cli.mjs",
+        "src/native-fork-host-cli.mts",
         "tools/native-fork-host-plan.mjs",
+        "src/native-fork-host-plan.mts",
         "PUBLIC-ACCESS.md",
         "AGENTS.md",
         "COMMUNITY-CARDS.md",
@@ -629,7 +704,15 @@
         "shared-typescript-runtime*",
         "development/template-runtime-v3/*",
         "released-component-*",
-        "published-release-*"
+        "published-release-*",
+        "owned-dependency*",
+        "runtime-asset-*",
+        "development-package*",
+        "validate-bundle*",
+        "schemas/harness-patches.*",
+        "assets/*",
+        "native-fork-host-profile*",
+        "native-fork-host-cli*"
       ]
     },
     {
@@ -649,7 +732,43 @@
         "plugin-profile-plan*",
         "nexttavern-profile-plan*",
         "plugin-product-entry*",
-        "plugin-product-preset*"
+        "plugin-product-preset*",
+        "locale/en.json",
+        "locale/zh.json",
+        "package.json",
+        "cordis.patch.json",
+        "tools/*",
+        "development/presets/*",
+        "agent.cordis",
+        "plugin-configuration-*"
+      ]
+    },
+    {
+      "id": "ui",
+      "aliases": [
+        "宿主界面",
+        "聊天界面"
+      ],
+      "patterns": [
+        "development/ui-chat/*",
+        "development/ui-workspace/*",
+        "chat-opening-card*",
+        "locked-ui-client-*",
+        "schemas/message-edit*"
+      ]
+    },
+    {
+      "id": "memory",
+      "aliases": [
+        "记忆",
+        "角色记忆"
+      ],
+      "patterns": [
+        "roleplay-character-material*",
+        "roleplay-character-private*",
+        "tavern-history-owner*",
+        "memory-finalized-story-text*",
+        "roleplay-historical-task-*"
       ]
     }
   ],
@@ -6962,6 +7081,21 @@
       "effects": {
         "build": true
       }
+    },
+    {
+      "id": "test:settings-workflow.test.mts",
+      "action": "test",
+      "artifact": "settings-workflow-test",
+      "modules": [
+        "worldbook"
+      ],
+      "inputs": [
+        "roleplay-preset",
+        "roleplay-card-authoring",
+        "roleplay-narrative-style",
+        "roleplay-self-diagnosis"
+      ],
+      "directInputs": true
     },
     {
       "id": "test:narrative-presets-ui.test.mjs",
@@ -18226,7 +18360,8 @@
       "artifact": "memory-agreements-test",
       "modules": [
         "notes",
-        "retrieval"
+        "retrieval",
+        "memory"
       ],
       "depends": [
         "generated"
@@ -18632,6 +18767,117 @@
       "effects": {
         "build": true
       }
+    },
+    {
+      "id": "test:roleplay-character-material.test.mts",
+      "action": "test",
+      "artifact": "roleplay-character-material-contract",
+      "modules": [
+        "memory"
+      ],
+      "requires": [
+        "compiler"
+      ],
+      "depends": [
+        "generated"
+      ],
+      "inputs": [
+        "inventory-runtime-alpha3-build-tools-package-json",
+        "inventory-runtime-alpha3-build-tools-package-lock-json",
+        "roleplay-character-material-contract",
+        "roleplay-userinfo-typescript",
+        "roleplay-userinfo",
+        "typescript-config",
+        "typescript-builder",
+        "roleplay-mvu-schema-executor-types-typescript",
+        "tavern-mvu-schema-types-v2-typescript",
+        "tavern-mvu-schema-update-effects-v2-typescript",
+        "tavern-mvu-scope-read-types-typescript",
+        "tavern-mvu-scope-read-typescript",
+        "roleplay-mvu-schema-scope-facts-typescript",
+        "roleplay-mvu-schema-history-tail-typescript",
+        "roleplay-mvu-schema-descriptor-data-typescript",
+        "tavern-mvu-author-execution-types-v4-typescript",
+        "tavern-mvu-state-loader-policy-v4-typescript",
+        "tavern-mvu-author-execution-classifier-v4-typescript",
+        "tavern-mvu-schema-program-v4-typescript",
+        "tavern-mvu-schema-compiler-v4-typescript",
+        "tavern-mvu-schema-compiler-worker-v4-typescript",
+        "tavern-mvu-schema-compiler-ast-v4-typescript",
+        "tavern-mvu-schema-types-v4-typescript",
+        "tavern-mvu-schema-runner-v4-typescript",
+        "tavern-mvu-schema-worker-v4-typescript",
+        "tavern-mvu-schema-fresh-selector-typescript",
+        "typescript-builder-typescript",
+        "roleplay-native-persona-types-typescript",
+        "tavern-mvu-scope-view-v2-typescript",
+        "roleplay-mvu-scope-store-v2-typescript",
+        "roleplay-mvu-scope-projection-v2-typescript",
+        "roleplay-data-typescript",
+        "roleplay-data",
+        "card-export-projection-typescript",
+        "card-export-projection-js",
+        "roleplay-character-material-typescript",
+        "roleplay-character-material-generated",
+        "compat-agent-loop-published-input-ts",
+        "compat-agent-loop-programmatic-commit-ts",
+        "compat-agent-loop-inbox-ts",
+        "compat-agent-loop-runtime-context-ts",
+        "compat-agent-loop-assistant-stream-ts",
+        "compat-agent-loop-tool-calls-ts",
+        "compat-agent-loop-constants-ts",
+        "compat-session-request-header-ts",
+        "compat-session-tool-history-ts",
+        "compat-session-fork-ts",
+        "compat-session-repair-ts",
+        "compat-session-preparation-ts",
+        "compat-session-seq-ranges-ts",
+        "compat-agent-loop-input-completion-typescript",
+        "compat-agent-loop-request-envelope-ts",
+        "compat-llm-call-config-ts",
+        "compat-llm-index-ts",
+        "compat-llm-types-ts",
+        "compat-session-index-ts",
+        "compat-session-known-event-types-ts",
+        "compat-session-request-material-types-ts",
+        "compat-session-request-preview-ts",
+        "compat-session-surface-ts",
+        "compat-session-types-ts",
+        "compat-token-meter-types-ts",
+        "compat-agent-loop-input-admission-ts",
+        "compat-agent-loop-request-material-owner-ts",
+        "compat-agent-loop-request-material-ts",
+        "compat-agent-loop-story-request-ts",
+        "compat-llm-adapter-failure-ts",
+        "compat-llm-api-key-ts",
+        "compat-llm-assembler-ts",
+        "compat-llm-assistant-stream-ts",
+        "compat-llm-attribution-ts",
+        "compat-llm-brand-ts",
+        "compat-llm-content-ts",
+        "compat-llm-request-images-ts",
+        "compat-llm-error-ts",
+        "compat-llm-message-ts",
+        "compat-llm-retry-policy-ts",
+        "compat-session-opening-records-typescript",
+        "compat-session-response-material-ts",
+        "compat-llm-host-abi-ts",
+        "compat-agent-loop-package-json",
+        "compat-agent-loop-request-budget-ts",
+        "compat-agent-loop-opening-record-hashes-typescript",
+        "compat-session-package-json",
+        "author-native-mvu-hook-types-typescript",
+        "author-native-helper-types-typescript",
+        "author-native-program-typescript"
+      ],
+      "cache": true,
+      "timeoutMs": 120000,
+      "effects": {
+        "build": true,
+        "network": false,
+        "service": false
+      },
+      "heavy": false
     }
   ]
 }

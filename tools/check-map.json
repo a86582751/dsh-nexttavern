@@ -6807,6 +6807,10 @@
       "source": "src/ui/settings-projection.ts"
     },
     {
+      "id": "settings-workflow-test",
+      "source": "tests/settings-workflow.test.mts"
+    },
+    {
       "id": "skin-nexttavern-client",
       "source": "skins/dsh-nexttavern-amber/lib/client.js"
     },
@@ -9580,6 +9584,10 @@
       "aliases": [
         "preset/lib/core/roleplay-character-routes.js"
       ]
+    },
+    {
+      "id": "roleplay-character-material-contract",
+      "source": "tests/roleplay-character-material.test.mts"
     },
     {
       "id": "compat-llm-deepseek-api-key-license",
@@ -19658,6 +19666,7 @@
         "development/session-controller/lib/client/time-zone.js",
         "development/session-controller/src/client/transport.ts",
         "development/session-controller/lib/client/transport.js",
+        "lib/operations/build-typescript.mjs",
         "lib/ui/build-client.mjs",
         "build-tools/package.json",
         "build-tools/package-lock.json",
@@ -24220,6 +24229,7 @@
         "development/ui-chat/src/client/chat/use-turn-data.ts",
         "development/ui-chat/src/client/apply.ts",
         "development/ui-chat/src/client/index.ts",
+        "lib/operations/build-typescript.mjs",
         "lib/ui/build-client.mjs",
         "build-tools/package.json",
         "build-tools/package-lock.json",
@@ -27321,6 +27331,7 @@
         "development/ui-workspace/src/client/session-actions/RenameSession.tsx",
         "development/ui-workspace/src/client/session-actions/RowActionToast.tsx",
         "development/ui-workspace/src/client/index.ts",
+        "lib/operations/build-typescript.mjs",
         "lib/ui/build-client.mjs",
         "build-tools/package.json",
         "build-tools/package-lock.json",

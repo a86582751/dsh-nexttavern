@@ -3,12 +3,16 @@ import {changedFilesWithStatus, relativeFile} from './quality-context.mjs'
 import type {CheckContext, CheckModule, CheckPlan, CheckRequest, CheckTask} from './quality-types.mjs'
 
 function matches(value: string, pattern: string): boolean {
+  const wildcard = pattern.indexOf('*')
+  if (wildcard < 0) return value === pattern
+  if (wildcard === pattern.length - 1) return value.startsWith(pattern.slice(0, -1))
   const expression = pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')
   return new RegExp('^' + expression + '$').test(value)
 }
-export function owners(context: CheckContext, file: string): CheckModule[] {
+export function owners(context: CheckContext, file: string, modules = context.registry.modules): CheckModule[] {
   const name = path.posix.basename(file).replace(/\.(?:[cm]?[jt]s|json|ya?ml|ps1|py)$/, '')
-  return context.registry.modules.filter(module => module.patterns.some(pattern => matches(pattern.includes('/') ? file : name, pattern)))
+  return modules.filter(module => module.patterns.some(pattern =>
+    pattern === file || matches(pattern.includes('/') ? file : name, pattern)))
 }
 
 export function makePlan(context: CheckContext, request: CheckRequest): CheckPlan {
@@ -33,16 +37,34 @@ export function makePlan(context: CheckContext, request: CheckRequest): CheckPla
     result.files = request.targets.length ? request.targets.map(file => relativeFile(context, file))
       : changes?.files ?? []
     if (command === 'file' && !result.files.length) throw Error('file requires at least one path')
+    const watched = context.registry.tasks.filter(task => task.directInputs && !task.heavy && !task.unavailable)
+    const screenshot = (file: string) => file.startsWith('screenshots/')
+    const isDocument = (file: string) => /\.(?:md|txt)$/.test(file)
     if (command === 'types') {
       add('types', 'strict full project configuration; no files are written or packaged')
     } else if (command === 'syntax') {if (result.files.length) add('syntax', 'syntax only; not a type or behavior proof')}
     else for (const file of result.files) {
-      if (file.startsWith('screenshots/')) {add('docs', file); continue}
+      // Public contributors can add or retire screenshots independently of
+      // the release manifest. Keep sibling directories subject to ownership.
+      if (screenshot(file)) {add('docs', file); continue}
       const artifact = context.mapping.artifacts.find(item => item.source === file || item.aliases?.includes(file))
       // Retired paths have no current owner. Git supplies deletion evidence;
-      // other surviving non-doc paths still require registration.
+      // explicit paths and all surviving changes still require registration.
       if (!artifact && changes?.deletedFiles.has(file)) continue
-      if (/\.(?:md|txt)$/.test(file)) {add('docs', file); continue}
+      // Most inputs affect reuse only. Opted-in contracts, including skill
+      // mirrors, also run when an input changes without a test-file edit.
+      if (artifact) for (const task of watched) {
+        if (task.inputs?.includes(artifact.id)) add(task.id, file)
+      }
+      if (isDocument(file)) {add('docs', file); continue}
+      // The projection advances its source commit even on docs-only pushes.
+      // Explicit receipt checks or a receipt changed on its own retain ownership.
+      if (changes && artifact?.id === 'quality-source-provenance' && result.files.length > 1
+          && result.files.every(name => name === file || isDocument(name) || screenshot(name))) {
+        add('syntax', 'source receipt accompanying documentation: ' + file)
+        ;(result.syntaxFiles ??= []).push(file)
+        continue
+      }
       const direct = artifact && context.registry.tasks.filter(task => task.artifact === artifact.id)
       if (direct?.length) {
         const heavy = direct.filter(task => task.heavy)
@@ -57,12 +79,18 @@ export function makePlan(context: CheckContext, request: CheckRequest): CheckPla
         continue
       }
       const modules = owners(context, artifact?.source ?? file)
+      if (!modules.length && context.audience === 'maintenance' && /^manifests\/.*\.json$/.test(file)) {
+        add('syntax', 'evidence record: ' + file)
+        ;(result.syntaxFiles ??= []).push(file)
+        continue
+      }
       if (!artifact && !['package.json', 'checks/registry.json'].includes(file) && !file.startsWith('.github/')) {
         result.uncovered.push(file + ': not registered; add ownership or explicitly select syntax')
       } else if (!modules.length) result.uncovered.push(file + ': no feature ownership; use list and add a mapping')
       else for (const module of modules) selectModule(module.id, file)
     }
     if (!result.files.length && command !== 'types') result.notice.push('No changed files. Select file/module explicitly; no checks ran.')
+    else if (!selected.size && !result.uncovered.length) result.notice.push('No checks selected for retired paths. No new check record.')
   } else if (command === 'module') {
     if (!request.targets.length) throw Error('module requires a feature ID or Chinese alias; use list')
     for (const module of request.targets) selectModule(module, 'explicit feature: ' + module)
