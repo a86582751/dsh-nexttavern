@@ -65,6 +65,7 @@ const inside=(root:string,relative:string)=>{
 export async function buildMvuSchemaRuntimeAssets(options:{
   repo:string;plan:MvuSchemaRuntimeAssetPlan;packageRoot:string;libraryRoot:string;write?:boolean
   recipe?:MvuSchemaRuntimeAssetRecipe
+  writeOutput?:(target:string,bytes:Buffer)=>void
 }) {
   const repo=fs.realpathSync(options.repo),recipes=mvuSchemaRuntimeRecipes(options.plan.product)
   const recipe=options.recipe??(recipes.length===1?recipes[0]:undefined)
@@ -204,13 +205,13 @@ export async function buildMvuSchemaRuntimeAssets(options:{
     modules,guests,dependencies:{...dependencies},sharedCompiler:TYPESCRIPT_SHARED_DEPENDENCY,
     ...recipe.scopeInputProtocols?{scopeInputProtocols:recipe.scopeInputProtocols}:{}}
   add(recipe.descriptorOutput,JSON.stringify(descriptor,null,2)+'\n')
-  const root=path.resolve(options.packageRoot)
+  const root=path.resolve(options.packageRoot),writeOutput=options.writeOutput??fs.writeFileSync
   for(const [output,bytes] of outputs) {
     const target=inside(root,output)
     if(fs.existsSync(target)&&fs.readFileSync(target).equals(bytes))continue
     if(!options.write)throw Error('SCHEMA_ASSET_GENERATED_STALE')
     fs.mkdirSync(path.dirname(target),{recursive:true})
-    fs.writeFileSync(target,bytes)
+    writeOutput(target,bytes)
   }
   return {name:packageName,version:packageVersion,graphs,outputs,
     files:[...outputs].map(([output,bytes])=>({path:output,sha256:schemaAssetSha(bytes)}))

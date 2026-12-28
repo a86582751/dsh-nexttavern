@@ -55,7 +55,7 @@ export function authorHostRuntimeRecipeV5(plan:AuthorHostRuntimeAssetPlanV5):Aut
   return recipe
 }
 export async function buildAuthorHostRuntimeAssetsV5(options:{repo:string;plan:AuthorHostRuntimeAssetPlanV5;
-  packageRoot:string;write?:boolean}) {
+  packageRoot:string;write?:boolean;writeOutput?:(target:string,bytes:Buffer)=>void}) {
   const repo=fs.realpathSync(options.repo),recipe=authorHostRuntimeRecipeV5(options.plan)
   if(!recipe)throw Error('AUTHOR_HOST_ASSET_RECIPE_MISSING')
   const packageArtifact=artifact(options.plan,recipe.packageArtifact)
@@ -110,13 +110,13 @@ export async function buildAuthorHostRuntimeAssetsV5(options:{repo:string;plan:A
     package:{artifact:recipe.packageArtifact,sha256:sha(metadataBytes)},
     builder:{esbuildVersion:esbuild.version,lock:{artifact:recipe.lockArtifact,sha256:sha(lockBytes)}},
     dependencyClosure:recipe.dependencyClosure,graphs},null,2)+'\n'))
-  const root=path.resolve(options.packageRoot)
+  const root=path.resolve(options.packageRoot),writeOutput=options.writeOutput??fs.writeFileSync
   for(const [output,bytes] of outputs) {
     const file=inside(root,output)
     if(fs.existsSync(file)&&fs.readFileSync(file).equals(bytes))continue
     if(!options.write)throw Error('AUTHOR_HOST_ASSET_GENERATED_STALE: '+output)
     fs.mkdirSync(path.dirname(file),{recursive:true})
-    fs.writeFileSync(file,bytes)
+    writeOutput(file,bytes)
   }
   return {name:packageName,version:packageVersion,graphs,outputs,
     files:[...outputs].map(([output,bytes])=>({path:output,sha256:sha(bytes)}))}

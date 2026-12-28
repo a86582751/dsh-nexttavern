@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import { resolve, dirname, basename, relative } from 'node:path'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 const require = createRequire(new URL('../../build-tools/package.json', import.meta.url))
@@ -9,7 +9,11 @@ const { transform } = require('lightningcss') as typeof import('../../build-tool
 
 const [entry, outfile, requestedModuleId, flag, recipeId] = process.argv.slice(2)
 if (!entry || !outfile) throw new Error('usage: node build-client.mjs <entry> <outfile>')
-const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const builderFile = fileURLToPath(import.meta.url)
+const { writeBuildOutput } = builderFile.endsWith('.mts')
+  ? await import(new URL('../operations/build-typescript.mts', import.meta.url).href) as typeof import('../operations/build-typescript.mjs')
+  : await import('../operations/build-typescript.mjs')
+const packageRoot = resolve(dirname(builderFile), '../..')
 const publicMapping = resolve(packageRoot, 'tools/check-map.json')
 const root = existsSync(publicMapping) ? packageRoot : resolve(packageRoot, '../..')
 const mappingFile = existsSync(publicMapping) ? publicMapping : resolve(root, 'release/source-manifest.json')
@@ -137,6 +141,7 @@ if (recipe?.browser) {
     throw Error('Browser shared-module contract differs: ' + actual.join(', '))
   }
 }
-mkdirSync(dirname(resolve(outfile)), {recursive: true})
-writeFileSync(resolve(outfile), result.outputFiles![0]!.contents)
-writeFileSync(resolve(outfile) + '.meta.json', JSON.stringify(result.metafile, null, 2) + '\n')
+const output = resolve(outfile)
+mkdirSync(dirname(output), {recursive: true})
+writeBuildOutput(output, result.outputFiles![0]!.contents)
+writeBuildOutput(output + '.meta.json', JSON.stringify(result.metafile, null, 2) + '\n')

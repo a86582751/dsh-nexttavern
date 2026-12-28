@@ -26,7 +26,7 @@ function inside(root:string,source:string){
   return path.join(root,...source.split('/'))
 }
 export async function buildReaderNativeLibraryAssetsV1(options:{repo:string;
-  plan:ReaderNativeLibraryAssetPlanV1;write?:boolean}){
+  plan:ReaderNativeLibraryAssetPlanV1;write?:boolean;writeOutput?:(target:string,bytes:Buffer)=>void}){
   const repo=path.resolve(options.repo),{plan}=options,recipe=plan.product?.readerNativeLibraries
   if(!recipe)throw Error('READER_LIBRARY_RECIPE_MISSING')
   const artifact=(id:string)=>{
@@ -69,12 +69,13 @@ export async function buildReaderNativeLibraryAssetsV1(options:{repo:string;
     inputs.push({artifact:row.id,sha256:digest})
   }
   outputs.set(artifact(recipe.outputArtifact).source,Buffer.from(result.outputFiles[0]!.contents))
+  const writeOutput=options.writeOutput??fs.writeFileSync
   for(const [source,bytes] of outputs){
     const file=inside(repo,source)
     if(fs.existsSync(file)&&fs.readFileSync(file).equals(bytes))continue
     if(!options.write)throw Error('READER_LIBRARY_GENERATED_STALE: '+source)
     fs.mkdirSync(path.dirname(file),{recursive:true})
-    fs.writeFileSync(file,bytes)
+    writeOutput(file,bytes)
   }
   return {inputs,files:[...outputs].map(([source,bytes])=>({path:source,sha256:sha(bytes),bytes:bytes.length}))}
 }

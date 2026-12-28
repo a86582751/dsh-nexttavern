@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import {createHash} from 'node:crypto'
+import {createHash, randomUUID} from 'node:crypto'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath,pathToFileURL } from 'node:url'
@@ -397,6 +397,32 @@ export function checkTypeScriptOwnership(repo = root, plan?: CompilePlan) {
   return { directories: directories.length, files }
 }
 
+export function writeBuildOutput(output: string, bytes: string | Uint8Array) {
+  try {
+    fs.writeFileSync(output, bytes)
+    return
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException
+    if (process.platform !== 'win32' || failure.code !== 'UNKNOWN' || failure.syscall !== 'open') throw error
+  }
+
+  // Windows can refuse to truncate a mapped file. A same-directory replacement
+  // lets the existing mapping keep reading the old file while publishing new bytes.
+  const temporary = path.join(path.dirname(output), `.nexttavern-build-${randomUUID()}.tmp`)
+  const fd = fs.openSync(temporary, 'wx')
+  try {
+    try {
+      fs.writeFileSync(fd, bytes)
+    } finally {
+      fs.closeSync(fd)
+    }
+    fs.renameSync(temporary, output)
+  } catch (error) {
+    fs.rmSync(temporary, {force: true})
+    throw error
+  }
+}
+
 export function checkTypeScript(repo = root, write = false, compilation = compileTypeScript(repo)) {
   const { recipes, compiler, plan } = compilation
   for (const recipe of recipes) {
@@ -413,7 +439,7 @@ export function checkTypeScript(repo = root, write = false, compilation = compil
         // canonical LF bytes, even when the read-only check would accept CRLF.
         if (stored?.equals(Buffer.from(target.text))) continue
         if (!stored) fs.mkdirSync(path.dirname(output), {recursive: true})
-        fs.writeFileSync(output, target.text)
+        writeBuildOutput(output, target.text)
       } else if (!stored || normalize(stored.toString('utf8')) !== target.text) {
         throw Error('Stale TypeScript output: ' + target.source + '; run node runtime/alpha3/lib/operations/build-typescript.mjs --write')
       }
@@ -431,14 +457,14 @@ export function writeTypeScriptBuild(
   const recipe = compilation.recipes.find(candidate => candidate.entry === relativeEntry)
   if (!recipe || !output) throw Error('TypeScript build requires a registered entry and output')
   fs.mkdirSync(path.dirname(path.resolve(output)), { recursive: true })
-  fs.writeFileSync(output, recipe.text)
+  writeBuildOutput(output, recipe.text)
   let declaration: {artifact: string; path: string} | undefined
   if (recipe.declarationArtifact !== undefined) {
     if (!recipe.declarationOutputSource || recipe.declarationText === undefined) throw Error('Missing compiled declaration: ' + recipe.id)
     const extension = recipe.declarationOutputSource.endsWith('.d.mts') ? '.d.mts' : '.d.ts'
     const target = path.resolve(output).replace(/\.(?:mjs|cjs|js)$/, extension)
     if (target === path.resolve(output)) throw Error('TypeScript build output extension is invalid')
-    fs.writeFileSync(target, recipe.declarationText)
+    writeBuildOutput(target, recipe.declarationText)
     declaration = {artifact: recipe.declarationArtifact, path: target}
   }
   const sources = compilation.sourcesByContext.get(recipe.typeContext ?? 'default')!
@@ -448,7 +474,7 @@ export function writeTypeScriptBuild(
     const bytes = inventory ? inventory.get(source)!.bytes : fs.statSync(file).size
     return [path.relative(base, file).replaceAll('\\', '/'), {bytes}]
   }))
-  fs.writeFileSync(output + '.meta.json', JSON.stringify({ inputs }, null, 2) + '\n')
+  writeBuildOutput(output + '.meta.json', JSON.stringify({ inputs }, null, 2) + '\n')
   return {declaration, sources}
 }
 
@@ -480,7 +506,8 @@ export async function checkMvuSchemaRuntimeBuild(repo:string,plan:CompilePlan,wr
       }
     }
     packages.push(await buildMvuSchemaRuntimeAssets({repo,plan:{artifacts:plan.artifacts,product:plan.product},recipe,
-      packageRoot:inside(repo,prefix),libraryRoot:inside(repo,path.posix.dirname(plan.typeScript.config)+'/node_modules'),write}))
+      packageRoot:inside(repo,prefix),libraryRoot:inside(repo,path.posix.dirname(plan.typeScript.config)+'/node_modules'),
+      write,writeOutput:writeBuildOutput}))
   }
   return {packages,files:packages.flatMap(pkg=>pkg.files.map(file=>({...file,packageName:pkg.name})))}
 }
@@ -504,7 +531,7 @@ export async function checkAuthorRuntimeBuild(repo:string,plan:CompilePlan,write
     const options={repo,plan:componentPlan,packageRoot:inside(repo,path.posix.dirname(metadata.source)),write}
     if(component==='authorHostRuntime') {
       const producer=await import(pathToFileURL(inside(repo,builder.source)).href) as typeof import('./author-host-runtime-assets.mjs')
-      packages.push(await producer.buildAuthorHostRuntimeAssetsV5(options))
+      packages.push(await producer.buildAuthorHostRuntimeAssetsV5({...options,writeOutput:writeBuildOutput}))
     }else {
       const producer=await import(pathToFileURL(inside(repo,builder.source)).href) as typeof import('./tavern-template-ejs-runtime-assets.mjs')
       packages.push(await producer.buildTavernTemplateEjsRuntimeAssetsV1(options))
@@ -519,7 +546,7 @@ export async function checkReaderNativeLibraryBuild(repo:string,plan:CompilePlan
   if(!plan.product?.readerNativeLibraries)return undefined
   const builder=plan.artifacts.find(artifact=>artifact.id==='reader-native-library-assets-generated')!
   const producer=await import(pathToFileURL(inside(repo,builder.source)).href) as typeof import('./reader-native-library-assets.mjs')
-  return producer.buildReaderNativeLibraryAssetsV1({repo,plan,write})
+  return producer.buildReaderNativeLibraryAssetsV1({repo,plan,write,writeOutput:writeBuildOutput})
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
