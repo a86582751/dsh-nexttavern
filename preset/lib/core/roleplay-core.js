@@ -151,7 +151,7 @@ import { readCharacterLibraryMetadataV1, readJournalData as readTavernLoreEditJo
 import { TAVERN_LORE_EDIT_PREFIX } from './roleplay-tavern-lore-edits-data.js';
 import { createRoleplayTavernSourceInheritanceV1 } from './roleplay-tavern-source-inheritance.js';
 import { createRoleplayTavernOwnSourceRecoveryV1 } from './roleplay-tavern-source-recovery.js';
-import { captureRoleplayTavernMaterialPrefixV1, captureRoleplayTavernInheritedMaterialHistoryV1, tavernMaterialPublicationRefsV1, captureRoleplayTavernMaterialPublicationV1, isTavernHistoryTextOnlyMaterialV1, collectRoleplayTavernPublishedAuthorMaterialV1 } from './roleplay-tavern-material-history.js';
+import { captureTavernMaterialPrefixRefsV1, captureRoleplayTavernInheritedMaterialHistoryV1, assertTavernInheritedPublicationsV1, captureRoleplayTavernMaterialPublicationV1, isTavernHistoryTextOnlyMaterialV1, collectRoleplayTavernPublishedAuthorMaterialV1 } from './roleplay-tavern-material-history.js';
 import { PROMPT_TEMPLATE_ONLY_EJS_RUNTIME_V1 } from './roleplay-prompt-template-only-data.js';
 import { describeRoleplayInputSourceV1, roleplayInputSourceSha256V1 } from './roleplay-input-source-data.js';
 import { captureSharedVariableScopes, createRoleplayTavernPromptMaterialV1 } from './roleplay-tavern-prompt.js';
@@ -1469,13 +1469,10 @@ export async function apply(ctx, config = {}) {
         },
         readNumericalSourceCapture: actualInputSourceCapture,
         readPublishedLocalEditJournal: source => readTavernLoreEditJournalV1({ branch: T.branch, source: tavernSource }, source),
-        captureMaterialPublications: (id, cut) => {
-            const history = captureRoleplayTavernMaterialPrefixV1(materialReadScope(id, cut)), refs = tavernMaterialPublicationRefsV1(history);
-            return refs;
-        },
+        captureMaterialPublications: (id, cut) => captureTavernMaterialPrefixRefsV1(materialReadScope(id, cut)),
         assertMaterialPublications: (id, publications) => {
             const scope = materialReadScope(id);
-            captureRoleplayTavernInheritedMaterialHistoryV1({ ...scope, publications });
+            assertTavernInheritedPublicationsV1({ ...scope, publications });
         },
         ensureParentBranch: async (id) => {
             const actual = liveSession(id);
@@ -1528,7 +1525,7 @@ export async function apply(ctx, config = {}) {
             const sources = [...turns].flatMap(turn => {
                 const body = cursor.read(turn, history.length);
                 return body ? [{ seq: body.seq, key: characterBodySourceKey(body, edits.get(body.seq)) }] : [];
-            }), publications = tavernMaterialPublicationRefsV1(captureRoleplayTavernMaterialPrefixV1(materialReadScope(id)));
+            }), publications = captureTavernMaterialPrefixRefsV1(materialReadScope(id));
             return { validity, sources, materialKeys: publications.map(row => `native-material:${row.nativeEventSha256}`) };
         } });
     function nativeCharacterCatalog(session) {
@@ -4149,24 +4146,14 @@ export async function apply(ctx, config = {}) {
         const lineage = sourceLineage ?? tavernSourceInheritance.readCommittedSourceLineage(sid), current = lineage.current, inheritedHistory = captureRoleplayTavernInheritedMaterialHistoryV1({ sessionId: sid, table: T.branch, inputState, session,
             events: () => session.snapshotEvents(), projections: () => ctx.sessions.messageProjections,
             inheritedEventCount: current.prepared.nativeCut.seedLength,
-            publications: current.materialBaseline.publications, assertOwnerCurrent: assertOwnerFactsCurrent }), refs = new Map();
-        for (const transaction of [current, ...lineage.ancestors]) {
-            const descriptor = transaction.inheritance;
-            for (const ref of [descriptor.preparedRef, descriptor.applyIntentRef, descriptor.commitRef, descriptor.readyRef,
-                descriptor.editBaselineRef, descriptor.materialBaselineRef, descriptor.originalBinding.importRecordRef]) {
-                const previous = refs.get(ref.key);
-                if (previous && previous !== ref.sha256)
-                    throw Error('INPUT_MATERIAL_TIMED_SOURCE_REF_CONFLICT');
-                refs.set(ref.key, ref.sha256);
-            }
-        }
+            publications: current.prepared.materialPublications, assertOwnerCurrent: assertOwnerFactsCurrent });
         const assertCurrent = () => {
             assertOwnerFactsCurrent();
             if (sourceReadOwnerClosed)
                 throw Error('INPUT_MATERIAL_TIMED_SOURCE_OWNER_CLOSED');
-            for (const [key, sha256] of refs)
-                if (recordSha256(T.branch.get(key)) !== sha256)
-                    throw Error('INPUT_MATERIAL_TIMED_SOURCE_REF_CHANGED');
+            // Both Main and AuthorDialog receive Core's closed Source read. It
+            // already follows the exact published rows across every ancestor.
+            lineage.assertClosedRowsCurrent();
             inheritedHistory.assertCurrent();
         };
         return { sourceLineage: lineage, inheritedHistory, assertCurrent };

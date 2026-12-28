@@ -383,14 +383,18 @@ function materialEvents(deps:Pick<TavernMaterialHistoryDependenciesV1,'nativeCut
 }
 type MaterialPublication=ReturnType<typeof readPublication>
 export type TavernRegistryMaterialPublicationV1=MaterialOrigin&{
-  readonly snapshot:Pick<TavernBoundCoreMaterialRowV1,'payload'>
+  readonly snapshot:Pick<TavernBoundCoreMaterialRowV1,'sessionId'|'payload'>
   readonly plan:Pick<TavernBoundCoreMaterialRowV1,'payload'>
+}
+interface MaterialCatalogRows {
+  readonly publications:readonly TavernRegistryMaterialPublicationV1[]
+  fullPublications?:WeakRef<readonly MaterialPublication[]>
 }
 interface MaterialPublicationView<P extends TavernRegistryMaterialPublicationV1> {
   readonly kind:'full'|'registry'
   project(publication:MaterialPublication):P
   fromFacts(deps:TavernMaterialHistoryDependenciesV1,publication:TavernRegistryMaterialPublicationV1):P
-  rows(catalog:NativeMaterialCatalog,deps:TavernMaterialHistoryDependenciesV1):readonly P[]
+  rows(catalog:MaterialCatalogRows,deps:TavernMaterialHistoryDependenciesV1):readonly P[]
 }
 const fullMaterialView:MaterialPublicationView<MaterialPublication>={kind:'full',project:publication=>publication,
   fromFacts:fullMaterialPublication,
@@ -407,7 +411,7 @@ const registryMaterialView:MaterialPublicationView<TavernRegistryMaterialPublica
   project({event,material,auxiliary,snapshot,plan}) {
     const promptPlan=plan.payload.promptPlan
     return Object.freeze({event,material,...auxiliary?{auxiliary}:{},
-      snapshot:Object.freeze({payload:Object.freeze({injections:snapshot.payload.injections})}),
+      snapshot:Object.freeze({sessionId:snapshot.sessionId,payload:Object.freeze({injections:snapshot.payload.injections})}),
       plan:Object.freeze({payload:Object.freeze({promptPlan:Object.freeze({
         injectionTransactionSha256:(promptPlan as Readonly<Record<string,unknown>>|undefined)?.injectionTransactionSha256,
       })})}),
@@ -575,11 +579,11 @@ export function isTavernHistoryTextOnlyMaterialV1(publication:ReturnType<typeof 
   return publication.snapshot.payload.encoding==='native-settled-story-text-capture-v1'
 }
 function assertOpeningCatalog(deps:TavernMaterialHistoryDependenciesV1,
-  openings:readonly number[],events:readonly SessionEvent[]):void {
+  openings:readonly number[],index:ReturnType<typeof materialEvents>):void {
   if(!openings.length)return
   const invocations=new Map<number,ReturnType<typeof validateNativeOpeningInvocationV1>>(),
     operations=new Map<string,number>(),messages=new Map<string,number>()
-  for(const event of materialEvents(deps,events).openings){
+  for(const event of index.openings){
     const invocation=decodeOpeningInvocation(deps,event)
     invocations.set(Number(event.seq),invocation)
     const {operationId,messageId}=invocation.identity
@@ -626,7 +630,7 @@ function publicationSequence<P extends TavernRegistryMaterialPublicationV1>(
     },
     current(){try{assertCurrent();return true}catch{return false}},assertCurrent})
 }
-interface NativeMaterialCatalog {
+interface NativeMaterialCatalog extends MaterialCatalogRows {
   readonly owner:object
   readonly purpose:string
   readonly publications:TavernRegistryMaterialPublicationV1[]
@@ -642,7 +646,6 @@ interface NativeMaterialCatalog {
   openings:number
   nativeLength:number
   read?:RoleplayInputStateRead<unknown>
-  fullPublications?:WeakRef<readonly MaterialPublication[]>
 }
 const nativeMaterialCatalogs=new WeakMap<object,WeakMap<object,WeakMap<object,Map<string,NativeMaterialCatalog>>>>()
 let nextMaterialCatalog=0
@@ -764,7 +767,8 @@ function captureMaterialHistory<P extends TavernRegistryMaterialPublicationV1>(d
     projections=[...deps.projections()],references=new Map<string,string>(),budget=budgetV1(),
     publications:P[]=[],openings:number[]=[],
     selected:{origin:MaterialOrigin;owner:string}[]=[],reads:RoleplayInputStateRead<PublicationFacts>[]=[]
-  for(const origin of materialEvents(deps,events).publications) {
+  const index=materialEvents(deps,events)
+  for(const origin of index.publications) {
     const owner=completePrefix?coreOwner(origin.material.snapshot.key):deps.sessionId,
       planOwner=completePrefix?coreOwner(origin.material.plan.key):deps.sessionId,
       ownsSnapshot=completePrefix?!!owner:ownsCoreKey(origin.material.snapshot.key,deps.sessionId),
@@ -782,7 +786,7 @@ function captureMaterialHistory<P extends TavernRegistryMaterialPublicationV1>(d
     publications.push(publication)
     if(openingSeq!==undefined)openings.push(openingSeq)
   }
-  assertOpeningCatalog(deps,openings,events)
+  assertOpeningCatalog(deps,openings,index)
   const assertCurrent=()=>{
     deps.assertOwnerCurrent()
     const actualProjections=deps.projections()
@@ -822,17 +826,20 @@ export function captureLatestTavernMaterialV1(deps:TavernMaterialHistoryDependen
     snapshot=previous&&fullSnapshotReads.get(previous)
   return {previous,assertCurrent(){catalog.assertCurrent();snapshot?.assertCurrent()}}
 }
-/** Complete factual catalog at a real cut. This is used by Source freeze;
- * current request injection consumers always use the separate own catalog. */
+/** Full factual history at one Native cut, including selected parent rows. */
 export const captureRoleplayTavernMaterialPrefixV1=(deps:TavernMaterialHistoryDependenciesV1)=>
   captureMaterialHistory(deps,true,fullMaterialView)
-/** Data rows at a Native cut, still over the actual Session's retained bytes.
- * Child inheritance does not restore a parent's live injection registry. */
-export function tavernMaterialPublicationRefsV1(history:ReturnType<typeof captureRoleplayTavernMaterialHistoryV1>)
+/** Forks and private memory need the original owner and references at this
+ * exact cut. Keep parent publications out of the live injection registry.
+ * Archive retention and timing still read the payloads they consume. */
+export function captureTavernMaterialPrefixRefsV1(deps:TavernMaterialHistoryDependenciesV1) {
+  return tavernMaterialPublicationRefsV1(captureMaterialHistory(deps,true,registryMaterialView))
+}
+export function tavernMaterialPublicationRefsV1(history:Pick<MaterialCatalogRows,'publications'>)
   :readonly TavernSourceMaterialPublicationV1[] {
   return freeze(history.publications.map(tavernMaterialPublicationRefV1))
 }
-export function tavernMaterialPublicationRefV1({event,material,snapshot,auxiliary}:ReturnType<typeof readPublication>)
+export function tavernMaterialPublicationRefV1({event,material,snapshot,auxiliary}:TavernRegistryMaterialPublicationV1)
   :TavernSourceMaterialPublicationV1 {
   const ref={ownerSessionId:snapshot.sessionId,nativeSeq:Number(event.seq),nativeEventSha256:nativeInputSha256(event),
     snapshotRef:material.snapshot,planRef:material.plan,nativeRecordSha256:nativeInputSha256(event.data)}
@@ -865,13 +872,14 @@ function publicationFromReference(ref:TavernSourceMaterialPublicationV1,event:Se
 }
 type InheritedMaterialDependencies=TavernMaterialHistoryDependenciesV1&{
   readonly inheritedEventCount:number;readonly publications:readonly TavernSourceMaterialPublicationV1[]}
-function captureInheritedMaterialHistory(deps:InheritedMaterialDependencies) {
+function captureInheritedMaterialHistory<P extends TavernRegistryMaterialPublicationV1>(
+  deps:InheritedMaterialDependencies,view:MaterialPublicationView<P>) {
   deps.assertOwnerCurrent()
   const nativeCut=deps.nativeCut??(deps.session?deps.inputState?.nativeHistory?.cut?.<SessionEvent>(deps.session):undefined)
   if(nativeCut)deps={...deps,nativeCut}
   const actualEvents=deps.events(),cut=deps.inheritedEventCount,projections=[...deps.projections()],
     references=new Map<string,string>(),budget=budgetV1(),
-    publications:MaterialPublication[]=[],openings:number[]=[],seen=new Set<number>(),
+    publications:P[]=[],openings:number[]=[],seen=new Set<number>(),
     selected:{origin:MaterialOrigin;owner:string}[]=[],reads:RoleplayInputStateRead<PublicationFacts>[]=[]
   if(!Number.isSafeInteger(cut)||cut<0||cut>actualEvents.length||deps.publications.length>4096)
     fail('INPUT_MATERIAL_HISTORY_INHERITED_CUT_INVALID')
@@ -891,12 +899,13 @@ function captureInheritedMaterialHistory(deps:InheritedMaterialDependencies) {
   if(!deps.inputState)verifyMaterials(deps,events,projections,selected.flatMap(({origin})=>
     origin.event.type==='request/material'?[origin.event]:[]))
   for(const {origin,owner} of selected){
-    const {publication,openingSeq}=capturePublication(deps,origin,owner,references,budget,events,projections,reads,fullMaterialView)
+    const {publication,openingSeq}=capturePublication(deps,origin,owner,references,budget,events,projections,reads,view)
     publications.push(publication)
     if(openingSeq!==undefined)openings.push(openingSeq)
   }
-  assertOpeningCatalog(deps,openings,events)
-  for(const origin of materialEvents(deps,events).publications) {
+  const index=materialEvents(deps,events)
+  assertOpeningCatalog(deps,openings,index)
+  for(const origin of index.publications) {
     const sourceOwner=coreOwner(origin.material.snapshot.key),planOwner=coreOwner(origin.material.plan.key)
     if(!!sourceOwner!==!!planOwner||sourceOwner!==planOwner||sourceOwner&&!seen.has(Number(origin.event.seq)))
       fail('INPUT_MATERIAL_HISTORY_INHERITED_CATALOG_INCOMPLETE')
@@ -913,7 +922,7 @@ function captureInheritedMaterialHistory(deps:InheritedMaterialDependencies) {
         fail('INPUT_MATERIAL_HISTORY_CORE_ROW_CHANGED')
       assertOpeningInputsCurrent(deps,budget)
     }
-    for(const row of publications)fullSnapshotReads.get(row)?.assertCurrent()
+    if(view.kind==='full')for(const row of publications)fullSnapshotReads.get(row)?.assertCurrent()
   }
   return {events:deps.inputState&&deps.session?Object.freeze(events):freeze(events),
     publications:Object.freeze(publications.map(row=>Object.freeze(row))),
@@ -922,7 +931,7 @@ function captureInheritedMaterialHistory(deps:InheritedMaterialDependencies) {
     prefixLength:cut,prefixSha256,coreRefs:[...references].map(([key,sha256])=>({key,sha256}))})}
 }
 const immutableInheritedCatalogs=new WeakSet<object>()
-const inheritedCatalogReads=new WeakMap<object,WeakMap<object,{
+const inheritedCatalogReads=new WeakMap<object,WeakMap<object,MaterialCatalogRows&{
   readonly nativeOwner:object;readonly table:object;readonly key:string;readonly purpose:string
   readonly read:RoleplayInputStateRead<ReturnType<typeof captureInheritedMaterialHistory>>
 }>>()
@@ -935,11 +944,12 @@ function immutableInheritedCatalog(refs:readonly TavernSourceMaterialPublication
     ||ref.kind==='author-generation-effects'&&!Object.isFrozen(ref.acceptedRef)))return false
   immutableInheritedCatalogs.add(refs);return true
 }
-export function captureRoleplayTavernInheritedMaterialHistoryV1(deps:InheritedMaterialDependencies) {
+function inheritedMaterialHistory<P extends TavernRegistryMaterialPublicationV1>(
+  deps:InheritedMaterialDependencies,view:MaterialPublicationView<P>) {
   deps.assertOwnerCurrent()
   const cut=deps.nativeCut??(deps.session?deps.inputState?.nativeHistory?.cut?.<SessionEvent>(deps.session):undefined)
   if(!deps.inputState||!deps.session||cut?.source!=='native'||!immutableInheritedCatalog(deps.publications))
-    return captureInheritedMaterialHistory(deps)
+    return captureInheritedMaterialHistory(deps,view)
   const inputState=deps.inputState,projections=[...deps.projections()],
     key=`${deps.sessionId}:${deps.inheritedEventCount}:${tavernMaterialProjectionIdentityV1(projections)}`
   let catalogs=inheritedCatalogReads.get(inputState)
@@ -947,10 +957,14 @@ export function captureRoleplayTavernInheritedMaterialHistoryV1(deps:InheritedMa
   let retained=catalogs.get(deps.publications)
   if(!retained||retained.nativeOwner!==cut.owner||retained.table!==deps.table||retained.key!==key||!retained.read.current()){
     const purpose=`tavern-inherited-material-catalog:${++nextMaterialCatalog}`,
-      read=inputState.captureClosedHistoricalFacts(deps.sessionId,purpose,()=>captureInheritedMaterialHistory({...deps,nativeCut:cut}))
-    retained={nativeOwner:cut.owner,table:deps.table,key,purpose,read};catalogs.set(deps.publications,retained)
+      read=inputState.captureClosedHistoricalFacts(deps.sessionId,purpose,
+        ()=>captureInheritedMaterialHistory({...deps,nativeCut:cut},registryMaterialView))
+    retained={nativeOwner:cut.owner,table:deps.table,key,purpose,read,publications:read.data.publications}
+    catalogs.set(deps.publications,retained)
   }
-  const read=retained.read,history=read.data,assertCurrent=()=>{
+  const read=retained.read,history=read.data
+  read.assertCurrent()
+  const publications=view.rows(retained,deps),assertCurrent=()=>{
     deps.assertOwnerCurrent()
     const current=inputState.nativeHistory?.cut?.<SessionEvent>(deps.session!),definitions=deps.projections()
     if(current&&(current.owner!==cut.owner||current.length<deps.inheritedEventCount)
@@ -959,9 +973,16 @@ export function captureRoleplayTavernInheritedMaterialHistoryV1(deps:InheritedMa
       ||definitions.length!==projections.length||definitions.some((definition,index)=>definition!==projections[index]))
       fail('INPUT_MATERIAL_HISTORY_INHERITED_CHANGED')
     read.assertCurrent()
-    for(const row of history.publications)fullSnapshotReads.get(row)?.assertCurrent()
+    if(view.kind==='full')for(const row of publications)fullSnapshotReads.get(row)?.assertCurrent()
   }
-  read.assertCurrent()
-  return {events:history.events,publications:history.publications,evidence:history.evidence,assertCurrent,
-    publicationSequence:publicationSequence(history.publicationSequence.owner,history.publications,history.publications.length,assertCurrent)}
+  return {events:history.events,publications,evidence:history.evidence,assertCurrent,
+    publicationSequence:publicationSequence(history.publicationSequence.owner,publications,publications.length,assertCurrent)}
 }
+
+/** Source closure needs the committed references and their Native catalog.
+ * Only the consumer of historical timing expands each split snapshot body. */
+export function assertTavernInheritedPublicationsV1(deps:InheritedMaterialDependencies):void {
+  inheritedMaterialHistory(deps,registryMaterialView)
+}
+export const captureRoleplayTavernInheritedMaterialHistoryV1=(deps:InheritedMaterialDependencies)=>
+  inheritedMaterialHistory(deps,fullMaterialView)
