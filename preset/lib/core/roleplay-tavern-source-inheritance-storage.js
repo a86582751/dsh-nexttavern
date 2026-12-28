@@ -782,11 +782,18 @@ export function createSourceInheritanceStorageV1(deps) {
         inheritanceExactV1(captured.frozenOpening, ['ownerSessionId', 'intent', 'intentRef', 'nativeReceipt', 'scopeFacts', 'noNumericalInventory']);
         if (cut.kind !== 'native-fork' || captured.openingEventSpan.turnEndSeq >= cut.seedLength)
             inheritanceFailV1('SOURCE_INHERITANCE_OPENING_INVALID');
+        // The parent already proved the entire domain. Only its original opening
+        // belongs here. Older saves can wrap it in several parent Source proofs.
+        // Keep this fork's own parent, inventory, Native span and storage address.
+        let scopeFacts = captured.frozenOpening.scopeFacts;
+        while (inheritanceObjectV1(scopeFacts) && scopeFacts.encoding === 'native-prompt-inherited-scope-facts-v2') {
+            scopeFacts = scopeFacts.sourceProof.input.frozenOpening.scopeFacts;
+        }
         const scope = validateFrozenPromptScopeRecordV1(sealInheritanceDataV1({ schemaVersion: 1,
             encoding: 'native-tavern-frozen-prompt-scope-record-v1', authority: 'consumer-data-only',
-            childSessionId: child, parentSessionId: parent, scopeFacts: captured.frozenOpening.scopeFacts,
-            scopeFactsSha256: recordSha256(captured.frozenOpening.scopeFacts) }, 'recordSha256')), scopeFactsRef = inheritanceRefV1(tavernSourceFrozenPromptScopeKeyV1(child), scope), packet = validateFrozenNonNumericalOpeningV1(sealInheritanceDataV1({ ...captured,
-            frozenOpening: { ...captured.frozenOpening, scopeFactsRecord: scope, scopeFactsRef } }, 'frozenSha256'));
+            childSessionId: child, parentSessionId: parent, scopeFacts,
+            scopeFactsSha256: inheritanceDataSha256V1(scopeFacts) }, 'recordSha256')), scopeFactsRef = inheritanceRefV1(tavernSourceFrozenPromptScopeKeyV1(child), scope), packet = validateFrozenNonNumericalOpeningV1(sealInheritanceDataV1({ ...captured,
+            frozenOpening: { ...captured.frozenOpening, scopeFacts, scopeFactsRecord: scope, scopeFactsRef } }, 'frozenSha256'));
         // Validate the complete prospective datum first; then bind to a real row.
         // No circular reference to prepared and no checksum-only persisted proof.
         await putExact('branch', scopeFactsRef.key, scope);

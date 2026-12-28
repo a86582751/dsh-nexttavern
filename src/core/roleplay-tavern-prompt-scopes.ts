@@ -324,7 +324,10 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
       stateSnapshotSha256=programAbsence.factsSha256
       evidence.push(programAbsence)
     }else {
-      plain=cloneRoleplayTavernLoreDataV1(input.plain.data,8_388_608)
+      // The inherited domain already owns a detached immutable closure. An
+      // older composed proof can exceed the individual raw-data budget.
+      plain=input.plain.data.encoding==='native-prompt-inherited-scope-facts-v2'
+        ?input.plain.data:cloneRoleplayTavernLoreDataV1(input.plain.data,8_388_608)
       if(plain.encoding!=='native-plain-prompt-scope-facts-v1') {
         const {factsSha256,...body}=plain
         if(plain.authority!=='consumer-data-only'||recordSha256(body)!==factsSha256
@@ -333,7 +336,14 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
           fail('INPUT_MATERIAL_PROMPT_DOMAIN_SCOPES_CHANGED')
       }
       stateSnapshotSha256=recordSha256(plain)
-      evidence.push(plain)
+      if(plain.encoding==='native-prompt-inherited-scope-facts-v2') {
+        // Source keeps the complete opening. A per-turn snapshot names that
+        // exact row and the observed child domain, never a live read permit.
+        evidence.push({schemaVersion:1,encoding:'native-prompt-inherited-scope-reference-v1',
+          authority:'consumer-data-only',sessionId:plain.sessionId,sourceSha256:plain.sourceSha256,
+          mode:plain.mode,domainRef:plain.domainRef,scopeFactsRef:plain.sourceProof.input.frozenOpening.scopeFactsRef,
+          sourceProofSha256:plain.sourceProof.proofSha256,factsSha256:plain.factsSha256,stateSnapshotSha256})
+      }else evidence.push(plain)
     }
   }
   const policy=programInheritedAbsence?TAVERN_PROGRAM_INHERITED_ABSENCE_SCOPE_ADAPTER_POLICY_V1:
@@ -625,7 +635,7 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
           'native-prompt-unpublished-message-variable-ref-v1',messageRef,
           policySha256:policySha256,
           ...selectedData?{scopeReadDataSha256:selectedData.readDataSha256}:
-            {scopeBasisSha256:frame?.frameSha256??recordSha256(plain)},
+            {scopeBasisSha256:frame?.frameSha256??stateSnapshotSha256},
           sourceIdentity:{sessionId:source.sessionId,importId:source.original.activePointer.importId,
             rawSha256:source.original.rawSha256}})
       active={kind:'absent',provenance};initializedRef=provenance

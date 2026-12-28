@@ -3,7 +3,8 @@
 import {recordSha256} from './roleplay-data.js'
 import {compileTavernOpeningCandidates} from './tavern-card.js'
 import {tavernLoreSourceCurrentIdentityV1} from './roleplay-tavern-lore-source.js'
-import {validateTavernSourceInheritanceDescriptorV1} from './roleplay-tavern-source-inheritance-data.js'
+import {inheritanceDataSha256V1,inheritanceSameV1 as same,validateTavernSourceInheritanceDescriptorV1}
+  from './roleplay-tavern-source-inheritance-data.js'
 import {inspectPromptTemplateCurrentRowsV1} from './roleplay-prompt-template-only-source.js'
 import {mapPromptTemplateOnlyOriginsV1} from './roleplay-prompt-template-only-origins.js'
 import {clonePromptTemplateOnlyDataV1,freezePromptTemplateOnlyDataV1,promptTemplateOnlyFail,
@@ -12,7 +13,6 @@ import type {PromptTemplateOnlySourceDepsV1,PromptTemplateOnlyInheritedSourceInp
   PromptNonNumericalInventoryV2,PromptInheritedSourceProofV2} from './roleplay-prompt-template-only-types.js'
 import type {TavernLoreSourceDataV1} from './roleplay-tavern-lore-source-types.js'
 
-const same=(left:unknown,right:unknown)=>recordSha256(left)===recordSha256(right)
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value)
 function fail(pointer:string):never {return promptTemplateOnlyFail('PROMPT_TEMPLATE_INHERITANCE_UNPROVEN',pointer)}
 const hash=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
@@ -55,7 +55,12 @@ export function validatePromptNonNumericalInventoryV2(value:unknown):PromptNonNu
   return freezePromptTemplateOnlyDataV1(data as unknown as PromptNonNumericalInventoryV2)
 }
 export function validatePromptInheritedSourceInputV2(value:unknown):PromptTemplateOnlyInheritedSourceInputV2 {
-  const data=clonePromptTemplateOnlyDataV1(value)
+  return readInheritedInput(clonePromptTemplateOnlyDataV1(value))
+}
+// Source has detached, admitted and frozen each persisted record. The joined
+// input can include an old parent's complete proof twice. It is not another
+// raw card. Retain the original seals and cross-owner joins on that data.
+function readInheritedInput(data:unknown):PromptTemplateOnlyInheritedSourceInputV2 {
   exact(data,['schemaVersion','encoding','authority','childSessionId','parentSessionId','sourceInheritance','childSource',
     'frozenOpening','actualChildCut','inputSha256'])
   sealed(data,'native-prompt-template-only-inherited-source-input-v2','inputSha256')
@@ -71,7 +76,7 @@ export function validatePromptInheritedSourceInputV2(value:unknown):PromptTempla
     ||!same(row.nativeReceipt,frozen.nativeReceipt)||!hash(frozen.intentRef?.sha256)
     ||frozen.intentRef.sha256!==recordSha256(row)||!hash(frozen.scopeFactsRef?.sha256)
     ||frozen.scopeFactsRef.key!==`${input.childSessionId}__tavern-source-frozen-prompt-scope-v1`
-    ||frozen.scopeFactsRef.sha256!==recordSha256(frozen.scopeFactsRecord)
+    ||frozen.scopeFactsRef.sha256!==inheritanceDataSha256V1(frozen.scopeFactsRecord)
     ||frozen.nativeReceipt?.sessionId!==row.sessionId||frozen.nativeReceipt.flushed!==true
     ||cut?.sessionId!==input.childSessionId||cut.parentSessionId!==input.parentSessionId
     ||cut.cut.kind!=='native-fork'||!same(cut.cut,inheritance.nativeCut)
@@ -82,14 +87,14 @@ export function validatePromptInheritedSourceInputV2(value:unknown):PromptTempla
   if(frozen.scopeFactsRecord.schemaVersion!==1||frozen.scopeFactsRecord.authority!=='consumer-data-only'
     ||frozen.scopeFactsRecord.childSessionId!==input.childSessionId||frozen.scopeFactsRecord.parentSessionId!==input.parentSessionId
     ||!same(frozen.scopeFactsRecord.scopeFacts,frozen.scopeFacts)
-    ||frozen.scopeFactsRecord.scopeFactsSha256!==recordSha256(frozen.scopeFacts))fail('/inherited/scope-record')
+    ||frozen.scopeFactsRecord.scopeFactsSha256!==inheritanceDataSha256V1(frozen.scopeFacts))fail('/inherited/scope-record')
   const inventory=validatePromptNonNumericalInventoryV2(frozen.noNumericalInventory)
   if(inventory.sessionId!==input.parentSessionId)fail('/inherited/parent-inventory')
   const inheritedScope=object(frozen.scopeFacts)&&frozen.scopeFacts.encoding==='native-prompt-inherited-scope-facts-v2'
   if(inheritedScope) {
     const facts=frozen.scopeFacts as Record<string,unknown>
     sealed(facts,'native-prompt-inherited-scope-facts-v2','factsSha256')
-    const previous=validatePromptInheritedSourceProofV2(facts.sourceProof)
+    const previous=readInheritedProof(facts.sourceProof)
     if(facts.sessionId!==input.parentSessionId||!same(previous.input.frozenOpening.intent,row)
       ||!same(facts.nativeOpening,row.nativeReceipt)||!same(facts.inventory,inventory))fail('/inherited/scope')
   }
@@ -111,14 +116,16 @@ export function validatePromptInheritedSourceInputV2(value:unknown):PromptTempla
   return freezePromptTemplateOnlyDataV1(input)
 }
 export function validatePromptInheritedSourceProofV2(value:unknown):PromptInheritedSourceProofV2 {
-  const data=clonePromptTemplateOnlyDataV1(value)
+  return readInheritedProof(clonePromptTemplateOnlyDataV1(value))
+}
+function readInheritedProof(data:unknown):PromptInheritedSourceProofV2 {
   exact(data,['schemaVersion','encoding','authority','mode','sessionId','parentSessionId','input',
     'childSourceBindingSha256','hashEncoding','childInventory','templateFields','requiredPromptRuntime','proofSha256'])
   if(!object(data.input)||!object(data.input.childSource))fail('/proof/input')
   if(!object(data)||data.encoding!=='native-prompt-inherited-source-proof-v2'||!hash(data.proofSha256)
     ||inheritedProofSha256V2(data as unknown as PromptInheritedSourceProofV2)!==data.proofSha256)fail('/proof/hash')
   const proof=data as unknown as PromptInheritedSourceProofV2
-  const input=validatePromptInheritedSourceInputV2(proof.input),inventory=validatePromptNonNumericalInventoryV2(proof.childInventory)
+  const input=readInheritedInput(proof.input),inventory=validatePromptNonNumericalInventoryV2(proof.childInventory)
   if(proof.schemaVersion!==2||proof.authority!=='consumer-data-only'||proof.sessionId!==input.childSessionId
     ||proof.parentSessionId!==input.parentSessionId||inventory.sessionId!==proof.sessionId
     ||inventory.parentSessionId!==proof.parentSessionId||inventory.inheritedEventCount!==input.actualChildCut.inheritedEventCount
@@ -165,7 +172,7 @@ export function createRoleplayPromptInheritedSourceV2(deps:PromptTemplateOnlySou
     try {
       const actualOwner=capturedOwner??deps.readInheritedPromptTemplateSource?.(sessionId)
       if(!actualOwner||actualOwner.kind!=='ready')fail('/owner')
-      const input=validatePromptInheritedSourceInputV2(actualOwner.data)
+      const input=readInheritedInput(actualOwner.data)
       if(input.childSessionId!==sessionId)fail('/native')
       const source=input.childSource
       if(!same(source.inheritance,input.sourceInheritance))fail('/child/inheritance')
