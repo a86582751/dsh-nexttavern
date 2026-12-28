@@ -22,6 +22,18 @@ Use “Load earlier” (“加载更早”) to read archived messages. Messages 
 
 ### 记忆与后台任务恢复
 
+**回看与刷新状态栏。** 如果状态栏生成失败或被取消，回看相同版本不会自动重发这项任务。可以继续读已保存的正文和上一次可用的状态。展开提示「状态栏未更新」的面板，点「刷新状态栏」会调用模型，按当前世界线最新正文重算。若模型没有提交结果，仍可再次手动刷新。若提交后立即按停止，系统会尝试显示已经保存且仍匹配的结果，不再为此请求模型。角色卡的独立数值面板沿用原来的结算方式。
+
+**Revisiting a reply and refreshing its status.** Opening the same version after a failed or cancelled status update leaves the saved story and any previous panel available without resending that task. Expand the panel marked “状态栏未更新” and choose “刷新状态栏” to call the model for the latest reply on that branch. If the model submits no result, you can try again. If you press Stop just after submission, the panel can use the saved result when it still matches, without another model call. Cards with a separate numerical state panel keep their existing update process.
+
+**阅读位置与请求用量。** 在长存档里，点向下箭头「跳到最新正文」可回到最新回复并跟随续写。手动向上滚动后可以停在原处。多个任务的资料都已送达时，首步仍让模型选择工具。如果模型只回复普通文字，且各项任务能按种类区分，首次提醒可要求使用提交工具。请求重试前若已收到用量，酒馆能在实时记录缺失时从历史中找回这一笔。
+
+**Reading position and request usage.** Use the down arrow (“跳到最新正文”) to jump to the latest reply and follow new text. Scroll up to keep your place. For a batch of fully delivered tasks, the model chooses freely on the first step. If it replies only in prose and each task has a distinct kind, the first reminder can request a tool call. After a retry, the usage panel can recover a missing sample from the saved attempt when the provider supplied one.
+
+**轮后结算与流式显示。** 使用支持指定工具的 Chat 渠道并关闭思考时，单个资料齐全的变量任务可在第一步直接请求提交，减少模型先回复文字、再读一遍长任务的情况。旧队列仍按原格式处理。Reader 加载作者文档时遇到书库变化，会在当前页重读一次。再次失败时保留正文和手动重试入口。只有思考内容变化时，沿用当前正文的排版。
+
+**Turn completion and live text.** On a supported Chat connection with thinking off, a single fully supplied variable task can request the submission tool on its first call. This can avoid sending a large task again after a prose reply. Pending tasks keep their original format. If the library changes while Reader loads an author document, the active page retries the read once. A second failure leaves the story text and a manual retry option in place. Reasoning updates can now reuse the current Markdown rendering while the visible text stays the same.
+
 新分支继承开场前锁定的事实；窗口提示只合并相邻项，重生成沿用该回合已保存的窗口。旧剧情归档后可跨过失败回合翻阅，搜索命中也能回读长消息中的原文。
 
 导演笔记从上次保存的位置继续。「记忆」→「查看后台笔记任务」可检查最近一批。来源仍匹配的失败批次可显式点「仅重试这批（可能收费）」；格式错误或结果未知不会自动重发。模型生成成功但写入失败时，可用「恢复已生成结果」补写而不再调用模型，草稿保留；已覆盖或无法恢复的批次不提供重试。
@@ -38,11 +50,19 @@ Opening or refreshing character details restores saved perception results withou
 
 当作者预先发布的原消息仍属于当前世界线，且应用确认首次请求在第一步前被拒，玩家可点「用原消息继续生成」。它沿用原楼层和消息 ID，不新增重复玩家行。取消、已处理或结果未知时不自动重试；手动继续可能收费。成功回合可将原楼层纳入记忆与归档。已派发失败或中断的输入仍留在聊天和检索中，不进入导演笔记。
 
+连续在子分支上重新生成时，普通开场和纯提示模板只保留一份原始开场依据，旧存档可按原记录读取。若新输入已入队，但系统在请求模型前明确拒绝了本次输入，酒馆会提示原因并保留分支和队列。仍停在该子线时会返回原版，已切换到别处则保留当前选择。如果你在提交成功后撤回排队输入，界面会结束等待，分支仍会保留。查看待确认分支时，即使还没有新回复，也能点「返回原世界线」。返回不会取消请求。重新生成会另发请求，请先确认此前的请求状态。
+
+如果本次正文后只有一项数值任务，且提交已经确定失败，酒馆会停止这轮的后续模型请求。正文和错误提示都会保留。需要换一版时，可在保留的回复上点「重新生成 Agent 回复」。这会发起新请求，可能收费。
+
 出现「正文已保留，回合未完整结算」时，原世界线仍可查看正文。点「准备干净世界线」，再点出现的「切换到新世界线」。新线从上次完整回合继续；核对预设和渠道，粘贴保留的输入、按需重新添加附件，再手动发送。准备和切换都不会自动发送；重发会重新生成正文并可能收费。
 
 最新回复的数值更新被拒绝时，作者状态栏仍可读取当前保留值。只改发言人名称会保留同一正文对应的已保存数值；升级不会改写现有存档。如果旧数据曾被覆盖，先切换到仍保留正确数值的版本，再决定是否重新生成。
 
 **Failed input, worldlines and numerical state.** When an author-published message remains on the active worldline and the app confirms the first request was refused before its first step, players can choose “Continue with the original message.” It reuses the original floor and message ID without adding a duplicate player row. Cancellation, a processed message or an unknown outcome does not trigger an automatic retry. Manual continuation may incur a charge. A successful turn can include the original floor in memory and archive history. Dispatched failures and interruptions stay in chat and retrieval, outside director notes.
+
+Repeated regeneration on a branch keeps the original opening facts for plain and prompt-template openings. The reader can still use earlier records. If the host queues a branch input and then explicitly refuses it before calling the model, the app reports the reason and preserves the branch and its queued input. It returns to the original reply if you are still on that branch. If you have moved elsewhere, it keeps your selection. If you remove a queued input after submission is confirmed, the app stops waiting and keeps the branch. On a pending branch, “返回原世界线” takes you back even before a reply appears. This leaves the request in place. Check the earlier request before regenerating, since regeneration sends a new request.
+
+When a story has only one follow-up task and that numerical update has definitively failed, the app stops further model requests for that turn. It keeps the story and the error. To try a different reply, use “重新生成 Agent 回复” on the saved message. This starts a new request and may incur a charge.
 
 If story text was saved but the turn did not finish, it remains available on the original branch. Choose “Prepare clean worldline” (“准备干净世界线”), then “Switch to new worldline” (“切换到新世界线”). The new branch starts from the last completed turn. Check the preset and channel, paste the retained input, reattach files if needed, and send manually. Preparing or switching does not send the message; sending it again generates a new reply and may incur charges.
 
@@ -96,7 +116,13 @@ One copy of `mvu-196` remains to replay the numerical updates saved by RC1 and R
 
 ## 兼容修复与依赖边界
 
-开发源码修正 issue [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) 涉及的普通酒馆旁白和强制另起一行对话对齐，同时保留作者自有页面与编辑器的样式行为。感谢 [SachaHu 的 PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29)。开发线适配了其中两项改动，支持作者脚本通知，并让收起的决策卡在首次点击时显示当前选项；PR 未整体合并。完整变更记录见[更新日志](CHANGELOG.md#2026-12-24)。
+以下改动已进入开发源码，公开安装包 `0.3.0-rc.2` 尚未包含。
+
+- [#26 导入角色卡](https://github.com/a86582751/dsh-nexttavern/issues/26)。面板能识别宿主返回的文件回执。若提示上传已失效且导入未开始，请重新选择文件。若结果尚未确认，请先查看原任务，避免重复提交。
+- [#27 正文排版](https://github.com/a86582751/dsh-nexttavern/issues/27)。普通旁白和强制换行的对话改为左对齐。作者自有页面和编辑器沿用各自样式。
+- [SachaHu 的 PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29)。开发线吸收了作者脚本通知和决策卡首次点击显示选项两项改动。感谢贡献。完整变更见[更新日志](CHANGELOG.md#2026-12-24)。
+
+**In development, outside the public RC2 package.** For [#26](https://github.com/a86582751/dsh-nexttavern/issues/26), select the file again if the panel confirms that the upload expired before import began. If the outcome is unknown, check the original task first. For [#27](https://github.com/a86582751/dsh-nexttavern/issues/27), standard narration and dialogue now use left alignment. Custom author pages and the editor keep their styles. We adapted the script notifications and first-click decision options from [PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29).
 
 公开 RC2 使用 pi-ai `0.85.1` 和 Firecrawl AnyDoc `0.2.4`。开发线更新依赖不改变发行包内容；各版本来源、许可证和修改记录见[第三方声明](NOTICE.md)。RC2 安装步骤见[项目首页](README.md)，不要用未发行开发源码的说明替代正式发行合同。
 
