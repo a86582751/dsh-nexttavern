@@ -5,6 +5,8 @@ import type {CommunityExecutionRecord} from './community-preset-execution.js'
 import type {NativeStoryRequestPolicyV1} from 'dsh-nexttavern-native-agent-loop'
 import type {RequestLocalSamplingV1} from 'dsh-nexttavern-native-llm'
 import type {SessionEvent} from 'dsh-nexttavern-native-session'
+// The tool registry supplies the nested dispatch events inspected by lastStoryRequest.
+import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
 import type {HostSession} from './roleplay-task-host-types.js'
 import {sessionHistoryCut} from './session-history.js'
 import {isCardManagementCall} from './tavern-task-context.js'
