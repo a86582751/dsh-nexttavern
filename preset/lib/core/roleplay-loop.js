@@ -78,6 +78,7 @@ export function createFirstResponseWatchdog(timeoutMs = 90000) {
 export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRoleplaySession, characterCluster, activeCardWorkflow, taskAgents, ensureState, clusterPhase, withDecisionMutationLock, normalizeDecisionRecord, resumeStatusMaintenance, resumeMemoryWork, resumeCardWorkflows, resumeNovelExports, withImportLock, ensureBranch, buildPhaseA, buildPhaseACandidate, reconcileCanonicalPlayerVariants, buildForkLookupIndex, characterRoster, storyWindowSettings, runStatusObligation, publishTurnDecision, runPhaseBC, adaptationScope, importPromptCheckpoint, authorContext, inputBinding, inputSnapshotCurrent, programOpeningOwner, rowFacts, firstResponseTimeoutMs, submissionBindings, projections, storyEntryReader, ownsStoryMemoryCompletion, nativeOwnerForSeq, }) {
     const retirement = createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,
         createClassification: createTaskHistoryClassification, ...projections ? { projections } : {} });
+    const retirePriorTasks = (session, turn) => retirement.retireSettledInlineContexts(session, turn, (id, ownerId) => tavernTasks.contextJob({ id: ownerId }, id), seq => nativeOwnerForSeq?.(session, seq));
     const workflows = (session) => {
         const existing = retirement.workflows(session);
         if (existing)
@@ -153,8 +154,12 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
             firstResponse.observeFirstOutput(agent.session, attemptId);
     }, { global: true });
     ctx.on('session/event', (session, event) => {
-        submissionBindings.observe(session, event);
+        const ended = submissionBindings.observe(session, event);
         firstResponse.observe(session, event);
+        // Only an actually dispatched management request can finish a rebuild.
+        if (ended)
+            void resumeStatusMaintenance(ended.session, ended.agent, ended.tasks)
+                .catch(() => ctx.logger?.warn?.('roleplay: failed to close status maintenance'));
     }, { global: true });
     const authorPrompts = new WeakMap();
     const currentTurn = (session) => {
@@ -427,6 +432,10 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
         retirement.retireAdaptationReads(session, createAdaptationStore(T.branch).checkpoints(researchOwner, session.id));
         const st = ensureState(session.id);
         if (input && inputStep?.kind === 'management') {
+            // A manual rebuild may follow a failed turn without a player message.
+            // Keep its old calls in history, out of the new submission prompt.
+            if (payload.step === 1)
+                retirePriorTasks(session, payload.turn);
             // The durable phase is interpreted by canonical story/state/memory
             // readers. A model may still emit readable raw chat text in this scope.
             retireRoleplayContexts(session, payload.turn, [], { retireNumerical: true });
@@ -525,6 +534,16 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
                     ...decision.messages.filter(message => message.source?.kind !== 'roleplay-context' && message.source?.kind !== 'roleplay-tasks')] };
         }
         if (input && inputStep?.kind === 'maintenance') {
+            // A failed tool result normally invites another model step. A terminal
+            // schema submission has already exhausted the only task in this request.
+            // Keep the Native tool error and story anchor, without paying for a reply
+            // that cannot repair the stored generation.
+            const prior = submissionBindings.previousAfterStoryTask(payload);
+            if (prior?.kind === 'schema-maintenance') {
+                const job = tavernTasks.contextJob(session, prior.id);
+                if (job?.generation === prior.generation && job.status === 'failed')
+                    throw Error('SCHEMA_MAINTENANCE_TASK_FAILED');
+            }
             // Native has claimed only this owner's after-story envelope. Keep that
             // actual envelope and the original immutable snapshot; do not rebuild
             // Phase A or append the player's original claim for a second time.
@@ -575,7 +594,7 @@ export function registerRoleplayLoop({ ctx, T, tavernTasks, clusterJob, isRolepl
         }
         await tavernTasks.invalidate(session);
         if (hasUser && payload.step === 1) {
-            retirement.retireSettledInlineContexts(session, payload.turn, (id, ownerId) => tavernTasks.contextJob({ id: ownerId }, id), seq => nativeOwnerForSeq?.(session, seq));
+            retirePriorTasks(session, payload.turn);
             retirement.retireUsedStoryReads(session, payload.turn);
         }
         try {

@@ -10,7 +10,6 @@ import {recordSha256,sha256,textOf} from './roleplay-data.js'
 import {recordsAtPrefix} from './roleplay-storage.js'
 import type {RoleplayInputSourceDataWindowV1} from './roleplay-input-preparation.js'
 import {createStableRoleplayFence} from './roleplay-context.js'
-import {firstSchemaSubmissionCorrection} from './roleplay-task-tools.js'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
 import {captureRoleplayTavernPromptSourceDataV1,captureTavernAuthorMetadataV1,captureTavernEjsCurrentCharacterV1}
   from './roleplay-tavern-prompt-source.js'
@@ -140,6 +139,7 @@ export interface TavernOpeningPreparationReadV1 {
   assertCurrent():void
 }
 interface Dependencies extends SourceDependencies {
+  requestMaintenanceTool?(sessionId:string,native:NativeRequestMaterialPrepareInputV1):'rp_task_submit'|undefined
   readonly edits:SourceDependencies['edits']&Parameters<typeof captureTavernAuthorMetadataV1>[0]['edits']
   extraMvuAnalysis?(sessionId:string,preparationId:string):boolean
   continuationAuthorMaterial?(scope:RoleplayInputMaterialScopeV1)
@@ -423,7 +423,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
   const openingGenerations=new WeakMap<RoleplayOpeningMaterialScopeV1['owner'],Map<number,TavernGenerationMemo>>()
   const prepareHistoryText=async(native:NativeRequestMaterialPrepareInputV1,scope:RoleplayInputMaterialScopeV1)
     :Promise<RoleplayInputMaterialBuildResultV1>=>{
-    const requestTool=scope.stepToken.kind==='maintenance'?firstSchemaSubmissionCorrection(native):undefined
+    const requestTool=scope.stepToken.kind==='maintenance'?deps.requestMaintenanceTool?.(scope.session.id,native):undefined
     const read=deps.inputState.captureInput({session:scope.session,signal:scope.signal,
       assertOwnerFactsCurrent:scope.assertOwnerFactsCurrent,outputRows:scope.outputRows},
     ()=>{
@@ -444,8 +444,8 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
           return textEdits.length?[{target:{id:row.id,role:'assistant' as const,messageSha256:row.messageSha256},
             textEdits,projectionSha256:nativeInputSha256(projectNativeMessageTextV2(row.message,textEdits))}]:[]
         }):[]
-      // A tool-only correction also publishes a material. Forward the Story
-      // reference so subsequent steps keep the same accepted author input.
+      // Tool-only requests can publish a material as well. Preserve the
+      // accepted Story author input for subsequent steps and cold replay.
       if(!messageTextProjections.length&&!requestTool)return {storyText,messageTextProjections}
       const continuationMaterial=deps.continuationAuthorMaterial?.(scope)
       if(continuationMaterial)return {storyText,messageTextProjections,authorMaterial:continuationMaterial}
@@ -474,8 +474,11 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
       return {kind:'prepared-data',requiredSections:[],sections:[],insertions:[],
         ...messageTextProjections.length?{messageTextProjections}:{},
         ...requestTool?{requestTool}:{},
+        // Native retains the pending message and the plan retains its text edits.
+        // A history-only reader needs the cut and author reference, not a second
+        // copy of the complete inline task. Story and opening keep full captures.
         snapshot:{schemaVersion:1,encoding:'native-settled-story-text-capture-v1',authority:'consumer-data-only',
-          initialNativeSelected:native.selectedCaptureV2??native.selected,
+          boundarySeq:native.selected.boundarySeq,selectedSha256:native.selected.sha256,
           ...read.data.authorMaterial?{authorMaterial:read.data.authorMaterial}:{}},
         plan:{schemaVersion:1,encoding:'native-settled-story-text-plan-v1',
           policy:'accepted-canonical-story-text-only-v1'},

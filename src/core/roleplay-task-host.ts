@@ -2,12 +2,13 @@ import { keyOf, sha256, recordSha256 } from './roleplay-data.js'
 import { recordsAtPrefix } from './roleplay-storage.js'
 import { eventsOf, surfaceEvents, surfaceEntries } from './roleplay-context.js'
 import { createCharacterCluster } from './character-cluster.js'
-import { createModelPolicy, createTavernTasks, selectedMainRoute, isInlinePending, taskPhaseMessage, taskHash,
+import { createModelPolicy, createTavernTasks, selectedMainRoute, isInlinePending, StoppedStatusTask, taskPhaseMessage, taskHash,
   taskRequestUser }
   from './tavern-tasks.js'
 import type { ModelRoute } from './tavern-model-policy.js'
 import {taskObject, type StoredTask, type TaskJob, type TaskSelection} from './tavern-task-types.js'
-import type { HostSession, HostAgent, HostSource, NativeTaskInput, TaskHostDependencies,
+import type { StatusRunOptions } from './roleplay-status-types.js'
+import type { HostSession, HostAgent, HostSource, NativeTaskInput, TaskHostDependencies, MaintenanceJob,
   AuthorDialogRequestV1,AuthorDialogOperationV1,RubyAnalysisRequestV1,CharacterBackgroundRequestV1,
   CharacterBackgroundResultV1,CharacterBackgroundTaskReferenceV1 } from './roleplay-task-host-types.js'
 import type {RubyAnalysisResultV1} from './roleplay-ruby-task-types.js'
@@ -24,6 +25,7 @@ export function createRoleplayTaskHost({
   parentPublication,observeRecords,recoverTaskLocator,taskTable=T.branch,storyEntryReader,characterPrivate,auxiliaryInstructions,
 }:TaskHostDependencies) {
   const continuationTimers=new Set<ReturnType<typeof setTimeout>>()
+  const rebuilds=new WeakMap<MaintenanceJob,{taskId:string;generationKey:string}>()
   const authorDialogOwners=new Map<string,{session:HostSession;agent:HostAgent;
     prompt:AuthorDialogRequestV1['prompt'];current:()=>boolean}>()
   let disposed=false
@@ -475,7 +477,7 @@ export function createRoleplayTaskHost({
   }
   async function nativeTask<Result = unknown>({
     session,agent,system,renderSystem,user,promptContext,format='json',kind,signal,timeoutMs,maxTokens,validate,
-    source:providedSource,sourceSeqs,selection,generationKey,statusFixedHash,tools:allowedTools,taskStage,background=false,
+    source:providedSource,sourceSeqs,selection,generationKey,statusFixedHash,statusResultOnly,tools:allowedTools,taskStage,background=false,
     executionPolicy,onResult,onAdmission,validationFailurePolicy,fallbackToMain,retryCompaction,retryBackground,
   }: NativeTaskInput<Result>): Promise<Result> {
     if(!session)throw new Error('酒馆任务缺少所属会话')
@@ -509,13 +511,15 @@ export function createRoleplayTaskHost({
     const compaction=kind==='memory'&&taskStage==='compaction'
     // Nonces protect prompt boundaries, but are not a changing task input.
     const requestKey={system,user:taskRequestUser(user),generationKey}
-    // A Status obligation can resume after the next input has replaced hot
-    // Work. Reuse its completed task's original association; request still
-    // checks the real historical result and publication contracts below.
+    // Only completed results may bring back their historical association.
+    // request() still checks the current publication and source contracts.
     const fixedHash=kind==='status'&&!providedSource
       ?statusFixedHash??recordSha256(statusFixedContext(session)):undefined
-    const completed=fixedHash===undefined?undefined:tavernTasks.completedStatus(session,requestKey,fixedHash)
-    const source=completed?completed.source:(()=>{
+    const recovered=fixedHash===undefined?undefined:tavernTasks.recoverStatusSource(session,requestKey,fixedHash)
+    // Stop may arrive between a successful tool call and the publication
+    // step. Reuse only its completed input, never create another request.
+    if(statusResultOnly&&recovered===undefined)throw new StoppedStatusTask('已提交的状态与当前剧情不匹配，请手动刷新')
+    const source=recovered??(()=>{
       // Notes own completed history; a newer foreground MVU head cannot
       // revoke that history. Explicit status rebuilds own their generation.
       const historyNotes=kind==='memory'&&(taskStage==='notes'||taskStage==='background-notes')
@@ -549,10 +553,17 @@ export function createRoleplayTaskHost({
         }),
       }) as Result
     }catch(error){
-      if(independent)throw error
-      if(isInlinePending(error))assertIdleRecovery()
-      if(isInlinePending(error)&&kind==='memory'&&format==='text')await T.branch.put(keyOf(session.id,'task-memory-resume'),{schemaVersion:1,sessionId:session.id,status:'pending',taskStage:taskStage??'notes',source:{taskId:(error as {jobId?: string}).jobId},updatedAt:Date.now()})
-      if(isInlinePending(error)&&!disposed&&!signal?.aborted&&main?.status==='idle'&&typeof main.steer==='function') {
+      if(independent||!isInlinePending(error))throw error
+      assertIdleRecovery()
+      const taskId=(error as {jobId:string}).jobId
+      if(kind==='status'&&typeof generationKey==='string') {
+        const job=getMaintenanceJob?.(session.id)
+        if(job?.kind==='status-rebuild'&&job.state==='running')rebuilds.set(job,{taskId,generationKey})
+      }
+      if(kind==='memory'&&format==='text')await T.branch.put(keyOf(session.id,'task-memory-resume'),{
+        schemaVersion:1,sessionId:session.id,status:'pending',taskStage:taskStage??'notes',source:{taskId},updatedAt:Date.now(),
+      })
+      if(!disposed&&!signal?.aborted&&main?.status==='idle'&&typeof main.steer==='function') {
         const timer=setTimeout(()=>{
           continuationTimers.delete(timer)
           try {
@@ -640,14 +651,26 @@ export function createRoleplayTaskHost({
     }
     return retired
   }
-  async function resumeStatusMaintenance(session: HostSession,agent: HostAgent) {
+  async function resumeStatusMaintenance(session: HostSession,agent: HostAgent,
+    ended?:readonly {id:string;generation:string}[]) {
     const job=getMaintenanceJob(session.id)
     if(job?.kind!=='status-rebuild'||job.state!=='waiting-main')return
-    const event=eventsOf(session).find(e=>e.seq===job.atSeq)
-    const result=await runStatusObligation(session,event,'maintenance-resume',{agent})
-    if(result?.state==='waiting-main')throw Object.assign(new Error('状态生成等待主循环'),{code:'TAVERN_INLINE_PENDING'})
-    if(result?.state==='completed'&&result.publicationState==='published'){job.state='completed';job.error=null;job.finishedAt=Date.now()}
+    let endedRebuild:StatusRunOptions['endedRebuild']
+    if(ended) {
+      const rebuild=rebuilds.get(job)
+      if(!rebuild||disposed||ctx.sessions.get(session.id)!==session)return
+      const task=ended.find(t=>t.id===rebuild.taskId)
+      if(!task)return
+      const outcome=await tavernTasks.fail(session,task.id,'本次刷新未提交状态栏结果',task.generation)
+      if(outcome.generation!==task.generation&&outcome.status!=='cancelled'&&outcome.status!=='stale')return
+      endedRebuild={generationKey:rebuild.generationKey,submitted:outcome.status==='completed'}
+    }
+    const event=eventsOf(session).findLast(e=>e.seq===job.atSeq)
+    const result=await runStatusObligation(session,event,'maintenance-resume',{agent,endedRebuild})
+    if(!endedRebuild&&result?.state==='waiting-main')throw Object.assign(new Error('状态生成等待主循环'),{code:'TAVERN_INLINE_PENDING'})
+    if(result?.state==='completed'&&result.publicationState==='published'){job.state='completed';job.error=null}
     else {job.state='failed';job.error='状态结果尚未发布，可重试'}
+    job.finishedAt=Date.now()
   }
   return {sameModelRoute, canonicalModelRoute, executedMainRoute, modelPolicy, taskStory, characterCluster, characterRoster,
     clusterLoreVisible, clusterPhase, clusterJob, tavernTasks, resolveCurrentCardImport, nativeTask, deferJobWake,

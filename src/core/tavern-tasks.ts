@@ -122,6 +122,8 @@ export function createTavernTaskRecordOwner<T extends TavernTaskRecordTable>(tab
 // prompt fences when deriving either a task identity or a lookup hint.
 export const taskRequestUser=(user:unknown)=>String(user).replace(/(<\/?rp-content:)[0-9a-f]{36}(>)/g,'$1NONCE$2')
 const terminal = new Set(['completed','cancelled','stale','failed'])
+const statusOutcome=(state:unknown)=>state==='completed'||state==='failed'||state==='cancelled'
+export class StoppedStatusTask extends Error {}
 const privateCharacterTask = (kind:string) =>
   kind==='character'||kind==='character-perception'||kind==='character-offscreen'
 /**
@@ -187,17 +189,29 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         &&taskObject(taskObject(job.source)?.schemaMaintenance)?.basisSha256===basisSha256)return job
     }
   }
-  function completedStatus(session:S,input:{user:string},fixedHash:string) {
-    // Length only rules out unrelated jobs. The original id, including
-    // source, system and generation, still decides every hit.
+  function earlier(a:StoredTask,b:StoredTask) {
+    const order=Number(a.createdAt??0)-Number(b.createdAt??0)||a.id.localeCompare(b.id)
+    return order<0
+  }
+  function recoverStatusSource(session:S,input:{user:string},fixedHash:string) {
+    // A prompt can survive its hot input preparation. A failed or cancelled
+    // task then forbids automatic dispatch under a newly computed source.
     const candidates=sessionRecords(session,(_,row)=>row.statusLength===null||row.statusLength===input.user.length)
-    const matches:StoredTask[]=[]
-    // A change to unselected lore can leave the prompt byte-identical.
-    // Its old task still belongs to a different fixed author context.
-    for(const job of candidates)if(job.kind==='status'&&job.status==='completed'
-      &&taskObject(job.source)?.fixedHash===fixedHash
-      &&taskHash({sessionId:session.id,kind:'status',source:job.source,input})===job.id)matches.push(job)
-    return copy(matches.sort((a,b)=>Number(a.createdAt??0)-Number(b.createdAt??0)||a.id.localeCompare(b.id))[0])
+    let completed:StoredTask|undefined,stopped=false
+    for(const job of candidates) {
+      if(job.kind!=='status'||!statusOutcome(job.status)||taskObject(job.source)?.fixedHash!==fixedHash)continue
+      // Length is only an index hint. The original id binds the normalized
+      // prompt, system, generation and source to the same author context.
+      if(taskHash({sessionId:session.id,kind:'status',source:job.source,input})!==job.id)continue
+      if(job.status!=='completed') {
+        stopped=true
+        continue
+      }
+      if(!completed||earlier(job,completed))completed=job
+    }
+    // Older sessions may already have recovered the same work successfully.
+    if(completed)return copy(completed.source)
+    if(stopped)throw new StoppedStatusTask('本轮状态栏任务已失败或取消，请手动刷新状态栏')
   }
   const time=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)?value:null
   function recentBackgroundJobs(session:S) {
@@ -268,7 +282,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
     const job=key.startsWith(cardWorkflowPrefix)?taskObject(value):storedTask(value)
     const owner=typeof job?.sessionId==='string'?job.sessionId:isTelemetryJob(value)?taskRecordOwner(value):undefined
     let statusLength:number|null|undefined
-    if(job?.kind==='status'&&job.status==='completed') {
+    if(job?.kind==='status'&&statusOutcome(job.status)) {
       const user=taskObject(job.input)?.user
       statusLength=typeof user==='string'?taskRequestUser(user).length:null
     }
@@ -1088,7 +1102,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
     }
     return {task:assertCurrent(),assertCurrent}
   }
-  return {list,jobRows,latestBackgroundNotes,completedStatus,pendingSchemaMaintenance,recentBackgroundJobs,request,submit,sourceCurrent:isCurrent,
+  return {list,jobRows,latestBackgroundNotes,recoverStatusSource,pendingSchemaMaintenance,recentBackgroundJobs,request,submit,sourceCurrent:isCurrent,
     holdBatch,resolveRegisteredCardImport,telemetryRecords,
     async recordAuthorGenerationEffects(session:S,id:string,generation:string,
       progress:import('dsh-nexttavern-session-format').AuthorGenerationEffectsProgressV1,

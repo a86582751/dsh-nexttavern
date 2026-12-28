@@ -40,46 +40,59 @@ function inlinePhase(messages:readonly RequestMessage[],claimedIds?:ReadonlySet<
   }
 }
 
-function inlineIdentities(phase:RequestMessage):readonly TaskIdentity[] {
-  // A missing/truncated envelope cannot borrow an older phase's identities.
+function phaseTasks(phase:RequestMessage):{identities:readonly TaskIdentity[];completeSchema:boolean} {
+  // A missing or truncated envelope cannot borrow a previous generation.
   try {
     const tasks=inlineTaskEnvelope(textOf(phase.content??[]))
-    return Array.isArray(tasks)?Object.freeze(tasks.map(({id,generation,kind})=>
-      Object.freeze({id,generation,kind}))):[]
-  }catch{return []}
+    if(Array.isArray(tasks)){
+      const identities=Object.freeze(tasks.map(({id,generation,kind})=>Object.freeze({id,generation,kind})))
+      const single=tasks.length===1?tasks[0]:undefined
+      return {identities,completeSchema:single?.kind==='schema-maintenance'&&single.completeSource===true
+        &&single.input?.taskStage==='schema-maintenance-v2'}
+    }
+  }catch{/* The unbound tools still require explicit task identities. */}
+  return {identities:[],completeSchema:false}
 }
 
-/** A reminder already requires the full unchanged input and a tool-free reply.
- * Match its live claim to the preceding full phase. A second reminder, a retry
- * without that claim or a new generation cannot borrow this dispatch. */
-export function firstSchemaSubmissionCorrection(native:NativeRequestMaterialPrepareInputV1) {
+type PhaseTools={messageId:unknown;declared:ReturnType<typeof boundTaskTools>}
+
+/** Native restricts named choices to a capable, non-thinking first attempt.
+ * A fresh batch leaves tool choice open unless it is one complete v2 job.
+ * unansweredInlineReminder only refers to a fully delivered batch. Its first
+ * correction can require a submission while the original input is visible. */
+function maintenanceSubmissionTool(native:NativeRequestMaterialPrepareInputV1,bound:PhaseTools|undefined) {
   const supplement=native.admission.supplement
   if(!native.boundModel?.namedToolChoice||supplement?.step!==native.step)return
-  const current=supplement.claims.at(-1)?.claim.messages,previous=supplement.claims.at(-2)?.claim.messages
-  if(current?.length!==1||previous?.length!==1)return
-  const phase=inlinePhase(current),prior=inlinePhase(previous)
-  if(phase?.source.stage!=='after-story'||!phase.source.reminder||prior?.source.stage!=='after-story'||prior.source.reminder
-    ||!phase.source.dispatchFingerprint||phase.source.dispatchFingerprint!==prior.source.dispatchFingerprint)return
-  const tasks=inlineIdentities(phase)
-  if(tasks.length!==1||tasks[0]!.kind!=='schema-maintenance')return
-  // An intervening checkpoint can remove the full phase. Require both
-  // messages and the actual plain answer on this selected request's tail.
+  const current=supplement.claims.at(-1)?.claim.messages
+  if(current?.length!==1)return
+  const phase=inlinePhase(current)
+  if(phase?.source.stage!=='after-story'||!phase.source.dispatchFingerprint)return
+  if(!bound?.declared||bound.messageId!==phase.id)return
+  const previous=supplement.claims.at(-2)?.claim.messages
+  const prior=previous?.length===1?inlinePhase(previous):undefined
+  const repeated=prior?.source.dispatchFingerprint===phase.source.dispatchFingerprint
+  if(phase.source.reminder){
+    if(!repeated||prior?.source.stage!=='after-story'||prior.source.reminder)return
+  }else if(repeated||!bound.declared.completeSchema)return
+  if(!native.finalAssembly.tools.some(tool=>tool.name==='rp_task_submit'))return
   const rows=native.selected.messages
   let reminder=false,answered=false
   for(let index=rows.length-1;index>=0;index--){
     const row=rows[index]!
-    if(row.id===phase.id)reminder=true
-    else if(row.role==='assistant')answered=row.message.content.some(block=>block.type==='text'&&block.text.trim())
+    if(row.id===phase.id){
+      if(!phase.source.reminder)return 'rp_task_submit'
+      reminder=true
+    }else if(row.role==='assistant')answered=row.message.content.some(block=>block.type==='text'&&block.text.trim())
     else if(row.role==='user'&&isInlinePhase(row.message)){
-      if(row.id===prior.id&&reminder&&answered&&native.finalAssembly.tools.some(tool=>tool.name==='rp_task_submit'))
-        return 'rp_task_submit'
+      if(row.id===prior?.id&&reminder&&answered)return 'rp_task_submit'
       return
     }
   }
 }
 
 function boundTaskTools(phase:RequestMessage & {source:{stage?:string}}) {
-  const kinds=inlineIdentities(phase).map(task=>task.kind)
+  const {identities,completeSchema}=phaseTasks(phase)
+  const kinds=identities.map(task=>task.kind)
   // Native captures tools before pre-step. A manual save or a workflow
   // kickoff can replace a compound management wake at that point. Such
   // requests must use the id/generation on the delivered task, never an
@@ -94,6 +107,7 @@ function boundTaskTools(phase:RequestMessage & {source:{stage?:string}}) {
     ?{type:'object' as const,description:'按任务要求填入含 schemaVersion 的结果对象。变量候选和选项均放在该对象内。'}
     :{}
   return {
+    completeSchema,
     submit:{description:semanticTaskSubmitDescription,parameters:{...semanticTaskSubmitParameters,
       properties:{kind,result}}},
     read:{description:taskReadDescription+' 按当前任务的 kind 读取。',parameters:{
@@ -108,14 +122,14 @@ function boundTaskTools(phase:RequestMessage & {source:{stage?:string}}) {
 export function createTaskSubmissionBindings() {
   type PartialBatch={phaseId:unknown;step:number;remaining:Set<string>;expected:number}
   type Request={agent:HostAgent;session:HostSession;turn:number;step:number;signal:AbortSignal;
-    messageIds:ReadonlySet<unknown>;tasks?:readonly TaskIdentity[];afterStoryId?:unknown;partial?:PartialBatch}
+    messageIds:ReadonlySet<unknown>;tasks?:readonly TaskIdentity[];afterStoryId?:unknown;management?:boolean;partial?:PartialBatch}
   type Binding={signal:AbortSignal;tasks:readonly TaskIdentity[];remaining?:Set<string>}
   const requests=new Map<string,Request>()
   let calls=new WeakMap<HostAgent,Map<string,Readonly<Binding>>>()
   // Admission rewraps the claim before flushing. Native and PTC must see the
   // same tool object for that phase at dispatch. Only the actual request (below)
   // may bind a call to a task, never this declaration.
-  const tools=new WeakMap<HostAgent,{messageId:unknown;declared:ReturnType<typeof boundTaskTools>}>()
+  const tools=new WeakMap<HostAgent,PhaseTools>()
   return {
     toolsFor(agent:HostAgent,input:ClaimedMaintenanceInput) {
       const phase=inlinePhase(input.messages)
@@ -125,6 +139,18 @@ export function createTaskSubmissionBindings() {
       const declared=boundTaskTools(phase)
       tools.set(agent,{messageId:phase.id,declared})
       return declared
+    },
+    requestTool(sessionId:string,native:NativeRequestMaterialPrepareInputV1) {
+      const request=requests.get(sessionId)
+      const bound=request&&tools.get(request.agent)
+      // Reuse the declaration's parsed shape. Only capture() may bind actual
+      // call IDs, from the envelope that reached the provider.
+      return maintenanceSubmissionTool(native,bound)
+    },
+    previousAfterStoryTask({agent,turn,step}: {agent:HostAgent&{session:HostSession};turn:number;step:number}) {
+      const prior=requests.get(agent.session.id)
+      if(prior?.agent===agent&&prior.session===agent.session&&prior.turn===turn&&prior.step+1===step
+        &&prior.afterStoryId!==undefined&&prior.tasks?.length===1)return prior.tasks[0]
     },
     begin({agent,turn,step,signal}: {agent:HostAgent&{session:HostSession};turn:number;step:number;signal:AbortSignal},
       messages:readonly {id:unknown}[]|undefined) {
@@ -145,7 +171,8 @@ export function createTaskSubmissionBindings() {
       if(!request||request.signal!==options.signal)return
       const phase=inlinePhase(options.messages,request.messageIds)
       request.afterStoryId=phase?.source.stage==='after-story'?phase.id:undefined
-      const tasks=request.tasks=phase?inlineIdentities(phase):[]
+      request.management=phase?.source.stage==='management'
+      const tasks=request.tasks=phase?phaseTasks(phase).identities:[]
       if(tasks.length)return {session:request.session,tasks}
     },
     observe(session:HostSession,event:ContextEvent) {
@@ -153,6 +180,7 @@ export function createTaskSubmissionBindings() {
       if(!request||request.session!==session||event.data?.turn!==request.turn)return
       if(event.type==='turn/end') {
         requests.delete(session.id);calls.delete(request.agent)
+        if(request.management&&request.tasks?.length)return {session,agent:request.agent,tasks:request.tasks}
         return
       }
       if(event.type!=='assistant/message'||event.data.step!==request.step||!request.tasks?.length)return

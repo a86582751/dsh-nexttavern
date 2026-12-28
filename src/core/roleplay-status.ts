@@ -13,7 +13,7 @@ import { recordsAtPrefix } from './roleplay-storage.js';
 import { eventsOf, surfaceEntries, canonicalAssistantForTurn } from './roleplay-context.js';
 import { taskStoryOrigin } from './tavern-task-context.js';
 import { fenceCardContent } from './tavern-card.js';
-import { TaskValidationError, isInlinePending } from './tavern-tasks.js';
+import { StoppedStatusTask, TaskValidationError, isInlinePending } from './tavern-tasks.js';
 import { isTaskRequestRejection, taskFailureDetails } from './tavern-task-support.js';
 import { importActiveKey } from './roleplay-import.js';
 import {createRoleplayStatusControlFactsV1} from './roleplay-status-control-facts.js';
@@ -332,7 +332,7 @@ export function createRoleplayStatus(deps: StatusDependencies) {
         return runLegacyStatusObligation(session,event,via,options,purpose);
     }
     function runLegacyStatusObligation(session: StatusSession, event: StatusEvent | null | undefined, via:string,
-        {force=false,agent,signal}:StatusRunOptions, purpose:'settlement'|'recovery'):ReturnType<typeof runStatusObligation> {
+        {force=false,agent,signal,endedRebuild}:StatusRunOptions, purpose:'settlement'|'recovery'):ReturnType<typeof runStatusObligation> {
         const source = statusSource(session, event);
         if (!event || !source || statusDisposed)
             return Promise.resolve(null);
@@ -361,11 +361,18 @@ export function createRoleplayStatus(deps: StatusDependencies) {
             let resultCommitted = false;
             try {
                 if (!force && record?.state === 'failed') return record;
+                if (endedRebuild) {
+                    if (record?.generationKey !== endedRebuild.generationKey || record.state !== 'waiting-main') return record;
+                    if (!endedRebuild.submitted) throw new StoppedStatusTask('本次刷新未提交状态栏结果，请手动重试');
+                    purpose = 'recovery';
+                }
                 // Recovery owns the admitted Source, not a new generation over
                 // edited prose. Keep its stale facts for explicit rebuilding.
                 if (purpose === 'recovery' && !force && record?.source
-                    && record.source.sourceHash !== source.sourceHash)
+                    && record.source.sourceHash !== source.sourceHash) {
+                    if (endedRebuild) throw new StoppedStatusTask('正文已修改，请按当前版本刷新状态栏');
                     return record;
+                }
                 await ensureBranch(session);
                 spec = cloneBranchRecord(T.status.get(keyOf(session.id, 'spec')));
                 if (!spec?.text || !spec.templateHtml)
@@ -384,8 +391,10 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                 // may replace that obligation with a different task.
                 if (purpose === 'recovery' && !force && record?.inputBasis
                     && (record.specHash !== specHash || record.fixedContextHash !== fixedContextHash
-                        || record.storyContextHash !== storyContextHash))
+                        || record.storyContextHash !== storyContextHash)) {
+                    if (endedRebuild) throw new StoppedStatusTask('剧情或状态设定已变化，请重新刷新状态栏');
                     return record;
+                }
                 const input = cloneBranchRecord(T.status.get(keyOf(session.id, `input-${source.turnId}`)));
                 const toolInput = input?.sessionId === session.id && input?.turnId === source.turnId
                     &&
@@ -494,6 +503,7 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                                 },
 
                                 statusFixedHash: fixedContextHash,
+                                statusResultOnly: endedRebuild?.submitted,
                                 generationKey: record.generationKey ?? undefined,
 
                                 validate: value => {
@@ -626,7 +636,12 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                     return cloneBranchRecord(T.status.get(taskKey));
                 }
                 const live = statusSourceLive(session, event, source);
-                const rejectedRequest = isTaskRequestRejection(taskFailureDetails(error));
+                let terminalFailure: string | undefined;
+                if (error instanceof StoppedStatusTask) terminalFailure = error.message;
+                else if (isTaskRequestRejection(taskFailureDetails(error)))
+                    terminalFailure = '模型拒绝了状态生成请求，可在调整设定后刷新';
+                else if (endedRebuild && !resultCommitted)
+                    terminalFailure = '本次刷新已结束，状态结果尚未发布';
                 // A failed pointer write must leave the committed result available for
                 // replay, including after a process restart. Do not rerun its worker.
                 const durable = cloneBranchRecord(T.status.get(taskKey));
@@ -646,11 +661,10 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                             attempt: 1
                         }),
 
-                        state: !live ? 'stale' : rejectedRequest ? 'failed' : 'retry',
+                        state: !live ? 'stale' : terminalFailure ? 'failed' : 'retry',
                         result: null,
 
-                        error: !live ? '所选剧情已变更' : rejectedRequest
-                            ? '模型拒绝了状态生成请求，可在调整设定后重建' : '状态生成或提交失败，可重试',
+                        error: !live ? '所选剧情已变更' : terminalFailure ?? '状态生成或提交失败，可重试',
                         updatedAt: Date.now()
                     };
                     await T.status.put(taskKey, record).catch(() => {
@@ -665,9 +679,10 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                     await T.status.put(taskKey, record).catch(() => {
                     });
                 }
+                if (terminalFailure) statusRetryCounts.delete(taskKey);
                 const retries = (statusRetryCounts.get(taskKey) ?? 0) + 1;
-                statusRetryCounts.set(taskKey, retries);
-                if (live && !rejectedRequest && retries <= 3 && !statusDisposed && !signal?.aborted) {
+                if (live && !terminalFailure && retries <= 3 && !statusDisposed && !signal?.aborted) {
+                    statusRetryCounts.set(taskKey, retries);
                     const retrySignal = cancellation.retrySignal();
                     const timer = setTimeout(
                     () => {

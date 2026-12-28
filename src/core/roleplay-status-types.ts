@@ -94,7 +94,12 @@ export interface StatusCancellation {
   dispose(): void
 }
 export type StatusJob = Promise<StatusRecord | null | undefined> & { admission: Promise<unknown>; cancellation: StatusCancellation }
-export interface StatusRunOptions { force?: boolean; agent?: TaskAgent; signal?: AbortSignal }
+export interface StatusRunOptions {
+  force?: boolean
+  agent?: TaskAgent
+  signal?: AbortSignal
+  endedRebuild?: {generationKey: string; submitted: boolean}
+}
 export interface StatusDependencies {
   schemaMaintenance?(session:StatusSession,event:StatusEvent):boolean
   advancedCardReady?(session:StatusSession):boolean
@@ -118,7 +123,7 @@ export interface StatusDependencies {
   llmJson(ctx: StatusContext, route: { session: StatusSession; agent?: TaskAgent }, options: {
     system: string; user: string; promptContext?: import('./tavern-task-context.js').MaintenancePromptContext; signal?: AbortSignal; selection: TaskSelection;
     onAdmission(value: unknown): void; onResult(task: TaskJob): void;
-    statusFixedHash: string; generationKey?: string; validate(value: unknown): unknown;
+    statusFixedHash: string; statusResultOnly?: boolean; generationKey?: string; validate(value: unknown): unknown;
     maxTokens: number; temperature: number; timeoutMs: number
   }): Promise<unknown>
   importRecordKey(sessionId: string, importId: unknown): string

@@ -333,8 +333,13 @@ export function registerMaintenanceRoute({ctx, resolveRoleplaySession, maintenan
             job.result = { triggerId: (result.trigger as {id: unknown}).id, atSeq: event.seq }
           }
           job.state = 'completed'
-        }).catch((error) => { job.state = isInlinePending(error)?'waiting-main':'failed'; job.error = isInlinePending(error)?null:String((error as {message?: unknown} | null)?.message ?? error) })
-          .finally(() => { job.finishedAt = Date.now() })
+        }).catch(error => {
+          const pending = isInlinePending(error)
+          job.state = pending ? 'waiting-main' : 'failed'
+          job.error = pending ? null : String((error as {message?: unknown} | null)?.message ?? error)
+        }).finally(() => {
+          if (job.state !== 'waiting-main') job.finishedAt = Date.now()
+        })
         return jsonResponse(202, { ok: true, job })
       } catch (error) { return jsonResponse(500, { ok: false, error: String((error as {message?: unknown} | null)?.message ?? error) }) }
     },

@@ -12,11 +12,16 @@ export function isTaskRequestRejection(failure: TaskFailure): boolean {
   return failure.code === 'INVALID_REQUEST' || failure.category === 'invalid-request'
 }
 
-export function ownerRetryHint(job: {kind:string; status:string; execution?:unknown; failure?:unknown}): string | undefined {
+export function ownerRetryHint(job: {kind:string; status:string; source?:unknown; execution?:unknown; failure?:unknown}): string | undefined {
   if (job.kind === 'schema-maintenance') return '此任务不能单独重试。请重新生成该回复，生成新剧情并重新维护变量。'
+  // Only narrative panels have a fixed author context and a separate
+  // publisher. Ordinary inline tasks keep their original retry validator.
+  if (job.kind === 'status' && (job.status === 'failed' || job.status === 'cancelled')
+      && (job.source as {fixedHash?:string} | undefined)?.fixedHash)
+    return '请在对应世界线的状态栏选择「刷新状态栏」重试，按最新正文重新计算。'
   if (job.status !== 'failed' || job.execution !== 'inline' || !job.failure
       || !isTaskRequestRejection(job.failure as TaskFailure)) return
-  if (job.kind === 'status') return '请在调整模型或设定后，使用状态栏的「重建状态栏」。'
+  if (job.kind === 'status') return '请在调整模型或设定后，使用状态栏的「刷新状态栏」重试。'
   if (job.kind === 'memory') return '请在调整模型或设定后，重新运行导演笔记或对应的记忆操作。'
   return '请在调整模型或设定后，重新执行产生此任务的操作。'
 }

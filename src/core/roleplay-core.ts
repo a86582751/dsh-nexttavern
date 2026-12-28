@@ -4253,6 +4253,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
         ...output.libraryReads.length?{libraryReads:output.libraryReads}:{}}}
     }
   const tavernMaterial=createRoleplayTavernPromptMaterialV1({branch:T.branch,inputState,settlement:communitySettlement,
+    requestMaintenanceTool:submissionBindings.requestTool,
     extraMvuAnalysis:(id,preparationId)=>schemaMaintenance?.extraSelection(id,preparationId)!==undefined,
     continuationAuthorMaterial:scope=>schemaMaintenance?.continuationAuthorMaterial(scope),
     worldbookVector,
@@ -6684,6 +6685,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
   registerRoleplayTextOnlyContinuation({ctx,owner:textOnlyContinuation})
   const branchRoutes=registerBranchRoutes({
     readInputRecoveryDiagnostic:id=>inputOwner.readRecoveryDiagnostic(id),
+    readPreTurnRefusal:(session,requestId)=>inputOwner.readPreTurnRefusal(session,requestId),
     readMainModelSelection:session=>{
       const route=selectedMainRoute(session,taskAgents.get(session.id),ctx.agentDefaultModel.currentSelection())
       return {provider:route.provider,model:route.model,

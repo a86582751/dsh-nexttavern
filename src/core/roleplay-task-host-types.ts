@@ -1,7 +1,7 @@
 import type { ContextEvent, ContextSession,ContextStoryEntryReader } from './roleplay-context.js'
 import type { createCharacterCluster } from './character-cluster.js'
 import type { TaskAgent, TaskOptions, TaskSpec,TaskSelection,StoredTask,TaskStatus } from './tavern-task-types.js'
-import type { StatusRecord } from './roleplay-status-types.js'
+import type { StatusRecord, StatusRunOptions } from './roleplay-status-types.js'
 import type { AuthorTables, AuthorDependency } from './roleplay-author-context-types.js'
 import type {InputPreparationCurrency} from './roleplay-input-preparation.js'
 import type {AuthorDialogChatAddress} from './roleplay-author-dialog.js'
@@ -143,6 +143,7 @@ export interface NativeTaskInput<Result = unknown> extends Omit<TaskSpec<HostSes
   source?: HostSource
   sourceSeqs?: readonly number[]
   statusFixedHash?: string
+  statusResultOnly?: boolean
   generationKey?: unknown
   taskStage?: string
 }
@@ -193,7 +194,8 @@ export interface TaskHostDependencies {
   taskDependenciesCurrent(tables: AuthorTables, id: string, dependencies?: readonly AuthorDependency[]): boolean
   taskInstruction(session: HostSession): string
   getMaintenanceJob(id: string): MaintenanceJob | undefined
-  runStatusObligation(session: HostSession, event: ContextEvent | undefined, reason: string, options: {agent: HostAgent}): PromiseLike<StatusRecord | null | undefined>
+  runStatusObligation(session: HostSession, event: ContextEvent | undefined, reason: string,
+    options: StatusRunOptions & {agent: HostAgent}): PromiseLike<StatusRecord | null | undefined>
   STATUS_SYSTEM: string
   DECISION_SYSTEM: string
   ORGANIZE_WORKER_SYSTEM: string
