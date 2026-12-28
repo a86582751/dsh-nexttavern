@@ -215,9 +215,12 @@ export function createRoleplayMvuFrozenLineage(deps:MvuFrozenLineageDeps) {
     return captureFromTransaction(childId,sourcePreparedRef,owner().readCommittedStaticSourceInheritance(childId),version)
   }
   function historicalProof(raw:unknown,subjectSessionId?:string) {
-    const proof=validateMvuDerivedSourceProofUnion(raw),subject=subjectSessionId??proof.childSessionId,
-      source=owner()
+    const proof=validateMvuDerivedSourceProofUnion(raw)
     if(proof.schemaVersion===1)fail()
+    return joinHistoricalProof(proof,subjectSessionId)
+  }
+  function joinHistoricalProof(proof:FrozenSourceProof,subject=proof.childSessionId) {
+    const source=owner()
     // An ancestor is already part of this live consumer's verified Source
     // lineage. Reading it as a new live subject would require an inactive Agent.
     const current=proof.childSessionId===subject?source.readCommittedStaticSourceInheritance(subject)
@@ -277,7 +280,7 @@ export function createRoleplayMvuFrozenLineage(deps:MvuFrozenLineageDeps) {
         // material can change between forks without rewriting that genesis.
         if(successor.parentSessionId!==prior.childSessionId
           ||!same(closed.current.prepared.parentSource.inheritance,prior.sourceInheritance))return false
-        historicalProof(prior,subjectSessionId??successor.childSessionId)
+        joinHistoricalProof(prior,subjectSessionId??successor.childSessionId)
         return true
       }
       return legacyPredecessorOrigin(prior,closed.current.prepared)
@@ -300,7 +303,7 @@ export function createRoleplayMvuFrozenLineage(deps:MvuFrozenLineageDeps) {
         // rather than requiring today's parent rows to match its birth rows.
         if(successor.frozen.parentSessionId!==prior.childSessionId
           ||!same(successor.frozen.parentSource.inheritance,prior.sourceInheritance))return false
-        const {current}=historicalProof(prior,subjectSessionId)
+        const {current}=joinHistoricalProof(prior,subjectSessionId)
         // The recursive numerical reader consumes this same Source transaction.
         // Reopening its prepared row would discard the owner's completed joins.
         if(closedSources)closedSources.prior=preparedData(current.prepared)

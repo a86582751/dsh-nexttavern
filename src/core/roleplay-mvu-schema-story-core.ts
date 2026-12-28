@@ -2658,6 +2658,12 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     let openingMessage:SettledStoryMessage|undefined
     let ready:SchemaJournalReady,inheritedCut:SchemaJournalFrozenCut|null=null,ordinal=1
     let inheritedReady:SchemaJournalReady|undefined
+    let closedReady:SchemaJournalLiveReady|undefined
+    function liveJournal(epoch:string,executionBaseline?:SchemaExecutionBaseline) {
+      const live=journal.captureLive(sid,epoch,{inherited:inheritedReady??null,executionBaseline})
+      if(live.kind!=='ready')fail(live.code)
+      return live
+    }
     const activation=fork?undefined:activationFor(sid,events)
     if(activation) {
       if(session.inheritedEventCount!==0||session.header.parentSession!==activation.seed.parentSessionId)
@@ -2675,7 +2681,13 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       const inherited=genesis.inheritedReady??journal.validateFrozenReady(genesis.inheritedCut,
         events.slice(0,genesis.inheritedCut.nativeCut))
       inheritedReady=inherited;inheritedCut=genesis.inheritedCut
-      ready=readyFor(sid,original.realmEpoch,events,inherited,historical)
+      if(captureClosed&&scopeRefAvailable(inherited)) {
+        // At the live descendant's own cut, the Journal already joins frozen
+        // rows, local events and revisions. Materialize that same selection
+        // for the first fold, keeping its publication facts for the cursor.
+        closedReady=liveJournal(original.realmEpoch,inherited.executionBaseline)
+        ready=closedReady.materialize()
+      }else ready=readyFor(sid,original.realmEpoch,events,inherited,historical)
       original=derivedOriginal(original,inherited,events.slice(0,inheritedCut.nativeCut))
       ordinal=inherited.steps.length
       initial=snapshot({...genesis.snapshot,sourceSha256})
@@ -2706,10 +2718,8 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       edited=!historical&&deps.readEditInvalidation?.(sid)
     }finally {capturingEditBasis=priorBasis}
     if(edited&&edited.kind==='unknown')fail(edited.code)
-    const live=captureClosed&&scopeRefAvailable(ready)
-      ?journal.captureLive(sid,original.realmEpoch,{inherited:inheritedReady??null,executionBaseline:ready.executionBaseline}):undefined
-    if(live&&live.kind!=='ready')fail(live.code)
-    const closedReady=live?.kind==='ready'?live:undefined
+    if(!closedReady&&captureClosed&&scopeRefAvailable(ready))
+      closedReady=liveJournal(original.realmEpoch,ready.executionBaseline)
     if(closedReady&&!closedReady.steps.length&&!closedReady.executionBaseline
       ||closedReady&&closedReady.steps.length>0&&!closedReady.pairFact(0))fail('SCHEMA_LIVE_OWNER_UNAVAILABLE')
     const rows=closedReady?deps.inputState.readDataInventory(()=>eventRows(sid,events.length)):undefined

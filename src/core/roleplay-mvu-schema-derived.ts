@@ -331,9 +331,9 @@ export function createRoleplayMvuSchemaDerived(deps:MvuSchemaDerivedDeps) {
         {basis:container}=historyContainer(basisKey,events.length,subjectSessionId,basisSha256),
         prior=container.prepared.prefix,selected=prepared.prefix
       if(!samePrefixOrigin(selected,prior))fail('SCHEMA_DERIVED_PARENT_UNPROVEN')
-      if(seed.kind==='derived')initial=readAncestorGenesis(selected.sessionId,events,seen,subjectSessionId)
+      if(seed.kind==='derived')initial=readAncestorGenesis(selected.sessionId,events,seen,subjectSessionId,readContext)
     }else if(seed.kind==='derived')initial=readHistorical(prepared.parentSessionId,events,successor,seen,
-      subjectSessionId,actualSource)
+      subjectSessionId,actualSource,readContext)
     if(seed.kind==='derived'&&(!initial||initial.basisKey!==seed.basisKey||initial.basisSha256!==seed.basisSha256)) {
       fail('SCHEMA_DERIVED_PARENT_UNPROVEN')
     }
@@ -383,9 +383,9 @@ export function createRoleplayMvuSchemaDerived(deps:MvuSchemaDerivedDeps) {
       ||!same(deps.status.get(mvuSchemaDerivedHeadKey(sid)),genesis.head))fail('SCHEMA_DERIVED_GENESIS_UNPROVEN')
     return genesis
   }
-  function basisAt(key:string):MvuSchemaDerivedBasis {
+  function basisAt(key:string,context?:FrozenInputsReadContext):MvuSchemaDerivedBasis {
     return resolveMvuSchemaDerivedBasis(deps.branch.get(key),deps.branch,deps.status,undefined,
-      prefixInputs.readRetainedOpening,deps.recordOwner)
+      input=>prefixInputs.readRetainedOpening(input,context),deps.recordOwner)
   }
   /** Source calls this before its child commit and numerical genesis exist.
    * The checked frozen prefix supplies native Source DATA only; this read never
@@ -415,18 +415,22 @@ export function createRoleplayMvuSchemaDerived(deps:MvuSchemaDerivedDeps) {
   /** Validate an older generation against the actual descendant prefix and
    * the next frozen Source, never that ancestor's current pointer or head. */
   function readHistorical(sid:string,events:readonly SessionEvent[],successor:Successor,
-    seen:Set<string>,subjectSessionId:string,closedSuccessor?:FrozenPrepared):MvuSchemaDerivedGenesis|undefined {
+    seen:Set<string>,subjectSessionId:string,closedSuccessor?:FrozenPrepared,
+    context?:FrozenInputsReadContext):MvuSchemaDerivedGenesis|undefined {
     try {
       if(seen.size>=32||seen.has(sid))return
       seen.add(sid)
-      const basis=basisAt(mvuSchemaDerivedBasisKey(sid))
+      // Siblings may publish the same logical row at different physical
+      // addresses. Share only this synchronous read, rebased at each owner.
+      const local=context&&prefixInputs.readContextAtScope(context,sid)
+      const basis=basisAt(mvuSchemaDerivedBasisKey(sid),local)
       const closedSources:HistoricalSources={successor:closedSuccessor}
       if(basis.prepared.childSessionId!==sid||basis.prepared.seedLength>events.length
         ||!historicalSource(basis.source,successor,subjectSessionId,closedSources))return
       // The comparison retains both sides of this already closed Source lineage;
       // its DATA stays inside the same synchronous historical capture.
       const checked=verifyPrepared(basis.prepared,events.slice(0,basis.prepared.seedLength),basis.source,seen,
-        subjectSessionId,closedSources.prior)
+        subjectSessionId,closedSources.prior,local)
       return closedRows(basis,checked.ready)
     }catch {return undefined}
   }
@@ -447,13 +451,14 @@ export function createRoleplayMvuSchemaDerived(deps:MvuSchemaDerivedDeps) {
     return {basis,ready:retained?.genesis.inheritedReady}
   }
   function readAncestorGenesis(sid:string,events:readonly SessionEvent[],seen:Set<string>,
-    subjectSessionId:string):MvuSchemaDerivedGenesis|undefined {
-    const basis=basisAt(mvuSchemaDerivedBasisKey(sid))
+    subjectSessionId:string,context?:FrozenInputsReadContext):MvuSchemaDerivedGenesis|undefined {
+    const local=context&&prefixInputs.readContextAtScope(context,sid)
+    const basis=basisAt(mvuSchemaDerivedBasisKey(sid),local)
     if(basis.prepared.childSessionId!==sid||basis.prepared.seedLength>events.length
       ||basis.source.schemaVersion===1||!frozenLineage)return
     const source=frozenLineage.readHistorical(basis.source,subjectSessionId)
     const checked=verifyPrepared(basis.prepared,events.slice(0,basis.prepared.seedLength),basis.source,seen,
-      subjectSessionId,source.prepared)
+      subjectSessionId,source.prepared,local)
     return closedRows(basis,checked.ready)
   }
   function captureGenesis(sid:string) {
