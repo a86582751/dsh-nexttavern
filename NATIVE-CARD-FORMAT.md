@@ -8,7 +8,7 @@
 
 快速查阅：[完整示例](#1-从一份能继续创作的卡开始) · [完整 Native 1.2 参考卡](preset/reference/README.md) · [字段参考](#2-文档结构与校验边界) · [世界书控制](COMMUNITY-CARDS.md#4-世界书怎样进入本轮剧情) · [开场](#5-开场正文模板和目录) · [作者正文与分类](#7-单份作者正文与可选分类) · [EJS 模板与 API](#8-ejs-作者模板动态文本与世界书联动) · [导入与导出](#10-导入互动写卡转换与导出)
 
-完整卡例属于 **0.3 开发线作者参考**，不包含在当前正式版 0.2.9 中：[龙女皇：查看 JSON](preset/reference/dragon-empress.native.json) · [下载 JSON](https://raw.githubusercontent.com/a86582751/dsh-nexttavern/main/preset/reference/dragon-empress.native.json)；[Steam Tide：查看 JSON](preset/reference/steam-tide.native.json) · [下载 JSON](https://raw.githubusercontent.com/a86582751/dsh-nexttavern/main/preset/reference/steam-tide.native.json)。
+完整卡例属于 **0.3 Native 1.2 作者参考**，两张卡也随公开 `v0.3.0-rc.2` 主包提供。下列“查看”链接跟随公开 `main`，会随开发更新；要核对固定 RC2 内容，请使用[该版源码归档](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/dsh-nexttavern-0.3.0-rc.2-source.tgz)：[龙女皇：查看 JSON](preset/reference/dragon-empress.native.json) · [下载 JSON](https://raw.githubusercontent.com/a86582751/dsh-nexttavern/main/preset/reference/dragon-empress.native.json)；[Steam Tide：查看 JSON](preset/reference/steam-tide.native.json) · [下载 JSON](https://raw.githubusercontent.com/a86582751/dsh-nexttavern/main/preset/reference/steam-tide.native.json)。
 
 ## 1. 从一份能继续创作的卡开始
 

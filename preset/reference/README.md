@@ -9,7 +9,7 @@
 | [`模块化卡格式示例-暴躁龙女皇.md`](模块化卡格式示例-暴躁龙女皇.md) | 保留的龙女皇原文与历史参考 |
 | [`steam-tide-full-card.md`](steam-tide-full-card.md) | 保留的 Steam Tide 原文与历史参考 |
 
-两份 MD 在原路径保存历史原文。直接创作流程与字段约定见[写卡技能入口](https://github.com/a86582751/dsh-nexttavern/blob/main/preset/skills/roleplay-card-authoring/SKILL.md)。当前 1.2 修改处于实现阶段，尚待按新输入完成验证。
+两份 Markdown 在原路径保存历史原文。直接创作流程与字段约定见[写卡技能入口](https://github.com/a86582751/dsh-nexttavern/blob/main/preset/skills/roleplay-card-authoring/SKILL.md)。
 
 两张卡已有明确作者栏目，无需附加 `classification`。社区转换的可选顶层分类保存实际 `/data/...` 原文坐标，高级人物视图由程序派生。普通作者正文、当前作者扩展和归档各有独立职责。人物私有记忆、数值提交和 ordinary 变量的运行期记录由运行时 owner 保存。
 
@@ -23,9 +23,7 @@
 - `/data/character_book/entries/1` 是禁用的 Ruby 指令；对应 `/data/extensions/RubyAnalyzer/presets/0/tasks/0` 默认关闭，启用额外分析并满足关键词条件时才整理军情，不回写数值。
 - `/data/extensions/tavern_helper/scripts/0/content` 是 `srcdoc` iframe 展示载体，用于只读查看案卷，不负责生成 Story 或写入数值。
 
-卡 1 用来演示保留既有文本和清晰区分新旧内容。
-
-龙女皇的数值、EJS 与作者页面由当前 Combined／Native owner 组织。卡片只声明作者数据和脚本。已有受控 Source／Core 证据对应历史输入，1.2 的 Reader 开场、案卷显示与完整玩法仍待验证。
+龙女皇只声明作者数据和脚本。数值、EJS 与作者页面由当前 Combined／Native 运行时处理。
 
 ## Steam Tide：功能组合示例
 
@@ -39,8 +37,16 @@
 - `/data/extensions/regex_scripts` 有两条展示正则，可对照 `/data/extensions/tavern_helper/scripts/2/data/html` 查看呈现与 Native 状态的分工。
 - `/data/extensions/RubyAnalyzer/presets/0/tasks/0` 是可选分析任务，默认 `enabled: false`、`keywordScanEnabled: false`；启用时按 `cyclePositions: [8]` 每八个 assistant 位置运行一次，不经过关键词筛选。
 
-1.2 值班台使用 `await getWorldbook(name)` 读取当前主书，创建与删除回执分别读取 `new_entries` 和 `deleted_entries`。人工校准使用同次读取的完整数值与 `expected`，确认 ACK 后更新提示。顶层分类和普通变量都不会授予数值写权限。该 API 修订与两张卡的 1.2 格式需共同验收。
+1.2 值班台使用 `await getWorldbook(name)` 读取当前主书，创建与删除回执分别读取 `new_entries` 和 `deleted_entries`。人工校准使用同次读取的完整数值与 `expected`，确认 ACK 后更新提示。顶层分类和普通变量都不会授予数值写权限。
 
-可在卡内查看世界书关键词、次关键词、递归、插入位置与 outlet，EJS 的 `getvar`、`getwi` 和 `activateWI`，以及 MVU 数值更新、前端事件与人工电荷校准。`getvar` 字符串作用域使用 `local`，当前 host 将它映射到内部 `chat` 绑定。值班台使用 `getVariables` 读取聊天变量，并以 `insertOrAssignVariables` 追加写入 `author.log`；日志采用 `schemaVersion: 1` 的 `entries` 数组，累计观察与顾问对话。个人笔记可按所有权增删，独立顾问由受信点击触发。确定性状态和展示流程不调用模型；顾问每次受信点击对应一次模型请求。Ruby 默认关闭，卡片测试覆盖了启用后的八位置调度；本批未调用模型执行分析任务，实际请求数和费用仍须按实际配置记录。
+可在卡内查看世界书关键词、次关键词、递归、插入位置与 outlet，EJS 的 `getvar`、`getwi` 和 `activateWI`，以及 MVU 数值更新、前端事件与人工电荷校准。`getvar` 字符串作用域使用 `local`，当前宿主将它映射到内部 `chat` 绑定。值班台使用 `getVariables` 读取聊天变量，并以 `insertOrAssignVariables` 追加写入 `author.log`。日志采用 `schemaVersion: 1` 的 `entries` 数组，累计观察与顾问对话。个人笔记可按所有权增删。确定性状态和展示流程不调用模型，独立顾问由受信点击触发，每次受信点击对应一次模型请求。
 
-Steam Tide 当前受控验证包括四个 Story 的 Core prompt case（1/1）及覆盖 Parent、Dragon Empress、Steam Tide 的 Native component case（3/3），包含该组件范围内的 Schema 初始化／更新、EJS、Ruby 与 Browser 能力。另已在固定 stock Harness 中完成 Steam Tide Native 导入、两次自然 Story 的真实 provider dispatch、assistant edit／regeneration、Native 导出 roundtrip，以及 new-PID parent／roundtrip cold read。一次 regeneration 的 Schema batch 因 contacts 自由文本不符合 enum 被拒；之后有独立的 owner 数值更新，补充作者规则后第二个 Story 完成。自动 memory job 因输出截断而失败；novel export 仅验证 original mode。以上是限定样例结果，不涵盖完整 lifecycle 或所有导出模式，也不代表 0.3 整体验收或发行完成。
+## 当前 1.2 输入的验收范围
+
+两张卡在 11 月 14 日统一为 Native 1.2。当前样本仍待按新文件验收，包括龙女皇的 Reader 开场和案卷显示，以及 Steam Tide 值班台的世界书、数值校准和玩法。以下受控与实机结果对应 11 月 5 日的旧输入。
+
+## 2026-11-05 的实测记录
+
+- Steam Tide 四个 Story 的 Core prompt case 为 1/1，覆盖 Parent、Dragon Empress、Steam Tide 的 Native component case 为 3/3。组件范围包括 Schema 初始化与更新、EJS、Ruby 和浏览器展示。Ruby 卡片测试覆盖启用后的每八个 assistant 位置调度，当时没有实际调用模型执行该分析任务。
+- 固定 stock Harness 上验收了当时的 Steam Tide Native 导入、两次通过真实供应商完成的自然 Story、assistant edit 与重生成、Native 导出往返，以及新进程对父会话和回导会话的冷读。一次重生成的数值批次因 `contacts` 自由文本超出枚举而被拒。独立 owner 随后更新数值，增加作者枚举规则后第二轮自然 Story 完成。
+- 自动导演笔记任务因输出截断失败。小说导出仅验收 `original` 模式。这批结果的范围是当时样本的上述流程。
