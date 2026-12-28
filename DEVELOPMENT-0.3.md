@@ -14,9 +14,13 @@
 
 正文请求已移除日常办公及桌面控制工具，宿主仍可提供简短技能说明。轮后决策可以引用同一条剧情里已验证的导演笔记，只补充新增内容。七张卡配合五份社区预设，在隔离 Web 环境用 DeepSeek Flash 完成 52 个玩家回合；53 笔正文请求的输入 token 加权缓存命中率为 73.83%，一张卡连续 13 轮达到 96.02%。作者把动态世界书放在历史前时，数值变化可能降低后续长段历史的复用率，效果取决于卡片与预设。
 
+打开或创建世界线时，核对历史引用只读材料目录。需要重放完整内容时再读取快照正文。新回复中，世界书预处理和正式渲染若使用同一份模板环境，存档只保存一份环境，各次执行的结果仍各自保留。升级不会重写旧回复。这能减少部分卡片的新增存储量。长对话首次打开仍可能需要十几秒或更久。
+
 剧情归档后可用「加载更早」阅读原文。移出编辑窗口的消息保持只读，仍可切换版本或重新生成。完成的诊断问答在后续追问中保留问题和回答，不再重复发送已成功用于答复的整份诊断技能说明与结果；失败、未完成过程和其他技能仍按原规则处理。
 
 **Long conversations and context reuse.** Story requests omit routine work and desktop-control tools while the host can still supply short skill descriptions. Follow-up decisions can reuse verified director notes from the same story and send only the added text. Seven cards and five presets completed 52 player turns with DeepSeek Flash in isolated Web profiles. Across 53 story requests, input-token-weighted cache reads were 73.83%; one card reached 96.02% across 13 consecutive turns. Dynamic world information placed before history can reduce reuse when values change.
+
+When opening or creating a worldline, the app uses the material catalog to check historical references. Full replay still loads the required snapshot data. If Worldbook preprocessing and rendering use the same template environment, new replies store it once and keep each execution result. This reduces storage growth for some cards. Existing replies stay unchanged. Opening a long conversation for the first time can still take more than 15 seconds.
 
 Use “Load earlier” (“加载更早”) to read archived messages. Messages outside the editable window remain read-only, but can still be switched or regenerated. A completed diagnostic exchange keeps its question and answer for follow-up without repeating the full diagnostic skill guide and successful results. Failures, unfinished exchanges and other skills retain their existing history.
 
