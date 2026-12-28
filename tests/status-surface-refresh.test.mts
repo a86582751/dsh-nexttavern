@@ -62,7 +62,7 @@ function hooks(){
   return {React,get tree(){return tree},mount(fn,p){component=fn;props=p;render()},async flush(){for(let i=0;i<20;i++){await Promise.resolve();if(dirty)render()}},render,unmount(){cells.forEach(cell=>cell?.cleanup?.())}}
 }
 async function fixture(initial={},openNativeBranch=async()=>assert.fail('unexpected branch navigation')){
-  const runner=hooks(),toasts=[];let sid='a',reads=0,seat=null,activity={sessionId:'a',stage:'story',running:true,storySeq:1},hold=false,release
+  const runner=hooks(),toasts=[],maintenance=[];let sid='a',reads=0,seat=null,activity={sessionId:'a',stage:'story',running:true,storySeq:1},hold=false,release
   conversation.dataset.conversationSession=sid
   let data={ok:true,sessionId:'a',preset:'roleplay',decision:{seq:1,options:[{label:'Go'}]},...initial}
   const store=createRoleplayStateStore({isRoleplaySession:()=>true,fetchRoleplayText:async()=>{reads++;const reply={response:{ok:true,status:200},raw:JSON.stringify(data)};if(hold){hold=false;return new Promise(resolve=>{release=()=>resolve(reply)})}return reply}})
@@ -74,21 +74,22 @@ async function fixture(initial={},openNativeBranch=async()=>assert.fail('unexpec
   const {useTavernActivity}=createActivityComponents({React:runner.React,isRoleplaySession:()=>true,
     peekState:store.peekState,invalidateState:store.invalidateState})
   const surface=createStatusSurface({React:runner.React,createRoot:()=>({render:node=>{seat=node},unmount(){}}),resolveActiveSessionId:()=>sid,isRoleplaySession:()=>true,
-    useTavernActivity,BackgroundNotesBanner:()=>null,...store,applyImmersive(){},readImmersive:()=>false,runMaintenance:async()=>{},
+    useTavernActivity,BackgroundNotesBanner:()=>null,...store,applyImmersive(){},readImmersive:()=>false,
+    runMaintenance:async(...args)=>{maintenance.push(args)},
     openNativeBranch,toast:message=>toasts.push(message)})
   // Exercise the overlay publisher and the native input dock with the same
   // session props. The host keeps the composer mounted across view changes.
   const mounted=props=>runner.React.createElement(runner.React.Fragment,null,
     surface.StatusOverlay(props),surface.InterruptedBranchNavigation(props))
   runner.mount(mounted,{sessionId:sid});await runner.flush()
-  return {...runner,toasts,numericalSeat:surface.numericalSeat,get tree(){return runner.tree},get reads(){return reads},get seat(){return seat},
+  return {...runner,toasts,maintenance,numericalSeat:surface.numericalSeat,get tree(){return runner.tree},get reads(){return reads},get seat(){return seat},
     update(patch,scope='full'){data={...data,...patch};store.invalidateState(sid,scope)},
     switchSession(next,patch){sid=next;conversation.dataset.conversationSession=sid
       data={ok:true,sessionId:sid,preset:'roleplay',...patch};activity={sessionId:sid};runner.mount(mounted,{sessionId:sid})},
     oldRead(){hold=true;void store.fetchState('a',true);return ()=>release()},
-    async advance(){
+    async advance(ending='completed'){
       data={...data,decision:{seq:2,options:[{label:'Next'}]}}
-      activity={...activity,stage:'done',running:false,storySeq:2}
+      activity={...activity,stage:'done',running:false,storySeq:2,ending}
       await [...timers.values()].find(timer=>timer.ms===3000).fn()
     },
     close(){runner.unmount();surface.decisionSeat.dispose()}}
@@ -150,6 +151,15 @@ try {
     assert.equal(opened.length,3,'pending and interrupted links never open on refresh')
     links()[1].props.onClick();await dock.flush()
     assert.deepEqual(opened[3],{sessionId:'b'})
+    dock.switchSession('pending-child',{interruptedBranchLinks:[
+      {direction:'source',sessionId:'original',ordinal:2,pending:true}]})
+    await dock.flush()
+    assert.deepEqual(links().map(text),['返回原世界线'])
+    assert.match(text(dock.tree),/原请求结果尚未确定/)
+    assert.doesNotMatch(text(dock.tree),/曾中断|未生成回复|重新生成/)
+    assert.equal(opened.length,4)
+    links()[0].props.onClick();await dock.flush()
+    assert.deepEqual(opened[4],{sessionId:'original'})
     dock.update({interruptedBranchLinks:undefined});await dock.flush()
     assert.deepEqual(links(),[])
     dock.close()
@@ -252,6 +262,37 @@ try {
   const legacy=await fixture()
   assert(JSON.stringify(legacy.tree).includes('刷新状态栏'),'legacy narrative rebuild remains available')
   legacy.close()
+  const failed=await fixture({statusPanel:panel('Old position'),statusGeneration:{state:'failed'}})
+  assert.match(text(failed.tree),/本轮状态栏未更新/)
+  assert.match(text(failed.tree),/Old position/,'the previous panel stays readable')
+  const refresh=()=>findClass(failed.tree,'dsh-rp-status-option')[0]
+  assert.match(text(refresh()),/刷新状态栏.*调用模型/)
+  assert.equal(refresh().props.disabled,true,'a live turn owns its status')
+  await failed.advance()
+  await failed.flush()
+  assert.deepEqual(failed.maintenance,[],'reading a failed panel never requests a rebuild')
+  assert.equal(refresh().props.disabled,false)
+  await refresh().props.onClick()
+  await failed.flush()
+  assert.deepEqual(failed.maintenance,[['a','status-rebuild']])
+  failed.update({statusGeneration:{state:'completed'},statusPanel:panel('New position')})
+  await failed.flush()
+  assert.match(text(failed.tree),/New position/)
+  assert.equal(refresh(),undefined)
+  failed.update({statusGeneration:{state:'stale'}})
+  await failed.flush()
+  assert.match(text(refresh()),/刷新状态栏/,'a different selected source requires an explicit rebuild')
+  failed.close()
+  for(const ending of ['error','aborted']){
+    const interrupted=await fixture({statusPanel:panel('Prior'),statusGeneration:{state:'waiting-main',source:{assistantSeq:2}}})
+    await interrupted.advance(ending)
+    await interrupted.flush()
+    assert.match(text(interrupted.tree),/本轮状态栏未更新/)
+    interrupted.update({statusGeneration:{state:'waiting-main',source:{assistantSeq:1}}})
+    await interrupted.flush()
+    assert.doesNotMatch(text(interrupted.tree),/本轮状态栏未更新/,'a different turn cannot mark this panel as failed')
+    interrupted.close()
+  }
   const projected=await fixture({userinfo:{name:'Alice'},statusPanel:panel('first'),statusSpec:{regexRules:[{match:'first',replace:'FIRST'}]}})
   const first=requests.at(-1)
   assert.equal(text(findClass(projected.tree,'dsh-rp-status-title')[0]),'Alice','pending projection shows the current user')

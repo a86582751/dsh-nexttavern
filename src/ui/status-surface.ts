@@ -22,7 +22,7 @@ export interface StatusSurfaceState extends StateReply {
     programmaticOpeningActionAnchor?: {seq:number} | null;
     assistantActionAnchorsByTurn?: Record<string,{seq:number}>;
     numericalState?: MvuStateObservation;
-    statusGeneration?: {kind?: string};
+    statusGeneration?: {kind?: string;state?: string;source?: {assistantSeq: number}};
     decision?: {seq?: unknown;};
     statusPanel?: {stale?: boolean;};
     statusSpec?: {regexRules?: {match: string;replace?: string;}[];};
@@ -136,12 +136,13 @@ React,
         })
         const branches=children.length>1?h('details',null,
             h('summary',{className:'dsh-rp-btn'},summary),h('div',{style:row},buttons)):buttons
-        return h('nav',{key:sessionId,'aria-label':pending?'世界线分支':'中断请求的世界线',style:{...row,
+        return h('nav',{key:sessionId,'aria-label':pending||source?.pending?'世界线分支':'中断请求的世界线',style:{...row,
             alignSelf:'center',maxWidth:'var(--dsh-composer-card-max-width, 100%)',boxSizing:'border-box',
             paddingInline:'var(--dsh-composer-side-clearance, 8px)',maxHeight:'22vh',overflowY:'auto'}},
             source&&button(source,'返回原世界线'),branches,
             h('span',{className:'dsh-rp-muted'},
-                source?'本分支的原请求未生成回复。可返回原版重新生成，手动续写会保留在本分支。':null,
+                source?.pending?'本分支的原请求结果尚未确定。返回原世界线不会取消请求。':null,
+                source&&!source.pending?'本分支的原请求未生成回复。可返回原版重新生成，手动续写会保留在本分支。':null,
                 interrupted?'曾中断分支的原请求未生成回复。可在原回复上重新生成，分支中的续写会保留。':null,
                 pending?'待确认分支的原请求结果尚未确定，请先打开查看。':null))
     }
@@ -589,35 +590,39 @@ React,
         const options = prepared!.options.map((option, i) => ({...option, label: texts[prepared!.optionStart + i]}));
         const html = prepared!.htmlIndex === null ? ''
             : sanitizeStatusHtml(statusFactsHtml(texts[prepared!.htmlIndex], options));
-        // 面板正文只显示状态；建议统一由独立决策卡展示。
+        const generation = currentState.statusGeneration;
+        const activity = backgroundActivity ?? currentState.activity;
+        // A failed turn can reach the overlay before its waiting obligation
+        // is reconciled. Only the selected story can make this panel outdated.
+        const missed = generation?.state === 'failed' || generation?.state === 'stale'
+            || generation?.state === 'waiting-main' && (activity?.ending === 'error' || activity?.ending === 'aborted')
+                && activity.storySeq === generation.source?.assistantSeq;
+        const renderRefresh = () => React.createElement(
+            'div', {className: panel ? 'dsh-rp-status-stale' : 'dsh-rp-status-empty', role: 'status'},
+            React.createElement('div', null, missed ? '本轮状态栏未更新' : '当前分支暂无状态栏内容'),
+            React.createElement('button', {
+                type: 'button', className: 'dsh-rp-status-option',
+                disabled: refreshing || activity?.running === true,
+                onClick: async () => {
+                    setRefreshing(true);
+                    try {
+                        await runMaintenance(activeSessionId, 'status-rebuild');
+                        await refreshPanelRef.current?.(true);
+                    } catch (error) {
+                        toast('状态栏生成失败：' + String(error instanceof Error ? error.message : error));
+                    } finally {
+                        setRefreshing(false);
+                    }
+                },
+            }, refreshing ? '刷新中…' : '刷新状态栏（会调用模型）')
+        );
         const renderNarrativePanelBody = () => !panel
-            ? React.createElement(
-            'div',
-                { className: 'dsh-rp-status-empty', role: 'status' },
-
-                React.createElement('span', null, '当前分支暂无状态栏内容'),
-
-                React.createElement(
-                'button',
-                    {
-                        type: 'button',
-                        className: 'dsh-rp-status-option',
-                        disabled: refreshing,
-
-                        onClick: async () => {
-                            setRefreshing(true);
-                            try {await runMaintenance(activeSessionId, 'status-rebuild');await refreshPanelRef.current?.(true);}
-                            catch (error) {toast('状态栏生成失败：' + String(error && typeof error === 'object' && 'message' in error ? error.message : error));}
-                            finally {setRefreshing(false);}
-                        },
-                    },
-                    refreshing ? '刷新中…' : '刷新状态栏'
-                )
-            )
+            ? renderRefresh()
             : React.createElement(
             React.Fragment,
                 null,
 
+                missed ? renderRefresh() : null,
                 panel.stale === true || currentState.statusPanel?.stale === true
                     ? React.createElement('div', { className: 'dsh-rp-status-stale', role: 'status' }, '剧情已修改，状态栏待更新')
                     : null,
@@ -727,7 +732,7 @@ React,
 
             );
         } else if (minimized) {
-            const badgeLabel = title.slice(0, 12);
+            const badgeLabel = missed ? '状态栏未更新' : title.slice(0, 12);
             main = React.createElement(
             'div',
                 {

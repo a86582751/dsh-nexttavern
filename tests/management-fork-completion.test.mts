@@ -310,6 +310,21 @@ test('refusal before a player message closes exactly the matching fork and leave
   await api.nativeBranchGroupsFor(origin,lookup)
   assert.deepEqual(lookup.interruptedBranchLinks,[{sessionId:child,direction:'child',ordinal:3,pending:true}])
   assert.ok(records.has(pendingKey),'reading the source does not wake or settle an unselected child')
+  const queued={...session,events:interrupted(requestId).slice(0,1)}
+  await api.nativeBranchGroupsFor(queued,lookup)
+  assert.deepEqual(lookup.interruptedBranchLinks,[{sessionId:source,direction:'source',ordinal:3,pending:true}],
+    'a queued child has no reply pager and must offer its own route to the original')
+  const selected=records.get(groupKey).members[1],waiting=records.get(groupKey).members[2]
+  waiting.returnSessionId=source
+  selected.sessionId='ancestor-of-selected-version'
+  selected.deleted=true
+  await api.nativeBranchGroupsFor(queued,lookup)
+  assert.equal(lookup.interruptedBranchLinks?.length??0,0,'the original inherited reply has been removed')
+  selected.deleted=false
+  await api.nativeBranchGroupsFor(queued,lookup)
+  assert.deepEqual(lookup.interruptedBranchLinks,[{sessionId:source,direction:'source',ordinal:3,pending:true}])
+  assert.ok(waiting.pending&&records.has(pendingKey),'navigation never settles a queued operation')
+  reset()
   await api.reconcileNativeFork(restored)
   const member=records.get(groupKey).members[2]
   assert.equal(member.pending,false,'a terminal refusal must stop operation polling')

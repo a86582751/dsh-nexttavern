@@ -1222,35 +1222,33 @@ export function createRoleplayWorldlines(deps) {
             lookup.groups = repaired.groups;
         else
             lookup = repaired;
-        // A failed reservation has no visible message to carry the usual pager.
-        // Keep both directions available even if the player later sends new text.
+        // A reservation without a reply has no pager. Expose both directions
+        // without resuming a sibling or declaring an unresolved request failed.
         const links = [];
         for (const group of lookup.groups)
             for (const member of group.members) {
-                if (member.deleted || group.anchor?.openingOnly)
+                if (member.deleted || group.anchor?.openingOnly || !member.pending && !member.failed)
                     continue;
-                let from = member.returnSessionId;
-                if (member.pending) {
-                    // Cold opening the source must not resume every sibling. Offer a
-                    // visit, never a failure verdict, until the child reconciles its RPC.
-                    if (!from && member.operationId && member.requestId) {
-                        const operation = T.branch.get(forkOperationKey(member.operationId));
-                        if (operation?.childSessionId === member.sessionId && operation.requestId === member.requestId)
-                            from = operation.anchor?.sourceSessionId;
+                let from = member.returnSessionId, replyId = member.returnAssistantMessageId;
+                // A pending reservation can point to a reply inherited by the source.
+                // Only the returning child needs its exact identity for deletion lookup.
+                if (member.pending && member.operationId && member.requestId && (!from || session.id === member.sessionId && !replyId)) {
+                    const operation = T.branch.get(forkOperationKey(member.operationId));
+                    if (operation?.childSessionId === member.sessionId && operation.requestId === member.requestId) {
+                        from ??= operation.anchor?.sourceSessionId;
+                        replyId ??= operation.anchor?.sourceAssistantMessageId;
                     }
-                    if (from === session.id)
-                        links.push({ sessionId: member.sessionId, direction: 'child', ordinal: member.ordinal, pending: true });
-                    continue;
                 }
-                if (!from || !member.failed)
+                if (!from)
                     continue;
+                const link = { ordinal: member.ordinal, ...member.pending ? { pending: true } : {} };
                 if (session.id === from)
-                    links.push({ sessionId: member.sessionId, direction: 'child', ordinal: member.ordinal });
+                    links.push({ ...link, sessionId: member.sessionId, direction: 'child' });
                 else if (session.id === member.sessionId) {
                     const removed = group.members.some(row => row.deleted && (row.sessionId === from
-                        || member.returnAssistantMessageId && row.assistantMessageId === member.returnAssistantMessageId));
+                        || replyId && row.assistantMessageId === replyId));
                     if (!removed)
-                        links.push({ sessionId: from, direction: 'source', ordinal: member.ordinal });
+                        links.push({ ...link, sessionId: from, direction: 'source' });
                 }
             }
         lookup.interruptedBranchLinks = links.length ? links : undefined;
