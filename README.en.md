@@ -6,7 +6,7 @@
 
 **0.3.0-rc.2** · **DeepSeek Harness 0.2.2-rc.5** or newer · Web / official Windows Desktop · GPL-3.0-only
 
-**Development status.** The current maintenance candidate, `0.3.0-rc.2.dev.1`, has not been released. The installation steps below remain for published `0.3.0-rc.2`, including its Harness `0.2.2-rc.5` and historical installer Node `24.16.0` pin. The new candidate targets Harness `0.3.0-rc.5`, whose Node engine is `^24.22.3 || >=26.13.1`. Candidate installer recipes use Node `24.24.0`.
+**Development status.** The latest published NextTavern release is `0.3.0-rc.2`, requiring Harness `0.2.2-rc.5` or newer. The current development line targets Harness `0.3.0-rc.5` and remains unreleased. See the [0.3 development log](DEVELOPMENT-0.3.md) for its progress and test scope. The installation steps and downloads below are for public RC2.
 
 [RC2 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2) · [Install](#one-click-install) · [What’s new](#whats-new-in-03) · [Capabilities](#capabilities) · [Get started](#getting-started) · [Website](https://a86582751.github.io/dsh-nexttavern/) · [Changelog](CHANGELOG.md) · [Screenshots](SCREENSHOTS.md) · [Report an issue](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
@@ -272,11 +272,13 @@ Which one? BGE is fast but weaker across languages; Qwen builds indexes more slo
 
 ## Character cluster
 
-With the **character agent cluster** enabled, major characters reason in separate contexts. Each can have its own model and thinking effort, and they run independently even on the same model. They receive their own persona, the current story, director notes and recently read worldbook material; the main agent then reconciles their suggestions into the story.
+With the **character agent cluster** enabled, major characters reason in separate contexts, even when they use the same model. The main agent reconciles their suggestions into the story.
 
-The development line distinguishes explicit author character fields from mixed community material that needs classification. The former can be read directly; the latter uses a player-selected conversion task to bind characters to source text. Player and disabled rows are excluded from the NPC list. Advanced material reuses worldbook entries actually admitted this turn and already-rendered text; some mixed dynamic rules still have limits. A ready conversion does not establish complete gameplay support for character collaboration.
+Each character receives only settings, perception notes and private records they are allowed to know. Retrieval stays within that material, and private memories are scoped by character and worldline. Appearing in a scene does not grant access to the whole story. The main writer's director notes, Worldbooks and other characters' private information are not shared automatically.
 
-Model configuration has two levels: **a global default plus per-character overrides**. An override belongs to the current visible conversation and is shared across its worldlines, while each actual worldline keeps its inputs and results isolated — preferences are shared, history is written separately.
+The development line distinguishes explicit author character fields from mixed community material that needs classification. The former can be read directly; the latter uses a player-selected conversion task to bind characters to source text. Player and disabled rows are excluded from the NPC list. Advanced context uses only Worldbooks and rendered material prepared and admitted for that character this turn. Material read by the main agent is not shared automatically. Some mixed dynamic rules still have limits. A ready conversion does not establish complete gameplay support for character collaboration.
+
+The cluster switch, per-character model overrides and thinking-effort settings are saved at the visible-conversation root and apply across that conversation's worldlines. The global default model is configured separately and supplies the model for characters without an override. Each worldline keeps its character inputs, private memories and reasoning results scoped to its branch.
 
 Background subagents no longer appear in the conversation list, and draft saving, resource and export replies and task actions no longer submit twice or expire.
 
@@ -473,7 +475,7 @@ Upload an original document and explain how it should be used. DOCX reading is c
 
 This release supports Harness **0.2.2-rc.5** and newer and bundles pi-ai **0.85.1**. Owned UI, Session Controller, persistence, projection, metering and pi-ai compatibility providers are verified and prepared as independently versioned components. Players do not need to modify installed host files. Package metadata, `provenance.json` and [NOTICE](NOTICE.md) identify their versions, sources and licenses.
 
-**Development status.** The unreleased desktop stability candidate includes an SDK based on pi-ai 1.3.0. See the [development log](DEVELOPMENT-0.3.md#桌面稳定性开发2026-12-10) for verification and [NOTICE](NOTICE.md) for provenance.
+**Development history.** The unreleased desktop-stability candidate from December 10, 2026 used an SDK based on pi-ai 1.3.0. See the [development log](DEVELOPMENT-0.3.md#桌面稳定性开发2026-12-10) for its test scope. [NOTICE](NOTICE.md) records later development dependencies and the separate RC2 provenance.
 
 The release includes Google SDK / protobuf runtime dependencies and the prebuilt `koffi` bundle, with matching private-component dependency declarations. npm metadata adds nine related keywords, the documentation homepage, issue tracker and standard repository URL. English and Simplified Chinese titles and descriptions use the host's official `locale/*` exports. These fields help identify the official package; the third-party market catalog still needs a separate update.
 
