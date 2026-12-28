@@ -218,7 +218,7 @@ reportExtensionFailure,
                 catch(error) {
                     const code=error instanceof Error?error.message:undefined;
                     const changed=code==='READER_REGEX_PHASE_CHANGED'||code==='READER_WORLDBOOK_SCOPE_CHANGED'
-                        ||code==='INPUT_STATE_CAPTURE_CHANGED';
+                        ||code==='READER_REGEX_DOCUMENT_SCOPE_CHANGED'||code==='INPUT_STATE_CAPTURE_CHANGED';
                     if(attempt!==0||stale()||!changed){displayError=error;break;}
                     // A read phase can expire when the turn commits. Its binding cannot be reused.
                     if(phase)await display.releasePhase?.(phase).catch(()=>{});
@@ -382,14 +382,17 @@ reportExtensionFailure,
         return cancel;
     }
 
+    const fallbackHtmlFor = (task: ReaderBeautyTask) => {
+        const fallback=fallbackFor(task);
+        return fallback.html??=renderSync(fallback.text,[]);
+    };
     const htmlFor = (task: ReaderBeautyTask, displayEnabled = false) => {
         const rendered = cache.get(taskKey(task))?.html;
         if (rendered !== undefined) return rendered;
         // The same eligibility used by run owns this asynchronous Source read.
         // Its first render cannot display raw Native text before that read settles.
         if (displayEnabled && displayRef(task)) return pendingDisplayHtml;
-        const fallback=fallbackFor(task);
-        return fallback.html??=renderSync(fallback.text,[]);
+        return fallbackHtmlFor(task);
     };
     const textFor = (task: ReaderBeautyTask, displayEnabled = false) => cache.get(taskKey(task))?.text
         ?? (displayEnabled && displayRef(task) ? pendingDisplayText : fallbackFor(task).text);
@@ -421,7 +424,7 @@ reportExtensionFailure,
         });
         return executionWindowKey === JSON.stringify(messages) ? execution : undefined;
     }
-    return { selectScope, run, htmlFor, textFor, cssFor, failed, errors, compilerError,fragmentsFor, hasDocuments, readerFragmentsFor,
+    return { selectScope, run, htmlFor, fallbackHtmlFor, textFor, cssFor, failed, errors, compilerError,fragmentsFor, hasDocuments, readerFragmentsFor,
         pageFor,
         dispose(){cancelActive?.();clearDiagnostics();},
         retryCompilation(){forceRead=true;},

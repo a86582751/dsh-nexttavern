@@ -308,6 +308,7 @@ React,
         const mountAuthor = hasReaderState || preparingAuthor;
         const [loadError, setLoadError] = React.useState<string | null>(null);
         const [readerStart, setReaderStart] = React.useState<number | null>(null);
+        const [awayFromTail, setAwayFromTail] = React.useState(false);
         const [loadingOlder, setLoadingOlder] = React.useState(false);
         const [historyError, setHistoryError] = React.useState<string | null>(null);
         const holdDocumentLayoutAnchorRef = React.useRef<() => void>(() => {});
@@ -380,6 +381,7 @@ React,
             setState(null);
             setLoadError(null);
             setReaderStart(null);
+            setAwayFromTail(false);
             setLoadingOlder(false);
             setHistoryError(null);
             setBrowserStatus({kind:'loading'});
@@ -473,6 +475,7 @@ React,
         const followingTail = React.useRef(false);
         const tailOffset = React.useRef<number | null>(null);
         const [readerViewportHeight, setReaderViewportHeight] = React.useState<number | null>(null);
+
         React.useLayoutEffect(() => {
             const scroller = scrollRef.current;
             const content = contentRef.current;
@@ -497,7 +500,9 @@ React,
             const observer = new view.ResizeObserver(entries => {
                 const viewport = entries.find(entry => entry.target === scroller);
                 if (viewport && viewport.contentRect.height > 0) setReaderViewportHeight(viewport.contentRect.height);
-                if (followingTail.current && frame === undefined) frame = view.requestAnimationFrame(follow);
+                if (!followingTail.current) {
+                    setAwayFromTail(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop >= 32);
+                } else if (frame === undefined) frame = view.requestAnimationFrame(follow);
             });
             observer.observe(scroller);
             observer.observe(content);
@@ -516,6 +521,7 @@ React,
             followingTail.current = true;
             scroller.scrollTop = scroller.scrollHeight;
             tailOffset.current = scroller.scrollTop;
+            setAwayFromTail(false);
         };
         React.useLayoutEffect(() => {
             if (!submissionId) return;
@@ -884,7 +890,10 @@ React,
         const beautyFailed=!!beautyError;
         const renderedParts=committedParts.map((part,index)=>({...part,...page.rows[index]!}));
         if(stream){
-            const html=beautyCache.htmlFor(schemaStory?{text:stream.text,schemaOwned:true,displayProtocol}:stream.text);
+            // Live rows never enter the committed page. Reuse the last fallback
+            // on reasoning-only updates without building a key for the full text.
+            const html=beautyCache.fallbackHtmlFor(schemaStory
+                ?{text:stream.text,schemaOwned:true,displayProtocol}:{text:stream.text});
             const display=communityOptionsRef.current!(html);
             renderedParts.push({...stream,html:display.html,frameHtml:display.frameHtml,communityOptions:[],
                 nativeUserProjection:false,fragments:undefined,
@@ -1237,13 +1246,16 @@ React,
             setHistoryError(null);
             setReaderStart(nextStart);
         };
-        const requestLatest = () => {
+        // The existing page control keeps a long opening readable from its
+        // start. Only an explicit jump or a new submission should follow the tail.
+        const requestLatest = (position: 'start' | 'tail') => {
             if (historyBusy || historyRequestRef.current) return;
+            setHistoryError(null);
+            setReaderStart(null);
+            if (position === 'tail') return followTail();
             historyAnchorRef.current = null;
             followingTail.current = false;
             if (scrollRef.current) scrollRef.current.scrollTop = 0;
-            setHistoryError(null);
-            setReaderStart(null);
         };
         // Scope the two sheets independently, then append author CSS last so the
         // card can reliably override defaults even when its own CSS is malformed.
@@ -1258,6 +1270,16 @@ React,
    resize strips would otherwise intercept author and reply controls. */
 [data-conversation-content]:has(.rp-reader-view) [data-width-handle] { display: none; }
 .rp-reader-view { overflow-anchor: none; }
+.rp-reader-tail-slot { position: sticky; bottom: 0; z-index: 3; flex: 0 0 0; width: 0; }
+.rp-reader-tail-slot > button {
+    position: absolute; bottom: 8px; left: -17px; width: 34px; height: 34px;
+    display: grid; place-items: center; padding: 0; cursor: pointer;
+    border: 1px solid var(--dsw-alias-border-default, rgba(128,128,128,.3)); border-radius: 50%;
+    background: var(--dsw-alias-bg-layer-1, Canvas); color: var(--dsw-alias-label-primary, CanvasText);
+    box-shadow: 0 2px 8px rgba(0,0,0,.12);
+}
+.rp-reader-tail-slot > button:hover { color: var(--dsw-alias-brand-primary, #4c7dff); }
+.rp-reader-tail-slot svg { transform: rotate(90deg); width: 18px; height: 18px; }
 .rp-author-frame-host { position: relative; width: min(1500px, 100%); align-self: center; overflow: hidden; }
 .rp-reader-content { display: flex; flex-direction: column; align-items: center; flex-shrink: 0; }
 .rp-reader-feedback { width: min(1500px, 100%); flex-shrink: 0; }
@@ -1422,8 +1444,9 @@ React,
                     if (followingTail.current && tailOffset.current !== null
                         && viewport.scrollTop === Math.min(tailOffset.current, bottom)) return;
                     tailOffset.current = null;
-                    followingTail.current = readerStart === null && !historyAnchorRef.current
-                        && bottom - viewport.scrollTop < 32;
+                    const away = bottom - viewport.scrollTop >= 32;
+                    followingTail.current = readerStart === null && !historyAnchorRef.current && !away;
+                    if (away !== awayFromTail) setAwayFromTail(away);
                 },
 
                 onWheel: (event) => {
@@ -1539,7 +1562,7 @@ React,
                         type: 'button', className: 'rp-reader-load-newer', onClick: requestNewer, disabled: historyBusy,
                     }, '查看较新剧情') : null,
                     canLoadLatest ? React.createElement('button', {
-                        type: 'button', className: 'rp-reader-load-latest', onClick: requestLatest, disabled: historyBusy,
+                        type: 'button', className: 'rp-reader-load-latest', onClick: () => requestLatest('start'), disabled: historyBusy,
                     }, '回到最新剧情') : null,
                     authorWindow ? React.createElement('span', {className: 'rp-reader-page-info'},
                         `${authorHistoryPage ? '较早剧情' : '最新剧情'} · 本页 ${visibleParts.length} 段`) : null
@@ -1583,7 +1606,15 @@ React,
 
             React.createElement('div', {className:'rp-reader-feedback',ref:feedbackRef,tabIndex:showRecovery?-1:undefined},
                 pendingPlayerBubble(activity, nodes),
-                React.createElement(ActivityBanner, {activity, awaitingActivity:nativeBusy, recoveryState}))
+                React.createElement(ActivityBanner, {activity, awaitingActivity:nativeBusy, recoveryState})),
+
+            hasReaderState && !showRecovery && (awayFromTail || canLoadLatest)
+                ? React.createElement('div', {className: 'rp-reader-tail-slot'},
+                    React.createElement('button', {
+                        type: 'button', title: '跳到最新正文', 'aria-label': '跳到最新正文', disabled: historyBusy,
+                        onClick: () => requestLatest('tail'),
+                    }, ICONS.chevronRight))
+                : null
 
         );
     }
