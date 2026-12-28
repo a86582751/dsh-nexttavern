@@ -733,11 +733,10 @@
         "nexttavern-profile-plan*",
         "plugin-product-entry*",
         "plugin-product-preset*",
-        "locale/en.json",
-        "locale/zh.json",
+        "locale/*",
         "package.json",
         "cordis.patch.json",
-        "tools/*",
+        "tools/harness-patches.json",
         "development/presets/*",
         "agent.cordis",
         "plugin-configuration-*"
