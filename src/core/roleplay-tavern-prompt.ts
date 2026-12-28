@@ -46,7 +46,8 @@ import {promptProgramSourceOrdinaryNamespaceV3} from './roleplay-prompt-program-
 import {captureRoleplayTavernInjectionDefinitionsV1} from './roleplay-tavern-injection-definitions.js'
 import type {TavernPromptVariableAttemptV1,TavernPromptVariableInputV1,TavernPromptVariableInputV2,TavernPromptVariableRefV1}
   from './roleplay-tavern-prompt-variables-types.js'
-import {produceRoleplayTavernMacroSnapshotV1,captureRoleplayTavernScopedRegexV1,tavernExampleMacrosV1} from './roleplay-tavern-prompt-macros.js'
+import {produceRoleplayTavernMacroSnapshotV1,createTavernRenderMacrosV1,captureRoleplayTavernScopedRegexV1,tavernExampleMacrosV1}
+  from './roleplay-tavern-prompt-macros.js'
 import type {TavernLoreVisibleMessageV1} from './tavern-lore-evaluator-types.mjs'
 import {mvuAnalysisLorePartition} from './roleplay-mvu-analysis.js'
 import {prepareRoleplayTavernContentV1,prepareTavernPublishedLoreV1,produceTavernPromptVariableRefV1 as factRef,
@@ -930,13 +931,13 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
             constant:entry.semanticOverrides.constant===true,dynamic:JSON.stringify(raw).includes('<%')}
         })},scope.signal):undefined
       const initialBindings=community?.scopes(materialBindings)??materialBindings
-      const macrosFor=(scopes:readonly TavernTemplateScopeBindingV1[],outlets:readonly {name:string;text:string;versionSha256:string}[]=[])=>
-        Object.freeze({...produceRoleplayTavernMacroSnapshotV1({source,cardData:captured.cardData,includeCardStyle,clockEpochMs,randomSeed:seed,
-          inputText:playerSnapshot?playerSnapshot.userText:null,scopes:community?.scopes(scopes)??scopes,outlets,declaredOutlets,
-          presetVariables:communityPolicy?.helperVariables,variableScopes:sharedVariableScopes,
-          avatarPaths:{user:personas?.selectedAvatarDataUrl??null,character:captured.avatarPath},
-          messageVariables:scopeData.messageVariables,...preparedRoute?{preparedRoute}:{},currentCardFields}).snapshot,
-          deferredMacroFamilies:['ejs-named-queue-outlet'] as const})
+      const renderMacros=createTavernRenderMacrosV1({source,cardData:captured.cardData,includeCardStyle,clockEpochMs,
+        randomSeed:seed,inputText:playerSnapshot?playerSnapshot.userText:null,declaredOutlets,
+        presetVariables:communityPolicy?.helperVariables,variableScopes:sharedVariableScopes,
+        avatarPaths:{user:personas?.selectedAvatarDataUrl??null,character:captured.avatarPath},
+        messageVariables:scopeData.messageVariables,...preparedRoute?{preparedRoute}:{},currentCardFields})
+      const macrosFor=(scopes:readonly TavernTemplateScopeBindingV1[],outlets?:Parameters<typeof renderMacros>[1])=>
+        renderMacros(community?.scopes(scopes)??scopes,outlets)
       const {mapped,markerInputs,remainingParts,authorInputs}=community?.selection
         ?authorFields.forGeneration(community.selection):authorFields.prompt
       const macros=macrosFor(initialBindings),rules=community?.rules??captureRoleplayTavernScopedRegexV1(captured.cardData,source.sourceSha256,true)

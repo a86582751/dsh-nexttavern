@@ -42,13 +42,37 @@ export function tavernExampleMacrosV1(examples, context) {
     const mesExamplesRaw = examples.trim().replace(/\r/g, '').replace(/\{\{\s*(user|char|user_gender)\s*\}\}/gi, (token, key) => context[key.toLowerCase()] ?? token);
     return { mesExamplesRaw, mesExamples: communityExampleBlocks(mesExamplesRaw).map(block => `<START>\n${block}\n`).join('') };
 }
-export function produceRoleplayTavernMacroSnapshotV1(input) {
-    const { source, includeCardStyle, scopes } = input, card = input.cardData, explicitScopes = input.variableScopes, messageScope = explicitScopes?.message !== undefined ? explicitScopes.message
+function macroScopes(input) {
+    const { scopes } = input, explicitScopes = input.variableScopes, messageScope = explicitScopes?.message !== undefined ? explicitScopes.message
         : input.messageVariables !== undefined ? input.messageVariables : null, chatScope = explicitScopes?.chat !== undefined ? explicitScopes.chat : scopes.find(row => row.scope === 'chat') ?? null, characterScope = explicitScopes?.character !== undefined ? explicitScopes.character : scopes.find(row => row.scope === 'card') ?? null, presetScope = explicitScopes?.preset !== undefined ? explicitScopes.preset
         : input.presetVariables !== undefined ? input.presetVariables
             : scopes.find(row => row.scope === 'preset') ?? null, globalScope = explicitScopes?.global !== undefined ? explicitScopes.global : scopes.find(row => row.scope === 'global') ?? null, variableScopes = Object.freeze({
         message: messageScope, chat: chatScope, character: characterScope, preset: presetScope, global: globalScope,
-    }), basis = source.sourceSha256, ownerId = `${source.sessionId}:native-card`;
+    });
+    return variableScopes;
+}
+export function produceRoleplayTavernMacroSnapshotV1(input) {
+    return macroSnapshot(input, macroScopes(input));
+}
+/** One Main request can visit the same bindings during preprocessing, lore
+ * selection and late author rendering. Keep that immutable environment alive
+ * across phases. Named outlets carry phase-local text and are built separately. */
+export function createTavernRenderMacrosV1(fixed) {
+    let previous;
+    return (scopes, outlets = []) => {
+        const input = { ...fixed, scopes, outlets }, next = macroScopes(input), prior = previous?.variableScopes;
+        if (!outlets.length && previous && prior && prior.chat === next.chat && prior.global === next.global
+            && prior.message === next.message && prior.character === next.character && prior.preset === next.preset)
+            return previous;
+        const snapshot = Object.freeze({ ...macroSnapshot(input, next).snapshot,
+            deferredMacroFamilies: ['ejs-named-queue-outlet'] });
+        if (!outlets.length)
+            previous = snapshot;
+        return snapshot;
+    };
+}
+function macroSnapshot(input, variableScopes) {
+    const { source, includeCardStyle } = input, card = input.cardData, { chat: chatScope, global: globalScope } = variableScopes, basis = source.sourceSha256, ownerId = `${source.sessionId}:native-card`;
     const binding = (key, value, original = value, versionSha256 = basis, scope = 'card', owner = ownerId) => ({ key, value, valueSha256: value === null ? null : sha256(value), read: { kind: 'variable', purpose: 'read', scope,
             ownerId: owner, key, present: value !== null, versionSha256, valueSha256: value === null ? null : recordSha256(original),
             entryId: null, sourcePointer: null } });

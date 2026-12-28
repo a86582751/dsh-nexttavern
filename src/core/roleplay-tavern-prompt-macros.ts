@@ -50,7 +50,7 @@ export function tavernExampleMacrosV1(examples:string,context:Readonly<Partial<R
   return {mesExamplesRaw,mesExamples:communityExampleBlocks(mesExamplesRaw).map(block=>`<START>\n${block}\n`).join('')}
 }
 
-export function produceRoleplayTavernMacroSnapshotV1(input:{
+interface MacroInput {
   source:TavernLoreSourceDataV1;cardData:Readonly<Record<string,unknown>>;includeCardStyle:boolean;
   /** Null means this actual Native opening has no current player input. */
   inputText:string|null;scopes:readonly TavernTemplateScopeBindingV1[];
@@ -70,8 +70,10 @@ export function produceRoleplayTavernMacroSnapshotV1(input:{
   preparedRoute?:{model:string;configSha256:string};
   currentCardFields?:Readonly<Record<'description'|'personality'|'scenario'|'persona',string>&{mesExamplesRaw?:string}>;
   avatarPaths?:{readonly user:string|null;readonly character:string|null};
-}) {
-  const {source,includeCardStyle,scopes}=input,card=input.cardData,
+}
+
+function macroScopes(input:MacroInput) {
+  const {scopes}=input,
     explicitScopes=input.variableScopes,
     messageScope=explicitScopes?.message!==undefined?explicitScopes.message
       :input.messageVariables!==undefined?input.messageVariables:null,
@@ -81,9 +83,35 @@ export function produceRoleplayTavernMacroSnapshotV1(input:{
       :input.presetVariables!==undefined?input.presetVariables
       :scopes.find(row=>row.scope==='preset')??null,
     globalScope=explicitScopes?.global!==undefined?explicitScopes.global:scopes.find(row=>row.scope==='global')??null,
-    variableScopes:TavernPromptHelperVariableScopesV1=Object.freeze({
+    variableScopes=Object.freeze({
       message:messageScope,chat:chatScope,character:characterScope,preset:presetScope,global:globalScope,
-    }),
+    })
+  return variableScopes
+}
+
+export function produceRoleplayTavernMacroSnapshotV1(input:MacroInput) {
+  return macroSnapshot(input,macroScopes(input))
+}
+
+/** One Main request can visit the same bindings during preprocessing, lore
+ * selection and late author rendering. Keep that immutable environment alive
+ * across phases. Named outlets carry phase-local text and are built separately. */
+export function createTavernRenderMacrosV1(fixed:Omit<MacroInput,'scopes'|'outlets'>) {
+  let previous:TavernPromptMacroSnapshotV1|undefined
+  return (scopes:MacroInput['scopes'],outlets:MacroInput['outlets']=[])=>{
+    const input={...fixed,scopes,outlets},next=macroScopes(input),prior=previous?.variableScopes
+    if(!outlets.length&&previous&&prior&&prior.chat===next.chat&&prior.global===next.global
+      &&prior.message===next.message&&prior.character===next.character&&prior.preset===next.preset)return previous
+    const snapshot=Object.freeze({...macroSnapshot(input,next).snapshot,
+      deferredMacroFamilies:['ejs-named-queue-outlet'] as const})
+    if(!outlets.length)previous=snapshot
+    return snapshot
+  }
+}
+
+function macroSnapshot(input:MacroInput,variableScopes:ReturnType<typeof macroScopes>) {
+  const {source,includeCardStyle}=input,card=input.cardData,
+    {chat:chatScope,global:globalScope}=variableScopes,
     basis=source.sourceSha256,ownerId=`${source.sessionId}:native-card`
   const binding=(key:string,value:string|null,original:unknown=value,
     versionSha256=basis,scope:TavernTemplateScopeBindingV1['scope']='card',owner=ownerId):TavernPromptBindingV1=>
