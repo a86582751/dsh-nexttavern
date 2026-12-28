@@ -1,12 +1,13 @@
 import {sessionEvents} from './session-history.js'
 import { createHash } from 'node:crypto'
+import {lastAssistantStreamChunk, type AssistantStreamRecord} from 'dsh-nexttavern-native-llm/assistant-stream'
 import type { ContextEvent } from './roleplay-context.js'
 import {textOf} from './roleplay-data.js'
 import {inlineTaskEnvelope} from './tavern-task-context.js'
 import { normalizeUsage as usageOf, failureText as reasonText, telemetryOutcome as outcome, type TelemetryCallRecord } from './tavern-telemetry-normalize.js'
 export interface TelemetrySession { id: string; inheritedEventCount?: unknown; header?: object; events?: readonly TelemetryEvent[]; log?: readonly TelemetryEvent[] }
 export interface TelemetryChunk { type: string; usage?: unknown; reason?: { kind?: string } | null }
-export type TelemetryEvent = ContextEvent
+export type TelemetryEvent = ContextEvent & {data?:{stream?:readonly AssistantStreamRecord[]}}
 const hash=(value: unknown): string=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 /** Explicit-purpose calls (titles, background work) have their own charge.
  * A Native attempt selects the first unlabelled stream in its time window. */
@@ -93,6 +94,11 @@ export function createSessionCallFold(session: TelemetrySession) {
       if(['text-delta','reasoning-delta','tool-call-delta'].includes(d.chunk?.type!)&&current.firstTokenMs===null)current.firstTokenMs=Math.max(0,e.time-current.startedAt)
       if(d.chunk?.type==='usage')current.usage=usageOf(d.chunk.usage)
       if(d.chunk?.type==='finish')finish(e.time,outcome(d.chunk.reason),['error','aborted'].includes(d.chunk.reason?.kind!)?reasonText(d.chunk.reason):null)
+    }
+    // RC5 stores a failed call's final sample inside the compact attempt.
+    // Read it before llm/retry closes this charge. Never infer usage from the retry.
+    if(e.type==='assistant/attempt'&&!current.usage&&d.stream) {
+      current.usage=usageOf(lastAssistantStreamChunk(d.stream,'usage')?.usage)
     }
     if(e.type==='assistant/message') {
       if(d.usage)current.usage=usageOf(d.usage)

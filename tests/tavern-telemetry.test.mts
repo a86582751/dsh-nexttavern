@@ -441,8 +441,13 @@ for(const trackedRead of [false,true]){
 const session={id:'rp-a',header:{id:'rp-a',agentPreset:'roleplay'},events:[
   event(0,'step/start',{turn:1,step:1}),
   event(1,'request/header',{header:{config:{provider:'p',model:'m'}}}),
-  event(2,'assistant/chunk',{turn:1,step:1,chunk:{type:'usage',usage}}),
-  event(3,'llm/retry',{turn:1,step:1,failure:{code:'RATE_LIMIT',status:429}}),
+  // RC5 persists an unsuccessful attempt's compact stream, not a standalone usage event.
+  event(2,'assistant/attempt',{turn:1,step:1,stream:[
+    {type:'chunk',time:1170,chunk:{type:'usage',usage:{inputTokens:17}}},
+    {type:'chunk',time:1180,chunk:{type:'usage',usage}},
+    {type:'chunk',time:1190,chunk:{type:'finish',reason:{kind:'stop'}}},
+  ]}),
+  event(3,'llm/retry',{turn:1,step:1,failure:{code:'INVALID_TOOL_ARGUMENTS'}}),
   event(4,'llm/retry-started',{turn:1,step:1,retry:1}),
   event(5,'assistant/message',{turn:1,step:1,usage,message:{source:{kind:'model',provider:'p',model:'m'}}}),
   event(6,'step/end',{turn:1,step:1}),
@@ -455,6 +460,20 @@ const session={id:'rp-a',header:{id:'rp-a',agentPreset:'roleplay'},events:[
 const calls=foldSessionCalls(session)
 assert.equal(calls.length,3)
 assert.equal(calls[0].status,'failed')
+assert.equal(calls[0].usage?.cacheReadTokens,900,'the failed attempt keeps the last recorded usage')
+for(const saved of [null,{inputTokens:17}]) {
+ const stale={...calls[0],id:'lost-usage',usage:saved,source:{kind:'stream',startSeq:0,purpose:null}}
+ const table=new Table([['tavern_usage__lost-usage',stale]])
+ const api=createTelemetry({table,sessions:{get:()=>session,list:()=>[session]}})
+ const diagnostic=api.attemptsForStep(session.id,session.events,0,api.calls(session.id))
+ assert.equal(diagnostic[0].usage?.cacheReadTokens,900,'read-only diagnosis uses the settled sample')
+ assert.deepEqual(table.get('tavern_usage__lost-usage').usage,saved)
+ await api.ingest(session)
+ const attempts=api.calls(session.id)
+ assert.equal(attempts.length,3)
+ assert.equal(attempts.find(call=>call.id===stale.id).usage?.inputTokens,100)
+ api.dispose()
+}
 assert.equal(calls[2].usage.inputTokens,100)
 assert.equal(foldSessionCalls({...session,id:'fork',inheritedEventCount:7}).length,1,'fork history is not a second charge')
 const prices={currency:'USD',rates:[{provider:'p',model:'m',input:1,output:2,cacheRead:.1,cacheWrite:null}]}
@@ -540,6 +559,7 @@ const coldTable=new Table(), coldApi={listSessions:async()=>[{header:session.hea
 const recovered=createTelemetry({table:coldTable,sessions:{get:id=>id===session.id?session:null,list:()=>[session]},query:coldApi})
 await recovered.sync()
 assert.equal(recovered.calls().length,6)
+assert.equal(recovered.calls().find(c=>c.sessionId==='child'&&c.status==='failed')?.usage?.cacheReadTokens,900)
 assert.ok(recovered.calls().filter(c=>c.sessionId==='child').every(c=>c.ownerSessionId==='rp-a'))
 const restarted=createTelemetry({table:coldTable,sessions:{get:()=>null,list:()=>[]},query:{listSessions:async()=>[]}})
 await restarted.sync();assert.equal(restarted.calls().length,6)

@@ -12,9 +12,8 @@ import {ownedPackages} from './plugin-owned-packages-fixture.mts'
 const require = createRequire(new URL('../build-tools/package.json', import.meta.url))
 const nativePeers=await ownedPackages(['session', 'session-data-persisted'])
 const generatedCore=new URL('../lib/core/',import.meta.url).href
-const isNativeSession=(name:string)=>name==='dsh-nexttavern-native-session'||name.startsWith('dsh-nexttavern-native-session/')
 const nativeHook=registerHooks({resolve(specifier,context,next){
-  if(isNativeSession(specifier)&&context.parentURL?.startsWith(generatedCore))
+  if(specifier.startsWith('dsh-nexttavern-native-')&&context.parentURL?.startsWith(generatedCore))
     return {url:pathToFileURL(nativePeers.require.resolve(specifier)).href,shortCircuit:true}
   return next(specifier,context)
 }})

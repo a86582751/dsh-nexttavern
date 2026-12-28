@@ -833,9 +833,13 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
             // persisted row. The selected Native step still owns its own
             // attempts after a lost write. Never recreate a charge here.
             if(!actual)attempts.push(call);
-            else if((actual.status==='running'||actual.status==='interrupted')&&!active.has(actual.id)
-                &&call.completedAt!=null&&call.status!=='unknown')attempts.push(settleStream(actual,call));
-            else attempts.push(observedCall(actual));
+            else if(call.completedAt==null||call.status==='unknown'||active.has(actual.id))
+                attempts.push(observedCall(actual));
+            else if(actual.status==='running'||actual.status==='interrupted')
+                attempts.push(settleStream(actual,call));
+            // The last stream write may have failed after an interim sample.
+            // Match reconciliation's final usage without changing the recorded timing or status.
+            else attempts.push(call.usage?{...actual,usage:call.usage}:actual);
         }
         return attempts;
     }

@@ -1,6 +1,7 @@
 // Generated from runtime/alpha3/src/core/tavern-telemetry-fold.ts; edit the TypeScript source.
 import { sessionEvents } from './session-history.js';
 import { createHash } from 'node:crypto';
+import { lastAssistantStreamChunk } from 'dsh-nexttavern-native-llm/assistant-stream';
 import { textOf } from './roleplay-data.js';
 import { inlineTaskEnvelope } from './tavern-task-context.js';
 import { normalizeUsage as usageOf, failureText as reasonText, telemetryOutcome as outcome } from './tavern-telemetry-normalize.js';
@@ -121,6 +122,11 @@ export function createSessionCallFold(session) {
                 current.usage = usageOf(d.chunk.usage);
             if (d.chunk?.type === 'finish')
                 finish(e.time, outcome(d.chunk.reason), ['error', 'aborted'].includes(d.chunk.reason?.kind) ? reasonText(d.chunk.reason) : null);
+        }
+        // RC5 stores a failed call's final sample inside the compact attempt.
+        // Read it before llm/retry closes this charge. Never infer usage from the retry.
+        if (e.type === 'assistant/attempt' && !current.usage && d.stream) {
+            current.usage = usageOf(lastAssistantStreamChunk(d.stream, 'usage')?.usage);
         }
         if (e.type === 'assistant/message') {
             if (d.usage)
