@@ -4,9 +4,29 @@
 
 **公开发行仍为 0.3.0-rc.2。** 本页记录各阶段的开发、验收与兼容边界。RC2 的安装与迁移说明见[项目首页](README.md)，发行页见 [v0.3.0-rc.2](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)。
 
-**截至 2026-12-29 的开发状态。** 公开版最低宿主为 DeepSeek Harness `0.2.2-rc.5`。当前未发行开发线面向 Harness `0.3.0-rc.5`。下文的阅读界面、输入恢复和记忆改动已做定点源码及浏览器测试。完整安装环境、更多原卡玩法和整体发行验收仍待核验，未测试新安装器和其他平台。公开 RC2 的内容与依赖不变，来源见[第三方声明](NOTICE.md)。
+**截至 2026-12-30 的开发状态。** 公开 RC2 的最低宿主是 DeepSeek Harness `0.2.2-rc.5`。未发行开发线面向 Harness `0.3.0-rc.5`。下文按日期列出定点源码和浏览器测试。完整发行验收、更多原卡玩法、新安装器与其他平台仍待验证。公开 RC2 的内容与依赖不变，来源见[第三方声明](NOTICE.md)。
 
-**Development status as of 2026-12-29.** Public RC2 requires DeepSeek Harness `0.2.2-rc.5` or newer. The unreleased development line targets Harness `0.3.0-rc.5`. The recent Reader, input recovery and memory behavior described here remains development work. Focused source and browser checks cover the listed paths, while full installed-host acceptance, broad original-card gameplay and release qualification remain open. New installers and other platforms are untested. These results do not change RC2's contents or dependencies.
+**Development status as of 2026-12-30.** Public RC2 requires DeepSeek Harness `0.2.2-rc.5` or newer. The unreleased development line targets Harness `0.3.0-rc.5`. The entries below describe focused source and browser tests. Full release qualification, broader gameplay, new installers and other platforms remain unverified. RC2 and its dependencies are unchanged.
+
+## 12 月 30 日的十卡复测与预设加载（未发行开发线）
+
+**回复已写入，数值没有结算时**，可以回到最后一个确认点，点击「准备干净世界线」。刷新后仍可点击「切换到新世界线」。原回复和排队输入留在原线，新线不会自动重发。笔记任务中断后，先查询结果不会发起生成。选择「仅重试这批」可能再次计费。
+
+切换会话时，阅读器和作者脚本能复用已收到的预设模板。只改提示词时，未变的作者扩展不用跟着重传。工作稿和保存模板仍能分别修改，采样开关继续按会话生效。在同一套 Web 环境里按相同顺序切换十张卡，升级前后各 30 次。会话显示和作者界面的 66 条主要响应，压缩后合计从 64.51 MB 降到 9.83 MB。另在八张带面板的卡上交替测试，最终保留页面中的正文开始显示，中位用时从 475 ms 降至 347 ms。
+
+在 Web 端使用 DeepSeek Flash，十张原卡轮换五套社区预设。每张完成 10 轮续写和 2 次第 4 轮重生成，另有一张卡重生成了第 10 轮。重启后，十份存档里的末轮正文、数值和笔记都与关闭前一致。带作者面板的八张卡在最后选中的回复上都能看到面板。部分早期回复缺少作者要求的标记，状态栏会随回复版本变化。
+
+按输入 token 加权，100 次续写的正文缓存命中率为 **47.38%**，21 次重生成的正文为 **78.77%**。计入轮后维护、笔记、标题及已计量的失败请求，290 笔合计 **53.00%**。另有 3 笔没有用量数据。新档、频繁变化的前置世界书和重生成会影响结果。程序保留作者指定的位置与当轮变量。
+
+## Ten-card tests and preset loading on December 30 (unreleased)
+
+When a reply survives but its numerical update has no confirmed result, prepare a clean worldline at the last confirmed point. The switch stays available after a reload. The original worldline keeps the reply and any queued input. Switching never resends it. Checking an interrupted notes job does not start generation. Retrying the batch can incur another charge.
+
+The Reader and author scripts can reuse saved templates across conversations. Editing a prompt can leave the author's unchanged extensions in place. Saved templates and working drafts remain independently editable. Each conversation keeps its own sampling choice. We made 30 switches across ten cards on the Web before the upgrade and repeated them afterward. The compressed size of 66 large responses from the display and author interfaces fell from 64.51 MB to 9.83 MB. A separate comparison on eight cards with panels put the median time to the first visible story text in the final view at 475 ms with full templates and 347 ms with reuse.
+
+We tested ten original cards with five community presets and DeepSeek Flash on the Web. Each card completed ten turns and two regenerations of turn four. One also had turn ten regenerated. After a restart, all ten saves retained the selected reply, numerical state where applicable, and notes. All eight cards with author panels showed them on the final selected reply. Earlier replies sometimes lacked the markers required by a panel.
+
+Weighted by input tokens, the cache hit rate for story generation was **47.38%** for the 100 ordinary turns and **78.77%** for the 21 regenerations. Across **290 metered requests**, including follow-up work, notes, titles, and metered failures, the rate was **53.00%**. Three other requests had no usage figures. New conversations, changing lore near the start of a prompt, and regenerations all affect reuse. Author-defined positions and live variables stay intact.
 
 ## 12 月 29 日的世界线恢复与资料复用（未发行开发线）
 
