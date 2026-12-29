@@ -834,6 +834,14 @@ export function parseMvuUpdateV2(narrative, options) {
 export function mvuCommandPathFromPointer(pointer) {
     return pointer ? pointer.slice(1).split('/').map(key => '[' + JSON.stringify(key.replace(/~1/g, '/').replace(/~0/g, '~')) + ']').join('') : '';
 }
+/** MVU's two JSON Patch operations with one target and one value.
+ * Patch add inserts a member. MVU add is an increment. */
+export function mvuPatchValueCommandType(operation) {
+    if (operation === 'replace')
+        return 'set';
+    if (operation === 'delta')
+        return 'add';
+}
 /** Public callback DATA is sliced from the parser's original literal spans.
  * Pointer-to-path conversion is the explicit JSONPatch adapter, not a guess
  * about how an author originally spelled a legacy command. */
@@ -853,10 +861,9 @@ export function mvuCommandInfos(narrative, syntax, operations) {
                 reason: command.reason ? narrative.slice(command.reason.start, command.reason.end).trim() : '' };
         }
         const target = mvuCommandPathFromPointer(command.path), value = command.args[0], literal = value ? narrative.slice(value.start, value.end) : '';
-        if (command.type === 'replace')
-            return { type: 'set', full_match, args: [target, literal], reason: 'json_patch' };
-        if (command.type === 'delta')
-            return { type: 'add', full_match, args: [target, literal], reason: 'json_patch' };
+        const type = mvuPatchValueCommandType(command.type);
+        if (type)
+            return { type, full_match, args: [target, literal], reason: 'json_patch' };
         if (command.type === 'remove')
             return { type: 'delete', full_match, args: [target], reason: 'json_patch' };
         if (command.type === 'move')

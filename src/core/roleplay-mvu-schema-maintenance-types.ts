@@ -3,7 +3,7 @@
 import {recordSha256} from './roleplay-data.js'
 import {taskHash} from './tavern-task-primitives.js'
 import {normalizeStatusOption} from './roleplay-status-presentation.js'
-import {mvuCommandPathFromPointer} from './roleplay-mvu-update-v2.js'
+import {mvuCommandPathFromPointer,mvuPatchValueCommandType} from './roleplay-mvu-update-v2.js'
 import {assertMvu196CommandsV1} from './tavern-mvu-update-protocol-v1.js'
 import type {AuthorNativeMvuCommandInfo} from './author-native-mvu-hook-types.js'
 import type {SchemaJournalRef} from './roleplay-mvu-schema-journal.js'
@@ -132,9 +132,13 @@ export function normalizeMvuSchemaMaintenanceResultV1(raw:unknown,candidateKind:
   // command fields from one source so a literal cannot become a math range.
   const commands=Array.isArray(proposal.commands)?proposal.commands.map(command=>{
     if(!object(command)||!Array.isArray(command.args))return command
-    const {type,reason=''}=command
-    const first=command.args[0]
+    const {reason=''}=command,first=command.args[0]
     const path=!rawArguments&&typeof first==='string'?proposalPath(first,values):first
+    // Only a pointer plus one literal has the same meaning in both forms.
+    // Raw commands and expressions stay in the original command vocabulary.
+    const patch=path!==first&&command.args.length===2&&command.expression!==true
+      ?mvuPatchValueCommandType(command.type):undefined
+    const type=patch??command.type
     const args=command.args.map((value,index,all)=>{
       if(rawArguments&&typeof value==='string')return value
       if(index===0)return JSON.stringify(path)
