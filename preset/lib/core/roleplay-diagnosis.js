@@ -3,6 +3,12 @@ import { keyOf } from './roleplay-data.js';
 import { eventsOf, readRoleplayActivity, refusedBeforeFirstStep } from './roleplay-context.js';
 import { taskValidationFailure } from './tavern-tasks.js';
 import { reportedPromptTokens } from './tavern-telemetry-aggregate.js';
+const reasoningOnly = 'STORY_REASONING_ONLY';
+const rejectedLayout = 'REQUEST_MATERIAL_ROLE_POSITION_REJECTED';
+// Stored failures may include a localized label and HTTP status. Return only
+// the known code, never other provider text or an arbitrary identifier.
+const diagnosticCode = new RegExp(`\\b(?:${reasoningOnly}|${rejectedLayout}|TASK_TIMEOUT|TRANSPORT|AUTHENTICATION_ERROR|AUTH_ERROR|INVALID_API_KEY` +
+    '|INSUFFICIENT_QUOTA|RATE_LIMIT|INVALID_REQUEST|OVERLOADED|ABORTED)\\b');
 /** The provider may include cache reads in its total, or report all pieces.
  * A missing denominator is unknown even if it returned some read tokens. */
 function observedUsage(call) {
@@ -59,8 +65,8 @@ export function createStoryDiagnosis(deps) {
         const reason = end?.data?.reason;
         const latestInput = start ? { turn: start.data?.turn ?? null, ending: reason?.kind ?? null,
             beforeFirstStep: refusedBeforeFirstStep(end, step),
-            providerRoleRejected: reason?.error?.code === 'REQUEST_MATERIAL_ROLE_POSITION_REJECTED',
-            reasoningOnly: reason?.error?.code === 'STORY_REASONING_ONLY' } : null;
+            providerRoleRejected: reason?.error?.code === rejectedLayout,
+            reasoningOnly: reason?.error?.code === reasoningOnly } : null;
         let selection;
         try {
             const active = deps.current(sid);
@@ -112,7 +118,7 @@ export function registerRoleplayDiagnosis({ ctx, T, simpleTool, sessionOf, model
         // credentials, authored HTML, story text or full job sources.
         const errorCode = (e) => {
             const value = typeof e === 'string' ? e : e?.code ?? e?.message ?? '';
-            return String(value).match(/\b(?:TASK_TIMEOUT|TRANSPORT|AUTHENTICATION_ERROR|AUTH_ERROR|INVALID_API_KEY|INSUFFICIENT_QUOTA|RATE_LIMIT|INVALID_REQUEST|OVERLOADED|ABORTED)\b/)?.[0] ?? (e ? 'REASON_NOT_PROVIDED' : null);
+            return String(value).match(diagnosticCode)?.[0] ?? (e ? 'REASON_NOT_PROVIDED' : null);
         };
         const currentTurn = eventsOf(session).findLast(e => e.type === 'turn/start');
         const turnStart = currentTurn?.time ?? Date.now();
