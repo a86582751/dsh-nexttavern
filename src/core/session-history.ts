@@ -76,6 +76,7 @@ const owners = new Set<HistoryOwner>()
 // its original bound even when the live ledger advances.
 const nativePrefixes = new WeakMap<readonly unknown[], {
   length: number; prefixes: readonly string[]; nativeInputPrefixes?: readonly string[]
+  historical?:true
 }>
 
 function failure(message: string): Error {
@@ -180,6 +181,17 @@ function boundedCut<E>(owner: object, source: 'native' | 'loaded', events: reado
   })
 }
 
+/** A fork may reuse the exact immutable DATA and input digests. Its
+ * ancestor's live marker state is independent, even at the same length. */
+export function sessionEventPrefix<E>(events:readonly E[],end:number):readonly E[] {
+  const owned=nativePrefixes.get(events)
+  if(!owned)return events.slice(0,end)
+  if(owned.historical&&end===events.length)return events
+  const selected=Object.freeze(events.slice(0,end))
+  nativePrefixes.set(selected,{...owned,length:selected.length,historical:true})
+  return selected
+}
+
 /** Only an array materialized by this accepted Native cut has the exact
  * input encoder's digest. A later append must not extend an older view. */
 export function sessionNativeInputPrefixSha256(events: readonly unknown[], cut = events.length): string | undefined {
@@ -197,10 +209,11 @@ export function sessionRecordPrefixSha256(events: readonly unknown[], cut: numbe
 
 /** Exact recordSha256(array-prefix) DATA from the accepted Native feed.
  * A caller with raw or detached history keeps its full canonical parser.
- * The returned hashes carry no current Source or publication authority. */
+ * The journal uses this lookup to select the live marker owner, so a
+ * derived slice must take the standalone historical path. */
 export function sessionNativePrefixSha256(events: readonly unknown[], cuts: readonly number[]): ReadonlyMap<number, string> | undefined {
   const owned = nativePrefixes.get(events)
-  if (!owned) return
+  if (!owned || owned.historical) return
   const result = new Map<number, string>()
   for (const cut of cuts) {
     const digest = cut <= owned.length ? owned.prefixes[cut] : undefined

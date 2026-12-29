@@ -19,7 +19,7 @@ const nativeHook=registerHooks({resolve(specifier,context,next){
 }})
 after(()=>{nativeHook.deregister();nativePeers.close()})
 const {createSessionHistory,ensureSessionHistory,sessionEvents,sessionHistoryCut,
-  sessionNativePrefixSha256,sessionNativeInputPrefixSha256}=
+  sessionNativePrefixSha256,sessionNativeInputPrefixSha256,sessionEventPrefix,sessionRecordPrefixSha256}=
   await import('../lib/core/session-history.js')
 const {recordSha256,sha256}=await import('../lib/core/roleplay-data.js')
 const {foldSessionCalls}=await import('../lib/core/tavern-telemetry-fold.js')
@@ -156,6 +156,19 @@ test('native live baseline merges append during observation and freezes only req
     assert.equal(sessionNativeInputPrefixSha256(first,last.length),undefined,
       'a previously materialized view cannot inherit a later append')
     assert.equal(sessionNativeInputPrefixSha256([...last]),undefined,'a copy needs its own Native encoding')
+    const seed=sessionEventPrefix(last,first.length+1),nested=sessionEventPrefix(seed,first.length)
+    assert.deepEqual(nested,first)
+    assert.ok(Object.isFrozen(nested))
+    assert.equal(sessionRecordPrefixSha256(nested,first.length),recordSha256(first))
+    assert.equal(sessionNativeInputPrefixSha256(nested),nativeInputSha256(first))
+    assert.equal(sessionNativePrefixSha256(nested,[first.length]),undefined,
+      'the inherited prefix cannot select live markers of a different session')
+    const whole=sessionEventPrefix(last,last.length)
+    assert.equal(sessionNativePrefixSha256(whole,[last.length]),undefined)
+    assert.equal(sessionRecordPrefixSha256(whole,last.length),lastView.prefixSha256(last.length))
+    const archived=sessionEventPrefix(structuredClone(last),first.length)
+    assert.equal(sessionNativePrefixSha256(archived,[first.length]),undefined)
+    assert.equal(sessionRecordPrefixSha256(archived,archived.length),recordSha256(first))
     assert.deepEqual([...firstView.range()], first)
     assert.throws(() => [...firstView.range(0, last.length)], RangeError)
     const tail: unknown[] = []

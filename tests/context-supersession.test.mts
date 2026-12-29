@@ -63,6 +63,15 @@ const dangling=[{source:dynamic('director-notes','e','reference'),content:[{type
 assert.equal(core.retireRoleplayContexts(session,4,dangling),0,'unresolved replacement cannot remove current notes')
 assert.ok(session.surface.nodes.includes(notes.seq))
 assert.equal(core.retireRoleplayContexts(session,4,[{...future[1],source:dynamic('state','e','full','unselected')}]),0,'foreign prepared anchor cannot retire current context')
+const outdated=append(dynamic('state','f','full'),'old author panel')
+const oldRef=append(dynamic('state','f','reference'),'old author panel ref')
+const notesOnly=future.slice(0,1)
+core.retireRoleplayContexts(session,5,notesOnly)
+assert.ok(session.surface.nodes.includes(outdated.seq),'a partial read does not clear other facts')
+core.retireRoleplayContexts(session,5,notesOnly,{completePhaseA:true})
+assert.ok(!session.surface.nodes.includes(outdated.seq)&&!session.surface.nodes.includes(oldRef.seq))
+assert.ok(session.surface.nodes.includes(notes.seq),'removing the panel leaves the notes backing available')
+assert.equal(session.events[outdated.seq].data.content[0].text,'old author panel')
 // A hard-window continuation may receive native derived history.  Keep only
 // selected story messages: maintenance assistant/tool pairs are identified by
 // their phase provenance and call ids, never by their text.

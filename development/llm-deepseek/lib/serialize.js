@@ -1,6 +1,6 @@
 // Generated from runtime/alpha3/compat/llm-deepseek/src/serialize.ts; edit the TypeScript source.
 /** Map system snapshots, tool changes, and conversation turns to Messages using the configured route capability. */
-import { LlmError, requestImageHandleText } from 'dsh-nexttavern-native-llm';
+import { extractTextContent, LlmError, requestImageHandleText } from 'dsh-nexttavern-native-llm';
 import { readReplay } from './replay.js';
 function unsupported(type) {
     throw new LlmError(`DeepSeek Messages cannot represent ${type}`, 'UNSUPPORTED_CONTENT');
@@ -120,21 +120,22 @@ export function serialize(options, connection, history, images, access, onReplay
             return unsupported('tool-change blocks outside developer messages');
         }
         if (message.role === 'system') {
-            const texts = message.content.filter(block => block.type === 'text');
-            if (texts.length !== message.content.length)
+            if (message.content.some(block => block.type !== 'text'))
                 return unsupported('non-text system message');
-            const text = texts.flatMap(block => block.type === 'text' ? [block.text] : []).join('');
             if (message.source?.kind === 'request-material') {
-                adjacentMaterial.push(text);
+                adjacentMaterial.push(extractTextContent(message.content));
                 continue;
             }
+            // RC5 sends the same resident prompt for a host section list and its
+            // assembled snapshot. Positioned author material above keeps its bytes.
+            const text = extractTextContent(message.content, { separator: '\n\n', trim: true });
+            if (!text)
+                continue;
             if (inHistory && messages.length > 0) {
-                if (text.length === 0)
-                    return unsupported('empty in-history system update');
                 systemUpdates.push({ role: 'system', content: [{ type: 'text', text }] });
             }
             else {
-                historySystem = text;
+                historySystem = [historySystem, text].filter(Boolean).join('\n\n');
             }
             continue;
         }

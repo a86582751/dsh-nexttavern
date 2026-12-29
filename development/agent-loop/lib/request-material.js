@@ -2,7 +2,7 @@
 /** Native-owned pure request-material planning and historical reconstruction.
  * Data descriptors do not grant live Session/Agent or Source authority. */
 import { createHash } from 'node:crypto';
-import { types as utilTypes } from 'node:util';
+import { isDeepStrictEqual, types as utilTypes } from 'node:util';
 import { brandString } from '@deepseek-ai/dsh-brand';
 import { deepFreeze } from '@deepseek-ai/dsh-util-values';
 import { nativeInputSha256 } from './input-admission.js';
@@ -256,7 +256,7 @@ function validateMessage(value, location) {
         fail('MALFORMED', location);
     return value;
 }
-function validateBase(input) {
+function plannedBase(input) {
     if (!safeInt(input.turn) || input.turn < 1 || !safeInt(input.step) || input.step < 1 || !safeInt(input.boundarySeq)
         || !safeInt(input.contentGeneration) || !safeInt(input.protectedPrefixLength, input.baseMessages.length)
         || !safeInt(input.header.seq, input.boundarySeq) || !sha(input.header.sha256))
@@ -287,6 +287,11 @@ function validateBase(input) {
         ids.add(message.id);
         nodeIndex++;
     }
+    return {
+        boundarySeq: input.boundarySeq, contentGeneration: input.contentGeneration,
+        surfaceNodes: input.surfaceNodes, messages: input.baseRefs,
+        sha256: digest(input.baseMessages),
+    };
 }
 function canonicalInsertions(raw) {
     if (raw.length > limits.insertions)
@@ -352,8 +357,7 @@ function toolGroupStarts(base) {
     }
     return starts;
 }
-function resolveStructure(input, liveDepths) {
-    validateBase(input);
+function resolveStructure(input, base, liveDepths, prepared) {
     if (input.requestLocalSampling) {
         const local = input.requestLocalSampling;
         const optional = ['omitted', 'contextLimit', 'reasoning'].filter(key => Object.hasOwn(local, key));
@@ -369,13 +373,11 @@ function resolveStructure(input, liveDepths) {
             fail('MALFORMED', 'requestLocalSampling.base');
         }
     }
-    const insertions = canonicalInsertions(input.insertions);
-    const base = {
-        boundarySeq: input.boundarySeq, contentGeneration: input.contentGeneration,
-        surfaceNodes: input.surfaceNodes, messages: input.baseRefs,
-        sha256: digest(input.baseMessages),
+    // Recorded deltas were already canonicalized before replaying their prefix.
+    const { insertions, projections } = prepared ?? {
+        insertions: canonicalInsertions(input.insertions),
+        projections: input.messageTextProjections ? canonicalMessageTextProjections(input.messageTextProjections) : undefined
     };
-    const projections = input.messageTextProjections ? canonicalMessageTextProjections(input.messageTextProjections) : undefined;
     const projected = new Map();
     if (projections)
         for (const projection of projections) {
@@ -425,7 +427,7 @@ function resolveStructure(input, liveDepths) {
                 role: item.requestedRole, content, source: { kind: 'request-material', schemaVersion: 1,
                     encoding: 'native-request-material-message-v1', materialInputSha256: inputSha,
                     contributionRef: item.contributionRef, sourceSha256: item.sourceSha256,
-                    renderedSha256: textDigest(content[0]?.type === 'text' ? content[0].text : '') } }) };
+                    renderedSha256: content === row.content ? item.renderedSha256 : textDigest(content[0]?.type === 'text' ? content[0].text : '') } }) };
         return { item, row, insertionOrdinal, placement: {
                 contributionRef: item.contributionRef, baseIndex, protectedPrefixLength: input.protectedPrefixLength,
                 effectiveDepth: input.baseMessages.length - baseIndex,
@@ -484,7 +486,20 @@ export function projectNativeMaterialTextOutputsV1(surface, textOutputs) {
     }
     return changed.length ? deepFreeze({ schemaVersion: 1, encoding: 'native-request-final-text-projection-v1', textOutputs: changed }) : undefined;
 }
-function sealStructure(input, structure) {
+/** Canonical text is indexed only by the immutable object which produced it.
+ * Grouping, a projection or a final edit creates a new message and cannot hit. */
+function outputDigest(messages, messageText) {
+    if (!messageText)
+        return digest(messages);
+    const hash = createHash('sha256').update('[');
+    for (const [index, message] of messages.entries()) {
+        if (index)
+            hash.update(',');
+        hash.update(messageText.get(message) ?? canonical(message));
+    }
+    return hash.update(']').digest('hex');
+}
+function sealStructure(input, structure, messageText) {
     ref(input.snapshot, 'snapshot');
     ref(input.plan, 'plan');
     const { rows, located, base, insertions, projections } = structure, finalTextProjection = input.finalTextProjection;
@@ -512,16 +527,13 @@ function sealStructure(input, structure) {
             ...finalTextProjection ? { finalTextProjection } : {} } };
     const inputSha = digest(seed), messages = rows.map((row, index) => row.seal(inputSha, contents[index]));
     const record = { ...seed, placements: located.map(({ placement, insertionOrdinal }) => ({ ...placement,
-            messageId: `native-material-${inputSha}-${insertionOrdinal}` })), outputSha256: digest(messages) };
+            messageId: `native-material-${inputSha}-${insertionOrdinal}` })), outputSha256: outputDigest(messages, messageText) };
     return ownedData({ record, messages }, 'result');
-}
-function materialize(input) {
-    return sealStructure(input, resolveStructure(input));
 }
 /** The live draft holds only Native-owned structure; final refs never enter
  * text coordinates and no generated message identity exists before sealing. */
 export function prepareNativeMaterialTextV1(input, liveDepths) {
-    const owned = ownedData(input, 'structure'), structure = resolveStructure(owned, liveDepths), surface = structureSurface(structure.rows);
+    const owned = ownedData(input, 'structure'), structure = resolveStructure(owned, plannedBase(owned), liveDepths), surface = structureSurface(structure.rows);
     return Object.freeze({ surface, seal: (refs, finalTextProjection) => sealStructure({ ...owned, ...refs,
             ...finalTextProjection ? { finalTextProjection } : {} }, structure) });
 }
@@ -652,10 +664,9 @@ export function planNativeRequestMaterialV1(input) {
     list(owned.baseRefs, limits.baseMessages, 'baseRefs');
     list(owned.baseMessages, limits.baseMessages, 'baseMessages');
     list(owned.insertions, limits.insertions, 'insertions');
-    return materialize(owned);
+    return sealStructure(owned, resolveStructure(owned, plannedBase(owned)));
 }
-function recordData(value) {
-    const data = ownedData(value, 'record');
+function recordData(data) {
     if (data === null || typeof data !== 'object' || Array.isArray(data))
         fail('MALFORMED', 'record');
     const version = data['schemaVersion'];
@@ -674,6 +685,14 @@ function recordData(value) {
     list(record['placements'], limits.insertions, 'record.placements');
     return record;
 }
+function createMaterialReplay(history, projections) {
+    const cursor = createSurfaceCursor({ read: () => history, projections: projectionDefinitions(projections) });
+    return { history, cursor, messages: new WeakMap(), header: undefined, step: undefined, priorCount: 0, materialPrefixEvents: 0 };
+}
+function descriptorHistory(projections) {
+    const prefix = [];
+    return { prefix, replay: createMaterialReplay(prefix, projections) };
+}
 const sessionMaterialHistory = new WeakMap();
 const nativeSessionMaterialHistory = new WeakMap();
 /** Historical DATA from the actual Session's immutable log. Only unseen events
@@ -686,10 +705,9 @@ export function verifyNativeSessionRequestMaterialHistoryV1(input) {
     let read = nativeSessionMaterialHistory.get(session);
     if (!read || read.projections.length !== input.projections.length
         || read.projections.some((projection, index) => projection !== input.projections[index])) {
-        const projections = [...input.projections], definitions = projectionDefinitions(projections);
-        read = { projections, cursor: createSurfaceCursor({ read: () => ({ length: Number(session.seq),
-                    at: seq => session.eventAt(seq) }), projections: definitions }), verified: new Set(),
-            header: undefined, step: undefined, materialPrefixEvents: 0 };
+        const projections = [...input.projections];
+        read = { projections, replay: createMaterialReplay({ get length() { return Number(session.seq); },
+                at: seq => session.eventAt(seq) }, projections) };
         nativeSessionMaterialHistory.set(session, read);
     }
     for (const material of input.materials) {
@@ -700,20 +718,31 @@ export function verifyNativeSessionRequestMaterialHistoryV1(input) {
             fail('BOUNDARY_MISMATCH', 'history.materialEvent');
         if (!sha(material.expectedHeaderSha256) || event.data.header.sha256 !== material.expectedHeaderSha256)
             fail('HEADER_MISMATCH', 'expectedHeaderSha256');
-        if (!read.verified.has(material.seq))
-            advanceNativeMaterialHistory(session, read, material.seq);
+        if (read.replay.cursor.length <= material.seq)
+            advanceMaterialHistory(read.replay, material.seq + 1);
     }
 }
-function advanceNativeMaterialHistory(session, read, through) {
+function checkReplayBudget(read, seq) {
+    if (read.priorCount > limits.insertions)
+        fail('DATA_LIMIT', 'events.priorMaterials');
+    if (seq + read.materialPrefixEvents > limits.reconstructionFoldEvents)
+        fail('DATA_LIMIT', 'events.reconstructionFoldEvents');
+}
+// Both events have passed ownedData. Ignore the snapshot's null prototypes
+// using the Node option that postdates our locked declarations.
+const sameMaterialEvent = isDeepStrictEqual;
+/** A cursor past a material proves that the material was reconstructed at its
+ * own strict prefix. A failed material remains the next work on retry. */
+function advanceMaterialHistory(read, end, pending) {
     const accept = (event) => {
         if (event.type === 'request/header')
             read.header = event;
         else if (event.type === 'step/start')
             read.step = event;
     };
-    const advance = (end) => {
+    const advance = (cut) => {
         try {
-            read.cursor.advanceTo(end, undefined, accept);
+            read.cursor.advanceTo(cut, undefined, accept);
         }
         catch (error) {
             if (error instanceof NativeRequestMaterialFailure)
@@ -721,34 +750,27 @@ function advanceNativeMaterialHistory(session, read, through) {
             fail('SURFACE_RECONSTRUCTION_FAILED', 'canonicalFold');
         }
     };
-    for (let seq = read.cursor.length; seq <= through; seq++) {
-        const event = session.eventAt(seq);
+    for (let seq = read.cursor.length; seq < end; seq++) {
+        const event = read.history.at(seq);
         if (!event)
             fail('BOUNDARY_MISMATCH', `events[${seq}]`);
         if (event.type !== 'request/material')
             continue;
-        // Complete this record against the strict preceding cut before allowing
-        // the cursor past it. A failed record remains the next work on retry.
         advance(seq);
-        const record = recordData(event.data);
-        validateStoredShape(record);
-        if (record.base.boundarySeq !== seq - 1)
-            fail('BOUNDARY_MISMATCH', 'materialEvent.seq');
-        if (read.verified.size > limits.insertions)
-            fail('DATA_LIMIT', 'events.priorMaterials');
-        if (seq + read.materialPrefixEvents > limits.reconstructionFoldEvents)
-            fail('DATA_LIMIT', 'events.reconstructionFoldEvents');
-        reconstructAgainstSurface(record, { nodes: read.cursor.nodes, contentGeneration: read.cursor.contentGeneration,
-            messageAt: node => {
-                const actual = session.eventAt(node);
-                if (!actual)
-                    fail('BOUNDARY_MISMATCH', 'fold.nodes');
-                return read.cursor.deriveEventMessage(actual);
-            } }, read.header, read.step);
+        if (pending?.seq !== seq || !sameMaterialEvent(pending, event, true)) {
+            const record = recordData(ownedData(event.data, 'record'));
+            const delta = validateStoredShape(record);
+            if (record.base.boundarySeq !== seq - 1)
+                fail('BOUNDARY_MISMATCH', 'materialEvent.seq');
+            checkReplayBudget(read, seq);
+            reconstructAgainstSurface(record, read, delta);
+        }
         advance(seq + 1);
-        read.verified.add(seq);
+        read.priorCount++;
         read.materialPrefixEvents += seq;
     }
+    if (read.cursor.length < end)
+        advance(end);
 }
 /** A standalone read owns its complete frozen prefix. An actual Session may
  * retain the same verified historical DATA across append-only captures; a
@@ -762,15 +784,8 @@ export function verifyNativeRequestMaterialHistoryV1(input) {
         && previous.projections.every((projection, index) => projection === projections[index])
         && (previous.events.length <= events.length ? previous.events.every((event, index) => event === events[index]) :
             events.every((event, index) => event === previous.events[index]));
-    const read = reusable ? { records: new Map(previous.read.records), verified: new Set(previous.read.verified) }
-        : { records: new Map(), verified: new Set() };
+    const read = reusable ? previous.read : descriptorHistory(projections);
     for (const material of input.materials) {
-        // Membership in the actual Session snapshot supplies the trusted index;
-        // an arbitrary descriptor must still enter the standalone decoder first.
-        const seq = owner ? events.indexOf(material.materialEvent) : -1, record = read.records.get(seq);
-        if (seq >= 0 && read.verified.has(seq)
-            && record?.header.sha256 === material.expectedHeaderSha256)
-            continue;
         reconstructMaterial({ materialEvent: material.materialEvent, expectedHeaderSha256: material.expectedHeaderSha256,
             events, projections }, read);
     }
@@ -797,7 +812,7 @@ function reconstructMaterial(input, read) {
         fail('MALFORMED', 'materialEvent');
     }
     const record = recordData(event['data']);
-    validateStoredShape(record);
+    const delta = validateStoredShape(record);
     if (!safeInt(record.base.boundarySeq, limits.prefixEvents - 1)
         || event['seq'] !== record.base.boundarySeq + 1)
         fail('BOUNDARY_MISMATCH', 'materialEvent.seq');
@@ -811,119 +826,87 @@ function reconstructMaterial(input, read) {
     const prefixLength = record.base.boundarySeq + 1;
     if (!safeInt(eventLength) || eventLength < prefixLength)
         fail('BOUNDARY_MISMATCH', 'events.length');
-    if (eventLength > prefixLength) {
-        const logged = Object.getOwnPropertyDescriptor(rawEvents, String(event['seq']));
-        if (!logged || !Object.hasOwn(logged, 'value')
-            || !same(ownedData(logged.value, 'events.material'), envelope))
+    const logged = eventLength > prefixLength;
+    if (logged) {
+        const entry = Object.getOwnPropertyDescriptor(rawEvents, String(event['seq']));
+        if (!entry || !Object.hasOwn(entry, 'value')
+            || (entry.value !== desc['materialEvent']?.value && !same(ownedData(entry.value, 'events.material'), envelope))) {
             fail('BOUNDARY_MISMATCH', 'events.material');
-    }
-    // Only a shallow reference array is allocated. Validate/fold the actual immutable
-    // prefix, never structuredClone the history or read arbitrary later tail.
-    const prefix = [];
-    for (let seq = 0; seq < prefixLength; seq++) {
-        const item = Object.getOwnPropertyDescriptor(rawEvents, String(seq));
-        if (!item || !Object.hasOwn(item, 'value'))
-            fail('DATA_UNSAFE', `events[${seq}]`);
-        prefix.push(item.value);
-    }
-    const priorMaterials = [];
-    for (const [seq, item] of prefix.entries()) {
-        if (read?.records.has(seq)) {
-            const priorRecord = read.records.get(seq);
-            if (priorRecord)
-                priorMaterials.push({ seq, record: priorRecord });
-            if (priorMaterials.length > limits.insertions)
-                fail('DATA_LIMIT', 'events.priorMaterials');
-            continue;
         }
-        ownedData(item, `events[${seq}]`, false, true);
+        if (read && (read.replay.cursor.length > prefixLength || read.pending?.seq === prefixLength && same(read.pending, envelope)))
+            return;
+    }
+    // An unappended candidate may target an older cut of an actual Session.
+    // It has no log identity and cannot borrow the later cursor's verdict.
+    const active = read && read.replay.cursor.length <= prefixLength ? read : descriptorHistory(desc['projections']?.value);
+    const { replay, prefix } = active;
+    for (let seq = replay.cursor.length; seq < prefixLength; seq++) {
+        const entry = Object.getOwnPropertyDescriptor(rawEvents, String(seq));
+        if (!entry || !Object.hasOwn(entry, 'value'))
+            fail('DATA_UNSAFE', `events[${seq}]`);
+        const item = ownedData(entry.value, `events[${seq}]`, false, true);
         if (item.seq !== seq)
             fail('BOUNDARY_MISMATCH', `events[${seq}].seq`);
-        if (item.type === 'request/material') {
-            const prior = object(item, ['type', 'seq', 'time', 'data'], `events[${seq}]`);
-            const priorRecord = recordData(prior['data']);
-            if (priorRecord.base.boundarySeq !== seq - 1)
-                fail('BOUNDARY_MISMATCH', `events[${seq}].data.base`);
-            // Required record validated separately but never projected. An unknown or
-            // malformed prior material cannot be quietly skipped as ordinary history.
-            validateStoredShape(priorRecord);
-            priorMaterials.push({ seq, record: priorRecord });
-            read?.records.set(seq, priorRecord);
-            if (priorMaterials.length > limits.insertions)
-                fail('DATA_LIMIT', 'events.priorMaterials');
-        }
-        else
-            read?.records.set(seq, undefined);
+        if (item.type === 'request/material')
+            object(item, ['type', 'seq', 'time', 'data'], `events[${seq}]`);
+        prefix[seq] = item;
     }
-    const projections = projectionDefinitions(desc['projections']?.value);
-    let foldedEvents = prefix.length;
-    for (const prior of priorMaterials) {
-        foldedEvents += prior.seq;
-        if (foldedEvents > limits.reconstructionFoldEvents)
-            fail('DATA_LIMIT', 'events.reconstructionFoldEvents');
-        // Verify each required prior material against its own base, but never apply
-        // that overlay to another base. Bounded shallow prefixes share frozen data.
-        if (!read?.verified.has(prior.seq)) {
-            reconstructAgainstPrefix(prior.record, prefix.slice(0, prior.seq), projections);
-            read?.verified.add(prior.seq);
-        }
-    }
-    // Reuse only an already-appended log identity. An unappended candidate at
-    // the cut must still be reconstructed, even after another candidate there.
-    if (eventLength > prefixLength && read?.verified.has(event['seq']))
-        return;
-    const result = reconstructAgainstPrefix(record, prefix, projections);
-    if (eventLength > prefixLength && read) {
-        read.records.set(event['seq'], record);
-        read.verified.add(event['seq']);
-    }
+    if (replay.cursor.length < prefixLength)
+        advanceMaterialHistory(replay, prefixLength, active.pending);
+    checkReplayBudget(replay, prefixLength);
+    const result = reconstructAgainstSurface(record, replay, delta);
+    if (logged && read)
+        read.pending = envelope;
     return result;
 }
-function reconstructAgainstPrefix(record, prefix, projections) {
-    let folded;
-    try {
-        folded = foldSurface(prefix, projections);
+/** Only immutable log messages can be reused across cuts. Projection code
+ * may replace a message at its original sequence, including nested content. */
+function replayMessage(read, seq, retained) {
+    const event = read.history.at(seq);
+    if (!event)
+        fail('BOUNDARY_MISMATCH', 'fold.nodes');
+    const fromLog = read.cursor.projectedMessageAt(seq) === undefined;
+    const prior = fromLog ? read.messages.get(event) : undefined;
+    if (prior) {
+        retained.set(event, prior);
+        return prior;
     }
-    catch (error) {
-        if (error instanceof NativeRequestMaterialFailure)
-            throw error;
-        fail('SURFACE_RECONSTRUCTION_FAILED', 'canonicalFold');
-    }
-    let headerEvent;
-    let stepEvent;
-    for (const event of prefix) {
-        if (event.type === 'request/header')
-            headerEvent = event;
-        else if (event.type === 'step/start')
-            stepEvent = event;
-    }
-    return reconstructAgainstSurface(record, { nodes: folded.nodes, contentGeneration: folded.contentGeneration,
-        messageAt: seq => {
-            const actual = prefix[seq];
-            if (!actual)
-                fail('BOUNDARY_MISMATCH', 'fold.nodes');
-            return deriveEventMessage(actual, folded.projectedMessages);
-        } }, headerEvent, stepEvent);
+    const raw = read.cursor.deriveEventMessage(event);
+    if (raw === null)
+        return null;
+    const location = `projection.message[${seq}]`, data = ownedData(raw, location);
+    const message = validateMessage(data, location), text = canonical(data);
+    const fact = { message, text, sha256: textDigest(text) };
+    if (fromLog)
+        retained.set(event, fact);
+    return fact;
 }
-/** Both descriptor replay and the Session cursor use this complete semantic
- * comparison/materialization. A new record still pays for its exact current
- * base messages and output; no previous full event prefix is replayed here. */
-function reconstructAgainstSurface(record, folded, headerEvent, stepEvent) {
-    let baseMessages;
-    let baseRefs;
+function reconstructAgainstSurface(record, read, delta) {
+    const { cursor, header: headerEvent, step: stepEvent } = read;
+    const baseMessages = [], baseRefs = record.base.messages;
+    const messageText = new Map();
+    const { contentGeneration, nodes } = cursor;
+    if (contentGeneration !== record.base.contentGeneration || nodes.length !== record.base.surfaceNodes.length
+        || nodes.some((seq, index) => seq !== record.base.surfaceNodes[index]))
+        fail('BASE_MISMATCH', 'record.base');
+    const baseHash = createHash('sha256').update('[');
+    // A Session keeps its entire event log. Carry only messages still on this
+    // surface so compaction can release obsolete clones and canonical text.
+    const retained = new WeakMap();
     try {
-        if (!safeInt(folded.contentGeneration))
-            fail('SURFACE_RECONSTRUCTION_FAILED', 'canonicalFold.contentGeneration');
-        baseMessages = [];
-        baseRefs = [];
-        for (const seq of folded.nodes) {
-            const projected = folded.messageAt(seq);
-            if (projected !== null) {
-                const message = ownedData(projected, `projection.message[${seq}]`);
-                validateMessage(message, `projection.message[${seq}]`);
-                baseMessages.push(message);
-                baseRefs.push({ seq, id: message.id, role: message.role, messageSha256: digest(message) });
-            }
+        for (const seq of nodes) {
+            const fact = replayMessage(read, seq, retained);
+            if (!fact)
+                continue;
+            const expected = baseRefs[baseMessages.length], { message } = fact;
+            if (!expected || expected.seq !== seq || expected.id !== message.id || expected.role !== message.role
+                || expected.messageSha256 !== fact.sha256)
+                fail('BASE_MISMATCH', 'record.base');
+            if (baseMessages.length)
+                baseHash.update(',');
+            baseHash.update(fact.text);
+            baseMessages.push(message);
+            messageText.set(message, fact.text);
         }
     }
     catch (error) {
@@ -931,11 +914,9 @@ function reconstructAgainstSurface(record, folded, headerEvent, stepEvent) {
             throw error;
         fail('SURFACE_RECONSTRUCTION_FAILED', 'canonicalFold');
     }
-    const contentGeneration = folded.contentGeneration;
-    if (contentGeneration !== record.base.contentGeneration || !same(folded.nodes, record.base.surfaceNodes)
-        || !same(baseRefs, record.base.messages) || digest(baseMessages) !== record.base.sha256) {
+    if (baseMessages.length !== baseRefs.length || baseHash.update(']').digest('hex') !== record.base.sha256)
         fail('BASE_MISMATCH', 'record.base');
-    }
+    read.messages = retained;
     if (!headerEvent || headerEvent.type !== 'request/header' || headerEvent.seq !== record.header.seq
         || digest(headerEvent.data.header) !== record.header.sha256)
         fail('HEADER_MISMATCH', 'record.header');
@@ -949,27 +930,27 @@ function reconstructAgainstSurface(record, folded, headerEvent, stepEvent) {
             fail('MATERIAL_MISMATCH', 'orderedMessages');
         return { record, messages: messages };
     }
-    const rebuilt = materialize({ turn: record.turn, step: record.step, header: record.header,
+    const input = { turn: record.turn, step: record.step, header: record.header,
         snapshot: record.snapshot, plan: record.plan, boundarySeq: record.base.boundarySeq,
-        contentGeneration, surfaceNodes: folded.nodes, baseMessages, baseRefs,
+        contentGeneration, surfaceNodes: nodes, baseMessages, baseRefs,
         protectedPrefixLength: record.delta.protectedPrefixLength, insertions: record.delta.insertions,
         ...record.schemaVersion === 2 ? { messageTextProjections: record.delta.messageTextProjections } : {},
         ...record.delta.finalTextProjection ? { finalTextProjection: record.delta.finalTextProjection } : {},
         ...record.delta.messageProjection ? { messageProjection: record.delta.messageProjection } : {},
-        ...record.delta.requestLocalSampling ? { requestLocalSampling: record.delta.requestLocalSampling } : {} });
+        ...record.delta.requestLocalSampling ? { requestLocalSampling: record.delta.requestLocalSampling } : {} };
+    const rebuilt = sealStructure(input, resolveStructure(input, record.base, undefined, delta), messageText);
     if (!same(rebuilt.record, record))
         fail('MATERIAL_MISMATCH', 'record.rebuilt');
     return rebuilt;
 }
 function validateStoredShape(record) {
-    if (!safeInt(record.turn) || !safeInt(record.step) || !safeInt(record.base.boundarySeq)
+    if (!safeInt(record.turn) || record.turn < 1 || !safeInt(record.step) || record.step < 1 || !safeInt(record.base.boundarySeq)
         || !safeInt(record.base.contentGeneration) || !sha(record.base.sha256) || !sha(record.outputSha256)
         || !safeInt(record.header.seq, record.base.boundarySeq) || !sha(record.header.sha256))
         fail('MALFORMED', 'priorMaterial');
     ref(record.snapshot, 'priorMaterial.snapshot');
     ref(record.plan, 'priorMaterial.plan');
-    if (record.schemaVersion === 2)
-        canonicalMessageTextProjections(record.delta.messageTextProjections);
+    const projections = record.schemaVersion === 2 ? canonicalMessageTextProjections(record.delta.messageTextProjections) : undefined;
     const nodes = list(record.base.surfaceNodes, limits.baseMessages, 'priorMaterial.nodes');
     const refs = list(record.base.messages, limits.baseMessages, 'priorMaterial.refs');
     if (!safeInt(record.delta.protectedPrefixLength, refs.length) || new Set(nodes).size !== nodes.length
@@ -989,7 +970,9 @@ function validateStoredShape(record) {
     }
     const inserts = list(record.delta.insertions, limits.insertions, 'priorMaterial.insertions');
     const canonicalItems = canonicalInsertions(inserts);
-    if (!same(canonicalItems, inserts) || record.placements.length !== inserts.length)
+    // Sorting preserves element identity. The order is unique by stableOrder.
+    if (canonicalItems.some((item, index) => item !== record.delta.insertions[index])
+        || record.placements.length !== inserts.length)
         fail('MALFORMED', 'priorMaterial.placements');
     for (const placement of record.placements) {
         object(placement, ['contributionRef', 'baseIndex', 'protectedPrefixLength',
@@ -1000,6 +983,7 @@ function validateStoredShape(record) {
             fail('MALFORMED', 'priorMaterial.placement');
         }
     }
+    return { insertions: canonicalItems, projections };
 }
 /** Definitions are trusted code, not JSON. Reject proxy/getter registries and
  * duplicate types before canonical fold chooses its single interpreter. */
