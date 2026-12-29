@@ -6,7 +6,7 @@ import type {RoleplayInputSourceDataWindowV1} from './roleplay-input-preparation
 import {jsonResponse} from './roleplay-state.js'
 import type {AuthorNativeBindingV1 as BrowserBindingV1} from './author-native-helper-types.js'
 import type {MvuPlayerEditResponse} from './roleplay-mvu-player-types.js'
-import {AUTHOR_BROWSER_SNAPSHOT_HEADER,mapBrowserSnapshot,encodeCharacterLibrary,encodeSnapshotRefs,
+import {AUTHOR_BROWSER_SNAPSHOT_HEADER,mapBrowserSnapshot,encodeCharacterLibrary,encodePresetDelivery,encodeSnapshotRefs,
   type BrowserSnapshotOfferV1} from './roleplay-author-browser-types.js'
 import type {AuthorBrowserRequest,AuthorBrowserReply,AuthorBrowserSnapshot,
   AuthorBrowserWriteProgram,AuthorNativeNamespaceRequestV1,AuthorNativeGenerateRawRequestV1,
@@ -63,13 +63,19 @@ function encodeBrowserReply(reply:Extract<AuthorBrowserReply,{ok:true}>,input:Au
   }
   if(!offer)return reply
   if(reply.kind==='worldbook-read'&&offer.worldbookCatalog)return {...reply,book:sdkWorldbookRead(reply.book)}
-  return mapBrowserSnapshot(reply,original=>{
+  const projected=mapBrowserSnapshot(reply,original=>{
     const retained=original.worldbook&&original.worldbook.dataSha256===offer.worldbookDataSha256
     let data:AuthorBrowserSnapshot&{retainedWorldbook?:true}=original
     if(retained)data={...original,worldbook:undefined,retainedWorldbook:true}
     else if(offer.worldbookCatalog)data=sdkWorldbookSnapshot(original)
     return encodeSnapshotRefs(data,offer.characterAvatarSha256,library)??data
   })
+  if(projected.kind==='attached')return {...projected,attachment:encodePresetDelivery(projected.attachment,offer)}
+  if(projected.kind==='preset-managed'&&offer.presetRefsV1) {
+    const {catalog,...ack}=projected
+    return encodePresetDelivery({...ack,presetLibrary:catalog},offer)
+  }
+  return projected
 }
 
 /** Legacy Helper modules use the Tavern window as their top-level DOM. Only

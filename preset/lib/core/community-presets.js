@@ -89,13 +89,42 @@ function applySelectionContent(preset, current) {
         if (Object.hasOwn(current.regexes, rule.id))
             rule.disabled = !current.regexes[rule.id];
 }
-function freezeData(value) {
-    if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+// While freezing a new JSON projection, reuse a published template only
+// when all fields, including the order of extension keys, still match.
+// Callers pass only an already frozen candidate. No digest or second walk.
+function freezeData(value, template) {
+    if (!value || typeof value !== 'object' || Object.isFrozen(value))
+        return value;
+    const array = Array.isArray(value);
+    if (!template || typeof template !== 'object' || Array.isArray(template) !== array) {
         for (const child of Object.values(value))
             freezeData(child);
-        Object.freeze(value);
+        return Object.freeze(value);
     }
-    return value;
+    if (array) {
+        const items = template;
+        let same = value.length === items.length;
+        for (let i = 0; i < value.length; i++) {
+            const child = freezeData(value[i], items[i]);
+            if (child !== value[i])
+                value[i] = child;
+            if (child !== items[i])
+                same = false;
+        }
+        return same ? template : Object.freeze(value);
+    }
+    const keys = Object.keys(value), saved = Object.keys(template);
+    const original = template, next = value;
+    let same = keys.length === saved.length;
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i], aligned = key === saved[i], prior = aligned ? original[key] : undefined;
+        const child = freezeData(next[key], prior);
+        if (child !== next[key])
+            next[key] = child;
+        if (!aligned || child !== prior)
+            same = false;
+    }
+    return same ? template : Object.freeze(value);
 }
 /** One owner supplies both preset and independent regex state. Library edits
  * are shared; selection overrides belong to the selected conversation scope. */
@@ -103,7 +132,8 @@ export function createCommunityPresets(table, rootOf, runtime) {
     let policyRevision;
     const policies = new Map();
     const catalogEntries = new Map();
-    const catalogs = new Map();
+    const catalogs = new WeakMap();
+    let namedPresets = [], namedDirty = true;
     // Scoped storage lends an unleased record through WeakRef. Keep one live
     // library per owner, not one per worldline. Always go through the table:
     // captures track this access, and a same-revision write can settle a receipt.
@@ -220,13 +250,14 @@ export function createCommunityPresets(table, rootOf, runtime) {
             planPack: selectedId ? copy(state.planPacks[selectedId] ?? null) : null, regexes: libraries, regexLibrary,
             regexOrder: [...regexOrder], globalRegexOrder: [...globalRegexOrder], fingerprint };
     }
-    function policy(sessionId) {
-        const source = stored(), root = rootOf(sessionId);
+    function policy(sessionId) { return policyFor(sessionId, stored()); }
+    function policyFor(sessionId, source) {
         if (source.authorPending)
             throw Error('COMMUNITY_AUTHOR_OPERATION_PENDING');
+        const root = rootOf(sessionId);
         if (source.revision !== policyRevision) {
             policies.clear();
-            catalogs.clear();
+            namedDirty = true;
             policyRevision = source.revision;
         }
         let value = policies.get(root);
@@ -298,8 +329,9 @@ export function createCommunityPresets(table, rootOf, runtime) {
     const readonlyPresets = new WeakMap();
     const ejsPresets = new WeakMap();
     const globalRegexes = new WeakMap();
-    function readonlyGlobalRegexes(sessionId) {
-        const current = policy(sessionId), saved = globalRegexes.get(current);
+    function readonlyGlobalRegexes(sessionId) { return globalRegexesFor(policy(sessionId)); }
+    function globalRegexesFor(current) {
+        const saved = globalRegexes.get(current);
         if (saved)
             return saved;
         const result = current.regexes.filter(library => library.binding.scope === 'global')
@@ -321,6 +353,17 @@ export function createCommunityPresets(table, rootOf, runtime) {
         ejsPresets.set(current, result);
         return result;
     }
+    // The Helper catalog and sampling-limited read publish one working document.
+    // A named preset can have the same id yet contain different saved edits.
+    const workingData = new WeakMap();
+    function authorPresetData(preset) {
+        let data = workingData.get(preset);
+        if (!data) {
+            data = freezeData(communityPresetDataV1(preset), catalogEntries.get(preset.id)?.data);
+            workingData.set(preset, data);
+        }
+        return data;
+    }
     function readonlyPreset(sessionId) {
         const current = policy(sessionId), saved = readonlyPresets.get(current);
         if (saved)
@@ -330,11 +373,9 @@ export function createCommunityPresets(table, rootOf, runtime) {
         if (!preset)
             result = { kind: 'none', fingerprint: current.fingerprint };
         else {
-            const data = communityPresetDataV1(preset);
-            const settings = current.storySettings;
+            const { prompts, prompts_unused, extensions } = authorPresetData(preset);
             result = { kind: 'available', loadedName: preset.name, fingerprint: current.fingerprint, settingsComplete: false,
-                preset: { settings, prompts: data.prompts,
-                    prompts_unused: data.prompts_unused, extensions: data.extensions } };
+                preset: { settings: current.storySettings, prompts, prompts_unused, extensions } };
         }
         freezeData(result);
         readonlyPresets.set(current, result);
@@ -663,28 +704,50 @@ export function createCommunityPresets(table, rootOf, runtime) {
                 (state.conversations[rootOf(sessionId)] ?? state.global).current = target;
             await resolveCommunityPresetControls(target);
             state.revision++;
+            // Named Helper reads include the resolved range in the saved DTO.
+            if (presetId)
+                target.contentRevision = state.revision;
             await table.put(COMMUNITY_PRESETS_KEY, state);
         });
     }
-    function authorCatalog(sessionId) {
-        const state = stored(), conversationId = rootOf(sessionId), previous = catalogs.get(conversationId);
-        if (state.authorPending)
-            throw Error('COMMUNITY_AUTHOR_OPERATION_PENDING');
-        if (previous?.revision === state.revision)
-            return previous;
-        const current = policy(sessionId), loaded = state.presets.find(preset => preset.id === current.effective.presetId), presets = state.presets.map(preset => {
+    function savedAuthorPresets(state, working) {
+        if (!namedDirty)
+            return namedPresets;
+        // A working edit changes the profile revision too. Keep the published
+        // list when every named item still occupies the same slot.
+        let same = namedPresets.length === state.presets.length;
+        const next = state.presets.map((preset, index) => {
             const saved = catalogEntries.get(preset.id), revision = preset.contentRevision ?? 0;
-            if (saved?.revision === revision && saved.name === preset.name)
+            if (saved?.revision === revision && saved.name === preset.name) {
+                if (saved !== namedPresets[index])
+                    same = false;
                 return saved;
-            const entry = freezeData({ presetId: preset.id, name: preset.name, revision, data: communityPresetDataV1(preset) });
+            }
+            same = false;
+            // Helper can request the read-only projection before the first catalog.
+            const candidate = working?.id === preset.id ? workingData.get(working) : undefined;
+            const data = freezeData(communityPresetDataV1(preset), candidate);
+            const entry = Object.freeze({ presetId: preset.id, name: preset.name, revision, data });
             catalogEntries.set(preset.id, entry);
             return entry;
-        }), data = freezeData({ schemaVersion: 1, encoding: 'community-author-preset-catalog-v1',
-            revision: state.revision, conversationId, names: ['in_use', ...presets.map(preset => preset.name)],
-            loaded: loaded ? { presetId: loaded.id, name: loaded.name } : null,
-            current: { presetId: current.preset?.id ?? null, data: current.preset ? communityPresetDataV1(current.preset) : communityDefaultPresetDataV1() },
-            presets, globalRegexes: readonlyGlobalRegexes(sessionId) });
-        catalogs.set(conversationId, data);
+        });
+        if (!same)
+            namedPresets = Object.freeze(next);
+        namedDirty = false;
+        return namedPresets;
+    }
+    function authorCatalog(sessionId) {
+        const state = stored(), current = policyFor(sessionId, state), previous = catalogs.get(current);
+        if (previous)
+            return previous;
+        const presets = savedAuthorPresets(state, current.preset);
+        const loaded = presets.find(preset => preset.presetId === current.effective.presetId);
+        const data = freezeData({ schemaVersion: 1, encoding: 'community-author-preset-catalog-v1',
+            revision: state.revision, conversationId: current.conversationId, names: ['in_use', ...presets.map(preset => preset.name)],
+            loaded: loaded ? { presetId: loaded.presetId, name: loaded.name } : null,
+            current: { presetId: current.preset?.id ?? null, data: current.preset ? authorPresetData(current.preset) : communityDefaultPresetDataV1() },
+            presets, globalRegexes: globalRegexesFor(current) });
+        catalogs.set(current, data);
         return data;
     }
     function authorTarget(sessionId, name) {

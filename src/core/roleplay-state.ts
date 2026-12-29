@@ -10,7 +10,7 @@ import type { ImportRecord, RulesRecord } from './roleplay-import-types.js'
 import type { StateSession, StateDependencies, StatePreparation, StateRecord, FailedTurnGroup } from './roleplay-state-types.js'
 import type {ReaderDisplayMessageRef,ReaderDisplayResponse} from './roleplay-reader-display.js'
 import {sdkWorldbookSnapshot,sdkWorldbookRead} from './roleplay-author-worldbook-data.js'
-import {encodeSnapshotRefs,encodeReaderContent,encodeCharacterLibrary,
+import {encodeSnapshotRefs,encodeReaderContent,encodeCharacterLibrary,encodePresetDelivery,
   type ReaderDisplayPayloadV1,type ReaderSnapshotOfferV1}
   from './roleplay-author-browser-types.js'
 import type {ContextEvent} from './roleplay-context.js'
@@ -27,8 +27,9 @@ function readerPayload(display:ReaderDisplayResponse,offer?:ReaderSnapshotOfferV
   const {characterLibrary,snapshot:full,...execution}=display.execution
   const snapshot=sdkWorldbookSnapshot(full)
   const {rows,program}=encodeReaderContent(display.rows,display.execution)
-  return {...display,rows,execution:{...execution,program,...encodeCharacterLibrary(characterLibrary,offer),
-      snapshot:encodeSnapshotRefs(snapshot,offer.characterAvatarSha256,characterLibrary)??snapshot}}
+  const payload=encodePresetDelivery({...execution,program,...encodeCharacterLibrary(characterLibrary,offer),
+    snapshot:encodeSnapshotRefs(snapshot,offer.characterAvatarSha256,characterLibrary)??snapshot},offer)
+  return {...display,rows,execution:payload}
 }
 
 const jsonHeaders = { 'content-type': 'application/json; charset=utf-8' }

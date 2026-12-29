@@ -91,14 +91,115 @@ export function decodeCharacterLibrary(data:AuthorLibraryDeliveryV1,retained?:Au
     return {...catalog,entries:retained.entries}
 }
 
+// Catalogs belong to a conversation policy. Saved entries belong to the
+// profile. A numeric revision alone identifies neither across roots or restarts.
+interface PresetEpochs {
+  readonly catalog:string
+  readonly entries:string
+}
+interface PresetWireOffer {
+  readonly presetRefsV1?:Partial<PresetEpochs>
+}
+export interface RetainedPresetLibrary {
+  readonly epochs:PresetEpochs
+  readonly catalog:CommunityAuthorPresetCatalogV1
+}
+export interface PresetLibraryOffer {
+  readonly presets?:RetainedPresetLibrary
+  retainPresets?(packet:RetainedPresetLibrary):void
+}
+type PresetRead=Extract<AuthorNativeSnapshotDataV1['readonlyPreset'],{kind:'available'}>
+type PresetView={readonly presetLibrary?:CommunityAuthorPresetCatalogV1
+  readonly snapshot?:Pick<AuthorNativeSnapshotDataV1,'readonlyPreset'>}
+type PresetDraft=CommunityAuthorPresetCatalogV1['current']
+type PresetDraftRef={readonly entry:number;readonly edits?:Partial<PresetDraft['data']>}
+interface PresetDelivery {
+  readonly presetRefsV1?:{
+    readonly epochs:PresetEpochs
+    readonly catalog?:Omit<CommunityAuthorPresetCatalogV1,'presets'|'current'>&{
+      readonly current:PresetDraft|PresetDraftRef
+      readonly presets:CommunityAuthorPresetCatalogV1['presets']|null}
+    readonly read?:Omit<PresetRead,'preset'>&{readonly settings:PresetRead['preset']['settings']}
+  }
+}
+// Process-local HTTP identities only. They never enter an author command,
+// a persisted record or the checks that admit a read or a write.
+const presetEpochs=new WeakMap<object,string>()
+function presetEpoch(owner:object) {
+  let epoch=presetEpochs.get(owner)
+  if(!epoch){epoch=globalThis.crypto.randomUUID();presetEpochs.set(owner,epoch)}
+  return epoch
+}
+
+// A matching id locates the template only. Share individual columns solely
+// by the owner's frozen identity, e.g. a prompt edit can keep large extensions.
+function encodeDraft({presets,current}:CommunityAuthorPresetCatalogV1):PresetDraft|PresetDraftRef {
+  const entry=presets.findIndex(row=>row.presetId===current.presetId)
+  if(entry<0)return current
+  const saved=presets[entry]!.data
+  if(saved===current.data)return {entry}
+  const edits:Partial<PresetDraft['data']>={...current.data}
+  for(const key of Object.keys(edits) as (keyof typeof edits)[]) {
+    if(edits[key]===saved[key])delete edits[key]
+  }
+  return {entry,edits}
+}
+
+// Only the HTTP view is shortened. Core has already bound the complete
+// library to its read owner. Keep the sampling-limited settings separate.
+export function encodePresetDelivery<T extends PresetView>(view:T,offer:PresetWireOffer):T&PresetDelivery {
+  const {presetLibrary:library,snapshot}=view,prior=offer.presetRefsV1
+  if(!prior||!library)return view
+  const epochs={catalog:presetEpoch(library),entries:presetEpoch(library.presets)}
+  let catalog:NonNullable<PresetDelivery['presetRefsV1']>['catalog']
+  if(prior.catalog!==epochs.catalog) {
+    // Keep the key in place when referencing an offered list so its
+    // position also survives JSON serialization and restoration.
+    catalog={...library,current:encodeDraft(library),presets:prior.entries===epochs.entries?null:library.presets}
+  }
+  const value=snapshot?.readonlyPreset,data=library.current.data
+  if(value?.kind==='available'&&value.preset.prompts===data.prompts
+      &&value.preset.prompts_unused===data.prompts_unused&&value.preset.extensions===data.extensions) {
+    const {preset,...metadata}=value
+    return {...view,presetLibrary:undefined,snapshot:{...snapshot,readonlyPreset:undefined},
+      presetRefsV1:{epochs,catalog,read:{...metadata,settings:preset.settings}}}
+  }
+  return {...view,presetLibrary:undefined,presetRefsV1:{epochs,catalog}}
+}
+
+export function decodePresetDelivery<T extends PresetView>(view:T&PresetDelivery,offer?:PresetLibraryOffer):T {
+  if(!view.presetRefsV1)return view
+  const {presetRefsV1:packet,...rest}=view
+  const {epochs,catalog,read}=packet
+  // Absence refers to the packet captured before this fetch. A later tab
+  // switch may already have replaced the next offer.
+  const retained=offer!.presets?.catalog
+  let presetLibrary=retained!
+  if(catalog) {
+    const presets=catalog.presets??retained!.presets
+    let current=catalog.current
+    if('entry' in current) {
+      const {presetId,data}=presets[current.entry]!
+      current={presetId,data:current.edits?{...data,...current.edits}:data}
+    }
+    presetLibrary={...catalog,presets,current}
+  }
+  offer!.retainPresets!({epochs,catalog:presetLibrary})
+  if(!read)return {...rest,presetLibrary} as T
+  const {settings,...metadata}=read
+  const {prompts,prompts_unused,extensions}=presetLibrary.current.data
+  const readonlyPreset:PresetRead={...metadata,preset:{settings,prompts,prompts_unused,extensions}}
+  return {...rest,presetLibrary,snapshot:{...view.snapshot,readonlyPreset}} as T
+}
+
 export const AUTHOR_BROWSER_SNAPSHOT_HEADER='x-nexttavern-snapshot-v1'
-export interface BrowserSnapshotOfferV1 {
+export interface BrowserSnapshotOfferV1 extends PresetWireOffer {
   readonly worldbookCatalog?:true
   readonly characterAvatarSha256?:string
   readonly worldbookDataSha256?:string
 }
 
-export interface ReaderSnapshotOfferV1 extends AuthorLibraryOfferV1 {
+export interface ReaderSnapshotOfferV1 extends AuthorLibraryOfferV1,PresetWireOffer {
   readonly characterAvatarSha256?:string
 }
 
@@ -139,7 +240,7 @@ type ReaderExecution=NonNullable<ReaderDisplayResponse['execution']>
 type ReaderProgram=ReaderExecution['program']
 type DeliveryDocument=Omit<ReaderProgram['documents'][number],'html'>&{readonly html:string|number}
 type DeliveryProgram=Omit<ReaderProgram,'documents'>&{readonly documents:readonly DeliveryDocument[]}
-type ReaderHttpExecution=Omit<ReaderExecution,'characterLibrary'|'snapshot'|'program'>&AuthorLibraryDeliveryV1&{
+type ReaderHttpExecution=Omit<ReaderExecution,'characterLibrary'|'snapshot'|'program'>&AuthorLibraryDeliveryV1&PresetDelivery&{
   readonly program:DeliveryProgram
   readonly snapshot:ReaderExecution['snapshot']|AuthorBrowserSnapshotWithRefsV1<ReaderExecution['snapshot']>
 }
