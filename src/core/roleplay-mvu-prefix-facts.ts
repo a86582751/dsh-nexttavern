@@ -133,7 +133,6 @@ interface Entry {
   ref: NativeInputRef
   message: Record<string, unknown>
   claimSeq?: number
-  claimIndex?: number
   claimTurn?: number
   cancelled?: boolean
   conflict?: boolean
@@ -144,16 +143,13 @@ interface Entry {
 interface Turn {
   turn: number
   startSeq: number
-  previousStartSeq?: number
   marker?: Marker
   proposalMatches: boolean
   firstStepStartSeq?: number
   openStep?: number
   lastStep: number
   end?: MvuInheritedPrefixEvent
-  users: number[]
 }
-const refIdentity = (ref: NativeInputRef) => `${ref.insertSeq}:${ref.messageId}:${ref.messageSha256}`
 
 /** Idle compaction publishes its checkpoint outside a player turn. The writer
  * cites its start and summary, then closes the replacement synchronously. */
@@ -199,10 +195,11 @@ export function verifyInheritedCompletedFact(input: MvuInheritedCompletedFactReq
     if (!integer(input.canonical.seq) || typeof input.canonical.messageId !== 'string'
       || !hash(input.canonical.versionSha256) || !hash(input.canonical.narrativeSha256)) return false
     const queues: Record<'next-turn' | 'next-step', Entry[]> = {'next-turn': [], 'next-step': []}
-    const entries = new Map<string, Entry>(), turns = new Map<number, Turn>(), starts = new Map<number, Turn>()
+    const entriesByMessageId = new Map<string, Entry[]>(), turns = new Map<number, Turn>(), starts = new Map<number, Turn>()
     const publications=createNativePublishedInputHistory(input.ownerSessionId,input.ownerInheritedEventCount,nativeHash)
     let open: Turn | undefined, lastStart: number | undefined, revision = -1
-    let completedEntries: Entry[] | undefined
+    const initialClaims: Entry[] = []
+    let original: Entry[] | undefined
     // Reuse the prefix replay's queue and claim facts. A retry marker alone
     // cannot make an earlier, already dispatched turn into a refused one.
     function verifyPublishedRetry(startSeq:number,users:TriggeredBatch['users']) {
@@ -211,8 +208,9 @@ export function verifyInheritedCompletedFact(input: MvuInheritedCompletedFactReq
         ||revision>=prior.end.seq||queues['next-turn'].length||queues['next-step'].length
         ||publications.hasPending()||publications.hasIncomplete())refusal()
       const refs=prior.marker!.refs
-      if(publications.retryUsers(startSeq,refs)!==users
-        ||refs.some(ref=>entries.get(refIdentity(ref))?.claimTurn!==prior.turn))refusal()
+      if (publications.retryUsers(startSeq, refs) !== users
+        || refs.some(ref => !entriesByMessageId.get(ref.messageId)?.some(entry => entry.ref.insertSeq === ref.insertSeq
+          && entry.ref.messageSha256 === ref.messageSha256 && entry.claimTurn === prior.turn))) refusal()
     }
     // Replay both actual queues across the complete prefix, while freezing the
     // selected completion's entry facts at its own original closing boundary.
@@ -230,10 +228,10 @@ export function verifyInheritedCompletedFact(input: MvuInheritedCompletedFactReq
         const offered = [...queues['next-step'], ...(target === 'next-turn' ? queues['next-turn'].slice(0, 1) : [])]
         const state = {'next-turn': queues['next-turn'].map(entry => entry.message),
           'next-step': queues['next-step'].map(entry => entry.message)}
-        open = {turn: row.turn, startSeq: event.seq, previousStartSeq: lastStart, marker: linked,
+        open = {turn: row.turn, startSeq: event.seq, marker: linked,
           proposalMatches: linked?.mode === 'claim' && linked.proposal!.revision === revision
             && linked.proposal!.stateSha256 === nativeHash(state) && same(linked.refs, offered.map(entry => entry.ref)),
-          lastStep: 0, users: []}
+          lastStep: 0}
         lastStart = event.seq
         turns.set(open.turn, open)
         starts.set(open.startSeq, open)
@@ -264,7 +262,7 @@ export function verifyInheritedCompletedFact(input: MvuInheritedCompletedFactReq
           if (!noStepAdmissionAbort) return false
         }
         open.end = event
-        if (event.seq === receipt.turnEndSeq) completedEntries = [...entries.values()].map(entry => ({...entry}))
+        if (event.seq === receipt.turnEndSeq) original = initialClaims.map(entry => ({...entry}))
         open = undefined
       } else if (event.type === 'agent/inbox/spliced') {
         const row = data(event), target = row.target
@@ -272,11 +270,13 @@ export function verifyInheritedCompletedFact(input: MvuInheritedCompletedFactReq
           || !Array.isArray(row.inserted) || (row.outcome !== undefined && row.outcome !== 'canceled')) return false
         const queue = queues[target], removedCount = row.removedCount ?? 0
         if (!integer(removedCount) || row.start > queue.length || row.start + removedCount > queue.length) return false
-        for (const [index, entry] of queue.slice(row.start, row.start + removedCount).entries()) {
+        for (const entry of queue.slice(row.start, row.start + removedCount)) {
           if (row.outcome === 'canceled') entry.cancelled = true
           else {
             if (!open || entry.claimSeq !== undefined) return false
-            entry.claimSeq = event.seq; entry.claimIndex = index; entry.claimTurn = open.turn
+            entry.claimSeq = event.seq; entry.claimTurn = open.turn
+            // Splices arrive in sequence order and remove entries in queue order.
+            if (open.startSeq === checkpoint.startSeq && open.firstStepStartSeq === undefined) initialClaims.push(entry)
             if(entry.published)entry.userTurn=open.turn
           }
         }
@@ -287,9 +287,13 @@ export function verifyInheritedCompletedFact(input: MvuInheritedCompletedFactReq
           fingerprints.push(fingerprint)
           const ref = {sessionId: input.ownerSessionId, insertSeq: event.seq,
             messageId: message.id, messageSha256: fingerprint}
-          if (entries.has(refIdentity(ref))) return false
           const entry = {ref, message}
-          entries.set(refIdentity(ref), entry); inserted.push(entry)
+          // Pending IDs are unique across both queues below. Keep past insertions
+          // too, since a later trigger can reuse a previously claimed ID.
+          const sameId = entriesByMessageId.get(message.id)
+          if (sameId) sameId.push(entry)
+          else entriesByMessageId.set(message.id, [entry])
+          inserted.push(entry)
         }
         // Native's publication owner consumes the same message fingerprints.
         // It alone proves the source batch and its actual inbox trigger.
@@ -309,12 +313,14 @@ export function verifyInheritedCompletedFact(input: MvuInheritedCompletedFactReq
         // unique user seq and first-step/completed-end interval; a step being
         // open at every context append is not part of that Native contract.
         if (typeof row.id !== 'string') return false
-        const fingerprint=nativeHash(row)
-        publications.append(event as NativeSessionEvent,[fingerprint])
+        const candidates = entriesByMessageId.get(row.id)
+        // The publication owner hashes a pre-trigger user on demand. Ordinary
+        // context has no inbox identity and can leave its body untouched.
+        const fingerprint = candidates ? nativeHash(row) : undefined
+        publications.append(event as NativeSessionEvent, fingerprint === undefined ? undefined : [fingerprint])
         if (!open && !publications.hasUser(event.seq)
           && !idleCompactionCheckpoint(input.events, event as NativeSessionEvent<'user/message'>)) return false
-        open?.users.push(event.seq)
-        const candidates = [...entries.values()].filter(entry => entry.ref.messageId === row.id)
+        if (!candidates) continue
         const matches = candidates.filter(entry => entry.ref.messageSha256 === fingerprint)
         for (const entry of candidates) if (entry.ref.messageSha256 !== fingerprint) entry.conflict = true
         if (matches.length > 1) for (const entry of matches) entry.conflict = true
@@ -331,16 +337,13 @@ export function verifyInheritedCompletedFact(input: MvuInheritedCompletedFactReq
       }
     }
     const selected = starts.get(checkpoint.startSeq), end = input.events[receipt.turnEndSeq]
-    if (!completedEntries || !selected || selected.turn !== checkpoint.actualTurn || selected.end !== end || !end
+    if (!original || !selected || selected.turn !== checkpoint.actualTurn || selected.end !== end || !end
       || end.type !== 'turn/end' || !same(data(end).reason, {kind: 'completed'}) || nativeHash(end) !== receipt.turnEndSha256
       || selected.firstStepStartSeq !== checkpoint.firstStepStartSeq || !selected.marker) return false
     const origin = selected
     if (origin.marker?.mode !== 'claim' || !origin.proposalMatches || origin.startSeq < input.ownerInheritedEventCount
       || origin.firstStepStartSeq === undefined || !same(selected.marker.preparation, checkpoint.preparation)
       || !same(selected.marker.refs, selectedRefs) || selected.marker.workSha256 !== checkpoint.workSha256) return false
-    const original = completedEntries.filter(entry => entry.claimTurn === origin.turn && entry.claimSeq !== undefined
-      && entry.claimSeq > origin.startSeq && entry.claimSeq < origin.firstStepStartSeq!)
-      .sort((a, b) => a.claimSeq! - b.claimSeq! || a.claimIndex! - b.claimIndex!)
     if (!same(original.map(entry => entry.ref), selectedRefs) || original.some(entry => entry.conflict || entry.cancelled
       || entry.ref.insertSeq < input.ownerInheritedEventCount || entry.claimSeq! < input.ownerInheritedEventCount)
       || !same([...new Set(original.map(entry => entry.claimSeq!))], checkpoint.claimSpliceSeqs)) return false

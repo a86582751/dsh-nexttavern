@@ -34,7 +34,7 @@
       {
         "artifact": "tavern-mvu-schema-data-typescript",
         "path": "src/core/tavern-mvu-schema-data.ts",
-        "sha256": "82132c216e03a5bea864238390b0892847f1b0c70d42a28c55fbfe1ca9b58a73"
+        "sha256": "eacbded341c2531fe7c83cadf764ff63094a2a22fde4614107f03dbea68686a6"
       },
       {
         "artifact": "tavern-mvu-schema-types-typescript",
@@ -96,7 +96,7 @@
       {
         "artifact": "tavern-mvu-schema-data-typescript",
         "path": "src/core/tavern-mvu-schema-data.ts",
-        "sha256": "82132c216e03a5bea864238390b0892847f1b0c70d42a28c55fbfe1ca9b58a73"
+        "sha256": "eacbded341c2531fe7c83cadf764ff63094a2a22fde4614107f03dbea68686a6"
       },
       {
         "artifact": "tavern-mvu-schema-types-typescript",

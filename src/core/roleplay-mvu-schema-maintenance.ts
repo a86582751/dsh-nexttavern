@@ -38,6 +38,8 @@ export interface MvuSchemaMaintenancePublishedMaterialV1 {
   readonly firstStoryRequest?:true
   readonly authorGroups:readonly {readonly id:string;readonly text:string}[]
   readonly finalLore:MvuSchemaMaintenanceAnalysisMaterialV1['finalLore']
+  readonly recurringLore?:readonly number[]
+  readonly recurringCommunity?:true
   readonly analysisSource?:MvuAnalysisSourceBasisV1
   readonly analysisPlayerInput?:MvuAnalysisPlayerInputV1
 }
@@ -204,7 +206,8 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
     material:MvuSchemaMaintenancePublishedMaterialV1,requiresProposal:boolean) {
     // The published plan already owns the digests. The model needs the
     // ordered identities and rendered text, including authored whitespace.
-    const finalLore=(analysis?.finalLore??material.finalLore).map(({entryId,text})=>({entryId,text}))
+    const current=analysis?.finalLore??material.finalLore
+    const finalLore=current.map(({entryId,text})=>({entryId,text}))
     const context={authorGroups:material.authorGroups,finalLore,
       currentValues:base.values,...analysis?.playerInput!==undefined?{playerInput:analysis.playerInput}:{},
       completedStory:analysis?mvuAnalysisStoryText(body.narrative):body.narrative}
@@ -223,8 +226,14 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
         +'向数组末尾追加时索引填 "-"。'
         +'确实没有变化时必须显式使用 "variableCandidate":{"kind":"unchanged"}。'
         +'不可省略 candidate，不以 options/fields/时间描述代替变量候选。'
-    return maintenancePrompt(context,'本轮实际已投递作者贡献与 schema 基线：\n',
+    const prompt=maintenancePrompt(context,'本轮实际已投递作者贡献与 schema 基线：\n',
       '\n\n'+contract+' 有可行建议时可附上1至3项 options，label最多60字，description最多120字。只提出选项，不执行。','schema-maintenance')
+    prompt.promptContext.stateSnapshotSha256=base.stateSnapshotSha256
+    if(!analysis&&material.recurringLore) {
+      prompt.promptContext.recurringLore=material.recurringLore
+      if(material.recurringCommunity)prompt.promptContext.recurringCommunity=true
+    }
+    return prompt
   }
   function taskBinding(sessionId:string,seq:number):MvuSchemaMaintenanceTaskBindingV1|undefined {
     return deps.table.get(mvuSchemaMaintenanceTaskKey(sessionId,seq)) as MvuSchemaMaintenanceTaskBindingV1|undefined

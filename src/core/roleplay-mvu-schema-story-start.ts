@@ -2,7 +2,7 @@
  * identifies that one computation without manufacturing a completed receipt. */
 import {recordSha256,sha256} from './roleplay-data.js'
 import {schemaRecordSha256} from './tavern-mvu-schema-data.js'
-import {freezeMvuSchemaStoryData,validateMvuSchemaNumericalSnapshot} from './roleplay-mvu-schema-story-types.js'
+import {freezeMvuSchemaStoryData,mvuSchemaStoryEventKey,validateMvuSchemaNumericalSnapshot} from './roleplay-mvu-schema-story-types.js'
 import {validateSchemaStorySourceFrame} from './roleplay-mvu-schema-source.js'
 import {schemaEpochKey,sameSchemaMaterial,validateSchemaSourceCut,type SchemaJournalRecordOwner} from './roleplay-mvu-schema-journal.js'
 import {validateMvuScopeReadRefV2} from './tavern-mvu-scope-view-v2.js'
@@ -30,15 +30,53 @@ type StoredEvent=MvuSchemaStoryEventV2|MvuSchemaPlayerEventV1|MvuSchemaStoryRevi
 // Only the physical row replaces material. Story, manual player writes and
 // edited suffixes keep their full logical plans, events and public digests.
 const epochMaterial=Object.freeze({schemaVersion:1,encoding:'native-mvu-schema-epoch-material-v1'} as const)
+const eventMaterialEncoding='native-mvu-schema-story-material-v1'
+type StoryInput=MvuSchemaStoryStartV1|MvuSchemaStoryPlanV13
+type StatusReader={get(key:string):unknown}
+type MaterialRef=Pick<MvuSchemaStoryEventV2,'eventId'|'eventSha256'>
+type Material=StoryInput['currentFrame']['material']
+
+function eventReference(material:Material):MaterialRef {
+  const {schemaVersion,eventId,eventSha256}=material
+  if(schemaVersion!==1||typeof eventId!=='string'||typeof eventSha256!=='string'
+    ||Object.keys(material).length!==4)throw Error('SCHEMA_STORY_MATERIAL_UNPROVEN')
+  return {eventId,eventSha256}
+}
+
+// Resolve against the selected physical view. Frozen inputs record this
+// lookup even if the holder is not otherwise part of the selected suffix.
+function sourceEvent(status:StatusReader,input:StoryInput,ref:MaterialRef) {
+  const {sessionId,materialSha256}=input.currentFrame
+  const row=status.get(mvuSchemaStoryEventKey(sessionId,ref.eventId)) as MvuSchemaStoryEventV2|undefined
+  if(row?.encoding!=='native-mvu-schema-story-event-v2'||row.sessionId!==sessionId
+    ||row.eventId!==ref.eventId||row.eventSha256!==ref.eventSha256||row.outcome!=='accepted'
+    ||row.plan.realmEpoch!==input.realmEpoch||row.plan.base.revision>=input.base.revision
+    ||row.plan.currentFrame.materialSha256!==materialSha256)return
+  return row
+}
+
+function previousStoryMaterial(status:StatusReader,input:StoryInput) {
+  const head=input.base.currentHead
+  if(head.encoding!=='native-mvu-schema-story-head-v2'||head.sessionId!==input.currentFrame.sessionId)return
+  let holder=sourceEvent(status,input,head)
+  if(!holder)return
+  // Always point directly at the first inline document. Advancing a story
+  // must not turn a lookup into a walk through every previous turn.
+  const material=holder.plan.currentFrame.material
+  if(material.encoding===eventMaterialEncoding)holder=sourceEvent(status,input,eventReference(material))
+  if(!holder||!sameSchemaMaterial(input.currentFrame.material,holder.plan.currentFrame.material))return
+  return {schemaVersion:1,encoding:eventMaterialEncoding,eventId:holder.eventId,eventSha256:holder.eventSha256}
+}
+
 export function createMvuSchemaStoryStorage(journal:SchemaJournalRecordOwner) {
-  // A cold prefix owns its own epoch. Resolve through the selected table even
-  // on a hit so an old live publication can never fill a missing child row.
-  const opened=new WeakMap<object,{epoch:object;row:unknown}>()
+  // Resolve physical inputs before a cache hit so an older live projection
+  // cannot supply a missing document to a closed descendant.
+  const opened=new WeakMap<object,{source:object;row:unknown}>()
   // The scoped JSON table may keep only a WeakRef to the compressed row.
   // A publisher holding its projection across an await must keep that exact row
   // alive too. Both sides become collectible once neither has a live reader.
   const backingRows=new WeakMap<object,object>()
-  return function project(value:unknown,status:{get(key:string):unknown},writing=false) {
+  return function project(value:unknown,status:StatusReader,writing=false) {
     const row=value as StoredPlan|StoredEvent|undefined
     let input:StoredPlan|MvuSchemaStoryPlanV13
     switch(row?.encoding) {
@@ -58,29 +96,46 @@ export function createMvuSchemaStoryStorage(journal:SchemaJournalRecordOwner) {
     }
     if(!input)return value
     const frame=input.currentFrame,material=frame?.material
-    if(!writing&&material?.encoding!==epochMaterial.encoding)return value
-    const reference=input.epoch
-    // Derived sessions and opening variants can replay a donor's epoch from
-    // their closed genesis. They own no such live row, so keep their frame.
-    if(reference.key!==schemaEpochKey(frame.sessionId,input.realmEpoch)) {
-      if(writing)return value
-      throw Error('SCHEMA_STORY_EPOCH_UNPROVEN')
-    }
-    const epoch=journal.read(reference.key,status.get(reference.key))
-    if(!epoch||!('server' in epoch)||epoch.recordSha256!==reference.sha256)
-      throw Error('SCHEMA_STORY_EPOCH_UNPROVEN')
-    const original=epoch.server.loadFrame.material
-    if(writing) {
-      if(!sameSchemaMaterial(material,original))return value
+    const story=input.encoding==='native-mvu-196-story-plan-v1'||input.encoding==='native-mvu-196-story-start-v1'?input:undefined
+    if(!writing&&material?.encoding!==epochMaterial.encoding&&material?.encoding!==eventMaterialEncoding)return value
+
+    let source:object|undefined,replacement:Material|undefined
+    if(!writing&&material.encoding===eventMaterialEncoding) {
+      const holder=story&&sourceEvent(status,story,eventReference(material))
+      if(!holder)throw Error('SCHEMA_STORY_MATERIAL_UNPROVEN')
+      source=holder
+      replacement=holder.plan.currentFrame.material
+      if(replacement.encoding===eventMaterialEncoding||replacement.encoding===epochMaterial.encoding)
+        throw Error('SCHEMA_STORY_MATERIAL_UNPROVEN')
     }else {
-      const cached=opened.get(row)
-      if(cached?.epoch===epoch)return cached.row
-      if(material.schemaVersion!==1||Object.keys(material).length!==2)throw Error('SCHEMA_STORY_EPOCH_UNPROVEN')
+      const reference=input.epoch
+      // A derived session does not own the donor's live epoch. Its first
+      // accepted event can supply a document for subsequent local turns.
+      const local=reference.key===schemaEpochKey(frame.sessionId,input.realmEpoch)
+      if(local) {
+        const epoch=journal.read(reference.key,status.get(reference.key))
+        if(!epoch||!('server' in epoch)||epoch.recordSha256!==reference.sha256)
+          throw Error('SCHEMA_STORY_EPOCH_UNPROVEN')
+        const original=epoch.server.loadFrame.material
+        if(writing) {
+          if(sameSchemaMaterial(material,original))replacement=epochMaterial
+        }else {
+          if(material.schemaVersion!==1||Object.keys(material).length!==2)throw Error('SCHEMA_STORY_EPOCH_UNPROVEN')
+          source=epoch
+          replacement=original
+        }
+      }else if(!writing)throw Error('SCHEMA_STORY_EPOCH_UNPROVEN')
+      if(!replacement&&story)replacement=previousStoryMaterial(status,story)
+      if(!replacement)return value
     }
-    const plan={...input,currentFrame:{...frame,material:writing?epochMaterial:original}}
+    if(source) {
+      const cached=opened.get(row)
+      if(cached?.source===source)return cached.row
+    }
+    const plan={...input,currentFrame:{...frame,material:replacement}}
     const projected=input===row?plan:{...row,plan}
-    if(!writing) {
-      opened.set(row,{epoch,row:projected})
+    if(source) {
+      opened.set(row,{source,row:projected})
       backingRows.set(projected,row)
     }
     return projected

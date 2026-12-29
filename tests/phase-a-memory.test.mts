@@ -221,12 +221,26 @@ const anchor=(messages,form)=>messages.find(m=>m.source?.kind==='roleplay-contex
   const empty=await h.prepare(5)
   assert.equal(anchor(empty,'director-notes').source.mode,'full')
   assert.match(anchor(empty,'director-notes').content[0].text,/没有可用导演笔记|均已失效/)
-  const firstFull=h.session.events.find(event=>event.data?.source?.kind==='roleplay-context'&&event.data.source.form==='director-notes'&&event.data.source.mode==='full')
-  h.session.surface.nodes=h.session.surface.nodes.filter(seq=>seq!==firstFull.seq)
-  notes=originalNotes
+  for(const message of empty)h.append('user/message',{id:message.id,role:message.role,source:message.source,content:message.content},'append')
   h.begin(6)
-  const afterWindow=await h.prepare(6)
+  const stillEmpty=anchor(await h.prepare(6),'director-notes')
+  assert.equal(stillEmpty.source.mode,'full','an empty notice never establishes a draft to keep at the start of history')
+  assert.match(stillEmpty.content[0].text,/没有可用导演笔记/)
+  notes=originalNotes
+  h.begin(7)
+  const draft=anchor(await h.prepare(7),'director-notes')
+  assert.equal(draft.source.mode,'full')
+  const backing=h.append('user/message',draft,'append')
+  h.begin(8)
+  const linked=anchor(await h.prepare(8),'director-notes')
+  assert.equal(linked.source.mode,'reference')
+  const link=h.append('user/message',linked,'append')
+  h.session.surface.nodes=h.session.surface.nodes.filter(seq=>seq>backing.seq)
+  assert.ok(h.session.surface.nodes.includes(link.seq))
+  h.begin(9)
+  const afterWindow=await h.prepare(9)
   assert.equal(anchor(afterWindow,'director-notes').source.mode,'full','a retained reference cannot outlive the full anchor it names')
+  assert.match(anchor(afterWindow,'director-notes').content[0].text,/ANCHOR_DIRECTOR_NOTES 用户\//)
  } finally {h.dispose()}
 }
 // Compaction can insert a new checkpoint ahead of a surviving full note.
@@ -261,17 +275,25 @@ for (const aligned of [true,false]) {
     assert.equal(h.calls.length,0)
   } finally {h.dispose()}
 }
-// A parent branch's visible full anchor is never eligible for a child branch.
+// A matching version outside the child's inherited prefix is not backing.
 {
  const h=await harness(()=>{throw new Error('no recall worker')})
  try {
   const notes='BRANCH_LOCAL_NOTES'
-  h.services.set('compaction',{directorNotes:()=>({text:notes,generationId:'branch-notes',sourceKeys:['1:a'],sourceSeqs:[1]})})
-  h.append('user/message',{id:'parent-anchor',role:'user',source:{kind: 'roleplay-context',form:'director-notes',schemaVersion:1,branchId:'parent-branch',notesHash:'parent-hash',mode:'full'},content:text('[导演笔记锚点·完整版本 parent-hash]\nBRANCH_LOCAL_NOTES')},'append')
+  h.services.set('compaction',{directorNotes:()=>({text:notes,generationId:'branch-notes',validated:true,
+    sourceKeys:['1:a'],sourceSeqs:[1]})})
   h.begin(1)
-  const messages=await h.prepare(1)
-  assert.equal(anchor(messages,'director-notes').source.mode,'full')
-  assert.notEqual(anchor(messages,'director-notes').source.notesHash,'parent-hash')
+  const full=anchor(await h.prepare(1),'director-notes')
+  Object.assign(h.session.header,{parentSession:'parent-branch'})
+  h.session.inheritedEventCount=h.session.seq
+  const outside=h.append('user/message',{...full,source:{...full.source,branchId:'parent-branch'}},'append')
+  assert.equal(outside.seq,h.session.inheritedEventCount)
+  h.append('turn/end',{turn:1,reason:{kind:'completed'}})
+  h.begin(2)
+  const replacement=anchor(await h.prepare(2),'director-notes')
+  assert.equal(replacement.source.mode,'full')
+  assert.equal(replacement.source.notesHash,full.source.notesHash)
+  assert.ok(replacement.content[0].text.includes(notes))
  } finally {h.dispose()}
 }
 // The real checkpoint path replaces the anchors that introduce its first

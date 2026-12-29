@@ -33,7 +33,7 @@ function cloneBudget(maxBytes:number,recordBounds:SchemaRecordBounds|undefined,
 }
 
 interface SchemaCloneSummary {bytes:number;nodes:number}
-interface MaterialCapture {nodes:number;previous?:MvuJsonObject}
+interface MaterialCapture {nodes:number;previous?:MvuJsonObject;keyOrder?:string[][]}
 interface SchemaMaterialClone {
   replace(value:unknown):string
 }
@@ -161,6 +161,7 @@ function clone(input:unknown,maxBytes:number,maxDepth:number,maxNodes:number,
       // Independent persisted frames often contain the same full author document.
       // Compare during the required DATA walk. The stable digest sorts keys,
       // but an author can observe their original enumeration order.
+      if(keys.length>1)capture?.keyOrder?.push(keys)
       const priorKeys=object(prior)?Object.keys(prior):undefined
       const base=priorKeys?.length===keys.length&&keys.every((key,i)=>key===priorKeys[i])
         ?prior as MvuJsonObject:undefined
@@ -248,6 +249,22 @@ export function cloneSchemaDescriptorData<T>(input:T,maxBytes:number,recordBound
   return clone(input,maxBytes,depth,nodes,undefined,undefined,arrayLength) as T
 }
 
+// Stable hashes sort keys. readSchemaSource() exposes the original order,
+// including in nested arrays. Shared immutable subtrees compare by identity.
+export function sameSchemaMaterial(left:MvuJsonValue,right:MvuJsonValue):boolean {
+  if(left===right)return true
+  if(!left||!right||typeof left!=='object'||typeof right!=='object')return false
+  const prior=ownedMaterialsV4.get(left)
+  if(prior){
+    const other=ownedMaterialsV4.get(right)
+    if(other)return prior.packetSha256===other.packetSha256
+  }
+  if(Array.isArray(left))return Array.isArray(right)&&left.length===right.length
+    &&left.every((item,index)=>sameSchemaMaterial(item,right[index]!))
+  if(Array.isArray(right))return false
+  const keys=Object.keys(left),other=Object.keys(right)
+  return keys.length===other.length&&keys.every((key,i)=>key===other[i]&&sameSchemaMaterial(left[key]!,right[key]!))
+}
 export interface SchemaMaterialEnvelopeV4<T> {
   schemaVersion:1
   encoding:'native-mvu-private-material-envelope-v4'
@@ -268,7 +285,7 @@ export function createSchemaMaterialBudgetV4():SchemaMaterialBudgetV4 {
 /** The requested frame's codec already owns immutable material and its exact
  * summary. Check a candidate without changing the accepted realm's budget. */
 export function schemaMaterialBudgetDeltaV4(budget:SchemaMaterialBudgetV4,material:unknown):SchemaMaterialBudgetDeltaV4|undefined {
-  const owned=captureSchemaMaterialV4(material)
+  const owned=packetMaterial(material)
   if(budget.hashes.has(owned.sha256))return undefined
   if(budget.bytes+owned.bytes>sourceMaterialBounds.bytes)fail('SCHEMA_DATA_BYTE_LIMIT')
   if(budget.nodes+owned.nodes>sourceMaterialBounds.nodes)fail('SCHEMA_DATA_NODE_LIMIT')
@@ -278,6 +295,7 @@ export function schemaMaterialBudgetDeltaV4(budget:SchemaMaterialBudgetV4,materi
 // traversal. Neither this cache nor a material SHA grants Source/Native authority.
 interface OwnedMaterial {
   data:SchemaMaterialDataV4
+  packetSha256:string
   encoding:{bytes:WeakRef<Buffer>}
 }
 const ownedMaterialsV4=new WeakMap<object,OwnedMaterial>()
@@ -304,9 +322,18 @@ export function schemaRecordSha256(value:unknown):string {
 /** The actual Source producer uses this same bounded immutable DATA result as
  * later envelopes. Capturing material does not establish Source permission. */
 export function captureSchemaMaterialV4(input:unknown):Readonly<SchemaMaterialDataV4> {
+  return captureMaterial(input).data
+}
+/** Packet identities also own the hot and cold Source budgets. They never
+ * replace canonical hashes in persisted records or program bindings. */
+function packetMaterial(input:unknown):SchemaMaterialDataV4 {
+  const {data,packetSha256}=captureMaterial(input)
+  return {...data,sha256:packetSha256}
+}
+function captureMaterial(input:unknown):OwnedMaterial {
   const owned=input&&typeof input==='object'?ownedMaterialsV4.get(input):undefined
-  if(owned)return owned.data
-  const previous=lastMaterial?.deref(),capture={nodes:0,previous:previous?.data.value}
+  if(owned)return owned
+  const previous=lastMaterial?.deref(),capture={nodes:0,previous:previous?.data.value,keyOrder:[] as string[][]}
   const value=clone(input,sourceMaterialBounds.bytes,sourceMaterialBounds.depth,sourceMaterialBounds.nodes,
     undefined,capture,sourceMaterialBounds.arrayLength)
   if(!object(value))fail('SCHEMA_ROOT_OBJECT_REQUIRED')
@@ -314,20 +341,24 @@ export function captureSchemaMaterialV4(input:unknown):Readonly<SchemaMaterialDa
   if(previous&&value===previous.data.value) {
     // Manual runs compare material root identity. A detached capture is still
     // a distinct frame even when its entire immutable contents are shared.
-    next={data:Object.freeze({...previous.data,value:Object.freeze({...value})}),encoding:previous.encoding}
+    next={...previous,data:Object.freeze({...previous.data,value:Object.freeze({...value})})}
   }else {
     const text=stableJson(value)!
     if(Buffer.byteLength(text,'utf8')>sourceMaterialBounds.bytes)fail('SCHEMA_DATA_BYTE_LIMIT')
     const canonical=Buffer.from(text,'utf8'),sha256=createHash('sha256').update(canonical).digest('hex')
-    next={data:Object.freeze({bytes:canonical.length,nodes:capture.nodes,sha256,value}),
+    // Under one canonical digest the first differing multi-key object
+    // distinguishes two traversal orders. Use its already enumerated key
+    // lists, without scanning the document again or retaining its contents.
+    const packetSha256=createHash('sha256').update(sha256).update(JSON.stringify(capture.keyOrder)).digest('hex')
+    next={packetSha256,data:Object.freeze({bytes:canonical.length,nodes:capture.nodes,sha256,value}),
       encoding:{bytes:new WeakRef(canonical)}}
   }
   ownedMaterialsV4.set(next.data.value,next)
   lastMaterial=new WeakRef(next)
-  return next.data
+  return next
 }
 /** Code/numerical metadata keeps its original budget. Full author DATA has
- * the existing host descriptor budget and is charged once per material SHA. */
+ * the existing host descriptor budget and is charged once per ordered document. */
 export function packSchemaEnvelopeV4<T>(input:T,maxBytes:number,
   recordBounds?:SchemaRecordBounds):SchemaMaterialEnvelopeV4<T> {
   return packMaterialEnvelopeV4(input,maxBytes,recordBounds,executionCloneBounds)
@@ -345,7 +376,7 @@ function packMaterialEnvelopeV4<T>(input:T,maxBytes:number,
     if(existing)return existing
     let material=raw&&typeof raw==='object'?captured?.get(raw):undefined
     if(!material) {
-      const fresh=captureSchemaMaterialV4(raw)
+      const fresh=packetMaterial(raw)
       material=canonical?.get(fresh.sha256)
       if(!material) {
         material=fresh
@@ -404,7 +435,7 @@ export function unpackSchemaEnvelopeV4<T>(input:SchemaMaterialEnvelopeV4<T>,maxB
   let bytes=0,nodes=0
   for(const row of input.materials) {
     if(materials.has(row.sha256))continue
-    const material=captureSchemaMaterialV4(row.value)
+    const material=packetMaterial(row.value)
     if(row.sha256!==material.sha256)fail('SCHEMA_MATERIAL_REFERENCE_MISMATCH')
     bytes+=material.bytes;nodes+=material.nodes
     if(bytes>sourceMaterialBounds.bytes)fail('SCHEMA_DATA_BYTE_LIMIT')

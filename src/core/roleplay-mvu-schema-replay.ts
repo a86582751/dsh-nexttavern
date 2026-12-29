@@ -475,7 +475,8 @@ export function createRoleplayMvuSchemaReplay(deps:SchemaReplayDeps) {
         sessionId:selector.sessionId,realmEpoch:scope.realmEpoch,
         batchId:selector.batchId,ordinal:localLength+1,epoch:epochRef,
         previousTailSha256:original.kind==='ready'?schemaJournalServerTailSha256(original):execution.loadAnchorSha256,
-        requestedStep:schemaJournalRequest(scope.requestedStep,execution.loadFrame),
+        requestedStep:schemaJournalRequest(scope.requestedStep,execution.loadFrame,
+          original.kind==='ready'?original.steps.at(-1):undefined),
         sourceNativeCut:scope.sourceNativeCut,
         ...combined?{combinedProgramSha256:combined.combinedProgramSha256,serverProgramSha256:program.programSha256}:{}}) as SchemaDispatchRecord
       dispatchRef=await deps.withSourceBoundary(scope,async()=>{

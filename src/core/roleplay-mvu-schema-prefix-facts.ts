@@ -3,6 +3,7 @@
  * writes/reconciles state. Core separately verifies lineage and full journals. */
 import {isDeepStrictEqual} from 'node:util'
 import {recordSha256,sha256} from './roleplay-data.js'
+import {sessionRecordPrefixSha256} from './session-history.js'
 import {readInputCompletion,inputCompletionKey,schemaCompletionRef} from './roleplay-input-completion.js'
 import {ROLEPLAY_INPUT_NAMESPACE} from './roleplay-input-preparation.js'
 import {mvuSchemaStoryStartKey,sealMvuSchemaStoryStart,validateMvuSchemaStoryStart} from './roleplay-mvu-schema-story-start.js'
@@ -313,7 +314,7 @@ function readStoryPlanFacts(request:MvuSchemaInheritedStoryPlanRequest,
     const {scope}=plan,{currency,receipt}=scope,checkpoint=receipt.checkpoint
     if(plan.base.sessionId!==sid||checkpoint.sessionId!==sid||receipt.turnEndSeq>=events.length
       ||plan.initialCut.nativeCut>events.length
-      ||plan.initialCut.nativePrefixSha256!==recordSha256(events.slice(0,plan.initialCut.nativeCut)))fail()
+      ||plan.initialCut.nativePrefixSha256!==sessionRecordPrefixSha256(events,plan.initialCut.nativeCut))fail()
     const inputKeys=schemaInheritedStoryInputKeys(plan)
     const terminalKey=inputKeys.terminal,rawTerminal=read(deps.branch,terminalKey)
     exact(rawTerminal,['schemaVersion','encoding','sessionId','scope','plan','status','recordSha256'],['settlement','code'])

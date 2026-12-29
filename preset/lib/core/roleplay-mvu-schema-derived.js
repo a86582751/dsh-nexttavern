@@ -13,6 +13,7 @@ import { frozenInheritanceRefV1, tavernSourceReadyKeyV1 } from './roleplay-taver
 import { prefixInputBinding, createRoleplayMvuSchemaPrefixInputs, validateMvuSchemaPrefixInputClosure, visitMvuSchemaArchiveClosureFiles } from './roleplay-mvu-schema-frozen-prefix-input.js';
 import { createMvuNumericalPublicationOwner } from './roleplay-mvu-numerical-publication.js';
 import { validateMvuSchemaDerivedPrepared, validateMvuSchemaDerivedBasis, resolveMvuSchemaDerivedBasis, createMvuSchemaDerivedPrepared, createMvuSchemaDerivedBasis, mvuSchemaDerivedGenesis, mvuSchemaJournalOwners, readMvuSchemaDerivedPrepared, mvuSchemaDerivedPreparedKey, mvuSchemaDerivedBasisKey, mvuSchemaDerivedEventKey, mvuSchemaDerivedHeadKey, mvuSchemaPrefixClosureKey, mvuSchemaPrefixStorageScope, sealMvuSchemaInheritanceFact, readMvuSchemaDerivedArchivePublication, readMvuSchemaDerivedRootPublication, readMvuSchemaDerivedRootDenialPublication, visitMvuSchemaStoredJournalReferences } from './roleplay-mvu-schema-derived-types.js';
+import { sessionEventPrefix } from './session-history.js';
 import { validateMvuSchemaStoryRevisionBasis } from './roleplay-mvu-schema-story-types.js';
 import { isAuthorHostJournalReadyV5 } from './roleplay-mvu-schema-journal.js';
 const same = (left, right) => left === right || recordSha256(left) === recordSha256(right);
@@ -121,11 +122,11 @@ export function createRoleplayMvuSchemaDerived(deps) {
     const publishedBirths = new WeakMap();
     let disposed = false;
     function prefix(session, cut) {
-        const events = session.snapshotEvents();
+        const events = deps.nativeHistory?.events(session) ?? session.snapshotEvents();
         if (!Number.isSafeInteger(cut) || cut < 1 || cut > events.length) {
             fail('SCHEMA_DERIVED_PREFIX_UNPROVEN');
         }
-        return events.slice(0, cut);
+        return sessionEventPrefix(events, cut);
     }
     function operationCurrent(prepared, stage = 'reserved') {
         const operation = deps.branch.get(`fork-op-${prepared.operationId}`);
@@ -316,7 +317,7 @@ export function createRoleplayMvuSchemaDerived(deps) {
                 return;
             // The comparison retains both sides of this already closed Source lineage;
             // its DATA stays inside the same synchronous historical capture.
-            const checked = verifyPrepared(basis.prepared, events.slice(0, basis.prepared.seedLength), basis.source, seen, subjectSessionId, closedSources.prior, local);
+            const checked = verifyPrepared(basis.prepared, sessionEventPrefix(events, basis.prepared.seedLength), basis.source, seen, subjectSessionId, closedSources.prior, local);
             return closedRows(basis, checked.ready);
         }
         catch {
@@ -346,8 +347,24 @@ export function createRoleplayMvuSchemaDerived(deps) {
             || basis.source.schemaVersion === 1 || !frozenLineage)
             return;
         const source = frozenLineage.readHistorical(basis.source, subjectSessionId);
-        const checked = verifyPrepared(basis.prepared, events.slice(0, basis.prepared.seedLength), basis.source, seen, subjectSessionId, source.prepared, local);
+        const checked = verifyPrepared(basis.prepared, sessionEventPrefix(events, basis.prepared.seedLength), basis.source, seen, subjectSessionId, source.prepared, local);
         return closedRows(basis, checked.ready);
+    }
+    // The resolver passed to resolveMvuSchemaDerivedBasis closes over the
+    // entire ancestry read. Create the long-lived reader in a separate scope
+    // so it cannot retain that resolver's context through a shared closure.
+    function inheritedFactReader(prepared, inputClosure) {
+        let inheritedInputs, branchKeys;
+        return (key) => {
+            if (!inputClosure)
+                return;
+            if (!inheritedInputs) {
+                const { closure, storageScope } = inputClosure;
+                inheritedInputs = prefixInputs.prepareClosed(closure, prefixInputBinding(prepared.prefix), prefixInputs.createReadContext(storageScope));
+                branchKeys = new Set(closure.tables.find(table => table.table === 'branch').rows.map(row => row.key));
+            }
+            return branchKeys.has(key) ? inheritedInputs.branch.get(key) : undefined;
+        };
     }
     function captureGenesis(sid) {
         const session = deps.session(sid);
@@ -368,23 +385,13 @@ export function createRoleplayMvuSchemaDerived(deps) {
         const prepared = basis.prepared, readContext = prepared.schemaVersion === 1 ? baseContext
             : prefixInputs.readContextAtScope(baseContext, mvuSchemaPrefixStorageScope(sid, prepared.prefixClosureRef));
         const checked = verifyPrepared(prepared, () => prefix(session, prepared.seedLength), basis.source, new Set([sid]), sid, closedSource, readContext, published?.prepared === prepared ? published.ready : undefined);
-        let inheritedInputs, branchKeys;
-        const readInheritedFact = (key) => {
-            const closure = checked.inputClosure?.closure;
-            if (!closure)
-                return;
-            if (!inheritedInputs) {
-                inheritedInputs = prefixInputs.prepareClosed(closure, prefixInputBinding(prepared.prefix), readContext);
-                branchKeys = new Set(closure.tables.find(table => table.table === 'branch').rows.map(row => row.key));
-            }
-            return branchKeys.has(key) ? inheritedInputs.branch.get(key) : undefined;
-        };
+        const inputClosure = checked.inputClosure;
         // Reuse the already published event, head and snapshot when this read
         // recovered the very same Journal. Still observe both current status rows.
         const publishedGenesis = published?.prepared === prepared && published.genesis.inheritedReady === checked.ready
             ? published.genesis : undefined;
         return Object.freeze({ basis, genesis: closedRows(basis, checked.ready, publishedGenesis),
-            inputClosure: checked.inputClosure, readContext, readInheritedFact });
+            inputClosure, readInheritedFact: inheritedFactReader(prepared, inputClosure) });
     }
     function readGenesisFacts(sid) {
         try {
@@ -588,7 +595,7 @@ export function createRoleplayMvuSchemaDerived(deps) {
             const exact = readGenesisFacts(subjectSessionId), prepared = exact?.basis.prepared, inputClosure = exact?.inputClosure, ready = exact?.genesis.inheritedReady;
             if (exact && ready && prepared && prepared.schemaVersion !== 1 && exact.basis.source.schemaVersion !== 1 && inputClosure
                 && prepared.prefix.journal.nativeCut === nativeCut && prepared.prefix.inheritedEventCount < nativeCut) {
-                const selected = prepared.prefix, { closure } = inputClosure, retainInputs = prefixInputs.retainClosed(inputClosure, prefixInputBinding(selected), exact.readContext), historyBasis = { basisKey: exact.genesis.basisKey, basisSha256: exact.genesis.basisSha256 }, nativeProgram = isAuthorHostJournalReadyV5(ready) && ready.epoch.program.nativeProgram
+                const selected = prepared.prefix, { closure } = inputClosure, retainInputs = prefixInputs.retainClosed(inputClosure, prefixInputBinding(selected), prefixInputs.createReadContext(inputClosure.storageScope)), historyBasis = { basisKey: exact.genesis.basisKey, basisSha256: exact.genesis.basisSha256 }, nativeProgram = isAuthorHostJournalReadyV5(ready) && ready.epoch.program.nativeProgram
                     ? { program: ready.epoch.program.nativeProgram, epochRef: ready.epochRef } : undefined;
                 return { prefix: selected, ready, closure, nativeProgram, retainInputs, historical: { historyBasis,
                         parentSourceSha256: deps.readSourceSha256(subjectSessionId), closure, assertCurrent() { }, retainInputs } };
@@ -684,7 +691,7 @@ export function createRoleplayMvuSchemaDerived(deps) {
         // This subject's genesis already belongs to its InputState read. Preserve
         // that result and its recovered-prefix association across revision bases;
         // foreign owners still consume their own historical Source and Native cut.
-        const prefixEvents = nativeCut === events.length ? events : events.slice(0, nativeCut);
+        const prefixEvents = nativeCut === events.length ? events : sessionEventPrefix(events, nativeCut);
         let initial;
         if (capturedPrefix.seed.kind === 'derived') {
             initial = capturedPrefix.sessionId === subjectSessionId ? readGenesis(subjectSessionId)

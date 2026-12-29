@@ -12,7 +12,7 @@ import type {CanonicalChatEntry} from '../memory/memory-history.js'
 import {readTavernCanonicalChatChangesV1,readTavernSelectedMessageFactsV1} from './roleplay-tavern-chat-clock.js'
 import {createReaderVariablePrefix,readerVariableBase} from './roleplay-reader-variable-prefix.js'
 import type {ReaderVariableContribution} from './roleplay-reader-variable-prefix.js'
-import {sessionHistoryCut} from './session-history.js'
+import {sessionEventPrefix,sessionHistoryCut,sessionRecordPrefixSha256} from './session-history.js'
 import {openingIntentKey} from './roleplay-opening-selection.js'
 import type {OpeningSource} from './roleplay-opening-selection.js'
 import type {MvuSourceSnapshot} from './roleplay-mvu-source.js'
@@ -32,7 +32,6 @@ import {inputCompletionKey,isInheritedManagementReply,readInputCompletion,schema
 import {schemaRecordSha256} from './tavern-mvu-schema-data.js'
 import {inputSnapshotReferenceCurrent} from './roleplay-preparation.js'
 import {createRoleplayMvuSchemaJournal,freezeSchemaJournalData,schemaJournalFrontierSha256,schemaEpochExecution,schemaEpochAuthorIdentity,
-  schemaNativeCutSha256,
   isAuthorHostJournalReadyV5,schemaJournalServerTailSha256,schemaJournalHostFrontierSha256,
   isSchemaBrowserFacts} from './roleplay-mvu-schema-journal.js'
 import {executeRoleplayMvuBrowserHook,type PrepareRoleplayMvuBrowserHook} from './roleplay-mvu-browser-hook.js'
@@ -737,7 +736,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
   const all=(session:Session)=>deps.inputState.nativeHistory?.events<SessionEvent>(session)??session.snapshotEvents()
   const actualNative=(session:Session)=>deps.inputState.nativeHistory?.cut?.<SessionEvent>(session)??all(session)
   const actualNativeSha=(events:ReturnType<typeof actualNative>,cut=events.length)=>'prefixSha256' in events
-    ?events.prefixSha256(cut)!:schemaNativeCutSha256(events,cut,deps.inputState.nativeHistory?.prefixes)
+    ?events.prefixSha256(cut)!:sessionRecordPrefixSha256(events,cut)
   const messageOrdinaryEdits=createMessageEditOrdinaryReader({session:id=>deps.session(id),
     cut:session=>deps.inputState.nativeHistory?.cut?.<SessionEvent>(session)??sessionHistoryCut<SessionEvent>(session),
     hash:recordSha256,useProof:proof=>deps.inputState.useClosedDataProof(proof)})
@@ -1026,7 +1025,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     let resolver=createMvuScopeViewResolverV2({read})
     const loadedCut:SessionHistoryCut<SessionEvent>|undefined=loaded?{
       owner:Object.freeze({}),source:'loaded',length:loaded.length,at:seq=>loaded[seq],
-      prefixSha256:cut=>schemaNativeCutSha256(loaded,cut,deps.inputState.nativeHistory?.prefixes),
+      prefixSha256:cut=>sessionRecordPrefixSha256(loaded,cut),
       nativeInputPrefixSha256:()=>undefined,
       forEachRange(start,end,visit){for(let seq=start;seq<end;seq++)visit(loaded[seq]!,seq)},
       *range(start=0,end=loaded.length){for(let seq=start;seq<end;seq++)yield loaded[seq]!},materialize:()=>loaded}:undefined
@@ -1299,7 +1298,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       }
       const cached=scopePrefixes.get(prefix.prefixSha256)
       if(!cached||cached.nativePrefixSha256!==prefix.nativePrefixSha256
-        ||schemaNativeCutSha256(events,genesis.inheritedCut.nativeCut,deps.inputState.nativeHistory?.prefixes)
+        ||sessionRecordPrefixSha256(events,genesis.inheritedCut.nativeCut)
           !==cached.nativePrefixSha256) {
         fail('SCHEMA_SCOPE_PREFIX_UNPROVEN')
       }
@@ -1335,7 +1334,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       if(!cached||prefix.nativeCut!==cut||cached.ownerSessionId!==prefix.ownerSessionId
         ||cached.nativePrefixSha256!==prefix.nativePrefixSha256
         ||cached.nativePrefixSha256!==genesis.inheritedCut.nativePrefixSha256
-        ||schemaNativeCutSha256(events,cut,deps.inputState.nativeHistory?.prefixes)!==cached.nativePrefixSha256)return []
+        ||sessionRecordPrefixSha256(events,cut)!==cached.nativePrefixSha256)return []
       return cached.updates.filter(item=>item.canonical.seq<cut)
     }catch {return []}
   }
@@ -1374,7 +1373,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     if(!isOpeningVariantEvent(event)||!event.phases[0].executionCut)return
     const saved=event.plan.initialCut,marker='prefixSha256' in events?events.at(saved.nativeCut):events[saved.nativeCut],
       prefix='prefixSha256' in events?events.prefixSha256(saved.nativeCut)
-        :schemaNativeCutSha256(events,saved.nativeCut,deps.inputState.nativeHistory?.prefixes)
+        :sessionRecordPrefixSha256(events,saved.nativeCut)
     // The journal proves the real dispatch cut. Its one extra event must be
     // Native's resume boundary over the exact prefix frozen by the saved plan.
     if(marker?.type!=='session/end-seed'||Object.keys(marker.data).length!==0
@@ -1461,7 +1460,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       ||supersededBatches?.has(event.phases[0]!.association.batchId)
       ||event.plan.planSha256===reconcileOriginalPlanSha256
       ||typeof reconcileOriginalPlanSha256!=='string'&&reconcileOriginalPlanSha256?.has(event.plan.planSha256)
-      ?events.slice(0,event.frontier.nativeCut):events
+      ?sessionEventPrefix(events,event.frontier.nativeCut):events
   }
   function closedStoryFacts(sid:string,inheritedEventCount:number,events:readonly SessionEvent[],
     eventKey:string,event:ReturnType<typeof validateMvuSchemaStoryEvent>,frozen:boolean,
@@ -1708,9 +1707,9 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       const source=sources.owner(owner)
       if(originalEvent.encoding==='native-mvu-schema-player-event-v1') {
         return joinMvuSchemaPlayerCompletedEvent(source.branch,source.status,originalEvent,
-          events.slice(0,originalEvent.frontier.nativeCut))
+          sessionEventPrefix(events,originalEvent.frontier.nativeCut))
       }
-      return closedStoryFacts(owner,range.fromSeq,events.slice(0,originalEvent.frontier.nativeCut),
+      return closedStoryFacts(owner,range.fromSeq,sessionEventPrefix(events,originalEvent.frontier.nativeCut),
         originalEntries[index]!.event.key,originalEvent,true,source)
     })
     let base=selected.prefix.snapshot
@@ -2055,7 +2054,8 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
           origin=original.event;acceptedCut=receipt.lastCompletionSeq+1
         }else if(raw.encoding==='native-mvu-schema-player-event-v1') {
           event=validateMvuSchemaPlayerEvent(raw)
-          joinMvuSchemaPlayerCompletedEvent(prefixInputs.branch,prefixInputs.status,event,events.slice(0,event.frontier.nativeCut))
+          joinMvuSchemaPlayerCompletedEvent(prefixInputs.branch,prefixInputs.status,event,
+            sessionEventPrefix(events,event.frontier.nativeCut))
           acceptedCut=event.frontier.nativeCut
         }else if(raw.encoding==='native-mvu-schema-story-event-v2') {
           event=validateMvuSchemaStoryEvent(raw)
@@ -2644,7 +2644,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     fork?:{events:readonly SessionEvent[];close(read:()=>{history:History<SchemaJournalReady>;
       closedStories:ReadonlyMap<string,ClosedStoryFacts>}):History<SchemaJournalReady>}):History<SchemaJournalReady> {
     const sid=session.id,currentEvents=fork?.events??all(session),events=nativeCut===currentEvents.length
-      ?currentEvents:currentEvents.slice(0,nativeCut),sourceSha256=deps.sourceSha256(sid)
+      ?currentEvents:sessionEventPrefix(currentEvents,nativeCut),sourceSha256=deps.sourceSha256(sid)
     // An inherited revision base verifies its frozen Source lineage. Like the
     // derived genesis, that Source read belongs to this live consumer; a closed
     // numerical collector cannot retain a Source frame.
@@ -2917,14 +2917,14 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
           ||genesis.basisSha256!==prefix.seed.basisSha256||!isDeepStrictEqual(genesis.original,prefix.original)
           ||genesis.inheritedCut.nativeCut!==prefix.inheritedEventCount)return undefined
         const prior=genesis.inheritedReady??journal.validateFrozenReady(genesis.inheritedCut,
-          events.slice(0,prefix.inheritedEventCount))
+          sessionEventPrefix(events,prefix.inheritedEventCount))
         ready=journal.recoverFrozenReady(prefix.journal,events,prior,recut)
         if(ready.frozen.sessionId!==sid||ready.frozen.realmEpoch!==prefix.original.realmEpoch)return undefined
         resolvedSeed=recoveredPrefixes.get(prior)?.resolvedEdits
         lastTaskResultSeed=recoveredPrefixes.get(prior)?.lastTaskResultCanonicalSeq
         lastSettledStorySeed=recoveredPrefixes.get(prior)?.lastSettledStoryCanonicalSeq
         authorizationSeed=recoveredPrefixes.get(prior)?.userEditAuthorizations
-        checkedOriginal=derivedOriginal(genesis.original,prior,events.slice(0,prefix.inheritedEventCount))
+        checkedOriginal=derivedOriginal(genesis.original,prior,sessionEventPrefix(events,prefix.inheritedEventCount))
         ordinal=prior.steps.length
         initial=snapshot({...genesis.snapshot,sourceSha256:prefix.sourceSha256})
         scopeSeed=scopesForDerived(genesis,events,subjectSessionId)
@@ -3363,7 +3363,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     const session=deps.session(sid)
     if(!session)fail('SCHEMA_SESSION_INACTIVE')
     const readContext=prefixInputs.createReadContext(sid),
-      revisionBases=prepareRevisionBases(sid,all(session).slice(0,nativeCut),undefined,sid,readContext,session)
+      revisionBases=prepareRevisionBases(sid,sessionEventPrefix(all(session),nativeCut),undefined,sid,readContext,session)
     const captured=prefixInputs.captureComputed(sid,()=>{
       const selected=captureForkPrefix(sid,nativeCut,revisionBases)
       retainOpeningVariants(selected.prefix)
@@ -3418,7 +3418,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       ||selector.nativeCut<1||selector.nativeCut>all(session).length)fail('SCHEMA_SESSION_INACTIVE')
     // Select the pinned original realm explicitly. A read-only cut must not
     // borrow today's active pointer, current numerical head or later material.
-    const prefix=all(session).slice(0,selector.nativeCut)
+    const prefix=sessionEventPrefix(all(session),selector.nativeCut)
     const revisionBases=prepareRevisionBases(session.id,prefix)
     const sid=session.id,activation=activationFor(sid,prefix),
       derivedRequired=!activation&&needsDerivedGenesis(session)
@@ -4053,7 +4053,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     const originals=selectedOriginals.map(({event})=>{
       if(event.encoding==='native-mvu-schema-player-event-v1') {
         const source=sources.owner(event.sessionId)
-        joinMvuSchemaPlayerCompletedEvent(source.branch,source.status,event,events.slice(0,event.frontier.nativeCut))
+        joinMvuSchemaPlayerCompletedEvent(source.branch,source.status,event,sessionEventPrefix(events,event.frontier.nativeCut))
       }
       return event
     })
@@ -4880,7 +4880,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
       materialSha256:view.frame.materialSha256,numericalSnapshotSha256:view.history.snapshot.stateSnapshotSha256,
       nativeCut:length,
       nativePrefixSha256:cut?.prefixSha256(length)
-        ??schemaNativeCutSha256(raw(),length,deps.inputState.nativeHistory?.prefixes)})
+        ??sessionRecordPrefixSha256(raw(),length)})
     const frame=buildSchemaScopeReadFrame(source,recordSha256(basis),schemaOriginalCompilationInput(view.history.original).scripts,
       facts.chat,canonical?schemaScopeCanonicalMessages(canonical,source,seq=>scopeOwnerForSeq(facts,seq),facts.messages)
         :schemaScopeVisibleMessages(raw(),deps.projectPrefix,source,
@@ -5317,7 +5317,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     const source=schemaScopeSource(frame.snapshot)
     const basis={sessionId:sid,sourceSnapshotSha256:frame.snapshotSha256,materialSha256:frame.materialSha256,
       numericalSnapshotSha256:snapshot.stateSnapshotSha256,nativeCut:events.length,
-      nativePrefixSha256:schemaNativeCutSha256(events,events.length,deps.inputState.nativeHistory?.prefixes)}
+      nativePrefixSha256:sessionRecordPrefixSha256(events,events.length)}
     // Author chat coordinates retain archived stories. The canonical history
     // owner expands proven window checkpoints and applies selected message
     // versions; a model-window cut does not retire the completed opening.

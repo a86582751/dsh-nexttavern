@@ -22,9 +22,12 @@ const cancelled = (cause) => ({ kind: 'cancelled', diagnostics: [{ code: 'SCHEMA
         ...cause?.diagnostics.filter(item => item.code !== 'SCHEMA_CANCELLED') ?? []] });
 const evaluationBytes = MVU_SCHEMA_BOUNDS.inputBytes + MVU_SCHEMA_BOUNDS.outputBytes + 4096;
 const phaseRecordBytes = MVU_SCHEMA_BOUNDS.inputBytes + MVU_SCHEMA_BOUNDS.outputBytes + 4096;
-// Recovery is one bounded historical operation, separate from each original
-// phase's VM/parent budgets and from the lifetime of a parked Story realm.
+// One deadline covers parsing, replay and the first live phase. A long
+// branch can contain hundreds of independent closure changes. Allow 100 ms
+// per historical record, at most 45 s extra, without renewing on each ACK.
+// Guest CPU, job, parent phase and cancellation budgets are independent.
 const coldReplayDeadlineMs = 15000;
+const coldHistoryAllowanceMs = (steps) => Math.min(45000, steps * 100);
 const evaluationBounds = { nodes: MVU_SCHEMA_BOUNDS.evaluationNodes, depth: MVU_SCHEMA_BOUNDS.evaluationDepth };
 const hash = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const identifier = (value) => typeof value === 'string' && value.length > 0 && value.length <= 256;
@@ -359,7 +362,10 @@ function traceInputData(program, input, deadline, ownedParts, budget) {
     const loadAnchorSha256 = schemaRecordSha256({ programSha256: program.programSha256, realmEpoch: value.realmEpoch, loadFrame: load });
     let previous = loadAnchorSha256;
     const prefix = [];
-    for (const [index, raw] of schemaSequenceItemsV4(parts.fields.prefix).entries()) {
+    const history = schemaSequenceItemsV4(parts.fields.prefix);
+    if (deadline !== undefined)
+        deadline += coldHistoryAllowanceMs(history.length);
+    for (const [index, raw] of history.entries()) {
         if (deadline !== undefined && performance.now() >= deadline)
             throw Error('SCHEMA_COLD_REPLAY_TIMEOUT');
         const row = splitSchemaEnvelopeV4(raw, ['frame', 'output'], 4096);
@@ -385,7 +391,7 @@ function traceInputData(program, input, deadline, ownedParts, budget) {
     if (!references && value.requestedStep.frame.input.encoding === 'native-mvu-author-schema-phase-input-v4-scope-ref-v2') {
         throw Error('SCHEMA_TRACE_INPUT_INVALID');
     }
-    return { input: value, loadAnchorSha256, budget };
+    return { input: value, loadAnchorSha256, budget, deadline: deadline ?? Infinity };
 }
 export function validateSchemaTraceInputV4(program, input) {
     return traceInputData(program, input).input;
@@ -659,7 +665,7 @@ export function createMvuSchemaRunnerV4(deps) {
             const body = { schemaVersion: 4, encoding: 'native-mvu-author-schema-trace-evaluation-v4',
                 programSha256: frozenProgram.programSha256, runner: identity, input: frozenInput, inputSha256: schemaRecordSha256(frozenInput), records };
             const evaluation = { ...body, evaluationSha256: schemaRecordSha256(body) };
-            if (performance.now() >= deadline)
+            if (performance.now() >= parsed.deadline)
                 return unavailable('SCHEMA_COLD_REPLAY_TIMEOUT');
             return { kind: 'evaluated-trace', evaluation };
         }
@@ -803,7 +809,7 @@ export function createMvuSchemaRunnerV4(deps) {
             return unavailable(safeCode(error instanceof Error ? error.message : undefined, 'SCHEMA_TRACE_INPUT_INVALID'));
         }
         return startLiveRun(program, { realmEpoch: parsed.input.realmEpoch, loadFrame: parsed.input.loadFrame, prefix: parsed.input.prefix,
-            requestedStep: parsed.input.requestedStep, loadAnchorSha256: parsed.loadAnchorSha256 }, signal, hot, deadline, closeAfterFirst, scopeBinding);
+            requestedStep: parsed.input.requestedStep, loadAnchorSha256: parsed.loadAnchorSha256 }, signal, hot, parsed.deadline, closeAfterFirst, scopeBinding);
     }
     async function openTrial(program, input, signal, scopeBinding) {
         const blocked = preflight(signal);
@@ -1238,7 +1244,7 @@ export function createMvuSchemaRunnerV4(deps) {
             const parts = splitSchemaEnvelopeV4(evaluation, ['input', 'records'], 4096);
             const parsed = traceInputData(program, parts.fields.input, deadline), input = parsed.input;
             const records = schemaSequenceItemsV4(parts.fields.records).map(record => {
-                if (performance.now() >= deadline)
+                if (performance.now() >= parsed.deadline)
                     throw Error('SCHEMA_COLD_REPLAY_TIMEOUT');
                 const row = splitSchemaEnvelopeV4(record, ['output'], 4096);
                 return { ...row.header, output: validateSchemaGuestOutputForParsedProgramV4(row.fields.output, program) };

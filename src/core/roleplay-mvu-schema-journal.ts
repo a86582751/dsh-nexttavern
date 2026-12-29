@@ -5,8 +5,9 @@ import {types} from 'node:util'
 import {recordSha256,stableJson} from './roleplay-data.js'
 import {AUTHOR_NATIVE_MVU_HOOK_EVENTS} from './author-native-mvu-hook-types.js'
 import type {SessionHistoryReader,SessionHistoryCut} from './session-history.js'
-import {cloneSchemaDescriptorEnvelopeV4,cloneSchemaValues,schemaDescriptorEnvelopeSequenceClonerV4,schemaRecordSha256}
+import {cloneSchemaDescriptorEnvelopeV4,cloneSchemaValues,sameSchemaMaterial,schemaDescriptorEnvelopeSequenceClonerV4,schemaRecordSha256}
   from './tavern-mvu-schema-data.js'
+export {sameSchemaMaterial}
 import {validateSchemaProgramV4} from './tavern-mvu-schema-program-v4.js'
 import {validateCombinedAuthorProgram} from './tavern-author-combined-data.mjs'
 import type {AuthorHostEpochV5,AuthorHostDispatchV5,AuthorHostCompletionV5,AuthorHostUnavailableV5,
@@ -27,7 +28,6 @@ import type {mvuSchemaMarkers,MvuSchemaEffectivePair,MvuSchemaEffectiveRevision,
   from 'dsh-nexttavern-session-format/mvu-schema-marker'
 import type {SessionEvent} from 'dsh-nexttavern-native-session'
 import type {MvuSchemaRunnerIdentity} from './tavern-mvu-schema-types.js'
-import type {MvuJsonValue} from './tavern-mvu-initvar.js'
 import type {MvuSchemaRealmLoadFrameV4,MvuSchemaTraceFrameV4,MvuSchemaTraceEvaluationStepV4,
   MvuSchemaEvaluationInputV4,MvuSchemaGuestOutputV4,MvuSchemaOwnedPrefixV4,MvuSchemaTraceStepRecordV4}
   from './tavern-mvu-schema-types-v4.js'
@@ -62,16 +62,16 @@ interface EpochBody extends Header {
 export type SchemaServerEpochRecordV4=EpochBody&{
   encoding:'native-mvu-schema-epoch-v4';loadFrame:MvuSchemaRealmLoadFrameV4;program:MvuSchemaProgramV4}
 export type SchemaEpochRecord=SchemaServerEpochRecordV4|AuthorHostEpochV5
-// The epoch reference and material digest already belong to the dispatch.
+// The dispatch already binds its epoch, preceding server tail and material digest.
 // Only the persisted frame can omit the document. The runner and receipts
 // always use the original ABI frame, including its material.
-type EpochFrameV1=Omit<MvuSchemaTraceFrameV4,'material'>&{
+type ReferencedFrameV1=Omit<MvuSchemaTraceFrameV4,'material'>&{
   schemaVersion:1
-  encoding:'native-mvu-schema-epoch-frame-v1'
+  encoding:'native-mvu-schema-epoch-frame-v1'|'native-mvu-schema-previous-frame-v1'
 }
 export interface SchemaJournalRequest {
   eventId:string
-  frame:MvuSchemaTraceFrameV4|EpochFrameV1
+  frame:MvuSchemaTraceFrameV4|ReferencedFrameV1
 }
 interface DispatchBody extends Header {
   batchId:string
@@ -385,22 +385,16 @@ function loadFrame(value:SchemaRealmLoadFrame,scopeRef=false):void {
     if(ref.sourceNativeCutSha256!==value.sourceNativeCutSha256)fail('SCHEMA_SCOPE_BINDING_INVALID')
   }else scopeBinding(value.scopeReadFrame,value.ownerSessionId,value.sourceNativeCutSha256)
 }
-// A stable hash sorts object keys. Author scripts can observe key order,
-// including within arrays. Already shared immutable subtrees cost one identity
-// comparison. A different document must remain inline in this dispatch.
-export function sameSchemaMaterial(left:MvuJsonValue,right:MvuJsonValue):boolean {
-  if(left===right)return true
-  if(!left||!right||typeof left!=='object'||typeof right!=='object')return false
-  if(Array.isArray(left))return Array.isArray(right)&&left.length===right.length
-    &&left.every((item,index)=>sameSchemaMaterial(item,right[index]!))
-  if(Array.isArray(right))return false
-  const keys=Object.keys(left),other=Object.keys(right)
-  return keys.length===other.length&&keys.every((key,i)=>key===other[i]&&sameSchemaMaterial(left[key]!,right[key]!))
-}
-export function schemaJournalRequest(step:SchemaTraceRequestedStep,load:SchemaRealmLoadFrame):SchemaJournalRequest {
+export function schemaJournalRequest(step:SchemaTraceRequestedStep,load:SchemaRealmLoadFrame,
+  previous?:SchemaJournalStepFacts):SchemaJournalRequest {
   const {material,...frame}=step.frame
-  if(!sameSchemaMaterial(material,load.material))return step
-  return {eventId:step.eventId,frame:{schemaVersion:1,encoding:'native-mvu-schema-epoch-frame-v1',...frame}}
+  if(sameSchemaMaterial(material,load.material)) {
+    return {eventId:step.eventId,frame:{schemaVersion:1,encoding:'native-mvu-schema-epoch-frame-v1',...frame}}
+  }
+  const prior=previous?.step.frame
+  if(!prior||prior.ownerSessionId!==frame.ownerSessionId||prior.material===load.material
+    ||!sameSchemaMaterial(material,prior.material))return step
+  return {eventId:step.eventId,frame:{schemaVersion:1,encoding:'native-mvu-schema-previous-frame-v1',...frame}}
 }
 function requested(value:SchemaJournalRequest,scopeRef=false):void {
   exact(value,['eventId','frame'])
@@ -409,7 +403,8 @@ function requested(value:SchemaJournalRequest,scopeRef=false):void {
   if('material' in frame)exact(frame,['ownerSessionId','sourceNativeCutSha256','material','input'])
   else {
     exact(frame,['schemaVersion','encoding','ownerSessionId','sourceNativeCutSha256','input'])
-    if(frame.schemaVersion!==1||frame.encoding!=='native-mvu-schema-epoch-frame-v1')fail('SCHEMA_STEP_INVALID')
+    if(frame.schemaVersion!==1||(frame.encoding!=='native-mvu-schema-epoch-frame-v1'
+      &&frame.encoding!=='native-mvu-schema-previous-frame-v1'))fail('SCHEMA_STEP_INVALID')
   }
   if(!id(frame.ownerSessionId)||!hash(frame.sourceNativeCutSha256))fail('SCHEMA_STEP_INVALID')
   const input=frame.input
@@ -725,6 +720,7 @@ interface JournalJoin {
   ordinal:number
   executionOffset?:number
   tail:string
+  previousServer?:SchemaJournalStepFacts
 }
 export type SchemaJournalScopeReferences=(program:MvuExecutableProgramV4,ref:MvuScopeReadRefV2,
   binding:{realmEpoch:string;ownerSessionId:string;sourceNativeCutSha256:string;sourceSnapshotSha256:string},load:boolean)=>void
@@ -769,11 +765,18 @@ function joinBrowserCompletion(event:MvuSchemaEffectivePair['completion'],row:Sc
   return Object.freeze({...pending,completion:row,completionRef:reference(row),
     completionMarker:{seq:event.seq,sha256:recordSha256(event)}})
 }
-function dispatchFrame(dispatch:SchemaDispatchRecord,load:SchemaRealmLoadFrame):MvuSchemaTraceFrameV4 {
+function dispatchFrame(dispatch:SchemaDispatchRecord,load:SchemaRealmLoadFrame,
+  previous?:SchemaJournalStepFacts):MvuSchemaTraceFrameV4 {
   const frame=dispatch.requestedStep.frame
   if('material' in frame)return frame
-  const {material}=load
-  if(schemaRecordSha256(material)!==dispatch.sourceNativeCut.materialSha256)fail('SCHEMA_DISPATCH_INVALID')
+  let material=load.material
+  if(frame.encoding==='native-mvu-schema-previous-frame-v1') {
+    // joinDispatch already bound previousTailSha256 to the last completed server
+    // step. Browser hooks never advance that tail, and a baseline has no local pair.
+    if(!previous||previous.step.frame.ownerSessionId!==frame.ownerSessionId
+      ||previous.dispatch.sourceNativeCut.materialSha256!==dispatch.sourceNativeCut.materialSha256)fail('SCHEMA_DISPATCH_INVALID')
+    material=previous.step.frame.material
+  }else if(schemaRecordSha256(material)!==dispatch.sourceNativeCut.materialSha256)fail('SCHEMA_DISPATCH_INVALID')
   const {ownerSessionId,sourceNativeCutSha256,input}=frame
   return Object.freeze({ownerSessionId,sourceNativeCutSha256,material,input})
 }
@@ -806,7 +809,7 @@ function joinDispatch(event:MvuSchemaEffectivePair['dispatch'],row:SchemaJournal
       {...row.requestedStep.frame,realmEpoch:row.realmEpoch,sourceSnapshotSha256:row.sourceNativeCut.sourceSnapshotSha256},readScopeReferences)
   }
   return {dispatch:row,dispatchRef:reference(row),dispatchMarker:{seq:event.seq,sha256:recordSha256(event)},
-    frame:dispatchFrame(row,execution.loadFrame)}
+    frame:dispatchFrame(row,execution.loadFrame,context.previousServer)}
 }
 function joinCompletion(event:MvuSchemaEffectivePair['completion'],row:SchemaJournalRecord|undefined,
   pending:PendingJournalPair|undefined,context:JournalJoin,recordOwner?:SchemaJournalRecordOwner,
@@ -938,7 +941,8 @@ function captured(markers:typeof mvuSchemaMarkers,sessionId:string,realmEpoch:st
           pendingBrowser=joinBrowserDispatch(event,row,{epoch,epochRef,ordinal:steps.length+1,tail},nativePrefixes.get(event.seq))
           selected.add(key);continue
         }
-        pending=joinDispatch(event,row,{epoch,epochRef,ordinal:steps.length+1,executionOffset:executionBaseline?.length,tail},nativePrefixes.get(event.seq),
+        pending=joinDispatch(event,row,{epoch,epochRef,ordinal:steps.length+1,
+          executionOffset:executionBaseline?.length,tail,previousServer:steps.at(-1)},nativePrefixes.get(event.seq),
           !!row&&isDispatch(row)&&(seenEvents.has(row.requestedStep.eventId)||!!executionBaseline?.hasEvent(row.requestedStep.eventId)),!!row&&inheritedDispatches.has(row as SchemaDispatchRecord),
           readScopeReferences)
         seenEvents.add(pending.dispatch.requestedStep.eventId);selected.add(key)
@@ -1400,7 +1404,8 @@ export function createRoleplayMvuSchemaJournal(deps:{table:SchemaJournalTable;ma
           const epoch=previous?(previous.use(),realm.epoch):realm.epochFact.use()
           realm.selection?.use()
           const row=realmRow(realm,dispatchKey),inheritedStep=realm.inherited?.steps[ordinal-1],
-            context={epoch,epochRef:realm.epochRef,ordinal,executionOffset:realm.executionBaseline?.length,tail},
+            context={epoch,epochRef:realm.epochRef,ordinal,executionOffset:realm.executionBaseline?.length,tail,
+              previousServer:realm.steps.at(-1)},
             inheritedPair=inheritedStep?.dispatch.recordSha256===pair.dispatch.data.dispatchRecordSha256
               &&inheritedStep?.completion.recordSha256===pair.completion.data.completionRecordSha256?inheritedStep:undefined,
             browser=row&&isSchemaBrowserDispatch(row)?joinBrowserDispatch(pair.dispatch,row,context,cut.prefixSha256(pair.dispatch.seq)):undefined
@@ -1433,7 +1438,7 @@ export function createRoleplayMvuSchemaJournal(deps:{table:SchemaJournalTable;ma
         fail('SCHEMA_NATIVE_PAIR_PENDING')
       }
       joinDispatch(event,row,{epoch:realm.epoch,epochRef:realm.epochRef,ordinal:realm.steps.length+1,
-        executionOffset:realm.executionBaseline?.length,tail:realm.tail},cut.prefixSha256(event.seq),
+        executionOffset:realm.executionBaseline?.length,tail:realm.tail,previousServer:realm.steps.at(-1)},cut.prefixSha256(event.seq),
         !!row&&isDispatch(row)&&(realm.events.has(row.requestedStep.eventId)||!!realm.executionBaseline?.hasEvent(row.requestedStep.eventId)),false,realm.scope.readScopeReferences)
       fail('SCHEMA_NATIVE_PAIR_PENDING')
     }

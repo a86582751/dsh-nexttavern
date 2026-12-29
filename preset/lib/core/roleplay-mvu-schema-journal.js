@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { types } from 'node:util';
 import { recordSha256, stableJson } from './roleplay-data.js';
 import { AUTHOR_NATIVE_MVU_HOOK_EVENTS } from './author-native-mvu-hook-types.js';
-import { cloneSchemaDescriptorEnvelopeV4, cloneSchemaValues, schemaDescriptorEnvelopeSequenceClonerV4, schemaRecordSha256 } from './tavern-mvu-schema-data.js';
+import { cloneSchemaDescriptorEnvelopeV4, cloneSchemaValues, sameSchemaMaterial, schemaDescriptorEnvelopeSequenceClonerV4, schemaRecordSha256 } from './tavern-mvu-schema-data.js';
+export { sameSchemaMaterial };
 import { validateSchemaProgramV4 } from './tavern-mvu-schema-program-v4.js';
 import { validateCombinedAuthorProgram } from './tavern-author-combined-data.mjs';
 import { MVU_SCHEMA_BOUNDS } from './tavern-mvu-schema-types.js';
@@ -205,27 +206,16 @@ function loadFrame(value, scopeRef = false) {
     else
         scopeBinding(value.scopeReadFrame, value.ownerSessionId, value.sourceNativeCutSha256);
 }
-// A stable hash sorts object keys. Author scripts can observe key order,
-// including within arrays. Already shared immutable subtrees cost one identity
-// comparison. A different document must remain inline in this dispatch.
-export function sameSchemaMaterial(left, right) {
-    if (left === right)
-        return true;
-    if (!left || !right || typeof left !== 'object' || typeof right !== 'object')
-        return false;
-    if (Array.isArray(left))
-        return Array.isArray(right) && left.length === right.length
-            && left.every((item, index) => sameSchemaMaterial(item, right[index]));
-    if (Array.isArray(right))
-        return false;
-    const keys = Object.keys(left), other = Object.keys(right);
-    return keys.length === other.length && keys.every((key, i) => key === other[i] && sameSchemaMaterial(left[key], right[key]));
-}
-export function schemaJournalRequest(step, load) {
+export function schemaJournalRequest(step, load, previous) {
     const { material, ...frame } = step.frame;
-    if (!sameSchemaMaterial(material, load.material))
+    if (sameSchemaMaterial(material, load.material)) {
+        return { eventId: step.eventId, frame: { schemaVersion: 1, encoding: 'native-mvu-schema-epoch-frame-v1', ...frame } };
+    }
+    const prior = previous?.step.frame;
+    if (!prior || prior.ownerSessionId !== frame.ownerSessionId || prior.material === load.material
+        || !sameSchemaMaterial(material, prior.material))
         return step;
-    return { eventId: step.eventId, frame: { schemaVersion: 1, encoding: 'native-mvu-schema-epoch-frame-v1', ...frame } };
+    return { eventId: step.eventId, frame: { schemaVersion: 1, encoding: 'native-mvu-schema-previous-frame-v1', ...frame } };
 }
 function requested(value, scopeRef = false) {
     exact(value, ['eventId', 'frame']);
@@ -236,7 +226,8 @@ function requested(value, scopeRef = false) {
         exact(frame, ['ownerSessionId', 'sourceNativeCutSha256', 'material', 'input']);
     else {
         exact(frame, ['schemaVersion', 'encoding', 'ownerSessionId', 'sourceNativeCutSha256', 'input']);
-        if (frame.schemaVersion !== 1 || frame.encoding !== 'native-mvu-schema-epoch-frame-v1')
+        if (frame.schemaVersion !== 1 || (frame.encoding !== 'native-mvu-schema-epoch-frame-v1'
+            && frame.encoding !== 'native-mvu-schema-previous-frame-v1'))
             fail('SCHEMA_STEP_INVALID');
     }
     if (!id(frame.ownerSessionId) || !hash(frame.sourceNativeCutSha256))
@@ -667,12 +658,20 @@ function joinBrowserCompletion(event, row, pending, tail) {
     return Object.freeze({ ...pending, completion: row, completionRef: reference(row),
         completionMarker: { seq: event.seq, sha256: recordSha256(event) } });
 }
-function dispatchFrame(dispatch, load) {
+function dispatchFrame(dispatch, load, previous) {
     const frame = dispatch.requestedStep.frame;
     if ('material' in frame)
         return frame;
-    const { material } = load;
-    if (schemaRecordSha256(material) !== dispatch.sourceNativeCut.materialSha256)
+    let material = load.material;
+    if (frame.encoding === 'native-mvu-schema-previous-frame-v1') {
+        // joinDispatch already bound previousTailSha256 to the last completed server
+        // step. Browser hooks never advance that tail, and a baseline has no local pair.
+        if (!previous || previous.step.frame.ownerSessionId !== frame.ownerSessionId
+            || previous.dispatch.sourceNativeCut.materialSha256 !== dispatch.sourceNativeCut.materialSha256)
+            fail('SCHEMA_DISPATCH_INVALID');
+        material = previous.step.frame.material;
+    }
+    else if (schemaRecordSha256(material) !== dispatch.sourceNativeCut.materialSha256)
         fail('SCHEMA_DISPATCH_INVALID');
     const { ownerSessionId, sourceNativeCutSha256, input } = frame;
     return Object.freeze({ ownerSessionId, sourceNativeCutSha256, material, input });
@@ -709,7 +708,7 @@ function joinDispatch(event, row, context, nativePrefix, seenEvent, inherited = 
             scopeProgram(epoch.program.serverProgram, row.requestedStep.frame.input, { ...row.requestedStep.frame, realmEpoch: row.realmEpoch, sourceSnapshotSha256: row.sourceNativeCut.sourceSnapshotSha256 }, readScopeReferences);
     }
     return { dispatch: row, dispatchRef: reference(row), dispatchMarker: { seq: event.seq, sha256: recordSha256(event) },
-        frame: dispatchFrame(row, execution.loadFrame) };
+        frame: dispatchFrame(row, execution.loadFrame, context.previousServer) };
 }
 function joinCompletion(event, row, pending, context, recordOwner, inheritedStep) {
     if (!pending || !row || !isCompletion(row))
@@ -852,7 +851,8 @@ function captured(markers, sessionId, realmEpoch, events, input, historical = fa
                     selected.add(key);
                     continue;
                 }
-                pending = joinDispatch(event, row, { epoch, epochRef, ordinal: steps.length + 1, executionOffset: executionBaseline?.length, tail }, nativePrefixes.get(event.seq), !!row && isDispatch(row) && (seenEvents.has(row.requestedStep.eventId) || !!executionBaseline?.hasEvent(row.requestedStep.eventId)), !!row && inheritedDispatches.has(row), readScopeReferences);
+                pending = joinDispatch(event, row, { epoch, epochRef, ordinal: steps.length + 1,
+                    executionOffset: executionBaseline?.length, tail, previousServer: steps.at(-1) }, nativePrefixes.get(event.seq), !!row && isDispatch(row) && (seenEvents.has(row.requestedStep.eventId) || !!executionBaseline?.hasEvent(row.requestedStep.eventId)), !!row && inheritedDispatches.has(row), readScopeReferences);
                 seenEvents.add(pending.dispatch.requestedStep.eventId);
                 selected.add(key);
             }
@@ -1263,7 +1263,8 @@ export function createRoleplayMvuSchemaJournal(deps) {
                 fact = keepFact(realm, deps.live.captureClosedData(sessionId, () => {
                     const epoch = previous ? (previous.use(), realm.epoch) : realm.epochFact.use();
                     realm.selection?.use();
-                    const row = realmRow(realm, dispatchKey), inheritedStep = realm.inherited?.steps[ordinal - 1], context = { epoch, epochRef: realm.epochRef, ordinal, executionOffset: realm.executionBaseline?.length, tail }, inheritedPair = inheritedStep?.dispatch.recordSha256 === pair.dispatch.data.dispatchRecordSha256
+                    const row = realmRow(realm, dispatchKey), inheritedStep = realm.inherited?.steps[ordinal - 1], context = { epoch, epochRef: realm.epochRef, ordinal, executionOffset: realm.executionBaseline?.length, tail,
+                        previousServer: realm.steps.at(-1) }, inheritedPair = inheritedStep?.dispatch.recordSha256 === pair.dispatch.data.dispatchRecordSha256
                         && inheritedStep?.completion.recordSha256 === pair.completion.data.completionRecordSha256 ? inheritedStep : undefined, browser = row && isSchemaBrowserDispatch(row) ? joinBrowserDispatch(pair.dispatch, row, context, cut.prefixSha256(pair.dispatch.seq)) : undefined;
                     if (browser)
                         return joinBrowserCompletion(pair.completion, realmRow(realm, completionKey), browser, tail);
@@ -1297,7 +1298,7 @@ export function createRoleplayMvuSchemaJournal(deps) {
                 fail('SCHEMA_NATIVE_PAIR_PENDING');
             }
             joinDispatch(event, row, { epoch: realm.epoch, epochRef: realm.epochRef, ordinal: realm.steps.length + 1,
-                executionOffset: realm.executionBaseline?.length, tail: realm.tail }, cut.prefixSha256(event.seq), !!row && isDispatch(row) && (realm.events.has(row.requestedStep.eventId) || !!realm.executionBaseline?.hasEvent(row.requestedStep.eventId)), false, realm.scope.readScopeReferences);
+                executionOffset: realm.executionBaseline?.length, tail: realm.tail, previousServer: realm.steps.at(-1) }, cut.prefixSha256(event.seq), !!row && isDispatch(row) && (realm.events.has(row.requestedStep.eventId) || !!realm.executionBaseline?.hasEvent(row.requestedStep.eventId)), false, realm.scope.readScopeReferences);
             fail('SCHEMA_NATIVE_PAIR_PENDING');
         }
         for (const row of realm.pending.values())

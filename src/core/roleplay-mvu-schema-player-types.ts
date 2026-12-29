@@ -19,7 +19,7 @@ import {freezeMvuSchemaStoryData,sealMvuSchemaStoryFact,validateMvuSchemaNumeric
 import {assertMvuPlayerEditEvent,assertMvuPlayerMarkerBoundary,MVU_PLAYER_EDIT_EVENT}
   from 'dsh-nexttavern-session-format/mvu-player-marker'
 import type {SessionEvent} from 'dsh-nexttavern-native-session'
-import type {SessionHistoryCut} from './session-history.js'
+import {sessionRecordPrefixSha256,type SessionHistoryCut} from './session-history.js'
 
 type PlayerNativeHistory=readonly SessionEvent[]|SessionHistoryCut<SessionEvent>
 interface PlayerNativeIndex {
@@ -573,7 +573,7 @@ export function readMvuSchemaPlayerPlanFacts(branch:{get(key:string):unknown},_s
   const plan=validateMvuSchemaPlayerPlan(branch.get(mvuSchemaPlayerPlanKey(sid,opid)) as MvuSchemaPlayerPlanV1)
   if(!same(plan.operation,operation)||!same(plan.marker,{seq:actualMarker.seq,sha256:recordSha256(actualMarker)})
     ||plan.initialCut.nativeCut>actualEvents.length
-    ||plan.initialCut.nativePrefixSha256!==(Array.isArray(actualEvents)?recordSha256(actualEvents.slice(0,plan.initialCut.nativeCut))
+    ||plan.initialCut.nativePrefixSha256!==(Array.isArray(actualEvents)?sessionRecordPrefixSha256(actualEvents,plan.initialCut.nativeCut)
       :(actualEvents as SessionHistoryCut<SessionEvent>).prefixSha256(plan.initialCut.nativeCut)))fail()
   // This entire Domain read is synchronous. Reuse its parsed operation and
   // plan after the Native join; no writer has run between these facts.

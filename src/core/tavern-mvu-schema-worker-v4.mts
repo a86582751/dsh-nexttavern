@@ -168,13 +168,13 @@ function bindAuthorScope(javascript:string,filename:string,moduleName:string):st
 // This prelude runs before trusted libraries as well as author code. Date's
 // original constructor remains only in this closure, including through the
 // prototype; no guest path exposes real time or the old Math.random function.
-const DETERMINISM=String.raw`(wire=>{
-  const parse=JSON.parse,OriginalDate=Date,construct=Reflect.construct,imul=Math.imul;
+const DETERMINISM=String.raw`((initialClock,initialSeed)=>{
+  const OriginalDate=Date,construct=Reflect.construct,imul=Math.imul;
   const char=String.prototype.charCodeAt,apply=Reflect.apply;
   let clock,seed;
-  function frame(wire){const input=parse(wire);clock=input.clockEpochMs;seed=2166136261;
-    for(let index=0;index<input.randomSeed.length;index++)seed=imul(seed^apply(char,input.randomSeed,[index]),16777619)>>>0;}
-  frame(wire);
+  function frame(time,randomSeed){clock=time;seed=2166136261;
+    for(let index=0;index<randomSeed.length;index++)seed=imul(seed^apply(char,randomSeed,[index]),16777619)>>>0;}
+  frame(initialClock,initialSeed);
   function FixedDate(...args){const value=construct(OriginalDate,args.length?args:[clock]);
     return new.target?value:value.toString();}
   FixedDate.prototype=OriginalDate.prototype;
@@ -221,11 +221,20 @@ const BOOTSTRAP=String.raw`((wire,materialWire,libraryWire,scriptWire,planWire,m
     else if(point>=55296&&point<=56319&&index+1<text.length){
       const next=apply(char,text,[index+1]);if(next>=56320&&next<=57343){bytes+=4;index++;}else bytes+=3;
     }else bytes+=3;}return bytes;}
-  function encode(value,maxBytes=2097152,maxDepth=64,maxNodes=64000){
-    let nodes=0,bytes=0;const ancestors=[];
-    const append=text=>{bytes+=utf8(text);if(bytes>maxBytes)fail('SCHEMA_OUTPUT_LIMIT');return text;};
+  const checkSize=(text,limit)=>{
+    // One UTF-16 code unit needs at most three UTF-8 bytes. Only near the
+    // byte limit does the exact count require looking at individual chars.
+    if(text.length*3>limit&&utf8(text)>limit)fail('SCHEMA_OUTPUT_LIMIT');
+  };
+  function requireValues(value){
+    if(!value||typeof value!=='object'||array(value))fail('SCHEMA_ROOT_OBJECT_REQUIRED');
+  }
+  function encode(value,maxBytes=2097152,maxDepth=64,maxNodes=64000,accepted=false){
+    let nodes=0,units=0,depthLimit=maxDepth,nodeLimit=maxNodes,unitLimit=maxBytes;
+    const ancestors=[];
+    const append=text=>{units+=text.length;if(units>unitLimit)fail('SCHEMA_OUTPUT_LIMIT');return text;};
     function visit(item,depth){
-      if(++nodes>maxNodes||depth>maxDepth)fail('SCHEMA_OUTPUT_LIMIT');
+      if(++nodes>nodeLimit||depth>depthLimit)fail('SCHEMA_OUTPUT_LIMIT');
       if(item===null)return append('null');
       if(typeof item==='boolean')return append(item?'true':'false');
       if(typeof item==='number'){
@@ -249,14 +258,28 @@ const BOOTSTRAP=String.raw`((wire,materialWire,libraryWire,scriptWire,planWire,m
         const name=names[index],field=fields[name];
         if(name==='__proto__'||name==='constructor'||name==='prototype'||!field.enumerable||!own(field,'value')) {
           fail('SCHEMA_OUTPUT_DATA_INVALID');}
-        if(index)result+=append(',');result+=append(Jstring(name))+append(':')+visit(field.value,depth+1);}
+        if(index)result+=append(',');result+=append(Jstring(name))+append(':');
+        if(accepted&&depth===0&&name==='values'){
+          // The nested numerical document has its own budget, including its
+          // root. Charge it during the output walk, without parsing a copy.
+          requireValues(field.value);
+          nodeLimit=nodes+32000;depthLimit=33;unitLimit=units+1048576;
+          const numbers=visit(field.value,1);
+          checkSize(numbers,1048576);
+          nodeLimit=maxNodes;depthLimit=maxDepth;unitLimit=maxBytes;
+          result+=numbers;
+        }else result+=visit(field.value,depth+1);
+      }
       ancestors.length--;return result+append(isArray?']':'}');
     }
-    return visit(value,0);
+    const json=visit(value,0);
+    checkSize(json,maxBytes);
+    return json;
   }
+  const encodeAccepted=value=>encode(value,2097152,64,64000,true);
   const clone=value=>Jparse(encode(value));
   function numerical(value){
-    if(!value||typeof value!=='object'||array(value))fail('SCHEMA_ROOT_OBJECT_REQUIRED');
+    requireValues(value);
     return Jparse(encode(value,1048576,32,32000));}
   function frozen(value){if(value&&typeof value==='object'){
     const names=keys(value);for(let index=0;index<names.length;index++)frozen(value[names[index]]);freeze(value);}return value;}
@@ -464,8 +487,8 @@ const BOOTSTRAP=String.raw`((wire,materialWire,libraryWire,scriptWire,planWire,m
       // The external message-pack setter stores raw state. frame() already
       // adopted this owner's values/context without rebuilding the live realm.
       // Keep registrations and closures, but run none of their phase callbacks.
-      if(input.phase==='external-pack-replacement')return encode({...outputWire,kind:'accepted',
-        values:numerical(values),context:clone(metadata),registrations:registrations.length});
+      if(input.phase==='external-pack-replacement')return encodeAccepted({...outputWire,kind:'accepted',
+        values,context:metadata,registrations:registrations.length});
       registrationBoundary();
       let contextWrites;
       if(input.phase==='update-core'){
@@ -473,7 +496,7 @@ const BOOTSTRAP=String.raw`((wire,materialWire,libraryWire,scriptWire,planWire,m
         const result=updateController.advance(input.update,{...metadata,stat_data:values});
         values=result.variables.stat_data;
         metadata={...result.variables};delete metadata.stat_data;
-        return encode({...outputWire,kind:'accepted',values:numerical(values),context:clone(metadata),
+        return encodeAccepted({...outputWire,kind:'accepted',values,context:metadata,
           registrations:registrations.length,...(plan.unregisteredTrial?{}:{contextWrites:result.contextWrites}),update:result.update});
       }
       if(plan.stateOnly){
@@ -483,8 +506,8 @@ const BOOTSTRAP=String.raw`((wire,materialWire,libraryWire,scriptWire,planWire,m
           contextWrites={schemaVersion:1,kind:'keys',keys:changed};
         }
         else if(input.phase!=='initialization')fail('SCHEMA_PHASE_UNSUPPORTED');
-        return encode({...outputWire,kind:'accepted',values:numerical(values),
-          context:clone(metadata),registrations:0,...(contextWrites?{contextWrites}:{})});
+        return encodeAccepted({...outputWire,kind:'accepted',values,
+          context:metadata,registrations:0,...(contextWrites?{contextWrites}:{})});
       }
       if(input.phase==='initialization'||input.phase==='manual-replacement') {
         for(let index=0;index<registrations.length;index++){
@@ -503,8 +526,8 @@ const BOOTSTRAP=String.raw`((wire,materialWire,libraryWire,scriptWire,planWire,m
         }
       }else fail('SCHEMA_PHASE_UNSUPPORTED');
       if(scopeFault)return refused([scopeFault]);
-      return encode({...outputWire,kind:'accepted',values:numerical(values),
-        context:clone(metadata),registrations:registrations.length,
+      return encodeAccepted({...outputWire,kind:'accepted',values,
+        context:metadata,registrations:registrations.length,
         ...(contextWrites?{contextWrites}:{})});
       } catch(error){
         if(error!==updateRefusal)throw error;
@@ -617,9 +640,18 @@ async function evaluateGuest(request:MvuSchemaWorkerRequestV4,manual?:ManualWork
     stageScopeObjects(request.scopeObjects)
     const initialScopes=phaseReaders(input)
     readers=initialScopes.readers
-    const inputHandle=context.newString(JSON.stringify(input));owned.push(inputHandle)
+    // The guest controller consumes only these fields. Scope and provenance
+    // stay with their host readers. Reseed before executing any guest code.
+    const frameWire=({phase,values,context:metadata,update}:MvuSchemaEvaluationInputV4)=>
+      context.newString(JSON.stringify({phase,values,context:metadata,update}))
+    function setClock(fn:QuickJSHandle,current:MvuSchemaEvaluationInputV4) {
+      const time=context.newNumber(current.clockEpochMs),seed=context.newString(current.randomSeed)
+      try {return checked(context.callFunction(fn,context.undefined,time,seed),context)}
+      finally {seed.dispose();time.dispose()}
+    }
+    const inputHandle=frameWire(input);owned.push(inputHandle)
     const determinism=checked(context.evalCode(DETERMINISM,'trusted-clock.js'));owned.push(determinism)
-    const clockFrame=checked(context.callFunction(determinism,context.undefined,inputHandle));owned.push(clockFrame)
+    const clockFrame=setClock(determinism,input);owned.push(clockFrame)
     if(!stateOnly)for(const library of libraries.filter(library=>library.kind!=='mvu-201')) {
       checked(context.evalCode(library.code,`trusted-${library.kind}.js`)).dispose()
     }
@@ -841,9 +873,9 @@ async function evaluateGuest(request:MvuSchemaWorkerRequestV4,manual?:ManualWork
         if(timedOut||expired())return unavailable('SCHEMA_VM_TIMEOUT')
         const scoped=phaseReaders(current.input)
         readInput=current.input;readers=scoped.readers
-        const wire=context.newString(JSON.stringify(current.input))
+        const wire=frameWire(current.input)
         try {
-          checked(context.callFunction(clockFrame,context.undefined,wire),context).dispose()
+          setClock(clockFrame,current.input).dispose()
           prepareUpdate(current.input)
           if(stateOnly)checked(context.callFunction(frame,controller,wire),context).dispose()
           else checked(context.callFunction(frame,controller,wire,materialHandle!(current.material!)),context).dispose()
