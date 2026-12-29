@@ -2003,6 +2003,19 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
     owners.set(agent, binding)
     return binding
   }
+  // The terminal writer may have committed its unknown result before
+  // onBlocked could persist the matching Work notice. Reuse the completion
+  // owner's current row, never a timeout or the latest inbox item.
+  function interruptedStoryTerminal(sessionId:string,work:Work) {
+    if(work.status!=='active'||work.stop||!work.terminalRequired||work.source.kind!=='story'||!work.checkpoint)return
+    // A settled or pending record can include the full original frame. A
+    // status poll should not decode it merely to discover that it is healthy.
+    const row=table.get(inputCompletionKey(sessionId,work.preparationId)) as ClosedRecord|undefined
+    if(row?.status!=='unknown')return
+    const terminal=readCompletion(sessionId,work.preparationId)
+    if(terminal?.status==='unknown'&&equal(terminal.scope.currency,currencyOfStored(work))
+      &&equal(terminal.scope.receipt.checkpoint,work.checkpoint))return terminal
+  }
   const api = {
     bind,beginSchemaPublication,
     schemaPublication:(session:object)=>schemaPublications.get(session),
@@ -2027,7 +2040,8 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       // An older pre-step exception closed the turn with no refusal receipt.
       // Report the unresolved attempt for a clean fork only. Never turn a
       // missing receipt into permission to write on the original branch.
-      let status=work.status
+      const terminal=interruptedStoryTerminal(sessionId,work)
+      let status:Work['status']=terminal?'unknown':work.status
       if(status==='created'&&work.terminalRequired&&work.attempt){
         const session=sessionForRowFacts?.(sessionId)
         if(session){
@@ -2041,11 +2055,13 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
           }
         }
       }
-      return {schemaVersion:1,revision:recordSha256(work),preparationId:work.preparationId,
+      const revision=recordSha256(terminal?{work,terminal:terminal.recordSha256}:work)
+      return {schemaVersion:1,revision,preparationId:work.preparationId,
         receiptGeneration:work.receiptGeneration,attemptGeneration:work.attemptGeneration,
         refs:work.refs,status,sourceKind:work.source.kind,
         ...work.checkpoint?{startSeq:work.checkpoint.startSeq}:{},
-        stop:work.stop?{status:work.stop.status,code:work.stop.code??null}:null}
+        stop:work.stop?{status:work.stop.status,code:work.stop.code??null}
+          :terminal?{status:'unknown',code:terminal.code??null}:null}
     },
     /** The live proposal refusal belongs to the current Session, not its durable work. */
     readPreTurnRefusal(session:{id:string},requestId:string) {
@@ -2058,11 +2074,14 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       const work=table.get(workKey(sessionId,refs)) as Work|undefined
       if(!work)return null
       const agent=!work.stop&&sessionOwners.get(sessionId)
-      const code=agent?owners.get(agent)?.pendingRefusal(work):undefined
-      return {status:code?'unknown':work.status,sourceKind:work.source.kind,preparationId:work.preparationId,
+      const pending=agent?owners.get(agent)?.pendingRefusal(work):undefined
+      const terminal=pending?undefined:interruptedStoryTerminal(sessionId,work)
+      const code=pending??terminal?.code
+      return {status:pending||terminal?'unknown':work.status,sourceKind:work.source.kind,preparationId:work.preparationId,
         completedWorkRequired:work.terminalRequired===true,
         attemptGeneration:work.attemptGeneration,sourceSha256:work.source.sourceSha256,
-        stop:work.stop?{status:work.stop.status,code:work.stop.code??null}:code?{status:'unknown',code}:null}
+        stop:work.stop?{status:work.stop.status,code:work.stop.code??null}
+          :pending||terminal?{status:'unknown',code:code??null}:null}
     },
     readSchemaStoryWork(sessionId:string,checkpoint:NativeDurableInputWorkReceiptV1):RoleplaySchemaStoryWorkV1|undefined {
       if(checkpoint.sessionId!==sessionId)return undefined

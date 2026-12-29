@@ -95,6 +95,8 @@ for(const failure of [
   {protocolFailure:{code:'REQUEST_MATERIAL_ROLE_POSITION_REJECTED',requestDispatched:true,recovery:'clean-worldline',
     reason:'System messages must be first'}},
   {incompleteTurnRecovery:{code:'INPUT_COMPLETION_TURN_NOT_COMPLETED',attemptId:'partial-input'}},
+  {ending:'completed',storySeq:42,incompleteTurnRecovery:{code:'INPUT_TERMINAL_WRITE_UNCONFIRMED',attemptId:'unsettled-story'},
+    pendingPlayer:{messageId:'retained-action',text:'The input that generated the retained Story.'}},
   {presetFailure:{code:'COMMUNITY_PRESET_STOP_UNSUPPORTED',requestDispatched:false},pendingPlayer:{text:'Player action'}},
   {inputFailure:{code:'STORY_ARCHIVE_INTERRUPTED',requestDispatched:false,archive:{status:'failed',turnStartSeq:9}},
     stage:'paused',pendingPlayer:{messageId:'archive-player',text:'Save this action.',attachmentCount:0}},
@@ -151,7 +153,7 @@ for(const failure of [
     openPreparedWorldline:h.controller.openSessionPreservingView})
   const renderBanner=()=>{
     hook=0
-    return ActivityBanner({activity})
+    return ActivityBanner({activity,awaitingActivity:failure.ending==='completed'})
   }
   const button=label=>renderBanner().children.find(node=>node?.props?.className==='rp-protocol-failure-actions').children
     .find(node=>node?.type==='button'&&node.children.includes(label))
@@ -237,6 +239,13 @@ for(const failure of [
     for(const effect of effects)effect()
     assert.equal(h.calls.length,0,'a local preset refusal never creates a new branch or resends input')
     continue
+  }
+  if(failure.ending==='completed'){
+    const banner=JSON.stringify(renderBanner())
+    assert.match(banner,/正文已保留.*结算结果尚未确认/)
+    assert.match(banner,/排队的输入.*留在原世界线.*不会自动重发/)
+    assert.doesNotMatch(banner,/没有生成可用的剧情正文/)
+    assert.ok(button('复制保留的文字输入'))
   }
   assert.equal(Boolean(button('切换主模型渠道')),Boolean(failure.protocolFailure))
   assert.equal(button('切换到新世界线'),undefined)

@@ -158,13 +158,14 @@ export function createRoleplayState({ ctx, T, inputState, archivedMessage, await
     const readActivity = (session) => {
         const activity = { ...readRoleplayActivity(session, T.branch.get(preparationRecordKey(session.id)), tavernTasks.activity(session)),
             extensionFailures: extensionFailures?.(session) ?? [] };
-        // An older turn can close at the provider with no Story to settle.
-        // Only that case needs the same point lookup as an interrupted turn.
-        const missingStory = activity.ending === 'completed' && activity.storySeq === null;
-        if (activity.running || !missingStory && !['aborted', 'error'].includes(activity.ending ?? ''))
+        const completed = activity.ending === 'completed', turnStartSeq = activity.turnStartSeq;
+        if (activity.running || turnStartSeq === null || turnStartSeq < (session.inheritedEventCount ?? 0)
+            || !completed && !['aborted', 'error'].includes(activity.ending ?? ''))
             return activity;
-        const events = eventsOf(session), link = activity.turnStartSeq === null ? undefined :
-            events[activity.turnStartSeq]?.data?.nativeInputLink;
+        // Native emits turn/end before the terminal owner settles. Read only the
+        // work linked by this branch's latest start, even with newer inbox rows.
+        const events = eventsOf(session);
+        const link = events[turnStartSeq]?.data?.nativeInputLink;
         if (!link)
             return activity;
         const diagnostic = readInputDiagnostic?.(session.id, link.refs);
@@ -173,8 +174,7 @@ export function createRoleplayState({ ctx, T, inputState, archivedMessage, await
         // /send already owns a durable player row. Asking for another submission
         // would put two independent messages into both Story and memory. Only a
         // pure publication from this branch can offer continuation of its trigger.
-        const published = activity.inputRefusedBeforeStep && activity.turnStartSeq !== null
-            && activity.turnStartSeq >= (session.inheritedEventCount ?? 0) && link.refs.length > 0
+        const published = activity.inputRefusedBeforeStep && link.refs.length > 0
             && link.refs.every(ref => ref.insertSeq === link.refs[0].insertSeq && events[ref.insertSeq]?.data?.publishedInput);
         // Native's durable refusal can precede Core's deferred diagnostic write.
         // No guest error is invented, and only Native can authorize a new attempt.
@@ -183,16 +183,16 @@ export function createRoleplayState({ ctx, T, inputState, archivedMessage, await
         const memoryRefused = interrupted || activity.inputRefusedBeforeStep && code === 'STORY_MEMORY_PREPARATION_FAILED';
         const previousError = activity.failedBeforeStep && diagnostic.status === 'created';
         const requiresFork = previousError && diagnostic.completedWorkRequired;
-        const archive = (memoryRefused || previousError && !requiresFork) && activity.turnStartSeq !== null
-            ? interruptedArchive(session, events, activity.turnStartSeq) : undefined;
+        const archive = memoryRefused || previousError && !requiresFork ? interruptedArchive(session, events, turnStartSeq) : undefined;
         if (!previousError && !interrupted && !['unknown', 'stopped'].includes(diagnostic.status))
             return activity;
         const incompleteTurn = requiresFork || diagnostic.completedWorkRequired && diagnostic.status === 'unknown'
-            && (missingStory || activity.inputRefusedAfterStep || activity.ending === 'error' && code === 'INPUT_COMPLETION_TURN_NOT_COMPLETED');
-        if (missingStory && !incompleteTurn)
+            && (completed || activity.inputRefusedAfterStep
+                || activity.ending === 'error' && code === 'INPUT_COMPLETION_TURN_NOT_COMPLETED');
+        if (completed && !incompleteTurn)
             return activity;
-        const readerRequired = code === 'BROWSER_GENERATION_READER_REQUIRED';
-        const presetRefusal = code === 'COMMUNITY_PRESET_STOP_UNSUPPORTED';
+        const readerRequired = !completed && code === 'BROWSER_GENERATION_READER_REQUIRED';
+        const presetRefusal = !completed && code === 'COMMUNITY_PRESET_STOP_UNSUPPORTED';
         const inputFailure = previousError && !requiresFork ? 'INPUT_PREPARATION_FAILED' : activity.inputRefusedBeforeStep && code;
         const extension = code?.startsWith('TEMPLATE_') || code?.startsWith('LORE_') ? 'ejs'
             : code?.startsWith('SCHEMA_') || code?.startsWith('MVU_') ? 'mvu'
@@ -218,10 +218,10 @@ export function createRoleplayState({ ctx, T, inputState, archivedMessage, await
             text: messages.map(message => textOf(message.content)).filter(Boolean).join('\n\n'),
             attachmentCount: messages.reduce((total, message) => total + (message.content ?? [])
                 .filter(block => block.type === 'image' || block.type === 'file').length, 0),
-            time: events[link.refs[0].insertSeq]?.time } : activity.pendingPlayer;
+            time: events[link.refs[0].insertSeq]?.time } : completed ? null : activity.pendingPlayer;
         // Distinguish an unavailable published floor from ordinary unsent text.
         const paused = { ...activity, stage: 'paused', ...published
-                ? { retryPublishedTurn: canRetryPublishedInput?.(session, activity.turnStartSeq) ? activity.turnStartSeq : null,
+                ? { retryPublishedTurn: canRetryPublishedInput?.(session, turnStartSeq) ? turnStartSeq : null,
                     pendingPlayer: null } : { pendingPlayer } };
         if (archive) {
             const job = archive.status === 'failed' ? getMaintenanceJob?.(session.id) : undefined;
