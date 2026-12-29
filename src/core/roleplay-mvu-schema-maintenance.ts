@@ -26,20 +26,19 @@ import type {HostAgent,NativeTaskInput} from './roleplay-task-host-types.js'
 import type {TaskJob,TaskSelection} from './tavern-task-types.js'
 import type {TavernSourceMaterialPublicationV1} from './roleplay-tavern-source-inheritance-types.js'
 import type {RoleplayInputMaterialScopeV1} from './roleplay-input-material.js'
+import type {MaintenanceWorldbookSelection} from './tavern-task-worldbook.js'
 import type {SessionSeq} from 'dsh-nexttavern-native-session'
 
 interface Table {
   get(key:string):unknown
   put(key:string,value:unknown):Promise<unknown>
 }
-export interface MvuSchemaMaintenancePublishedMaterialV1 {
+export interface MvuSchemaMaintenancePublishedMaterialV1 extends Readonly<MaintenanceWorldbookSelection> {
   readonly reference:TavernSourceMaterialPublicationV1
   /** The accepted first request was ordinary Story author material. */
   readonly firstStoryRequest?:true
   readonly authorGroups:readonly {readonly id:string;readonly text:string}[]
   readonly finalLore:MvuSchemaMaintenanceAnalysisMaterialV1['finalLore']
-  readonly recurringLore?:readonly number[]
-  readonly recurringCommunity?:true
   readonly analysisSource?:MvuAnalysisSourceBasisV1
   readonly analysisPlayerInput?:MvuAnalysisPlayerInputV1
 }
@@ -204,8 +203,8 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
   }
   function proposalPrompt({base,body,analysis}:Awaited<ReturnType<typeof captureBasis>>,
     material:MvuSchemaMaintenancePublishedMaterialV1,requiresProposal:boolean) {
-    // The published plan already owns the digests. The model needs the
-    // ordered identities and rendered text, including authored whitespace.
+    // Keep the source IDs and authored whitespace in the frozen job. Inline
+    // V2 proposals refer to these ordered occurrences by position.
     const current=analysis?.finalLore??material.finalLore
     const finalLore=current.map(({entryId,text})=>({entryId,text}))
     const context={authorGroups:material.authorGroups,finalLore,
@@ -229,8 +228,10 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
     const prompt=maintenancePrompt(context,'本轮实际已投递作者贡献与 schema 基线：\n',
       '\n\n'+contract+' 有可行建议时可附上1至3项 options，label最多60字，description最多120字。只提出选项，不执行。','schema-maintenance')
     prompt.promptContext.stateSnapshotSha256=base.stateSnapshotSha256
+    if(!analysis&&material.literalPrompts)prompt.promptContext.literalPrompts=material.literalPrompts
     if(!analysis&&material.recurringLore) {
       prompt.promptContext.recurringLore=material.recurringLore
+      if(material.recurringKeywordStart!==undefined)prompt.promptContext.recurringKeywordStart=material.recurringKeywordStart
       if(material.recurringCommunity)prompt.promptContext.recurringCommunity=true
     }
     return prompt

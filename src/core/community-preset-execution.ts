@@ -18,6 +18,7 @@ import type {TavernOrdinaryPreparationStage} from './roleplay-tavern-ordinary-st
 import type {TavernSharedScopePreparationStageV1} from './roleplay-tavern-shared-scope-stage.js'
 import {createCommunitySanitizer,communityResponseHooks} from './community-preset-response.js'
 import {renderCommunityOverrideV1} from './roleplay-author-contributions.js'
+import {MAINTENANCE_BOOK_MIN_CHARS} from './tavern-task-worldbook.js'
 
 type Data=Record<string,CommunityJson>
 type Row=NativeMaterialSelectedBaseV1['messages'][number]
@@ -216,7 +217,7 @@ export interface CommunityExecutionRecord {
   randomDraws:number
   adaptations:{code:string;identifiers?:string[]}[]
   consumedMarkers:string[]
-  prompts:{identifier:string;role:CommunityPromptRole;chars:number;sha256:string;disposition:string}[]
+  prompts:{identifier:string;role:CommunityPromptRole;chars:number;sha256:string;disposition:string;fixedSlot?:true}[]
 }
 
 export interface CommunityPromptSelectionV1 {
@@ -227,6 +228,11 @@ export interface CommunityPromptSelectionV1 {
   adaptations:CommunityExecutionRecord['adaptations']
 }
 
+export function communityGenerationTriggers(prompt:CommunityPresetPrompt){
+  const triggers=prompt.raw.injection_trigger
+  return Array.isArray(triggers)&&triggers.length?triggers:undefined
+}
+
 /** One decision for macro side effects, card fields, WI markers and layout.
  * Match ST PromptManager: an empty trigger list allows every generation. */
 export function selectCommunityPromptsV1(ordered:readonly CommunityPresetPrompt[],type:'normal'|'regenerate',
@@ -235,9 +241,9 @@ export function selectCommunityPromptsV1(ordered:readonly CommunityPresetPrompt[
   const skipped:string[]=[],missing:string[]=[],inactive:string[]=[],adaptations:CommunityExecutionRecord['adaptations']=[]
   for(const prompt of ordered) {
     if(prompt.unused||prompt.configurationOnly)continue
-    const id=prompt.identifier,triggers=prompt.raw.injection_trigger
+    const id=prompt.identifier,triggers=communityGenerationTriggers(prompt)
     const enabled=conditions&&Object.hasOwn(conditions.decisions,id)?conditions.decisions[id]:prompt.enabled
-    const match=!Array.isArray(triggers)||!triggers.length||triggers.includes(type)
+    const match=!triggers||triggers.includes(type)
     if(id==='main'||id==='jailbreak') {
       slots[id]=enabled&&(match||id==='main')&&prompt.raw.forbid_overrides!==true?'override':'blocked'
     }
@@ -514,6 +520,9 @@ export function createCommunityPresetExecution(input:CommunityExecutionInput) {
       const trimmed=value.trim()
       if(attached||!trimmed)value=trimmed
       const result={identifier:prompt.identifier,role:prompt.role,chars:value.length,sha256:sha(value),
+        ...prompt.role!=='system'&&value.length>=MAINTENANCE_BOOK_MIN_CHARS&&!prompt.marker
+          &&prompt.raw.spreset_condition_enabled!==true&&!communityGenerationTriggers(prompt)
+          ?{fixedSlot:true as const}:{},
         disposition:attached?(value?'attached':'attachment-skipped'):prompt.marker?'marker'
           :prompt.injectionPosition===1?'in-chat':afterHistory?'tail':'head'}
       results.push(result)

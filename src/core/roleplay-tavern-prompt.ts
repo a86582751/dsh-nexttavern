@@ -1222,26 +1222,39 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
         const renderedText=finalizeText(row.renderedText)
         return renderedText===row.renderedText?row:{...row,renderedText,renderedTextSha256:sha256(renderedText)}
       })
-      const recurringLore:number[]=[]
+      const recurringLore:number[]=[],keywordLore:number[]=[]
+      let largeCount=0,sameKeywords=true
       const recent=playerSnapshot?.numericalState?.schemaVersion===2&&unexpandedLore.length
         ?recentPublishedLoreV1(materialHistory.publicationSequence,scope.session.id,scope.turn,inputData.inheritedLore):undefined
       const finalLore=unexpandedLore.map((row,index)=>{
         const text=finalizeText(row.text)
         const published=text===row.text?row:{...row,text,outputSha256:sha256(text)}
         if(recent||firstTurnReads){
-          // The evaluated ordinary entry owns any force-enabled or conditional
-          // override. Sticky and external activations are not constant sources.
+          // A change among large keyword entries can invalidate the entire
+          // book. Compare the active set together, ignoring short notices.
           const source=render.sourceCatalog.entryById.get(row.entryId)
           const entry=source&&composition.entries[source.entry.ordinal]
           const ordinary=entry&&'ordinaryChange' in entry?entry:undefined
           const rule=ordinary?.semantic??source?.semantic
-          if(source&&rule?.enabled&&rule.constant&&!ordinary?.ordinaryChange.condition&&!rule.group&&!rule.vectorized
+          const largeSlot=recent&&text.length>=MAINTENANCE_BOOK_MIN_CHARS?largeCount++:undefined
+          if(source&&rule?.enabled&&!ordinary?.ordinaryChange.condition&&!rule.group&&!rule.vectorized
             &&!rule.sticky&&!rule.cooldown&&!rule.delay&&!rule.delayUntilRecursion
-            &&(!rule.useProbability||rule.probability===100)
-            &&(recent?recent.matches(published,source.entry):!firstTurnReads!.has(row.entryId)))recurringLore.push(index)
+            &&(!rule.useProbability||rule.probability===100)){
+            if(rule.constant){
+              if(recent?recent.matches(published,source.entry):!firstTurnReads!.has(row.entryId))recurringLore.push(index)
+            }else if(recent&&sameKeywords&&largeSlot!==undefined&&rule.primaryKeys.length){
+              if(recent.matches(published,source.entry,largeSlot))keywordLore.push(index)
+              else sameKeywords=false
+            }
+          }
         }
         return published
       })
+      let recurringKeywordStart:number|undefined
+      if(sameKeywords&&keywordLore.length&&recent?.sameLargeCount(largeCount)){
+        recurringKeywordStart=recurringLore.length
+        recurringLore.push(...keywordLore)
+      }
       for(const marker of Object.keys(renderedMarkers) as CommunityCardMarkerV1[])
         renderedMarkers[marker]=finalizeText(renderedMarkers[marker]!)
       const finalInjectedTexts=injectedTexts.map(row=>{
@@ -1353,6 +1366,7 @@ export function createRoleplayTavernPromptMaterialV1(deps:Dependencies):Roleplay
           cardProse:publishedAuthorProse(author[0]!.renderedText,renderedMarkers,communityMaterial?.record?.consumedMarkers),
            finalLore,layout:layout.layout,variablePacketSha256:variables.packet.packetSha256,ordinaryChat,
            ...recurringLore.length?{recurringLore}:{},
+           ...recurringKeywordStart!==undefined?{recurringKeywordStart}:{},
            ...recurringCommunity?{recurringCommunity:true as const}:{},
            ...loreDelivery?{loreDelivery}:{},
           ...sharedStage?{sharedScopes:[sharedStage.plan()]}:{},

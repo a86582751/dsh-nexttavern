@@ -33,13 +33,19 @@ function checkedPrompt(job) {
         return null;
     }
 }
-function mapPromptStrings(value, visit) {
+function mapPromptStrings(value, visit, schema = false) {
     if (typeof value === 'string')
         return visit(value);
     if (Array.isArray(value))
         return value.map(item => mapPromptStrings(item, visit));
     if (value && typeof value === 'object')
-        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mapPromptStrings(item, visit)]));
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+            // Only the inline V2 proposal refers to lore by position. Keep
+            // duplicates in order, and leave source IDs in the frozen job.
+            if (schema && key === 'finalLore')
+                return [key, item.map(({ text }) => ({ text: visit(text) }))];
+            return [key, mapPromptStrings(item, visit)];
+        }));
     return value;
 }
 /** The authoring request has already published the complete numerical base.
@@ -178,9 +184,9 @@ function renderTaskInputs(jobs, prompts, resident, schemaIndex = -1, previousWor
         const prompt = prompts[index];
         if (!prompt)
             return job.input;
-        const context = mapPromptStrings(prompt.context, text => references.get(text) ?? text);
+        const context = mapPromptStrings(prompt.context, text => references.get(text) ?? text, index === schemaIndex);
         if (index === schemaIndex) {
-            const book = prepareMaintenanceWorldbook(taskContextRecord(context), prompt.recurringLore, prompt.recurringCommunity, previousWorldbook);
+            const book = prepareMaintenanceWorldbook(taskContextRecord(context), prompt, previousWorldbook);
             if (book) {
                 worldbook = book.text;
                 inlineSchema = () => {
@@ -406,7 +412,7 @@ function inlineInputs(jobs, budget, resident, directorNotes, numericalSnapshot, 
             return layout;
         // A very small values object may itself be shorter than its reference.
     }
-    return fit(prompts);
+    return fit(prompts, index);
 }
 export function inlineTaskInstruction(jobs, options = {}) {
     const { instruction, worldbook } = inlineTaskDelivery(jobs, options);

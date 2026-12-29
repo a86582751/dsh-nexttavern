@@ -73,7 +73,7 @@ const job=(id,input,extra={})=>({schemaVersion:1,id,generation:`g-${id}`,kind:'m
  const currentValues={inventory:['FROZEN-BASE-ONLY'],currency:34}
  const {user,promptContext}=maintenancePrompt({
   authorGroups:[{id:'roleplay:community-preset',text:group}],
-  finalLore:[{entryId:'a',text:shared},{entryId:'b',text:different}],
+  finalLore:[{entryId:'a',text:shared},{entryId:'b',text:different},{entryId:'c',text:'  '},{entryId:'d',text:'  '}],
   currentValues,completedStory:'accepted'
  },'before\n','\nafter','schema-maintenance')
  promptContext.stateSnapshotSha256='frozen'
@@ -86,7 +86,9 @@ const job=(id,input,extra={})=>({schemaVersion:1,id,generation:`g-${id}`,kind:'m
  }
  const sent=read(request('frozen'))
  assert.equal(sent.authorGroups[0].text,group)
- assert.deepEqual(sent.finalLore.map(entry=>entry.entryId),['a','b'])
+ assert.equal(sent.finalLore.length,4)
+ assert.deepEqual(sent.finalLore.slice(2),[{text:'  '},{text:'  '}],'retain duplicate whitespace in order')
+ assert.ok(sent.finalLore.every(entry=>!('entryId' in entry)),'the inline proposal needs no private source IDs')
  const [,from,to]=sent.finalLore[0].text.currentContextRef.match(/authorGroups\[0\].*\[(\d+),(\d+)\)/)
  assert.equal(sent.authorGroups[0].text.slice(+from,+to),shared)
  assert.equal(sent.finalLore[1].text,different,'a similar rendering is its own source')
@@ -117,6 +119,11 @@ const job=(id,input,extra={})=>({schemaVersion:1,id,generation:`g-${id}`,kind:'m
  const offered=inlineTaskInstruction([work],{...options,numericalSnapshot:()=>'base'})
  assert.equal(delivered(offered)[0].completeSource,true,'the new frame cannot force a separate read')
  assert.ok(offered.includes(field)&&offered.includes(text)&&!offered.includes(story))
+ assert.ok(!offered.includes('entryId'),'keep the ordered projection on the tight inline path')
+ const marked={...work,promptContext:{...work.promptContext,literalPrompts:[0]}}
+ const restored=inlineTaskInstruction([marked],{...options,numericalSnapshot:()=>'base'})
+ assert.equal(delivered(restored)[0].completeSource,true,'the literal prompt also fits without its extra frame')
+ assert.ok(restored.includes(field)&&restored.includes(text)&&!restored.includes('presetPrompts['))
  const large={hp:7,detail:'V'.repeat(3200)}
  const variant=maintenancePrompt({...(promptContext.context as Record<string,unknown>),currentValues:large},'before','after','schema-maintenance')
  const bulky=job('near-budget-values',{user:variant.user,taskStage:'schema-maintenance-v2'},{
@@ -137,6 +144,23 @@ const job=(id,input,extra={})=>({schemaVersion:1,id,generation:`g-${id}`,kind:'m
  const library=JSON.parse(text.split('\n').find(line=>line.startsWith('{"worldbook":'))!)
  assert.deepEqual(library.worldbook,finalLore.map(entry=>entry.text))
  assert.ok(!JSON.stringify(delivered(text)[0].input).includes(finalLore[0].text))
+}
+{
+ const keywordOnly=(size:number)=>{
+  const text='南'.repeat(size)
+  const {user,promptContext}=maintenancePrompt({authorGroups:[],finalLore:[{entryId:'source',text}]},
+    'before','after','schema-maintenance')
+  const work=job('keyword-only',{user,taskStage:'schema-maintenance-v2'},
+    {kind:'schema-maintenance',promptContext:{...promptContext,recurringLore:[0],recurringKeywordStart:0}})
+  return inlineTaskDelivery([work],{numericalSnapshot:()=>undefined})
+ }
+ const single=keywordOnly(2400)
+ assert.ok(single.worldbook?.includes('南'.repeat(2400)))
+ assert.ok(!single.worldbook.includes('"worldbook":[]'),'a standalone supplement needs no empty base')
+ assert.ok(single.instruction.includes('keywordLore[0]'))
+ const small=keywordOnly(2048)
+ assert.equal(small.worldbook,undefined,'the reference must still save enough characters')
+ assert.ok(small.instruction.includes('南'.repeat(2048)))
 }
 {
  const tiny='窗下有一封信。'.repeat(7)
@@ -188,6 +212,36 @@ const job=(id,input,extra={})=>({schemaVersion:1,id,generation:`g-${id}`,kind:'m
  const data=(text:string)=>JSON.parse((delivered(text)[0].input as {user:string}).user.split('\n').find(l=>l.startsWith('{'))!)
  const book=JSON.parse(base.split('\n').find(x=>x.startsWith('{"worldbook":'))!)
  assert.equal(book.communityPreset,initial.section)
+ // A preset can have no constant lore of its own. Two consecutive
+ // supplements can also differ across a paged or skipped dispatch.
+ let previous=base
+ for(const outside of ['NORTH','SOUTH']){
+  const passage=outside+' 由当日值班员保管的档案。'.repeat(225)
+  const stable=current('','最初',right,'\n',passage).make(true)
+  const work={...stable,promptContext:{...stable.promptContext,recurringLore:[2],recurringKeywordStart:0}}
+  const sent=inlineTaskDelivery([work],{numericalSnapshot:()=>undefined,previousWorldbook:()=>previous})
+  assert.ok(sent.worldbook?.startsWith(base),'do not fold a keyword-only addition into the preset')
+  const appended=JSON.parse(sent.worldbook.split('\n').find(line=>line.startsWith('{"keywordLore":'))!)
+  assert.deepEqual(appended.keywordLore,[passage])
+  assert.equal(data(sent.instruction).finalLore[2].text.currentContextRef,'本轮维护资料 keywordLore[0]')
+  previous=sent.worldbook
+ }
+ assert.equal(send(initial,false,previous).worldbook,base,'the current preset survives retirement of the added block')
+ const extraPrompt='SELF_LITERAL '+' a station reference.'.repeat(130)
+ const {user:staticUser,promptContext:staticContext}=maintenancePrompt({
+   authorGroups:[{id:'roleplay:community-preset',text:initial.section},{id:'community-guide',text:extraPrompt}],
+   finalLore:initial.raw,currentValues:{hp:4}},'before','after','schema-maintenance')
+ const prefixed=job('prefixed',{user:staticUser,taskStage:'schema-maintenance-v2'},
+   {kind:'schema-maintenance',promptContext:{...staticContext,recurringLore:[0,1],recurringCommunity:true,literalPrompts:[1]}})
+ const combined=inlineTaskDelivery([prefixed],{numericalSnapshot:()=>undefined}).worldbook
+ assert.ok(combined?.includes(extraPrompt)&&combined.endsWith(base))
+ const changed=current(extra)
+ assert.equal(send(changed,false,combined).worldbook,base,'retiring a direct prompt still permits a current preset insertion')
+ const work=changed.make(false)
+ const transient={...work,promptContext:{...work.promptContext,recurringKeywordStart:0}}
+ const restored=inlineTaskDelivery([transient],{numericalSnapshot:()=>undefined,previousWorldbook:()=>combined})
+ assert.equal(restored.worldbook,base,'recurring keyword ranges in the preset stay fixed around a short notice')
+ assert.ok(!restored.instruction.includes(extraPrompt)&&restored.instruction.includes('COLD_NOTICE'))
  for(const value of [extra,'BELL '+extra,'']){
   const changed=current(value),next=send(changed,false,base)
   assert.equal(next.worldbook,base,'a single insertion or removal need not discard the prior book')
@@ -233,7 +287,6 @@ const job=(id,input,extra={})=>({schemaVersion:1,id,generation:`g-${id}`,kind:'m
    assert.equal(data(fallback.instruction).authorGroups[0].text,other.section)
   }
  }
- const changed=current(extra)
  for(const item of [current(extra,'不同的预设'),current(extra,'最初',right+'new')]){
   const inline=send(item,false,base)
   assert.equal(inline.worldbook,undefined)

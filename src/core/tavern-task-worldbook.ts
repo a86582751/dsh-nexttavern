@@ -5,12 +5,22 @@ import {fenceCardContent} from './tavern-card.js'
 
 export const MAINTENANCE_BOOK_MIN_CHARS=2048
 export type PreviousWorldbook=()=>string|undefined
+export interface MaintenanceWorldbookSelection {
+  recurringLore?:readonly number[]
+  recurringCommunity?:true
+  /** First keyword index in recurringLore. Earlier entries form the stable base. */
+  recurringKeywordStart?:number
+  /** Positions of unchanged literal community contributions in authorGroups. */
+  literalPrompts?:readonly number[]
+}
 type TextRef={currentContextRef:string}
 type Entry={text:string|TextRef}
 type Range={start:number;end:number;fixed?:true;short?:true}
 const communityHeading='本轮维护资料。communityPreset 是预设底稿。如待办有 insert，将其 text 插入底稿的 offsetUTF16 位置一次。'
   +'beforeFinalLore 如有值，是紧随该段的 finalLore 下标。worldbook 按下标引用，顺序和身份以待办为准。\n'
 const loreHeading='本轮维护资料。以下 worldbook 按下标供待办引用，条目顺序和身份以待办的 finalLore 为准。\n'
+const promptHeading='本轮维护资料。presetPrompts 按下标供待办引用，顺序以 authorGroups 为准。\n'
+const keywordHeading='本轮维护资料补充。keywordLore 按下标供待办引用。\n'
 const presetReference='本轮维护资料 communityPreset'
 const rangeRef=(name:string,start:number,end:number)=>({currentContextRef:name+' 中的 UTF-16 区间 ['+start+','+end+')'})
 const refCost='{"currentContextRef":""}'.length
@@ -24,7 +34,7 @@ function locateSection(groups:unknown,lore:Entry[],recurring:boolean,previousBoo
   const group=groups[index],section=group?.text
   if(typeof section!=='string'||!section)return
   const local=`本任务 authorGroups[${index}].text`
-  const previous=!recurring&&section.length>=MAINTENANCE_BOOK_MIN_CHARS?previousBook?.():undefined
+  const previous=!recurring&&section.length>=MAINTENANCE_BOOK_MIN_CHARS?previousLore(previousBook):undefined
   const compare=previous?.startsWith(communityHeading)
   const ranges=new Map<number,Range>()
   let linked=false
@@ -100,38 +110,86 @@ function restoreSection({group,section,local,ranges}:Section,lore:Entry[]){
   }
 }
 
+// JSON strings escape authored newlines. Only a generated heading starts
+// a new part. The previous document supplies placement evidence, never data.
+const nextPart='\n本轮维护资料'
+function firstPart(text:string){
+  const end=text.indexOf(nextPart)
+  return end<0?text:text.slice(0,end)
+}
+
+function previousLore(read?:PreviousWorldbook){
+  const text=read?.()
+  if(!text?.startsWith(promptHeading))return text
+  const end=text.indexOf(nextPart)
+  return end<0?undefined:text.slice(end+1)
+}
+
+export function sameMaintenanceBookPlacement(previous:string,text:string){
+  return previous===text||firstPart(previous)===firstPart(text)
+}
+
 export function prepareMaintenanceWorldbook(context:Record<string,unknown>|undefined,
-  indices:readonly number[]|undefined,recurringCommunity?:true,previousBook?:PreviousWorldbook){
+  selection:MaintenanceWorldbookSelection,previousBook?:PreviousWorldbook){
+  const groups=context?.authorGroups
+  if(!selection.literalPrompts||!Array.isArray(groups))return prepareLore(context,selection,previousBook)
+  const prompts:Entry[]=[],presetPrompts:string[]=[]
+  for(const index of selection.literalPrompts){
+    const group=groups[index]
+    if(typeof group?.text!=='string')continue
+    prompts.push(group)
+    presetPrompts.push(group.text)
+    group.text={currentContextRef:`本轮维护资料 presetPrompts[${prompts.length-1}]`}
+  }
+  if(!prompts.length)return prepareLore(context,selection,previousBook)
+  const prefix=promptHeading+fenceCardContent(JSON.stringify({presetPrompts}),'worldbook',{stable:true})
+  const book=prepareLore(context,selection,previousBook)
+  return {text:book?prefix+'\n'+book.text:prefix,restore(){
+    book?.restore()
+    for(const [index,group] of prompts.entries())group.text=presetPrompts[index]!
+  }}
+}
+
+function prepareLore(context:Record<string,unknown>|undefined,
+  selection:MaintenanceWorldbookSelection,previousBook?:PreviousWorldbook){
+  const {recurringLore:indices,recurringCommunity,recurringKeywordStart}=selection
   const lore=context?.finalLore
   if(!Array.isArray(lore))return
   const section=locateSection(context?.authorGroups,lore,!!(indices&&recurringCommunity),indices?previousBook:undefined)
   if(!indices)return
-  const texts:string[]=[],slots:{index:number;currentContextRef:string}[]=[]
+  const texts:string[]=[],keywordLore:string[]=[]
+  const slots:{index:number;currentContextRef:string;text:string}[]=[]
   let netChars=0
-  for(const index of indices){
+  for(const [position,index] of indices.entries()){
+    const keyword=recurringKeywordStart!==undefined&&position>=recurringKeywordStart
     const range=section?.ranges.get(index)
     if(range){range.fixed=true;continue}
     const text=lore[index]?.text
     if(typeof text!=='string')continue
-    const currentContextRef=`本轮维护资料 worldbook[${texts.length}]`
+    const items=keyword?keywordLore:texts
+    const currentContextRef=`本轮维护资料 ${keyword?'keywordLore':'worldbook'}[${items.length}]`
     const saved=text.length-currentContextRef.length-refCost
     if(saved<=0)continue
-    texts.push(text)
-    slots.push({index,currentContextRef})
+    items.push(text)
+    slots.push({index,currentContextRef,text})
     netChars+=saved
   }
-  let text:string|undefined
+  let text=''
   if(section){
     const base=communityBase(section)
     const render=(communityPreset:string)=>communityHeading+
       fenceCardContent(JSON.stringify({worldbook:texts,communityPreset}),'worldbook',{stable:true})
     // A conditional entry can remain active long enough to make the full
     // preset appear stable. Prefer an established base across that transition.
-    const previous=section.previous??(base?.insert?previousBook?.():undefined)
-    if(previous&&base&&previous===render(base.section)){
-      linkSection(section,lore,base.insert)
-      text=previous
-    }else if(recurringCommunity){
+    const previous=section.previous??(base?.insert?previousLore(previousBook):undefined)
+    if(previous&&base){
+      const candidate=render(base.section)
+      if(firstPart(previous)===candidate){
+        linkSection(section,lore,base.insert)
+        text=candidate
+      }
+    }
+    if(!text&&recurringCommunity){
       linkSection(section,lore)
       text=render(section.section)
     }
@@ -140,11 +198,15 @@ export function prepareMaintenanceWorldbook(context:Record<string,unknown>|undef
   // book. Only the section stays in the task when the combined form misses.
   if(!text){
     if(netChars<MAINTENANCE_BOOK_MIN_CHARS)return
-    text=loreHeading+fenceCardContent(JSON.stringify({worldbook:texts}),'worldbook',{stable:true})
+    if(texts.length)text=loreHeading+fenceCardContent(JSON.stringify({worldbook:texts}),'worldbook',{stable:true})
+  }
+  if(keywordLore.length){
+    const added=keywordHeading+fenceCardContent(JSON.stringify({keywordLore}),'worldbook',{stable:true})
+    text=text?text+'\n'+added:added
   }
   for(const {index,currentContextRef} of slots)lore[index].text={currentContextRef}
   return {text,restore(){
     if(section)restoreSection(section,lore)
-    for(const [slot,{index}] of slots.entries())lore[index].text=texts[slot]
+    for(const slot of slots)lore[slot.index].text=slot.text
   }}
 }

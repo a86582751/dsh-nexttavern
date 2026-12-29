@@ -5,7 +5,7 @@ import type {CommunityPresets,CommunityPresetPolicy} from './community-presets.j
 import type {createCommunityPresetVariables} from './community-preset-variables.js'
 import type {TavernTemplateScopeBindingV1} from './tavern-template-types.mjs'
 import type {TavernPromptRegexRuleV1,TavernPromptHelperVariableScopesV1} from './tavern-prompt-transform-types.mjs'
-import {createCommunityPresetExecution,selectCommunityPromptsV1} from './community-preset-execution.js'
+import {communityGenerationTriggers,createCommunityPresetExecution,selectCommunityPromptsV1} from './community-preset-execution.js'
 import type {CommunityExecutionInput,CommunityExecutionFinish,CommunityPromptSelectionV1} from './community-preset-execution.js'
 import {orderedCommunityPresetPrompts} from './community-preset-types.js'
 import type {CommunityPresetConditionsInputV1,CommunityPresetConditionsResultV1} from './community-preset-profiles.js'
@@ -59,7 +59,7 @@ export async function selectCommunityEntriesV1(preset:NonNullable<CommunityPrese
   // SPreset evaluates conditions in declaration order before PromptManager
   // applies triggers and display order. Earlier scripts can seed later ones.
   const conditional=preset.prompts.filter(prompt=>prompt.raw.spreset_condition_enabled===true&&!prompt.unused&&!prompt.configurationOnly)
-  if(!conditional.length&&!ordered.some(p=>Array.isArray(p.raw.injection_trigger)&&p.raw.injection_trigger.length)) {
+  if(!conditional.length&&!ordered.some(communityGenerationTriggers)) {
     return selectCommunityPromptsV1(ordered,'normal')
   }
   const type=typeof context.type==='function'?context.type():context.type

@@ -15,6 +15,8 @@ import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
 import type {TavernSourceMaterialPublicationV1} from './roleplay-tavern-source-inheritance-types.js'
 import type {CommunityExecutionRecord} from './community-preset-execution.js'
 import {MAINTENANCE_WORLDBOOK,type TavernNativeFinalLoreTextV1} from './roleplay-tavern-layout.js'
+import {MAINTENANCE_BOOK_MIN_CHARS,sameMaintenanceBookPlacement,
+  type MaintenanceWorldbookSelection} from './tavern-task-worldbook.js'
 import type {TavernLoreEntryPlanV1} from './tavern-lore-plan-types.mjs'
 import type {TavernLoreEvaluationPlanV1} from './tavern-lore-evaluator-types.mjs'
 import type {TavernPublishedAuthorProseV1} from './roleplay-tavern-prompt-types.js'
@@ -392,7 +394,7 @@ export function latestMaintenanceWorldbook(history:SessionHistoryCut<SessionEven
 }
 export function previousMaintenanceWorldbookTarget(history:SessionHistoryCut<SessionEvent>|undefined,text:string) {
   const last=latestMaintenanceWorldbook(history)
-  if(last?.delta.insertions[0]?.renderedText!==text)return
+  if(!last||!sameMaintenanceBookPlacement(last.delta.insertions[0]!.renderedText,text))return
   return last.base.messages[last.placements[0]!.baseIndex-1]
 }
 function materialEvents(deps:Pick<TavernMaterialHistoryDependenciesV1,'nativeCut'>,events:MaterialEvents) {
@@ -559,9 +561,7 @@ export function collectRoleplayTavernPublishedAuthorMaterialV1(
   }
   const transform=publication.plan.payload.nativeTransform as Pick<NativeRequestMaterialTransformV1,
     'sections'|'insertions'|'anchoredInsertions'>|undefined,
-    prompt=publication.plan.payload.promptPlan as {finalLore?:readonly TavernNativeFinalLoreTextV1[];
-      recurringLore?:readonly number[];
-      recurringCommunity?:true;
+    prompt=publication.plan.payload.promptPlan as MaintenanceWorldbookSelection&{finalLore?:readonly TavernNativeFinalLoreTextV1[];
       community?:CommunityExecutionRecord;cardProse?:TavernPublishedAuthorProseV1}|undefined,
     audit=publication.snapshot.payload.injectionAudit as {consumers?:readonly {
       consumer:'scan'|'chat';results:readonly {registrationSha256:string;accepted:boolean}[]
@@ -570,22 +570,34 @@ export function collectRoleplayTavernPublishedAuthorMaterialV1(
   const sections=new Set(['roleplay:cards','roleplay:rules','roleplay:examples','roleplay:community-preset']),
     authorGroups=transform.sections.filter(section=>sections.has(section.name))
       .map(section=>({id:section.name,text:section.replacementText})),
-    authoredRefs=new Set<string>(),loreMarkers=new Set(['worldInfoBefore','worldInfoAfter'])
+    authoredRefs=new Map<string,string|null>(),loreMarkers=new Set(['worldInfoBefore','worldInfoAfter'])
   // The producer's prompt catalog omits chatHistory and generated Advice or
   // history wrappers. An arbitrary community-* insertion is not enough.
   for(const row of prompt.community?.prompts??[]) {
     // Import identifies these two marker names exactly; their pure lore is
     // already supplied by finalLore. Card/example markers remain authored DATA.
-    if(row.role!=='system'&&!loreMarkers.has(row.identifier))authoredRefs.add('community-'+row.identifier)
+    if(row.role!=='system'&&!loreMarkers.has(row.identifier)){
+      authoredRefs.set('community-'+row.identifier,row.fixedSlot?row.sha256:null)
+    }
   }
   for(const cut of audit?.consumers??[])if(cut.consumer==='chat') {
-    for(const row of cut.results)if(row.accepted)authoredRefs.add('inject-'+row.registrationSha256)
+    for(const row of cut.results)if(row.accepted)authoredRefs.set('inject-'+row.registrationSha256,null)
   }
+  const literalPrompts:number[]=[]
   for(const row of [...transform.insertions,...(transform.anchoredInsertions??[])]) {
-    if(authoredRefs.has(row.contributionRef))authorGroups.push({id:row.contributionRef,text:row.renderedText})
+    const original=authoredRefs.get(row.contributionRef)
+    if(original===undefined)continue
+    // A merged insertion can still match its Native source digest. Require
+    // the single unconditioned prompt's own rendering as well.
+    if(original===row.renderedSha256&&row.sourceSha256===row.renderedSha256){
+      literalPrompts.push(authorGroups.length)
+    }
+    authorGroups.push({id:row.contributionRef,text:row.renderedText})
   }
   const author={authorGroups,cardProse:prompt.cardProse,finalLore:prompt.finalLore,
+    ...literalPrompts.length?{literalPrompts}:{},
     ...prompt.recurringLore?{recurringLore:prompt.recurringLore}:{},
+    ...prompt.recurringKeywordStart!==undefined?{recurringKeywordStart:prompt.recurringKeywordStart}:{},
     ...prompt.recurringCommunity?{recurringCommunity:true as const}:{}},
     evaluation=publication.snapshot.payload.tavernEvaluationInput as
       Pick<import('./tavern-lore-evaluator-types.mjs').TavernLoreEvaluatorInputV1,'snapshot'>|undefined
@@ -610,7 +622,7 @@ type PublishedLorePlan={
   readonly tavernEvaluationPlan?:TavernLoreEvaluationPlanV1
 }
 type RecurringLore=(row:TavernNativeFinalLoreTextV1,
-  source:Pick<TavernLoreEntryPlanV1,'ordinal'|'rawEntrySha256'>)=>boolean
+  source:Pick<TavernLoreEntryPlanV1,'ordinal'|'rawEntrySha256'>,largeSlot?:number)=>boolean
 
 /** Compare at most two distinct Story turns. One unchanged transition
  * can follow a refused numerical edit of a live template. */
@@ -647,11 +659,15 @@ export function recentPublishedLoreV1(sequence:TavernMaterialPublicationSequence
   // A newly activated item can shift every following position. Resolve
   // output by its published ID, never by the current final lore index.
   const history=plans.map(({plan})=>{
-    const outputs=new Map<string,string>()
-    for(const row of plan.finalLore)outputs.set(row.entryId,row.outputSha256)
-    return {outputs,decisions:plan.tavernEvaluationPlan?.decisions}
+    const outputs=new Map<string,string>(),large:string[]=[]
+    for(const row of plan.finalLore){
+      outputs.set(row.entryId,row.outputSha256)
+      if(row.text.length>=MAINTENANCE_BOOK_MIN_CHARS)large.push(row.entryId)
+    }
+    return {outputs,large,decisions:plan.tavernEvaluationPlan?.decisions}
   })
-  const matches:RecurringLore=(row,source)=>{
+  const sameLargeCount=(count:number)=>history.every(prior=>prior.large.length===count)
+  const matches:RecurringLore=(row,source,largeSlot)=>{
     for(const prior of history){
       let id=row.entryId
       if(!own.length){
@@ -661,6 +677,7 @@ export function recentPublishedLoreV1(sequence:TavernMaterialPublicationSequence
         if(!decision||decision.rawEntrySha256!==source.rawEntrySha256)return false
         id=decision.entryId
       }
+      if(largeSlot!==undefined&&prior.large[largeSlot]!==id)return false
       if(prior.outputs.get(id)!==row.outputSha256)return false
     }
     return true
@@ -670,7 +687,7 @@ export function recentPublishedLoreV1(sequence:TavernMaterialPublicationSequence
   const sameCommunity=(text:string)=>{
     return plans.every(({sections})=>sections?.find(row=>row.name==='roleplay:community-preset')?.replacementText===text)
   }
-  return {matches,sameCommunity}
+  return {matches,sameCommunity,sameLargeCount}
 }
 
 function assertOpeningCatalog(deps:TavernMaterialHistoryDependenciesV1,

@@ -6,13 +6,13 @@ import { createTaskRetirement, maintenanceCallAccess, taskContextRecord, taskToo
 import { taskHash, isInlinePending } from './tavern-task-primitives.js';
 import { remainingValidationAttempts, taskValidationFailure } from './tavern-task-support.js';
 import { fenceCardContent } from './tavern-card.js';
-import {prepareMaintenanceWorldbook,type PreviousWorldbook} from './tavern-task-worldbook.js';
+import {prepareMaintenanceWorldbook,type MaintenanceWorldbookSelection,type PreviousWorldbook} from './tavern-task-worldbook.js';
 import type { StorySurfaceReplacement } from './roleplay-message-view.js';
 import type { ContextEvent,StoryEntry } from './roleplay-context.js';
 import { textOf } from './roleplay-data.js';
 import {sessionEvents,sessionHistoryCut} from './session-history.js';
 /** Optional transport description; full frozen input remains the audit/retry source. */
-export interface MaintenancePromptContext {
+export interface MaintenancePromptContext extends MaintenanceWorldbookSelection {
     schemaVersion: 1;
     before: string;
     context: unknown;
@@ -20,8 +20,6 @@ export interface MaintenancePromptContext {
     domain: string;
     notes?: {generationId:string;appendedToGenerationId?:string};
     stateSnapshotSha256?: string;
-    recurringLore?: readonly number[];
-    recurringCommunity?: true;
 }
 export function maintenancePrompt(context: unknown, before: string, after: string, domain = 'status') {
     const promptContext: MaintenancePromptContext = {
@@ -53,13 +51,19 @@ function checkedPrompt(job: {
         return null;
     }
 }
-function mapPromptStrings(value: unknown, visit: (text: string) => unknown): unknown {
+function mapPromptStrings(value: unknown, visit: (text: string) => unknown, schema = false): unknown {
     if (typeof value === 'string')
         return visit(value);
     if (Array.isArray(value))
         return value.map(item => mapPromptStrings(item, visit));
     if (value && typeof value === 'object')
-        return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mapPromptStrings(item, visit)]));
+        return Object.fromEntries(Object.entries(value).map(([key, item]) => {
+            // Only the inline V2 proposal refers to lore by position. Keep
+            // duplicates in order, and leave source IDs in the frozen job.
+            if (schema && key === 'finalLore')
+                return [key, item.map(({text}: {text: string}) => ({text: visit(text)}))];
+            return [key, mapPromptStrings(item, visit)];
+        }));
     return value;
 }
 type ResidentParts = readonly {name:string;text:string}[]
@@ -192,10 +196,9 @@ function renderTaskInputs(jobs:readonly PromptJob[],prompts:readonly (Maintenanc
     const inputs = jobs.map((job,index)=>{
         const prompt=prompts[index];
         if(!prompt)return job.input;
-        const context=mapPromptStrings(prompt.context,text=>references.get(text)??text);
+        const context=mapPromptStrings(prompt.context,text=>references.get(text)??text,index===schemaIndex);
         if(index===schemaIndex){
-            const book=prepareMaintenanceWorldbook(taskContextRecord(context),prompt.recurringLore,
-                prompt.recurringCommunity,previousWorldbook);
+            const book=prepareMaintenanceWorldbook(taskContextRecord(context),prompt,previousWorldbook);
             if(book){
                 worldbook=book.text;
                 inlineSchema=()=>{
@@ -510,7 +513,7 @@ function inlineInputs(jobs:readonly InlineContextJob[],budget:number,resident:Re
         if(layout||selected[index]===prompts[index])return layout;
         // A very small values object may itself be shorter than its reference.
     }
-    return fit(prompts);
+    return fit(prompts,index);
 }
 interface InlineOptions {
     sessionId?: string;
