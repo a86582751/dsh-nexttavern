@@ -122,6 +122,8 @@ export function createTavernTaskRecordOwner<T extends TavernTaskRecordTable>(tab
 // prompt fences when deriving either a task identity or a lookup hint.
 export const taskRequestUser=(user:unknown)=>String(user).replace(/(<\/?rp-content:)[0-9a-f]{36}(>)/g,'$1NONCE$2')
 const terminal = new Set(['completed','cancelled','stale','failed'])
+export const unknownCompletionFailure=taskFailureDetails({code:'TASK_COMPLETION_UNKNOWN'})
+const unknownCompletion={status:'failed',error:unknownCompletionFailure.code,failure:unknownCompletionFailure} as const
 const statusOutcome=(state:unknown)=>state==='completed'||state==='failed'||state==='cancelled'
 export class StoppedStatusTask extends Error {}
 const privateCharacterTask = (kind:string) =>
@@ -153,12 +155,31 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
   function* sessionRecords(session:S,select?:Candidate) {
     for(const [,value] of activityRows(session.id,'tavern_job__',false,select)) {
       const job=storedTask(value)
-      if(job?.sessionId===session.id&&!privateCharacterTask(job.kind))yield job
+      if(job?.sessionId===session.id&&!privateCharacterTask(job.kind))yield taskForRead(job)
     }
   }
   const list=(session:S)=>[...sessionRecords(session)].map(copy)
   function isNotesJob(job:{kind?:unknown;background?:unknown;input?:unknown}) {
     return job.kind==='memory'&&job.background===true&&taskObject(job.input)?.taskStage==='background-notes'
+  }
+  function detachedSpawn(job:StoredTask) {
+    return job.status==='running'&&job.execution==='spawn'&&running.get(job.id)?.generation!==job.generation
+      &&admissions.get(job.id)?.generation!==job.generation
+  }
+  function notesDispatchOwned(job:StoredTask) {
+    return controllers.get(job.id)?.generation===job.generation
+  }
+  function interruptedNotes(job:StoredTask) {
+    return detachedSpawn(job)&&isNotesJob(job)&&job.branchId===job.sessionId&&!notesDispatchOwned(job)
+      &&!!job.main&&!!job.actualRoute&&!!job.generation
+  }
+  function interruptedOnRead(job:StoredTask|TelemetryJob) {
+    // A reader may see the admission put before its lock releases.
+    return 'background' in job&&interruptedNotes(job)&&!locks.has(job.id)
+  }
+  function taskForRead<T extends StoredTask|TelemetryJob>(job:T):T {
+    // Never write on a poll or invent a failure time that would reorder the latest batch.
+    return interruptedOnRead(job)?{...job,...unknownCompletion,failedAt:null}:job
   }
   function latestBackgroundNotes(session:S):Readonly<StoredTask>|undefined {
     let latest:StoredTask|undefined
@@ -374,32 +395,41 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       yield [key,value]
     }
   }
+  function telemetryJobs(rows:Iterable<[string,unknown]>,sessionId?:string,child?:string) {
+    const jobs:TelemetryJob[]=[]
+    for(const [key,value] of rows) {
+      if(!activityKey(key)||!isTelemetryJob(value))continue
+      if(sessionId!==undefined&&taskRecordOwner(value)!==sessionId||child!==undefined&&value.childSessionId!==child)continue
+      jobs.push(taskForRead(value))
+    }
+    return jobs
+  }
   const telemetryRecords={
-    all:()=>[...taskRows()].filter(([key])=>activityKey(key)).map(([,value])=>value).filter(isTelemetryJob),
-    byOwner:(sessionId:string,child?:string):readonly TelemetryJob[]=>[...activityRows(sessionId,undefined,false,
-      child===undefined?undefined:key=>childMembers.get(key)?.child===child)]
-      .map(([,value])=>value).filter(isTelemetryJob).filter(job=>taskRecordOwner(job)===sessionId),
+    all:()=>telemetryJobs(taskRows()),
+    byOwner:(sessionId:string,child?:string):readonly TelemetryJob[]=>telemetryJobs(activityRows(sessionId,undefined,false,
+      child===undefined?undefined:key=>childMembers.get(key)?.child===child),sessionId,child),
     byChild:(child:string,readArchive:boolean)=>{
-      if(!observeRecords||closed)return readArchive?telemetryRecords.all().filter(job=>job.childSessionId===child):[]
+      if(!observeRecords||closed)return readArchive?telemetryJobs(taskRows(),undefined,child):[]
       if(readArchive)seedChildIndex()
-      return [...(recordsByChild.get(child)??[])].sort((a,b)=>positions.get(a)!-positions.get(b)!)
-        .map(key=>table.get(key)).filter(isTelemetryJob).filter(job=>job.childSessionId===child)
+      const keys=[...(recordsByChild.get(child)??[])].sort((a,b)=>positions.get(a)!-positions.get(b)!)
+      return telemetryJobs(keys.map(key=>[key,table.get(key)]),undefined,child)
     },
     observeChild:(observe:(child:string)=>void)=>{
       childObservers.add(observe)
       return ()=>{childObservers.delete(observe)}
     },
   }
-  function activeRecords(session:S,view:'tasks'|'activity'|'inline'):StoredTask[] {
+  function activeRecords(session:S,view:'tasks'|'activity'|'inline'|'active'):StoredTask[] {
     const jobs:StoredTask[]=[]
     for(const [,value] of activityRows(session.id,view==='activity'?undefined:'tavern_job__')) {
       const job=storedTask(value)
       if(job?.sessionId!==session.id||terminal.has(job.status))continue
       if(view!=='activity'&&privateCharacterTask(job.kind))continue
+      if((view==='activity'||view==='active')&&interruptedOnRead(job))continue
       if(view==='inline'&&job.execution!=='inline')continue
       // Projection consumers only borrow rows. Do not clone long inputs when
       // checking tool availability, reading activity or preparing a dispatch.
-      jobs.push(view==='tasks'?copy(job):job)
+      jobs.push(view==='tasks'||view==='active'?copy(job):job)
     }
     return jobs
   }
@@ -747,21 +777,22 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       if (canPublishResult && !await canPublishResult(session,live,false)) throw new Error('任务输入权限已变化')
       await spec.onResult?.(copy(live));return result
     }
-    let job=await lock(id,async()=>{
+    let notesControl:TaskControl<S,A>|undefined
+    const job=await lock(id,async()=>{
       const raw=table.get(key)
       let found=raw===undefined?null:copy(executableTask(raw))
       if(raw!==undefined&&(!found||found.id!==id||found.sessionId!==session.id))throw new Error('任务记录损坏或归属不符，保留原记录以便恢复')
       if(found&&found.executionPolicy!==spec.executionPolicy)throw Error('任务执行策略不同，请先完成或取消现有任务')
+      // The original task id has already matched the reconstructed input.
+      // Recheck the generation under the lock before spending an explicit retry.
+      if(retryNotes&&found&&interruptedNotes(found))found={...found,...unknownCompletion}
       if(retryNotes&&found?.status!=='failed'&&found?.status!=='completed')throw Error('只有失败的后台笔记任务可以重试。')
       if(found?.status==='failed'&&(found.background&&(backgroundNotes?retryNotes:spec.retryBackground===true)
         ||isolatedCompaction&&spec.retryCompaction)) {
         found={...found,generation:randomUUID(),status:'queued',validationFailures:0,error:null,failure:null,failedAt:null,updatedAt:Date.now()}
         if(!backgroundNotes)await table.put(key,found)
       }
-      // Registration covers the live interval between the notes write and
-      // installing the Native run. A cold reader has no such registration.
-      if(found?.execution==='spawn'&&found.status==='running'&&!running.has(id)&&!admissions.has(id)
-        &&!(backgroundNotes&&registrations.get(session)?.get(id)?.generation===found.generation)) {
+      if(found&&detachedSpawn(found)&&!(backgroundNotes&&notesDispatchOwned(found))) {
         // A started child may already have spent its request. For director
         // notes, preserve the job for explicit retry when no result survived.
         const inspected=authorDialog&&(!found.authorNativeResult||!found.authorNativeTerminal)
@@ -780,8 +811,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
           ? {...found,status:'failed',error:'INDEPENDENT_TASK_COMPLETION_UNKNOWN',
               failure:{code:'INDEPENDENT_TASK_COMPLETION_UNKNOWN'},failedAt:Date.now(),updatedAt:Date.now()}
           :found.fallbackToMain===false||backgroundNotes
-          ? {...found,status:'failed',error:'TASK_COMPLETION_UNKNOWN',
-              failure:{code:'TASK_COMPLETION_UNKNOWN'},failedAt:Date.now(),updatedAt:Date.now()}
+          ? {...found,...unknownCompletion,failedAt:Date.now(),updatedAt:Date.now()}
           :rubyTask
           ? {...found,status:'failed',error:'RUBY_NATIVE_COMPLETION_UNKNOWN',
               failure:{code:'RUBY_NATIVE_COMPLETION_UNKNOWN'},failedAt:Date.now(),updatedAt:Date.now()}
@@ -820,6 +850,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         found.startedAt=Date.now()
         delete found.childSessionId
         await table.put(key,found)
+        notesControl={generation:found.generation,controller:new AbortController()}
       }
       if(isolatedCompaction&&found.execution==='inline'&&!terminal.has(found.status)) {
         found={...found,execution:'spawn',status:'queued',generation:randomUUID(),
@@ -842,6 +873,9 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         active.set(id,{generation:found.generation,format:spec.format,validate:spec.validate,
           ...(kind==='card-import'?{cardImport:{agent,source}}:{})})
       }
+      // Logs have only the session id. Hand the lock's live generation to the
+      // same controller that owns Native start, before admission can suspend.
+      if(notesControl)controllers.set(id,notesControl)
       return found
     })
     if(authorDialog&&job.authorNativeTerminal&&!job.authorEffectsTerminalRef) {
@@ -851,13 +885,19 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
         if(live.generation===job.generation)await table.put(key,{...live,authorEffectsTerminalRef:terminalRef})
       })
     }
-    if (!await isCurrent(session,job) && !(job.status==='completed' && await isHistoricalResultCurrent?.(session,job))) {
-      await lock(id,async()=>{
-        const current=owned(session,id)
-        if(current.generation===job.generation&&current.status===job.status)
-          await saveOutcome(session,{...current,status:'stale',updatedAt:Date.now()})
-      })
-      throw new Error('任务来源已变化')
+    try {
+      if (!await isCurrent(session,job) && !(job.status==='completed' && await isHistoricalResultCurrent?.(session,job))) {
+        await lock(id,async()=>{
+          const current=owned(session,id)
+          if(current.generation===job.generation&&current.status===job.status)
+            await saveOutcome(session,{...current,status:'stale',updatedAt:Date.now()})
+        })
+        throw new Error('任务来源已变化')
+      }
+      if(notesControl)await spec.onAdmission?.(copy(job))
+    } catch(error) {
+      if(notesControl&&controllers.get(id)===notesControl)controllers.delete(id)
+      throw error
     }
     if (job.status==='completed') {await spec.onAdmission?.(copy(job));return deliver(copy(job.result))}
     if (job.status==='failed') throw Object.assign(new Error(job.error??'任务已失败，请重建或重试'),{failure:job.failure})
@@ -874,10 +914,11 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
       signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort()
       try{return deliver(await admission.promise)}finally{signal?.removeEventListener('abort',abort)}
     }
-    await spec.onAdmission?.(copy(job))
+    if(!notesControl)await spec.onAdmission?.(copy(job))
     if (running.get(id)?.generation===job.generation) return deliver(await running.get(id)!.promise)
     const run=(async()=>{
-      const ac=new AbortController();controllers.set(id,{generation:job.generation,controller:ac})
+      const ac=notesControl?.controller??new AbortController()
+      if(!notesControl)controllers.set(id,{generation:job.generation,controller:ac})
       const abort=()=>ac.abort(signal?.reason)
       signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort()
       const timer=setTimeout(()=>ac.abort(Object.assign(new Error('任务超时'),{code:'TASK_TIMEOUT'})),Math.max(1000,spec.timeoutMs??120000))
@@ -1117,7 +1158,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
           ...terminalRef?{authorEffectsTerminalRef:terminalRef}:{},updatedAt:Date.now()})
       })
     },
-    active:(session:S)=>activeRecords(session,'tasks'),
+    active:(session:S)=>activeRecords(session,'active'),
     activeCardWorkflowRows:(sessionId:string)=>activityRows(sessionId,cardWorkflowPrefix),
     cardWorkflowRows:(sessionId:string)=>activityRows(sessionId,cardWorkflowPrefix,false),
     novelExportRows:(sessionId:string)=>activityRows(sessionId,'tavern_novel__',false),
@@ -1125,7 +1166,7 @@ export function createTavernTasks<S extends TaskSession, A extends TaskAgent>({t
      * records preserve the context; this read grants no publication authority. */
     contextJob(session:S,id:string) {
       const job=storedTask(table.get(keyOf(id)))
-      return job?.id===id&&job.sessionId===session.id&&!privateCharacterTask(job.kind)?job:undefined
+      return job?.id===id&&job.sessionId===session.id&&!privateCharacterTask(job.kind)?taskForRead(job):undefined
     },
     dispose(){closed=true;stopObserving?.();registrations=new WeakMap();positions.clear();members.clear();recordsBySession.clear()
       childMembers.clear();recordsByChild.clear();compactLocators.clear();childObservers.clear()},

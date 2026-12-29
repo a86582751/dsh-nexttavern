@@ -48,6 +48,7 @@ export function taskValidationFailure(job: {failure?: unknown; error?: unknown})
   return null
 }
 export const FAILURE_LABELS=Object.freeze({
+  'completion-unknown':'任务中断，结果未知，原请求可能已收费',
   timeout:'任务超时',truncated:'输出达到上限，结果被截断','empty-response':'模型返回空结果',
   'invalid-json':'模型返回的 JSON 格式有误',validation:'任务结果校验失败',
   authentication:'认证失败',permission:'访问被拒绝',balance:'余额不足',quota:'配额不足',
@@ -81,7 +82,8 @@ export function taskFailureDetails(raw: unknown): TaskFailure {
   const rawStatus=data.status??data.statusCode
   const status=typeof rawStatus==='number'&&Number.isInteger(rawStatus)?rawStatus:null
   const hint=`${code??''} ${data.kind??''} ${typeof data.message==='string'?data.message:''}`.toLowerCase()
-  const category=/timeout|timed.out|超时/.test(hint)?'timeout':/insufficient.*(?:balance|fund)|余额不足/.test(hint)||status===402?'balance'
+  const category=code==='TASK_COMPLETION_UNKNOWN'?'completion-unknown'
+    :/timeout|timed.out|超时/.test(hint)?'timeout':/insufficient.*(?:balance|fund)|余额不足/.test(hint)||status===402?'balance'
     :/max[-_ ]?tokens|truncat/.test(hint)?'truncated'
     :/^EMPTY_(?:TASK_RESULT|RESPONSE)$/.test(code??'')?'empty-response'
     :code==='INVALID_TASK_JSON'?'invalid-json'

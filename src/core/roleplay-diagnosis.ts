@@ -1,6 +1,6 @@
 import { keyOf } from './roleplay-data.js'
 import { eventsOf, readRoleplayActivity, refusedBeforeFirstStep } from './roleplay-context.js'
-import { taskValidationFailure } from './tavern-tasks.js'
+import { taskValidationFailure, unknownCompletionFailure } from './tavern-tasks.js'
 import type { DiagnosisDependencies, DiagnosisAttempts, DiagnosisCall } from './roleplay-diagnosis-types.js'
 import {reportedPromptTokens} from './tavern-telemetry-aggregate.js'
 import type {HostSession} from './roleplay-task-host-types.js'
@@ -173,11 +173,16 @@ export function registerRoleplayDiagnosis({ctx, T, simpleTool, sessionOf, modelP
         saved:{statusPresent:!!status,statusSource:status?.source?{turnId:status.source.turnId,sourceSeqs:status.source.sourceSeqs}:null,
           memoryVersion:memory?.version??null,deltaCount:memory?.deltas?.length??0,pendingConfirmationCount:memory?.pendingConfirmations?.length??0},
         jobs:visibleJobs.map(j=>{
-          const attempts=attemptsByJob.get(j.id)!,failure=taskValidationFailure(j)
+          const attempts=attemptsByJob.get(j.id)!
+          const unknown=j.error===unknownCompletionFailure.code||
+            (j.failure as {category?:unknown}|null)?.category===unknownCompletionFailure.category
+          const failure=taskValidationFailure(j)??(unknown?unknownCompletionFailure:null)
           const started=attempts.count?attempts.started:null
           const completed=attempts.completed
           return {id:j.id,kind:j.kind,status:j.status,background:j.background===true,
-            createdAt:stamp(j.createdAt),completedAt:stamp(j.completedAt),failedAt:stamp(j.failedAt??(j.status==='failed'?j.updatedAt:null)),execution:j.execution??j.selection?.execution??null,
+            createdAt:stamp(j.createdAt),completedAt:stamp(j.completedAt),
+            failedAt:stamp(j.failedAt===undefined&&j.status==='failed'?j.updatedAt:j.failedAt),
+            execution:j.execution??j.selection?.execution??null,
             requested:route(j.actualRoute??j.selection?.actualRoute),errorCode:failure?.code??errorCode(j.error),
             failure,validationFailures:j.validationFailures??0,
             recordedCalls:attempts.count,failedCalls:attempts.failed,

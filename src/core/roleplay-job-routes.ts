@@ -42,7 +42,7 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
       ...(pendingArchiveImportId(job)?{archiveWarning:IMPORT_ARCHIVE_WARNING}:{}),
       requestId:job.clientRequestId??null,
       resourceId:job.resourceId??job.result?.resourceId??null,createdAt:job.createdAt,completedAt:job.completedAt??null,
-      failedAt:job.failedAt??(job.status==='failed'?job.updatedAt??null:null)}
+      failedAt:job.failedAt===undefined&&job.status==='failed'?job.updatedAt??null:job.failedAt??null}
   }
   function workflowResponse(session:ContextSession,job:{id:string}) {
     return publicJob(job,latestChildJobs(tavernTasks.jobRows(session,{workflowId:job.id})))
