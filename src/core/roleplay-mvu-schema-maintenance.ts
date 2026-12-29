@@ -216,13 +216,13 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
       :(analysis?'本轮由额外模型解析变量。':'正文没有变量更新容器。')
         +'按作者规则、当前 values 与已发生的正文结算。需要更新时输出'
         +'{"schemaVersion":1,"variableCandidate":{"kind":"commands","commands":['
-        +'{"type":"set","args":["hp",8],"reason":"已发生的原因"}]},'
+        +'{"type":"set","args":["/player/hp",8],"reason":"已发生的原因"}]},'
         +'"options":[{"label":"行动","heart":false,"description":"可选简述"}]}。'
-        +'commands 非空，type 使用 set/add/insert/delete。args 首项用 MVU 路径或以 / 开头的 JSON Pointer，其余直接填真实 JSON 值。'
-        +'数字不要加引号，字符串不要再包一层引号。仅当末项是要计算的 MVU 表达式时在该命令加 "expression":true。'
-        +'作者若给出 JSON Patch，请先转为 MVU 命令。replace 对应 set，args 为 [路径,新值]。'
-        +'delta 对应 add，仅对已有且支持增量的字段使用 [路径,增量]。remove 对应 delete，args 为 [路径]。'
-        +'JSON Patch 新增字段或数组元素的 add 或 insert 都用 insert，使用 [父路径,键或索引,新值]，如 {"type":"insert","args":["/items","tea",{"count":1}]}。'
+        +'commands 非空，type 使用 set/add/insert/delete。路径统一用 JSON Pointer，从 / 开始，各级以 / 分隔。键内 ~ 写 ~0，/ 写 ~1。'
+        +'其余参数填 JSON 值，数字不加引号，字符串不重复引号。仅末项为 MVU 表达式时加 "expression":true。'
+        +'JSON Patch 的 replace 转 set，args 为 [路径,新值]。'
+        +'delta 转 add，仅对支持增量的已有字段用 [路径,增量]。remove 转 delete，用 [已有路径]。'
+        +'新增字段或数组项用 insert，填 [父路径,键或索引,新值]，如 {"type":"insert","args":["/items","tea",{"count":1}]}。'
         +'向数组末尾追加时索引填 "-"。'
         +'确实没有变化时必须显式使用 "variableCandidate":{"kind":"unchanged"}。'
         +'不可省略 candidate，不以 options/fields/时间描述代替变量候选。'
@@ -289,6 +289,7 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
       const {admission:admittedWork,basis,material,analysis}=captured
       const requiresProposal=mvuSchemaMaintenanceRequiresProposal(basis)
       const rawArguments=pendingInput?.input.taskStage==='schema-maintenance-v1'
+      const values=requiresProposal&&!rawArguments?captured.base.values:undefined
       const selection=pendingInput?undefined:(analysis?admittedWork.extraSelection:undefined)??await deps.selection(session,agent)
       const request:NativeTaskInput<MvuSchemaMaintenanceResultV1>={session,agent,kind:'schema-maintenance',format:'json',system,
           ...pendingInput?{user:pendingInput.input.user as string,promptContext:pendingInput.promptContext}
@@ -297,7 +298,7 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
           selection,signal:cancellation.signal,taskStage:rawArguments?'schema-maintenance-v1':'schema-maintenance-v2',
           maxTokens:6000,timeoutMs:45000,
           validationFailurePolicy:'terminal',...analysis?{fallbackToMain:false as const}:{},
-          validate:value=>normalizeMvuSchemaMaintenanceResultV1(value,requiresProposal?'no-update':'parsed',rawArguments),
+          validate:value=>normalizeMvuSchemaMaintenanceResultV1(value,requiresProposal?'no-update':'parsed',rawArguments,values),
           onAdmission:async task=>{
             const binding:MvuSchemaMaintenanceTaskBindingV1={schemaVersion:1,
               encoding:'native-mvu-schema-maintenance-task-binding-v1',basisSha256:basis.basisSha256,

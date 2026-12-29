@@ -102,10 +102,18 @@ function exact(value:unknown,required:readonly string[],optional:readonly string
   if(!object(value)||required.some(key=>!Object.hasOwn(value,key))
     ||Object.keys(value).some(key=>!required.includes(key)&&!optional.includes(key)))throw Error('SCHEMA_MAINTENANCE_RESULT_INVALID')
 }
+/** Typed slash paths use the JSON Patch adapter even when the leading
+ * slash is omitted. A later command can target a field inserted earlier
+ * in the same batch. The updater alone resolves that ordered state. */
+function proposalPath(path:string,values:unknown):string {
+  if(path.startsWith('/'))return mvuCommandPathFromPointer(path)
+  if(!path.includes('/')||/[.\[\]~]/.test(path)||!object(values)||Object.hasOwn(values,path))return path
+  return mvuCommandPathFromPointer('/'+path)
+}
 /** The Task boundary owns proposal DATA and usable options. The one fixed
  * updater owns argument evaluation, operation semantics and schema acceptance. */
 export function normalizeMvuSchemaMaintenanceResultV1(raw:unknown,candidateKind:'parsed'|'no-update',
-  rawArguments=false):MvuSchemaMaintenanceResultV1 {
+  rawArguments=false,values?:MvuSchemaNumericalSnapshotV2['values']):MvuSchemaMaintenanceResultV1 {
   if(!object(raw)||raw.schemaVersion!==1)throw Error('SCHEMA_MAINTENANCE_RESULT_INVALID')
   // Decisions are optional UI. The variable proposal still goes through the
   // fixed updater and cannot be accepted on the strength of any option.
@@ -126,8 +134,7 @@ export function normalizeMvuSchemaMaintenanceResultV1(raw:unknown,candidateKind:
     if(!object(command)||!Array.isArray(command.args))return command
     const {type,reason=''}=command
     const first=command.args[0]
-    const pointer=!rawArguments&&typeof first==='string'&&first.startsWith('/')
-    const path=pointer?mvuCommandPathFromPointer(first):first
+    const path=!rawArguments&&typeof first==='string'?proposalPath(first,values):first
     const args=command.args.map((value,index,all)=>{
       if(rawArguments&&typeof value==='string')return value
       if(index===0)return JSON.stringify(path)
@@ -138,7 +145,7 @@ export function normalizeMvuSchemaMaintenanceResultV1(raw:unknown,candidateKind:
     // The fixed updater receives an unquoted path. Its JSON Patch marker
     // prevents a second pathFix pass from splitting literal dots in keys.
     if(args.length)args[0]=path
-    return {type,full_match,args,reason:pointer?'json_patch':reason}
+    return {type,full_match,args,reason:path!==first?'json_patch':reason}
   }):proposal.commands
   assertMvu196CommandsV1(commands)
   if(!commands.length)throw Error('SCHEMA_MAINTENANCE_COMMANDS_EMPTY')
