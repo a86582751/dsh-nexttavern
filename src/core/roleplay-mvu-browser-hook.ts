@@ -14,12 +14,23 @@ import type {SessionHistoryCut} from './session-history.js'
 import type {Session,SessionEvent} from 'dsh-nexttavern-native-session'
 import type {mvuSchemaMarkers} from 'dsh-nexttavern-session-format/mvu-schema-marker'
 
-export interface MvuBrowserHookFact {
+/** The journal already owns the checked request and its full result graph.
+ * Keep the two graphs only there when the caller seals a Story event. */
+export interface MvuBrowserHookFactV2 {
+  schemaVersion:2
+  journal:SchemaJournalBrowserFacts
+  frontier:{nativeCut:number;tailSha256:string;frontierSha256:string}
+}
+
+export interface MvuBrowserHookFact extends Omit<MvuBrowserHookFactV2,'schemaVersion'> {
   schemaVersion:1
   request:AuthorNativeMvuHookRequest
   result:AuthorNativeMvuHookResult
-  journal:SchemaJournalBrowserFacts
-  frontier:{nativeCut:number;tailSha256:string;frontierSha256:string}
+}
+
+/** Openings and already published v1 Story facts use the original wire shape. */
+export function mvuBrowserHookFactV1({journal,frontier}:Pick<MvuBrowserHookFact,'journal'|'frontier'>):MvuBrowserHookFact {
+  return Object.freeze({schemaVersion:1,request:journal.dispatch.request,result:journal.completion.result,journal,frontier})
 }
 export type MvuBrowserHookNativeEvents=readonly SessionEvent[]|SessionHistoryCut<SessionEvent>
 export type PrepareRoleplayMvuBrowserHook=(request:AuthorNativeMvuHookRequest,signal:AbortSignal,
@@ -46,7 +57,7 @@ export interface MvuBrowserHookDependencies {
 function fail(code:string):never {throw Error(code)}
 
 export async function executeRoleplayMvuBrowserHook(request:AuthorNativeMvuHookRequest,deps:MvuBrowserHookDependencies)
-  :Promise<MvuBrowserHookFact|undefined> {
+  :Promise<MvuBrowserHookFactV2|undefined> {
   deps.check()
   const {session,signal}=deps,prepared=await deps.prepareHook(request,signal,deps.nativeProgramSha256)
   if(!prepared)return
@@ -103,7 +114,7 @@ export async function executeRoleplayMvuBrowserHook(request:AuthorNativeMvuHookR
       const pair=ready.entries?.at(-1)
       if(!pair||!isSchemaBrowserFacts(pair)||pair.dispatch.recordSha256!==dispatch.recordSha256
         ||pair.completion.recordSha256!==completion.recordSha256)fail('SCHEMA_BROWSER_COMPLETION_UNPROVEN')
-      return freezeSchemaJournalData({schemaVersion:1 as const,request,result:pair.completion.result,journal:pair,
+      return freezeSchemaJournalData({schemaVersion:2 as const,journal:pair,
         frontier:{nativeCut:pair.completionMarker.seq+1,tailSha256:schemaJournalServerTailSha256(ready),
           frontierSha256:schemaJournalHostFrontierSha256(ready)}})
     })

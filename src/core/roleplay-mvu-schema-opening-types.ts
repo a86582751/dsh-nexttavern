@@ -180,6 +180,8 @@ export interface SchemaOpeningDeps {
     |{kind:'blocked'|'unavailable';code:string}>
   releaseExecution(live:SchemaOpeningExecutionLive):Promise<void>
   withPublicationBoundary<T>(live:SchemaOpeningExecutionLive,action:()=>Promise<T>):Promise<T>
+  /** Called synchronously after the transaction verified the current
+   * persisted intent and Source. Recheck on every post-await boundary. */
   checkBeforeOpening(live:SchemaOpeningExecutionLive,intent:OpeningIntentV5):boolean
   checkPublication(live:SchemaOpeningExecutionLive,boundary:SchemaOpeningPublicationBoundary):boolean
   sourceCurrent(preparation:MvuSchemaOpeningPreparation):boolean
@@ -452,7 +454,8 @@ function checkOpeningPlan(value:FrozenMvuOpeningInitializationV3) {
   return value
 }
 export function validateMvuSchemaNativeOpening(suppliedReceipt:MvuNativeOpeningReceipt,suppliedIntent:OpeningIntentV5):void {
-  checkNativeOpening(freezeMvuSchemaOpeningData(suppliedReceipt),freezeMvuSchemaOpeningData(suppliedIntent))
+  checkNativeOpening(freezeMvuSchemaOpeningData(suppliedReceipt),
+    checkedIntents.has(suppliedIntent)?suppliedIntent:freezeMvuSchemaOpeningData(suppliedIntent))
 }
 function checkNativeOpening(receipt:MvuNativeOpeningReceipt,intent:OpeningIntentV5) {
   exact(receipt,['sessionId','operationId','messageId','renderedSha256','turn','assistantSeq','turnStartSeq','turnEndSeq','messageVersion','flushed'])

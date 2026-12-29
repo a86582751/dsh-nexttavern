@@ -1751,7 +1751,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
             fail('SCHEMA_TASK_EDIT_ARTIFACT_UNPROVEN')
           const kind=taskArtifactKind(sourceEvent)
           if(selected.effectiveKind!==kind)fail('SCHEMA_TASK_EDIT_ARTIFACT_UNPROVEN')
-          const pins=[...mvuSchemaStoryExecutionPhases(sourceEvent).map(phase=>phase.association),
+          const pins=[...sourceEvent.phases.map(phase=>phase.association),
             ...sourceEvent.browser?.hooks.map(hook=>hook.journal)??[]]
           for(const pin of pins)if(recordSha256(events[pin.dispatchMarker.seq])!==pin.dispatchMarker.sha256
             ||recordSha256(events[pin.completionMarker.seq])!==pin.completionMarker.sha256)
@@ -2601,7 +2601,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     let keys:readonly string[]|undefined
     const display=event.encoding==='native-mvu-schema-story-event-v2'&&event.outcome!=='refused'
       ?acceptedMvuDisplayUpdate(sid,event.plan.canonical,mvuStructuredProtocol(event.plan.candidate.kind)):undefined
-    const nextOrdinal=ordinal+mvuSchemaStoryExecutionPhases(event).length
+    const nextOrdinal=ordinal+event.phases.length
     for(const step of ready.steps.range(ordinal,nextOrdinal)) {
       cursor.diagnostics.push(...commandDiagnosticsForStep(step))
     }
@@ -5682,20 +5682,27 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     },checkPublication:(closing,lastLive,boundary)=>{
       const owner=ownerFor(closing,boundary.plan)
       if(!owner||owner.lastLive!==lastLive||!owner.inSource||sourceLeases.get(owner.view.session.id)!==owner)return false
-      const phases=mvuSchemaStoryExecutionPhases(boundary.event)
-      if(!ownerCurrent(owner)||!same(phases.map(phase=>phase.association),owner.associations)
-        ||!same(boundary.event.browser?.hooks??[],owner.execution.hooks))return false
       const ready=journal.captureLive(owner.view.session.id,boundary.plan.realmEpoch,{inherited:owner.inheritedReady??null,
         executionBaseline:owner.executionBaseline})
+      // checkClosing has just checked the current owner. Reacquire the actual
+      // journal on every boundary. Its frontier commits to the ordered records,
+      // markers and server tails. The event in publish() is one frozen value.
       if(ready.kind!=='ready'||!same(frontier(ready),boundary.event.frontier))return false
-      for(const [index,phase] of phases.entries()) {
-        const step=ready.steps.at(ready.steps.length+index-phases.length)!
-        if(!step||!isDeepStrictEqual(step.step.output,phase.output)||!isDeepStrictEqual(step.step.frame.input,phase.input)
-          ||!same(step.dispatchRef,phase.association.dispatch)||!same(step.completionRef,phase.association.completion))return false
+      if(boundary.stage==='before-event'){
+        const phases=mvuSchemaStoryExecutionPhases(boundary.event)
+        if(!isDeepStrictEqual(phases.map(phase=>phase.association),owner.associations)
+          ||!isDeepStrictEqual(boundary.event.browser?.hooks??[],owner.execution.hooks))return false
+        for(const [index,phase] of phases.entries()) {
+          const step=ready.steps.at(ready.steps.length+index-phases.length)!
+          if(!step||!isDeepStrictEqual(step.step.output,phase.output)||!isDeepStrictEqual(step.step.frame.input,phase.input)
+            ||!same(step.dispatchRef,phase.association.dispatch)||!same(step.completionRef,phase.association.completion))return false
+        }
       }
       // Only the final token still represents the current frontier. Earlier
       // tokens are intentionally stale and are covered by the full pinned chain.
-      if(owner.execution.hooks.some(hook=>hook.request.stage==='before-message-update'))return owner.workerPublicationProven===lastLive
+      if(owner.execution.hooks.some(hook=>hook.journal.dispatch.request.stage==='before-message-update')){
+        return owner.workerPublicationProven===lastLive
+      }
       owner.associations.pop()
       try {return owner.driver.checkEvidence(lastLive.evidence,{association:lastLive.association,output:lastLive.output})}
       finally {owner.associations.push(lastLive.association)}

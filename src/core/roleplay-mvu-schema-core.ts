@@ -64,7 +64,7 @@ import type {MvuSchemaOpeningPreparation,SchemaOpeningRequest,SchemaOpeningExecu
   from './roleplay-mvu-schema-opening-types.js'
 import type {SchemaGuestOutput} from './roleplay-mvu-schema-executor-types.js'
 import {mvuSchemaOpeningPhaseSelector} from './roleplay-mvu-schema-opening-types.js'
-import {executeRoleplayMvuBrowserHook,type PrepareRoleplayMvuBrowserHook} from './roleplay-mvu-browser-hook.js'
+import {executeRoleplayMvuBrowserHook,mvuBrowserHookFactV1,type PrepareRoleplayMvuBrowserHook} from './roleplay-mvu-browser-hook.js'
 import type {MvuBrowserHookFact} from './roleplay-mvu-browser-hook.js'
 import type {AuthorNativeMvuHookRequest,AuthorNativeMvuOpeningTargetV1}
   from './author-native-mvu-hook-types.js'
@@ -162,7 +162,7 @@ interface OwnedOpening {
   workerEvidence?:object
   recoveredUpdate?:AcceptedOpeningExecution&{readonly publicationCut:number}
 }
-const same=(a:unknown,b:unknown)=>recordSha256(a)===recordSha256(b)
+const same=(a:unknown,b:unknown)=>a===b||recordSha256(a)===recordSha256(b)
 const codeOf=(error:unknown)=>error instanceof Error&&/^[A-Z][A-Z0-9_]{0,95}$/.test(error.message)
   ?error.message:'SCHEMA_OPENING_EXECUTION_UNKNOWN'
 function fail(code:string):never {throw Error(code)}
@@ -341,7 +341,7 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
   function markerAt(all:readonly SessionEvent[],ref:{seq:number;sha256:string}|null):boolean {
     return ref!==null&&!!all[ref.seq]&&recordSha256(all[ref.seq])===ref.sha256
   }
-  function checkOwned(scope:SchemaCapturedScope,boundary:SchemaBoundary):boolean {
+  function checkOwned(scope:SchemaCapturedScope,boundary:SchemaBoundary,copyIntent?:OpeningIntentV5):boolean {
     try {
       const owner=scopes.get(scope.owner)
       if(!owner||!ownerCurrent(owner)||scope.incarnation!==owner.agent||scope.session!==owner.session
@@ -360,7 +360,9 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
             &&all.length===cut
             &&same(closing.owner,owner.preparation.birth.kind==='generated'?owner.preparation.birth.owner:null)
         }
-        const intent=retained(owner.preparation)
+        // The transaction has read back this exact intent inside the same
+        // synchronous check. Independent replay calls have no such proof.
+        const intent=copyIntent??retained(owner.preparation)
         if(!intent.initialization||!['native-committed','completed'].includes(intent.status)||intent.committedTurn===undefined)return false
         const native=deps.nativeRead(intent.initialization.identity,intent.committedTurn)
         if(native.status!=='committed'||native.receipt.turnStartSeq!==intent.initialization.frontier.nativeCut
@@ -475,7 +477,7 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
     if(!replay) {
       const bindings:Omit<SchemaReplayDeps,'compiler'|'runner'|'executorVersion'|'hostV5'>={
         table:deps.status,recordOwner:deps.recordOwner,nativeHistory:deps.nativeHistory,markers:deps.markers,
-        captureOwned,checkOwned,completeHostFrames,withSourceBoundary:(scope,action)=>{
+        captureOwned,checkOwned:(scope,boundary)=>checkOwned(scope,boundary),completeHostFrames,withSourceBoundary:(scope,action)=>{
         const owner=scopes.get(scope.owner);if(!owner)fail('SCHEMA_OWNER_UNPROVEN');return withLease(owner,action)
       },flush:deps.flush,captureHistoricalCut}
       replay=runtime.host.createReplay(bindings)
@@ -697,10 +699,10 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
         const pair=browserEntries[index]!
         if(!('request' in pair.dispatch)||!('result' in pair.completion))fail('SCHEMA_JOURNAL_UNPROVEN')
         const entryIndex=allEntries.indexOf(pair)
-        owner.hooks.push({schemaVersion:1,request:pair.dispatch.request,result:pair.completion.result,
+        owner.hooks.push(mvuBrowserHookFactV1({
           journal:pair as import('./roleplay-mvu-schema-journal.js').SchemaJournalBrowserFacts,
           frontier:{nativeCut:pair.completionMarker.seq+1,tailSha256:pair.dispatch.previousTailSha256,
-            frontierSha256:ready.entryFrontierAt!(entryIndex+1)}})
+            frontierSha256:ready.entryFrontierAt!(entryIndex+1)}}))
       }
       const before=owner.hooks.find(hook=>hook.result.stage==='before-message-update'),
         final=before?.result.stage==='before-message-update'
@@ -810,8 +812,10 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
         }
       },
     })
-    if(result)owner.hooks.push(result)
-    return result?{fact:result,variables:acceptedVariables}:undefined
+    if(!result)return
+    const fact=mvuBrowserHookFactV1(result)
+    owner.hooks.push(fact)
+    return {fact,variables:acceptedVariables}
   }
   async function initializeBrowser(owner:OwnedOpening,signal:AbortSignal):Promise<void> {
     const initialization=owner.initialization
@@ -983,7 +987,7 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
     try {
       const owner=liveOwners.get(live),scope=owner?.scope
       if(!owner||!scope||!owner.inSource||sourceLeases.get(owner.session.id)!==owner||!ownerCurrent(owner)
-        ||intent.status!=='pending'||!same(retained(owner.preparation),intent)
+        ||intent.status!=='pending'||intent.preparation.preparationSha256!==owner.preparation.preparationSha256
         ||intent.initialization?.planSha256!==live.plan.planSha256
         ||!same(live.association,live.plan.execution)||live.output.kind!=='accepted'
         ||live.plan.initialValuesSha256!==owner.initialData?.valuesSha256
@@ -1011,14 +1015,12 @@ export function createRoleplayMvuSchemaCore(deps:MvuSchemaCoreDeps) {
   function checkPublication(live:SchemaOpeningExecutionLive,boundary:SchemaOpeningPublicationBoundary):boolean {
     try {
       const owner=liveOwners.get(live)
-      if(!owner||!owner.inSource||!ownerCurrent(owner)||live.output.kind!=='accepted'
+      if(!owner||!owner.scope||owner.workerEvidence!==live.evidence||live.output.kind!=='accepted'
         ||boundary.intent.initialization?.planSha256!==live.plan.planSha256
-        ||!same(retained(owner.preparation),boundary.intent)
-        ||live.plan.initialValuesSha256!==owner.initialData?.valuesSha256
-        ||!numericalRowsAllowed(owner,boundary))return false
-      return owner.workerEvidence===live.evidence&&!!owner.scope
-        &&checkOwned(owner.scope,{stage:'publication',dispatchMarker:live.association.dispatchMarker,
-          completionMarker:live.association.completionMarker})
+        ||boundary.intent.preparation.preparationSha256!==owner.preparation.preparationSha256
+        ||live.plan.initialValuesSha256!==owner.initialData?.valuesSha256)return false
+      return checkOwned(owner.scope,{stage:'publication',dispatchMarker:live.association.dispatchMarker,
+        completionMarker:live.association.completionMarker},boundary.intent)&&numericalRowsAllowed(owner,boundary)
     } catch {return false}
   }
   async function withPublicationBoundary<T>(live:SchemaOpeningExecutionLive,action:()=>Promise<T>):Promise<T> {

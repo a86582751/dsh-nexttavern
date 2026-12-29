@@ -333,7 +333,7 @@ function checkOpeningPlan(value) {
     return value;
 }
 export function validateMvuSchemaNativeOpening(suppliedReceipt, suppliedIntent) {
-    checkNativeOpening(freezeMvuSchemaOpeningData(suppliedReceipt), freezeMvuSchemaOpeningData(suppliedIntent));
+    checkNativeOpening(freezeMvuSchemaOpeningData(suppliedReceipt), checkedIntents.has(suppliedIntent) ? suppliedIntent : freezeMvuSchemaOpeningData(suppliedIntent));
 }
 function checkNativeOpening(receipt, intent) {
     exact(receipt, ['sessionId', 'operationId', 'messageId', 'renderedSha256', 'turn', 'assistantSeq', 'turnStartSeq', 'turnEndSeq', 'messageVersion', 'flushed']);

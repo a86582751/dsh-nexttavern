@@ -1,5 +1,6 @@
 /** Owns the schema opening transaction only. Root owns guest execution,
  * maintenance/Source leases and actual Native/author-source evidence. */
+import {isDeepStrictEqual} from 'node:util'
 import {recordSha256,sha256} from './roleplay-data.js'
 import {schemaRecordSha256} from './tavern-mvu-schema-data.js'
 import {openingIntentKey} from './roleplay-opening-selection.js'
@@ -32,19 +33,22 @@ export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
   const active=new Set<string>()
   const verifiedRows=new WeakMap<OpeningIntentV5,{version:object;intent:OpeningIntentV5}>()
   const intentKey=(intent:OpeningIntentV5)=>openingIntentKey(intent.sessionId,intent.source.importId)
-  function stored(sessionId:string,importId:string):OpeningIntentV5|undefined {
+  function stored(sessionId:string,importId:string,expected?:OpeningIntentV5):OpeningIntentV5|undefined {
     const key=openingIntentKey(sessionId,importId),value=deps.branch.get(key) as OpeningIntentV5|undefined
-    if(value===undefined)return
+    if(value===undefined||value===expected)return value
     if(value?.schemaVersion!==5)fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
     // Tie the parsed DATA to the physical publication without retaining old
     // raw rows that scoped storage would otherwise release.
     const version=deps.branch.versionOf?.(key,value),verified=version?verifiedRows.get(value):undefined
     if(verified&&verified.version===version)return verified.intent
-    const intent=validateMvuSchemaOpeningIntent(value)
+    // A fresh read exactly matching an already parsed intent needs the
+    // DATA boundary, not a second interpretation of the entire opening.
+    if(expected&&!isDeepStrictEqual(freezeRecord(value),expected))return
+    const intent=expected??validateMvuSchemaOpeningIntent(value)
     if(version)verifiedRows.set(value,{version,intent})
     return intent
   }
-  const exactIntent=(intent:OpeningIntentV5)=>same(stored(intent.sessionId,intent.source.importId),intent)
+  const exactIntent=(intent:OpeningIntentV5)=>isDeepStrictEqual(stored(intent.sessionId,intent.source.importId,intent),intent)
   function sourceCurrent(intent:OpeningIntentV5):boolean {
     try {return deps.sourceCurrent(intent.preparation)===true}catch {return false}
   }
@@ -57,37 +61,32 @@ export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
     const actual=table.get(key)
     if(actual===value)return
     if(actual!==prior) {
-      const digest=recordSha256(freezeRecord(actual))
-      if(digest===recordSha256(value))return
-      if(digest!==recordSha256(prior))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
+      const current=freezeRecord(actual)
+      if(isDeepStrictEqual(current,value))return
+      if(!isDeepStrictEqual(current,prior))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
     }
     try {await table.put(key,value)}catch { /* Resolve a lost acknowledgement by exact readback only. */ }
     const readback=table.get(key)
-    if(readback!==value&&!same(freezeRecord(readback),value))fail('SCHEMA_OPENING_WRITE_UNKNOWN')
+    if(readback!==value&&!isDeepStrictEqual(freezeRecord(readback),value))fail('SCHEMA_OPENING_WRITE_UNKNOWN')
   }
   function freezeRecord(value:unknown):unknown {
     return value===undefined?undefined:freezeMvuSchemaOpeningData(value)
   }
   function statusMatches(key:string,expected:MvuSchemaOpeningEventV2|MvuSchemaOpeningHeadV2) {
     const current=deps.status.get(key)
-    return current===expected||same(freezeRecord(current),expected)
+    return current===expected||isDeepStrictEqual(freezeRecord(current),expected)
   }
   async function transition(prior:OpeningIntentV5,next:OpeningIntentV5):Promise<OpeningIntentV5> {
     const value=validateMvuSchemaOpeningIntent(next)
-    return deps.withLock(`opening-choice:${prior.sessionId}`,async()=>{
-      if(!exactIntent(prior))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
-      await putExact(deps.branch,intentKey(prior),value,prior)
-      return stored(prior.sessionId,prior.source.importId)!
-    })
+    return deps.withLock(`opening-choice:${prior.sessionId}`,()=>transitionExactUnscoped(prior,value))
   }
-  /** Publication already owns Root's real non-reentrant Source boundary.
-   * Keep this private and call it only inside publish; reacquiring withLock
-   * here would wait on the same Source lease and deadlock actual Core. */
-  async function transitionExactUnscoped(prior:OpeningIntentV5,next:OpeningIntentV5):Promise<OpeningIntentV5> {
-    const value=validateMvuSchemaOpeningIntent(next)
+  /** Publication already owns Root's non-reentrant Source boundary.
+   * A normal transition instead acquires it in transition(). */
+  async function transitionExactUnscoped(prior:OpeningIntentV5,value:OpeningIntentV5):Promise<OpeningIntentV5> {
     if(!exactIntent(prior))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')
-    await putExact(deps.branch,intentKey(prior),value,prior)
-    return stored(prior.sessionId,prior.source.importId)!
+    try {await deps.branch.put(intentKey(prior),value)}catch { /* Resolve a lost acknowledgement by exact readback only. */ }
+    if(!exactIntent(value))fail('SCHEMA_OPENING_WRITE_UNKNOWN')
+    return value
   }
   function readIntent(source:OpeningSource):OpeningIntentV5|null {
     const intent=stored(source.sessionId,source.importId)
@@ -175,9 +174,10 @@ export function createRoleplayMvuSchemaOpening(deps:SchemaOpeningDeps) {
       check('after-head')
       if(!statusMatches(eventKey,event)||!statusMatches(headKey,head))fail('SCHEMA_OPENING_WRITE_UNKNOWN')
       const {initializationCode:_code,rejectionCode:_rejection,...retained}=current
-      current=await transitionExactUnscoped(current,{...retained,status:'completed',revision:current.revision+1,
+      current=await transitionExactUnscoped(current,validateMvuSchemaOpeningIntent({
+        ...retained,status:'completed',revision:current.revision+1,
         initializationReceipt:{eventId:event.eventId,eventSha256:event.eventSha256,planSha256:head.planSha256,
-          valuesSha256:head.valuesSha256,headSha256:recordSha256(head),headRevision:1}})
+          valuesSha256:head.valuesSha256,headSha256:recordSha256(head),headRevision:1}}))
       check('completed')
       if(!verifyMvuSchemaOpeningFacts(current,event,head)||!statusMatches(eventKey,event)
         ||!statusMatches(headKey,head))fail('SCHEMA_OPENING_IDENTITY_CONFLICT')

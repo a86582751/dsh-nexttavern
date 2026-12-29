@@ -1,5 +1,6 @@
 /** Owns a single schema story transaction. Root supplies the actual closing
  * lease and execution owner; no Agent, model or maintenance dispatch lives here. */
+import {isDeepStrictEqual} from 'node:util'
 import {recordSha256} from './roleplay-data.js'
 import {schemaRecordSha256} from './tavern-mvu-schema-data.js'
 import {mvuStateCurrentHeadKey} from './roleplay-mvu-state.js'
@@ -67,7 +68,7 @@ export async function advanceMvu196StoryExecution(plan:MvuSchemaStoryPlan|MvuSch
       if(previous.update?.kind==='complete')return {kind:'complete'}
       if(stopAtNativeCommands&&previous.update?.kind==='native-commands-ready')
         return {kind:'native-commands-ready',progress:previous.update}
-      if(previous.update?.kind==='yield'&&state.hooks.at(-1)?.request.yieldOrdinal!==previous.update.yieldOrdinal) {
+      if(previous.update?.kind==='yield'&&state.hooks.at(-1)?.journal.dispatch.request.yieldOrdinal!==previous.update.yieldOrdinal) {
         const progress=previous.update
         const hook=await callbacks.executeHook?.({sessionId,planSha256:executionId,
           target:{kind:'message',ownerSessionId:plan.base.sessionId,nativeSeq:plan.canonical.seq,
@@ -94,7 +95,7 @@ export async function advanceMvu196StoryExecution(plan:MvuSchemaStoryPlan|MvuSch
       ||actual.scopeReadRef.sourceNativeCutSha256!==result.association.sourceNativeCutSha256)
       fail('SCHEMA_STORY_EXECUTION_UNPROVEN')
     if(result.association.batchId!==selector.batchId
-      ||!same(actual,mvuSchemaStoryPhaseInput(plan,index,state.phases,actual.scopeReadFrame,actual.scopeReadRef,
+      ||!isDeepStrictEqual(actual,mvuSchemaStoryPhaseInput(plan,index,state.phases,actual.scopeReadFrame,actual.scopeReadRef,
         browser,interests,undefined,actual.update?.encoding==='native-mvu-196-update-start-v1'?actual.update.macros:undefined)))
       fail('SCHEMA_STORY_EXECUTION_UNPROVEN')
     state.lastLive=result
@@ -150,9 +151,10 @@ export function createRoleplayMvuSchemaStory(deps:MvuSchemaStoryDeps) {
    * shared numerical publication owner retains the complete mutable row CAS. */
   async function putExact(key:string,next:unknown,prior?:unknown):Promise<void> {
     const value=freezeMvuSchemaStoryData(next),actual=read(key)
-    if(!same(actual,prior)&&!same(actual,value))fail('SCHEMA_STORY_IDENTITY_CONFLICT')
-    if(!same(actual,value))try {await deps.table.put(key,value)}catch { /* A lost ACK can only be resolved by exact readback. */ }
-    if(!same(read(key),value))fail('SCHEMA_STORY_WRITE_UNKNOWN')
+    if(isDeepStrictEqual(actual,value))return
+    if(!isDeepStrictEqual(actual,prior))fail('SCHEMA_STORY_IDENTITY_CONFLICT')
+    try {await deps.table.put(key,value)}catch { /* A lost ACK can only be resolved by exact readback. */ }
+    if(!isDeepStrictEqual(read(key),value))fail('SCHEMA_STORY_WRITE_UNKNOWN')
   }
   function checkClosing(closing:object,scope:InputCompletionScope,plan:MvuSchemaStoryPlanV13) {
     if(!deps.closingCurrent(closing,scope,plan))fail('SCHEMA_STORY_PERMISSION_REVOKED')
@@ -238,7 +240,8 @@ export function createRoleplayMvuSchemaStory(deps:MvuSchemaStoryDeps) {
         check()
         if(before) {
           execution.hooks.push(before)
-          if(before.result.stage==='before-message-update')execution.finalizedMessage=before.result.output.context.message_content
+          const result=before.journal.completion.result
+          if(result.stage==='before-message-update')execution.finalizedMessage=result.output.context.message_content
         }
       }
       const phases=execution.phases,browser=()=>executionBrowser(execution)
@@ -259,14 +262,15 @@ export function createRoleplayMvuSchemaStory(deps:MvuSchemaStoryDeps) {
         check('before-event')
         await putExact(eventKey,event)
         check('after-event')
-        if(!same(read(eventKey),event))fail('SCHEMA_STORY_WRITE_UNKNOWN')
+        if(!isDeepStrictEqual(read(eventKey),event))fail('SCHEMA_STORY_WRITE_UNKNOWN')
         if(event.outcome==='accepted') {
           check('before-head')
           const advanced=await publicationOwner.advanceLeaf(publication,head)
           if(advanced.kind==='conflict')fail('SCHEMA_STORY_BASE_CHANGED')
           if(advanced.kind!=='acknowledged')fail('SCHEMA_STORY_WRITE_UNKNOWN')
           check('after-head')
-          if(!mvuNumericalPublicationMatches(deps.table.get(headKey),head)||!same(read(eventKey),event))fail('SCHEMA_STORY_WRITE_UNKNOWN')
+          if(!mvuNumericalPublicationMatches(deps.table.get(headKey),head)
+            ||!isDeepStrictEqual(read(eventKey),event))fail('SCHEMA_STORY_WRITE_UNKNOWN')
         }
         check('before-settlement')
         await putExact(settlementKey,settlement)
