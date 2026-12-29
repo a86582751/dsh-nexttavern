@@ -26,18 +26,22 @@ export function telemetryInputKind(source) {
 /** Explicit-purpose calls (titles, background work) have their own charge.
  * A Native attempt selects the first unlabelled stream in its time window. */
 export function matchesAttempt(stream, attempt) {
-    return !stream.source.purpose && stream.startedAt >= attempt.startedAt && stream.startedAt <= (attempt.completedAt ?? Infinity);
+    // Callers already select the exact session and step/retry start sequence.
+    return !stream.source.purpose && stream.startedAt >= attempt.startedAt && stream.startedAt <= (attempt.completedAt ?? Infinity)
+        && (attempt.status !== 'interrupted' || stream.ownerSessionId === attempt.ownerSessionId);
 }
 /** A completed attempt supplies the same facts to cold diagnostics and
  * both ledger writers. Preserve stream-only measurements and attribution. */
 export function settleStream(stream, call) {
-    // Older observers could mistake a post-compaction catalog for player
-    // input. Correct the phase without manufacturing a successful task link.
+    // Use the accepted task phase for attribution even after a crash. The
+    // synthetic close does not replace provider status, timing or paid usage.
     const kind = stream.kind === 'narrative' || stream.kind === 'story' ? call.kind : stream.kind;
-    return { ...stream, kind, status: call.status, completedAt: call.completedAt, durationMs: call.durationMs,
+    const source = { ...stream.source, evidenceSeq: call.source.evidenceSeq, taskIds: call.source.taskIds };
+    if (call.status === 'interrupted')
+        return { ...stream, kind, source, usage: stream.usage ?? call.usage };
+    return { ...stream, kind, source, status: call.status, completedAt: call.completedAt, durationMs: call.durationMs,
         firstTokenMs: call.firstTokenMs ?? stream.firstTokenMs, usage: call.usage ?? stream.usage,
-        error: call.error ?? stream.error, provider: call.provider ?? stream.provider, model: call.model ?? stream.model,
-        source: { ...stream.source, evidenceSeq: call.source.evidenceSeq, taskIds: call.source.taskIds } };
+        error: call.error ?? stream.error, provider: call.provider ?? stream.provider, model: call.model ?? stream.model };
 }
 const events = (session) => sessionEvents(session);
 /** Fold raw attempts, never the selected story surface. Seeded parent events
@@ -138,9 +142,18 @@ export function createSessionCallFold(session) {
         // cancelled author transform can leave a paid stream with no compact
         // attempt at all. Only the last unresolved step can receive that error.
         if (e.type === 'turn/end') {
-            if (unpublished && unpublished.source.turn === d.turn
-                && (d.reason?.kind === 'error' || d.reason?.kind === 'aborted'))
-                current = unpublished;
+            if (unpublished && unpublished.source.turn === d.turn) {
+                if (d.reason?.kind === 'error' || d.reason?.kind === 'aborted')
+                    current = unpublished;
+                else if (d.reason?.kind === 'interrupted' && unpublished.completedAt === e.time) {
+                    // Native repair closes the open step and turn at the last saved
+                    // event's time. That timestamp can precede the actual stream start.
+                    current = unpublished;
+                    current.status = 'interrupted';
+                    current.completedAt = null;
+                    current.durationMs = null;
+                }
+            }
             unpublished = undefined;
         }
         if (!current)

@@ -53,7 +53,7 @@ export interface TelemetryCallRecord {
   provider: string | null
   model: string | null
   kind: string
-  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'truncated' | 'unknown'
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'truncated' | 'unknown' | 'interrupted'
   startedAt: number
   completedAt: number | null
   durationMs: number | null

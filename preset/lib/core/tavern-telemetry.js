@@ -621,9 +621,11 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
                 continue;
             for (const childId of new Set([j.childSessionId, ...(j.childSessionIds ?? [])].filter(Boolean))) {
                 const key = jobKey(j.sessionId ?? j.branchId, childId);
-                if (!index.has(key))
-                    index.set(key, []);
-                index.get(key).push(j.id);
+                const group = index.get(key);
+                if (group)
+                    group.ids.push(j.id);
+                else
+                    index.set(key, { ids: [j.id], kind: j.kind });
             }
         }
         return index;
@@ -634,18 +636,22 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         return call.status === 'running' && !active.has(call.id) && call.source?.kind === 'stream'
             ? { ...call, status: 'interrupted' } : call;
     }
-    function callsWithJobs(allJobs, scope) {
-        const index = sharedJobIndex(allJobs);
-        return records().filter(row => scope === null || row.ownerSessionId === scope).map(r => {
-            const jobIds = index.get(jobKey(r.ownerSessionId, r.sessionId)) ?? [], value = jobIds.length ? {
-                ...r, source: {
-                    ...r.source, jobIds: [...new Set([...(r.source.jobIds ?? []), ...jobIds])]
-                }
-            } : r;
-            return observedCall(value);
-        });
+    const unboundStream = (call) => call.kind === 'subagent' && call.source.kind === 'stream'
+        && !call.source.purpose && !call.source.jobId;
+    function withJobs(call, index) {
+        const group = index.get(jobKey(call.ownerSessionId, call.sessionId));
+        if (!group)
+            return call;
+        const jobIds = [...new Set([...(call.source.jobIds ?? []), ...group.ids])];
+        // Native can start streaming before the task binds its child. Only
+        // an unambiguous owner/child binding can resolve this generic label.
+        const late = unboundStream(call) && group.ids.length === 1 && jobIds.length === 1;
+        return { ...call, kind: late ? group.kind : call.kind, source: { ...call.source, jobIds } };
     }
-    const calls = (scope = null) => callsWithJobs(jobsIn(scope), scope);
+    function callsWithJobs(index, scope) {
+        return records().filter(row => scope === null || row.ownerSessionId === scope).map(row => observedCall(withJobs(row, index)));
+    }
+    const calls = (scope = null) => callsWithJobs(sharedJobIndex(jobsIn(scope)), scope);
     const prices = () => {
         const saved = table.get(PRICE);
         return {
@@ -752,12 +758,12 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
             // attempts after a lost write. Never recreate a charge here.
             if (!actual)
                 attempts.push(call);
-            else if (call.completedAt == null || call.status === 'unknown' || active.has(actual.id))
+            else if (call.status === 'running' || call.status === 'unknown' || active.has(actual.id))
                 attempts.push(observedCall(actual));
             // Even a matching terminal status can precede the step end or
             // the final usage sample. Use the ledger's settlement without writing it.
             else
-                attempts.push(settleStream(actual, call));
+                attempts.push(observedCall(settleStream(actual, call)));
         }
         return attempts;
     }
@@ -765,7 +771,14 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         const limit = 12;
         const linked = records().filter(call => linkedCall(job, call))
             .sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id));
-        const rows = linked.slice(offset, offset + limit).map(call => ({ id: call.id, kind: call.kind,
+        let index;
+        const kindFor = (call) => {
+            if (!call.ownerSessionId || !unboundStream(call) || (call.source.jobIds?.length ?? 0) > 1)
+                return call.kind;
+            index ??= sharedJobIndex(jobsIn(call.ownerSessionId));
+            return withJobs(call, index).kind;
+        };
+        const rows = linked.slice(offset, offset + limit).map(call => ({ id: call.id, kind: kindFor(call),
             provider: safeId(call.provider), model: safeId(call.model),
             status: observedCall(call).status,
             startedAt: n(call.startedAt), completedAt: n(call.completedAt), durationMs: n(call.durationMs),
@@ -773,12 +786,12 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         return { rows, total: linked.length, nextOffset: offset + rows.length < linked.length ? offset + rows.length : null };
     }
     function logs(scope = null) {
-        const allJobs = jobsIn(scope), jobIndex = sharedJobIndex(allJobs), actualCalls = callsWithJobs(allJobs, scope), list = actualCalls.map(c => ({
+        const allJobs = jobsIn(scope), jobIndex = sharedJobIndex(allJobs), actualCalls = callsWithJobs(jobIndex, scope), list = actualCalls.map(c => ({
             ...c, label: c.kind === 'narrative' ? '正文生成' : c.kind === 'session-title' ? '会话标题生成' : '模型调用'
         }));
         const jobUsage = (j) => {
             const linked = actualCalls.filter(c => linkedCall(j, c));
-            const known = linked.filter((c) => Boolean(c.usage)), sharedCalls = linked.filter(c => (jobIndex.get(jobKey(c.ownerSessionId, c.sessionId))?.length ?? 0) > 1
+            const known = linked.filter((c) => Boolean(c.usage)), sharedCalls = linked.filter(c => (jobIndex.get(jobKey(c.ownerSessionId, c.sessionId))?.ids.length ?? 0) > 1
                 || (c.source.taskIds?.length ?? 0) > 1).length;
             const usage = known.length ? Object.fromEntries([...fields, 'totalTokens'].map(k => {
                 const values = known.map(c => n(c.usage[k])).filter(v => v !== null);

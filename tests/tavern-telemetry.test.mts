@@ -23,7 +23,7 @@ class IdentityTable extends Map {
 // reference for full-history output and final turn/step attribution.
 {
  const directory=createTestDirectory('telemetry-native-domain-')
- const {Session,SessionId}=await native.load('dsh-nexttavern-native-session')
+ const {Session,SessionId,interruptedTurnClosers}=await native.load('dsh-nexttavern-native-session')
  const {DomainFacility}=await native.load('@deepseek-ai/dsh-storage-domain')
  const {z}=await native.load('zod')
  const {JsonStorageBackend}=await native.load('@deepseek-ai/dsh-storage-json')
@@ -330,11 +330,124 @@ class IdentityTable extends Map {
   assert.equal(childCalls.length,1,'seeded Native history establishes lifecycle without a second charge')
   assert.equal(childCalls[0].ownerSessionId,parent.id)
   api.dispose();api=create();await check()
+
+  // Native read recovery synthesizes both closers at the last saved event.
+  // Here the provider opened 28 ms later, and no usage or result survived.
+  current=live('crash-child',[],{origin:'subagent',parentSession:parent.id})
+  await history.ready(current)
+  const opened=begin(1),header=route('child-provider'),tail=current.snapshotEvents()
+  const repaired=[...tail,...interruptedTurnClosers(tail)]
+  history.disposeSession(current)
+  current=live(current.id,repaired,current.header)
+  await history.ready(current)
+  const interrupted={id:'lost-notes',sessionId:parent.id,childSessionId:current.id,kind:'memory',status:'running',createdAt:opened.time}
+  await durable.put('tavern_job__lost-notes',interrupted)
+  const lostAttempt=foldSessionCalls(current)[0]
+  await durable.put('tavern_usage__'+lostAttempt.id,{...lostAttempt,ownerSessionId:parent.id,status:'unknown',
+    completedAt:header.time,durationMs:header.time-opened.time})
+  const lost={...lostAttempt,id:'lost-stream',ownerSessionId:parent.id,kind:'memory',status:'running',startedAt:header.time+28,
+    source:{kind:'stream',sessionId:current.id,startSeq:opened.seq,purpose:null,jobId:interrupted.id}}
+  await durable.put('tavern_usage__lost-stream',lost)
+  await check()
+  const recovered=api.calls(parent.id).filter(row=>row.sessionId===current.id)
+  assert.deepEqual(recovered.map(row=>[row.id,row.status,row.kind,row.durationMs,row.usage]),
+    [['lost-stream','interrupted','memory',null,null]])
+  assert.equal(api.callsForJob(interrupted,0).total,1)
+  const totals=aggregateUsage(recovered,{from:opened.time,to:lost.startedAt+1}).totals
+  assert.equal(totals.calls,1)
+  assert.equal(totals.unknownUsage,1)
+  assert.equal(totals.cost,null)
+  // Also cover a paid inline submission. Run the Native/Domain incremental
+  // reader and the detached full-history reader across the same repaired cut.
+  {
+   const assigned='8'.repeat(64)
+   current=live('repaired-inline')
+   await history.ready(current)
+   const work=begin(1)
+   append('user/message',{...dispatch(assigned,'after-story'),id:'work-order'},{surfaceOp:'append'})
+   route('inline-provider')
+   append('tool/call',{turn:1,step:1,callId:'proposal',name:'rp_task_submit',arguments:{id:assigned,generation:'g'}})
+   const open=current.snapshotEvents()
+   history.disposeSession(current)
+   current=live(current.id,[...open,...interruptedTurnClosers(open)],current.header)
+   await history.ready(current)
+   const actual={...foldSessionCalls(current)[0],id:'submitted',kind:'narrative',status:'completed',
+     startedAt:work.time+28,completedAt:work.time+148,durationMs:120,
+     usage:{inputTokens:100,outputTokens:20,cacheReadTokens:900,cacheWriteTokens:0},
+     source:{kind:'stream',sessionId:current.id,startSeq:work.seq,purpose:null}}
+   await durable.put('tavern_usage__submitted',actual)
+   await check()
+   const receipts=api.callsForJob({id:assigned,sessionId:current.id},0)
+   assert.equal(receipts.total,1)
+   const [call]=receipts.rows
+   assert.equal(call.kind,'after-story')
+   assert.equal(call.status,'completed')
+   assert.equal(call.durationMs,120)
+   assert.equal(call.usage.outputTokens,20)
+   const bill=aggregateUsage(api.calls(current.id),{from:work.time,to:work.time+150}).totals
+   assert.equal(bill.calls,1)
+   assert.equal(bill.outputTokens,20)
+  }
   console.log('telemetry-native-domain=ok (retry/seed/external/delete/ACK/tail/active/cold)')
  }finally{api?.dispose();tasks?.dispose();history?.dispose();input.dispose();await domain?.close();cleanupTestDirectory(directory)}
 }
 const event=(seq,type,data,time=1000+seq*100)=>({seq,type,data,time})
 const usage={inputTokens:100,outputTokens:20,cacheReadTokens:900,cacheWriteTokens:0}
+test('a repaired retry keeps the provider receipt separate from its previous attempt and the title',async()=>{
+ const s={id:'crashed-retry',header:{agentPreset:'roleplay'},events:[
+  event(0,'step/start',{turn:1,step:1}),
+  event(1,'llm/retry',{turn:1,step:1,failure:{code:'TRANSPORT'}}),
+  event(2,'llm/retry-started',{turn:1,step:1}),
+  event(3,'request/header',{header:{config:{provider:'p',model:'m'}}}),
+  event(4,'step/end',{turn:1,step:1},1300),
+  event(5,'turn/end',{turn:1,reason:{kind:'interrupted'}},1300),
+ ]}
+ const table=new Table(),api=createTelemetry({table,sessions:{get:()=>s}})
+ const paid={...foldSessionCalls(s)[1],id:'paid-retry',kind:'narrative',status:'completed',
+  startedAt:1328,completedAt:1647,durationMs:319,usage,source:{kind:'stream',startSeq:2,purpose:null}}
+ try{
+  await table.put('tavern_usage__title',{...paid,id:'title',kind:'session-title',source:{...paid.source,purpose:'session-title'}})
+  await table.put('tavern_usage__foreign',{...paid,id:'foreign',ownerSessionId:'other'})
+  await table.put('tavern_usage__paid-retry',paid)
+  const shape=rows=>rows.map(row=>[row.status,row.completedAt,row.usage?.outputTokens])
+  const expected=[['failed',1100,undefined],['completed',1647,20]]
+  assert.deepEqual(shape(api.attemptsForStep(s.id,s.events,0)),expected)
+  await api.ingest(s)
+  const rows=api.calls(s.id)
+  assert.equal(rows.length,3)
+  assert.deepEqual(shape(rows.filter(row=>row.id!=='title').toSorted((a,b)=>a.startedAt-b.startedAt)),expected)
+ }finally{api.dispose()}
+})
+
+
+test('late child binding resolves only a unique task on its owning branch',async()=>{
+ const parent={id:'late-owner',header:{id:'late-owner',agentPreset:'roleplay'}}
+ const child={id:'late-child',header:{id:'late-child',origin:'subagent',parentSession:parent.id},events:[
+   event(0,'step/start',{turn:1,step:1},Date.now()-100)]}
+ const jobs=[],table=new Table(),api=createTelemetry({table,jobs:()=>jobs,sessions:{get:id=>id===child.id?child:parent}})
+ try{
+  for await(const _ of api.observe({sessionId:child.id},async function*(){
+   yield {type:'usage',usage}
+   yield {type:'finish',reason:{kind:'stop'}}
+  })){}
+  const call=()=>api.calls(parent.id)[0]
+  assert.equal(call().kind,'subagent')
+  const task={id:'notes',sessionId:parent.id,childSessionId:child.id,kind:'memory',status:'completed',createdAt:1}
+  jobs.push(task)
+  child.events.push(event(1,'assistant/message',{turn:1,step:1,usage},Date.now()),event(2,'step/end',{turn:1,step:1},Date.now()))
+  await api.ingest(child)
+  assert.equal(call().kind,'memory')
+  assert.equal(call().source.jobId,null)
+  assert.deepEqual(call().source.jobIds,['notes'])
+  assert.equal(api.callsForJob(task,0).rows[0].kind,'memory')
+  assert.equal(api.logs(parent.id).find(row=>row.id===call().id).kind,'memory')
+  jobs.push({...task,id:'sibling',kind:'status'})
+  assert.equal(call().kind,'subagent','a shared child has no single primary kind')
+  jobs.splice(0,2,{...task,sessionId:'foreign'})
+  assert.equal(call().kind,'subagent','an old job id alone cannot attribute a stream')
+ }finally{api.dispose()}
+})
+
 test('a compact token limit remains truncated when later steps finish normally',async()=>{
  const s={id:'limited-input',header:{agentPreset:'roleplay'},events:[
   event(0,'step/start',{turn:1,step:1}),

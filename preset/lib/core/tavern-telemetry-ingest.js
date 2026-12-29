@@ -290,7 +290,7 @@ export function createTelemetryIngest(deps) {
             if (pending) {
                 const [id, version] = pending, call = state.byId.get(id);
                 const value = { ...call, ownerSessionId: state.ownerSessionId };
-                const actual = streamRows(session.id, call.source.startSeq, true).find(row => matchesAttempt(row, call));
+                const actual = streamRows(session.id, call.source.startSeq, true).find(row => matchesAttempt(row, value));
                 if (actual) {
                     if (!deps.active.has(actual.id)) {
                         await writeChanged(USAGE + actual.id, settleStream(actual, call));
