@@ -129,9 +129,14 @@ function notesRenderer(template: string) {
 
 export function validateDetailedSummary(summary: unknown, sourceText: unknown, lockedFacts: readonly unknown[]): void {
   const text = String(summary ?? '').trim()
+  const sections = new Set<number>()
+  for (const match of text.matchAll(/^[^\S\r\n]*(?:#{1,6}[^\S\r\n]*)?(?:\*\*)?([1-8一二三四五六七八])[.、．]/gm)) {
+    const label = match[1]!
+    sections.add(Number(label) || '一二三四五六七八'.indexOf(label) + 1)
+    if (sections.size === 8) break
+  }
   for (let section = 1; section <= 8; section += 1) {
-    const heading = new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?(?:\\*\\*)?${section}[.、．]\\s*`, 'm')
-    if (!heading.test(text)) throw new Error(`记忆摘要缺少第 ${section} 段，未提交不完整结果`)
+    if (!sections.has(section)) throw new Error(`记忆摘要缺少第 ${section} 段，未提交不完整结果`)
   }
   for (const raw of lockedFacts) {
     const fact = typeof raw === 'string' ? raw : String(object(raw) ? raw.text ?? '' : '')

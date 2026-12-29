@@ -50,6 +50,21 @@ for (const sample of fixture.cases) {
 }
 
 const background = fixture.cases.find(sample => sample.input.background)
+{
+  const response = { ...background.response, text: background.response.text.replace(/^## (\d)\./gm,
+    (_, digit) => '# ' + '一二三四五六七八'[Number(digit) - 1] + '、') }
+  let tasks = 0
+  const summarize = createMemorySummarizer({ get: () => ({ nativeTask: async spec => {
+    tasks++
+    return spec.validate(response)
+  } }) })
+  const result = await summarize(background.input)
+  assert.equal(result.text, response.text, 'keep the submitted section headings verbatim')
+  assert.deepEqual(result.deltas, background.result.deltas)
+  assert.equal(tasks, 1)
+  assert.throws(() => validateDetailedSummary(response.text.replace('# 六、', '## **5．'), '', []), /缺少第 6 段/)
+  validateDetailedSummary(response.text.replace('# 六、', '## **6．'), '', [])
+}
 const invalid = [null, 0, 'text', {}, { ...background.response, deltas: {} },
   { ...background.response, deltas: [{ evidenceSeq: 99, summary: 'foreign', status: 'established' }] },
   { ...background.response, deltas: [{ evidenceSeq: '7', summary: 'coerced', status: 'established' }] },

@@ -9,11 +9,12 @@ import { createStableRoleplayFence } from './roleplay-context.js';
 import { cloneRoleplayTavernLoreDataV1 } from './roleplay-tavern-lore-data.js';
 import { captureRoleplayTavernPromptSourceDataV1, captureTavernAuthorMetadataV1, captureTavernEjsCurrentCharacterV1 } from './roleplay-tavern-prompt-source.js';
 import { createTavernSourceRenderCatalogV1, tavernSourceTemplateActivationV1 } from './tavern-source-render-catalog.mjs';
+import { tavernSourceLoreIncludesV1 } from './tavern-template-ejs-host-types.mjs';
 import { captureRoleplayTavernPromptScopesV1 } from './roleplay-tavern-prompt-scopes.js';
 import { captureRoleplayTavernTimedHistoryV2 } from './roleplay-tavern-lore-timed-lineage.js';
 import { summarizeTavernPublishedSourceV1 } from './roleplay-tavern-lore-timed-history.js';
 import { captureTavernCanonicalChatClockV2 } from './roleplay-tavern-chat-clock.js';
-import { captureLatestTavernMaterialV1, captureRoleplayTavernMaterialHistoryV1, isTavernHistoryTextOnlyMaterialV1, tavernMaterialPublicationRefV1 } from './roleplay-tavern-material-history.js';
+import { captureLatestTavernMaterialV1, captureRoleplayTavernMaterialHistoryV1, isTavernHistoryTextOnlyMaterialV1, previousMaintenanceWorldbookTarget, recentPublishedLoreV1, tavernMaterialPublicationRefV1 } from './roleplay-tavern-material-history.js';
 import { createRoleplayTavernInjectionRegistryV1, createTavernNativeInjectionConsumptionV1, releaseTavernNativeInjectionConsumptionV1, TAVERN_NATIVE_FILTER_RECAPTURE, TAVERN_NATIVE_FILTER_SOURCE_SUCCESSOR } from './roleplay-tavern-injections.js';
 import { createRoleplayTavernEjsPreparation } from './roleplay-tavern-ejs-preparation.js';
 import { createRoleplayTavernGenerateLoaderV1 } from './roleplay-tavern-generate-loader.js';
@@ -27,7 +28,8 @@ import { mvuAnalysisLorePartition } from './roleplay-mvu-analysis.js';
 import { prepareRoleplayTavernContentV1, prepareTavernPublishedLoreV1, produceTavernPromptVariableRefV1 as factRef, publishTavernLoreDeliveryV1, TAVERN_NATIVE_PROMPT_SETTINGS_V1, readTavernWorldbookBudget, resolveTavernPromptSettingsV1 } from './roleplay-tavern-content.js';
 import { createRoleplayTavernDerivedContentExecutionV1 } from './roleplay-tavern-derived-content-execution.js';
 import { ST_LORE_ENTRY_DEFAULTS_V1 } from './tavern-lore-fixed-profile.mjs';
-import { produceRoleplayTavernLayoutV1, TAVERN_NATIVE_OWNED_SECTION_NAMES_V1 } from './roleplay-tavern-layout.js';
+import { MAINTENANCE_BOOK_MIN_CHARS } from './tavern-task-worldbook.js';
+import { layoutMaintenanceWorldbook, produceRoleplayTavernLayoutV1, TAVERN_NATIVE_OWNED_SECTION_NAMES_V1 } from './roleplay-tavern-layout.js';
 import { produceAuthorPromptCaptureV1 } from './roleplay-author-prompt-capture.js';
 import { prepareCommunityPresetMaterial } from './community-preset-material.js';
 import { normalizeCommunityRegexes, communityTavernRegexDto } from './community-preset-import.js';
@@ -250,6 +252,10 @@ function captureAuthorPresentation(deps, sessionId) {
                 cardRegexes: captureAuthorCardRegexes(data.captured.cardData.extensions) } };
     });
 }
+function projectSelectedText(row, textEdits) {
+    const target = { id: row.id, role: row.role === 'user' ? 'user' : 'assistant', messageSha256: row.messageSha256 };
+    return { target, textEdits, projectionSha256: nativeInputSha256(projectNativeMessageTextV2(row.message, textEdits)) };
+}
 export function createRoleplayTavernPromptMaterialV1(deps) {
     // Replanning a window is still the same actual generation. Source callbacks
     // and once listeners run once; only their immutable output enters each plan.
@@ -258,6 +264,9 @@ export function createRoleplayTavernPromptMaterialV1(deps) {
     const openingGenerations = new WeakMap();
     const prepareHistoryText = async (native, scope) => {
         const requestTool = scope.stepToken.kind === 'maintenance' ? deps.requestMaintenanceTool?.(scope.session.id, native) : undefined;
+        const book = scope.stepToken.kind === 'maintenance'
+            ? layoutMaintenanceWorldbook(native.selected, scope.turn, text => previousMaintenanceWorldbookTarget(deps.inputState.nativeHistory?.cut?.(scope.session, native.selected.boundarySeq + 1), text))
+            : undefined;
         const read = deps.inputState.captureInput({ session: scope.session, signal: scope.signal,
             assertOwnerFactsCurrent: scope.assertOwnerFactsCurrent, outputRows: scope.outputRows }, () => {
             // Native owns this exact request prefix. Its accepted historical text
@@ -278,9 +287,12 @@ export function createRoleplayTavernPromptMaterialV1(deps) {
                         const replacementText = blocks.get(blockIndex);
                         return replacementText === block.text ? [] : [{ blockIndex, replacementText }];
                     });
-                    return textEdits.length ? [{ target: { id: row.id, role: 'assistant', messageSha256: row.messageSha256 },
-                            textEdits, projectionSha256: nativeInputSha256(projectNativeMessageTextV2(row.message, textEdits)) }] : [];
+                    return textEdits.length ? [projectSelectedText(row, textEdits)] : [];
                 }) : [];
+            if (book)
+                for (const phase of book.phases) {
+                    messageTextProjections.push(projectSelectedText(phase, [{ blockIndex: 0, replacementText: '' }]));
+                }
             // Tool-only requests can publish a material as well. Preserve the
             // accepted Story author input for subsequent steps and cold replay.
             if (!messageTextProjections.length && !requestTool)
@@ -305,20 +317,20 @@ export function createRoleplayTavernPromptMaterialV1(deps) {
                 read.release();
                 return { kind: 'outside-declared-domain', reason: 'NO_SETTLED_STORY_TEXT_PROJECTION' };
             }
-            // Maintenance and its return-to-Story step must see the same accepted
-            // history. They do not rerun author programs or publish prompt effects.
-            // Native owns these per-request text edits, budgeting and cold replay.
+            // Maintenance uses the same accepted history as the return to Story.
+            // A separate reference block only changes position in this request.
+            // Native owns the actual boundary, budgeting, and cold replay.
             return { kind: 'prepared-data', requiredSections: [], sections: [], insertions: [],
+                ...book ? { anchoredInsertions: [book.insertion] } : {},
                 ...messageTextProjections.length ? { messageTextProjections } : {},
                 ...requestTool ? { requestTool } : {},
-                // Native retains the pending message and the plan retains its text edits.
-                // A history-only reader needs the cut and author reference, not a second
-                // copy of the complete inline task. Story and opening keep full captures.
+                // No second capture of the inline task. Preserve the selected cut,
+                // author reference and just the Native layout and text deltas.
                 snapshot: { schemaVersion: 1, encoding: 'native-settled-story-text-capture-v1', authority: 'consumer-data-only',
                     boundarySeq: native.selected.boundarySeq, selectedSha256: native.selected.sha256,
                     ...read.data.authorMaterial ? { authorMaterial: read.data.authorMaterial } : {} },
                 plan: { schemaVersion: 1, encoding: 'native-settled-story-text-plan-v1',
-                    policy: 'accepted-canonical-story-text-only-v1' },
+                    policy: book ? 'accepted-canonical-story-maintenance-worldbook-v1' : 'accepted-canonical-story-text-only-v1' },
                 assertCurrent() {
                     read.assertCurrent();
                     read.data.history?.assertCurrent();
@@ -416,6 +428,8 @@ export function createRoleplayTavernPromptMaterialV1(deps) {
                     inheritedHistory: inheritedTiming?.inheritedHistory, sourceLineage: inheritedTiming?.sourceLineage,
                     clock: chatClock, projections: deps.projections(), assertOwnerCurrent: assertSignal,
                     assertSourceLineageCurrent: () => inheritedTiming?.assertCurrent() });
+                const inheritedLore = inheritedTiming?.sourceLineage.current.prepared.nativeCut.kind === 'native-fork'
+                    ? inheritedTiming.inheritedHistory.publicationSequence : undefined;
                 const { kind: _authorKind, ...authorData } = author;
                 const sharedScope = deps.community?.variables.captureSharedScopes(scope.session.id, inputId, attemptId), variableAttempt = communityPolicy?.preset ? deps.community.variables.capture(communityPolicy.preset.id, scope.session.id, inputId, attemptId, sharedScope) : undefined;
                 const derived = deps.derivedSnapshot?.(scope.session.id);
@@ -433,7 +447,7 @@ export function createRoleplayTavernPromptMaterialV1(deps) {
                 if (ordinaryPrior.messageBinding !== 'none' || ordinaryPublicationSeq === undefined)
                     captureMessageView();
                 return { kind: 'input-data', ...authorData, opening, player, playerSnapshot, snapshot, storyRows, derived,
-                    scopeData, materialHistory, chatClock, timed, authorBrowserFacts, ordinary, storyText, currentSharedScopes, sharedVariableScopes,
+                    scopeData, materialHistory, inheritedLore, chatClock, timed, authorBrowserFacts, ordinary, storyText, currentSharedScopes, sharedVariableScopes,
                     ordinaryBasis, ordinaryPrior, inputId, contributionId, ordinaryPublicationSeq, captureMessageView, sharedScope, variableAttempt,
                     get messageCapture() { return messageCapture; } };
             });
@@ -828,8 +842,7 @@ export function createRoleplayTavernPromptMaterialV1(deps) {
                         }
                         return context;
                     },
-                    resources: snapshot => snapshot.lore.map(row => ({ id: row.key, sourcePointer: row.sourcePointer,
-                        sourceSnapshotSha256: row.sourceSnapshotSha256, contentSha256: row.contentSha256, text: row.content, loreKey: row.key })),
+                    resources: snapshot => tavernSourceLoreIncludesV1(snapshot.lore),
                     assertCurrent: () => live.assertCurrent(), signal: scope.signal
                 });
                 generation.ejs = { selectedSha256: native.selected.sha256, sourceSnapshotSha256: source.sourceSha256,
@@ -944,6 +957,11 @@ export function createRoleplayTavernPromptMaterialV1(deps) {
             const authorsNoteDepth = noteIndex < 0 ? 0 : native.selected.messages.length - noteIndex - 1;
             const mvuLore = player && deps.extraMvuAnalysis?.(scope.session.id, player.currency.preparationId)
                 ? inputData.mvuAnalysisLore() : undefined;
+            // Empty forks (including a saved character creation) also own a
+            // publication sequence. Use the current opening/player span, and
+            // prefer the publication comparison below when its history is sufficient.
+            const firstTurnReads = playerSnapshot?.numericalState?.schemaVersion === 2
+                && chatClock.data.chatIndex <= 2 ? new Set() : undefined;
             let generateLoader;
             const { render, initialCatalog, variables, bindings, evaluated, composition, finalLore: unexpandedLore, authorMacros } = await prepareRoleplayTavernContentV1({ captured, ownsSource: deps.source.ownsCapture, scopeData: { ...scopeData, bindings: initialBindings },
                 attempt: initialAttempt, timed: timed.timed,
@@ -981,6 +999,10 @@ export function createRoleplayTavernPromptMaterialV1(deps) {
                     await generateLoader.startBefore();
                 },
                 renderInput: { source, plan: compilation.plan, sourceCatalog, macros, rules, scopes: initialBindings,
+                    onSelectedLoreReads: firstTurnReads ? (id, reads) => {
+                        if (reads.some(read => read.kind === 'variable' && read.scope !== 'card'))
+                            firstTurnReads.add(id);
+                    } : undefined,
                     ...!executionEnabled ? { literalText: true } : {},
                     ejs: { identity: generation.ejs.identity, macros: ejs.macros,
                         getInitialValues: ejs.getInitialValues, bindInitial: ejs.bindInitial, execute: async (input) => {
@@ -1057,9 +1079,26 @@ export function createRoleplayTavernPromptMaterialV1(deps) {
                 const renderedText = finalizeText(row.renderedText);
                 return renderedText === row.renderedText ? row : { ...row, renderedText, renderedTextSha256: sha256(renderedText) };
             });
-            const finalLore = unexpandedLore.map(row => {
+            const recurringLore = [];
+            const recent = playerSnapshot?.numericalState?.schemaVersion === 2 && unexpandedLore.length
+                ? recentPublishedLoreV1(materialHistory.publicationSequence, scope.session.id, scope.turn, inputData.inheritedLore) : undefined;
+            const finalLore = unexpandedLore.map((row, index) => {
                 const text = finalizeText(row.text);
-                return text === row.text ? row : { ...row, text, outputSha256: sha256(text) };
+                const published = text === row.text ? row : { ...row, text, outputSha256: sha256(text) };
+                if (recent || firstTurnReads) {
+                    // The evaluated ordinary entry owns any force-enabled or conditional
+                    // override. Sticky and external activations are not constant sources.
+                    const source = render.sourceCatalog.entryById.get(row.entryId);
+                    const entry = source && composition.entries[source.entry.ordinal];
+                    const ordinary = entry && 'ordinaryChange' in entry ? entry : undefined;
+                    const rule = ordinary?.semantic ?? source?.semantic;
+                    if (source && rule?.enabled && rule.constant && !ordinary?.ordinaryChange.condition && !rule.group && !rule.vectorized
+                        && !rule.sticky && !rule.cooldown && !rule.delay && !rule.delayUntilRecursion
+                        && (!rule.useProbability || rule.probability === 100)
+                        && (recent ? recent.matches(published, source.entry) : !firstTurnReads.has(row.entryId)))
+                        recurringLore.push(index);
+                }
+                return published;
             });
             for (const marker of Object.keys(renderedMarkers))
                 renderedMarkers[marker] = finalizeText(renderedMarkers[marker]);
@@ -1091,10 +1130,7 @@ export function createRoleplayTavernPromptMaterialV1(deps) {
                     });
                     if (!textEdits.length)
                         continue;
-                    const projected = projectNativeMessageTextV2(selected.message, textEdits);
-                    messageTextProjections.push({ target: { id: selected.id,
-                            role: selected.role === 'user' ? 'user' : 'assistant', messageSha256: selected.messageSha256 },
-                        textEdits, projectionSha256: nativeInputSha256(projected) });
+                    messageTextProjections.push(projectSelectedText(selected, textEdits));
                 }
             }
             assertCurrent();
@@ -1110,6 +1146,9 @@ export function createRoleplayTavernPromptMaterialV1(deps) {
             const communityMaterial = community ? communityMaterialV2(native.selected, community.finish({ native, layout, finalLore, evaluation: evaluated.plan, renderedMarkers, renderedOverrides, finalizeText,
                 renderedAuthor: { cardsText: author[0].renderedText, rulesText: author[1].renderedText,
                     examplesText: author[2].renderedText } })) : undefined;
+            const section = recurringLore.length && communityMaterial
+                ? communityMaterial.sections.find(row => row.name === 'roleplay:community-preset')?.replacementText : undefined;
+            const recurringCommunity = section && section.length >= MAINTENANCE_BOOK_MIN_CHARS && (recent ? recent.sameCommunity(section) : !!firstTurnReads);
             const renderedAuthorMaterial = freeze({
                 sourceCurrentIdentitySha256: captured.currentIdentitySha256,
                 // Mapped fields leave partial author outputs that must not replace a
@@ -1164,6 +1203,8 @@ export function createRoleplayTavernPromptMaterialV1(deps) {
                         policySha256: recordSha256(policy), tavernEvaluationPlan: evaluated.plan,
                         cardProse: publishedAuthorProse(author[0].renderedText, renderedMarkers, communityMaterial?.record?.consumedMarkers),
                         finalLore, layout: layout.layout, variablePacketSha256: variables.packet.packetSha256, ordinaryChat,
+                        ...recurringLore.length ? { recurringLore } : {},
+                        ...recurringCommunity ? { recurringCommunity: true } : {},
                         ...loreDelivery ? { loreDelivery } : {},
                         ...sharedStage ? { sharedScopes: [sharedStage.plan()] } : {},
                         ...messageTextProjections.length ? { historyTextProjection: {

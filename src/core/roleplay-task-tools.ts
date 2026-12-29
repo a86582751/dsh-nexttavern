@@ -40,26 +40,30 @@ function inlinePhase(messages:readonly RequestMessage[],claimedIds?:ReadonlySet<
   }
 }
 
-function phaseTasks(phase:RequestMessage):{identities:readonly TaskIdentity[];completeSchema:boolean} {
+function phaseTasks(phase:RequestMessage):{identities:readonly TaskIdentity[];submitFirst:boolean} {
   // A missing or truncated envelope cannot borrow a previous generation.
   try {
     const tasks=inlineTaskEnvelope(textOf(phase.content??[]))
     if(Array.isArray(tasks)){
       const identities=Object.freeze(tasks.map(({id,generation,kind})=>Object.freeze({id,generation,kind})))
       const single=tasks.length===1?tasks[0]:undefined
-      return {identities,completeSchema:single?.kind==='schema-maintenance'&&single.completeSource===true
-        &&single.input?.taskStage==='schema-maintenance-v2'}
+      const schema=single?.kind==='schema-maintenance'&&single.completeSource===true
+        &&single.input?.taskStage==='schema-maintenance-v2'
+      // Both jobs have all their data and the same submission tool. The
+      // declaration below already requires a distinct kind for each result.
+      const pair=tasks.length===2&&tasks.every(job=>(job.kind==='status'||job.kind==='decision')
+        &&job.completeSource===true&&job.input&&!job.failure)
+      return {identities,submitFirst:schema||pair}
     }
   }catch{/* The unbound tools still require explicit task identities. */}
-  return {identities:[],completeSchema:false}
+  return {identities:[],submitFirst:false}
 }
 
 type PhaseTools={messageId:unknown;declared:ReturnType<typeof boundTaskTools>}
 
-/** Native restricts named choices to a capable, non-thinking first attempt.
- * A fresh batch leaves tool choice open unless it is one complete v2 job.
- * unansweredInlineReminder only refers to a fully delivered batch. Its first
- * correction can require a submission while the original input is visible. */
+/** Native selects a named tool only on a capable non-thinking first
+ * attempt. A complete v2 job or status/decision pair can submit directly.
+ * The first reminder can also point to a still-visible complete batch. */
 function maintenanceSubmissionTool(native:NativeRequestMaterialPrepareInputV1,bound:PhaseTools|undefined) {
   const supplement=native.admission.supplement
   if(!native.boundModel?.namedToolChoice||supplement?.step!==native.step)return
@@ -73,25 +77,26 @@ function maintenanceSubmissionTool(native:NativeRequestMaterialPrepareInputV1,bo
   const repeated=prior?.source.dispatchFingerprint===phase.source.dispatchFingerprint
   if(phase.source.reminder){
     if(!repeated||prior?.source.stage!=='after-story'||prior.source.reminder)return
-  }else if(repeated||!bound.declared.completeSchema)return
+  }else if(repeated||!bound.declared.submitFirst)return
   if(!native.finalAssembly.tools.some(tool=>tool.name==='rp_task_submit'))return
   const rows=native.selected.messages
-  let reminder=false,answered=false
+  let reminder=false
   for(let index=rows.length-1;index>=0;index--){
     const row=rows[index]!
     if(row.id===phase.id){
       if(!phase.source.reminder)return 'rp_task_submit'
       reminder=true
-    }else if(row.role==='assistant')answered=row.message.content.some(block=>block.type==='text'&&block.text.trim())
-    else if(row.role==='user'&&isInlinePhase(row.message)){
-      if(row.id===prior?.id&&reminder&&answered)return 'rp_task_submit'
+    }else if(row.role==='user'&&isInlinePhase(row.message)){
+      // The reminder already proves a reply without a submission, including
+      // an empty reply. Its original dispatch must still be in this request.
+      if(row.id===prior?.id&&reminder)return 'rp_task_submit'
       return
     }
   }
 }
 
 function boundTaskTools(phase:RequestMessage & {source:{stage?:string}}) {
-  const {identities,completeSchema}=phaseTasks(phase)
+  const {identities,submitFirst}=phaseTasks(phase)
   const kinds=identities.map(task=>task.kind)
   // Native captures tools before pre-step. A manual save or a workflow
   // kickoff can replace a compound management wake at that point. Such
@@ -107,7 +112,7 @@ function boundTaskTools(phase:RequestMessage & {source:{stage?:string}}) {
     ?{type:'object' as const,description:'按任务要求填入含 schemaVersion 的结果对象。变量候选和选项均放在该对象内。'}
     :{}
   return {
-    completeSchema,
+    submitFirst,
     submit:{description:semanticTaskSubmitDescription,parameters:{...semanticTaskSubmitParameters,
       properties:{kind,result}}},
     read:{description:taskReadDescription+' 按当前任务的 kind 读取。',parameters:{
@@ -120,10 +125,10 @@ function boundTaskTools(phase:RequestMessage & {source:{stage?:string}}) {
  * No current-job lookup belongs here: the task engine still owns currency,
  * cancellation and publication. A cold Agent binds only a new real request. */
 export function createTaskSubmissionBindings() {
-  type PartialBatch={phaseId:unknown;step:number;remaining:Set<string>;expected:number}
+  type PartialBatch={phaseId:unknown;step:number;remaining:Map<string,string>;expected:number}
   type Request={agent:HostAgent;session:HostSession;turn:number;step:number;signal:AbortSignal;
     messageIds:ReadonlySet<unknown>;tasks?:readonly TaskIdentity[];afterStoryId?:unknown;management?:boolean;partial?:PartialBatch}
-  type Binding={signal:AbortSignal;tasks:readonly TaskIdentity[];remaining?:Set<string>}
+  type Binding={signal:AbortSignal;tasks:readonly TaskIdentity[];remaining?:Map<string,string>}
   const requests=new Map<string,Request>()
   let calls=new WeakMap<HostAgent,Map<string,Readonly<Binding>>>()
   // Admission rewraps the claim before flushing. Native and PTC must see the
@@ -203,8 +208,8 @@ export function createTaskSubmissionBindings() {
         const phaseId=request.afterStoryId
         let remaining=prior?.phaseId===phaseId?prior?.remaining:undefined
         if(!remaining||count>remaining.size) {
-          remaining=new Set<string>()
-          for(const task of request.tasks)remaining.add(task.id)
+          remaining=new Map<string,string>()
+          for(const task of request.tasks)remaining.set(task.id,task.generation)
         }
         binding.remaining=remaining
         if(count<remaining.size)request.partial={phaseId,step:request.step,remaining,expected:remaining.size-count}
@@ -217,12 +222,15 @@ export function createTaskSubmissionBindings() {
       if(!binding||binding.signal.aborted||matches?.length!==1)throw Error('维护结果缺少当前请求的唯一任务绑定')
       return matches[0]!
     },
-    submitted(exec:TaskToolExecution,task:TaskIdentity) {
+    submitted(exec:TaskToolExecution,task:Pick<TaskIdentity,'id'|'generation'>) {
       // Parallel calls can finish in any order. Only the last distinct persisted
       // result ends this batch. Native still runs turn-stopping and any queued work.
       const binding=exec.agent&&exec.callId?calls.get(exec.agent)?.get(exec.callId):undefined
-      if(binding&&!binding.signal.aborted&&binding.remaining?.delete(task.id)&&!binding.remaining.size)
-        exec.concludeTurn?.()
+      // Repeated kinds require explicit IDs. A successful write outside this
+      // exact request or for a successor generation cannot settle its batch.
+      const remaining=binding?.remaining
+      if(!remaining||binding.signal.aborted||remaining.get(task.id)!==task.generation)return
+      if(remaining.delete(task.id)&&!remaining.size)exec.concludeTurn?.()
     },
     release(agent:HostAgent) {
       if(agent.session&&requests.get(agent.session.id)?.agent===agent)requests.delete(agent.session.id)
@@ -320,7 +328,7 @@ export function registerTaskTools({
       const identity='kind' in args?submissionBindings.resolve(exec,args.kind):args
       const result=await tavernTasks.submit({session:await sessionOf(exec),
         id:identity.id,generation:identity.generation,value:args.result})
-      if('kind' in identity)submissionBindings.submitted(exec,identity)
+      submissionBindings.submitted(exec,identity)
       return {ok:true,result}
     },
     taskSubmissionReceipt)), 'roleplay: task submit tool')

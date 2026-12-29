@@ -73,6 +73,7 @@ interface Dependencies {
   readonly macros:TavernPromptMacroSnapshotV1
   readonly rules:readonly TavernPromptRegexRuleV1[]
   readonly literalText?:boolean
+  readonly onSelectedLoreReads?:(entryId:string,reads:readonly TavernTemplateReadV1[])=>void
   readonly scriptOrder?:readonly ('global'|'preset'|'scoped')[]
   readonly scopes:readonly TavernTemplateScopeBindingV1[]
   readonly basis:SnapshotBasis
@@ -274,6 +275,8 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
       projection=(await transform([row(`render-${executions.length}`,pointer,text,'macro-only','source',true,
         options.entryId??null,options.placement??5)],macros,[])).entries[0]!
     assertTavernPromptProjectionUsableV1(projection)
+    if(options.phase==='lore-selected'&&options.entryId)
+      deps.onSelectedLoreReads?.(options.entryId,projection.readDependencies)
     const actualSnapshot=options.scopes?withScopes(options.scopes):snapshot
     let inputText=projection.outputText
     if(deps.dynamicRegex&&options.phase!=='late-author') {
@@ -334,6 +337,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
       const authorText=!request.activationMode&&program&&'private' in program&&program.private
         ?'<% await (async()=>{%>'+request.text+'<%})(); %>':request.text,
         output=await render(entry.sourcePointer+'/content',authorText,{entryId:entry.entryId,phase:'lore-selected'})
+      deps.onSelectedLoreReads?.(entry.entryId,output.readDependencies)
       const activationProposals=output.activationProposals.map(proposal=>{
         const target=sourceCatalog.entryById.get(proposal.entryId)?.entry
         if(!target||proposal.sourceSnapshotSha256!==source.sourceSha256||proposal.branchId!==source.sessionId

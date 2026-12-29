@@ -18,6 +18,31 @@ export const taskContextRecord = (value: unknown): Record<string,
      unknown> | undefined => value !== null
     && typeof value === 'object' ? value as Record<string,
      unknown> : undefined;
+
+// The live guard and the recorded result classifier share the after-story
+// actions. A repair hands work to the background and cannot be treated as a read.
+export function maintenanceSettingAccess(value:unknown) {
+    const action=String(value);
+    if (action === 'repair') return 'may-write';
+    if (action === 'list' || action === 'read' || action === 'jobs') return 'read';
+}
+
+/** The same recorded calls determine which completed phases can retire and
+ * whether a retry can refer to the visible input. Only reads qualify for both. */
+export function maintenanceCallAccess(block: TaskBlock) {
+    if (block.name === 'rp_task_read') return 'read';
+    if (block.name === 'rp_task_submit' || block.name === 'run_code') return 'may-write';
+    if (block.name !== 'rp_setting') return;
+    try {
+        const args = taskContextRecord(typeof block.arguments === 'string' ? JSON.parse(block.arguments) : block.arguments);
+        return maintenanceSettingAccess(args?.action);
+    } catch { return; }
+}
+
+export function taskToolResultFailed(message:TaskMessage|undefined) {
+    return message?.isError || message?.content?.some(block=>block.type==='tool-result'&&block.isError);
+}
+
 /** Only a completed, exact begin/result pair from the active structured import may
  * classify earlier prose in that turn as management rather than an opening. */
 export function provenImportPreludeAssistants(session: TaskContextSession, activeImport: {
@@ -116,8 +141,7 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
             return Array.isArray(event!.sourceEventSeqs) && event!.sourceEventSeqs.length > 0
                 && event!.sourceEventSeqs.every((seq: number) => {
                     const result = lookup.get(seq);
-                    return !!result && (result.type !== 'tool/result' || !result.data?.message?.isError
-                        && !(result.data?.message?.content ?? []).some(block => block.type === 'tool-result' && block.isError));
+                    return !!result && (result.type !== 'tool/result' || !taskToolResultFailed(result.data?.message));
                 });
         });
         const expired = form === 'maintenance-receipt' ? successful : successful.slice(0, -1);
@@ -135,14 +159,6 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
         return expired.length;
     }
 
-    function allowedMaintenanceCall(block: TaskBlock) {
-        if (['rp_task_read', 'rp_task_submit', 'run_code'].includes(block.name ?? '')) return true;
-        if (block.name !== 'rp_setting') return false;
-        try {
-            const args = taskContextRecord(typeof block.arguments === 'string' ? JSON.parse(block.arguments) : block.arguments);
-            return ['list', 'read', 'repair', 'jobs'].includes(String(args?.action));
-        } catch { return false; }
-    }
     function completedImportSpan(nodes: number[], lookup: Pick<ReadonlyMap<number,TaskEvent>,'get'>) {
         const callsOf = (e: TaskEvent | undefined) => e?.type === 'assistant/message' ? (e.data?.message?.content
             ?? []).filter(b => b.type === 'tool-call') : [];
@@ -518,7 +534,7 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                     for (const b of e.data?.message?.content ?? [])
                         if (b.type === 'tool-call') {
                             if (typeof b.id !== 'string' || calls.has(b.id)
-                                || !allowedMaintenanceCall(b)) {
+                                || !maintenanceCallAccess(b)) {
                                 valid = false;
                                 break;
                             }
@@ -651,8 +667,7 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                 if (result.type !== 'tool/result' || owners.get(result.seq) !== owner || result.seq >= body || !id
                     || !pending.has(id))
                     break;
-                const message=result.data?.message
-                if(message?.isError||message?.content?.some(block=>block.type==='tool-result'&&block.isError))failedCalls.push(id)
+                if(taskToolResultFailed(result.data?.message))failedCalls.push(id)
                 pending.delete(id)
                 selected.push(result.seq)
                 following=next(following)

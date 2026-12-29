@@ -5,6 +5,7 @@ import {nativeInputSha256} from 'dsh-nexttavern-native-agent-loop'
 import type {NativeMaterialSelectedBaseV1,NativeRequestMaterialPrepareInputV1,
   NativeRequestMaterialTransformV1,NativeOwnedMaterialAnchoredInsertionV1}
   from 'dsh-nexttavern-native-agent-loop'
+import type {NativeMaterialMessageRefV1} from 'dsh-nexttavern-native-session'
 import {recordSha256,sha256} from './roleplay-data.js'
 import {createStableRoleplayFence} from './roleplay-context.js'
 import type {AuthorContributionDataV1} from './roleplay-author-contributions.js'
@@ -67,6 +68,78 @@ const freeze=<T>(value:T):T=>{
   if(value&&typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value)}
   return value
 }
+export const MAINTENANCE_WORLDBOOK='maintenance-worldbook'
+
+/** Keep the original pending phase complete for retries and recovery. Only
+ * Native moves its separate reference document, using the exact selected
+ * message as both the projection target and the source of the moved bytes.
+ * A reminder still refers to a complete earlier phase of this turn. */
+export function layoutMaintenanceWorldbook(selected:NativeMaterialSelectedBaseV1,turn:number,
+  previousTarget:(text:string)=>NativeMaterialMessageRefV1|undefined) {
+  // A partial submit may leave only unrelated jobs in the newest phase.
+  // Stop at the player: no document from an older turn is a candidate.
+  let phaseIndex=selected.messages.length
+  while(phaseIndex>0){
+    const row=selected.messages[--phaseIndex]!
+    if(row.role!=='user')continue
+    const source=row.message.source as Record<string,unknown>|undefined
+    if(source?.kind==='user')return
+    if(source?.kind==='roleplay-tasks'&&source.stage==='after-story'&&source.turn===turn
+      &&source.worldbookBlock===0)break
+  }
+  if(!phaseIndex)return
+  const phase=selected.messages[phaseIndex]!
+  const block=phase.message.content[0]
+  if(block?.type!=='text')return
+  // Reuse an exact, still visible placement. At the opening, put the book
+  // after the Story phase marker so retiring the first numerical snapshot
+  // does not invalidate the whole book. Later changes stay by a recent player.
+  const target=previousTarget(block.text)
+  let latest:typeof phase|undefined,previous:typeof phase|undefined,opening:typeof phase|undefined
+  const phases=[phase]
+  for(let i=phaseIndex-1;i>=0;i--){
+    const row=selected.messages[i]!
+    // A chat import can leave its own user input before the opening.
+    // It is not a player turn on which to hang the current reference.
+    if(opening&&!previous&&row.role==='assistant'&&row.message.source?.kind==='programmatic')break
+    if(row.role!=='user')continue
+    const source=row.message.source as Record<string,unknown>|undefined
+    // A partial submission or a failed operation can require new instructions.
+    // Keep every dispatch visible, but move identical copies of this turn's
+    // document together. Other jobs may carry a different reference table.
+    if(!latest&&source?.kind==='roleplay-tasks'&&source.stage==='after-story'
+      &&source.turn===turn&&source.worldbookBlock===0){
+      const earlier=row.message.content[0]
+      if(earlier?.type==='text'&&earlier.text===block.text)phases.push(row)
+      continue
+    }
+    // Casting announces Story only after its tool result. The stable
+    // boundary is the leading phase before the player in either mode.
+    const leadingPhase=latest&&source?.kind==='roleplay-tasks'
+      &&(source.stage==='story'||source.stage==='character-cast')
+    if(!leadingPhase&&source?.kind!=='user')continue
+    if(target&&row.eventSeq===target.seq&&row.id===target.id&&row.messageSha256===target.messageSha256){
+      previous=row
+      break
+    }
+    if(leadingPhase){
+      if(!previous&&!opening)opening=row
+    }else if(!latest)latest=row
+    else if(!previous){
+      previous=row
+      if(!target)break
+    }
+  }
+  const placement=previous??opening??latest
+  if(!placement)return
+  const insertion:NativeOwnedMaterialAnchoredInsertionV1={
+    contributionRef:MAINTENANCE_WORLDBOOK,sourceSha256:phase.messageSha256,
+    renderedText:block.text,renderedSha256:sha256(block.text),stableOrder:0,requestedRole:'user',
+    anchor:{schemaVersion:1,encoding:'native-selected-message-anchor-v1',side:'after',
+      target:{id:placement.id,role:'user',messageSha256:placement.messageSha256}}}
+  return {insertion,phases}
+}
+
 function currentAuthorsNote(selected:NativeMaterialSelectedBaseV1,
   witness:PreparationSnapshot['contextMessageRefs'],sessionId:string,turn:number) {
   if(!witness||witness.schemaVersion!==1||witness.encoding!=='roleplay-context-produced-message-refs-v1'

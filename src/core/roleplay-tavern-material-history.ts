@@ -14,7 +14,9 @@ import {recordSha256,stableJson} from './roleplay-data.js'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
 import type {TavernSourceMaterialPublicationV1} from './roleplay-tavern-source-inheritance-types.js'
 import type {CommunityExecutionRecord} from './community-preset-execution.js'
-import type {TavernNativeFinalLoreTextV1} from './roleplay-tavern-layout.js'
+import {MAINTENANCE_WORLDBOOK,type TavernNativeFinalLoreTextV1} from './roleplay-tavern-layout.js'
+import type {TavernLoreEntryPlanV1} from './tavern-lore-plan-types.mjs'
+import type {TavernLoreEvaluationPlanV1} from './tavern-lore-evaluator-types.mjs'
 import type {TavernPublishedAuthorProseV1} from './roleplay-tavern-prompt-types.js'
 import {roleplayOpeningMaterialKeysV1} from './roleplay-opening-material.js'
 import type {RoleplayOpeningMaterialRecordV1,RoleplayOpeningMaterialDataRefV1} from './roleplay-opening-material.js'
@@ -337,18 +339,21 @@ interface MaterialEventIndex {
   length:number
   openings:SessionEvent<'opening/invocation'>[]
   publications:MaterialOrigin[]
+  maintenanceBooks:NativeRequestMaterialEventV1[]
   accepted:Map<number,{readonly event:AcceptedEffectsEvent;readonly sha256:string}>
 }
 const materialEventIndexes=new WeakMap<object,MaterialEventIndex>()
-function materialEvents(deps:Pick<TavernMaterialHistoryDependenciesV1,'nativeCut'>,events:MaterialEvents) {
-  const cut=deps.nativeCut
+function indexMaterials(cut:SessionHistoryCut<SessionEvent>|undefined,events:MaterialEvents) {
   const native=cut?.source==='native'
   let index=native?materialEventIndexes.get(cut.owner):undefined
-  if(!index){index={length:0,openings:[],publications:[],accepted:new Map()}
+  if(!index){index={length:0,openings:[],publications:[],maintenanceBooks:[],accepted:new Map()}
     if(native)materialEventIndexes.set(cut.owner,index)}
   const append=(event:SessionEvent)=>{
     if(event.type==='request/material'){
       index!.publications.push({event,material:event.data})
+      // The maintenance layout emits one anchored document. Retain a pointer
+      // to its Native publication, never a second copy of the rendered text.
+      if(event.data.placements[0]?.contributionRef===MAINTENANCE_WORLDBOOK)index!.maintenanceBooks.push(event)
     }else if(event.type==='opening/invocation')index!.openings.push(event)
     else if(event.type==='roleplay/author-generation-effects'){
       assertAuthorGenerationEffects(event.data)
@@ -373,9 +378,27 @@ function materialEvents(deps:Pick<TavernMaterialHistoryDependenciesV1,'nativeCut
     for(const event of materialEventArray(events))append(event)
     index.length=events.length
   }
+  return index
+}
+function prefixLength<E>(rows:readonly E[],seq:(row:E)=>number,length:number) {
+  let start=0,end=rows.length
+  while(start<end){const middle=(start+end)>>>1;if(seq(rows[middle]!)<length)start=middle+1;else end=middle}
+  return start
+}
+export function latestMaintenanceWorldbook(history:SessionHistoryCut<SessionEvent>|undefined) {
+  if(!history||history.source!=='native')return
+  const books=indexMaterials(history,history).maintenanceBooks
+  return books[prefixLength(books,row=>row.seq,history.length)-1]?.data
+}
+export function previousMaintenanceWorldbookTarget(history:SessionHistoryCut<SessionEvent>|undefined,text:string) {
+  const last=latestMaintenanceWorldbook(history)
+  if(last?.delta.insertions[0]?.renderedText!==text)return
+  return last.base.messages[last.placements[0]!.baseIndex-1]
+}
+function materialEvents(deps:Pick<TavernMaterialHistoryDependenciesV1,'nativeCut'>,events:MaterialEvents) {
+  const index=indexMaterials(deps.nativeCut,events)
   function prefix<E>(rows:readonly E[],seq:(row:E)=>number):readonly E[] {
-    let start=0,end=rows.length
-    while(start<end){const middle=(start+end)>>>1;if(seq(rows[middle]!)<events.length)start=middle+1;else end=middle}
+    const start=prefixLength(rows,seq,events.length)
     return start===rows.length?rows:rows.slice(0,start)
   }
   return {openings:prefix(index.openings,row=>row.seq),
@@ -537,6 +560,8 @@ export function collectRoleplayTavernPublishedAuthorMaterialV1(
   const transform=publication.plan.payload.nativeTransform as Pick<NativeRequestMaterialTransformV1,
     'sections'|'insertions'|'anchoredInsertions'>|undefined,
     prompt=publication.plan.payload.promptPlan as {finalLore?:readonly TavernNativeFinalLoreTextV1[];
+      recurringLore?:readonly number[];
+      recurringCommunity?:true;
       community?:CommunityExecutionRecord;cardProse?:TavernPublishedAuthorProseV1}|undefined,
     audit=publication.snapshot.payload.injectionAudit as {consumers?:readonly {
       consumer:'scan'|'chat';results:readonly {registrationSha256:string;accepted:boolean}[]
@@ -559,7 +584,9 @@ export function collectRoleplayTavernPublishedAuthorMaterialV1(
   for(const row of [...transform.insertions,...(transform.anchoredInsertions??[])]) {
     if(authoredRefs.has(row.contributionRef))authorGroups.push({id:row.contributionRef,text:row.renderedText})
   }
-  const author={authorGroups,cardProse:prompt.cardProse,finalLore:prompt.finalLore},
+  const author={authorGroups,cardProse:prompt.cardProse,finalLore:prompt.finalLore,
+    ...prompt.recurringLore?{recurringLore:prompt.recurringLore}:{},
+    ...prompt.recurringCommunity?{recurringCommunity:true as const}:{}},
     evaluation=publication.snapshot.payload.tavernEvaluationInput as
       Pick<import('./tavern-lore-evaluator-types.mjs').TavernLoreEvaluatorInputV1,'snapshot'>|undefined
   if(evaluation?.snapshot.mvuAnalysis?.channel!=='narrative')return author
@@ -578,6 +605,74 @@ export function collectRoleplayTavernPublishedAuthorMaterialV1(
 export function isTavernHistoryTextOnlyMaterialV1(publication:ReturnType<typeof readPublication>):boolean {
   return publication.snapshot.payload.encoding==='native-settled-story-text-capture-v1'
 }
+type PublishedLorePlan={
+  readonly finalLore:readonly TavernNativeFinalLoreTextV1[]
+  readonly tavernEvaluationPlan?:TavernLoreEvaluationPlanV1
+}
+type RecurringLore=(row:TavernNativeFinalLoreTextV1,
+  source:Pick<TavernLoreEntryPlanV1,'ordinal'|'rawEntrySha256'>)=>boolean
+
+/** Use at most two distinct Story turns from one owner. One unchanged
+ * transition can follow a refused numerical edit of a live template. */
+function recentStoryLore(sequence:TavernMaterialPublicationSequenceV1,sessionId?:string,turn?:number) {
+  const plans:{plan:PublishedLorePlan;sections?:NativeRequestMaterialTransformV1['sections']}[]=[]
+  for(let i=sequence.length-1;plans.length<2;i--){
+    // Only exhausting the cut without an earlier Story permits a parent seed.
+    // An opening or a missing plan is a boundary even when no plan was read.
+    if(i<0)return plans
+    const row=sequence.at(i)!
+    // Source effects from generateRaw share the journal, not the Story sequence.
+    if(row.auxiliary||isTavernHistoryTextOnlyMaterialV1(row))continue
+    if(row.snapshot.encoding!=='core-input-material-record-v1')break
+    // After repeated regeneration the newest inherited Story can predate
+    // the direct parent. Stay with the first actual owner within this cut.
+    sessionId??=row.snapshot.sessionId
+    if(row.snapshot.sessionId!==sessionId)break
+    if(row.snapshot.turn===turn)continue
+    const plan=row.plan.payload.promptPlan as PublishedLorePlan|undefined
+    if(!plan?.finalLore?.length)return
+    const transform=row.plan.payload.nativeTransform as Pick<NativeRequestMaterialTransformV1,'sections'>|undefined
+    plans.push({plan,sections:transform?.sections})
+    turn=row.snapshot.turn
+  }
+  if(plans.length)return plans
+}
+
+export function recentPublishedLoreV1(sequence:TavernMaterialPublicationSequenceV1,sessionId:string,turn:number,
+  inherited?:TavernMaterialPublicationSequenceV1) {
+  const own=recentStoryLore(sequence,sessionId,turn)
+  if(!own)return
+  const plans=own.length?own:inherited&&recentStoryLore(inherited)
+  if(!plans?.length||(!own.length&&plans.length!==2))return
+  // A newly activated item can shift every following position. Resolve
+  // output by its published ID, never by the current final lore index.
+  const history=plans.map(({plan})=>{
+    const outputs=new Map<string,string>()
+    for(const row of plan.finalLore)outputs.set(row.entryId,row.outputSha256)
+    return {outputs,decisions:plan.tavernEvaluationPlan?.decisions}
+  })
+  const matches:RecurringLore=(row,source)=>{
+    for(const prior of history){
+      let id=row.entryId
+      if(!own.length){
+        // A fork rebuilds IDs. The inherited plan's decision connects the
+        // same source ordinal and original bytes to its own rendered output.
+        const decision=prior.decisions?.[source.ordinal]
+        if(!decision||decision.rawEntrySha256!==source.rawEntrySha256)return false
+        id=decision.entryId
+      }
+      if(prior.outputs.get(id)!==row.outputSha256)return false
+    }
+    return true
+  }
+  // A system marker can embed lore together with macros and separators.
+  // Compare that entire delivered section, never just its matching ranges.
+  const sameCommunity=(text:string)=>{
+    return plans.every(({sections})=>sections?.find(row=>row.name==='roleplay:community-preset')?.replacementText===text)
+  }
+  return {matches,sameCommunity}
+}
+
 function assertOpeningCatalog(deps:TavernMaterialHistoryDependenciesV1,
   openings:readonly number[],index:ReturnType<typeof materialEvents>):void {
   if(!openings.length)return
@@ -872,18 +967,18 @@ function publicationFromReference(ref:TavernSourceMaterialPublicationV1,event:Se
 }
 type InheritedMaterialDependencies=TavernMaterialHistoryDependenciesV1&{
   readonly inheritedEventCount:number;readonly publications:readonly TavernSourceMaterialPublicationV1[]}
-function captureInheritedMaterialHistory<P extends TavernRegistryMaterialPublicationV1>(
-  deps:InheritedMaterialDependencies,view:MaterialPublicationView<P>) {
-  deps.assertOwnerCurrent()
-  const nativeCut=deps.nativeCut??(deps.session?deps.inputState?.nativeHistory?.cut?.<SessionEvent>(deps.session):undefined)
-  if(nativeCut)deps={...deps,nativeCut}
-  const actualEvents=deps.events(),cut=deps.inheritedEventCount,projections=[...deps.projections()],
-    references=new Map<string,string>(),budget=budgetV1(),
-    publications:P[]=[],openings:number[]=[],seen=new Set<number>(),
-    selected:{origin:MaterialOrigin;owner:string}[]=[],reads:RoleplayInputStateRead<PublicationFacts>[]=[]
+function inheritedMaterialCut(deps:InheritedMaterialDependencies) {
+  const actualEvents=deps.events(),cut=deps.inheritedEventCount
   if(!Number.isSafeInteger(cut)||cut<0||cut>actualEvents.length||deps.publications.length>4096)
     fail('INPUT_MATERIAL_HISTORY_INHERITED_CUT_INVALID')
-  const events=actualEvents.slice(0,cut),prefixSha256=tavernMaterialNativePrefixSha256V1(deps,actualEvents,cut)
+  return {deps,actualEvents,cut,events:actualEvents.slice(0,cut),projections:[...deps.projections()]}
+}
+
+function readInheritedCatalog<P extends TavernRegistryMaterialPublicationV1>(
+  {deps,events,cut,projections}:ReturnType<typeof inheritedMaterialCut>,view:MaterialPublicationView<P>) {
+  const references=new Map<string,string>(),budget=budgetV1(),
+    publications:P[]=[],openings:number[]=[],seen=new Set<number>(),
+    selected:{origin:MaterialOrigin;owner:string}[]=[],reads:RoleplayInputStateRead<PublicationFacts>[]=[]
   let previousNativeSeq=-1
   for(const original of deps.publications) {
     const ref=cloneRoleplayTavernLoreDataV1(original,8192)
@@ -910,6 +1005,13 @@ function captureInheritedMaterialHistory<P extends TavernRegistryMaterialPublica
     if(!!sourceOwner!==!!planOwner||sourceOwner!==planOwner||sourceOwner&&!seen.has(Number(origin.event.seq)))
       fail('INPUT_MATERIAL_HISTORY_INHERITED_CATALOG_INCOMPLETE')
   }
+  return {publications,references,budget,reads}
+}
+function captureInheritedMaterialHistory<P extends TavernRegistryMaterialPublicationV1>(
+  deps:InheritedMaterialDependencies,view:MaterialPublicationView<P>) {
+  const scope=inheritedMaterialCut(deps),{events,cut,projections}=scope
+  const prefixSha256=tavernMaterialNativePrefixSha256V1(deps,scope.actualEvents,cut)
+  const {publications,references,budget,reads}=readInheritedCatalog(scope,view)
   const assertCurrent=()=>{
     deps.assertOwnerCurrent()
     const currentProjections=deps.projections()
@@ -949,7 +1051,7 @@ function inheritedMaterialHistory<P extends TavernRegistryMaterialPublicationV1>
   deps.assertOwnerCurrent()
   const cut=deps.nativeCut??(deps.session?deps.inputState?.nativeHistory?.cut?.<SessionEvent>(deps.session):undefined)
   if(!deps.inputState||!deps.session||cut?.source!=='native'||!immutableInheritedCatalog(deps.publications))
-    return captureInheritedMaterialHistory(deps,view)
+    return captureInheritedMaterialHistory(cut?{...deps,nativeCut:cut}:deps,view)
   const inputState=deps.inputState,projections=[...deps.projections()],
     key=`${deps.sessionId}:${deps.inheritedEventCount}:${tavernMaterialProjectionIdentityV1(projections)}`
   let catalogs=inheritedCatalogReads.get(inputState)
@@ -982,6 +1084,13 @@ function inheritedMaterialHistory<P extends TavernRegistryMaterialPublicationV1>
 /** Source closure needs the committed references and their Native catalog.
  * Only the consumer of historical timing expands each split snapshot body. */
 export function assertTavernInheritedPublicationsV1(deps:InheritedMaterialDependencies):void {
+  if(!deps.session) {
+    // A detached ancestor supplies a closed cut. Its caller only consumes the
+    // assertion, never a reusable live read or a second prefix receipt.
+    deps.assertOwnerCurrent()
+    readInheritedCatalog(inheritedMaterialCut(deps),registryMaterialView)
+    return
+  }
   inheritedMaterialHistory(deps,registryMaterialView)
 }
 export const captureRoleplayTavernInheritedMaterialHistoryV1=(deps:InheritedMaterialDependencies)=>
