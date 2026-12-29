@@ -345,6 +345,30 @@ for (const removeCheckpoints of [false, true]) {
   } finally { b.dispose() }
 }
 
+// A later edit invalidates only the covered suffix. Surviving turn rows
+// remain usable even when the materialized panel did not get published.
+{
+  const b=await bench({result:()=>({...panel,fields:[{label:'供能',value:String(b.calls.length)}]})})
+  try {
+    for(const turn of [1,2,3,4]){
+      b.begin(turn)
+      await b.emit('session/event',b.session,b.finish(turn))
+    }
+    b.session.records[9].data.content=text('第三轮改到院外等候')
+    b.table('status').delete(b.session.id+'__panel')
+    b.begin(5)
+    await b.emit('session/event',b.session,b.finish(5))
+    const selected=b.calls.at(-1).user.split('\n').find(line=>line.startsWith('{"fixedAuthorModules"'))
+    const context=JSON.parse(selected)
+    assert.equal(context.previousStatusSource.assistantSeq,6)
+    assert.equal(context.previousStatus.fields[0].value,'2')
+    assert.deepEqual(context.selectedStorySinceStatus.map(row=>row.text),
+      ['第三轮改到院外等候','庭院剧情 3','走入庭院 4','庭院剧情 4','走入庭院 5','庭院剧情 5'])
+    assert.equal(b.calls.length,5)
+    assert.equal(b.current().atSeq,18)
+  } finally {b.dispose()}
+}
+
 // Older checkpoints can be recovered only across the same branch's original
 // append-only prefix. A later replacement is never evidence for that prefix.
 {

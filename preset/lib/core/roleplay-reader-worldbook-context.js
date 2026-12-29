@@ -3,6 +3,7 @@
  * authenticated these facts; this adapter neither prepares Main nor owns effects. */
 import { recordSha256, sha256 } from './roleplay-data.js';
 import { createTemplateLoreHashesV1 } from './tavern-template-data.mjs';
+import { tavernSourceLoreIncludesV1 } from './tavern-template-ejs-host-types.mjs';
 import { applyAuthorChatOverlayV3 } from './roleplay-author-chat-state-types.js';
 export const READER_SELECTED_MESSAGE_CACHE_POLICY_V1 = 'reader-selected-message-cache-v1';
 /** No whole-frame/history identity is used for a variable binding. Each scope
@@ -49,9 +50,7 @@ export function createReaderWorldbookSharedCaptureV1(input) {
             ...item.variants?.swipes_data ? { variantVariables: item.variants.swipes_data } : {} };
     });
     return { names, helperMessages, ordinaryMessages, inherited, lore, ...createTemplateLoreHashesV1(lore),
-        resources: lore.map(entry => ({ id: entry.key, sourcePointer: entry.sourcePointer,
-            sourceSnapshotSha256: entry.sourceSnapshotSha256, contentSha256: entry.contentSha256,
-            text: entry.content, loreKey: entry.key })),
+        resources: tavernSourceLoreIncludesV1(lore),
         contextMessages: snapshot.messages.map(item => ({ messageId: item.messageId, role: item.role,
             content: item.message, mes: item.message, is_user: item.role === 'user',
             name: item.name ?? (item.role === 'user' ? names.user : names.char), is_hidden: item.is_hidden ?? false, extra: item.extra ?? {} })) };

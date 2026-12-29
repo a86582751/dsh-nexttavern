@@ -3,10 +3,9 @@ import {INVALID_TOOL_ARGUMENTS_CODE} from 'dsh-nexttavern-native-llm'
 import {ensureSessionHistory} from './session-history.js'
 import {StoryMemoryPreparationError} from './roleplay-preparation-types.js'
 import {residentAuthorSections} from './roleplay-author-contributions.js'
-import {provenImportPreludeAssistants} from './tavern-task-retirement.js'
+import {createTaskRetirement,maintenanceSettingAccess,provenImportPreludeAssistants} from './tavern-task-retirement.js'
 import {admitsTaskTool,currentTurnManagesCard,createTaskActivityCursor,createTaskHistoryClassification,
-  inlineTaskEnvelope,taskProjectionEvents,taskStoryOrigin,unansweredInlineReminder} from './tavern-task-context.js'
-import {createTaskRetirement} from './tavern-task-retirement.js'
+  inlineTaskDelivery,inlineTaskEnvelope,taskProjectionEvents,taskStoryOrigin,unansweredInlineReminder} from './tavern-task-context.js'
 import { createAdaptationStore } from './card-adaptation.js'
 import { keyOf, cloneRecord, recordSha256, textOf } from './roleplay-data.js'
 import { eventsOf, surfaceEvents, surfaceEntries, retireRoleplayContexts, retainRoleplayWindowContinuity, canonicalAssistantForTurn } from './roleplay-context.js'
@@ -77,6 +76,7 @@ export function registerRoleplayLoop({
   characterRoster,storyWindowSettings,runStatusObligation,publishTurnDecision,runPhaseBC,
   adaptationScope,importPromptCheckpoint,authorContext,inputBinding,inputSnapshotCurrent,programOpeningOwner,rowFacts,
     firstResponseTimeoutMs,submissionBindings,projections,storyEntryReader,ownsStoryMemoryCompletion,nativeOwnerForSeq,
+    previousWorldbook,statusStory,
 }:LoopDependencies) {
   const retirement=createTaskRetirement({internalTaskSeqs,inlineTaskEnvelope,
     createClassification:createTaskHistoryClassification,...projections?{projections}:{}})
@@ -164,8 +164,8 @@ export function registerRoleplayLoop({
     // already seen in this turn. The sent sections own the latter fact.
     const author=cached.sections.length&&authorContext?authorContext(session).parts.filter(part=>
       cached.sections.some(section=>section.name===part.section&&section.text.includes(part.renderedText))):[]
-    // Reuse only this turn's visible input/body. Older evidence may have been
-    // removed by the hard window and must remain in the frozen task payload.
+    // General string substitution is limited to the latest turn. A status
+    // rebuild resolves older canonical replies separately by their exact seq.
     const story=(storyEntryReader?.surfaceEntriesForTurn(session,turn)
       ??surfaceEntries(session).filter(entry=>entry.turn===turn))
       .map(entry=>({name:`本轮${entry.kind==='assistant'?'正文':'玩家输入'} seq=${entry.seq}`,text:entry.text}))
@@ -335,15 +335,20 @@ export function registerRoleplayLoop({
     // Inline maintenance must still not synchronously rewrite author settings.
     const settingArgs=execution.arguments as {action?:unknown}|null
     if(boundary.phase==='after-story'&&execution.name==='rp_setting'&&settingArgs&&typeof settingArgs==='object'
-      &&['list','read','repair','jobs'].includes(String(settingArgs.action)))return
+      &&maintenanceSettingAccess(settingArgs.action))return
     if(execution.name==='rp_setting')return '正文后的维护只允许读取设定、提交修补任务和查看结果。'
     const args=execution.arguments as {import_id?:unknown}|null
     if(boundary.legacyImportId&&importSteps.includes(execution.name)&&args?.import_id!==boundary.legacyImportId)
       return '当前维护只允许继续其实际绑定的导入来源。'
   }),'roleplay: maintenance tool boundary')
-  const taskInstruction = (session: HostSession,pending=tavernTasks.pending(session),afterStoryTurn?:number) =>
-    inlineTaskInstruction(pending,{sessionId:session.id,resident:()=>residentContext(session),
-      directorNotes:afterStoryTurn===undefined?undefined:()=>storyEntryReader?.directorNotesForTurn(session,afterStoryTurn)})
+  const taskOptions = (session:HostSession,afterStoryTurn?:number) => ({
+    sessionId:session.id,resident:()=>residentContext(session),
+    previousWorldbook:afterStoryTurn===undefined?undefined:()=>previousWorldbook?.(session),
+    statusStory:afterStoryTurn===undefined?undefined:(seqs:readonly number[])=>statusStory?.(session,afterStoryTurn,seqs),
+    directorNotes:afterStoryTurn===undefined?undefined:()=>storyEntryReader?.directorNotesForTurn(session,afterStoryTurn),
+    numericalSnapshot:afterStoryTurn===undefined?undefined:()=>storyEntryReader?.numericalSnapshotForTurn(session,afterStoryTurn)})
+  const taskInstruction = (session:HostSession,pending=tavernTasks.pending(session),afterStoryTurn?:number) =>
+    inlineTaskInstruction(pending,taskOptions(session,afterStoryTurn))
   ctx.on('agent/pre-step', async (payload, next) => {
     const session=payload?.agent?.session
     await ensureSessionHistory(session, payload.signal)
@@ -596,6 +601,7 @@ export function registerRoleplayLoop({
           const remaining=messages.filter(m=>!originalIds.has(m.id)&&m.source?.kind!=='roleplay-tasks'&&m.source?.kind!=='roleplay-context')
           return {remaining,messages:[restore,...candidate.anchors,...originalMessages,...remaining]}
         }
+        const retirePrepared=()=>retireRoleplayContexts(session,payload.turn,candidate.anchors,{completePhaseA:true})
         if(input&&inputStep?.kind==='story'&&input.stagePhaseA(inputStep,{
           current:()=>candidate,messages:()=>messagesForCandidate().messages,
           rebuild:step=>withImportLock(session.id,'__phase-a-source-data__',async()=>{
@@ -603,22 +609,22 @@ export function registerRoleplayLoop({
             staged.inputPreparation=step.currency
             preparation={...preparation!,inputPreparation:step.currency}
             candidate=await buildPhaseACandidate(session,staged,st)
-            retireRoleplayContexts(session,payload.turn,candidate.anchors)
+            retirePrepared()
             assertInput()
           }),
           checkpoint:options=>withImportLock(session.id,'__phase-a-checkpoint__',async()=>{
             candidate=await candidate.checkpoint(options)
-            retireRoleplayContexts(session,payload.turn,candidate.anchors)
+            retirePrepared()
             assertInput()
           }),commit:()=>withImportLock(session.id,'__phase-a-commit__',commit),
         })) {
-          retireRoleplayContexts(session,payload.turn,candidate.anchors)
+          retirePrepared()
           return {...decision,messages:messagesForCandidate().messages}
         }
         // Legacy and no-material domains keep the original Phase-A lifecycle.
         if(candidate.needsCheckpoint)candidate=await candidate.checkpoint()
         await commit()
-        retireRoleplayContexts(session,payload.turn,candidate.anchors)
+        retirePrepared()
         const {remaining,messages}=messagesForCandidate()
         if (programmaticOpening) {
           return {...decision, messages: remaining,
@@ -756,7 +762,8 @@ export function registerRoleplayLoop({
     if(pending.length||preparing) {
       const stage=preparing?'prepare':'after-story'
       const reminder=attempt>1&&stage==='after-story'?unansweredInlineReminder(session,turn,fingerprint):undefined
-      const message=taskPhaseMessage(stage,reminder??taskInstruction(session,pending,preparing?undefined:turn),
+      const delivery=reminder??inlineTaskDelivery(pending,taskOptions(session,preparing?undefined:turn))
+      const message=taskPhaseMessage(stage,delivery,
         {turn,...pending.length?{dispatchFingerprint:fingerprint}:{},...reminder?{reminder:true}:{}})
       const kind=input?.current()?.kind
       if (input && (kind==='story'||kind==='maintenance')) {

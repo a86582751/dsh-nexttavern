@@ -238,10 +238,10 @@ export function createManagementPanels({
                 setData(updated);
                 modelsChanged();
                 if(!purpose||purpose==='mvu-analysis')modelPolicyChanged?.(sessionId);
-                toast('模型设置已保存');
+                toast(purpose ? '模型设置已保存' : '辅助任务路由已保存');
             }
             catch (e) {
-                toast('模型保存失败，草稿已保留：' + String(errorMessage(e)));
+                toast((purpose ? '模型保存失败' : '辅助任务路由保存失败') + '，草稿已保留。' + String(errorMessage(e)));
                 modelsChanged();
             }
             finally {
@@ -310,10 +310,11 @@ export function createManagementPanels({
             : purposeLocked ? '统一跟随主模型' : routeScope;
         const currentMain=catalog.find(route=>route.provider===mainRoute.provider&&route.model===mainRoute.model);
         const selectedMainValue=mainChoice||routeValue(mainRoute);
+        const pendingMain=selectedMainValue!==routeValue(mainRoute);
         const changeMain=async()=>{
             const route=parseRoute(selectedMainValue);
             if(!route||!selectMainModel||saving)return;
-            setSaving(true);setMainStatus('');
+            setSaving(true);setMainStatus('正在切换当前对话主模型…');
             let confirmed=false;
             try{
                 await selectMainModel(sessionId,route);
@@ -322,7 +323,7 @@ export function createManagementPanels({
                 const updated=await jsonFetch<ModelsReply>(`/api/roleplay/models?sessionId=${encodeURIComponent(sessionId)}`);
                 setData(updated);
                 modelsChanged();
-                const message='主模型已切换；不会自动发送或重发。若有失败输入，请按聊天中的恢复提示操作。';
+                const message='主模型已切换。系统不会自动发送或重发，请按聊天中的提示继续。';
                 setMainStatus(message);toast(message);
             }catch(error){
                 const status=(error as {status?:number}|null)?.status;
@@ -330,7 +331,7 @@ export function createManagementPanels({
                 if(confirmed)message='主模型已切换，但模型目录刷新失败。请刷新面板核对，无需再次切换。';
                 else if(status!==undefined&&status>=400&&status<500)
                     message='主模型切换失败：'+String(errorMessage(error));
-                else message='无法确认主模型切换结果，请刷新模型面板核对：'+String(errorMessage(error));
+                else message='无法确认主模型切换结果，请重新打开模型面板核对。'+String(errorMessage(error));
                 setMainStatus(message);toast(message);
             }
             finally{setSaving(false);}
@@ -347,15 +348,20 @@ export function createManagementPanels({
             React.createElement('label',{className:'dsh-rp-row'},'当前对话主模型',React.createElement('select',{
                 className:'dsh-rp-input','aria-label':'当前对话主模型',value:selectedMainValue,
                 disabled:!selectMainModel,
-                onChange:(event:ReactAPI.ChangeEvent<HTMLSelectElement>)=>setMainChoice(event.target.value)
+                onChange:(event:ReactAPI.ChangeEvent<HTMLSelectElement>)=>{
+                    setMainChoice(event.target.value);
+                    setMainStatus('');
+                }
             },!currentMain?React.createElement('option',{value:routeValue(mainRoute)},mainRoute.model??'请选择渠道'):null,
             catalog.map(route=>React.createElement('option',{key:routeValue(route),value:routeValue(route)},
                 `${route.label??route.model} · ${route.provider}`)))),
-            React.createElement('button',{className:'dsh-rp-btn',disabled:!selectMainModel
-                ||selectedMainValue===routeValue(mainRoute),onClick:changeMain},'切换当前对话主模型'),
-            mainStatus?React.createElement('p',{className:'dsh-rp-muted',role:'status'},mainStatus):null,
-            React.createElement('p',{className:'dsh-rp-muted'},'切换仅影响当前对话，不会自动重发。发生协议拒绝时，请按聊天中的失败提示恢复后再发送。'),
+            React.createElement('button',{className:'dsh-rp-btn',disabled:!selectMainModel||!pendingMain,
+                onClick:changeMain},'切换当前对话主模型'),
+            React.createElement('p',{className:'dsh-rp-muted',role:'status'},mainStatus||
+                (pendingMain?'还没切换。请点击“切换当前对话主模型”，下方保存按钮只用于辅助任务。'
+                    :'切换仅影响当前对话，不会自动发送或重发。')),
             !selectMainModel?React.createElement('p',{className:'dsh-rp-muted'},'当前宿主未提供模型切换接口，请使用聊天输入区的模型选择器。'):null):null,
+        !purpose?React.createElement('h4',null,'辅助任务路由'):null,
         !mvuAnalysisPurpose&&data.capability&&(data.capability.reason||data.capability.state!=='ready')
             ?React.createElement('p',{className:'dsh-rp-muted'},data.capability.reason
                 ??'当前卡尚未提供高级功能所需的原生分类。可保存模型偏好；角色集群及专用状态、决策生成将在转换并应用后启用。'):null,
@@ -380,7 +386,7 @@ export function createManagementPanels({
         }), '全部使用主模型（保留用途配置）',
           React.createElement('span',{className:'dsh-rp-muted'},'MVU 额外解析可单独设置。')):null, React.createElement('div', {
             className: 'dsh-rp-muted'
-        }, `当前主模型：${data.main?.model ?? data.effective?.main?.model ?? '未设置'}`),
+        }, `上次确认的主模型为 ${mainRoute.model??'未设置'}${mainRoute.provider?' · '+mainRoute.provider:''}`),
         purpose?React.createElement('p',{className:'dsh-rp-muted',role:'status'},
             `${purposeStatus}。当前生效模型 ${
                 effectivePurposeRoute.model??'未设置'}，渠道 ${effectivePurposeRoute.provider??'未设置'}，思考等级 ${purposeEffort}。保存仅用于后续新任务；已有任务和重试继续使用原模型。`):null,
@@ -443,7 +449,7 @@ export function createManagementPanels({
             className: 'dsh-rp-row'
         }, React.createElement('button', {
             className: 'dsh-rp-btn', disabled: saving || purposeLocked, onClick: () => save()
-        }, saving ? '保存中…' : mvuAnalysisPurpose ? '保存 MVU 模型' : purpose === 'ruby-analysis' ? '保存 RUBY 模型' : '保存模型路由'),
+        }, saving ? '保存中…' : mvuAnalysisPurpose ? '保存 MVU 模型' : purpose === 'ruby-analysis' ? '保存 RUBY 模型' : '保存辅助任务路由'),
         !purpose&&scope === 'session' ? React.createElement('button', {
             className: 'dsh-rp-btn', disabled: saving, onClick: clearSession
         }, '清除会话覆盖') : null));

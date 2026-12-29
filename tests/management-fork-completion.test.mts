@@ -347,6 +347,68 @@ test('refusal before a player message closes exactly the matching fork and leave
   await api.nativeBranchGroupsFor({id:source,events:[],surface:{nodes:[]}},lookup)
   assert.equal(lookup.interruptedBranchLinks?.length??0,0,'explicit deletion removes the navigation entry')
 })
+test('a retained answer from a failed fork can return and regenerate without publishing the failed reply',async()=>{
+  const original='original',sid='partial',first='first-try',groupId='selected-group',requestId='accepted-rpc'
+  const records=new Map<string,any>()
+  const branch={get:(key:string)=>records.get(key),entries:()=>records.entries(),
+    put:async(key:string,value:unknown)=>{records.set(key,structuredClone(value))},
+    delete:async(key:string)=>{records.delete(key)}}
+  const user={seq:1,type:'user/message',data:{id:'player',source:{kind:'user',rpcId:requestId},
+    content:[{type:'text',text:'Advance.'}]}}
+  const reply={seq:2,type:'assistant/message',data:{turn:1,message:{id:'visible',role:'assistant',
+    content:[{type:'text',text:'The train departs.'}]}}}
+  const session={id:sid,events:[{seq:0,type:'turn/start',data:{turn:1}},user,reply,
+    {seq:3,type:'user/message',data:{source:{kind:'roleplay-tasks',form:'phase',stage:'after-story'}}},
+    {seq:4,type:'turn/end',data:{turn:1,reason:{kind:'error'}}}],surface:{nodes:[1,2]}}
+  const api=createRoleplayWorldlines({ctx:{},T:{branch},safeId:String,keyOf:(id:string,key:string)=>`${id}__${key}`,
+    sha256,textOf,durableSeq,eventsOf,surfaceEvents,isCompletedTurnEnd,cloneBranchRecord:structuredClone,canonicalAssistantForTurn,
+    internalTaskSeqs:()=>new Set(),ensureBranch:async()=>{},isRoleplaySession:()=>true,resolveRoleplaySession:async()=>session,
+  } as unknown as WorldlineDependencies)
+  const g=api.forkGroupKey(groupId),pendingKey=api.forkPendingKey(sid,groupId),pointer=sid+'__fork-anchor-'+sha256('visible').slice(0,24)
+  const anchor={sourceSessionId:original,sourceAssistantMessageId:'first',promptText:'Advance.'}
+  const pending={groupId,ordinal:2,operationId:first,requestId}
+  const source={sessionId:original,ordinal:1,assistantMessageId:'first',playerVariantId:'same',playerOrdinal:1,deleted:false}
+  const failed={sessionId:sid,...pending,kind:'regenerate',playerVariantId:'same',playerOrdinal:1,pending:true,deleted:false}
+  records.set(g,{schemaVersion:2,groupId,rootSessionId:original,anchor,members:[source,failed],
+    playerVariants:{same:{text:'Advance.',revision:1,updatedAt:1}}})
+  records.set(api.forkOperationKey(first),{...pending,kind:'regenerate',childSessionId:sid,anchor})
+  records.set(pendingKey,pending)
+  await api.failPendingNativeFork(session,'turn 1 not completed')
+  // Recreate a late acknowledgement with a pending key retained across a restart.
+  records.set(pendingKey,pending)
+  await api.reconcileNativeFork(session,reply)
+  const lookup={groups:[]} as ReturnType<typeof api.buildForkLookupIndex>
+  await api.nativeBranchGroupsFor(session,lookup)
+  assert.deepEqual(lookup.interruptedBranchLinks,[{sessionId:original,direction:'source',ordinal:2}])
+  assert.equal(records.has(pointer),false,'a failed answer must not claim an ordinary published anchor')
+  const target=api.locateForkTarget(session,'visible')
+  for(const stale of [false,true]){
+    if(stale)records.set(pointer,{groupId})
+    const operationId=stale?'retry-old-pointer':'retry-new'
+    const op={operationId,kind:'regenerate',requestId:operationId,promptText:target.promptText,anchor:target}
+    const child={id:operationId+'-session',header:{parentSession:sid},inheritedEventCount:target.expectedSeedLength}
+    const registered=await api.registerNativeFork(op,child)
+    assert.equal(registered?.groupId,groupId)
+    const rows=records.get(g).members
+    assert.ok(rows[1].failed&&!rows[1].assistantMessageId)
+    assert.ok(rows.at(-1).pending)
+    assert.equal(rows.at(-1).playerVariantId,source.playerVariantId)
+  }
+  const later={...reply,seq:7,data:{turn:2,message:{...reply.data.message,id:'later'}}}
+  const start={seq:5,type:'turn/start',data:{turn:2}}
+  const attachment={seq:6,type:'user/message',data:{id:'image',source:{kind:'user',rpcId:'image-only'},
+    content:[{type:'image',url:'fixture://lamp'}]}}
+  const continuation={...session,events:[...session.events,start,attachment,later],surface:{nodes:[1,2,6,7]}}
+  assert.throws(()=>api.locateForkTarget(continuation,'later'),/玩家消息/,
+    'an attachment-only turn must not replay the previous failed input')
+  const steering={...session,events:[...session.events,start,{...later,seq:6}],surface:{nodes:[1,2,6]}}
+  assert.throws(()=>api.locateForkTarget(steering,'later'),/玩家消息/,
+    'a later continuation cannot inherit a failed request')
+  user.data.source.rpcId='independent'
+  await assert.rejects(api.registerNativeFork({operationId:'manual',requestId:'manual-retry',kind:'regenerate',
+    promptText:target.promptText,anchor:target},{id:'not-a-sibling',header:{parentSession:sid},
+    inheritedEventCount:target.expectedSeedLength}),/不属于这个分支组/)
+})
 // Exercise the real opening ledger with a completed Native turn while Core's
 // domain/ACK settlement is independently pending. The proof reader's grammar
 // belongs to Core; these assertions cover fork publication and recovery.

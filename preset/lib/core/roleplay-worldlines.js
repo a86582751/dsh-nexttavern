@@ -133,8 +133,8 @@ export function createRoleplayWorldlines(deps) {
             const text = textOf(event.data?.content);
             // This becomes the canonical player variant; normalization here would
             // turn a later state read into an edit of the original Native input.
-            if (text.trim())
-                return { event, text };
+            // An attachment-only input is still a boundary between player turns.
+            return text.trim() ? { event, text } : null;
         }
         return null;
     }
@@ -267,7 +267,7 @@ export function createRoleplayWorldlines(deps) {
         }
         return { groups };
     }
-    function forkPointerFor(session, messageId, lookup = null, openingOnly) {
+    function forkPointerFor(session, messageId, lookup = null, openingOnly, retry) {
         const lineage = sessionLineageIds(session);
         for (const sessionId of lineage) {
             const pointer = T.branch.get(forkAnchorKey(sessionId, messageId));
@@ -292,6 +292,13 @@ export function createRoleplayWorldlines(deps) {
                 : groups.find(candidate => (candidate.anchor?.openingOnly === true) === openingOnly && hasMember(candidate));
             // Typed recovery retains tombstones for the owning action's deletion
             // decision; ordinary edits must not bypass it through opening navigation.
+            if (group)
+                return { groupId: group.groupId, recovered: true };
+        }
+        // A post-story failure can leave the text visible without publishing a
+        // reply member. Only registration can reuse its original request's group.
+        if (retry) {
+            const group = groups.find(item => !item.anchor?.openingOnly && item.members.some(retry));
             if (group)
                 return { groupId: group.groupId, recovered: true };
         }
@@ -329,37 +336,34 @@ export function createRoleplayWorldlines(deps) {
         // 产生的“仅插件 steering、没有玩家消息”的伪分支：向前回溯最近一次真实
         // 玩家输入，并从那一轮之前重新建立原生分支。
         const assistantTurn = Number(assistant.data?.turn);
-        const surfaceUser = currentSurfaceUserBefore(session, assistant, surface);
-        let user;
-        if (surfaceUser) {
-            user = { ...surfaceUser, turn: assistantTurn, index: Number(surfaceUser.event.seq) };
-        }
-        else {
-            let currentTurn = null;
-            let sameTurn;
-            for (let index = 0; index <= assistantIndex; index += 1) {
+        let user = currentSurfaceUserBefore(session, assistant, surface);
+        if (!user) {
+            for (let index = assistantIndex - 1; index >= 0; index--) {
                 const event = events[index];
-                if (event?.type === 'turn/start')
-                    currentTurn = Number(event.data?.turn);
                 if (event?.type !== 'user/message' || event.data?.source?.kind !== 'user')
                     continue;
-                const text = textOf(event.data?.content);
-                if (!text.trim())
-                    continue;
-                user = { event, text, turn: currentTurn, index };
-                if (Number(currentTurn) === assistantTurn)
-                    sameTurn = user;
-            }
-            user = sameTurn ?? user;
-        }
-        if (!user)
-            throw new Error('目标回复之前找不到真实玩家消息，无法安全重建分支');
-        let turnStartIndex = -1;
-        for (let index = Math.min(user.index, events.length - 1); index >= 0; index -= 1) {
-            if (events[index]?.type === 'turn/start' && Number(events[index]?.data?.turn) === Number(user.turn)) {
-                turnStartIndex = index;
+                user = { event, text: textOf(event.data?.content) };
                 break;
             }
+        }
+        if (!user?.text.trim())
+            throw new Error('找不到可重发的玩家消息文本，请重新输入并添加所需附件');
+        const userIndex = Number(user.event.seq);
+        let turnStartIndex = userIndex;
+        while (turnStartIndex >= 0 && events[turnStartIndex]?.type !== 'turn/start')
+            turnStartIndex--;
+        const sourceTurn = Number(events[turnStartIndex]?.data?.turn ?? assistantTurn);
+        if (sourceTurn !== assistantTurn) {
+            // Old steering-only regenerations can follow a completed player turn.
+            // A later continuation never consumes a failed child's registered RPC.
+            let ending;
+            for (let index = userIndex + 1; index < assistantIndex; index++) {
+                const event = events[index];
+                if (event?.type === 'turn/end' && Number(event.data?.turn) === sourceTurn)
+                    ending = event;
+            }
+            if (!ending || !isCompletedTurnEnd(ending))
+                throw new Error('不能从后续回复重发上一轮未完成的玩家消息');
         }
         let previousTurnEndSeq = null;
         for (let index = turnStartIndex - 1; index >= 0; index -= 1) {
@@ -375,7 +379,7 @@ export function createRoleplayWorldlines(deps) {
             sourceAssistantTurn: assistantTurn,
             sourceUserMessageId: String(user.event.data?.id ?? ''),
             sourceUserSeq: Number(user.event.seq),
-            sourceTurn: Number(user.turn),
+            sourceTurn,
             previousTurnEndSeq,
             // Native fork includes inter-turn metadata through (but not including)
             // the next turn/start, not only the turn/end event itself.
@@ -574,7 +578,14 @@ export function createRoleplayWorldlines(deps) {
         const messageId = operation.anchor.sourceAssistantMessageId;
         const openingOnly = operation.anchor.openingOnly === true;
         const selectRegistrationGroup = (source) => {
-            const pointer = forkPointerFor(source, messageId, null, openingOnly);
+            const { sourceUserSeq, sourceUserMessageId, sourceTurn, sourceAssistantTurn } = operation.anchor;
+            const user = !openingOnly && sourceUserSeq !== undefined && sourceAssistantTurn === sourceTurn
+                ? eventsOf(source)[sourceUserSeq] : undefined;
+            const rpc = user?.type === 'user/message' && user.data?.id === sourceUserMessageId
+                ? user.data?.source?.rpcId : undefined;
+            const retry = rpc ? (member) => member.sessionId === source.id && member.requestId === rpc
+                && isUnpublishedFailedPlayerReservation(member) : undefined;
+            const pointer = forkPointerFor(source, messageId, null, openingOnly, retry);
             let groupId = pointer?.groupId ?? assistantGroupId(source.id, messageId);
             let group = hydrateForkGroup(T.branch.get(forkGroupKey(groupId)));
             if (group && (group.anchor.openingOnly === true) !== openingOnly) {
@@ -584,7 +595,7 @@ export function createRoleplayWorldlines(deps) {
                 groupId = assistantGroupId(group.anchor.sourceSessionId, group.anchor.sourceAssistantMessageId, contract);
                 group = hydrateForkGroup(T.branch.get(forkGroupKey(groupId)));
             }
-            return { groupId, group };
+            return { groupId, group, interrupted: retry && group?.members.find(retry) };
         };
         const sourceHint = await resolveRoleplaySession(operation.anchor.sourceSessionId);
         const groupHint = sourceHint ? selectRegistrationGroup(sourceHint).group : null;
@@ -604,7 +615,7 @@ export function createRoleplayWorldlines(deps) {
             const source = await resolveRoleplaySession(operation.anchor.sourceSessionId);
             if (!source)
                 throw new Error('源角色扮演会话不存在或无法恢复');
-            const { groupId, group: selectedGroup } = selectRegistrationGroup(source);
+            const { groupId, group: selectedGroup, interrupted } = selectRegistrationGroup(source);
             let group = selectedGroup;
             const canonicalLockKey = group?.anchor ? forkAnchorLockKey(group.anchor) : lockKey;
             if (canonicalLockKey !== lockKey) {
@@ -656,7 +667,7 @@ export function createRoleplayWorldlines(deps) {
             const navigationGroup = navigationPointer?.groupId ? T.branch.get(forkGroupKey(navigationPointer.groupId)) : null;
             // Ordinary player registration must not replace opening navigation.
             // Its own group remains recoverable through the contract-aware ledger.
-            if (anchorPointer?.groupId !== groupId && (openingOnly || navigationGroup?.anchor?.openingOnly !== true)) {
+            if (!interrupted && anchorPointer?.groupId !== groupId && (openingOnly || navigationGroup?.anchor?.openingOnly !== true)) {
                 await T.branch.put(anchorKey, { groupId });
             }
             const existing = group.members.find((member) => member.operationId === operation.operationId);
@@ -682,9 +693,9 @@ export function createRoleplayWorldlines(deps) {
                     playerTotal: new Set(active.map((member) => member.playerVariantId)).size,
                 };
             }
-            const sourceMember = groupMemberForSession(group, source, messageId);
+            const sourceMember = groupMemberForSession(group, source, messageId) ?? interrupted;
             const exactSourceMember = group.members.find((member) => member.sessionId === source.id && member.assistantMessageId === messageId);
-            if (exactSourceMember?.deleted)
+            if (exactSourceMember?.deleted || interrupted?.deleted)
                 throw new Error('当前回复版本已删除，不能从旧页面继续创建分支');
             if (!sourceMember)
                 throw new Error('当前回复不属于这个分支组的活动版本，请刷新后重试');
@@ -1157,7 +1168,9 @@ export function createRoleplayWorldlines(deps) {
                     }
                     // Crash recovery: group.put may have succeeded while the pointer and
                     // pending cleanup did not. Replaying those tail writes is idempotent.
-                    const settledMessageId = String(member.assistantMessageId ?? messageId);
+                    // The failure handler may win the lock while a late Story receipt is
+                    // in flight. A visible candidate alone does not publish a version.
+                    const settledMessageId = member.assistantMessageId;
                     if (settledMessageId) {
                         await T.branch.put(forkAnchorKey(session.id, settledMessageId), { groupId: group.groupId });
                     }
@@ -1201,7 +1214,7 @@ export function createRoleplayWorldlines(deps) {
                     }
                     else {
                         member.failed = true;
-                        delete member.returnSessionId;
+                        // A failed child still needs its path back to the last selection.
                         member.failureReason = String(reason ?? '生成未完成').slice(0, 500);
                         member.failedAt = Date.now();
                     }
@@ -1230,9 +1243,10 @@ export function createRoleplayWorldlines(deps) {
                 if (member.deleted || group.anchor?.openingOnly || !member.pending && !member.failed)
                     continue;
                 let from = member.returnSessionId, replyId = member.returnAssistantMessageId;
-                // A pending reservation can point to a reply inherited by the source.
-                // Only the returning child needs its exact identity for deletion lookup.
-                if (member.pending && member.operationId && member.requestId && (!from || session.id === member.sessionId && !replyId)) {
+                // Older failures can lack both return fields. Reuse the registered
+                // operation even after the pending row has been retired.
+                if ((member.pending || isUnpublishedFailedPlayerReservation(member)) && member.operationId && member.requestId
+                    && (!from || session.id === member.sessionId && !replyId)) {
                     const operation = T.branch.get(forkOperationKey(member.operationId));
                     if (operation?.childSessionId === member.sessionId && operation.requestId === member.requestId) {
                         from ??= operation.anchor?.sourceSessionId;

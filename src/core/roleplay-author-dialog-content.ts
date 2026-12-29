@@ -46,6 +46,7 @@ import {communityRegexRules} from './community-regex.js'
 import {communityChatHeading,communityExampleSections,createCommunityMacroEvaluator} from './community-preset-macros.js'
 import {resolveCommunityPresetSamplingV1} from './community-preset-sampling.js'
 import {createTavernSourceRenderCatalogV1,tavernSourceTemplateActivationV1} from './tavern-source-render-catalog.mjs'
+import {tavernSourceLoreIncludesV1} from './tavern-template-ejs-host-types.mjs'
 import {createRoleplayTavernGenerateLoaderV1} from './roleplay-tavern-generate-loader.js'
 import type {NativeMaterialTextSurfaceV1} from 'dsh-nexttavern-native-agent-loop'
 import {projectNativeMessageTextV2} from 'dsh-nexttavern-native-agent-loop'
@@ -303,8 +304,7 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
       collector=createRoleplayTavernEjsPreparation({identity:{preparationId:attemptId,attemptGeneration:attemptId,
           scriptIdentity:recordSha256(definitions.definitions),sourceSnapshotSha256:source.sourceSha256},
           programs:deps.ejsPrograms,context:ejsContext,worldInfoSettings:settings,signal,assertCurrent,
-          resources:snapshot=>snapshot.lore.map(row=>({id:row.key,loreKey:row.key,sourcePointer:row.sourcePointer,
-            sourceSnapshotSha256:row.sourceSnapshotSha256,contentSha256:row.contentSha256,text:row.content}))})
+          resources:snapshot=>tavernSourceLoreIncludesV1(snapshot.lore)})
       let injections:ReturnType<typeof createRoleplayTavernInjectionRegistryV1>
       const currentCharacter=captureTavernEjsCurrentCharacterV1(captured,cardMaterial,communityPolicy.fingerprint)
       let helperMessages:TavernEjsHostCapture['helperMessages']

@@ -8,6 +8,7 @@ import type { TaskBlock, TaskEvent, TaskMessage, TaskContextSession } from './ta
 import { projectStoryEvent, messageViewGeneration, type MessageViewSession, type StorySurfaceOp } from './roleplay-message-view.js'
 import {sessionEvents,nativeSessionClassification} from './session-history.js'
 import type {SessionClassificationData} from './session-history.js'
+import {branchScope} from '../memory/memory-provenance.js'
 
 export interface ContextMessage extends TaskMessage {
   role?: string
@@ -85,6 +86,7 @@ export interface ContextStoryEntryReader {
   surfaceEntriesAt(session:ContextSession,seqs:readonly number[]):readonly StoryEntry[]
   surfaceEntriesForTurn(session:ContextSession,turn:number):readonly StoryEntry[]
   directorNotesForTurn(session:ContextSession,turn:number):readonly ContextEvent[]|undefined
+  numericalSnapshotForTurn(session:ContextSession,turn:number):string|undefined
 }
 
 
@@ -275,7 +277,10 @@ export function readRoleplayActivity(session: ContextSession,preparation: Contex
 /** A window may retain a tail of the previous notes. Only an uninterrupted
  * chain rooted in a visible full message or its selected archive can back
  * a reference or an update. The latter includes the checkpoint itself. */
-export function visibleDirectorNotes(events: readonly ContextEvent[], branchId: string) {
+export function visibleDirectorNotes(events:readonly ContextEvent[],session:ContextSession) {
+  // A fork owns its selected seed. The sequence is the Native surface node,
+  // never a pointer supplied by the note or an event in the live parent.
+  const seed=branchScope(session).seedLength??0
   const parts: ContextEvent[] = []
   let checkpoint:ContextEvent|undefined
   for (const event of events) {
@@ -286,7 +291,7 @@ export function visibleDirectorNotes(events: readonly ContextEvent[], branchId: 
       continue
     }
     if (source?.kind !== 'roleplay-context' || source.form !== 'director-notes'
-      || source.branchId !== branchId || source.schemaVersion !== 1) continue
+      || source.schemaVersion!==1 || (source.branchId!==session.id&&event.seq>=seed)) continue
     if (source.mode === 'full') {
       parts.length = 0
       // A newer archive can replace an earlier surface span while this
@@ -310,7 +315,7 @@ export function visibleDirectorNotes(events: readonly ContextEvent[], branchId: 
   return parts
 }
 export function retireRoleplayContexts(session: ContextSession & Pick<TaskContextSession,'append'>,turn: number,
-  prepared:readonly ContextMessage[]=[],options:{retireNumerical?:boolean}={}) {
+  prepared:readonly ContextMessage[]=[],options:{retireNumerical?:boolean;completePhaseA?:true}={}) {
   // Phase A supplies replacements; an exact management scope can instead
   // explicitly revoke numerical anchors without inventing a replacement. Preserve
   // the backing for a reference or append; never guess a replacement
@@ -325,16 +330,20 @@ export function retireRoleplayContexts(session: ContextSession & Pick<TaskContex
       &&(source.mode==='full'||source.mode==='reference'||form==='director-notes'&&(source.mode==='append'||source.mode==='checkpoint'))
       &&typeof source.branchId==='string'&&/^[a-f0-9]{64}$/.test(String(source[field]??''))
     const next=prepared.filter(m=>valid(m.source)&&m.source?.branchId===session.id&&textOf(m.content).trim())
-    const numericalRetirement=form==='native-mvu-state'&&next.length===0&&(options.retireNumerical===true
-      ||prepared.some(message=>message.source?.kind==='roleplay-context'
-        &&message.source.branchId===session.id&&message.source.mode==='full'))
-    if(next.length!==1&&!numericalRetirement)continue
+    // A complete Story preparation also authoritatively publishes absence.
+    // Partial and management calls must never clear unrelated context.
+    const clearMissing=next.length===0&&(
+      (form==='state'&&options.completePhaseA)
+      ||(form==='native-mvu-state'&&(options.completePhaseA||options.retireNumerical===true
+        ||prepared.some(message=>message.source?.kind==='roleplay-context'
+          &&message.source.branchId===session.id&&message.source.mode==='full'))))
+    if(next.length!==1&&!clearMissing)continue
     const source=next[0]?.source
     if(form==='native-mvu-state'&&source&&source.mode!=='full')continue
     const old=visible.filter(e=>e.type==='user/message'&&valid(e.data?.source))
     let backing: ContextEvent[] = []
     if(form==='director-notes'&&(source?.mode==='reference'||source?.mode==='append')){
-      backing=visibleDirectorNotes(visible,session.id)
+      backing=visibleDirectorNotes(visible,session)
       const tip=backing.at(-1)
       if(!tip)continue
       const previous=tip.data?.source?.notesHash

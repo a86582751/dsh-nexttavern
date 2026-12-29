@@ -151,7 +151,7 @@ import { readCharacterLibraryMetadataV1, readJournalData as readTavernLoreEditJo
 import { TAVERN_LORE_EDIT_PREFIX } from './roleplay-tavern-lore-edits-data.js';
 import { createRoleplayTavernSourceInheritanceV1 } from './roleplay-tavern-source-inheritance.js';
 import { createRoleplayTavernOwnSourceRecoveryV1 } from './roleplay-tavern-source-recovery.js';
-import { captureTavernMaterialPrefixRefsV1, captureRoleplayTavernInheritedMaterialHistoryV1, assertTavernInheritedPublicationsV1, captureRoleplayTavernMaterialPublicationV1, isTavernHistoryTextOnlyMaterialV1, collectRoleplayTavernPublishedAuthorMaterialV1 } from './roleplay-tavern-material-history.js';
+import { captureTavernMaterialPrefixRefsV1, captureRoleplayTavernInheritedMaterialHistoryV1, assertTavernInheritedPublicationsV1, captureRoleplayTavernMaterialPublicationV1, isTavernHistoryTextOnlyMaterialV1, collectRoleplayTavernPublishedAuthorMaterialV1, latestMaintenanceWorldbook } from './roleplay-tavern-material-history.js';
 import { PROMPT_TEMPLATE_ONLY_EJS_RUNTIME_V1 } from './roleplay-prompt-template-only-data.js';
 import { describeRoleplayInputSourceV1, roleplayInputSourceSha256V1 } from './roleplay-input-source-data.js';
 import { captureSharedVariableScopes, createRoleplayTavernPromptMaterialV1 } from './roleplay-tavern-prompt.js';
@@ -163,7 +163,7 @@ import { createRoleplayProgramAbsenceMaterialFactsV1 } from './roleplay-program-
 import { createRoleplayProgramAbsenceBranchControlsV1 } from './roleplay-program-absence-branch-controls.js';
 import { createRoleplayProgramAbsenceMutableControlsV1 } from './roleplay-program-absence-mutable-controls.js';
 import { createRoleplayProgramInheritedAbsenceReaderV1, programInheritedAbsenceDomainSha256V1 } from './roleplay-program-inherited-absence.js';
-import { TavernSourceInheritanceFailureV1, tavernSourceProgramAbsenceOpeningKeyV1, tavernSourcePreparedKeyV1 } from './roleplay-tavern-source-inheritance-data.js';
+import { TavernSourceInheritanceFailureV1, tavernSourceProgramAbsenceOpeningKeyV1, tavernSourcePreparedKeyV1, tavernSourceOwnedRecordKeysV1 } from './roleplay-tavern-source-inheritance-data.js';
 import { programOpeningDomainKeyV1, programOpeningInputKeyV1, programOpeningSeedKeyV1, programOpeningRefV1, programOpeningRecordDataV1 } from './roleplay-program-opening-records.js';
 import { captureRoleplayTavernLegacyReadDataV1, classifyRoleplayTavernLegacyWriteTargetV1, classifyRoleplayTavernLegacyWriteTargetsV1 } from './roleplay-tavern-legacy-reading.js';
 import { registerTavernLoreEditorRoutesV1 } from './roleplay-tavern-lore-editor-routes.js';
@@ -810,6 +810,19 @@ export async function apply(ctx, config = {}) {
         }
         return rows;
     }
+    // A missing preparation row does not erase a committed fork. Let the
+    // Source owner resolve any surviving transaction before classifying input.
+    // Controller IDs can contain "__". Use the index to skip payload reads,
+    // but only this session's own Source addresses select the inherited path.
+    function hasSourceRecords(id) {
+        let owned;
+        for (const key of T.branch.keysPrefix(id + '__tavern-source-')) {
+            owned ??= tavernSourceOwnedRecordKeysV1(id);
+            if (owned.has(key))
+                return true;
+        }
+        return false;
+    }
     function captureProgramAbsenceNamespace(session, sourceRows) {
         const actual = liveSession(session.id);
         if (sourceReadOwnerClosed || actual !== session || !actual)
@@ -833,8 +846,7 @@ export async function apply(ctx, config = {}) {
             return audit(sourceRows);
         // Acquire Source before entering the read-only namespace audit. Source's
         // own archive callback uses the same audit with its already acquired frame.
-        const hasSourceRecords = !T.branch.keysPrefix(session.id + '__tavern-source-').next().done;
-        return hasSourceRecords ? tavernSourceInheritance.withOwnedRowFacts(session.id, audit) : audit();
+        return hasSourceRecords(session.id) ? tavernSourceInheritance.withOwnedRowFacts(session.id, audit) : audit();
     }
     function actualInputSourceCapture(id) {
         const pointer = T.branch.get(importActiveKey(id)), owner = typeof pointer?.sourceRecordSessionId === 'string' ? pointer.sourceRecordSessionId : id, rawImported = typeof pointer?.importId === 'string' ? T.branch.get(importRecordKey(owner, pointer.importId)) : undefined, versions = captureRoleplaySourceRecordVersionsV1(T, id);
@@ -2589,6 +2601,16 @@ export async function apply(ctx, config = {}) {
     const submissionBindings = createTaskSubmissionBindings();
     const { preparationRecordKey, taskInstruction } = registerRoleplayLoop({
         storyEntryReader,
+        previousWorldbook: session => latestMaintenanceWorldbook(sessionHistoryCut(session))?.delta.insertions[0]?.renderedText,
+        statusStory(session, turn, seqs) {
+            // The maintenance renderer can replace raw text after a numerical
+            // publication. Leave those histories to that owner, including old
+            // schemas left behind by a later import. No material replay is needed.
+            if (mvuOpening.hasSchemaOpening(session.id) || !T.status.keysPrefix(`${session.id}__mvu-`).next().done)
+                return;
+            const visible = storyEntryReader.surfaceEntriesAt(session, seqs);
+            return visible.at(-1)?.turn === turn ? visible : undefined;
+        },
         nativeOwnerForSeq: mvuAncestry.ownerForSeq,
         ownsStoryMemoryCompletion: id => mvuOpening.hasSchemaOpening(id),
         submissionBindings,
@@ -4123,7 +4145,7 @@ export async function apply(ctx, config = {}) {
         selection: (session, agent) => modelPolicy.resolve(session, 'status', agent), request: input => nativeTask(input), });
     if (schemaStory)
         schemaDerived = createRoleplayMvuSchemaDerived({ tables: T, branch: T.branch, status: T.status,
-            recordOwner: inputState.schemaJournal,
+            recordOwner: inputState.schemaJournal, nativeHistory: inputState.nativeHistory,
             captureRead: (id, compute) => inputState.captureSource(id, 'schema-derived-genesis', compute),
             reuseRead: (id, matches) => inputState.reuseSource(id, 'schema-derived-genesis', matches),
             capturePublishedEpoch: inputState.captureClosedData,
@@ -4512,7 +4534,7 @@ export async function apply(ctx, config = {}) {
         return { data, current: () => !sourceReadOwnerClosed && liveSession(id) === session };
     }
     function readProgramInheritedAbsenceScopes(id, currentSourceIdentitySha256) {
-        if (T.branch.get(tavernSourcePreparedKeyV1(id)) === undefined)
+        if (!hasSourceRecords(id))
             return;
         return tavernSourceInheritance.withOwnedRowFacts(id, (_frame, transaction, observed) => {
             const packet = transaction.prepared.frozenProgramAbsenceOpeningV1, session = liveSession(id);

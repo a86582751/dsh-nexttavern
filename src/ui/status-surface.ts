@@ -1,7 +1,7 @@
 import { createDecisionSeat, type SurfaceRoot } from './decision-seat.js';
 import {createChatOpeningCard} from './chat-opening-card.js'
 import type * as ReactAPI from 'react';
-import type { StateChangeListener, StateInvalidationScope, StateReply } from './state-store.js';
+import type { StateChangeListener, StateInvalidationScope, StatePollRead, StateReply } from './state-store.js';
 import type { ActivityComponents } from './activity-view.js';
 import { createRefreshScheduler } from './panel-state.js';
 import { normalizeDecision, normalizePanel, normalizeOption, normalizeField, renderUserVars, userValuesFromState } from './reader-model.js';
@@ -37,7 +37,7 @@ interface SurfaceDependencies {
     BackgroundNotesBanner: ActivityComponents['BackgroundNotesBanner'];
     fetchState(id: string, force?: boolean): Promise<StatusSurfaceState>;
     stateVersion(id: string): number;
-    subscribeState(id: string, listener: StateChangeListener, poll?: () => void): () => void;
+    subscribeState(id: string, listener: StateChangeListener, poll?: (read?: StatePollRead) => void): () => void;
     invalidateState(id: string, scope?: StateInvalidationScope): void;
     applyImmersive(on: boolean): void;
     readImmersive(): boolean;
@@ -142,8 +142,8 @@ React,
             source&&button(source,'返回原世界线'),branches,
             h('span',{className:'dsh-rp-muted'},
                 source?.pending?'本分支的原请求结果尚未确定。返回原世界线不会取消请求。':null,
-                source&&!source.pending?'本分支的原请求未生成回复。可返回原版重新生成，手动续写会保留在本分支。':null,
-                interrupted?'曾中断分支的原请求未生成回复。可在原回复上重新生成，分支中的续写会保留。':null,
+                source&&!source.pending?'本分支的原请求未完整结束。可返回原世界线重新生成，手动续写会保留在本分支。':null,
+                interrupted?'分支里的原请求未完整结束。可查看已保留的内容，或从原回复重新生成。':null,
                 pending?'待确认分支的原请求结果尚未确定，请先打开查看。':null))
     }
 
@@ -407,7 +407,7 @@ React,
             let alive = true;
             const requestedSessionId = activeSessionId;
             let sourcePending = true;
-            const load = async (manual = false) => {
+            const load = async (manual = false, read?: StatePollRead) => {
                 if (!alive || (!manual && typeof document !== 'undefined' && document.hidden)) return;
                 const requestEpoch = stateVersion(requestedSessionId);
                 // Invalidation already schedules the successor. Discard the
@@ -415,8 +415,8 @@ React,
                 const current = () => alive && stateVersion(requestedSessionId) === requestEpoch;
                 if (manual) setRefreshing(true);
                 try {
-                    const d = await fetchState(requestedSessionId, true);
-                    if (!current()) return;
+                    const d = await (read ? read() : fetchState(requestedSessionId, true));
+                    if (!d || !current()) return;
                     if (d?.sessionId !== requestedSessionId) {
                         setState(null);
                         return;
@@ -446,14 +446,24 @@ React,
                     if (alive && manual) setRefreshing(false);
                 }
             };
-            const scheduler = createRefreshScheduler(() => load());
+            let queuedPoll: StatePollRead | undefined;
+            const scheduler = createRefreshScheduler(() => {
+                const read = queuedPoll;
+                queuedPoll = undefined;
+                return load(false, read);
+            });
             const refresh = (scope?: StateInvalidationScope) => {
                 if (scope !== 'display') sourcePending = true;
+                queuedPoll = undefined;
                 scheduler.request();
             };
             refreshPanelRef.current = async (manual = false) => { if (manual) await load(true); else refresh(); };
             refresh();
-            const unsubscribe = subscribeState(requestedSessionId, refresh, refresh);
+            const unsubscribe = subscribeState(requestedSessionId, refresh, read => {
+                sourcePending = true;
+                queuedPoll = read;
+                scheduler.request();
+            });
             return () => {
                 alive = false;
                 refreshPanelRef.current = null;

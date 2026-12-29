@@ -152,8 +152,11 @@ export async function prepareReaderWorldbookV1(deps:Dependencies) {
         {kind:'dispose',batchOrdinal:disposal.batchOrdinal},undefined,signal))
       const target=targets.find(row=>row?.kind==='captured'&&row.capture.snapshot===input.snapshot)
       if(!target||target.kind!=='captured')throw Error('READER_REGEX_TARGET_CHANGED')
+      // Like Main, a live callback keeps its original lexical context.
+      // Send only its current helper inputs across the Worker boundary.
+      const {context:_context,generationModel:_model,...phase}=target.capture
       invocations.push(await program.invoke(input.operationId,{...input.action,
-        ...input.action.kind==='regex'?{consumer:'reader-regex-phase-v1' as const}:{}},target.capture,signal,
+        ...input.action.kind==='regex'?{consumer:'reader-regex-phase-v1' as const}:{}},phase,signal,
         deps.readCaptured?.(target.capture)))
       assertCurrent()
       return {invocations}

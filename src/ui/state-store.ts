@@ -13,6 +13,8 @@ export interface StateReply extends Record<string, unknown> {
 export type StateView = 'display' | 'full'
 export type StateInvalidationScope = 'full' | 'display'
 export type StateChangeListener = (scope?: StateInvalidationScope, cause?: 'activity') => void
+export type StatePollRead = () => Promise<StateReply | undefined>
+type StatePoll = (read: StatePollRead) => void
 export interface StateSessionService {
   using<T>(sessionId: string, options: {source: 'nexttavernState'}, operation: () => T | Promise<T>): Promise<T>
 }
@@ -57,8 +59,8 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,befo
   }
   // Align the two projections' periodic and reconnect reads so they join
   // one request. Message action rows only need explicit invalidations.
-  const pollers = new Map<string, {views: Set<() => void>; close(): void}>()
-  const subscribeState = (sessionId: string, listener: StateChangeListener, poll?: () => void) => {
+  const pollers = new Map<string, {views: Set<StatePoll>; close(): void}>()
+  const subscribeState = (sessionId: string, listener: StateChangeListener, poll?: StatePoll) => {
     if (!sessionId || typeof listener !== 'function') return () => {}
     let listeners = stateListeners.get(sessionId)
     if (!listeners) {
@@ -69,9 +71,23 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,befo
     let group = pollers.get(sessionId)
     if (poll) {
       if (!group) {
-        const views = new Set<() => void>()
+        const views = new Set<StatePoll>()
         const refresh = () => {
-          if (!document.hidden) for (const request of views) request()
+          if (document.hidden) return
+          const epoch = stateVersion(sessionId)
+          const inflight = stateInflight.get(sessionId)
+          const prior = inflight?.epoch === epoch ? inflight.pending : undefined
+          let pending: ReturnType<StatePollRead> | undefined
+          const current = () => !document.hidden && views.size > 0 && stateVersion(sessionId) === epoch
+          const read: StatePollRead = async () => {
+            if (!current()) return
+            // An in-flight success serves this poll. After a failure both views
+            // can consume the same due read, even if one has already settled.
+            pending ??= prior ? prior.catch(() => current() ? fetchState(sessionId, true) : undefined)
+              : fetchState(sessionId, true)
+            return pending
+          }
+          for (const request of views) request(read)
         }
         const timer = setInterval(refresh, 30000)
         document.addEventListener('visibilitychange', refresh)

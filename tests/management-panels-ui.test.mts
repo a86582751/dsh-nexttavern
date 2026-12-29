@@ -103,17 +103,25 @@ const clickImport=async r=>{await button(r,'载入当前').props.onClick();await
 const importFetch=onPost=>async(url,init)=>url==='/api/roleplay/jobs'
   ?onPost(JSON.parse(init.body)):url.includes('/openings')?{candidates:[]}:{cardImport:null}
 {
-  const r=hooks(),selections=[]
+  const r=hooks(),selections=[],switching=deferred()
   const a={provider:'channel-a',model:'same-model'},b={provider:'channel-b',model:'same-model'}
   let reads=0
   const p=panels(r,async()=>{
     if(++reads>1)throw Object.assign(Error('catalog refresh unavailable'),{status:400})
     return {...modelReply,main:a,catalog:[a,b]}
-  },new Map(),{selectMainModel:async(sessionId,route)=>selections.push({sessionId,route})})
+  },new Map(),{selectMainModel:async(sessionId,route)=>{selections.push({sessionId,route});await switching.promise}})
   r.mount(p.ModelPanel,{sessionId:'story'});await r.flush()
   nodes(r.seat).find(n=>n?.props?.['aria-label']==='当前对话主模型').props.onChange({target:{value:'channel-b\u0000same-model'}})
-  await r.flush();await button(r,'切换当前对话主模型').props.onClick();await r.flush()
+  await r.flush()
+  assert.match(text(r.seat),/还没切换.*切换当前对话主模型/)
+  assert.match(text(r.seat),/上次确认的主模型为 same-model · channel-a/,'a pending same-name choice keeps the active channel visible')
+  assert.equal(selections.length,0)
+  const pending=button(r,'切换当前对话主模型').props.onClick();await r.flush()
   assert.equal(selections.length,1)
+  assert.match(text(r.seat),/正在切换当前对话主模型/)
+  assert.doesNotMatch(text(r.seat),/还没切换/)
+  assert.equal(r.seat.props.disabled,true)
+  switching.resolve();await pending;await r.flush()
   assert.match(text(r.seat),/主模型已切换，但模型目录刷新失败/,'a failed catalog read must not deny a confirmed model selection')
   assert.equal(button(r,'切换当前对话主模型').props.disabled,true,'the confirmed selection remains selected after a failed refresh')
   r.unmount()
@@ -162,7 +170,7 @@ for(const fault of [
   await button(r,'切换当前对话主模型').props.onClick();await r.flush()
   assert.deepEqual(selections,[{sessionId:'story',route:{provider:'relay-chat',model:'deepseek-flash'}}])
   assert.doesNotMatch(text(r.seat),/不支持.*消息的位置插入|已确认支持全部角色/)
-  assert.match(text(r.seat),/切换.*不会自动重发/)
+  assert.match(text(r.seat),/切换.*不会自动发送或重发/)
   assert.ok(requests.every(({init})=>!init),'main selection uses the host selection operation, not auxiliary-purpose policy')
   r.unmount()
 }
@@ -189,7 +197,7 @@ for(const fault of [
   assert.ok(authorSelect,'the Author model control starts from the saved server route')
   authorSelect.props.onChange({target:{value:'p\u0000author-next'}});await r.flush()
   allMain().props.onChange({target:{checked:true}});await r.flush()
-  const saved=button(r,'保存模型路由').props.onClick();await r.flush()
+  const saved=button(r,'保存辅助任务路由').props.onClick();await r.flush()
   assert.deepEqual(submitted.settings.routes['author-dialog'],{provider:'p',model:'author-next'},
     'saving sends the edited Author route through the actual panel POST')
   assert.equal(submitted.settings.allMain,true);assert.equal(submitted.expectedRevision,1)

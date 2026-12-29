@@ -155,15 +155,26 @@ class NativeStoryEvidence {
         const seq = this.canonical.get(turn);
         return seq === undefined ? [] : this.points([seq]);
     }
+    numericalSnapshotForTurn(branchId, turn) {
+        if (this.latestTurn !== turn)
+            return;
+        for (const seq of this.effectiveTurns.get(turn) ?? []) {
+            const event = this.rows.get(seq).event;
+            const source = event.type === 'user/message' ? event.data?.source : undefined;
+            if (source?.kind === 'roleplay-context' && source.form === 'native-mvu-state' && source.mode === 'full'
+                && source.branchId === branchId && typeof source.stateSnapshotSha256 === 'string')
+                return source.stateSnapshotSha256;
+        }
+    }
     /** Follow this turn's selected pointer only. A dropped base disappears
      * from rows, even though it remains in the append-only session log. */
-    notesForTurn(branchId, turn) {
+    notesForTurn(session, turn) {
         if (this.latestTurn !== turn)
             return;
         for (const seq of this.effectiveTurns.get(turn) ?? []) {
             const current = this.rows.get(seq).event;
             const source = current.type === 'user/message' ? current.data?.source : undefined;
-            if (source?.kind !== 'roleplay-context' || source.form !== 'director-notes' || source.branchId !== branchId)
+            if (source?.kind !== 'roleplay-context' || source.form !== 'director-notes' || source.branchId !== session.id)
                 continue;
             let part = current;
             if (source.mode === 'reference') {
@@ -192,7 +203,7 @@ class NativeStoryEvidence {
                     return;
                 part = this.rows.get(prev)?.event;
             }
-            const selected = visibleDirectorNotes(parts.reverse(), branchId);
+            const selected = visibleDirectorNotes(parts.reverse(), session);
             if (selected.length === parts.length)
                 return selected;
         }
@@ -246,7 +257,10 @@ export function createRoleplayStoryEvidenceReader(options) {
             return surfaceEntries(session).filter(entry => wanted.has(entry.seq));
         },
         directorNotesForTurn(session, turn) {
-            return native(session)?.notesForTurn(session.id, turn);
+            return native(session)?.notesForTurn(session, turn);
+        },
+        numericalSnapshotForTurn(session, turn) {
+            return native(session)?.numericalSnapshotForTurn(session.id, turn);
         },
         surfaceEntriesForTurn(session, turn) {
             const state = native(session);

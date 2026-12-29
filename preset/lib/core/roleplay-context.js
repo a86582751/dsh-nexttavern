@@ -6,6 +6,7 @@ import { taskProjectionEvents } from './tavern-task-context.js';
 import { textOf, estimateTokens, sha256 } from './roleplay-data.js';
 import { projectStoryEvent, messageViewGeneration } from './roleplay-message-view.js';
 import { sessionEvents, nativeSessionClassification } from './session-history.js';
+import { branchScope } from '../memory/memory-provenance.js';
 export function assertWorkspaceSession(session) {
     if (typeof session.header?.cwd !== 'string' || !session.header.cwd)
         throw new Error('会话工作目录不可用');
@@ -220,7 +221,10 @@ export function readRoleplayActivity(session, preparation, jobs = [], now = Date
 /** A window may retain a tail of the previous notes. Only an uninterrupted
  * chain rooted in a visible full message or its selected archive can back
  * a reference or an update. The latter includes the checkpoint itself. */
-export function visibleDirectorNotes(events, branchId) {
+export function visibleDirectorNotes(events, session) {
+    // A fork owns its selected seed. The sequence is the Native surface node,
+    // never a pointer supplied by the note or an event in the live parent.
+    const seed = branchScope(session).seedLength ?? 0;
     const parts = [];
     let checkpoint;
     for (const event of events) {
@@ -232,7 +236,7 @@ export function visibleDirectorNotes(events, branchId) {
             continue;
         }
         if (source?.kind !== 'roleplay-context' || source.form !== 'director-notes'
-            || source.branchId !== branchId || source.schemaVersion !== 1)
+            || source.schemaVersion !== 1 || (source.branchId !== session.id && event.seq >= seed))
             continue;
         if (source.mode === 'full') {
             parts.length = 0;
@@ -277,10 +281,13 @@ export function retireRoleplayContexts(session, turn, prepared = [], options = {
             && (source.mode === 'full' || source.mode === 'reference' || form === 'director-notes' && (source.mode === 'append' || source.mode === 'checkpoint'))
             && typeof source.branchId === 'string' && /^[a-f0-9]{64}$/.test(String(source[field] ?? ''));
         const next = prepared.filter(m => valid(m.source) && m.source?.branchId === session.id && textOf(m.content).trim());
-        const numericalRetirement = form === 'native-mvu-state' && next.length === 0 && (options.retireNumerical === true
-            || prepared.some(message => message.source?.kind === 'roleplay-context'
-                && message.source.branchId === session.id && message.source.mode === 'full'));
-        if (next.length !== 1 && !numericalRetirement)
+        // A complete Story preparation also authoritatively publishes absence.
+        // Partial and management calls must never clear unrelated context.
+        const clearMissing = next.length === 0 && ((form === 'state' && options.completePhaseA)
+            || (form === 'native-mvu-state' && (options.completePhaseA || options.retireNumerical === true
+                || prepared.some(message => message.source?.kind === 'roleplay-context'
+                    && message.source.branchId === session.id && message.source.mode === 'full'))));
+        if (next.length !== 1 && !clearMissing)
             continue;
         const source = next[0]?.source;
         if (form === 'native-mvu-state' && source && source.mode !== 'full')
@@ -288,7 +295,7 @@ export function retireRoleplayContexts(session, turn, prepared = [], options = {
         const old = visible.filter(e => e.type === 'user/message' && valid(e.data?.source));
         let backing = [];
         if (form === 'director-notes' && (source?.mode === 'reference' || source?.mode === 'append')) {
-            backing = visibleDirectorNotes(visible, session.id);
+            backing = visibleDirectorNotes(visible, session);
             const tip = backing.at(-1);
             if (!tip)
                 continue;

@@ -242,7 +242,7 @@ import {createRoleplayTavernSourceInheritanceV1} from './roleplay-tavern-source-
 import {createRoleplayTavernOwnSourceRecoveryV1} from './roleplay-tavern-source-recovery.js'
 import {captureTavernMaterialPrefixRefsV1,captureRoleplayTavernInheritedMaterialHistoryV1,assertTavernInheritedPublicationsV1,
   captureRoleplayTavernMaterialPublicationV1,isTavernHistoryTextOnlyMaterialV1,
-  collectRoleplayTavernPublishedAuthorMaterialV1} from './roleplay-tavern-material-history.js'
+  collectRoleplayTavernPublishedAuthorMaterialV1,latestMaintenanceWorldbook} from './roleplay-tavern-material-history.js'
 import type {TavernSourceMaterialPublicationV1,TavernSourceFrozenNonNumericalOpeningCaptureV1,
   TavernSourceFrozenNonNumericalOpeningV1,TavernSourceNativeCutV1} from './roleplay-tavern-source-inheritance-types.js'
 import type {PromptTemplateOnlyInheritedSourceInputV2,PromptTemplateOnlyInheritedReadOwnerV2}
@@ -261,7 +261,8 @@ import {createRoleplayProgramAbsenceMutableControlsV1} from './roleplay-program-
 import type {ClosedBranchRowsV1,ProgramAbsenceInventoryV1,ProgramAbsenceOwnedRowFactV1} from './roleplay-program-absence-inventory.js'
 import {createRoleplayProgramInheritedAbsenceReaderV1,programInheritedAbsenceDomainSha256V1}
   from './roleplay-program-inherited-absence.js'
-import {TavernSourceInheritanceFailureV1,tavernSourceProgramAbsenceOpeningKeyV1,tavernSourcePreparedKeyV1}
+import {TavernSourceInheritanceFailureV1,tavernSourceProgramAbsenceOpeningKeyV1,tavernSourcePreparedKeyV1,
+  tavernSourceOwnedRecordKeysV1}
   from './roleplay-tavern-source-inheritance-data.js'
 import type {TavernSourceFrozenProgramAbsenceOpeningV1,TavernSourceOwnedRowFactsV1,TavernSourceCommittedLineageV1}
   from './roleplay-tavern-source-inheritance-types.js'
@@ -935,6 +936,18 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     }
     return rows
   }
+  // A missing preparation row does not erase a committed fork. Let the
+  // Source owner resolve any surviving transaction before classifying input.
+  // Controller IDs can contain "__". Use the index to skip payload reads,
+  // but only this session's own Source addresses select the inherited path.
+  function hasSourceRecords(id:string) {
+    let owned:ReadonlySet<string>|undefined
+    for(const key of T.branch.keysPrefix(id+'__tavern-source-')) {
+      owned??=tavernSourceOwnedRecordKeysV1(id)
+      if(owned.has(key))return true
+    }
+    return false
+  }
   function captureProgramAbsenceNamespace(session:{readonly id:string},sourceRows?:TavernSourceOwnedRowFactsV1) {
     const actual=liveSession(session.id)
     if(sourceReadOwnerClosed||actual!==session||!actual)throw Error('PROGRAM_ABSENCE_SESSION_CHANGED')
@@ -953,8 +966,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     if(sourceRows)return audit(sourceRows)
     // Acquire Source before entering the read-only namespace audit. Source's
     // own archive callback uses the same audit with its already acquired frame.
-    const hasSourceRecords=!T.branch.keysPrefix(session.id+'__tavern-source-').next().done
-    return hasSourceRecords?tavernSourceInheritance.withOwnedRowFacts(session.id,audit):audit()
+    return hasSourceRecords(session.id)?tavernSourceInheritance.withOwnedRowFacts(session.id,audit):audit()
   }
   function actualInputSourceCapture(id:string):import('./roleplay-input-source-data.js').RoleplayInputSourceCaptureV1 {
     const pointer=T.branch.get(importActiveKey(id)) as Record<string,unknown>|undefined,
@@ -2711,6 +2723,15 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
   const submissionBindings=createTaskSubmissionBindings()
   const { preparationRecordKey, taskInstruction } = registerRoleplayLoop({
     storyEntryReader,
+    previousWorldbook:session=>latestMaintenanceWorldbook(sessionHistoryCut(session))?.delta.insertions[0]?.renderedText,
+    statusStory(session,turn,seqs){
+      // The maintenance renderer can replace raw text after a numerical
+      // publication. Leave those histories to that owner, including old
+      // schemas left behind by a later import. No material replay is needed.
+      if(mvuOpening.hasSchemaOpening(session.id)||!T.status.keysPrefix(`${session.id}__mvu-`).next().done)return
+      const visible=storyEntryReader.surfaceEntriesAt(session,seqs)
+      return visible.at(-1)?.turn===turn?visible:undefined
+    },
     nativeOwnerForSeq:mvuAncestry.ownerForSeq,
     ownsStoryMemoryCompletion:id=>mvuOpening.hasSchemaOpening(id),
     submissionBindings,
@@ -4159,7 +4180,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     selection:(session,agent)=>modelPolicy.resolve(session,'status',agent),request:input=>nativeTask(input),
   })
   if(schemaStory)schemaDerived=createRoleplayMvuSchemaDerived({tables:T,branch:T.branch,status:T.status,
-    recordOwner:inputState.schemaJournal,
+    recordOwner:inputState.schemaJournal,nativeHistory:inputState.nativeHistory,
     captureRead:(id,compute)=>inputState.captureSource(id,'schema-derived-genesis',compute),
     reuseRead:(id,matches)=>inputState.reuseSource(id,'schema-derived-genesis',matches),
     capturePublishedEpoch:inputState.captureClosedData,
@@ -4534,7 +4555,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
     return {data,current:()=>!sourceReadOwnerClosed&&liveSession(id)===session}
   }
   function readProgramInheritedAbsenceScopes(id:string,currentSourceIdentitySha256?:string) {
-    if(T.branch.get(tavernSourcePreparedKeyV1(id))===undefined)return
+    if(!hasSourceRecords(id))return
     return tavernSourceInheritance.withOwnedRowFacts(id,(_frame,transaction,observed)=>{
       const packet=transaction.prepared.frozenProgramAbsenceOpeningV1,session=liveSession(id)
       if(!packet||packet.kind==='not-inherited')return

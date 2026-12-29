@@ -345,19 +345,24 @@ export function createRoleplayPreparation(deps: PreparationDependencies) {
       // anchor or interpolate user macros inside deterministic JSON values.
       const updateRules=numericalState.encoding==='native-mvu-state-snapshot-v1'
         ?nativeMvuLegacyAuthorRules:nativeMvuAuthorRules
+      // The same values survive many forks. Keep the complete receipt in
+      // the JSON, after the values, so a new owner does not split them.
+      const {values:stateValues,...basis}=numericalState
       anchors.push(contextMessage('native-mvu-state', {mode: 'full',
         sourceSha256: numericalState.sourceSha256, headSha256: numericalState.headSha256,
         stateSnapshotSha256: numericalState.stateSnapshotSha256, revision: numericalState.revision},
-      `[原生数值状态·本轮完整版本 ${numericalState.stateSnapshotSha256}]\n${updateRules}\n完整 JSON：\n${JSON.stringify(numericalState)}`))
+      `[原生数值状态·本轮完整版本 v${numericalState.schemaVersion}]\n${updateRules}\n完整 JSON：\n${JSON.stringify({values:stateValues,...basis})}`))
     }
     // A writer generation is immutable. Reuse its rendered hash only when
     // both the selected window and the two user macro bindings are unchanged.
     // Legacy/unversioned notes continue to compare the actual rendered payload.
-    const prior = visibleDirectorNotes(visible, branchId).at(-1)
+    const prior = visibleDirectorNotes(visible, session).at(-1)
     const previous = prior?.data?.source
     const notesGenerationId = directorNotes?.generationId ?? null
     const notesBinding = recordSha256([activeContextWindow.windowId, values.name, values.gender])
-    const sameScope = previous?.notesBinding === notesBinding
+    // An absence notice has no text to inherit. Keep it at the current turn
+    // so publishing the first real note does not invalidate the opening prefix.
+    const sameScope = previous?.notesBinding === notesBinding && previous.notesLength !== 0
     const sameGeneration = sameScope && previous?.notesGenerationId === notesGenerationId
     const reuse = sameGeneration && typeof notesGenerationId === 'string'
       && (directorNotes?.validated === true || directorNotes?.manual === true)
@@ -367,7 +372,9 @@ export function createRoleplayPreparation(deps: PreparationDependencies) {
       text: renderedNotes, sourceKeys: directorNotes?.sourceKeys ?? [], sourceSeqs: directorNotes?.sourceSeqs ?? [],
     }))
     const version = {notesHash, notesGenerationId, notesBinding}
-    if (sameGeneration && previous?.notesHash === notesHash) {
+    // A seed can carry the same writer generation. An unversioned or
+    // unselected parent note must never become a reference in a child.
+    if (sameGeneration && previous?.notesHash === notesHash && (reuse || previous.branchId===branchId)) {
       anchors.push(contextMessage('director-notes',{...version,mode:'reference',previousNotesSeq:prior!.seq},
         `[导演笔记锚点·当前版本优先·引用版本 ${notesHash}]\n沿用同分支底稿及其更新。`))
     } else if (sameScope && prior && previous && directorNotes?.appendedToGenerationId
@@ -420,7 +427,7 @@ export function createRoleplayPreparation(deps: PreparationDependencies) {
       if (openingText) {
         const regenerateOpening = !!(payload.agent as typeof payload.agent &
           {programmaticGeneration?: {operationId: string} | null}).programmaticGeneration
-        sections.push(`[初始剧情]（分类写入的作者开场剧情）\n${fenceCardContent(openingText, 'opening')}\n\n【本轮要求】${regenerateOpening
+        sections.push(`[初始剧情]（分类写入的作者开场剧情）\n${fenceCardContent(openingText, 'opening', {stable:true})}\n\n【本轮要求】${regenerateOpening
           ? '以作者原始开场为背景与风格参考，创作一段新的第一幕；不要照抄原文，不要假设玩家已经输入。'
           : '请完整输出作者原始第一幕，不提前续写；'}围栏符号和资料说明不属于正文。`)
       }
@@ -449,19 +456,20 @@ export function createRoleplayPreparation(deps: PreparationDependencies) {
     const prefs = (mem?.userPrefs ?? []).map((p) => `${p.heading}：${p.text}`).join('\n')
     if (prefs.trim()) sections.push('【用户偏好与边界】\n' + prefs)
 
-    let hiddenText = '[当前分支后台资料·勿复述]\n' + sections.join('\n\n')
-
-    // Hidden user-role anchors do not pass through system-prompt interpolation.
-    hiddenText = renderContextText(hiddenText)
-    const stateHash = sha256(hiddenText)
-    const priorState = visible.some(event=>{
-      const source=event.type==='user/message'?event.data?.source:undefined
-      return source?.kind==='roleplay-context' && source.form==='state' && source.branchId===branchId
-        && source.mode==='full' && source.stateHash===stateHash
-    })
-    anchors.push(contextMessage('state', { stateHash, mode: priorState ? 'reference' : 'full' }, priorState
-      ? `[角色扮演可变上下文锚点·当前版本优先·引用版本 ${stateHash}]\n沿用同分支这一完整版本。`
-      : `[角色扮演可变上下文锚点·当前版本优先·完整版本 ${stateHash}]\n${hiddenText}`))
+    if(sections.length){
+      // Nothing is shared when a turn has no background facts. Inserting a
+      // title alone would split the reusable history on the next fork.
+      const hiddenText=renderContextText('[当前分支后台资料·勿复述]\n'+sections.join('\n\n'))
+      const stateHash = sha256(hiddenText)
+      const priorState = visible.some(event=>{
+        const source=event.type==='user/message'?event.data?.source:undefined
+        return source?.kind==='roleplay-context' && source.form==='state' && source.branchId===branchId
+          && source.mode==='full' && source.stateHash===stateHash
+      })
+      anchors.push(contextMessage('state', { stateHash, mode: priorState ? 'reference' : 'full' }, priorState
+        ? `[角色扮演可变上下文锚点·当前版本优先·引用版本 ${stateHash}]\n沿用同分支这一完整版本。`
+        : `[角色扮演可变上下文锚点·当前版本优先·完整版本 ${stateHash}]\n${hiddenText}`))
+    }
 
     snapshot.contextMessageRefs={schemaVersion:1,encoding:'roleplay-context-produced-message-refs-v1',
       sessionId:session.id,turn:Number(payload.turn),refs:anchors.map(message=>({

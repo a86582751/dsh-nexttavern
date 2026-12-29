@@ -9,7 +9,7 @@ import { AUTHOR_FRAME_MAX_ROWS } from './author-runtime.js';
 export { createAuthorRuntime } from './author-runtime.js';
 import type * as ReactAPI from 'react';
 import type { createMessageActionComponents } from './message-actions.js';
-import type { StateChangeListener, StateReply } from './state-store.js';
+import type { StateChangeListener, StatePollRead, StateReply } from './state-store.js';
 import { turnRecovery, type ActivityState, type ActivityComponents } from './activity-view.js';
 import { normalizeConversationNodes, readerNodeSeq, readerMessageId, readerText, readerTime, usageTokens, formatReaderTime } from './reader-model.js';
 import { scopeReaderCss, READER_BASE_CSS,renderReaderNarrative } from './reader-rendering.js';
@@ -132,7 +132,7 @@ interface ReaderDependencies extends Pick<MessageComponents, 'UserActions' | 'As
     releaseReaderPhase?:ReleaseReaderPhase;
     nativeLibraries?:readonly ReaderNativeLibraryV1[];
     jsonFetch?<T>(url:string,init?:RequestInit):Promise<T>;
-    subscribeState(id: string, listener: StateChangeListener, poll?: () => void): () => void;
+    subscribeState(id: string, listener: StateChangeListener, poll?: (read?: StatePollRead) => void): () => void;
     sessionsService: {
         list?: {subscribe(listener: () => void): () => void};
         using<T>(id: string, options: {source: 'nexttavernReader'},
@@ -397,20 +397,25 @@ React,
             readerSubmissionRef.current=readerSubmission??null;
             let alive = true;
             let projectionAllowed = false;
-            let pendingProjection: {needsAuthorRefresh: boolean; needsSuccessor: boolean} | undefined;
+            type PendingProjection = {needsAuthorRefresh: boolean; needsSuccessor: boolean; missedPoll?: StatePollRead};
+            let pendingProjection: PendingProjection | undefined;
             const requestedSessionId = sessionId;
             const load = (observedAuthor?: ReturnType<typeof createAuthorBrowserSession>, needsAuthorRefresh = false,
-                reason: 'mount' | 'refresh' = 'refresh') => {
+                read: StatePollRead = () => fetchState(requestedSessionId, true)) => {
                 if (!alive || !projectionAllowed) return;
-                const projection = {needsAuthorRefresh, needsSuccessor: false};
+                const projection: PendingProjection = {needsAuthorRefresh, needsSuccessor: false};
                 pendingProjection = projection;
-                fetchState(requestedSessionId, reason !== 'mount').then((d) => {
-                    if (!alive || pendingProjection !== projection || projection.needsSuccessor) return;
+                read().then((d) => {
+                    if (!d || !alive || pendingProjection !== projection || projection.needsSuccessor) return;
                     if (!needsAuthorRefresh && observedAuthor && browserControllerRef.current === observedAuthor)
                         browserObservedStateRef.current = d;
                     acceptState(d, requestedSessionId);
                 }).catch(error => {
                     if (!alive || pendingProjection !== projection || projection.needsSuccessor) return;
+                    if (projection.missedPoll && !document.hidden) {
+                        load(undefined, needsAuthorRefresh, projection.missedPoll);
+                        return;
+                    }
                     showStateError(error);
                 }).finally(() => {
                     if (!alive || pendingProjection !== projection) return;
@@ -424,8 +429,9 @@ React,
                 if (pendingProjection) pendingProjection.needsSuccessor = true;
                 else load(undefined, true);
             };
-            const pollProjection = (reason: 'mount' | 'refresh' = 'refresh') => {
-                if (!pendingProjection && !document.hidden) load(undefined, false, reason);
+            const pollProjection = (read?: StatePollRead) => {
+                if (pendingProjection) pendingProjection.missedPoll = read;
+                else load(undefined, false, read);
             };
             const pendingSubmission = readerHandoff?.pendingChildSubmission(requestedSessionId);
             if (pendingSubmission) {
@@ -440,7 +446,7 @@ React,
             }
             projectionAllowed = !pendingSubmission;
             setPreparingChild(null);
-            if (projectionAllowed) pollProjection('mount');
+            if (projectionAllowed && !document.hidden) load(undefined, false, () => fetchState(requestedSessionId, false));
             window.addEventListener('dsh-community-preset-changed', refreshProjection);
             const unsubscribe = subscribeState(requestedSessionId, (scope, cause) => {
                 // Wait for the post-Stop or post-publication cut before

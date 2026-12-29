@@ -96,6 +96,8 @@ export interface LoopDependencies {
   nativeOwnerForSeq?(session:HostSession,seq:number):string
   ownsStoryMemoryCompletion?(sessionId:string):boolean
   storyEntryReader?:ContextStoryEntryReader
+  previousWorldbook?(session:HostSession):string|undefined
+  statusStory?(session:HostSession,turn:number,seqs:readonly number[]):ReturnType<ContextStoryEntryReader['surfaceEntriesAt']>|undefined
   projections?():readonly SessionMessageProjection[]
   submissionBindings:TaskSubmissionBindings
   /** Same actual Core Phase-A writer registry as preparation/inheritance. */
