@@ -1,7 +1,7 @@
 // Generated from runtime/alpha3/src/core/tavern-telemetry-ingest.ts; edit the TypeScript source.
 import { createHash } from 'node:crypto';
 import { nativeSessionClassification, sessionHistoryCut } from './session-history.js';
-import { createSessionCallFold, matchesAttempt, settleStream } from './tavern-telemetry-fold.js';
+import { createSessionCallFold, isTelemetryBoundary, matchesAttempt, settleStream } from './tavern-telemetry-fold.js';
 import { failureText, safeTelemetryId } from './tavern-telemetry-normalize.js';
 export const TELEMETRY_USAGE_PREFIX = 'tavern_usage__', TELEMETRY_LOG_PREFIX = 'tavern_log__', TELEMETRY_META_PREFIX = 'tavern_usage_session__';
 const USAGE = TELEMETRY_USAGE_PREFIX, LOG = TELEMETRY_LOG_PREFIX, META = TELEMETRY_META_PREFIX;
@@ -167,7 +167,7 @@ export function createTelemetryIngest(deps) {
                 state.selectedPreset = data.agentPreset ?? state.selectedPreset;
             if (event.type === 'step/start' || event.type === 'llm/retry-started')
                 state.boundary = event;
-            if (event.type === 'user/message')
+            if (isTelemetryBoundary(event))
                 state.message = event;
             if (event.type === 'session/title') {
                 state.title = data.title;
@@ -353,7 +353,7 @@ export function createTelemetryIngest(deps) {
                 const event = cut.at(seq);
                 if (!boundary && (event?.type === 'step/start' || event?.type === 'llm/retry-started'))
                     boundary = event;
-                if (!message && event?.type === 'user/message')
+                if (!message && isTelemetryBoundary(event))
                     message = event;
             }
             boundary ??= state?.boundary;

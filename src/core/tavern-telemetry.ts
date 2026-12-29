@@ -13,7 +13,9 @@ import {
     telemetryOutcome as outcome,
     publicTelemetryError,
 } from './tavern-telemetry-normalize.js';
-import { createSessionCallFold, foldSessionCalls, matchesAttempt, settleStream } from './tavern-telemetry-fold.js';
+import {
+    createSessionCallFold, foldSessionCalls, isTelemetryBoundary, matchesAttempt, settleStream, telemetryInputKind,
+} from './tavern-telemetry-fold.js';
 import { createTelemetryIngest, TELEMETRY_USAGE_PREFIX as PREFIX,
     TELEMETRY_LOG_PREFIX as LOG, TELEMETRY_META_PREFIX as META } from './tavern-telemetry-ingest.js';
 import type {DomainChanged} from '@deepseek-ai/dsh-storage-domain';
@@ -620,10 +622,8 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         const job = isTelemetryJob(bound) && bound.id === taskId && bound.childSessionId === s.id
             ? bound
             : s.id ? jobsForChild(s.id, !directPlayer)[0] : undefined;
-        const message = recent ? recent.message?.data : events(s).findLast(e => e.type === 'user/message')?.data,
-            phase = message?.source?.kind === 'roleplay-tasks'
-                ? (message.source.jobKind ?? message.source.stage ?? 'management')
-                : 'narrative';
+        const message = recent ? recent.message?.data : events(s).findLast(isTelemetryBoundary)?.data,
+            phase = telemetryInputKind(message?.source);
         let call: StoredCall = {
             schemaVersion: 1,
             id,

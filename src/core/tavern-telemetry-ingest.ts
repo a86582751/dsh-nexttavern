@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto'
 import type {DomainChanged} from '@deepseek-ai/dsh-storage-domain'
 import {nativeSessionClassification,sessionHistoryCut} from './session-history.js'
-import {createSessionCallFold, matchesAttempt, settleStream, type TelemetryEvent} from './tavern-telemetry-fold.js'
+import {createSessionCallFold, isTelemetryBoundary, matchesAttempt, settleStream, type TelemetryEvent} from './tavern-telemetry-fold.js'
 import {failureText, safeTelemetryId, type TelemetryCallRecord} from './tavern-telemetry-normalize.js'
 import type {LogRecord, RuntimeSession, StoredCall, TelemetryJob, TelemetryTable} from './tavern-telemetry.js'
 
@@ -173,7 +173,7 @@ export function createTelemetryIngest(deps:Dependencies) {
       const data=event.data??{}
       if(event.type==='agent-preset/selected')state.selectedPreset=data.agentPreset??state.selectedPreset
       if(event.type==='step/start'||event.type==='llm/retry-started')state.boundary=event
-      if(event.type==='user/message')state.message=event
+      if(isTelemetryBoundary(event))state.message=event
       if(event.type==='session/title'){state.title=data.title;state.metaDirty=true}
       if(event.seq<seed||typeof event.time!=='number'||!Number.isFinite(event.time))continue
       if(event.type==='tool/call')state.toolStarts.set(data.callId,event)
@@ -310,7 +310,7 @@ export function createTelemetryIngest(deps:Dependencies) {
       for(let seq=cut.length-1;seq>=(state?.processed??0)&&!(boundary&&message);seq--) {
         const event=cut.at(seq)
         if(!boundary&&(event?.type==='step/start'||event?.type==='llm/retry-started'))boundary=event
-        if(!message&&event?.type==='user/message')message=event
+        if(!message&&isTelemetryBoundary(event))message=event
       }
       boundary??=state?.boundary
       message??=state?.message

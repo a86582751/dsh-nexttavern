@@ -7,9 +7,12 @@ const native=await openNativeTestPackages(['session'])
 afterNativeDependencies(native.close)
 const { foldSessionCalls, aggregateUsage, createTelemetry, timeRange, queryUsageRequests }=await import('../lib/core/tavern-telemetry.js')
 const {registerTelemetryRoutes}=await import('../lib/core/roleplay-telemetry-routes.js')
-const {createTavernTasks}=await import('../lib/core/tavern-tasks.js')
+const {createTavernTasks,inlineTaskInstruction,taskPhaseMessage}=await import('../lib/core/tavern-tasks.js')
 const {createRoleplayInputStateOwner}=await import('../lib/core/roleplay-input-state.js')
 const {createSessionHistory,sessionHistoryCut}=await import('../lib/core/session-history.js')
+const dispatch=(id:string,stage:string,kind='status',jobKind?:string)=>taskPhaseMessage(stage,inlineTaskInstruction([
+ {id,kind,execution:'inline',status:'queued',sessionId:'test',generation:'g',input:{test:true}},
+]),{turn:1,...jobKind?{jobKind}:{}})
 class Table extends Map { async put(k,v){this.set(k,structuredClone(v))} }
 class IdentityTable extends Map {
   constructor(){super();this.durable=new Map()}
@@ -102,6 +105,69 @@ class IdentityTable extends Map {
   const liveCall=api.calls().find(row=>row.sessionId===current.id)
   assert.equal(liveCall?.kind,'narrative');assert.equal(liveCall?.source.jobId,null)
   api.dispose()
+  const assigned='b'.repeat(64),other='c'.repeat(64)
+  for(const [stage,jobKind,requested] of [
+   ['after-story',undefined,assigned],['prepare',undefined,assigned],['management','card-export',assigned],
+   ['management',undefined,other],['after-story',undefined,other],['story',undefined,other]
+  ] as const){
+   // On the first maintenance step after compaction, Native can resupply
+   // context and skills between dispatch and the provider call.
+   current=live('telemetry-refreshed-context-'+stage+(requested===assigned?'':'-stale'))
+   await history.ready(current)
+   api=create()
+   begin(1);route('chat');reply(1);append('step/end',{turn:1,step:1})
+   const phase=requested!==assigned&&stage!=='after-story'
+    ?taskPhaseMessage(stage,'Continue.',{turn:1}):dispatch(assigned,stage,'status',jobKind)
+   const hidden=(id,source)=>append('user/message',{id,role:'user',source,content:[{type:'text',text:id}]},{surfaceOp:'append'})
+   append('user/message',{...phase,id:'accepted'},{surfaceOp:'append'})
+   const step=append('step/start',{turn:1,step:2})
+   append('user/message',{...phase,id:'dispatch'},{surfaceOp:'append'})
+   hidden('refreshed',{kind:'runtime-context',form:'snapshot'})
+   await api.ingest(current)
+   hidden('catalog',{kind:'skill-catalog',form:'catalog'})
+   if(stage==='management')hidden('prior-work',{kind:'roleplay-tasks',form:'adaptation-receipt',schemaVersion:1})
+   if(stage==='after-story')hidden('prior-work',{kind:'roleplay-tasks',form:'maintenance-receipt',schemaVersion:1})
+   route('maintenance')
+   for await(const _ of api.observe({sessionId:current.id},async function*(){
+    yield {type:'usage',usage:{inputTokens:122301,cacheReadTokens:896,outputTokens:413,totalTokens:122714}}
+    yield {type:'finish',reason:{kind:'stop'}}
+   })){}
+   const observed=api.calls().find(r=>r.sessionId===current.id&&r.source.kind==='stream')
+   const expectedKind=stage==='story'?'narrative':jobKind??stage
+   assert.equal(observed.kind,expectedKind,'injected host metadata cannot reclassify the live call')
+   append('assistant/message',{turn:1,step:2,usage:observed.usage,stream:[],
+     message:{id:'submission',role:'assistant',source:{kind:'model'},content:[{type:'tool-call',id:'proposal',name:'rp_task_submit'}]}},
+     {surfaceOp:'append'})
+   append('tool/call',{turn:1,step:2,callId:'proposal',name:'rp_task_submit',arguments:{id:requested,generation:'g'}})
+   if(requested!==assigned)append('tool/result',{turn:1,step:2,message:{
+     id:'failed',role:'tool',source:{kind:'tool',callId:'proposal'},toolCallId:'proposal',
+     isError:true,content:[{type:'text',text:'Task unavailable'}]}},{surfaceOp:'append'})
+   end(1,2)
+   const key='tavern_usage__'+observed.id
+   // A previous observer could have copied an unissued ID onto the stream.
+   const prior=durable.get(key)
+   await durable.put(key,{...prior,kind:stage==='story'?'story':'narrative',source:{...prior.source,taskIds:[requested]}})
+   await check()
+   const settled=api.calls().filter(r=>r.sessionId===current.id&&r.source.startSeq===step.seq)
+   assert.equal(settled.length,1)
+   assert.equal(settled[0].kind,expectedKind,
+    'a failed call still belongs to its actual stage, independently of any job link')
+   assert.deepEqual(settled[0].source.taskIds??[],requested===assigned?[assigned]:[],
+    'a stale ID cannot attribute an unrelated request to a job')
+   assert.equal(settled[0].usage.cacheReadTokens,896)
+   if(stage==='management'&&!jobKind){
+    const next=begin(2)
+    route('continuation')
+    for await(const _ of api.observe({sessionId:current.id},async function*(){
+     yield {type:'finish',reason:{kind:'stop'}}
+    })){}
+    const continuation=api.calls().find(r=>r.sessionId===current.id&&r.source.startSeq===next.seq)
+    assert.equal(continuation.kind,'narrative','a new turn without a fresh task cannot inherit a retired job')
+    reply(2);end(2);await check()
+   }
+   api.dispose()
+   for(const [k,r] of durable.entries())if(r.sessionId===current.id)await durable.delete(k)
+  }
   current=live('telemetry-native-memory-child',[],{origin:'subagent',parentSession:original.id})
   await history.ready(current)
   const groupTask=id=>({id,sessionId:original.id,childSessionId:current.id,kind:'memory',status:'running',createdAt:1})
@@ -388,6 +454,8 @@ for(const trackedRead of [false,true]){
     event(0,'user/message',{source:{kind:'roleplay-tasks',jobKind:'status'}}),
     event(1,'step/start',{turn:1,step:1}),
     event(2,'step/start',{turn:2,step:1}),
+    event(3,'user/message',{source:{kind:'runtime-context',form:'snapshot'}}),
+    event(4,'user/message',{source:{kind:'skill-catalog',form:'catalog'}}),
   ]
   let iterations=0
   const iterator=events[Symbol.iterator].bind(events)
@@ -401,7 +469,13 @@ for(const trackedRead of [false,true]){
   assert.equal(call.kind,'status','observe preserves roleplay task attribution')
 }
 {
- const id='a'.repeat(64),s={id:'linked-fixture',header:{agentPreset:'roleplay'},events:[event(0,'step/start',{turn:1,step:1}),event(1,'assistant/chunk',{chunk:{type:'usage',usage}}),event(2,'tool/call',{name:'rp_task_submit',arguments:{id,generation:'g',result:{private:'DO_NOT_LOG'}}}),event(3,'step/end',{})]}
+ const id='a'.repeat(64),s={id:'linked-fixture',header:{agentPreset:'roleplay'},events:[
+  event(0,'step/start',{turn:1,step:1}),
+  event(1,'user/message',dispatch(id,'after-story')),
+  event(2,'assistant/chunk',{chunk:{type:'usage',usage}}),
+  event(3,'tool/call',{name:'rp_task_submit',arguments:{id,generation:'g',result:{private:'DO_NOT_LOG'}}}),
+  event(4,'step/end',{})
+ ]}
  const api=createTelemetry({table:new Table(),sessions:{get:()=>s,list:()=>[s]},jobs:()=>[{id,sessionId:s.id,kind:'status',status:'completed',actualRoute:{provider:'p',model:'m'},createdAt:1,completedAt:100}]})
  await api.sync()
  const row=api.logs().find(x=>x.id===`job-${id}`)
@@ -409,6 +483,43 @@ for(const trackedRead of [false,true]){
  assert.equal(api.calls().length,1,'task totals must never create an extra charge')
  assert.equal(row.usageSource.callIds.length,1)
  assert.ok(!JSON.stringify(api.logs()).includes('DO_NOT_LOG'))
+}
+{
+ // A management tool can use its explicit ID without a semantic envelope.
+ // The result (including a nested PTC result) is the link in that case.
+ const submitted='d'.repeat(64),failed='e'.repeat(64),nested='f'.repeat(64)
+ const sid='management-receipts',events=[]
+ const emit=(type,data)=>events.push(event(events.length,type,data))
+ emit('turn/start',{turn:1})
+ emit('step/start',{turn:1,step:1})
+ emit('user/message',taskPhaseMessage('management','Complete the requested work.'))
+ emit('assistant/message',{turn:1,step:1,usage})
+ for (const [callId,id] of [['one',submitted],['two',failed]]) {
+   emit('tool/call',{name:'rp_task_submit',callId,arguments:{id,generation:'g',result:{}}})
+ }
+ emit('tool/result',{message:{role:'tool',source:{kind:'tool',callId:'two'},isError:true}})
+ emit('tool/result',{message:{role:'tool',source:{kind:'tool',callId:'one'},isError:false}})
+ emit('step/end',{turn:1,step:1})
+ const second=events.length
+ emit('step/start',{turn:1,step:2})
+ emit('assistant/message',{turn:1,step:2,usage})
+ emit('tool/ptc-dispatch',{name:'rp_task_read',arguments:{id:nested},isError:false})
+ emit('tool/ptc-dispatch',{name:'rp_task_read',arguments:{id:failed},isError:true})
+ emit('step/end',{turn:1,step:2})
+ emit('turn/end',{turn:1})
+ emit('turn/start',{turn:2})
+ emit('step/start',{turn:2,step:1})
+ emit('user/message',{source:{kind:'user'}})
+ emit('assistant/message',{turn:2,step:1,usage})
+ emit('step/end',{turn:2,step:1})
+ const session={id:sid,header:{agentPreset:'roleplay'},events}
+ const api=createTelemetry({table:new Table(),sessions:{get:()=>session,list:()=>[session]}})
+ await api.sync()
+ const calls=api.calls().toSorted((a,b)=>a.startedAt-b.startedAt)
+ assert.deepEqual(calls.map(row=>row.source.taskIds??[]),[[submitted],[nested],[]])
+ assert.deepEqual(calls.map(row=>row.kind),['management','management','narrative'])
+ assert.deepEqual(api.attemptsForStep(sid,events,second)[0].source.taskIds,[nested])
+ api.dispose()
 }
 {
  const sessionId='notes-main',job={id:'notes-job',sessionId,kind:'memory',status:'failed',createdAt:100,

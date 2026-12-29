@@ -419,7 +419,7 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
       const partial=!failure&&activity?.ending==='error'&&activity.storySeq!=null
       const protocolNextStep=prepared
         ?'切换后可粘贴保留的文字并发送，附件需重新添加。'
-        :'请在模型面板为当前对话选择其他渠道，再准备干净世界线。'
+        :'点“切换主模型渠道”打开模型面板。选好渠道，点“切换当前对话主模型”。切换成功后再点“准备干净世界线”。'
       const open=async()=>{
         if(!openPreparedWorldline||!current?.childSessionId||current.status!=='ready')return
         setPreparation({...current,status:'opening',error:undefined})
