@@ -4,9 +4,33 @@
 
 **公开发行仍为 0.3.0-rc.2。** 本页记录各阶段的开发、验收与兼容边界。RC2 的安装与迁移说明见[项目首页](README.md)，发行页见 [v0.3.0-rc.2](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)。
 
-**截至 2026-12-28 的开发状态。** 公开版最低宿主为 DeepSeek Harness `0.2.2-rc.5`。当前未发行开发线面向 Harness `0.3.0-rc.5`；本页近期的 Reader 显示、输入恢复和记忆行为属于开发进展。定点源码与浏览器检查覆盖了所列路径，完整安装环境、广泛原卡玩法和整体发行验收仍未完成；新安装器和其他平台也未测试。公开 RC2 的内容与依赖未因这些开发结果改变，来源见[第三方声明](NOTICE.md)。
+**截至 2026-12-29 的开发状态。** 公开版最低宿主为 DeepSeek Harness `0.2.2-rc.5`。当前未发行开发线面向 Harness `0.3.0-rc.5`。下文的阅读界面、输入恢复和记忆改动已做定点源码及浏览器测试。完整安装环境、更多原卡玩法和整体发行验收仍待核验，未测试新安装器和其他平台。公开 RC2 的内容与依赖不变，来源见[第三方声明](NOTICE.md)。
 
-**Development status as of 2026-12-28.** Public RC2 requires DeepSeek Harness `0.2.2-rc.5` or newer. The unreleased development line targets Harness `0.3.0-rc.5`. The recent Reader, input recovery and memory behavior described here remains development work. Focused source and browser checks cover the listed paths, while full installed-host acceptance, broad original-card gameplay and release qualification remain open. New installers and other platforms are untested. These results do not change RC2's contents or dependencies.
+**Development status as of 2026-12-29.** Public RC2 requires DeepSeek Harness `0.2.2-rc.5` or newer. The unreleased development line targets Harness `0.3.0-rc.5`. The recent Reader, input recovery and memory behavior described here remains development work. Focused source and browser checks cover the listed paths, while full installed-host acceptance, broad original-card gameplay and release qualification remain open. New installers and other platforms are untested. These results do not change RC2's contents or dependencies.
+
+## 12 月 29 日的世界线恢复与资料复用（未发行开发线）
+
+渠道不支持当前预设所需的消息格式时，原输入会保留。选好兼容渠道后，点击「切换当前对话主模型」，看到确认后再点「准备干净世界线」和「切换到新世界线」。检查原输入后手动发送。只保存辅助任务路由不会更换主模型，切换世界线也不会自动重发。
+
+重开世界线时，程序先核对历史资料的引用，需要完整恢复时再读取正文。新建的数值记录可引用本分支已确认的同一份角色资料。旧记录保留原样。
+
+轮后维护遇到临时激活的一条世界书内容时，若其余预设和资料仍与上次投递逐字一致，程序可以单独标出新条目及其原位置。多处变化、无法逐字还原或空间不足时，沿用完整投递或分页读取。
+
+重生成需要重建普通状态栏时，程序会按当前分支的剧情顺序核对旧回复。仍在上下文中、文字一致的长回复可以直接引用。已离开窗口的剧情仍保留在任务里。导演笔记的小节标题也可以使用中文数字序号。
+
+五张原卡分别搭配社区预设进行测试，包含新开对话和从旧世界线继续写作。按输入 token 加权，60 次正常发送的正文缓存命中率为 75.18%，5 次重生成另计为 88.83%。这组实测不含轮后维护和后台任务的用量。对话长度、渠道和动态世界书都会影响结果。
+
+## Worldline recovery and context reuse on December 29 (unreleased)
+
+If a provider cannot handle the preset’s message layout, the original input stays available. Select a compatible provider and confirm the main model change for the current conversation. Then prepare a clean worldline, switch to it, review the input and send it manually. Saving auxiliary routes leaves the main model unchanged. Switching worldlines never resends the input automatically.
+
+Reopening a worldline checks its historical references before loading the full material. New numerical records can point to identical character data already accepted on the same branch. Existing records are unchanged.
+
+If one lore entry activates temporarily and the remaining material exactly matches the previous document, follow-up tasks can receive the new entry with its original position. For more complex changes or tight budgets, the complete current text remains available inline or through paged reads.
+
+When regenerating a reply requires rebuilding a status panel, NextTavern checks the earlier replies in the current branch. Long passages that still match the visible context can be referenced directly. The task keeps any evidence outside that window. Director notes also accept headings numbered with Chinese numerals.
+
+We tested five original cards with community presets across new conversations and existing worldlines. Weighted by input tokens, the story cache hit rate was 75.18% for 60 regular sends and 88.83% for five regenerations. These figures exclude follow-up maintenance and background tasks. Results vary with conversation length, provider and dynamic lore.
 
 ## 12 月 27–28 日：长对话、记忆与恢复（未发行开发线）
 
@@ -30,9 +54,21 @@ Use “Load earlier” (“加载更早”) to read archived messages. Messages 
 
 **Revisiting a reply and refreshing its status.** Opening the same version after a failed or cancelled status update leaves the saved story and any previous panel available without resending that task. Expand the panel marked “状态栏未更新” and choose “刷新状态栏” to call the model for the latest reply on that branch. If the model submits no result, you can try again. If you press Stop just after submission, the panel can use the saved result when it still matches, without another model call. Cards with a separate numerical state panel keep their existing update process.
 
-**阅读位置与请求用量。** 在长存档里，点向下箭头「跳到最新正文」可回到最新回复并跟随续写。手动向上滚动后可以停在原处。多个任务的资料都已送达时，首步仍让模型选择工具。如果模型只回复普通文字，且各项任务能按种类区分，首次提醒可要求使用提交工具。请求重试前若已收到用量，酒馆能在实时记录缺失时从历史中找回这一笔。
+**阅读位置与请求用量。** 在长存档里，点向下箭头「跳到最新正文」可回到最新回复并跟随续写。手动向上滚动后可以停在原处。关闭思考且渠道支持指定工具时，拿到完整资料的状态栏和行动建议可以在第一次请求一起提交。如果模型只回复普通文字，且各项任务能按种类区分，首次提醒可要求使用提交工具。请求重试前若已收到用量，酒馆能在实时记录缺失时从历史中找回这一笔。
 
-**Reading position and request usage.** Use the down arrow (“跳到最新正文”) to jump to the latest reply and follow new text. Scroll up to keep your place. For a batch of fully delivered tasks, the model chooses freely on the first step. If it replies only in prose and each task has a distinct kind, the first reminder can request a tool call. After a retry, the usage panel can recover a missing sample from the saved attempt when the provider supplied one.
+**Reading position and request usage.** Use the down arrow (“跳到最新正文”) to jump to the latest reply and follow new text. Scroll up to keep your place. With reasoning off and a provider that supports named tools, the model can submit both status and action suggestions on the first request when it has the full source for each. If it replies only in prose and each task has a distinct kind, the first reminder can request a tool call. After a retry, the usage panel can recover a missing sample from the saved attempt when the provider supplied one.
+
+**重生成与数值更新。** 重生成会沿用分叉前已保存、当前世界线仍可见且版本一致的导演笔记。改写旧剧情、切换玩家资料或改变上下文窗口后，若原有底稿不再匹配，就重新发送当前笔记。数值更新可以引用本轮已有的完整状态和作者原文。重生成时，完整数值排在版本与来源信息前面。轮后任务可以把反复出现的世界书原文或整段预设提到前面，正文仍按作者的预设顺序生成。
+
+还修复了部分长卡因重复传输世界书而无法打开状态栏的问题。历史记录整理后，如果用量面板正在刷新，请等扫描结束再核对正文与轮后任务的分类。分类修正不会发起新的模型请求。
+
+**Regeneration and state updates.** Regeneration can reuse the director notes saved before a fork when the same version is still visible on the selected worldline. If an edit, player change or window shift invalidates that version, the current notes are supplied again. Each new reply gets the full state with the values before the version details. State updates can refer to the full values and author text already present in the request. Unchanged Worldbook passages or whole preset sections can move earlier in follow-up requests. Story generation keeps the order chosen by the preset.
+
+Some large cards could lose their status panel when duplicate Worldbook text exceeded the rendering limit. This has been fixed. After a history rollover, allow the usage panel to finish scanning before checking how it groups story and follow-up calls. Reclassification makes no new model request.
+
+**分支中断后。** 如果正文已经出现，结算却没完成，先查看保留的正文和最近一次成功的数值。在中断的分支上点「返回原世界线」可以回到之前的回复。手动点「重新生成」会再次请求模型，可能计费。重试只使用对应回合的玩家输入。
+
+**Interrupted branches.** If a reply appeared but the turn did not finish, review the saved text and the last confirmed values. Use “返回原世界线” to return to the previous reply. Selecting “重新生成” sends a new model request for that turn and may incur a charge.
 
 **轮后结算与流式显示。** 使用支持指定工具的 Chat 渠道并关闭思考时，单个资料齐全的变量任务可在第一步直接请求提交，减少模型先回复文字、再读一遍长任务的情况。旧队列仍按原格式处理。Reader 加载作者文档时遇到书库变化，会在当前页重读一次。再次失败时保留正文和手动重试入口。只有思考内容变化时，沿用当前正文的排版。
 
