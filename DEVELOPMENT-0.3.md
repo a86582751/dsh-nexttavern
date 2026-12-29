@@ -22,9 +22,17 @@
 
 轮后数值任务会区分嵌套路径与键名里的斜杠。同一批更新可以先创建物品，再改数量。已保存的旧结果保留原值。
 
-五张原卡分别搭配社区预设进行测试，包含新开对话和从旧世界线继续写作。按输入 token 加权，60 次正常发送的正文缓存命中率为 75.18%，5 次重生成另计为 88.83%。这组实测不含轮后维护和后台任务的用量。对话长度、渠道和动态世界书都会影响结果。
+**没有正文也可能产生用量。** 模型只返回推理时，点击原输入旁的「恢复失败轮次并生成 Agent 回复」可以重试。重试会发起新请求。用量记录会保留第一次的实际消耗，并区分失败、取消和达到输出上限。
 
-另一组五卡续写和重生成共 29 轮，计入轮后维护和后台笔记后，67 笔请求的输入命中率为 82.42%。其中一条世界线的第 33–45 轮合计为 91.15%。部分原卡会在每一轮改变靠前的设定内容，或者随对话深度改写旧回复在提示中的显示，实际可复用的前缀随之缩短。
+三组测试都使用五张原卡和社区预设。命中率按输入 token 加权。正文两列只计成功生成，最后一列还包含轮后维护、后台任务和已计量的失败请求。
+
+| 测试 | 普通正文 | 重生成正文 | 全部请求 |
+| --- | ---: | ---: | ---: |
+| 新开与续写 | 60 次，75.18% | 5 次，88.83% | 155 笔，76.02% |
+| 续写与长档 | 28 次，80.27% | 1 次，77.51% | 67 笔，82.42% |
+| 连续分支复测 | 14 次，80.06% | 2 次，95.43% | 39 笔，82.58% |
+
+同一条长世界线第 33–45 轮合计命中 91.15%，第 46–49 轮为 92.64%。样本长度、渠道和卡片行为都会影响结果。前置世界书内容变化，或正则随对话深度改写历史回复时，能复用的前缀会缩短。
 
 ## Worldline recovery and context reuse on December 29 (unreleased)
 
@@ -40,9 +48,17 @@ When regenerating a reply requires rebuilding a status panel, NextTavern checks 
 
 Follow-up updates distinguish nested paths from slashes in a field name. A batch can create an item and then change its quantity. Previously saved results keep their original values.
 
-We tested five original cards with community presets across new conversations and existing worldlines. Weighted by input tokens, the story cache hit rate was 75.18% for 60 regular sends and 88.83% for five regenerations. These figures exclude follow-up maintenance and background tasks. Results vary with conversation length, provider and dynamic lore.
+**A response with no story text can still incur usage.** If the model only returned reasoning, use the recovery button next to the original input. Retrying sends a new request. Usage records keep the cost of the first attempt and distinguish failure, cancellation and output limits.
 
-A separate five-card run covered 29 continuations and regenerations. Across 67 requests, including follow-up maintenance and background notes, 82.42% of input tokens came from cache. One worldline reached 91.15% over turns 33–45. Dynamic lore near the start of a prompt and history filters tied to conversation depth can shorten the reusable prefix.
+All three trials used five original cards with community presets. Rates are weighted by input tokens. The two story columns count successful generations. The final column also includes maintenance, background tasks and metered failures.
+
+| Trial | Regular stories | Regenerations | All requests |
+| --- | ---: | ---: | ---: |
+| New and existing stories | 60 at 75.18% | 5 at 88.83% | 155 at 76.02% |
+| Longer conversations | 28 at 80.27% | 1 at 77.51% | 67 at 82.42% |
+| Successive branches | 14 at 80.06% | 2 at 95.43% | 39 at 82.58% |
+
+One long worldline reached 91.15% across turns 33–45 and 92.64% across turns 46–49. Results vary with sample length, route and card behavior. Dynamic lore near the start of a prompt and history filters tied to conversation depth can shorten the reusable prefix.
 
 ## 12 月 27–28 日：长对话、记忆与恢复（未发行开发线）
 
