@@ -612,8 +612,8 @@ type PublishedLorePlan={
 type RecurringLore=(row:TavernNativeFinalLoreTextV1,
   source:Pick<TavernLoreEntryPlanV1,'ordinal'|'rawEntrySha256'>)=>boolean
 
-/** Use at most two distinct Story turns from one owner. One unchanged
- * transition can follow a refused numerical edit of a live template. */
+/** Compare at most two distinct Story turns. One unchanged transition
+ * can follow a refused numerical edit of a live template. */
 function recentStoryLore(sequence:TavernMaterialPublicationSequenceV1,sessionId?:string,turn?:number) {
   const plans:{plan:PublishedLorePlan;sections?:NativeRequestMaterialTransformV1['sections']}[]=[]
   for(let i=sequence.length-1;plans.length<2;i--){
@@ -624,10 +624,10 @@ function recentStoryLore(sequence:TavernMaterialPublicationSequenceV1,sessionId?
     // Source effects from generateRaw share the journal, not the Story sequence.
     if(row.auxiliary||isTavernHistoryTextOnlyMaterialV1(row))continue
     if(row.snapshot.encoding!=='core-input-material-record-v1')break
-    // After repeated regeneration the newest inherited Story can predate
-    // the direct parent. Stay with the first actual owner within this cut.
-    sessionId??=row.snapshot.sessionId
-    if(row.snapshot.sessionId!==sessionId)break
+    // Local entry IDs are owner-specific. An inherited catalog is already
+    // limited to the selected Native prefix. Each plan there resolves its own
+    // IDs by source ordinal and original digest before comparing outputs.
+    if(sessionId!==undefined&&row.snapshot.sessionId!==sessionId)break
     if(row.snapshot.turn===turn)continue
     const plan=row.plan.payload.promptPlan as PublishedLorePlan|undefined
     if(!plan?.finalLore?.length)return

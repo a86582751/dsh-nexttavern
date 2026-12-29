@@ -534,8 +534,8 @@ export function collectRoleplayTavernPublishedAuthorMaterialV1(publication, deps
 export function isTavernHistoryTextOnlyMaterialV1(publication) {
     return publication.snapshot.payload.encoding === 'native-settled-story-text-capture-v1';
 }
-/** Use at most two distinct Story turns from one owner. One unchanged
- * transition can follow a refused numerical edit of a live template. */
+/** Compare at most two distinct Story turns. One unchanged transition
+ * can follow a refused numerical edit of a live template. */
 function recentStoryLore(sequence, sessionId, turn) {
     const plans = [];
     for (let i = sequence.length - 1; plans.length < 2; i--) {
@@ -549,10 +549,10 @@ function recentStoryLore(sequence, sessionId, turn) {
             continue;
         if (row.snapshot.encoding !== 'core-input-material-record-v1')
             break;
-        // After repeated regeneration the newest inherited Story can predate
-        // the direct parent. Stay with the first actual owner within this cut.
-        sessionId ??= row.snapshot.sessionId;
-        if (row.snapshot.sessionId !== sessionId)
+        // Local entry IDs are owner-specific. An inherited catalog is already
+        // limited to the selected Native prefix. Each plan there resolves its own
+        // IDs by source ordinal and original digest before comparing outputs.
+        if (sessionId !== undefined && row.snapshot.sessionId !== sessionId)
             break;
         if (row.snapshot.turn === turn)
             continue;
