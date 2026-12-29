@@ -18,7 +18,11 @@
 
 重生成需要重建普通状态栏时，程序会按当前分支的剧情顺序核对旧回复。仍在上下文中、文字一致的长回复可以直接引用。已离开窗口的剧情仍保留在任务里。导演笔记的小节标题也可以使用中文数字序号。
 
+轮后数值任务会区分嵌套路径与键名里的斜杠。同一批更新可以先创建物品，再改数量。已保存的旧结果保留原值。
+
 五张原卡分别搭配社区预设进行测试，包含新开对话和从旧世界线继续写作。按输入 token 加权，60 次正常发送的正文缓存命中率为 75.18%，5 次重生成另计为 88.83%。这组实测不含轮后维护和后台任务的用量。对话长度、渠道和动态世界书都会影响结果。
+
+另一组五卡续写和重生成共 29 轮，计入轮后维护和后台笔记后，67 笔请求的输入命中率为 82.42%。其中一条世界线的第 33–45 轮合计为 91.15%。部分原卡会在每一轮改变靠前的设定内容，或者随对话深度改写旧回复在提示中的显示，实际可复用的前缀随之缩短。
 
 ## Worldline recovery and context reuse on December 29 (unreleased)
 
@@ -30,7 +34,11 @@ If one lore entry activates temporarily and the remaining material exactly match
 
 When regenerating a reply requires rebuilding a status panel, NextTavern checks the earlier replies in the current branch. Long passages that still match the visible context can be referenced directly. The task keeps any evidence outside that window. Director notes also accept headings numbered with Chinese numerals.
 
+Follow-up updates distinguish nested paths from slashes in a field name. A batch can create an item and then change its quantity. Previously saved results keep their original values.
+
 We tested five original cards with community presets across new conversations and existing worldlines. Weighted by input tokens, the story cache hit rate was 75.18% for 60 regular sends and 88.83% for five regenerations. These figures exclude follow-up maintenance and background tasks. Results vary with conversation length, provider and dynamic lore.
+
+A separate five-card run covered 29 continuations and regenerations. Across 67 requests, including follow-up maintenance and background notes, 82.42% of input tokens came from cache. One worldline reached 91.15% over turns 33–45. Dynamic lore near the start of a prompt and history filters tied to conversation depth can shorten the reusable prefix.
 
 ## 12 月 27–28 日：长对话、记忆与恢复（未发行开发线）
 
