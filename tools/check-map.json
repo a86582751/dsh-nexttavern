@@ -7590,8 +7590,19 @@
       ]
     },
     {
+      "id": "tavern-task-worldbook-js",
+      "source": "lib/core/tavern-task-worldbook.js",
+      "aliases": [
+        "preset/lib/core/tavern-task-worldbook.js"
+      ]
+    },
+    {
       "id": "tavern-task-context-typescript",
       "source": "src/core/tavern-task-context.ts"
+    },
+    {
+      "id": "tavern-task-worldbook-typescript",
+      "source": "src/core/tavern-task-worldbook.ts"
     },
     {
       "id": "tavern-task-lifecycle-test",
@@ -7955,10 +7966,6 @@
     {
       "id": "worldbook-passive-test",
       "source": "tests/worldbook-passive.test.mjs"
-    },
-    {
-      "id": "worldline-fork-e2e",
-      "source": "tests/worldline-fork-e2e.test.mjs"
     },
     {
       "id": "roleplay-author-browser-key-core-v3-js",
@@ -12483,7 +12490,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -12812,7 +12820,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -13288,7 +13297,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -13620,7 +13630,8 @@
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
         "src/core/roleplay-author-character-library.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -13972,7 +13983,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -14301,7 +14313,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -14632,7 +14645,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -15034,7 +15048,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -15362,7 +15377,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -15864,7 +15880,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -16321,7 +16338,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -16885,7 +16903,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -17250,7 +17269,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -17585,7 +17605,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -28526,7 +28547,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -28857,7 +28879,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -29223,7 +29246,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -29634,7 +29658,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -29962,7 +29987,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -30298,7 +30324,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -30738,7 +30765,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -31342,7 +31370,8 @@
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -31679,7 +31708,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -32097,7 +32127,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -33124,7 +33155,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "kind": "typescript-module",
       "builder": "tools/build-modules.mjs"
@@ -33491,7 +33523,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "kind": "typescript-module",
       "builder": "tools/build-modules.mjs"
@@ -33820,7 +33853,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "kind": "typescript-module",
       "builder": "tools/build-modules.mjs"
@@ -34226,7 +34260,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -34554,7 +34589,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -34888,7 +34924,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -35297,7 +35334,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -35674,7 +35712,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "kind": "typescript-module",
       "entry": "src/operations/product-assembly.mts",
@@ -36698,7 +36737,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -37164,7 +37204,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -37489,7 +37530,8 @@
         "src/core/roleplay-tavern-source-author-metadata.ts",
         "src/core/roleplay-author-character-library.ts",
         "src/core/author-native-library-reads.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -37814,7 +37856,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -38139,7 +38182,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -38463,7 +38507,8 @@
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
         "src/core/roleplay-author-character-library.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -38788,7 +38833,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -39119,7 +39165,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -39447,7 +39494,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -39768,7 +39816,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -40092,7 +40141,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -40415,7 +40465,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -40738,7 +40789,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -41217,7 +41269,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -41549,7 +41602,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -41877,7 +41931,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -42199,7 +42254,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -42534,7 +42590,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -42868,7 +42925,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -43200,7 +43258,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -43531,7 +43590,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -43972,7 +44032,8 @@
         "build-tools/node_modules/entities/dist/escape.js",
         "build-tools/node_modules/parse5/dist/serializer/index.js",
         "build-tools/node_modules/parse5/dist/index.js",
-        "lib/core/roleplay-mvu-display-facts.js"
+        "lib/core/roleplay-mvu-display-facts.js",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "browser": {
         "moduleId": "dsh-nexttavern",
@@ -44317,7 +44378,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -44640,7 +44702,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -44971,7 +45034,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -45301,7 +45365,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -45632,7 +45697,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -45962,7 +46028,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -46294,7 +46361,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -46625,7 +46693,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -46953,7 +47022,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -47428,7 +47498,8 @@
         "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
         "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
         "src/core/tavern-mvu-schema-fresh-selector.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -47853,7 +47924,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -48240,7 +48312,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -48571,7 +48644,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -48947,7 +49021,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -49285,7 +49360,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -49615,7 +49691,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -49945,7 +50022,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -50275,7 +50353,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -50607,7 +50686,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -50938,7 +51018,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -51263,7 +51344,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -51598,7 +51680,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -51934,7 +52017,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -52270,7 +52354,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -52606,7 +52691,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -52932,7 +53018,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -53267,7 +53354,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -53605,7 +53693,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -53940,7 +54029,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -54279,7 +54369,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -54614,7 +54705,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -54957,7 +55049,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -55298,7 +55391,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -55632,7 +55726,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -56033,7 +56128,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -56368,7 +56464,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -56704,7 +56801,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -57054,7 +57152,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -57380,7 +57479,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -57708,7 +57808,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "entry": "src/core/roleplay-mvu-initialization.ts",
       "artifact": "roleplay-mvu-initialization-js",
@@ -58048,7 +58149,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -58383,7 +58485,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -58715,7 +58818,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -59048,7 +59152,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -59383,7 +59488,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -59717,7 +59823,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -60055,7 +60162,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -60391,7 +60499,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -60526,7 +60635,8 @@
         "src/core/roleplay-story-evidence.ts",
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -60862,7 +60972,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -61188,7 +61299,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -61666,7 +61778,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -62146,7 +62259,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -62626,7 +62740,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -63106,7 +63221,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -63440,7 +63556,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -63773,7 +63890,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "builder": "tools/build-modules.mjs"
     },
@@ -64099,7 +64217,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -64434,7 +64553,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -64912,7 +65032,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -65392,7 +65513,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -65870,7 +65992,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -66349,7 +66472,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -66675,7 +66799,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -67153,7 +67278,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -67632,7 +67758,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -68110,7 +68237,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -68444,7 +68572,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -68922,7 +69051,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -69401,7 +69531,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -69726,7 +69857,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -70207,7 +70339,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -70540,7 +70673,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -70916,7 +71050,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -71252,7 +71387,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -71581,7 +71717,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "entry": "src/core/roleplay-mvu-update.ts",
       "artifact": "roleplay-mvu-update-js",
@@ -71915,7 +72052,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "entry": "src/core/roleplay-mvu-update-v2.ts",
       "artifact": "roleplay-mvu-update-v2-js",
@@ -72239,7 +72377,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -72578,7 +72717,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -72945,7 +73085,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -73278,7 +73419,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -73617,7 +73759,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -73951,7 +74094,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -74300,7 +74444,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -74631,7 +74776,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -75022,7 +75168,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -75346,7 +75493,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -75672,7 +75820,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -75998,7 +76147,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -76323,7 +76473,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -76652,7 +76803,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -76978,7 +77130,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -77305,7 +77458,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -77630,7 +77784,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -77994,7 +78149,8 @@
         "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
         "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
         "src/core/tavern-mvu-schema-fresh-selector.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -78418,7 +78574,8 @@
         "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
         "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
         "src/core/tavern-mvu-schema-fresh-selector.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -78745,7 +78902,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -79070,7 +79228,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -79411,7 +79570,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -79736,7 +79896,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -80061,7 +80222,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -80386,7 +80548,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -80711,7 +80874,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -81038,7 +81202,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -81363,7 +81528,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -81688,7 +81854,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -82014,7 +82181,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -82339,7 +82507,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -82670,7 +82839,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -83000,7 +83170,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -83333,7 +83504,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -83665,7 +83837,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -83998,7 +84171,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -84327,7 +84501,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -84662,7 +84837,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -85000,7 +85176,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -85336,7 +85513,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -85668,7 +85846,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -86018,7 +86197,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -86351,7 +86531,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -86684,7 +86865,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -87009,7 +87191,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -87340,7 +87523,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -87671,7 +87855,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -88002,7 +88187,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -88333,7 +88519,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -88664,7 +88851,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -88997,7 +89185,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -89330,7 +89519,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -89653,7 +89843,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -89978,7 +90169,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -90306,7 +90498,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -90632,7 +90825,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -90957,7 +91151,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -91284,7 +91479,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -91621,7 +91817,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -91963,7 +92160,8 @@
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
         "src/core/roleplay-author-worldbook-editor.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -92290,7 +92488,8 @@
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
         "src/core/roleplay-author-worldbook-editor.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -92615,7 +92814,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -92940,7 +93140,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -93265,7 +93466,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -93590,7 +93792,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -93915,7 +94118,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -94236,7 +94440,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -94561,7 +94766,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -94886,7 +95092,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -95213,7 +95420,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -95541,7 +95749,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -95866,7 +96075,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -96227,7 +96437,8 @@
         "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
         "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
         "src/core/tavern-mvu-schema-fresh-selector.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -96558,7 +96769,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -96885,7 +97097,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -97210,7 +97423,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -97538,7 +97752,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -97869,7 +98084,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -98195,7 +98411,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -98525,7 +98742,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -98853,7 +99071,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -99182,7 +99401,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -99508,7 +99728,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -99833,7 +100054,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -100160,7 +100382,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -100485,7 +100708,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -100811,7 +101035,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -101137,7 +101362,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -101463,7 +101689,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -101789,7 +102016,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -102134,7 +102362,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -102478,7 +102707,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -102858,7 +103088,8 @@
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
         "src/ui/mvu-analysis-panel.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -103264,7 +103495,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -103597,7 +103829,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -103930,7 +104163,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -104297,7 +104531,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -104830,7 +105065,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -105190,7 +105426,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -105513,7 +105750,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -105836,7 +106074,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -106159,7 +106398,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -106762,7 +107002,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -107090,7 +107331,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -107417,7 +107659,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -107746,7 +107989,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -108071,7 +108315,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -108396,7 +108641,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -108721,7 +108967,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -109046,7 +109293,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -109372,7 +109620,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -109697,7 +109946,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -110024,7 +110274,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -110350,7 +110601,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -110678,7 +110930,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -111012,7 +111265,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -111346,7 +111600,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -111674,7 +111929,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "entry": "src/core/tavern-mvu-initvar.ts",
       "artifact": "tavern-mvu-initvar-js",
@@ -112013,7 +112269,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -112347,7 +112604,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -112681,7 +112939,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -113014,7 +113273,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -113349,7 +113609,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -113829,7 +114090,8 @@
         "src/core/roleplay-mvu-analysis.ts",
         "src/core/roleplay-author-source-context.ts",
         "src/core/tavern-source-render-catalog.mts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -114163,7 +114425,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -114497,7 +114760,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -114830,7 +115094,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -115164,7 +115429,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "builder": "tools/build-modules.mjs"
     },
@@ -115499,7 +115765,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -115832,7 +116099,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "builder": "tools/build-modules.mjs"
     },
@@ -116168,7 +116436,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -116502,7 +116771,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -116836,7 +117106,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -117170,7 +117441,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -117503,7 +117775,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -117825,7 +118098,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -118265,7 +118539,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -118590,7 +118865,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -118915,7 +119191,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -119240,7 +119517,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -119565,7 +119843,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -119893,7 +120172,48 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
+      ]
+    },
+    {
+      "id": "tavern-task-worldbook-js-build",
+      "kind": "typescript-module",
+      "artifact": "tavern-task-worldbook-js",
+      "entry": "src/core/tavern-task-worldbook.ts",
+      "builder": "tools/build-modules.mjs",
+      "inputs": [
+        "src/core/tavern-task-worldbook.ts",
+        "src/core/tavern-card.ts",
+        "src/core/tavern-card-crc.ts",
+        "build-tools/tsconfig.json",
+        "lib/operations/build-typescript.mjs",
+        "build-tools/package.json",
+        "build-tools/package-lock.json",
+        "src/core/roleplay-mvu-schema-executor-types.ts",
+        "src/core/tavern-mvu-schema-types-v2.ts",
+        "src/core/tavern-mvu-schema-update-effects-v2.ts",
+        "src/core/tavern-mvu-scope-read-types.ts",
+        "src/core/tavern-mvu-scope-read.ts",
+        "src/core/roleplay-mvu-schema-scope-facts.ts",
+        "src/core/roleplay-mvu-schema-history-tail.ts",
+        "src/core/roleplay-mvu-schema-descriptor-data.ts",
+        "src/core/tavern-mvu-author-execution-types-v4.mts",
+        "src/core/tavern-mvu-state-loader-policy-v4.mts",
+        "src/core/tavern-mvu-author-execution-classifier-v4.mts",
+        "src/core/tavern-mvu-schema-program-v4.ts",
+        "src/core/tavern-mvu-schema-compiler-v4.ts",
+        "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
+        "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
+        "src/core/tavern-mvu-schema-types-v4.ts",
+        "src/core/tavern-mvu-schema-runner-v4.ts",
+        "src/core/tavern-mvu-schema-worker-v4.mts",
+        "src/core/tavern-mvu-schema-fresh-selector.ts",
+        "src/operations/build-typescript.mts",
+        "src/core/nexttavern-card.ts",
+        "src/core/tavern-mvu-scope-view-v2.ts",
+        "src/core/roleplay-mvu-scope-store-v2.ts",
+        "src/core/roleplay-mvu-scope-projection-v2.ts"
       ]
     },
     {
@@ -120221,7 +120541,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -120549,7 +120870,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -120914,7 +121236,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -121242,7 +121565,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -121577,7 +121901,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -121912,7 +122237,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -122252,7 +122578,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -122586,7 +122913,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -122921,7 +123249,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -123284,7 +123613,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -123610,7 +123940,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -124273,7 +124604,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -124598,7 +124930,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -124936,7 +125269,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -125262,7 +125596,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -125619,7 +125954,8 @@
         "development/llm/src/request-images.ts",
         "src/core/community-preset-card-material.ts",
         "src/core/community-preset-material.ts",
-        "src/core/author-native-helper-types.ts"
+        "src/core/author-native-helper-types.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -125975,7 +126311,8 @@
         "development/llm/src/request-images.ts",
         "src/core/community-preset-card-material.ts",
         "src/core/community-preset-material.ts",
-        "src/core/author-native-helper-types.ts"
+        "src/core/author-native-helper-types.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -126300,7 +126637,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -126641,7 +126979,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -127104,7 +127443,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -127433,7 +127773,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -127759,7 +128100,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -128141,7 +128483,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -128478,7 +128821,8 @@
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
         "src/core/roleplay-author-character-library.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -129005,7 +129349,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -129418,7 +129763,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -129878,7 +130224,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -130199,7 +130546,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -130538,7 +130886,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -130860,7 +131209,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -131258,7 +131608,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -131587,7 +131938,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -131918,7 +132270,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -132244,7 +132597,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -132568,7 +132922,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -132937,7 +133292,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -133314,7 +133670,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -133645,7 +134002,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -133975,7 +134333,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -134992,7 +135351,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -135143,7 +135503,8 @@
         "src/core/roleplay-mvu-scope-store-v2.ts",
         "src/core/roleplay-mvu-scope-projection-v2.ts",
         "src/core/tavern-task-retirement-history.ts",
-        "src/core/roleplay-story-evidence.ts"
+        "src/core/roleplay-story-evidence.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -135476,7 +135837,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -135812,7 +136174,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "typeContext": "default"
     },
@@ -136167,7 +136530,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -136493,7 +136857,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -136828,7 +137193,8 @@
         "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
         "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
         "src/core/tavern-mvu-schema-fresh-selector.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -137167,7 +137533,8 @@
         "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
         "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
         "src/core/tavern-mvu-schema-fresh-selector.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -137505,7 +137872,8 @@
         "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
         "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
         "src/core/tavern-mvu-schema-fresh-selector.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -137844,7 +138212,8 @@
         "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
         "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
         "src/core/tavern-mvu-schema-fresh-selector.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -138183,7 +138552,8 @@
         "src/core/tavern-mvu-schema-compiler-worker-v4.mts",
         "src/core/tavern-mvu-schema-compiler-ast-v4.ts",
         "src/core/tavern-mvu-schema-fresh-selector.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -138522,7 +138892,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "kind": "typescript-module",
       "entry": "src/operations/released-component-types.mts",
@@ -138864,7 +139235,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "kind": "typescript-module",
       "entry": "src/operations/released-component-catalog.mts",
@@ -139206,7 +139578,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "kind": "typescript-module",
       "entry": "src/operations/released-component-archive.mts",
@@ -139549,7 +139922,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ],
       "kind": "typescript-module",
       "entry": "src/operations/released-component-assembly.mts",
@@ -139873,7 +140247,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -140194,7 +140569,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -140515,7 +140891,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -140836,7 +141213,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -140921,7 +141299,8 @@
         "src/core/roleplay-mvu-scope-store-v2.ts",
         "src/core/roleplay-mvu-scope-projection-v2.ts",
         "src/core/tavern-task-retirement-history.ts",
-        "src/core/roleplay-story-evidence.ts"
+        "src/core/roleplay-story-evidence.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -141255,7 +141634,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -141589,7 +141969,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -141923,7 +142304,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -142592,7 +142974,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -142931,7 +143314,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -143258,7 +143642,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {
@@ -143737,7 +144122,8 @@
         "development/llm/src/host-abi.ts",
         "development/agent-loop/src/published-input.ts",
         "src/core/roleplay-tavern-source-author-metadata.ts",
-        "development/llm/src/request-images.ts"
+        "development/llm/src/request-images.ts",
+        "src/core/tavern-task-worldbook.ts"
       ]
     },
     {

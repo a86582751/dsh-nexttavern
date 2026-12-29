@@ -6214,6 +6214,16 @@
       ]
     },
     {
+      "artifact": "tavern-task-worldbook-js",
+      "source": "src/core/tavern-task-worldbook.ts",
+      "banner": "runtime/alpha3/src/core/tavern-task-worldbook.ts",
+      "primaryOutput": "lib/core/tavern-task-worldbook.js",
+      "outputs": [
+        "lib/core/tavern-task-worldbook.js",
+        "preset/lib/core/tavern-task-worldbook.js"
+      ]
+    },
+    {
       "artifact": "tavern-task-primitives-js",
       "source": "src/core/tavern-task-primitives.ts",
       "banner": "runtime/alpha3/src/core/tavern-task-primitives.ts",
@@ -16866,9 +16876,19 @@
         "canonicalSource": "runtime/alpha3/lib/core/tavern-task-context.js"
       },
       {
+        "id": "tavern-task-worldbook-js",
+        "source": "lib/core/tavern-task-worldbook.js",
+        "canonicalSource": "runtime/alpha3/lib/core/tavern-task-worldbook.js"
+      },
+      {
         "id": "tavern-task-context-typescript",
         "source": "src/core/tavern-task-context.ts",
         "canonicalSource": "runtime/alpha3/src/core/tavern-task-context.ts"
+      },
+      {
+        "id": "tavern-task-worldbook-typescript",
+        "source": "src/core/tavern-task-worldbook.ts",
+        "canonicalSource": "runtime/alpha3/src/core/tavern-task-worldbook.ts"
       },
       {
         "id": "tavern-task-primitives-js",
@@ -21951,10 +21971,6 @@
         {
           "artifact": "worldbook-passive-test",
           "path": "tests/worldbook-passive.test.mjs"
-        },
-        {
-          "artifact": "worldline-fork-e2e",
-          "path": "tests/worldline-fork-e2e.test.mjs"
         },
         {
           "artifact": "plugin-bundled-dependencies-contract",
@@ -31981,6 +31997,20 @@
           "build-tools/package-lock.json"
         ],
         "banner": "runtime/alpha3/src/core/tavern-task-context.ts"
+      },
+      {
+        "id": "tavern-task-worldbook-js-build",
+        "kind": "typescript-module",
+        "artifact": "tavern-task-worldbook-js",
+        "entry": "src/core/tavern-task-worldbook.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "banner": "runtime/alpha3/src/core/tavern-task-worldbook.ts"
       },
       {
         "id": "tavern-task-primitives-js-build",
