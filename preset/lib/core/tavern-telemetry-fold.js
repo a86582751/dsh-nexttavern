@@ -62,6 +62,7 @@ export function createSessionCallFold(session) {
         changed.add(call);
     };
     let current = null, route = {}, phase = 'narrative';
+    let unpublished;
     let taskPhase;
     let unbound;
     let programmaticCopy = false;
@@ -111,6 +112,7 @@ export function createSessionCallFold(session) {
             if (programmaticCopy)
                 return;
             unbound = undefined;
+            unpublished = undefined;
             if (current?.status === 'running')
                 finish(e.time, 'unknown');
             current = { schemaVersion: 1, id: hash([session.id, e.seq]), sessionId: session.id, ownerSessionId: session.id,
@@ -131,6 +133,15 @@ export function createSessionCallFold(session) {
                     taskPhase = { kind: phase, tasks };
             }
             catch { }
+        }
+        // RC5 closes the step before reporting an uncommitted result. A
+        // cancelled author transform can leave a paid stream with no compact
+        // attempt at all. Only the last unresolved step can receive that error.
+        if (e.type === 'turn/end') {
+            if (unpublished && unpublished.source.turn === d.turn
+                && (d.reason?.kind === 'error' || d.reason?.kind === 'aborted'))
+                current = unpublished;
+            unpublished = undefined;
         }
         if (!current)
             return;
@@ -190,20 +201,29 @@ export function createSessionCallFold(session) {
                 current.provider = actual.provider;
             if (actual?.model)
                 current.model = actual.model;
-            finish(e.time, ['failed', 'cancelled', 'truncated'].includes(current.status) ? current.status : d.interrupted ? 'truncated' : 'completed');
+            // Native's max-tokens turn result is sticky across later steps.
+            // Only the terminal provider chunk identifies which reply hit the cap.
+            const last = d.stream?.at(-1);
+            const capped = last?.type === 'chunk' && last.chunk.type === 'finish' && last.chunk.reason.kind === 'max-tokens';
+            const status = d.interrupted || capped ? 'truncated' : 'completed';
+            finish(e.time, ['failed', 'cancelled', 'truncated'].includes(current.status) ? current.status : status);
         }
         if (e.type === 'llm/retry')
             finish(e.time, 'failed', reasonText(d.failure));
         if (e.type === 'step/end') {
-            if (current.status === 'running')
+            if (current.status === 'running') {
                 finish(e.time, 'unknown');
+                unpublished = current;
+            }
             current = null;
+            return;
         }
         if (e.type === 'turn/end') {
-            if (current && current.status === 'running')
-                finish(e.time, outcome(d.reason), d.reason?.kind === 'error' ? reasonText(d.reason) : null);
+            // Reconciliation must not extend provider time beyond the closed step.
+            if (current.status === 'running' || current.status === 'unknown')
+                finish(current.completedAt ?? e.time, outcome(d.reason), d.reason?.kind === 'error' ? reasonText(d.reason) : null);
             current = null;
         }
     }
-    return { calls: out, changed, advance };
+    return { calls: out, changed, advance, get awaitingTurnEnd() { return unpublished !== undefined; } };
 }

@@ -809,9 +809,10 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         const fold=createSessionCallFold({id});
         for(let i=first;i<events.length;i++) {
             const event=events[i]!;
-            if(i!==first&&event.type==='step/start')break;
+            if(i!==first&&(event.type==='step/start'||event.type==='turn/start'))break;
             fold.advance(event);
-            if(event.type==='step/end'||event.type==='turn/end')break;
+            // An unpublished attempt can still receive its error at turn/end.
+            if(event.type==='turn/end'||event.type==='step/end'&&!fold.awaitingTurnEnd)break;
         }
         // Main diagnosis already reads the ledger for its job totals. On a
         // cold read, select all its retries in one pass, without indexing the
@@ -835,11 +836,9 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
             if(!actual)attempts.push(call);
             else if(call.completedAt==null||call.status==='unknown'||active.has(actual.id))
                 attempts.push(observedCall(actual));
-            else if(actual.status==='running'||actual.status==='interrupted')
-                attempts.push(settleStream(actual,call));
-            // The last stream write may have failed after an interim sample.
-            // Match reconciliation's final usage without changing the recorded timing or status.
-            else attempts.push(call.usage?{...actual,usage:call.usage}:actual);
+            // Even a matching terminal status can precede the step end or
+            // the final usage sample. Use the ledger's settlement without writing it.
+            else attempts.push(settleStream(actual,call));
         }
         return attempts;
     }

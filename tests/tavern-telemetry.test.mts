@@ -297,12 +297,35 @@ class IdentityTable extends Map {
   release();await iterator.next();await iterator.next();await api.ingest(current)
   assert.equal(api.calls().find(row=>row.id===active.id).status,'completed')
 
+  // RC5 can bill a provider stop without committing any assistant message.
+  // The Story rejection is published only after the step has closed.
+  const rejected=begin(13)
+  route('empty-story')
+  const sample={inputTokens:112,cacheReadTokens:896,outputTokens:42,totalTokens:1050}
+  const chunks=[{type:'usage',usage:sample},{type:'finish',reason:{kind:'stop'}}]
+  for await(const _chunk of api.observe({sessionId:current.id},async function*(){yield* chunks})){}
+  append('assistant/attempt',{turn:13,step:1,stream:chunks.map(chunk=>({type:'chunk',time:Date.now(),chunk}))})
+  const closed=append('step/end',{turn:13,step:1})
+  await api.ingest(current)
+  const billed=()=>api.calls(current.id).filter(row=>row.source.startSeq===rejected.seq)
+  const charge=billed()[0]
+  append('turn/end',{turn:13,reason:{kind:'error',error:{code:'STORY_REASONING_ONLY',message:'PRIVATE_BODY'}}})
+  const readRejected=()=>api.attemptsForStep(current.id,current.snapshotEvents(),rejected.seq,api.calls(current.id))
+  const diagnosed=readRejected()
+  assert.deepEqual(diagnosed.map(row=>[row.id,row.status,row.usage.cacheReadTokens,row.completedAt,row.error]),
+    [[charge.id,'failed',896,closed.time,'STORY_REASONING_ONLY']],'diagnosis sees the rejection before the ledger update')
+  await check()
+  assert.deepEqual(billed().map(row=>[row.id,row.status,row.usage.cacheReadTokens,row.completedAt]),
+    [[charge.id,'failed',896,closed.time]],'the same billed attempt retains its usage and step timing')
+  assert.equal(billed()[0].error,'STORY_REASONING_ONLY')
+  assert.ok(!JSON.stringify(billed()).includes('PRIVATE_BODY'))
+
   const old=current,owner=sessionHistoryCut(old).owner,saved=old.snapshotEvents()
   history.disposeSession(old);current=live(old.id,saved,old.header);await history.ready(current)
   assert.notEqual(sessionHistoryCut(current).owner,owner);await check()
   const parent=current,seed=parent.seq
   current=live('telemetry-native-child',parent.snapshotEvents(),{origin:'subagent',parentSession:parent.id,isSeeded:true},seed)
-  await history.ready(current);begin(13);route('child');reply(13);end(13);await check()
+  await history.ready(current);begin(14);route('child');reply(14);end(14);await check()
   const childCalls=api.calls().filter(row=>row.sessionId===current.id)
   assert.equal(childCalls.length,1,'seeded Native history establishes lifecycle without a second charge')
   assert.equal(childCalls[0].ownerSessionId,parent.id)
@@ -312,6 +335,82 @@ class IdentityTable extends Map {
 }
 const event=(seq,type,data,time=1000+seq*100)=>({seq,type,data,time})
 const usage={inputTokens:100,outputTokens:20,cacheReadTokens:900,cacheWriteTokens:0}
+test('a compact token limit remains truncated when later steps finish normally',async()=>{
+ const s={id:'limited-input',header:{agentPreset:'roleplay'},events:[
+  event(0,'step/start',{turn:1,step:1}),
+  event(1,'assistant/message',{turn:1,step:1,usage,stream:[
+   {type:'chunk',time:1050,chunk:{type:'finish',reason:{kind:'max-tokens'}}}
+  ]}),
+  event(2,'step/end',{turn:1,step:1}),
+  event(3,'step/start',{turn:1,step:2}),
+  event(4,'assistant/message',{turn:1,step:2,usage,stream:[
+   {type:'chunk',time:1350,chunk:{type:'finish',reason:{kind:'stop'}}}
+  ]}),
+  event(5,'step/end',{turn:1,step:2}),
+  event(6,'turn/end',{turn:1,reason:{kind:'max-tokens'}})
+ ]}
+ const api=createTelemetry({table:new Table(),sessions:{get:()=>s,list:()=>[s]}})
+ try{
+  assert.equal(api.attemptsForStep(s.id,s.events,0)[0].status,'truncated')
+  await api.ingest(s)
+  assert.deepEqual(api.calls(s.id).toSorted((a,b)=>a.startedAt-b.startedAt).map(row=>row.status),['truncated','completed'])
+ }finally{api.dispose()}
+})
+
+test('abandoning Story finalization after a paid stream keeps the sole charge',async()=>{
+ const s={id:'after-stream',header:{agentPreset:'roleplay'},events:[
+  event(0,'step/start',{turn:1,step:1}),
+  event(1,'request/header',{header:{config:{provider:'p',model:'m'}}}),
+  // Cancellation while awaiting author processing precedes live.settle.
+  // No assistant message or compact attempt was committed in this step.
+  event(2,'step/end',{turn:1,step:1}),
+  event(3,'turn/end',{turn:1,reason:{kind:'aborted',reason:{kind:'user'}}},3000)
+ ]}
+ // The observer can already know about cancellation, with an earlier
+ // timestamp than the Native step. Both views use the same final timing.
+ for(const status of ['completed','cancelled']){
+  const observed={schemaVersion:1,id:'paid',sessionId:s.id,ownerSessionId:s.id,provider:'p',model:'m',kind:'narrative',
+   status,startedAt:1100,completedAt:1150,durationMs:50,firstTokenMs:4,usage,
+   source:{kind:'stream',startSeq:0,purpose:null}}
+  const table=new Table([['tavern_usage__paid',observed]])
+  const api=createTelemetry({table,sessions:{get:()=>s,list:()=>[s]}})
+  try{
+   const shape=rows=>rows.map(c=>[c.id,c.status,c.completedAt,c.firstTokenMs,c.usage.cacheReadTokens])
+   const expected=[['paid','cancelled',1200,4,900]]
+   const read=api.attemptsForStep(s.id,s.events,0,api.calls(s.id))
+   assert.deepEqual(shape(read),expected)
+   await api.ingest(s)
+   assert.deepEqual(shape(api.calls(s.id)),expected)
+   assert.equal(read[0].durationMs,api.calls(s.id)[0].durationMs)
+  }finally{api.dispose()}
+ }
+})
+
+test('a cancelled retry keeps both paid attempts and the closed step time',async()=>{
+ const s={id:'cancelled-retry',header:{agentPreset:'roleplay'},events:[
+  event(0,'step/start',{turn:1,step:1}),
+  event(1,'assistant/attempt',{turn:1,step:1,stream:[
+   {type:'chunk',time:1080,chunk:{type:'usage',usage}},
+   {type:'chunk',time:1090,chunk:{type:'finish',reason:{kind:'error'}}}
+  ]}),
+  event(2,'llm/retry',{turn:1,step:1,failure:{code:'TRANSPORT'}}),
+  event(3,'llm/retry-started',{turn:1,step:1}),
+  event(4,'assistant/attempt',{turn:1,step:1,stream:[
+   {type:'chunk',time:1390,chunk:{type:'usage',usage:{...usage,cacheReadTokens:512}}}
+  ]}),
+  event(5,'step/end',{turn:1,step:1}),
+  event(6,'turn/end',{turn:1,reason:{kind:'aborted',reason:{kind:'user'}}},4100),
+ ]}
+ const api=createTelemetry({table:new Table(),sessions:{get:()=>s,list:()=>[s]}})
+ try{
+  const shape=rows=>rows.toSorted((a,b)=>a.startedAt-b.startedAt).map(c=>[c.status,c.completedAt,c.usage.cacheReadTokens])
+  const expected=[['failed',1200,900],['cancelled',1500,512]]
+  assert.deepEqual(shape(api.attemptsForStep(s.id,s.events,0)),expected)
+  await api.ingest(s)
+  assert.deepEqual(shape(api.calls(s.id)),expected)
+ }finally{api.dispose()}
+})
+
 {
  const sessions=new Map(['inventory-a','inventory-b'].map(id=>[id,{id,header:{id,agentPreset:'roleplay'},events:[]}]))
  const owner=createRoleplayInputStateOwner({domainName:'roleplay',session:id=>sessions.get(id),agent:()=>undefined,active:()=>true})
