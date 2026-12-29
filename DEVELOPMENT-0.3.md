@@ -16,6 +16,8 @@
 
 轮后维护遇到临时激活的一条世界书内容时，若其余预设和资料仍与上次投递逐字一致，程序可以单独标出新条目及其原位置。多处变化、无法逐字还原或空间不足时，沿用完整投递或分页读取。
 
+连续重生成后，轮后维护也能识别选中剧情里连续两轮未变的世界书内容，即使这两轮来自不同的上级世界线。每轮都使用当前渲染的文本。
+
 重生成需要重建普通状态栏时，程序会按当前分支的剧情顺序核对旧回复。仍在上下文中、文字一致的长回复可以直接引用。已离开窗口的剧情仍保留在任务里。导演笔记的小节标题也可以使用中文数字序号。
 
 轮后数值任务会区分嵌套路径与键名里的斜杠。同一批更新可以先创建物品，再改数量。已保存的旧结果保留原值。
@@ -31,6 +33,8 @@ If a provider cannot handle the preset’s message layout, the original input st
 Reopening a worldline checks its historical references before loading the full material. New numerical records can point to identical character data already accepted on the same branch. Existing records are unchanged.
 
 If one lore entry activates temporarily and the remaining material exactly matches the previous document, follow-up tasks can receive the new entry with its original position. For more complex changes or tight budgets, the complete current text remains available inline or through paged reads.
+
+After repeated regenerations, follow-up tasks can recognize lore that stayed the same over the last two turns of the selected story, even when different ancestor worldlines supplied those turns. Each request still uses the current rendering.
 
 When regenerating a reply requires rebuilding a status panel, NextTavern checks the earlier replies in the current branch. Long passages that still match the visible context can be referenced directly. The task keeps any evidence outside that window. Director notes also accept headings numbered with Chinese numerals.
 
