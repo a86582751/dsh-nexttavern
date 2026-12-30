@@ -67,7 +67,7 @@ export async function copyStorageJsonPackage(installed: string,
   const metadataBytes = await readFile(path.join(source, 'package.json'))
   const metadata = JSON.parse(metadataBytes.toString('utf8'))
   const selected = selection === 'maintained'
-    ? {name: 'dsh-nexttavern-native-storage-json', version: '0.3.0-dev.1'} as const
+    ? {name: 'dsh-nexttavern-native-storage-json', version: '0.4.0-dev.1'} as const
     : {name: '@deepseek-ai/dsh-storage-json',
       version: buildToolLock.packages['node_modules/@deepseek-ai/dsh-storage-json'].version} as const
   assert.equal(metadata.name, selected.name)

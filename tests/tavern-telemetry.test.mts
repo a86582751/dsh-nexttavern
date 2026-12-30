@@ -388,11 +388,116 @@ class IdentityTable extends Map {
    assert.equal(bill.calls,1)
    assert.equal(bill.outputTokens,20)
   }
-  console.log('telemetry-native-domain=ok (retry/seed/external/delete/ACK/tail/active/cold)')
+  // A request-finish repair can resend in the same step without spending a
+  // provider retry. The rejected request has no usage to inherit from its successor.
+  {
+   current=live('telemetry-direct-resend')
+   await history.ready(current)
+   const start=begin(1)
+   route('image-route')
+   const failure={type:'finish',reason:{kind:'error',failure:{code:'IMAGE_OFFLOAD_REQUIRED',offloadImages:1}}}
+   for await(const _chunk of api.observe({sessionId:current.id},async function*(){yield failure})){}
+   const rejected=append('assistant/attempt',{turn:1,step:1,stream:[{type:'chunk',time:Date.now(),chunk:failure}]})
+   await check()
+   const read=()=>api.attemptsForStep(current.id,current.snapshotEvents(),start.seq,api.calls(current.id))
+   assert.equal(read().length,1,'a closed attempt alone cannot create a second charge')
+   for await(const _chunk of api.observe({sessionId:current.id},async function*(){
+    yield {type:'usage',usage:{inputTokens:10,outputTokens:2}}
+    yield {type:'finish',reason:{kind:'stop'}}
+   })){}
+   reply(1);end(1)
+   const shape=rows=>rows.map(row=>[row.source.kind,row.source.startSeq,row.status,row.usage?.outputTokens??null])
+   const expected=[['stream',start.seq,'failed',null],['stream',rejected.seq,'completed',2]]
+   assert.deepEqual(shape(read()),expected)
+   await check()
+   api.dispose();api=create()
+   assert.deepEqual(shape(read()),expected,'cold diagnosis keeps both physical attempts')
+   await check()
+   const rows=api.calls(current.id).toSorted((a,b)=>a.source.startSeq-b.source.startSeq)
+   assert.deepEqual(shape(rows),expected)
+   const bill=aggregateUsage(rows,{from:start.time,to:Date.now()+1}).totals
+   assert.equal(bill.calls,2)
+   assert.equal(bill.outputTokens,2)
+   assert.equal(bill.unknownUsage,1)
+   assert.equal(bill.cost,null)
+  }
+  console.log('telemetry-native-domain=ok (retry/resend/seed/external/delete/ACK/tail/active/cold)')
  }finally{api?.dispose();tasks?.dispose();history?.dispose();input.dispose();await domain?.close();cleanupTestDirectory(directory)}
 }
 const event=(seq,type,data,time=1000+seq*100)=>({seq,type,data,time})
 const usage={inputTokens:100,outputTokens:20,cacheReadTokens:900,cacheWriteTokens:0}
+test('a direct resend keeps compact samples distinct before another explicit retry',async()=>{
+ const attempt=outputTokens=>({turn:1,step:1,stream:[
+  {type:'chunk',time:1100,chunk:{type:'usage',usage:{...usage,outputTokens}}},
+  {type:'chunk',time:1100,chunk:{type:'finish',reason:{kind:'error',failure:{code:'TRANSPORT'}}}},
+ ]})
+ const s={id:'reentry',header:{agentPreset:'roleplay'},events:[
+  event(0,'step/start',{turn:1,step:1}),
+  event(1,'request/header',{header:{config:{provider:'first'}}},1100),
+  event(2,'assistant/attempt',attempt(3),1100),
+  event(3,'request/header',{header:{config:{provider:'second'}}},1100),
+  event(4,'assistant/attempt',attempt(7),1100),
+  event(5,'llm/retry',{turn:1,step:1,failure:{code:'TRANSPORT'}}),
+  event(6,'llm/retry-started',{turn:1,step:1}),
+  event(7,'assistant/message',{turn:1,step:1,usage}),
+  event(8,'step/end',{turn:1,step:1}),
+ ]}
+ const api=createTelemetry({table:new Table(),sessions:{get:()=>s,list:()=>[s]}})
+ try{
+  const shape=rows=>rows.map(row=>[row.source.startSeq,row.provider,row.status,row.usage?.outputTokens])
+  const expected=[[0,'first','failed',3],[2,'second','failed',7],[6,'second','completed',20]]
+  assert.deepEqual(shape(api.attemptsForStep(s.id,s.events,0)),expected)
+  await api.ingest(s)
+  assert.deepEqual(shape(api.calls(s.id).toSorted((a,b)=>a.source.startSeq-b.source.startSeq)),expected)
+ }finally{api.dispose()}
+})
+
+test('a provider cap survives cancellation or failure before compaction can resend',async()=>{
+ for(const reason of [{kind:'aborted'},{kind:'error',error:{code:'COMPACTION_FAILED'}},{kind:'interrupted'}]){
+   const s={id:'resend-cap',header:{agentPreset:'roleplay'},events:[
+     event(0,'step/start',{turn:1,step:1},1000),
+     event(1,'assistant/attempt',{turn:1,step:1,stream:[
+       {type:'chunk',time:1090,chunk:{type:'usage',usage}},
+       {type:'chunk',time:1100,chunk:{type:'finish',reason:{kind:'max-tokens',maxTokens:20}}},
+     ]},1100),
+     event(2,'step/end',{turn:1,step:1},1150),
+     event(3,'turn/end',{turn:1,reason},1200),
+   ]}
+   const api=createTelemetry({table:new Table(),sessions:{get:()=>s,list:()=>[s]}})
+   try{
+     const shape=rows=>rows.map(row=>[row.status,row.completedAt,row.usage?.outputTokens])
+     const expected=[['truncated',1100,20]]
+     assert.deepEqual(shape(api.attemptsForStep(s.id,s.events,0)),expected)
+     await api.ingest(s)
+     assert.deepEqual(shape(api.calls(s.id)),expected)
+   }finally{api.dispose()}
+ }
+})
+
+test('a crash before the direct resend settles keeps its stream and no synthetic third call',async()=>{
+ const s={id:'resend-crash',header:{agentPreset:'roleplay'},events:[
+  event(0,'step/start',{turn:1,step:1}),
+  event(1,'assistant/attempt',{turn:1,step:1,stream:[
+   {type:'chunk',time:1100,chunk:{type:'finish',reason:{kind:'error',failure:{code:'TRANSPORT'}}}},
+  ]}),
+  event(2,'step/end',{turn:1,step:1},1100),
+  event(3,'turn/end',{turn:1,reason:{kind:'interrupted'}},1100),
+ ]}
+ const table=new Table(),api=createTelemetry({table,sessions:{get:()=>s,list:()=>[s]}})
+ try{
+  const actual={...foldSessionCalls(s)[0],status:'running',startedAt:1125,completedAt:null,durationMs:null,
+   source:{kind:'stream',sessionId:s.id,startSeq:1,purpose:null}}
+  await table.put('tavern_usage__title',{...actual,id:'title',source:{...actual.source,purpose:'session-title'}})
+  await table.put('tavern_usage__later',{...actual,id:'later',usage})
+  const read=()=>api.attemptsForStep(s.id,s.events,0,api.calls(s.id))
+  assert.deepEqual(read().map(row=>[row.source.kind,row.status,row.usage?.outputTokens??null]),
+   [['session-attempt','failed',null],['stream','interrupted',20]])
+  await api.ingest(s)
+  assert.equal(api.calls(s.id).length,3,'a separate title remains independent')
+  assert.equal(read()[1].id,'later')
+ }finally{api.dispose()}
+})
+
 test('a repaired retry keeps the provider receipt separate from its previous attempt and the title',async()=>{
  const s={id:'crashed-retry',header:{agentPreset:'roleplay'},events:[
   event(0,'step/start',{turn:1,step:1}),

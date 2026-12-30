@@ -27,7 +27,7 @@ const computerUse=['cua','cua_run_code']
 const backgroundJobs=['job_kill','job_list','job_output']
 // Preserve file import, writing, the skill loader and roleplay entries.
 const hostWorkTools=new Set([
-  'bash','pwsh','apply_patch','edit','glob','grep',
+  'bash','pwsh','apply_patch','edit','glob','grep','load_workspace_dependencies',
   ...backgroundJobs,'web_fetch','web_search',
   'interrupt_agent','list_agents','send_message','subagent','wait_agent',
 ])
@@ -104,8 +104,10 @@ export function registerRoleplayLoop({
     }
     return config
   })
-  ctx.on('agent/request-error',async(payload,next)=>{
-    const {agent,turn,step,signal,failure,retryPolicy}=payload
+  ctx.on('agent/request-finish',async(payload,next)=>{
+    const {agent,turn,step,signal,reason,retryPolicy}=payload
+    if(reason.kind!=='error'&&reason.kind!=='aborted')return next()
+    const {failure}=reason
     if(failure.code!==INVALID_TOOL_ARGUMENTS_CODE||retryPolicy?.mode!=='normal'||!retryPolicy.maxRetries
       ||retryPolicy.retryableCodes.includes(failure.code))return next()
     const request=requestSignals.get(agent.session),binding=inputBinding?.(agent)
@@ -157,12 +159,14 @@ export function registerRoleplayLoop({
     for(let i=events.length-1;i>=0;i--)if(events[i]?.type==='turn/start')return events[i]?.data?.turn
     return undefined
   }
-  const residentContext=(session:HostSession)=>{
+  const residentContext=(session:HostSession)=>(publishedAuthor:boolean)=>{
     const cached=authorPrompts.get(session),turn=currentTurn(session)
     if(turn===undefined||!cached||cached.turn!==turn)return []
     // A maintenance reference names current author text that the model has
     // already seen in this turn. The sent sections own the latter fact.
-    const author=cached.sections.length&&authorContext?authorContext(session).parts.filter(part=>
+    // Schema jobs already carry the rendered author material. A passive read
+    // cannot reconstruct it and would reject dynamic supplemental lore.
+    const author=!publishedAuthor&&cached.sections.length&&authorContext?authorContext(session).parts.filter(part=>
       cached.sections.some(section=>section.name===part.section&&section.text.includes(part.renderedText))):[]
     // General string substitution is limited to the latest turn. A status
     // rebuild resolves older canonical replies separately by their exact seq.
@@ -342,7 +346,7 @@ export function registerRoleplayLoop({
       return '当前维护只允许继续其实际绑定的导入来源。'
   }),'roleplay: maintenance tool boundary')
   const taskOptions = (session:HostSession,afterStoryTurn?:number) => ({
-    sessionId:session.id,resident:()=>residentContext(session),
+    sessionId:session.id,resident:residentContext(session),
     previousWorldbook:afterStoryTurn===undefined?undefined:()=>previousWorldbook?.(session),
     statusStory:afterStoryTurn===undefined?undefined:(seqs:readonly number[])=>statusStory?.(session,afterStoryTurn,seqs),
     directorNotes:afterStoryTurn===undefined?undefined:()=>storyEntryReader?.directorNotesForTurn(session,afterStoryTurn),
@@ -433,7 +437,7 @@ export function registerRoleplayLoop({
         if(workflowTasks?.length) {
           assertInput()
           return {...decision,messages:inlineTaskMessages(session,'management',workflowTasks,
-            {resident:()=>residentContext(session)})}
+            {resident:residentContext(session)})}
         }
         if(first&&nominated.length&&(workflowWake||retired&&nominated.some(task=>task.id===retired))) {
           assertInput()
@@ -441,7 +445,7 @@ export function registerRoleplayLoop({
           // this claim. Other inbox items keep their own running turns.
           const remaining=nominated.map(liveTask).filter(job=>job!==undefined)
           if(remaining.length)return {...decision,messages:inlineTaskMessages(session,'management',remaining,
-            {force:true,resident:()=>residentContext(session)})}
+            {force:true,resident:residentContext(session)})}
           input.completeWithoutRequest(inputStep)
           return {...decision,messages:[]}
         }
@@ -530,7 +534,7 @@ export function registerRoleplayLoop({
     catch(error){
       if(isInlinePending(error) && !programmaticOpening) {
         if (input && inputStep) await input.prepare(inputStep)
-        return {kind:'enter',messages:inlineTaskMessages(session,'management',tavernTasks.pending(session),{resident:()=>residentContext(session)})}
+        return {kind:'enter',messages:inlineTaskMessages(session,'management',tavernTasks.pending(session),{resident:residentContext(session)})}
       }
       throw error
     }
@@ -637,7 +641,7 @@ export function registerRoleplayLoop({
       st.lastPreparedTurn=-1
       if(isInlinePending(error) && !programmaticOpening) {
         if (input && inputStep) await input.prepare(inputStep)
-        return {kind:'enter',messages:inlineTaskMessages(session,'prepare',tavernTasks.pending(session),{resident:()=>residentContext(session)})}
+        return {kind:'enter',messages:inlineTaskMessages(session,'prepare',tavernTasks.pending(session),{resident:residentContext(session)})}
       }
       if(error instanceof StoryMemoryPreparationError&&payload.step===1&&inputStep?.kind==='story'){
         ctx.logger?.warn?.('roleplay: memory preparation interrupted: '+error.message)

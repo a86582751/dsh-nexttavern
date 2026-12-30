@@ -202,6 +202,7 @@ export function createConversationCatalog({read,write}: {
   }
   return {
     snapshot:()=>copy(state),rootOf,settingsScopeOf,forkOperationsForSubjects,
+    ownsSession:(sessionId:string)=>Object.hasOwn(state.conversations,sessionId)||Object.hasOwn(state.worldlines,sessionId),
     ownsReservation(childSessionId:string,sourceSessionId:string,operationId:string):boolean|undefined {
       const member=state.worldlines[childSessionId]
       if(!member)return undefined

@@ -88,6 +88,7 @@ export interface TavernActualSchemaPromptScopesV1 {
   /** Main captures the actual native helper Source alongside this Native
    * scope frame. These readonly facts do not themselves inject any content. */
   readonly authorBrowserV3?:AuthorBrowserPreparationFactsV3
+  requireStoryRuntime?():Promise<void>
   ordinaryMessageView?():AuthorMessageViewV1
 }
 export interface TavernActualSchemaPromptScopesV2 extends Omit<TavernActualSchemaPromptScopesV1,'data'> {

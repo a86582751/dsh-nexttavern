@@ -79,7 +79,7 @@ const archivedRecordUpdater = (table) => async (key, change) => {
 // The public host entry is projected to lib/index.js; its cold readers live
 // with the same canonical Core modules used by the mounted Roleplay service.
 const archiveCoreUrl = new URL(import.meta.url.endsWith('/lib/index.js') ? './core/' : './', import.meta.url);
-function registerArchivedConversationPurge(ctx, catalog, ready) {
+function registerArchivedConversationPurge(ctx, catalog, ready, sideChatSessionIds) {
     ctx.inject?.(['workspaceRegistry', 'sessionPersistence', 'storage', 'storageDomain'], scope => {
         const registry = scope.get?.('workspaceRegistry'), persistence = scope.get?.('sessionPersistence'), storage = scope.get?.('storage'), storageDomain = scope.get?.('storageDomain');
         async function readRoleplay(work) {
@@ -250,6 +250,15 @@ function registerArchivedConversationPurge(ctx, catalog, ready) {
             return next();
         });
         scope.provide?.('tavernArchivePurge', { assertAvailable: service.assertAvailable, withForkSource: service.withForkSource,
+            // Workspace removal only owns Native directories. Reject the reservation
+            // before it can separate a Tavern story from its branches and side data.
+            async assertNativeDeletionAllowed(id) {
+                await ready;
+                if (sideChatSessionIds.has(id) || catalog.ownsSession(id) || catalog.pendingPurgeFor(id)
+                    || await readRoleplay(async (_domain, read) => await read(keyOf(id, 'meta')) !== undefined)) {
+                    throw Error('请先归档酒馆会话，再从已归档会话中永久删除整段对话。');
+                }
+            },
             async purge(id) { await ready; return service.purge(id); } });
         const resumePending = () => ready.then(async () => {
             for (const intent of catalog.pendingPurges())
@@ -445,7 +454,7 @@ export function apply(ctx) {
     // Retain rejection for request-time 503 without an unhandled startup error.
     void ready.catch(() => ctx.logger?.warn?.('roleplay: worldline catalog migration failed; original records retained'));
     ctx.provide?.('tavernConversations', { ...catalog, ready });
-    registerArchivedConversationPurge(ctx, catalog, ready);
+    registerArchivedConversationPurge(ctx, catalog, ready, sideChatSessionIds);
     ctx.effect(() => ctx.connection.fetch.register({ requestBody: 'buffered', path: '/api/roleplay/conversations', methods: ['GET'], fetch: async () => {
             try {
                 await ready;

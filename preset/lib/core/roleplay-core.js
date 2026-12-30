@@ -353,6 +353,9 @@ export async function apply(ctx, config = {}) {
                 return null;
             const event = sessionHistoryCut(agent.session).at(body.seq);
             return projectStoryEvent(agent.session, event);
+        }, turn => {
+            const cut = sessionHistoryCut(agent.session);
+            return withCanonicalCursor(agent.session, cut, turn, cut.length, cursor => cursor.latestSavedCard(turn));
         }));
         return binding;
     }
@@ -5373,6 +5376,21 @@ export async function apply(ctx, config = {}) {
         catalog: authorWorldbookCatalog, bindings: authorWorldbookBindings,
         resolveSessionScope: resolveWorldbookManagementScope,
         withSourceLock: (id, work) => withImportLock(id, 'worldbook-library', work) });
+    function priorOpeningInHistory(session, committingTurn) {
+        const prelude = provenImportPreludeAssistants(session, activeOpeningSource(T.branch, session.id));
+        const internal = internalTaskSeqs(session);
+        return surfaceEvents(session).some(event => event.type === 'assistant/message'
+            && (committingTurn === undefined || event.data?.turn !== committingTurn)
+            && !internal.has(event.seq) && !prelude.has(event.seq)
+            && textOf(event.data?.message?.content).trim())
+            || eventsOf(session).some(event => {
+                if (event.type !== 'assistant/message')
+                    return false;
+                const source = event.data?.message?.source;
+                return source?.kind === 'programmatic' && source.producer === 'dsh-nexttavern'
+                    && typeof source.origin === 'string' && source.origin.startsWith('card-opening:');
+            });
+    }
     registerOpeningRoutes({ ctx, resolveRoleplaySession: async (id) => {
             const session = await resolveRoleplaySession(id);
             // Opening basis needs a ready branch, but general branch resolution must
@@ -5393,20 +5411,7 @@ export async function apply(ctx, config = {}) {
                 : undefined;
             return job?.openingRequested === true;
         },
-        priorOpeningInHistory: session => {
-            const prelude = provenImportPreludeAssistants(session, activeOpeningSource(T.branch, session.id));
-            const internal = internalTaskSeqs(session);
-            return surfaceEvents(session).some(event => event.type === 'assistant/message'
-                && !internal.has(event.seq) && !prelude.has(event.seq)
-                && textOf(event.data?.message?.content).trim())
-                || eventsOf(session).some(event => {
-                    if (event.type !== 'assistant/message')
-                        return false;
-                    const source = event.data?.message?.source;
-                    return source?.kind === 'programmatic' && source.producer === 'dsh-nexttavern'
-                        && typeof source.origin === 'string' && source.origin.startsWith('card-opening:');
-                });
-        },
+        priorOpeningInHistory,
         canCommit: async (sessionId) => {
             const found = await ctx.sessionController.resolveAgent(sessionId);
             const owned = ctx.get('agentLoop')?.getInputAdmissionAgent(found?.agent);
@@ -5428,6 +5433,13 @@ export async function apply(ctx, config = {}) {
             const resource = await library.archive({ name: resourceName(document.data.name, '.json'),
                 type: 'application/json', bytes: Buffer.from(JSON.stringify(document, null, 2) + '\n', 'utf8'),
                 source: { sessionId: session.id, kind: 'native-card-authoring' } });
+            // A played session cannot acquire another opening or borrow the old
+            // numerical root. Keep its active card and the new portable document.
+            if (priorOpeningInHistory(session, storyEntryReader.currentTurn(session))) {
+                return { ok: true, status: 'saved', activated: false, originalSourceKind: 'authored-document',
+                    resourceId: resource.id, name: resource.name,
+                    message: '成稿已存入资源库，当前故事保留。请在同一工作区新建会话，到酒馆管理的资源库中载入这张卡。' };
+            }
             const job = await beginCardWorkflow(session, 'card-import', library.metadata(resource.id).path, exec.agent, undefined, undefined, 'original', { schemaVersion: 1, kind: 'native-authoring' });
             await resumeCardWorkflows(session, exec.agent, exec.signal);
             const completed = T.branch.get(cardWorkflowKey(job.id));
@@ -5436,7 +5448,7 @@ export async function apply(ctx, config = {}) {
             const result = completed.result;
             const imported = T.branch.get(importRecordKey(session.id, result.importId));
             return { ok: true, ...importSummary(imported), jobId: job.id, resourceId: resource.id, format: 'nexttavern_card',
-                message: '当前原生设定已保存。请在开场面板选择开场，或继续当前故事。' };
+                message: '当前原生设定已保存。请在开场面板选择开场。' };
         },
     });
     registerSessionTools({ ctx, T, simpleTool, sessionOf });

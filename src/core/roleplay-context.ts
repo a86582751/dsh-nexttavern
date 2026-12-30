@@ -8,7 +8,7 @@ import type { TaskBlock, TaskEvent, TaskMessage, TaskContextSession } from './ta
 import { projectStoryEvent, messageViewGeneration, type MessageViewSession, type StorySurfaceOp } from './roleplay-message-view.js'
 import {sessionEvents,nativeSessionClassification} from './session-history.js'
 import type {SessionClassificationData} from './session-history.js'
-import {branchScope} from '../memory/memory-provenance.js'
+import {branchScope,createAdaptationActivityCursor} from '../memory/memory-provenance.js'
 
 export interface ContextMessage extends TaskMessage {
   role?: string
@@ -210,11 +210,13 @@ export function readRoleplayActivity(session: ContextSession,preparation: Contex
   let phase: ContextEvent | undefined
   let step: ContextEvent | undefined
   let proof: ContextEvent | undefined
+  let authored=false
   for (let index = events.length - 1; startIndex >= 0 && index > startIndex; index--) {
     const event = events[index]!
     const type = event.type
     if (!end && type === 'turn/end' && event.data?.turn === turn) end = event
     if (!step && type === 'step/start') step = event
+    if((type==='tool/call'||type==='tool/ptc-dispatch')&&event.data?.name==='rp_commit_card')authored=true
     if (type === 'user/message') {
       const source = event.data?.source
       if (!phase && source?.kind === 'roleplay-tasks' && source.form === 'phase') phase = event
@@ -261,8 +263,21 @@ export function readRoleplayActivity(session: ContextSession,preparation: Contex
   const providerRoleRejection=error?.code==='REQUEST_MATERIAL_ROLE_POSITION_REJECTED'
     ?{code:error.code,reason:error.message?.slice(0,400)??null}:undefined
   const startedAt=timestamp(start?.time)
+  let savedCard:ReturnType<typeof createAdaptationActivityCursor>['savedCard']
+  if(authored&&reason?.kind==='completed'&&turn!==null){
+    const live=canonicalPointReaders.get(session)?.savedCard
+    if(live)savedCard=live(turn)
+    else{
+      // An unloaded Agent has no live task cursor. Replay just the last
+      // management turn in event order, including any failed first attempt.
+      const cursor=createAdaptationActivityCursor()
+      for(let i=startIndex;i<events.length;i++)cursor.advance(events[i]!)
+      savedCard=cursor.savedCard
+    }
+  }
   return {schemaVersion:1,sessionId:session.id,turn,turnStartSeq:start?.seq??null,running,stage,
     ending:reason?.kind??null,startedAt,
+    ...(savedCard?{savedCard:{resourceId:savedCard.resourceId,name:savedCard.name}}:{}),
     ...(error&&!step?{failedBeforeStep:true}:{}),
     ...(refused&&!step?{inputRefusedBeforeStep:true}:{}),
     ...(refused&&step?{inputRefusedAfterStep:true}:{}),
@@ -434,11 +449,13 @@ const canonicalAssistantCache = new WeakMap<ContextSession, {
   raw: readonly ContextEvent[]; rawLength: number; rawLast: ContextEvent | undefined
   surfaceKey: string; generation: number; byTurn: Map<number, ContextEvent>
 }>()
-const canonicalPointReaders=new WeakMap<ContextSession,{read(turn:number):ContextEvent|null}>()
+type SavedCardReader=(turn:number)=>ReturnType<typeof createAdaptationActivityCursor>['savedCard']
+const canonicalPointReaders=new WeakMap<ContextSession,{read(turn:number):ContextEvent|null;savedCard?:SavedCardReader}>()
 /** The live Core owns Native history and its projection definitions. Generic
  * Context views retain their raw reader; this binding supplies only DATA. */
-export function bindCanonicalAssistantPointReader(session:ContextSession,read:(turn:number)=>ContextEvent|null):()=>void {
-  const binding={read}
+export function bindCanonicalAssistantPointReader(session:ContextSession,read:(turn:number)=>ContextEvent|null,
+  savedCard?:SavedCardReader):()=>void {
+  const binding={read,savedCard}
   canonicalPointReaders.set(session,binding)
   // A retiring Core/Agent must not remove a newer binding on the same object.
   return ()=>{if(canonicalPointReaders.get(session)===binding)canonicalPointReaders.delete(session)}

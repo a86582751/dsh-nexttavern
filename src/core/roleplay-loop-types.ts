@@ -11,8 +11,8 @@ import type {RoleplayInputBinding,InputPreparationCurrency} from './roleplay-inp
 import type {PhaseABranchRowFactsWriterV1} from './roleplay-phase-a-row-facts.js'
 import type {ForkLookup} from './roleplay-worldline-types.js'
 import type {TaskSubmissionBindings} from './roleplay-task-tools-types.js'
-import type {GenerateOptions,LlmFailure,ResolvedRetryPolicy,StreamChunk} from 'dsh-nexttavern-native-llm'
-import type {RequestErrorAction} from '@deepseek-ai/dsh-agent'
+import type {GenerateOptions,FinishReason,ResolvedRetryPolicy,StreamChunk} from 'dsh-nexttavern-native-llm'
+import type {RequestFinishAction} from '@deepseek-ai/dsh-agent'
 import type {ObjectJsonSchema,ToolDefinition} from '@deepseek-ai/dsh-tools'
 import type {SessionMessageProjection} from 'dsh-nexttavern-native-session/surface'
 
@@ -72,8 +72,8 @@ export interface LoopPtcRuntime { readonly language: string }
 export interface LoopContext {
   on(name:'llm/stream',hook:(options:GenerateOptions,next:()=>AsyncIterable<StreamChunk>)=>AsyncIterable<StreamChunk>,options:{global:boolean}):unknown
   on(name:'agent/request',hook:(payload:{agent:LoopAgent;turn:number;step:number;signal:AbortSignal},next:()=>Promise<unknown>)=>Promise<unknown>):unknown
-  on(name:'agent/request-error',hook:(payload:{agent:LoopAgent;turn:number;step:number;signal:AbortSignal;
-    failure:LlmFailure;retryPolicy:ResolvedRetryPolicy|undefined},next:()=>Promise<RequestErrorAction>)=>Promise<RequestErrorAction>,
+  on(name:'agent/request-finish',hook:(payload:{agent:LoopAgent;turn:number;step:number;signal:AbortSignal;
+    reason:FinishReason;retryPolicy:ResolvedRetryPolicy|undefined},next:()=>Promise<RequestFinishAction>)=>Promise<RequestFinishAction>,
     options:{prepend:true}):unknown
   on(name:'agent/assistant-stream',hook:(payload:{agent:LoopAgent;frame:LoopAssistantStreamFrame})=>void,options:{global:true}):unknown
   on(name:'nexttavern/request-first-output',hook:(payload:{agent:LoopAgent;attemptId:string})=>void,options:{global:true}):unknown

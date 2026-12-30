@@ -14,7 +14,7 @@ import {
     publicTelemetryError,
 } from './tavern-telemetry-normalize.js';
 import {
-    createSessionCallFold, foldSessionCalls, isTelemetryBoundary, matchesAttempt, settleStream, telemetryInputKind,
+    createSessionCallFold, foldSessionCalls, isCallBoundary, isTelemetryBoundary, matchesAttempt, settleStream, telemetryInputKind,
 } from './tavern-telemetry-fold.js';
 import { createTelemetryIngest, TELEMETRY_USAGE_PREFIX as PREFIX,
     TELEMETRY_LOG_PREFIX as LOG, TELEMETRY_META_PREFIX as META } from './tavern-telemetry-ingest.js';
@@ -609,7 +609,7 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
             yield* next();
             return;
         }
-        const boundary = recent ? recent.boundary : events(s).findLast(e => e.type === 'step/start' || e.type === 'llm/retry-started');
+        const boundary = recent ? recent.boundary : events(s).findLast(isCallBoundary);
         const startedAt = Date.now(), id = randomUUID();
         // A Native player input records its Main phase itself. Job ownership
         // published while this process is live is already in the Domain feed.
@@ -822,8 +822,10 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
         // entire profile again. A warm index can look up just those starts.
         const at=history&&!incremental.streamsReady?undefined:incremental.streamsAt;
         const local=new Map<number,ObservedCall[]>();
+        const pending=fold.pendingResend;
         if(!at) {
             for(const call of fold.calls)local.set(call.source.startSeq!,[]);
+            if(pending)local.set(pending.seq,[]);
             for(const row of history??sessionStreamsOf(id))
                 if(row.sessionId===id&&row.source?.kind==='stream')local.get(row.source.startSeq!)?.push(row);
         }
@@ -842,6 +844,13 @@ export function createTelemetry({ table, sessions, query, jobs: readJobs = () =>
             // Even a matching terminal status can precede the step end or
             // the final usage sample. Use the ledger's settlement without writing it.
             else attempts.push(observedCall(settleStream(actual,call)));
+        }
+        // The process may stop after dispatch but before a second Assistant
+        // settlement. Only a real stream can establish that extra request.
+        if(pending){
+            const rows=at?at(id,pending.seq):local.get(pending.seq)!;
+            const actual=rows.find(row=>row.ownerSessionId===id&&!row.source.purpose&&row.startedAt>=pending.time);
+            if(actual)attempts.push(observedCall(actual));
         }
         return attempts;
     }

@@ -23,6 +23,11 @@ export function telemetryInputKind(source) {
         return 'narrative';
     return source.jobKind ?? (source.stage === 'story' ? 'narrative' : source.stage ?? 'narrative');
 }
+/** An observed stream after a compact settlement can be a direct resend.
+ * A provider retry publishes its own, later boundary before dispatch. */
+export function isCallBoundary(event) {
+    return event?.type === 'step/start' || event?.type === 'llm/retry-started' || event?.type === 'assistant/attempt';
+}
 /** Explicit-purpose calls (titles, background work) have their own charge.
  * A Native attempt selects the first unlabelled stream in its time window. */
 export function matchesAttempt(stream, attempt) {
@@ -67,6 +72,7 @@ export function createSessionCallFold(session) {
     };
     let current = null, route = {}, phase = 'narrative';
     let unpublished;
+    let settled;
     let taskPhase;
     let unbound;
     let programmaticCopy = false;
@@ -100,7 +106,7 @@ export function createSessionCallFold(session) {
             add({ schemaVersion: 1, id: hash([session.id, 'compaction', d.compactionId ?? e.seq]), sessionId: session.id, ownerSessionId: session.id, kind: 'compaction', provider: d.provider ?? null, model: d.model ?? null, status: 'completed', startedAt: e.time, completedAt: e.time, durationMs: null, firstTokenMs: null, usage: usageOf(d.usage), source: { kind: 'compaction-summary', sessionId: session.id, startSeq: e.seq, evidenceSeq: e.seq } });
         if (e.type === 'request/header') {
             route = d.header?.config ?? route;
-            if (current) {
+            if (current && !settled) {
                 current.provider = route.provider ?? null;
                 current.model = route.model ?? null;
             }
@@ -112,17 +118,23 @@ export function createSessionCallFold(session) {
             if (current?.status === 'running')
                 current.kind = phase;
         }
-        if (e.type === 'step/start' || e.type === 'llm/retry-started') {
+        // request-finish may resend within this step without llm/retry-started.
+        // Only the next durable settlement proves a second Native attempt.
+        const resend = settled && current && (e.type === 'assistant/attempt' || e.type === 'assistant/message') ? settled : undefined;
+        if (e.type === 'step/start' || e.type === 'llm/retry-started' || resend) {
             if (programmaticCopy)
                 return;
+            const startSeq = resend?.seq ?? e.seq, startedAt = resend?.time ?? e.time;
+            settled = undefined;
             unbound = undefined;
             unpublished = undefined;
             if (current?.status === 'running')
-                finish(e.time, 'unknown');
-            current = { schemaVersion: 1, id: hash([session.id, e.seq]), sessionId: session.id, ownerSessionId: session.id,
-                provider: route.provider ?? null, model: route.model ?? null, kind: phase, status: 'running', startedAt: e.time, completedAt: null, durationMs: null, firstTokenMs: null, usage: null,
-                source: { kind: 'session-attempt', sessionId: session.id, startSeq: e.seq, turn: d.turn, step: d.step, evidenceSeq: e.seq } };
-            if (e.seq >= seed)
+                finish(startedAt, resend?.status ?? 'unknown');
+            current = { schemaVersion: 1, id: hash([session.id, startSeq]), sessionId: session.id, ownerSessionId: session.id,
+                provider: route.provider ?? null, model: route.model ?? null, kind: phase, status: 'running', startedAt,
+                completedAt: null, durationMs: null, firstTokenMs: null, usage: null,
+                source: { kind: 'session-attempt', sessionId: session.id, startSeq, turn: d.turn, step: d.step, evidenceSeq: e.seq } };
+            if (startSeq >= seed)
                 add(current);
         }
         if (e.type === 'user/message' && d.source?.kind === 'roleplay-tasks'
@@ -138,12 +150,18 @@ export function createSessionCallFold(session) {
             }
             catch { }
         }
-        // RC5 closes the step before reporting an uncommitted result. A
+        // Native closes the step before reporting an uncommitted result. A
         // cancelled author transform can leave a paid stream with no compact
         // attempt at all. Only the last unresolved step can receive that error.
         if (e.type === 'turn/end') {
             if (unpublished && unpublished.source.turn === d.turn) {
-                if (d.reason?.kind === 'error' || d.reason?.kind === 'aborted')
+                if (settled?.status === 'completed') {
+                    // A local Story rejection overrides an otherwise paid provider stop.
+                    current = unpublished;
+                    if (d.reason?.error?.code !== 'STORY_REASONING_ONLY')
+                        finish(settled.time, settled.status);
+                }
+                else if (d.reason?.kind === 'error' || d.reason?.kind === 'aborted')
                     current = unpublished;
                 else if (d.reason?.kind === 'interrupted' && unpublished.completedAt === e.time) {
                     // Native repair closes the open step and turn at the last saved
@@ -201,10 +219,16 @@ export function createSessionCallFold(session) {
             if (d.chunk?.type === 'finish')
                 finish(e.time, outcome(d.chunk.reason), ['error', 'aborted'].includes(d.chunk.reason?.kind) ? reasonText(d.chunk.reason) : null);
         }
-        // RC5 stores a failed call's final sample inside the compact attempt.
-        // Read it before llm/retry closes this charge. Never infer usage from the retry.
-        if (e.type === 'assistant/attempt' && !current.usage && d.stream) {
-            current.usage = usageOf(lastAssistantStreamChunk(d.stream, 'usage')?.usage);
+        if (e.type === 'assistant/attempt') {
+            if (!current.usage && d.stream)
+                current.usage = usageOf(lastAssistantStreamChunk(d.stream, 'usage')?.usage);
+            const last = d.stream?.at(-1);
+            const reason = last?.type === 'chunk' && last.chunk.type === 'finish' ? last.chunk.reason : undefined;
+            settled = { seq: e.seq, time: e.time, status: reason ? outcome(reason) : 'unknown' };
+            // A stop can still be rejected locally at turn/end. A recorded
+            // failure, however, survives a crash during the following resend.
+            if (reason?.kind === 'error' || reason?.kind === 'aborted')
+                finish(e.time, settled.status, reasonText(reason));
         }
         if (e.type === 'assistant/message') {
             if (d.usage)
@@ -221,12 +245,20 @@ export function createSessionCallFold(session) {
             const status = d.interrupted || capped ? 'truncated' : 'completed';
             finish(e.time, ['failed', 'cancelled', 'truncated'].includes(current.status) ? current.status : status);
         }
-        if (e.type === 'llm/retry')
+        if (e.type === 'llm/retry') {
+            settled = undefined;
             finish(e.time, 'failed', reasonText(d.failure));
+        }
         if (e.type === 'step/end') {
             if (current.status === 'running') {
-                finish(e.time, 'unknown');
-                unpublished = current;
+                // Compaction can fail or be cancelled before it resends a capped
+                // request. That does not change the completed provider charge.
+                if (settled?.status === 'truncated')
+                    finish(settled.time, settled.status);
+                else {
+                    finish(e.time, 'unknown');
+                    unpublished = current;
+                }
             }
             current = null;
             return;
@@ -238,5 +270,6 @@ export function createSessionCallFold(session) {
             current = null;
         }
     }
-    return { calls: out, changed, advance, get awaitingTurnEnd() { return unpublished !== undefined; } };
+    return { calls: out, changed, advance, get awaitingTurnEnd() { return unpublished !== undefined; },
+        get pendingResend() { return settled; } };
 }
