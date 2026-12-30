@@ -7,14 +7,13 @@ installing NextTavern alone does not enable it.
 
 Read the [phone and computer public-access guide](https://github.com/a86582751/dsh-nexttavern/blob/main/PUBLIC-ACCESS.md)
 for installation, environment configuration, Cloudflare setup, verification
-and rollback. The current `package.json` peer contract is Cordis `^4.2.1`,
-`@deepseek-ai/dsh-host-webserver >=0.3.0-rc.5` and
-`@deepseek-ai/dsh-client-connection >=0.3.0-rc.5`. Its Node engine is
-`^24.22.3 || >=26.13.1`, and the DSH engine is `>=0.3.0-rc.5`. The internal
-package version remains `0.1.0-alpha.3.2`; it does not describe the current Host
-peer range. Select a matching release combination rather than bypassing peer
-dependencies. Distribution is through GitHub Release archives; `private: true`
-prevents accidental npm publication.
+and rollback. The current development adapter requires Cordis `^4.3.0`,
+`@deepseek-ai/dsh-host-webserver >=0.4.0-rc.2` and
+`@deepseek-ai/dsh-client-connection >=0.4.0-rc.2`. The Node engine is
+`^24.22.3 || >=26.13.1` and the DSH engine is `>=0.4.0-rc.2`. The internal
+package version remains `0.1.0-alpha.3.2`. Match the adapter to the Host
+using the peer ranges in the chosen archive. Distribution is through GitHub
+Release archives. The private flag prevents accidental npm publication.
 
 The host remains bound to `127.0.0.1`. Forward the original public Host and Origin
 through the tunnel. Configure all four variables in `access.env.example` with
@@ -33,10 +32,11 @@ tools and files. It does not provide account or filesystem isolation between
 players. Run separate OS users, instances and data directories for independent
 players. Access login is not a sandbox.
 
-Run `npm ci --ignore-scripts --no-audit --no-fund` then `npm test` to check the
-adapter against local synthetic RSA/JWT fixtures. Tests never contact Cloudflare
-or model providers. Real edge login and mobile background behavior depend on
-your own deployment and device; follow the guide's acceptance checklist.
+In the source checkout, open the adapter directory and run
+`npm ci --ignore-scripts --no-audit --no-fund`, then `npm test`. The tests
+use local synthetic RSA/JWT fixtures. Real edge login and mobile background
+behavior require verification against your deployment and device. The
+installation archive includes the compiled adapter and configuration examples.
 
 The maintenance source is `src/index.ts`; `lib/index.js` is generated and is the
 installed entry (`package.json` main is `lib/index.js`). In the maintenance

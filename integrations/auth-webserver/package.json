@@ -3,7 +3,7 @@
   "version": "0.1.0-alpha.3.2",
   "private": true,
   "license": "GPL-3.0-only",
-  "description": "Opt-in Cloudflare Access JWT origin authentication for DeepSeek Harness alpha.3.",
+  "description": "Opt-in Cloudflare Access JWT origin authentication for DeepSeek Harness.",
   "repository": "https://github.com/a86582751/dsh-nexttavern",
   "type": "module",
   "main": "lib/index.js",
@@ -30,17 +30,17 @@
     "jsonwebtoken": "9.0.3"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.2.1",
-    "@deepseek-ai/dsh-host-webserver": ">=0.3.0-rc.5",
-    "@deepseek-ai/dsh-client-connection": ">=0.3.0-rc.5"
+    "@deepseek-ai/cordis": "^4.3.0",
+    "@deepseek-ai/dsh-host-webserver": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-client-connection": ">=0.4.0-rc.2"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-host-webserver": "0.3.0-rc.5",
+    "@deepseek-ai/dsh-host-webserver": "0.4.0-rc.2",
     "jose": "6.3.1",
     "@types/jsonwebtoken": "9.0.10"
   },
   "engines": {
     "node": "^24.22.3 || >=26.13.1",
-    "dsh": ">=0.3.0-rc.5"
+    "dsh": ">=0.4.0-rc.2"
   }
 }

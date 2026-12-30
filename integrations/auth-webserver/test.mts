@@ -37,8 +37,8 @@ function fixture(cold=false):Fixture {
   const context={
     reflect:{provide(){}},
     logger:{warn(){}},
-    on(name:string,handler:(...args:any[])=>unknown,options?:boolean) {
-      hooks.set(name,{handler,prepend:options===true})
+    on(name:string,handler:(...args:any[])=>unknown,options?:{prepend?:boolean}) {
+      hooks.set(name,{handler,prepend:options?.prepend===true})
       return () => true
     },
     effect(execute:()=>unknown,label:string) {

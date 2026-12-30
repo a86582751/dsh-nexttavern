@@ -27,9 +27,9 @@
     "@firecrawl/anydoc": "0.2.5"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.2.1",
-    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.5",
-    "@deepseek-ai/dsh-fs": ">=0.3.0-rc.5",
-    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.5"
+    "@deepseek-ai/cordis": "^4.3.0",
+    "@deepseek-ai/dsh-tools": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-fs": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-agent": ">=0.4.0-rc.2"
   }
 }

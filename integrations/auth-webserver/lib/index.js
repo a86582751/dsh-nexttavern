@@ -149,7 +149,7 @@ export default class AuthWebServer extends WebServer {
             if (response.destroyed || response.writableEnded)
                 return;
             await next();
-        }, true);
+        }, { prepend: true });
         ctx.on('webserver/upgrade', async (request, socket, _head, _peer, next) => {
             const result = await this.authorizeRequest(request.headers, 'wait');
             if (!result.ok) {
@@ -163,7 +163,7 @@ export default class AuthWebServer extends WebServer {
             if (socket.destroyed)
                 return;
             await next();
-        }, true);
+        }, { prepend: true });
     }
     async [Service.init]() {
         // The first WebSocket handshake cannot wait inside synchronous admission.
