@@ -67,7 +67,7 @@ function mapPromptStrings(value: unknown, visit: (text: string) => unknown, sche
     return value;
 }
 type ResidentParts = readonly {name:string;text:string}[]
-type ResidentInput = ResidentParts | (() => ResidentParts)
+type ResidentInput = ResidentParts | ((publishedAuthor:boolean) => ResidentParts)
 
 type ResidentNotes = () => readonly ContextEvent[] | undefined;
 type ResidentNumericalSnapshot = () => string | undefined;
@@ -166,13 +166,17 @@ export function maintenanceTaskInputs(jobs:readonly PromptJob[],resident:Residen
 function renderTaskInputs(jobs:readonly PromptJob[],prompts:readonly (MaintenancePromptContext|null)[],
     resident:ResidentInput,schemaIndex=-1,previousWorldbook?:PreviousWorldbook) {
     const counts=new Map<string,number>();
-    for(const prompt of prompts)if(prompt)countPromptStrings(prompt.context,counts);
+    let publishedAuthor=false;
+    for(const prompt of prompts)if(prompt){
+        if(prompt.domain==='schema-maintenance')publishedAuthor=true;
+        countPromptStrings(prompt.context,counts);
+    }
     const references = new Map<string, unknown>(), sharedContext: {
         id: string;
         text: string;
     }[] = [];
     let parts: ResidentParts = [];
-    if (counts.size) parts = typeof resident === 'function' ? resident() : resident;
+    if (counts.size) parts = typeof resident === 'function' ? resident(publishedAuthor) : resident;
     for (const [text, count] of counts) {
         const present = parts.find(part => part.text.includes(text));
         if (present)
@@ -640,6 +644,8 @@ export function createTaskActivityCursor() {
         workflows: {
             get authoringThisTurn() {return adaptation.authoringThisTurn},
             get adapting() {return adaptation.active},
+            get savedCard() {return adaptation.savedCard},
+            get presentedDecision() {return adaptation.presentedDecision},
             adaptingAt: (turn: number) => adaptation.turns.has(turn),
         },
         effectiveTurn(event: TaskEvent): TaskProjectionTurn {return event.data?.turn ?? turns.get(event.seq)},
@@ -680,6 +686,11 @@ export function createTaskHistoryClassification(eventAt:(seq:number)=>TaskEvent|
     return {
         workflows:activity.workflows,
         currentTurnIsManagementOnly:(turn:number)=>!storyCommitted&&activity.isManagementTurn(turn),
+        canSettleWithoutStory(turn:number,answered:boolean) {
+            if(storyCommitted)return false
+            const {presentedDecision,savedCard}=activity.workflows
+            return presentedDecision===turn||activity.isManagementTurn(turn)&&(answered||savedCard?.turn===turn)
+        },
         committed:(seq:number)=>story.story.has(seq),
         effective:(event:TaskEvent)=>activity.effectiveTurn(event),
         internal:(event:TaskEvent)=>activity.isInternal(event,bySeq.get(event.seq)?.cursor.prose.has(event.seq)??false),

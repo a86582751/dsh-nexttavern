@@ -142,17 +142,49 @@ export interface AdaptationActivityEvent {
   type:string
   data?:{turn?:unknown;name?:unknown;id?:unknown;callId?:unknown;message?:unknown;subCallId?:unknown;content?:unknown;isError?:unknown}
 }
-export function createAdaptationActivityCursor(onHandoff?:(mode:'authoring'|'roleplay')=>void) {
+/** Read only a matched tool result. A PTC dispatch carries its own result. */
+export function adaptationProof(event:AdaptationActivityEvent):Record<string,unknown>|undefined {
+  const data=event.data
+  const proof=adaptationToolResult(event.type==='tool/ptc-dispatch'
+    ?{source:{callId:data?.subCallId},content:data?.content,isError:data?.isError}:data?.message)
+  if(!proof||proof.failed)return
+  try{
+    const value:unknown=JSON.parse(proof.text)
+    if(record(value))return value
+  }catch{return}
+}
+
+export function isAuthoredActivation(result:Record<string,unknown>){
+  return result.ok===true&&result.originalSourceKind==='authored-document'&&result.status==='active'
+}
+
+export function isSavedAuthoredCard(result:Record<string,unknown>):result is Record<string,unknown>&{name:string;resourceId:string} {
+  return result.ok===true&&result.originalSourceKind==='authored-document'
+    &&result.status==='saved'&&result.activated===false&&typeof result.resourceId==='string'&&typeof result.name==='string'
+}
+
+export function createAdaptationActivityCursor(onHandoff?:(mode:'authoring'|'roleplay'|'authored-document')=>void) {
   const turns=new Set<number>(),pending=new Map<string,{name:string;turn:number}>()
   let active=false,turn=-1
-  let changed=new Set<number>()
+  let savedCard:{turn:number;resourceId:string;name:string}|undefined
+  let presentedDecision:number|undefined
+  const unchanged=new Set<number>()
+  let changed=unchanged
   function mark(value:number,present=true) {
-    if(present?!turns.has(value):turns.has(value))changed.add(value)
+    if(present!==turns.has(value)){
+      if(changed===unchanged)changed=new Set()
+      changed.add(value)
+    }
     if(present)turns.add(value);else turns.delete(value)
   }
-  function advance(e:AdaptationActivityEvent) {
-    changed=new Set()
-    if(e.type==='turn/start'){turn=Number(e.data?.turn);if(active)mark(turn)}
+  function advance(e:AdaptationActivityEvent):ReadonlySet<number> {
+    changed=unchanged
+    if(e.type==='turn/start'){
+      savedCard=undefined
+      presentedDecision=undefined
+      turn=Number(e.data?.turn)
+      if(active)mark(turn)
+    }
     // Native separates a root call from its result. PTC logs both in one
     // settled sub-dispatch and the enclosing run_code owns a different result.
     const nested=e.type==='tool/ptc-dispatch'
@@ -160,35 +192,51 @@ export function createAdaptationActivityCursor(onHandoff?:(mode:'authoring'|'rol
     if(e.type==='tool/call'||nested) {
       const name=String(e.data?.name),current=Number(e.data?.turn??turn)
       if(/^rp_source_/.test(name))mark(current)
-      if(['rp_source_begin','rp_source_library','rp_commit_card','rp_card_import_begin','rp_source_close'].includes(name)) {
+      if(['rp_source_begin','rp_source_library','rp_commit_card','rp_card_import_begin','rp_source_close',
+        'ask_user_decision_pr'].includes(name)) {
         call={name,turn:current}
         const id=e.data?.callId??e.data?.id
         if(!nested&&typeof id==='string')pending.set(id,call)
       }
     }
-    let message=e.data?.message as {source?:{callId?:string};isError?:unknown;content?:unknown}|undefined
     if(e.type==='tool/result') {
+      const message=e.data?.message as {source?:{callId?:string}}|undefined
       const id=message?.source?.callId
       if(id){call=pending.get(id);pending.delete(id)}
-    }else if(nested&&call){
-      message={source:{callId:e.data?.subCallId as string},content:e.data?.content,isError:e.data?.isError}
-    }else return changed
+    }else if(!nested)return changed
     if(call){
-      const proof=adaptationToolResult(message)
-      if(!proof||proof.failed)return changed
-      let result
-      try{result=JSON.parse(proof.text)}catch{return changed}
+      const result=adaptationProof(e)
+      if(!result)return changed
+      // A presented decision ends the request but does not end research or
+      // reclassify accompanying story prose as administrative text.
+      if(call.name==='ask_user_decision_pr'){
+        if(result.ok===true&&result.presented===true)presentedDecision=call.turn
+        return changed
+      }
       // Opening or leaving research needs a successful result on either transport.
       if(call.name==='rp_source_begin'||call.name==='rp_source_library') {
         if(result?.sourceId&&(call.name==='rp_source_begin'||result.attached===true)){active=true;mark(call.turn)}
-      }else if(result?.ok===true&&(call.name!=='rp_source_close'||['roleplay','authoring'].includes(result.mode))) {
-        active=false;mark(call.turn,false)
-        onHandoff?.(call.name==='rp_source_close'?result.mode:'roleplay')
+      }else if(result.ok===true&&(call.name!=='rp_source_close'||result.mode==='roleplay'||result.mode==='authoring')) {
+        active=false
+        // A portable draft ends research and the questionnaire without
+        // activating a new card. Its confirmation stays out of the story.
+        if(call.name==='rp_commit_card'&&isSavedAuthoredCard(result)){
+          savedCard={turn:call.turn,resourceId:result.resourceId,name:result.name}
+          mark(call.turn)
+          onHandoff?.('authored-document')
+          return changed
+        }
+        mark(call.turn,false)
+        if(call.name==='rp_commit_card'&&isAuthoredActivation(result)) {
+          savedCard=undefined
+          onHandoff?.('authored-document')
+        }else onHandoff?.(call.name==='rp_source_close'&&result.mode==='authoring'?'authoring':'roleplay')
       }
     }
-    return changed as ReadonlySet<number>
+    return changed
   }
-  return {turns,get active(){return active},advance}
+  return {turns,get savedCard(){return savedCard},get presentedDecision(){return presentedDecision},
+    get active(){return active},advance}
 }
 type ManagementEvent=AdaptationActivityEvent&{
   data?:{name?:string;arguments?:unknown;source?:{kind?:string;stage?:string;jobKind?:string}}
@@ -201,15 +249,20 @@ export function createManagementActivityCursor(){
   let excluded:'turn'|'input'|undefined
   const research=createAdaptationActivityCursor(mode=>{
     authoringThisTurn=questionnaire=mode==='authoring'
+    // A successful Native card receipt concludes the whole management turn.
+    // Its assistant may have included confirmation text before the tool result.
+    if(mode==='authored-document')excluded='turn'
   })
   return {
     turns:research.turns,
+    get savedCard(){return research.savedCard},
+    get presentedDecision(){return research.presentedDecision},
     get active(){return research.active},
     get authoringThisTurn(){return authoringThisTurn},
     get excluded(){return excluded},
     advance(event:ManagementEvent){
-      const dirty=research.advance(event),data=event.data
       excluded=undefined
+      const dirty=research.advance(event),data=event.data
       if(event.type==='turn/start'||event.type==='turn/end')authoringThisTurn=false
       if(event.type==='tool/call'||event.type==='tool/ptc-dispatch'){
         if(data?.name==='rp_card_draft_check')authoringThisTurn=questionnaire=true

@@ -153,13 +153,17 @@ export function maintenanceTaskInputs(jobs, resident = [], directorNotes) {
 }
 function renderTaskInputs(jobs, prompts, resident, schemaIndex = -1, previousWorldbook) {
     const counts = new Map();
+    let publishedAuthor = false;
     for (const prompt of prompts)
-        if (prompt)
+        if (prompt) {
+            if (prompt.domain === 'schema-maintenance')
+                publishedAuthor = true;
             countPromptStrings(prompt.context, counts);
+        }
     const references = new Map(), sharedContext = [];
     let parts = [];
     if (counts.size)
-        parts = typeof resident === 'function' ? resident() : resident;
+        parts = typeof resident === 'function' ? resident(publishedAuthor) : resident;
     for (const [text, count] of counts) {
         const present = parts.find(part => part.text.includes(text));
         if (present)
@@ -523,6 +527,8 @@ export function createTaskActivityCursor() {
         workflows: {
             get authoringThisTurn() { return adaptation.authoringThisTurn; },
             get adapting() { return adaptation.active; },
+            get savedCard() { return adaptation.savedCard; },
+            get presentedDecision() { return adaptation.presentedDecision; },
             adaptingAt: (turn) => adaptation.turns.has(turn),
         },
         effectiveTurn(event) { return event.data?.turn ?? turns.get(event.seq); },
@@ -570,6 +576,12 @@ export function createTaskHistoryClassification(eventAt) {
     return {
         workflows: activity.workflows,
         currentTurnIsManagementOnly: (turn) => !storyCommitted && activity.isManagementTurn(turn),
+        canSettleWithoutStory(turn, answered) {
+            if (storyCommitted)
+                return false;
+            const { presentedDecision, savedCard } = activity.workflows;
+            return presentedDecision === turn || activity.isManagementTurn(turn) && (answered || savedCard?.turn === turn);
+        },
         committed: (seq) => story.story.has(seq),
         effective: (event) => activity.effectiveTurn(event),
         internal: (event) => activity.isInternal(event, bySeq.get(event.seq)?.cursor.prose.has(event.seq) ?? false),

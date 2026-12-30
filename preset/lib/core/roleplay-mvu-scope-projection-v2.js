@@ -215,8 +215,8 @@ export function createMvuCanonicalAssistantCursor(deps) {
                     canonical.delete(turn);
                 if (event.type === 'turn/end' && Number(event.data.turn) === turn) {
                     const story = body(selected);
-                    endings.set(event.seq + 1, { turn, body: story, managementOnly: answered && !story && event.data.reason.kind === 'completed'
-                            && tasks.currentTurnIsManagementOnly(turn) });
+                    endings.set(event.seq + 1, { turn, body: story, managementOnly: !story
+                            && event.data.reason.kind === 'completed' && tasks.canSettleWithoutStory(turn, answered) });
                 }
             }
         });
@@ -225,6 +225,15 @@ export function createMvuCanonicalAssistantCursor(deps) {
         get length() { return surface.length; },
         /** A recorded end keeps its own projected body after later edits/windows. */
         hasEnd(turn, end) { return endings.get(end)?.turn === turn; },
+        // Activity shows the current turn only. Historical reads use the
+        // immutable closing decisions above, not the current download.
+        latestSavedCard(turn) {
+            const end = deps.read().length;
+            if (end > surface.length)
+                advance(end);
+            const card = tasks.workflows.savedCard;
+            return card?.turn === turn ? card : undefined;
+        },
         isManagementOnly(turn, end) {
             if (end > surface.length)
                 advance(end);

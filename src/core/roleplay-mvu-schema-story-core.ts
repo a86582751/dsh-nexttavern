@@ -191,6 +191,7 @@ interface SchemaPromptScopeCapture {
   readonly currentValuesSha256:string
   current():boolean
   ordinaryMessageView?():SchemaOrdinaryMessageViewV1
+  requireStoryRuntime?():Promise<void>
 }
 export interface SchemaPromptScopeCaptureV1 extends SchemaPromptScopeCapture {
   data:MvuPromptScopeReadDataV1
@@ -708,6 +709,9 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
   // already verified opening basis. It is DATA, never a live execution lease.
   let capturingEditBasis:{sid:string;basis:History['editBasis']}|undefined
   const drivers=new Map<string,ReturnType<typeof createRoleplayMvuSchemaReplay>>()
+  // A profile's protected packages are fixed for this owner. Remember only
+  // that this immutable epoch can run, never a lease to publish or replay.
+  const executableEpochs=new WeakSet<AuthorHostEpochV5>()
   // Source alone returns the branded Original5. Retain that object across
   // immutable derived/history DATA reads; a DTO is never promoted in place.
   const sourceOriginals=new Map<string,SchemaFrozenOriginal>()
@@ -3574,6 +3578,7 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
         runner:runtime.runner.identity,...(host?{stateLoader:runtime.stateLoader}:{})})) {
       fail('SCHEMA_IMPLEMENTATION_CHANGED')
     }
+    if(isAuthorHostJournalReadyV5(ready))executableEpochs.add(ready.epoch)
     return runtime
   }
   async function engine(ready:JournalRead) {
@@ -4832,6 +4837,9 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
     const view=views.get(sid),facts=view?.history.readScopes
     if(!view||!facts||!viewCurrent(view))return undefined
     const hasHelper=browserPromptProgram(view)!==undefined
+    const {ready}=view.history
+    const requireStoryRuntime=selection&&isAuthorHostJournalReadyV5(ready)&&!executableEpochs.has(ready.epoch)
+      ?async()=>{await protectedFor(ready)}:undefined
     if(selection&&(!hasHelper||selection.purpose==='prompt-variable-selection-v3')) {
       const cut=deps.inputState.nativeHistory?.cut?.<SessionEvent>(view.session),projections=deps.projections?.()
       if(cut?.source==='native'&&projections) {
@@ -4857,14 +4865,16 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
           const {messages:_messages,readDataSha256:_sha,...body}=selectedData,
             small={...body,schemaVersion:3 as const,encoding:'native-mvu-prompt-variable-scope-data-v3' as const},
             data=Object.freeze({...small,readDataSha256:recordSha256(small)})
-          return {...full,data,currentValuesSha256,messageAt:point,current:()=>current()&&(!full||full.current()),
+          return {...full,data,requireStoryRuntime,currentValuesSha256,messageAt:point,current:()=>current()&&(!full||full.current()),
             ordinaryMessageView:full?.ordinaryMessageView??lazyOrdinaryMessageView(view,facts,source,cut,basis.nativePrefixSha256,selection.ordinaryChat)}
         }
-        return {data:selectedData,currentValuesSha256,current,
+        return {data:selectedData,requireStoryRuntime,currentValuesSha256,current,
           ordinaryMessageView:lazyOrdinaryMessageView(view,facts,source,cut,basis.nativePrefixSha256,selection.ordinaryChat)}
       }
     }
-    return captureFullPromptScopes(view,selection!==undefined,selection?.ordinaryChat)
+    const full=captureFullPromptScopes(view,selection!==undefined,selection?.ordinaryChat)
+    if(full&&requireStoryRuntime)full.requireStoryRuntime=requireStoryRuntime
+    return full
   }
   function captureFullPromptScopes(view:View,selected=false,
     ordinaryChat?:SchemaPromptScopeSelection['ordinaryChat']):SchemaPromptScopeCaptureV1|undefined {
@@ -5734,15 +5744,20 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
           check=()=>{
             if(!work.current()||!deps.source.frameCurrent(history.original,frame)
               ||actualNative(session).length!==events.length)fail('SCHEMA_MAINTENANCE_BASIS_CHANGED')
-          },reference=await scopeReferenceAt(session,history.readScopes,history.original,frame,initialCut,check),
+          },key=mvuSchemaStoryStartKey(sid,work.work.currency.preparationId,canonical.seq)
+        if(prefixInputs.branch.get(key)!==undefined)fail('SCHEMA_MAINTENANCE_EXECUTION_UNKNOWN')
+        // A missing runtime cannot have dispatched a phase. Do not leave
+        // an ambiguous start behind when selecting the historical driver.
+        const {driver}=await engine(ready)
+        check()
+        const reference=await scopeReferenceAt(session,history.readScopes,history.original,frame,initialCut,check),
           errorPolicy=schemaPhaseErrorPolicyForProgramV4(ready.epoch.program.serverProgram!),
           start=makeMvuSchemaStoryStart({executorVersion:4,work:work.work,canonical,base,currentFrame:frame,
             realmEpoch:history.original.realmEpoch,programSha256:schemaOriginalProgramSha256(history.original),
             initialCut,clockEpochMs:events.at(canonical.seq)!.time,
             epoch:ready.epochRef,serverProgramSha256:ready.epoch.program.serverProgram!.programSha256,
-            scopeReadRef:reference,...errorPolicy!=='atomic-refusal'?{errorPolicy}:{}}),
-          key=mvuSchemaStoryStartKey(sid,work.work.currency.preparationId,canonical.seq)
-        if(prefixInputs.branch.get(key)!==undefined)fail('SCHEMA_MAINTENANCE_EXECUTION_UNKNOWN')
+            scopeReadRef:reference,...errorPolicy!=='atomic-refusal'?{errorPolicy}:{}})
+        check()
         try {await prefixInputs.branch.put(key,start)}
         catch(error) {
           // Only this live write can lose its ACK before phase dispatch.
@@ -5750,8 +5765,6 @@ export function createRoleplayMvuSchemaStoryCore(deps:MvuSchemaStoryCoreDeps) {
           const saved=prefixInputs.branch.get(key)
           if(!saved||!same(saved,start))throw error
         }
-        check()
-        const {driver}=await engine(ready)
         check()
         if(owners.has(sid))fail('SCHEMA_STORY_OWNER_EXISTS')
         const created:Owner={lease:work,work,start,view:{agent,session,signal:work.signal,current:work.current},

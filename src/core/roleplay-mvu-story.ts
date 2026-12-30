@@ -89,14 +89,16 @@ export function createRoleplayMvuStoryCompletion(deps:MvuStoryCompletionDependen
     const sid=scope.receipt.checkpoint.sessionId,turn=scope.receipt.checkpoint.actualTurn
     if(scope.currency.source.kind==='story'&&scope.currency.source.headRef?.kind==='schema-head') {
       if(!deps.schema)throw Error('SCHEMA_STORY_NOT_ENABLED')
-      if(deps.isManagementOnly(scope)) {
-        await deps.awaitOwnedCompletion(sid,turn)
-        return {kind:'management-transition',descriptor:managementReply(scope)}
-      }
-      return {kind:'schema-numerical',plan:await deps.schema.prepareCompletion(scope,closing)}
+      if(!deps.isManagementOnly(scope))return {kind:'schema-numerical',plan:await deps.schema.prepareCompletion(scope,closing)}
+      await deps.awaitOwnedCompletion(sid,turn)
+      return {kind:'management-transition',descriptor:managementReply(scope)}
     }
     await deps.awaitOwnedCompletion(sid,turn)
-    const base=snapshot(scope),body=deps.readCanonical(sid,turn)
+    const body=deps.readCanonical(sid,turn)
+    // A saved author document has a management receipt, no new state and no
+    // story text. Plain story turns already have a canonical body.
+    if(!body&&deps.isManagementOnly(scope))return {kind:'management-transition',descriptor:managementReply(scope)}
+    const base=snapshot(scope)
     if(!base||!body||!deps.sourceCurrent(sid,scope.currency.source.sourceSha256)) {
       throw new Error('INPUT_TERMINAL_STORY_BASIS_CHANGED')
     }
