@@ -4,13 +4,33 @@
 
 **公开发行仍为 0.3.0-rc.2。** 本页记录各阶段的开发、验收与兼容边界。RC2 的安装与迁移说明见[项目首页](README.md)，发行页见 [v0.3.0-rc.2](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)。
 
-**截至 2026-12-30 的开发状态。** 公开 RC2 的最低宿主是 DeepSeek Harness `0.2.2-rc.5`。未发行开发线面向 Harness `0.3.0-rc.5`。下文按日期列出定点源码和浏览器测试。完整发行验收、更多原卡玩法、新安装器与其他平台仍待验证。公开 RC2 的内容与依赖不变，来源见[第三方声明](NOTICE.md)。
+**当前开发目标**　未发行的 `main` 分支对齐 [DeepSeek Harness 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2)。公开 RC2 的最低宿主仍为 `0.2.2-rc.5`，随包依赖见[第三方声明](NOTICE.md)。
 
-**Development status as of 2026-12-30.** Public RC2 requires DeepSeek Harness `0.2.2-rc.5` or newer. The unreleased development line targets Harness `0.3.0-rc.5`. The entries below describe focused source and browser tests. Full release qualification, broader gameplay, new installers and other platforms remain unverified. RC2 and its dependencies are unchanged.
+**Development target.** The unreleased `main` branch targets [Harness 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2). The published RC2 still requires Harness `0.2.2-rc.5` or newer.
+
+## 12 月 31 日的 DSH 0.4.0-rc.2 预览（未发行开发线）
+
+这次主要验证了写卡、旧会话迁移和真实社区卡的交互。
+
+- **从问答到开局。** 交互式写卡会先确认偏好，完成十二项创作检查后，由你决定是否定稿。正在游玩时，新卡会另存到工作区的资源库，原剧情可以继续。定稿后可点击「下载成稿」。想玩新卡时，在同一工作区新建会话，从「酒馆管理」的资源库载入即可。
+- **两张参考卡。** 龙女皇的五轮和《雾港第十三声钟》的四轮数值更新均成功。重开后，战局案卷中的三条战报、港口值班台中的十一条证据都与存档一致。值班台的手动校准、日志和顾问按钮也已实测。
+- **旧会话。** 用官方格式生成的 V3 测试档验证了确认流程。取消时原文件不变，确认时创建 V4 并保留 V3。
+- **社区卡。** 在 Web 上用五份社区预设测试了六张卡，每张完成五轮对话、两次重生成和前后切换。个别早期回复缺少作者规定的状态标记。遇到这种情况，界面不会自行补造状态。
+- **长会话。** 修复了长档里新回复已写入、阅读器却无法打开的问题。更新后重开同一份第 56 轮存档，继续到第 69 轮。原回复和数值保留，无需重发。
+- **桌面版。** 已验证在 Windows x64 上通过宿主自带的 CLI 升级开发包并重启。桌面处于锁屏状态，插件页的前台点击未验证。
+
+## DSH 0.4.0-rc.2 preview on December 31 (unreleased)
+
+- **From draft to opening.** The writing assistant asks about your preferences and reviews the draft against twelve criteria before you approve it. If a story is already open, the new card goes to the workspace library and you can continue the original story. You can download the finished card or start a new conversation in the same workspace and load it from the library in Tavern Management.
+- **Reference cards.** All five Dragon Empress turns and four Steam Tide turns applied their state updates. After reopening, the three reports in the dossier and eleven clues on the port watch panel matched the saved records. We also tested manual calibration, the watch log and the advisor.
+- **Older sessions.** We tested a V3 session generated with the official codec. Cancelling left the file unchanged. Confirming created a V4 session and kept the V3 original.
+- **Community cards.** We used five presets with six cards on the Web. Each test included five turns, two regenerations and switching between replies. Some early replies lacked the tags their authors required for the status display. The Reader leaves missing values out.
+- **Long sessions.** We fixed a replay limit that could prevent the Reader from opening after a reply had been saved. We reopened the affected conversation at turn 56 and continued through turn 69 without resending the saved reply.
+- **Desktop.** We upgraded the preview package with the bundled CLI on Windows x64 and verified startup after a restart. The desktop was locked, so we could not click through the plugin page.
 
 ## 12 月 30 日的十卡复测与预设加载（未发行开发线）
 
-**回复已写入，数值没有结算时**，可以回到最后一个确认点，点击「准备干净世界线」。刷新后仍可点击「切换到新世界线」。原回复和排队输入留在原线，新线不会自动重发。笔记任务中断后，先查询结果不会发起生成。选择「仅重试这批」可能再次计费。
+此前 RC5 Web 开发阶段的十卡复测中，回复已写入、数值没有结算时，可以回到最后一个确认点，点击「准备干净世界线」。刷新后仍可点击「切换到新世界线」。原回复和排队输入留在原线，新线不会自动重发。笔记任务中断后，先查询结果不会发起生成。选择「仅重试这批」可能再次计费。本组数据对应 DSH 0.3.0-rc.5。
 
 切换会话时，阅读器和作者脚本能复用已收到的预设模板。只改提示词时，未变的作者扩展不用跟着重传。工作稿和保存模板仍能分别修改，采样开关继续按会话生效。在同一套 Web 环境里按相同顺序切换十张卡，升级前后各 30 次。会话显示和作者界面的 66 条主要响应，压缩后合计从 64.51 MB 降到 9.83 MB。另在八张带面板的卡上交替测试，最终保留页面中的正文开始显示，中位用时从 475 ms 降至 347 ms。
 
@@ -20,7 +40,7 @@
 
 ## Ten-card tests and preset loading on December 30 (unreleased)
 
-When a reply survives but its numerical update has no confirmed result, prepare a clean worldline at the last confirmed point. The switch stays available after a reload. The original worldline keeps the reply and any queued input. Switching never resends it. Checking an interrupted notes job does not start generation. Retrying the batch can incur another charge.
+In an earlier RC5 Web development run, when a reply survived but its numerical update had no confirmed result, players could prepare a clean worldline at the last confirmed point. The switch stayed available after a reload. The original worldline kept the reply and any queued input. Switching never resent it. Checking an interrupted notes job did not start generation. Retrying the batch could incur another charge. These results do not qualify the DSH 0.4.0-rc.2 host or its six-card test.
 
 The Reader and author scripts can reuse saved templates across conversations. Editing a prompt can leave the author's unchanged extensions in place. Saved templates and working drafts remain independently editable. Each conversation keeps its own sampling choice. We made 30 switches across ten cards on the Web before the upgrade and repeated them afterward. The compressed size of 66 large responses from the display and author interfaces fell from 64.51 MB to 9.83 MB. A separate comparison on eight cards with panels put the median time to the first visible story text in the final view at 475 ms with full templates and 347 ms with reuse.
 

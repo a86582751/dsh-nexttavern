@@ -6,9 +6,9 @@
 
 **0.3.0-rc.2** · **DeepSeek Harness 0.2.2-rc.5** or newer · Web / official Windows Desktop · GPL-3.0-only
 
-**Development status.** The latest published NextTavern release is `0.3.0-rc.2`, requiring Harness `0.2.2-rc.5` or newer. The current development line targets Harness `0.3.0-rc.5` and remains unreleased. See the [0.3 development log](DEVELOPMENT-0.3.md) for its progress and test scope. The installation steps and downloads below are for public RC2.
+**Development status.** The unreleased `main` branch targets Harness `0.4.0-rc.2`. The instructions and downloads on this page cover the published NextTavern `0.3.0-rc.2` release. See the [development log](https://a86582751.github.io/dsh-nexttavern/development-0.3.html) for test coverage.
 
-[RC2 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2) · [Install](#one-click-install) · [What’s new](#whats-new-in-03) · [Capabilities](#capabilities) · [Get started](#getting-started) · [Website](https://a86582751.github.io/dsh-nexttavern/) · [Changelog](CHANGELOG.md) · [Screenshots](SCREENSHOTS.md) · [Report an issue](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
+[RC2 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2) · [Install](#one-click-install) · [What’s new](#whats-new-in-03) · [Capabilities](#capabilities) · [Get started](#getting-started) · [Website](https://a86582751.github.io/dsh-nexttavern/) · [Changelog](https://a86582751.github.io/dsh-nexttavern/changelog.html) · [Screenshots](https://a86582751.github.io/dsh-nexttavern/screenshots.html) · [Report an issue](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
 ![NextTavern 0.3 home with the bundled skin enabled](screenshots/v03-cover.webp)
 
@@ -26,7 +26,7 @@ NextTavern 0.2.9 could already import community cards, preserve the original, co
 | [Community presets and regex](#community-presets-and-regex) | Import community JSON presets and arrange prompts, feature groups, macros, and regex rules at the global or conversation level. |
 | [Native authoring, worldlines, and side chat](#native-authoring-worldlines-and-side-chat) | Edit and share cards in Native 1.2, discuss or revise the setting in side chat, then continue the story and export the selected worldline’s manuscript. |
 
-After the refactor, we ran targeted checks on two randomly selected batches of ten original community cards each. Five additional cards all reached a first story turn from their authored openings, with checks for applicable features such as numerical state, status panels, author terminals, and continued play. Further hands-on testing in the official Desktop app led to fixes and follow-up checks for opening confirmation, character creation screens, and reading layouts. Compatibility depends on the card’s APIs, external resources, and model provider. [Real-card testing coverage](DEVELOPMENT-0.3.md#实卡测试覆盖)
+After the refactor, we ran targeted checks on two randomly selected batches of ten original community cards each. Five additional cards all reached a first story turn from their authored openings, with checks for applicable features such as numerical state, status panels, author terminals, and continued play. Further hands-on testing in the official Desktop app led to fixes and follow-up checks for opening confirmation, character creation screens, and reading layouts. Compatibility depends on the card’s APIs, external resources, and model provider. [Real-card testing coverage](https://a86582751.github.io/dsh-nexttavern/development-0.3.html#实卡测试覆盖)
 
 When moving from 0.2.x, keep the original environment, export the cards or manuscripts you need, and use a fresh home and workspace. [Migration and rollback](#update-uninstall-and-rollback)
 
@@ -57,11 +57,11 @@ Use a fresh directory when migrating from 0.2.x. For a fixed port or local archi
 
 ### Windows
 
-Use the [x64 installer](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.exe) or [ARM64 installer](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup-arm64.exe) to prepare a portable Web environment and shortcuts. [Windows guide](INSTALL-WINDOWS.md)
+Use the [x64 installer](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.exe) or [ARM64 installer](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup-arm64.exe) to prepare a portable Web environment and shortcuts. [Windows guide](https://a86582751.github.io/dsh-nexttavern/install-windows.html)
 
 ### Linux
 
-The [Linux setup script](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.sh) includes glibc recipes for x86_64 and aarch64 and prepares a portable runtime in a separate directory. [Linux guide](INSTALL-LINUX.md)
+The [Linux setup script](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.sh) includes glibc recipes for x86_64 and aarch64 and prepares a portable runtime in a separate directory. [Linux guide](https://a86582751.github.io/dsh-nexttavern/install-linux.html)
 
 ### Android
 
@@ -77,7 +77,7 @@ Android is maintained on the independent [`android/mobile-terminal` branch](http
 
 ### Installation and model costs
 
-Installation and verification use no model calls. Story generation and enabled background tasks use the models you select. [Remote access guide](PUBLIC-ACCESS.md)
+Installation and verification use no model calls. Story generation and enabled background tasks use the models you select. [Remote access guide](https://a86582751.github.io/dsh-nexttavern/public-access.html)
 
 ## Getting started
 
@@ -333,7 +333,7 @@ The project provides its **first own skin, `dsh-nexttavern-amber`**: the whole i
 
 **The published RC2 instructions** describe the skin as off by default and enabled through **Settings → Plugin market → Installed**, using the `dsh-nexttavern-amber` toggle. Those instructions and that release package's behavior remain historical.
 
-**Internal preview for Harness 0.3.0-rc.5 (tested in an isolated Web profile).** Package and component toggles are separate in this preview. First choose preset “标准模式” → “NextTavern”. Then use sidebar “插件” → “已安装” → `dsh-nexttavern-amber` → “包含的组件” and enable the component with the same name. Seeing the package in the list does not enable the component. The native switch is also available under “酒馆管理” → “用户信息” → “界面 · 内置皮肤”. Turning it off unloads the skin immediately. Turning it back on enables both the skin API and component. If the page says the appearance has not updated, refresh it. Testing confirmed that the sidebar art and styles return after refresh. This NextTavern build is unreleased.
+**Earlier internal preview for Harness 0.3.0-rc.5 (tested in an isolated Web profile).** Package and component toggles were separate in that preview. First choose preset “标准模式” → “NextTavern”. Then use sidebar “插件” → “已安装” → `dsh-nexttavern-amber` → “包含的组件” and enable the component with the same name. Seeing the package in the list did not enable the component. The native switch was also available under “酒馆管理” → “用户信息” → “界面 · 内置皮肤”. Turning it off unloaded the skin immediately. Turning it back on enabled both the skin API and component. If the page said the appearance had not updated, refreshing restored the sidebar art and styles. This NextTavern build was unpublished.
 
 ![The own skin, day theme](screenshots/skin-day.png)
 
@@ -409,7 +409,7 @@ flowchart TD
 
 - [Main package dsh-nexttavern.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/dsh-nexttavern.tgz) — unified plugin, prebuilt UI, preset, reference cards and runtime dependencies.
 - [Standalone dsh-debug.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/dsh-debug.tgz).
-- [Public-access plugin dsh-auth-webserver.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/dsh-auth-webserver.tgz), see the [public access guide](PUBLIC-ACCESS.md) (Chinese).
+- [Public-access plugin dsh-auth-webserver.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/dsh-auth-webserver.tgz), see the [public access guide](https://a86582751.github.io/dsh-nexttavern/public-access.html) (Chinese).
 
 Installers: [NextTavern-Setup.exe](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.exe) (Windows x64) · [NextTavern-Setup-arm64.exe](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup-arm64.exe) (Windows on ARM) · [NextTavern-Setup.sh](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.sh) (Linux x86_64 / aarch64).
 
@@ -475,7 +475,7 @@ Upload an original document and explain how it should be used. DOCX reading is c
 
 This release supports Harness **0.2.2-rc.5** and newer and bundles pi-ai **0.85.1**. Owned UI, Session Controller, persistence, projection, metering and pi-ai compatibility providers are verified and prepared as independently versioned components. Players do not need to modify installed host files. Package metadata, `provenance.json` and [NOTICE](NOTICE.md) identify their versions, sources and licenses.
 
-**Development history.** The unreleased desktop-stability candidate from December 10, 2026 used an SDK based on pi-ai 1.3.0. See the [development log](DEVELOPMENT-0.3.md#桌面稳定性开发2026-12-10) for its test scope. [NOTICE](NOTICE.md) records later development dependencies and the separate RC2 provenance.
+**Development history.** The unreleased desktop-stability candidate from December 10, 2026 used an SDK based on pi-ai 1.3.0. See the [development log](https://a86582751.github.io/dsh-nexttavern/development-0.3.html#桌面稳定性开发2026-12-10) for its test scope. [NOTICE](NOTICE.md) records later development dependencies and the separate RC2 provenance.
 
 The release includes Google SDK / protobuf runtime dependencies and the prebuilt `koffi` bundle, with matching private-component dependency declarations. npm metadata adds nine related keywords, the documentation homepage, issue tracker and standard repository URL. English and Simplified Chinese titles and descriptions use the host's official `locale/*` exports. These fields help identify the official package; the third-party market catalog still needs a separate update.
 
@@ -483,9 +483,9 @@ The release includes Google SDK / protobuf runtime dependencies and the prebuilt
 - [pi](https://github.com/a86582751/pi) derives from [earendil-works/pi](https://github.com/earendil-works/pi), preserving MIT attribution; the compatibility layer handles stream completion and cleanup across four protocols.
 - Official uploads, attachments and sidebar replace the retired upload tools and `better-sidebar`.
 
-The independent third-party [dsh-market](https://github.com/dsh-market/dsh-market) (`dshmarket`, MIT) browses community plugins. The published RC2 skin instructions are above. In the internal preview for Harness 0.3.0-rc.5, the market package toggle and skin component toggle are separate operations. An existing market is reused unchanged. Only when missing does the product resolve and install an upstream version, recording its version and verification information in the profile. It does not require a market fork. Its directory and comments can access [awesome-dsh-plugin.com](https://awesome-dsh-plugin.com), giscus and GitHub. Disable the market in settings to turn off those market features; NextTavern's own controls do not depend on it.
+The independent third-party [dsh-market](https://github.com/dsh-market/dsh-market) (`dshmarket`, MIT) browses community plugins. The published RC2 skin instructions are above. In an earlier internal preview for Harness 0.3.0-rc.5, the market package toggle and skin component toggle were separate operations. An existing market was reused unchanged. When missing, the product resolved and installed an upstream version, recording its version and verification information in the profile. It did not require a market fork. Its directory and comments could access [awesome-dsh-plugin.com](https://awesome-dsh-plugin.com), giscus and GitHub. Disable the market in settings to turn off those market features; NextTavern's own controls do not depend on it.
 
-For public access, explicitly configure the bundled auth plugin, your Cloudflare Access, domain and identity according to the [public access guide](PUBLIC-ACCESS.md). Local installs do not expose the network. Review old public-access settings separately for the new host; they are not a session-migration mechanism.
+For public access, explicitly configure the bundled auth plugin, your Cloudflare Access, domain and identity according to the [public access guide](https://a86582751.github.io/dsh-nexttavern/public-access.html). Local installs do not expose the network. Review old public-access settings separately for the new host; they are not a session-migration mechanism.
 
 ## Update, uninstall and rollback
 
@@ -501,7 +501,7 @@ For updates within a compatible version line: stop the host, back up its home/wo
 dsh plugin --profile web remove dsh-nexttavern
 ```
 
-Controlled removal unregisters the product and its managed configuration while retaining stories, cards, resources, notes, user preset copies and model settings. It does not remove a preexisting market or the whole home/workspace. Reinstalling can reuse data compatible with that version line. Deleting an installer's root deletes its home/workspace too; back them up before complete removal. See the [Windows](INSTALL-WINDOWS.md) and [Linux](INSTALL-LINUX.md) guides (Chinese).
+Controlled removal unregisters the product and its managed configuration while retaining stories, cards, resources, notes, user preset copies and model settings. It does not remove a preexisting market or the whole home/workspace. Reinstalling can reuse data compatible with that version line. Deleting an installer's root deletes its home/workspace too; back them up before complete removal. See the [Windows](https://a86582751.github.io/dsh-nexttavern/install-windows.html) and [Linux](https://a86582751.github.io/dsh-nexttavern/install-linux.html) guides (Chinese).
 
 ## Sources and verification scope
 
@@ -520,7 +520,7 @@ Public sources rebuild the registered browser bundles, including the product and
 
 Thanks to [@ljs1997sh](https://github.com/ljs1997sh) for [dsh-nexttavern-qq-mobile](https://github.com/ljs1997sh/dsh-nexttavern-qq-mobile), which arrived soon after the release with a QQ-style interface, a compact layout and phone, LAN and remote access paths. The 0.2.5 own skin is an independent implementation inside this repository; it does not merge or forward that project's interface or code.
 
-This is a community project maintained by its author; follow its own repository instructions for installation and scope. The optional CF Access auth plugin and the [public access guide](PUBLIC-ACCESS.md) require step-by-step configuration and confirmation.
+This is a community project maintained by its author; follow its own repository instructions for installation and scope. The optional CF Access auth plugin and the [public access guide](https://a86582751.github.io/dsh-nexttavern/public-access.html) require step-by-step configuration and confirmation.
 
 ## Feedback and license
 

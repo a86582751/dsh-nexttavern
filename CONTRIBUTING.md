@@ -1,18 +1,14 @@
 # Contributing
 
 The published NextTavern release remains `0.3.0-rc.2` and requires Harness
-`0.2.2-rc.5` or newer. The maintained source is aligned with Harness
-`0.3.0-rc.5`, but this work is unreleased and does not change RC2's requirements.
+`0.2.2-rc.5` or newer. The unreleased development line now targets the official
+Harness [0.4.0-rc.2 release](https://github.com/DeepSeek-ai/DeepSeek-Harness/releases/tag/dsh-v0.4.0-rc.2).
+This does not change RC2's published requirements.
 Use the complete public source archive or tag `v0.3.0-rc.2` for an RC2 release
 rebuild. The `main` branch continues to change. See the [CHANGELOG](CHANGELOG.md)
 for dated release and development scope.
 
-Development checks covered an in-place upgrade, readback and seven original
-cards in an isolated Windows x64 Web profile. The [development log](DEVELOPMENT-0.3.md)
-records the tested interactions and remaining limits. We tested the plugin upgrade,
-activation and startup separately on an existing Windows x64 Desktop installation.
-New installers and other platforms remain untested. Match the host to the source
-revision when reviewing unreleased changes. The release checks for NextTavern RC2 cover the host documented for that release.
+Match the host to the source revision you are testing. The [development log](https://a86582751.github.io/dsh-nexttavern/development-0.3.html) records which host, packages and workflows were verified for each revision.
 
 Issue [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) concerns the
 alignment of ordinary Tavern narration and forced new-line dialogue. The fix

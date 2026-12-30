@@ -1,14 +1,14 @@
 # dsh-NextTavern
 
-**简体中文** · [English](README.en.md)
+**简体中文** · [English](https://github.com/a86582751/dsh-nexttavern/blob/main/README.en.md)
 
 **NextTavern 是 DeepSeek Harness 的长篇角色扮演插件。** 导入社区卡、选择作者开场，在「酒馆」里操作卡内前端。数值、世界书和分析材料随剧情推进。你可以回到已保存的情节另开世界线，也可以把正文和自己的角色卡导出。
 
 **0.3.0-rc.2** · 最低 **DeepSeek Harness 0.2.2-rc.5** · Web / 官方 Windows Desktop · GPL-3.0-only
 
-**开发状态** 公开发行仍为 NextTavern `0.3.0-rc.2`，最低宿主为 Harness `0.2.2-rc.5`。当前开发线面向 Harness `0.3.0-rc.5`，尚未发布；开发结果与测试范围见[0.3 开发日志](DEVELOPMENT-0.3.md)。本页以下安装步骤、下载资产和版本合同均对应公开 RC2。
+**开发状态**　未发行的 `main` 分支已对齐 Harness `0.4.0-rc.2`。本页安装步骤和下载内容对应公开版 NextTavern `0.3.0-rc.2`。新宿主的测试范围见[开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)。
 
-[RC2 发行页](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2) · [下载安装](#一键安装) · [0.3 新变化](#03-有什么新变化) · [核心能力](#核心能力) · [开始体验](#开始体验) · [官网](https://a86582751.github.io/dsh-nexttavern/) · [更新日志](CHANGELOG.md) · [截图集](SCREENSHOTS.md) · [Android 路线](#android) · [反馈问题](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
+[RC2 发行页](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2) · [下载安装](#一键安装) · [0.3 新变化](#03-有什么新变化) · [核心能力](#核心能力) · [开始体验](#开始体验) · [官网](https://a86582751.github.io/dsh-nexttavern/) · [更新日志](https://a86582751.github.io/dsh-nexttavern/changelog.html) · [截图集](https://a86582751.github.io/dsh-nexttavern/screenshots.html) · [Android 路线](#android) · [反馈问题](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
 ![NextTavern 0.3 的酒馆主页，启用自有皮肤](screenshots/v03-cover.webp)
 
@@ -26,7 +26,7 @@
 | [社区预设与正则](#社区预设与正则) | 导入社区 JSON 预设，调整提示词顺序、功能组、宏和正则，按全局或对话生效。 |
 | [原生创作、世界线与侧边聊天](#原生创作世界线与侧边聊天) | 用 Native 1.2 编辑与分享卡片，在侧聊里讨论或修订设定，再续写并导出所选世界线的原稿。 |
 
-重构后先对两批各 10 张随机抽取的社区原卡做分项实测，再加测 5 张。加测的 5 张均走通作者开场和第一轮剧情，并按卡检查数值、状态栏、作者终端或续玩。发布前还在官方桌面版额外手测，对开场确认、建角界面和阅读布局等问题做了定点复验。兼容范围取决于卡片使用的 API、外部资源和模型渠道。[实卡测试覆盖](DEVELOPMENT-0.3.md#实卡测试覆盖)
+重构后先对两批各 10 张随机抽取的社区原卡做分项实测，再加测 5 张。加测的 5 张均走通作者开场和第一轮剧情，并按卡检查数值、状态栏、作者终端或续玩。发布前还在官方桌面版额外手测，对开场确认、建角界面和阅读布局等问题做了定点复验。兼容范围取决于卡片使用的 API、外部资源和模型渠道。[实卡测试覆盖](https://a86582751.github.io/dsh-nexttavern/development-0.3.html#实卡测试覆盖)
 
 从 0.2.x 迁移请先导出需要的角色卡或小说，并使用新 home 和工作区。旧会话继续留在原环境。[迁移与回滚](#更新卸载与回滚)
 
@@ -57,11 +57,11 @@ dsh web --host 127.0.0.1
 
 ### Windows
 
-新装便携 Web 环境可下载 [x64 安装器](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.exe) 或 [ARM64 安装器](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup-arm64.exe)。安装器准备便携 Harness 与快捷方式。[Windows 安装指南](INSTALL-WINDOWS.md)
+新装便携 Web 环境可下载 [x64 安装器](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.exe) 或 [ARM64 安装器](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup-arm64.exe)。安装器准备便携 Harness 与快捷方式。[Windows 安装指南](https://a86582751.github.io/dsh-nexttavern/install-windows.html)
 
 ### Linux
 
-[Linux 安装脚本](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.sh) 支持 x86_64 和 aarch64 的 glibc 配方，使用便携运行时和独立目录。[Linux 安装指南](INSTALL-LINUX.md)
+[Linux 安装脚本](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.sh) 支持 x86_64 和 aarch64 的 glibc 配方，使用便携运行时和独立目录。[Linux 安装指南](https://a86582751.github.io/dsh-nexttavern/install-linux.html)
 
 ### Android
 
@@ -79,7 +79,7 @@ Android 源码在 [`android/mobile-terminal` 分支](https://github.com/a8658275
 
 ### 安装与模型费用
 
-安装和校验无需调用模型。正文及启用的后台任务，按玩家选用的模型与渠道计费。联网和远程访问按需配置。[公网访问指南](PUBLIC-ACCESS.md)
+安装和校验无需调用模型。正文及启用的后台任务，按玩家选用的模型与渠道计费。联网和远程访问按需配置。[公网访问指南](https://a86582751.github.io/dsh-nexttavern/public-access.html)
 
 ## 开始体验
 
@@ -364,7 +364,7 @@ flowchart TD
 
 **公开 RC2 的发行说明**是皮肤默认关闭，并通过 **设置 → 插件市场 → 已安装** 中的 `dsh-nexttavern-amber` 开关启用；既有说明和该发行包的行为保持原样。
 
-**基于 Harness 0.3.0-rc.5 的内部预览（仅 Web 环境验证）**使用分开的包与组件开关。先在「预设」选择「标准模式」→「NextTavern」，再从侧栏「插件」→「已安装」→ `dsh-nexttavern-amber` →「包含的组件」启用同名组件。包出现在列表中不表示组件已启用。也可从「酒馆管理」→「用户信息」→「界面 · 内置皮肤」切换：关闭会即时卸载，重新开启后皮肤 API 与组件均启用。页面提示外观尚未更新时刷新，实测侧栏插画和样式随刷新恢复。该版本的 NextTavern 尚未公开发行。
+**此前基于 Harness 0.3.0-rc.5 的内部预览（仅 Web 环境验证）**使用分开的包与组件开关。先在「预设」选择「标准模式」→「NextTavern」，再从侧栏「插件」→「已安装」→ `dsh-nexttavern-amber` →「包含的组件」启用同名组件。包出现在列表中不表示组件已启用。当时也可从「酒馆管理」→「用户信息」→「界面 · 内置皮肤」切换：关闭会即时卸载，重新开启后皮肤 API 与组件均启用。页面提示外观尚未更新时刷新，实测侧栏插画和样式随刷新恢复。该版本的 NextTavern 尚未公开发行。
 
 ![自有皮肤 · 日间主题](screenshots/skin-day.png)
 
@@ -542,7 +542,7 @@ PNG／JSON 人物卡解析由产品内置；文件上传和附件使用宿主的
 
 本版最低支持 Harness **0.2.2-rc.5**，随包 pi-ai 为 **0.85.1**。产品使用自有 UI、Session Controller、持久化、投影、计量和 pi-ai 兼容提供者；它们随包校验并准备为独立版本组件，不要求玩家修改宿主已安装文件。版本、来源与许可证见随包 metadata、`provenance.json` 和 [NOTICE](NOTICE.md)。
 
-**开发记录：** 2026-12-10 的未发行桌面稳定性候选使用基于 pi-ai 1.3.0 的 SDK。后续开发依赖与公开 RC2 的逐版来源见 [NOTICE](NOTICE.md)，该历史候选的验收范围见[开发日志](DEVELOPMENT-0.3.md#桌面稳定性开发2026-12-10)。
+**开发记录：** 2026-12-10 的未发行桌面稳定性候选使用基于 pi-ai 1.3.0 的 SDK。后续开发依赖与公开 RC2 的逐版来源见 [NOTICE](NOTICE.md)，该历史候选的验收范围见[开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html#桌面稳定性开发2026-12-10)。
 
 发行包预置 Google SDK／protobuf 运行依赖及 `koffi` 预构建 bundle，补齐私有组件的依赖声明；npm 元数据新增 9 个相关关键词、官网／问题反馈／标准仓库地址，并通过宿主官方 `locale/*` 导出机制提供英文和简体中文标题与说明。这些发现字段可以帮助识别正式包，第三方市场 catalog 仍需另行同步。
 
@@ -550,9 +550,9 @@ PNG／JSON 人物卡解析由产品内置；文件上传和附件使用宿主的
 - [pi](https://github.com/a86582751/pi) 基于 [earendil-works/pi](https://github.com/earendil-works/pi)，保留 MIT 署名；兼容层统一处理四条协议的流终止与释放。
 - 官方上传、附件和侧栏替代旧社区上传工具与 `better-sidebar`，不需要额外安装这些退休组件。
 
-第三方 [dsh-market](https://github.com/dsh-market/dsh-market)（npm 名 `dshmarket`，MIT）用于浏览社区插件。公开 RC2 的皮肤开关说明见[上文](#全新自有皮肤)；基于 Harness 0.3.0-rc.5 的内部预览中，市场包开关与皮肤组件开关是两项独立操作。已有市场会原样复用；缺少时产品才解析并安装上游版本，将解析版本与校验信息留在当前 profile，不使用市场 fork。它仍是独立的第三方项目；市场目录和评论可能访问 [awesome-dsh-plugin.com](https://awesome-dsh-plugin.com)、giscus 与 GitHub。在设置里停用市场即可关闭这些市场功能；酒馆本身的启停不依赖市场。
+第三方 [dsh-market](https://github.com/dsh-market/dsh-market)（npm 名 `dshmarket`，MIT）用于浏览社区插件。公开 RC2 的皮肤开关说明见[上文](#全新自有皮肤)。此前基于 Harness 0.3.0-rc.5 的内测中，市场包开关与皮肤组件开关是两项独立操作。已有市场当时会原样复用；缺少时产品才解析并安装上游版本，将解析版本与校验信息留在当时的 profile，不使用市场 fork。它仍是独立的第三方项目；市场目录和评论可能访问 [awesome-dsh-plugin.com](https://awesome-dsh-plugin.com)、giscus 与 GitHub。在设置里停用市场即可关闭这些市场功能；酒馆本身的启停不依赖市场。
 
-公网玩家可按[手机电脑公网访问指南](PUBLIC-ACCESS.md)显式配置随包提供的鉴权插件、自己的 Cloudflare Access、域名和登录身份。默认安装只监听本机，模型 Key、私人地址和会话不随包分发。旧公网配置请单独核对新宿主兼容情况，不当作旧会话迁移工具。
+公网玩家可按[手机电脑公网访问指南](https://a86582751.github.io/dsh-nexttavern/public-access.html)显式配置随包提供的鉴权插件、自己的 Cloudflare Access、域名和登录身份。默认安装只监听本机，模型 Key、私人地址和会话不随包分发。旧公网配置请单独核对新宿主兼容情况，不当作旧会话迁移工具。
 
 ## 更新、卸载与回滚
 
@@ -568,13 +568,13 @@ PNG／JSON 人物卡解析由产品内置；文件上传和附件使用宿主的
 dsh plugin --profile web remove dsh-nexttavern
 ```
 
-受控卸载移除产品注册及其受管配置，保留故事、卡片、资源、笔记、用户预设副本和模型设置，也不把玩家已有市场当作产品删除。它不会删除整个 home 或工作区；之后重新安装仍可使用该版本线兼容的用户资料。删除安装器根目录会连同 `home`／`workspace` 删除用户资料，完整清理前必须先备份，详见 [Windows](INSTALL-WINDOWS.md#卸载与回滚) 与 [Linux](INSTALL-LINUX.md#卸载与回滚)。
+受控卸载移除产品注册及其受管配置，保留故事、卡片、资源、笔记、用户预设副本和模型设置，也不把玩家已有市场当作产品删除。它不会删除整个 home 或工作区；之后重新安装仍可使用该版本线兼容的用户资料。删除安装器根目录会连同 `home`／`workspace` 删除用户资料，完整清理前必须先备份，详见 [Windows](https://a86582751.github.io/dsh-nexttavern/install-windows.html#卸载与回滚) 与 [Linux](https://a86582751.github.io/dsh-nexttavern/install-linux.html#卸载与回滚)。
 
 ## 源码与验证范围
 
 如果你想自己重建一套界面，或者核对这个包是怎么做出来的，这一节就是路线图。
 
-**TypeScript 是唯一维护源码。** 手写 `.ts` / `.mts`，`.js` / `.mjs` 由共享构建清单经 TypeScript 5.9.3 生成。维护源码集中在 `src/`，生成物在 `lib/`，包含运行时、UI、记忆、鉴权、读卡、遥测、分支及发布工具链。根入口和 `./client` 导出保持，内部深路径已有迁移；开发者请按[重建指南](CONTRIBUTING.md)更新直接引用。
+**TypeScript 是唯一维护源码。** 手写 `.ts` / `.mts`，`.js` / `.mjs` 由共享构建清单经 TypeScript 5.9.3 生成。维护源码集中在 `src/`，生成物在 `lib/`，包含运行时、UI、记忆、鉴权、读卡、遥测、分支及发布工具链。根入口和 `./client` 导出保持，内部深路径已有迁移；开发者请按[重建指南](https://a86582751.github.io/dsh-nexttavern/development.html)更新直接引用。
 
 `provenance.json` 记录维护源码提交、逐文件来源、工具版本和 SHA-256；随包 metadata 记录组件版本与上游固定来源。主仓库不携带完整官方补丁快照。想重建 UI：
 
@@ -585,13 +585,13 @@ npm run build
 
 公开源码可按登记配方重建浏览器 bundle，包括根产品与兼容提供者；具体入口以随包构建映射为准。改动源码后请更新自己的版本号与 provenance，不要冒充原始 Release。兼容 fork 各自有无需维护仓库的独立重建命令和归档摘要。
 
-[架构说明](ARCHITECTURE.md)和[重建指南](CONTRIBUTING.md)介绍运行机制与源码入口。本版以 Harness 0.2.2-rc.5 验证 Web 和官方 Windows Desktop 安装与启动。便携安装器的构建、合同验证和平台真机覆盖见各自[Windows](INSTALL-WINDOWS.md)与[Linux](INSTALL-LINUX.md)指南。
+[架构说明](ARCHITECTURE.md)和[重建指南](https://a86582751.github.io/dsh-nexttavern/development.html)介绍运行机制与源码入口。本版以 Harness 0.2.2-rc.5 验证 Web 和官方 Windows Desktop 安装与启动。便携安装器的构建、合同验证和平台真机覆盖见各自[Windows](https://a86582751.github.io/dsh-nexttavern/install-windows.html)与[Linux](https://a86582751.github.io/dsh-nexttavern/install-linux.html)指南。
 
 ## 社区支持
 
 感谢 [@ljs1997sh](https://github.com/ljs1997sh) 在 NextTavern 发布后迅速带来 [dsh-nexttavern-qq-mobile](https://github.com/ljs1997sh/dsh-nexttavern-qq-mobile)，为手机玩家提供 QQ 风格界面、紧凑布局，以及手机、局域网和远程访问方案，让更多人能随时继续自己的故事。0.2.5 的自有皮肤是本仓库内的独立实现，没有合并它的界面，也没有转发它的代码。
 
-这是一个由作者独立维护的社区项目，请按它的仓库说明了解安装方式和适用场景。这里提供的 CF Access 鉴权插件和[公网访问指南](PUBLIC-ACCESS.md)需要按指南一步步配置和确认。
+这是一个由作者独立维护的社区项目，请按它的仓库说明了解安装方式和适用场景。这里提供的 CF Access 鉴权插件和[公网访问指南](https://a86582751.github.io/dsh-nexttavern/public-access.html)需要按指南一步步配置和确认。
 
 ## 反馈与许可
 
