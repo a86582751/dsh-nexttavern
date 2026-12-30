@@ -35,7 +35,7 @@ import type {
 } from './types.js'
 import { contextBreakdownProjectionDefinition } from './breakdown-projection.js'
 import { type ContextPressureState, contextPressureProjectionDefinition, tokenUsageProjectionDefinition } from './usage-projection.js'
-import { estimateMessage, estimateToolsTokens } from './estimate.js'
+import { estimateMessage, estimateToolsTokens } from 'dsh-nexttavern-native-llm/output-cap'
 import { commitSurfaceTokens, planSurfaceTokens } from './surface-fold.js'
 import type { MeterSurfaceNode } from './surface-fold.js'
 import { priceRequest, priceSurface } from './route-pricing.js'

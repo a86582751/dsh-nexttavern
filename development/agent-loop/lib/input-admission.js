@@ -1,6 +1,7 @@
 // Generated from runtime/alpha3/compat/agent-loop/src/input-admission.ts; edit the TypeScript source.
 /** Native inbox identity and conservative append-only ownership interpretation. */
 import { createHash } from 'node:crypto';
+import { isReplacementSurfaceEvent } from 'dsh-nexttavern-native-session/surface';
 import { createNativePublishedInputHistory } from './published-input.js';
 // The controller adds retry and user RPC sources to the open MessageSourceMap.
 // Persisted receipts must survive even when that producer is not loaded.
@@ -276,7 +277,9 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
             const requestId = promptRequestId(event.data.source);
             if (requestId !== undefined)
                 visiblePromptRequests.add(requestId);
-            if (openTurn !== undefined)
+            // A replacement retires or edits a prior surface entry. It cannot
+            // admit the pending player message during this turn's preparation.
+            if (openTurn !== undefined && !isReplacementSurfaceEvent(event))
                 turnsWithUsers.add(openTurn);
             const sameId = entriesByMessageId.get(event.data.id) ?? [];
             const fingerprint = nativeInputSha256(event.data);

@@ -1,13 +1,8 @@
 /**
- * Fixed-density heuristic token pricing shared by the meter service and the
- * pure context-breakdown projection, so both surfaces price identical content
- * to identical numbers.
- *
- * @module @deepseek-ai/dsh-token-meter/estimate
+ * DSH request sizing for adapters and the token meter. Both consume the
+ * same projected messages and tools. Images get route pricing in the meter.
  */
-
-import type { ContentBlock, RequestMessage } from 'dsh-nexttavern-native-llm'
-import type { EpochHeader } from 'dsh-nexttavern-native-session'
+import type { ContentBlock, GenerateOptions, RequestMessage, ToolSchema } from './types.js'
 
 /** Fixed text-density estimate used until exact tokenization is needed. */
 const CHARS_PER_TOKEN = 4
@@ -66,17 +61,21 @@ export function estimateContent(blocks: readonly ContentBlock[]): number {
  * Price the rendered system prompt: the `system/message` surface node's text.
  * Adapters serialize the prompt as a plain string — a system-role message or
  * the request's system field — not as a typed content block, so the price is
- * text density plus role framing with no per-block overhead.
+ * trimmed text separated by blank lines, plus role framing with no per-block overhead.
+ * Positioned request material goes to the wire verbatim, including padding.
  * @param message - system-role message to price without mutation.
  * @returns heuristic system-prompt tokens; 0 for empty content ("no system prompt").
  */
 export function estimateSystemMessage(message: RequestMessage): number {
-  if (message.content.length === 0) return 0
+  const verbatim = message.source?.kind === 'request-material'
   let characters = 0
   for (const block of message.content) {
-    characters += block.type === 'text' ? block.text.length : JSON.stringify(block).length
+    const text = block.type === 'text' ? (verbatim ? block.text : block.text.trim()) : JSON.stringify(block)
+    if (text.length === 0) continue
+    if (characters > 0) characters += 2
+    characters += text.length
   }
-  return estimateSystemText(characters, true)
+  return estimateSystemText(characters)
 }
 
 /** Shared system-string price for the one-shot slot and rendered system messages. */
@@ -95,13 +94,47 @@ export function estimateMessage(message: RequestMessage): number {
   return estimateContent(message.content) + ROLE_OVERHEAD
 }
 
+function schemaTokens(characters: number): number {
+  return characters === 0 ? 0 : Math.ceil(characters / CHARS_PER_TOKEN) + BLOCK_OVERHEAD
+}
+
+export function estimateToolsTokens(header: { readonly tools?: readonly ToolSchema[] } | undefined): number {
+  return header?.tools?.length ? schemaTokens(JSON.stringify(header.tools).length) : 0
+}
+
+/** These numeric facts stay with this projection only. Never retain serialized tools. */
+export function measureProjectedInput(options: Pick<GenerateOptions, 'system' | 'messages' | 'tools'>) {
+  const systemTokens = estimateSystemText(options.system?.length ?? 0)
+  const schemas = options.tools?.length ? JSON.stringify(options.tools) : ''
+  const toolTokens = schemaTokens(schemas.length)
+  let inputTokens = systemTokens + toolTokens
+  const messageTokens = options.messages.map(message => {
+    const tokens = estimateMessage(message)
+    inputTokens += tokens
+    return tokens
+  })
+  return Object.freeze({
+    inputTokens, messageTokens: Object.freeze(messageTokens), systemTokens, toolTokens,
+    schemaBytes: schemas ? Buffer.byteLength(schemas) : 0,
+  })
+}
+
+const MARGIN_TOKENS = 32_768
+/** The margin is one part in this many of the room, up to {@link MARGIN_TOKENS}. */
+const MARGIN_ROOM_SHARE = 4
+
+/** Smallest output cap a request is lowered to. */
+const MIN_REQUEST_TOKENS = 1_024
+
 /**
- * Price the tool-schema part of a canonical request envelope — the envelope's
- * only priced field, since the system prompt is a surface node.
- * @param header - canonical envelope, or undefined before any request.
- * @returns heuristic tool-schema tokens; 0 when absent or empty.
+ * Output cap for one request.
+ * @param maxTokens - configured cap.
+ * @param contextWindow - context window of the request's model.
+ * @param inputTokens - estimated input of the request.
+ * @returns the configured cap, or the room minus its margin when that is smaller; never below 1,024 tokens unless the configured cap is.
  */
-export function estimateToolsTokens(header: EpochHeader | undefined): number {
-  if (header?.tools === undefined || header.tools.length === 0) return 0
-  return Math.ceil(JSON.stringify(header.tools).length / CHARS_PER_TOKEN) + BLOCK_OVERHEAD
+export function fittedRequestCap(maxTokens: number, contextWindow: number, inputTokens: number): number {
+  const room = contextWindow - inputTokens
+  const fitted = Math.min(maxTokens, Math.floor(room - Math.min(MARGIN_TOKENS, room / MARGIN_ROOM_SHARE)))
+  return Math.max(Math.min(MIN_REQUEST_TOKENS, maxTokens), fitted)
 }

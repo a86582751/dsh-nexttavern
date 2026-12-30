@@ -1,7 +1,7 @@
 // Generated from runtime/alpha3/compat/llm-pi-ai/src/image-policy.ts; edit the TypeScript source.
 /** Resolve pi-ai image resize metadata and route-owned overrides. */
 import { LlmError } from 'dsh-nexttavern-native-llm';
-import { DEFAULT_REQUEST_IMAGE_MAX_BYTES } from './config.js';
+import { DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEFAULT_REQUEST_IMAGE_MAX_HEIGHT, DEFAULT_REQUEST_IMAGE_MAX_WIDTH } from './config.js';
 /**
  * Resolve one model's image dimensions and hard raw encoded-byte limit.
  * @param model - selected pi-ai catalog model.
@@ -10,8 +10,6 @@ import { DEFAULT_REQUEST_IMAGE_MAX_BYTES } from './config.js';
  */
 export function resolveImageRequestBudget(model, profile) {
     const resize = model.inputLimits?.images?.resize;
-    const maxWidth = profile.requestImageMaxDimension ?? resize?.maxWidth;
-    const maxHeight = profile.requestImageMaxDimension ?? resize?.maxHeight;
     // Each four base64 characters carry at most three raw bytes, including padding.
     const catalogBytes = resize?.maxBytes === undefined ? undefined : Math.floor(resize.maxBytes / 4) * 3;
     const allocatedBytes = Math.floor(profile.maxRequestImageBytes / profile.requestImageBudgetCount / 4) * 3;
@@ -22,7 +20,7 @@ export function resolveImageRequestBudget(model, profile) {
     return {
         maxPixels: profile.requestImagePixelBudget,
         maxImageBytes,
-        ...maxWidth === undefined ? {} : { maxWidth },
-        ...maxHeight === undefined ? {} : { maxHeight },
+        maxWidth: profile.requestImageMaxDimension ?? resize?.maxWidth ?? DEFAULT_REQUEST_IMAGE_MAX_WIDTH,
+        maxHeight: profile.requestImageMaxDimension ?? resize?.maxHeight ?? DEFAULT_REQUEST_IMAGE_MAX_HEIGHT,
     };
 }

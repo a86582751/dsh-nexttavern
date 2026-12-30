@@ -6,32 +6,40 @@
  */
 
 import type { ContentBlock, ImageBlock, LlmImageRequestPricing, ProjectedLlmRequest } from 'dsh-nexttavern-native-llm'
-import { estimateContent, estimateMessage, estimateStructuralBlock, estimateSystemText, estimateToolsTokens } from './estimate.js'
+import { estimateContent, estimateStructuralBlock, estimateSystemText, measureProjectedInput } from 'dsh-nexttavern-native-llm/output-cap'
 import type { MeterSurfaceNode } from './surface-fold.js'
 import type { TokenSurfaceNode, TokenRequestMeasurement } from './types.js'
 
 /** Price the exact already-projected request once; toolHistory is projection input, never a second schema charge. */
 export function priceRequest(request: ProjectedLlmRequest): TokenRequestMeasurement {
   const { options, imageRequestPricing } = request
-  let imageCount = 0
-  const nodes = options.messages.map((message, index): MeterSurfaceNode => {
-    const images: ImageBlock[] = []
+  const estimate = request.inputEstimate ?? measureProjectedInput(options)
+  const { systemTokens, toolTokens, schemaBytes } = estimate
+  const images: ImageBlock[] = []
+  const positions: number[] = []
+  options.messages.forEach((message, index) => {
     for (const block of message.content) {
-      if (block.type === 'image') images.push(block)
-    }
-    imageCount += images.length
-    return {
-      // priceSurface only carries this positional identity through; these nodes are never Session events.
-      seq: index as MeterSurfaceNode['seq'],
-      heuristicTokens: estimateMessage(message),
-      imageStructuralTokens: images.reduce((sum, block) => sum + estimateStructuralBlock(block), 0),
-      fileStructuralTokens: 0,
-      images,
-      files: [],
+      if (block.type === 'image') {
+        images.push(block)
+        positions.push(index)
+      }
     }
   })
-  const surface = priceSurface(nodes, imageRequestPricing)
-  const messageTokens = surface.nodes.map(node => node.tokens)
+  const imageCount = images.length
+  let { inputTokens, messageTokens } = estimate
+  if (imageCount && imageRequestPricing) {
+    const prices = imageRequestPricing.priceImages(images)
+    if (prices.length !== imageCount) throw Error('token meter: route image pricing count mismatch')
+    const routed = [...messageTokens]
+    for (const [i, price] of prices.entries()) {
+      const delta = price.visualTokens + estimateContent([{ type: 'text', text: price.text }])
+        - estimateStructuralBlock(images[i]!)
+      const index = positions[i]!
+      routed[index] = routed[index]! + delta
+      inputTokens += delta
+    }
+    messageTokens = Object.freeze(routed)
+  }
   const messageParts=options.messages.map((message,index)=>{
     const source=message.source as {kind?:string;requestAttribution?:{
       schemaVersion:1;parts:readonly {category:string;characters:number}[]}}|undefined
@@ -48,13 +56,8 @@ export function priceRequest(request: ProjectedLlmRequest): TokenRequestMeasurem
     parts.push(Object.freeze({category:'systemFixed',tokens:messageTokens[index]!-allocated}))
     return Object.freeze(parts)
   })
-  const systemTokens = estimateSystemText(options.system?.length ?? 0)
-  const toolTokens = estimateToolsTokens(options.tools === undefined ? undefined : { config: options, tools: options.tools })
-  const schemaBytes = options.tools === undefined || options.tools.length === 0
-    ? 0 : new TextEncoder().encode(JSON.stringify(options.tools)).byteLength
   return Object.freeze({
-    inputTokens: surface.surfaceTokens + systemTokens + toolTokens,
-    messageTokens: Object.freeze(messageTokens), messageParts:Object.freeze(messageParts),systemTokens, toolTokens, schemaBytes,
+    inputTokens, messageTokens, messageParts: Object.freeze(messageParts), systemTokens, toolTokens, schemaBytes,
     toolCount: options.tools?.length ?? 0,
     imageCount,
     imagePricing: imageCount === 0 ? 'none' : imageRequestPricing === undefined ? 'unknown' : 'known',

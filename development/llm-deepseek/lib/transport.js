@@ -2,6 +2,21 @@
 /** Normalize HTTP and in-band Messages errors into provider-neutral failures. */
 import { brandString } from '@deepseek-ai/dsh-brand';
 import { isContextWindowExceededError, isQuotaExceededError, LlmError } from 'dsh-nexttavern-native-llm';
+const REQUEST_ID_HEADERS = ['x-ds-request-id', 'request-id', 'x-request-id', 'x-deepseek-request-id'];
+/** The API request ID takes precedence over gateway aliases. The trace ID may arrive without a request ID. */
+export function responseIdentity(headers) {
+    let requestId = null;
+    for (const header of REQUEST_ID_HEADERS) {
+        requestId = headers.get(header);
+        if (requestId)
+            break;
+    }
+    const traceId = headers.get('x-ds-trace-id');
+    return {
+        ...requestId ? { requestId: brandString(requestId) } : {},
+        ...traceId ? { traceId: brandString(traceId) } : {},
+    };
+}
 /** Read only provider error fields used by bounded Files recovery.
  * @param raw - decoded HTTP error response.
  * @returns code, type, and message text, without unrelated response fields.
@@ -25,10 +40,10 @@ export function retryAfterMs(headers) {
 /** Classify a provider error without trusting arbitrary response fields.
  * @param raw - decoded response or in-band error event.
  * @param status - HTTP status when the error preceded streaming.
- * @param headers - response headers for retry delay and request identity.
+ * @param facts - identifiers and retry delay from the HTTP response, when present.
  * @returns a stable error consumed by LlmRuntime and llm-retry.
  */
-export function providerError(raw, status, headers) {
+export function providerError(raw, status, facts) {
     const envelope = typeof raw === 'object' && raw !== null ? raw : {};
     const error = typeof envelope.error === 'object' && envelope.error !== null ? envelope.error : {};
     const message = typeof error.message === 'string' ? error.message : `DeepSeek Messages request failed (${status ?? 'stream error'})`;
@@ -49,11 +64,5 @@ export function providerError(raw, status, headers) {
         code = 'SERVER';
     else
         code = status === undefined ? 'SERVER' : `HTTP_${status}`;
-    const delay = retryAfterMs(headers);
-    const id = headers?.get('request-id') ?? headers?.get('x-request-id') ?? headers?.get('x-deepseek-request-id');
-    return new LlmError(message, code, {
-        ...status === undefined ? {} : { status },
-        ...id ? { requestId: brandString(id) } : {},
-        ...delay !== undefined ? { providerRetryAfterMs: delay } : {},
-    });
+    return new LlmError(message, code, { ...status === undefined ? {} : { status }, ...facts });
 }

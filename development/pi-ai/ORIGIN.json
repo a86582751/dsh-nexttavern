@@ -2,10 +2,11 @@
   "schemaVersion": 1,
   "package": "dsh-nexttavern-pi-ai",
   "upstreamPackage": "@earendil-works/pi-ai",
-  "upstreamVersion": "1.9.0",
+  "upstreamVersion": "1.11.0",
   "repository": "https://github.com/earendil-works/pi",
   "license": "MIT",
-  "archiveIntegrity": "sha512-9KCbKoXv6a79bButLXfH0qShNkpVo1H4HSJYt2vd1jTvi8UZUb9TpCozy9kydn+JbAKW2e6QJ5LCF0veyPzdqQ==",
+  "archiveIntegrity": "sha512-6quCF6jSNXafeD/zgE7rZR8dahTE31w+UQ4WRCzCxqi3Yuzv3dZrtDbmuwV/QfgCWxUJktvwAGWCRYfvbClyjQ==",
+  "npmArchiveSha256": "b1ccd2f7bdb787ed8d7ee7255e7354a691f9a0a6108addbc6637ef751453ee01",
   "sourceRecovery": "Maintained upstream sources recovered from sourcesContent in the integrity-pinned Pi AI npm archive.",
   "files": [
     {
@@ -31,13 +32,14 @@
     {
       "source": "src/api/anthropic-messages.ts",
       "upstream": "src/api/anthropic-messages.ts",
-      "upstreamSha256": "0783eb3f2e189ee8bffedf537e49080b5e4cd8c2b4c9cb8f14d41482a2d86a28"
+      "upstreamSha256": "ea891dd37b4526159ca0de0cf019f513019c50ec765fc44f57be88fc37ddae53"
     }
   ],
   "changes": [
     "Relative runtime imports use generated .js paths; strict index safety retains proven bounds",
     "Four terminal protocol conditions stop reading once the final usage/event is received",
     "Anthropic releases its SSE reader after the terminal event, while the adapter owns caller cancellation",
+    "Anthropic retains upstream tool naming, strict-tool rejection handling and schema enforcement errors alongside typed sampling options",
     "Provider overlays project typed controls and use the adapter-configured fetch for Google",
     "OpenAI Responses preserves explicit topP, toolChoice and JSON Schema precedence over model sampling defaults",
     "OpenAI Completions serializes request-scoped ordered input through the NextTavern-owned openai-ordered-input module"
@@ -49,7 +51,7 @@
     "repository": "https://github.com/a86582751/pi",
     "baseCommit": "d981de1229ef899957bbe968bc8dcda02a21f477",
     "currentChangesSynced": false,
-    "currentChangesSyncedNote": "The listed fork commits record the earlier 0.85.1 history. Current 1.9.0 overlays are tracked in the NextTavern source tree.",
+    "currentChangesSyncedNote": "The listed fork commits record the earlier 0.85.1 history. Current 1.11.0 overlays are tracked in the NextTavern source tree.",
     "previousCompatibilityCommit": "0b1dd4fe31baf343f4a592551056215ca6a12629",
     "branch": "codex/nexttavern-alpha7",
     "compatibilityCommit": "24b38138940509de66e26a511d35db2c2e4d2277",
@@ -93,8 +95,9 @@
     ]
   },
   "hostPatch": {
-    "tag": "dsh-v0.3.0-rc.5",
-    "path": "patches/@earendil-works__pi-ai@1.9.0.patch",
+    "tag": "dsh-v0.4.0-rc.2",
+    "commit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
+    "path": "patches/@earendil-works__pi-ai@1.11.0.patch",
     "sha256": "ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da",
     "changes": "OpenAI-compatible Gemini retains tool-call thought signatures and does not treat legacy reasoning metadata as a Gemini signature. Provider argument streaming now belongs to pi-ai."
   }

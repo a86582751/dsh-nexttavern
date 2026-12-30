@@ -1,8 +1,8 @@
 NextTavern pi-ai compatibility source and development candidate
 
 Published v0.3.0-rc.2 bundles pi-ai 0.85.1. The current, unpublished runtime
-candidate uses @earendil-works/pi-ai 1.9.0 from the exact npm tar whose SHA-256
-is dc9c4beb852d9b97cc99a53c9950d6f7d353e30cb2bc55de8690180af66b0b5c.
+candidate uses @earendil-works/pi-ai 1.11.0 from the npm archive whose SHA-256
+is b1ccd2f7bdb787ed8d7ee7255e7354a691f9a0a6108addbc6637ef751453ee01.
 
 Upstream: https://github.com/earendil-works/pi (packages/ai).
 Original author and copyright: Mario Zechner; original MIT terms are retained
@@ -12,9 +12,10 @@ NextTavern, not published or endorsed by the upstream author.
 Formal compatibility fork: https://github.com/a86582751/pi
 Published RC2 upstream base: d981de1229ef899957bbe968bc8dcda02a21f477 (v0.85.1)
 
-Harness rc.5 patch input SHA-256: ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da.
-Tag: dsh-v0.3.0-rc.5, commit 42235f1263a2e7bd2e07617d27f498dcbb77a261.
-Five original TypeScript sources were recovered from the 1.9.0 tar source maps.
+Harness dsh-v0.4.0-rc.2, commit 29eacede0b60be1d4943f53ab40854d55a207ffd,
+supplies the Gemini signature patch with SHA-256
+ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da.
+Five original TypeScript sources were recovered from the 1.11.0 archive's source maps.
 
 Maintained overlays handle terminal events for Google, OpenAI
 Completions/Responses and Anthropic. The adapter owns request cancellation,
@@ -24,9 +25,9 @@ overlays also carry typed request controls and Responses metadata. The current
 candidate retains transcript and ordered-input behavior plus tail cleanup,
 and imports model definitions from pi-ai/models.
 
-The fixed alpha.7 performance patch also removes repeated per-delta JSON
-parsing in six providers, retaining final argument parsing. Bedrock, Mistral
-and Pi Messages source modules are maintained for those official differences.
+The SDK handles streamed tool arguments and supplies the Bedrock, Mistral
+and Pi Messages implementations. Anthropic uses the upstream tool naming,
+strict-tool fallback and schema error handling.
 
 The integrity-locked upstream npm archive supplies the rest of the SDK,
 including the full model catalog. ORIGIN.json records its archive integrity,

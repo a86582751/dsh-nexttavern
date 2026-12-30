@@ -11,7 +11,7 @@ import { validateNativeMaterialFinalTextProjectionV1 } from 'dsh-nexttavern-nati
 export const NATIVE_REQUEST_MATERIAL_LIMITS_V1 = Object.freeze({
     baseMessages: 4096, insertions: 128, textChars: 65536, renderedBytes: 1048576,
     depth: 4096, dataBytes: 16777216, dataNodes: 131072, dataDepth: 64,
-    prefixEvents: 65536, reconstructionFoldEvents: 131072,
+    prefixEvents: 65536,
 });
 export class NativeRequestMaterialFailure extends Error {
     code;
@@ -75,19 +75,19 @@ function ownedData(value, location, copy = true, requireFrozen = false) {
             const length = descriptors['length']?.value;
             if (!safeInt(length, limits.prefixEvents) || keys.length !== length + 1)
                 fail('DATA_LIMIT', where);
-            const result = [];
+            const result = copy ? [] : null;
             for (let index = 0; index < length; index++) {
                 const descriptor = descriptors[String(index)];
                 if (!descriptor || !Object.hasOwn(descriptor, 'value') || !descriptor.enumerable)
                     fail('DATA_UNSAFE', where);
                 const entry = visit(descriptor.value, depth + 1, `${where}[${index}]`);
-                if (copy)
+                if (result)
                     result.push(entry);
             }
             ancestors.delete(item);
-            return copy ? Object.freeze(result) : item;
+            return result ? Object.freeze(result) : item;
         }
-        const result = Object.create(null);
+        const result = copy ? Object.create(null) : null;
         for (const key of keys) {
             const descriptor = descriptors[key];
             if (!descriptor || !Object.hasOwn(descriptor, 'value') || !descriptor.enumerable)
@@ -96,11 +96,11 @@ function ownedData(value, location, copy = true, requireFrozen = false) {
             if (bytes > limits.dataBytes)
                 fail('DATA_LIMIT', where);
             const entry = visit(descriptor.value, depth + 1, `${where}.${key}`);
-            if (copy)
+            if (result)
                 result[key] = entry;
         }
         ancestors.delete(item);
-        return copy ? Object.freeze(result) : item;
+        return result ? Object.freeze(result) : item;
     };
     return visit(value, 0, location);
 }
@@ -137,9 +137,9 @@ export function nativeRequestMaterialSha256V1(value) {
 function digest(value) {
     return createHash('sha256').update(canonical(value), 'utf8').digest('hex');
 }
-function same(left, right) {
-    return canonical(left) === canonical(right);
-}
+// Both operands passed ownedData. The same JSON record may have a null
+// prototype after capture. The skipPrototype option postdates our Node types.
+const sameData = isDeepStrictEqual;
 /** Cold DATA reconstruction only. The initial cut precedes material's planned
  * appends, so its recovery cannot depend on the later request/material record. */
 export function reconstructNativeMaterialSelectedCaptureV2(raw, events, projections = []) {
@@ -499,7 +499,7 @@ function outputDigest(messages, messageText) {
     }
     return hash.update(']').digest('hex');
 }
-function sealStructure(input, structure, messageText) {
+function sealStructure(input, structure, messageText, use = 'snapshot') {
     ref(input.snapshot, 'snapshot');
     ref(input.plan, 'plan');
     const { rows, located, base, insertions, projections } = structure, finalTextProjection = input.finalTextProjection;
@@ -528,7 +528,9 @@ function sealStructure(input, structure, messageText) {
     const inputSha = digest(seed), messages = rows.map((row, index) => row.seal(inputSha, contents[index]));
     const record = { ...seed, placements: located.map(({ placement, insertionOrdinal }) => ({ ...placement,
             messageId: `native-material-${inputSha}-${insertionOrdinal}` })), outputSha256: outputDigest(messages, messageText) };
-    return ownedData({ record, messages }, 'result');
+    // Keep the same aggregate data budget for verification. Only a result
+    // returned to a caller needs a detached, recursively frozen snapshot.
+    return ownedData({ record, messages }, 'result', use === 'snapshot');
 }
 /** The live draft holds only Native-owned structure; final refs never enter
  * text coordinates and no generated message identity exists before sealing. */
@@ -687,7 +689,7 @@ function recordData(data) {
 }
 function createMaterialReplay(history, projections) {
     const cursor = createSurfaceCursor({ read: () => history, projections: projectionDefinitions(projections) });
-    return { history, cursor, messages: new WeakMap(), header: undefined, step: undefined, priorCount: 0, materialPrefixEvents: 0 };
+    return { history, cursor, messages: new WeakMap(), header: undefined, step: undefined };
 }
 function descriptorHistory(projections) {
     const prefix = [];
@@ -722,17 +724,9 @@ export function verifyNativeSessionRequestMaterialHistoryV1(input) {
             advanceMaterialHistory(read.replay, material.seq + 1);
     }
 }
-function checkReplayBudget(read, seq) {
-    if (read.priorCount > limits.insertions)
-        fail('DATA_LIMIT', 'events.priorMaterials');
-    if (seq + read.materialPrefixEvents > limits.reconstructionFoldEvents)
-        fail('DATA_LIMIT', 'events.reconstructionFoldEvents');
-}
-// Both events have passed ownedData. Ignore the snapshot's null prototypes
-// using the Node option that postdates our locked declarations.
-const sameMaterialEvent = isDeepStrictEqual;
-/** A cursor past a material proves that the material was reconstructed at its
- * own strict prefix. A failed material remains the next work on retry. */
+/** Each log event advances the cursor once. Later records share that prefix.
+ * The insertion budget applies to a single request. A failed material remains
+ * the next work on retry, including after a partial advance. */
 function advanceMaterialHistory(read, end, pending) {
     const accept = (event) => {
         if (event.type === 'request/header')
@@ -757,17 +751,14 @@ function advanceMaterialHistory(read, end, pending) {
         if (event.type !== 'request/material')
             continue;
         advance(seq);
-        if (pending?.seq !== seq || !sameMaterialEvent(pending, event, true)) {
+        if (pending?.seq !== seq || !sameData(pending, event, true)) {
             const record = recordData(ownedData(event.data, 'record'));
             const delta = validateStoredShape(record);
             if (record.base.boundarySeq !== seq - 1)
                 fail('BOUNDARY_MISMATCH', 'materialEvent.seq');
-            checkReplayBudget(read, seq);
-            reconstructAgainstSurface(record, read, delta);
+            reconstructAgainstSurface(record, read, delta, 'verify');
         }
         advance(seq + 1);
-        read.priorCount++;
-        read.materialPrefixEvents += seq;
     }
     if (read.cursor.length < end)
         advance(end);
@@ -830,10 +821,10 @@ function reconstructMaterial(input, read) {
     if (logged) {
         const entry = Object.getOwnPropertyDescriptor(rawEvents, String(event['seq']));
         if (!entry || !Object.hasOwn(entry, 'value')
-            || (entry.value !== desc['materialEvent']?.value && !same(ownedData(entry.value, 'events.material'), envelope))) {
+            || (entry.value !== desc['materialEvent']?.value && !sameData(ownedData(entry.value, 'events.material'), envelope, true))) {
             fail('BOUNDARY_MISMATCH', 'events.material');
         }
-        if (read && (read.replay.cursor.length > prefixLength || read.pending?.seq === prefixLength && same(read.pending, envelope)))
+        if (read && (read.replay.cursor.length > prefixLength || read.pending?.seq === prefixLength && sameData(read.pending, envelope, true)))
             return;
     }
     // An unappended candidate may target an older cut of an actual Session.
@@ -853,8 +844,7 @@ function reconstructMaterial(input, read) {
     }
     if (replay.cursor.length < prefixLength)
         advanceMaterialHistory(replay, prefixLength, active.pending);
-    checkReplayBudget(replay, prefixLength);
-    const result = reconstructAgainstSurface(record, replay, delta);
+    const result = reconstructAgainstSurface(record, replay, delta, read ? 'verify' : 'snapshot');
     if (logged && read)
         read.pending = envelope;
     return result;
@@ -881,7 +871,7 @@ function replayMessage(read, seq, retained) {
         retained.set(event, fact);
     return fact;
 }
-function reconstructAgainstSurface(record, read, delta) {
+function reconstructAgainstSurface(record, read, delta, use) {
     const { cursor, header: headerEvent, step: stepEvent } = read;
     const baseMessages = [], baseRefs = record.base.messages;
     const messageText = new Map();
@@ -925,10 +915,12 @@ function reconstructAgainstSurface(record, read, delta) {
         || stepEvent.data.step !== record.step)
         fail('BOUNDARY_MISMATCH', 'record.turnStep');
     if (record.schemaVersion === 3) {
-        const messages = ownedData(record.orderedMessages, 'record.orderedMessages');
+        const messages = ownedData(record.orderedMessages, 'record.orderedMessages', use === 'snapshot');
         if (!Array.isArray(messages) || digest(messages) !== record.outputSha256)
             fail('MATERIAL_MISMATCH', 'orderedMessages');
-        return { record, messages: messages };
+        if (use === 'snapshot')
+            return { record, messages: messages };
+        return;
     }
     const input = { turn: record.turn, step: record.step, header: record.header,
         snapshot: record.snapshot, plan: record.plan, boundarySeq: record.base.boundarySeq,
@@ -938,10 +930,11 @@ function reconstructAgainstSurface(record, read, delta) {
         ...record.delta.finalTextProjection ? { finalTextProjection: record.delta.finalTextProjection } : {},
         ...record.delta.messageProjection ? { messageProjection: record.delta.messageProjection } : {},
         ...record.delta.requestLocalSampling ? { requestLocalSampling: record.delta.requestLocalSampling } : {} };
-    const rebuilt = sealStructure(input, resolveStructure(input, record.base, undefined, delta), messageText);
-    if (!same(rebuilt.record, record))
+    const rebuilt = sealStructure(input, resolveStructure(input, record.base, undefined, delta), messageText, use);
+    if (!sameData(rebuilt.record, record, true))
         fail('MATERIAL_MISMATCH', 'record.rebuilt');
-    return rebuilt;
+    if (use === 'snapshot')
+        return rebuilt;
 }
 function validateStoredShape(record) {
     if (!safeInt(record.turn) || record.turn < 1 || !safeInt(record.step) || record.step < 1 || !safeInt(record.base.boundarySeq)

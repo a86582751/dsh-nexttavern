@@ -16,7 +16,7 @@
 import { deriveEventMessage, isSurfaceEvent, SessionSeq } from 'dsh-nexttavern-native-session';
 import { z } from 'zod';
 import { assertMessageEdit, isMessageEdit } from 'dsh-nexttavern-session-format/projection';
-import { estimateContent, estimateMessage, estimateStructuralBlock } from './estimate.js';
+import { estimateContent, estimateMessage, estimateStructuralBlock } from 'dsh-nexttavern-native-llm/output-cap';
 // Edits replace top-level text only. Keep its price and identity, never a copy
 // of the story; reasoning, nested tool output and attachments keep their price.
 const editPriceSchema = z.object({
@@ -106,13 +106,14 @@ export function planRetainedSurface(nodes, event) {
         return planMessageEdit(nodes, event);
     if (!isSurfaceEvent(event))
         return undefined;
-    const plan = planSurfaceTokens(nodes, event);
-    return { ...plan, node: {
-            seq: event.seq,
-            heuristicTokens: plan.tokens,
-            system: event.type === 'system/message',
-            ...(plan.node.edit === undefined ? {} : { edit: plan.node.edit }),
-        } };
+    const message = deriveEventMessage(event);
+    const edit = message && editablePrice(message);
+    return placePrice(nodes, event, {
+        seq: event.seq,
+        heuristicTokens: message ? estimateMessage(message) : 0,
+        system: event.type === 'system/message',
+        ...(edit ? { edit } : {}),
+    });
 }
 /** A pure projection keeps its previous checkpoint intact. Allocate the final
  * length directly, without growing or splicing a freshly copied array. */
@@ -131,7 +132,9 @@ export function nextRetainedPrices(nodes, { target, node }) {
  *   corruption and must fail loud rather than skip the event.
  */
 export function planSurfaceTokens(nodes, event) {
-    const node = analyzeNode(event.seq, deriveEventMessage(event));
+    return placePrice(nodes, event, analyzeNode(event.seq, deriveEventMessage(event)));
+}
+function placePrice(nodes, event, node) {
     const tokens = node.heuristicTokens;
     const op = event.surfaceOp;
     if (op === 'append') {
@@ -142,9 +145,9 @@ export function planSurfaceTokens(nodes, event) {
     if (startIdx === -1 || endIdx === -1 || startIdx > endIdx) {
         throw new Error(`token surface: replace at seq ${event.seq} has invalid current range ${op.startSeq}-${op.endSeq}`);
     }
-    const removed = nodes
-        .slice(startIdx, endIdx + 1)
-        .reduce((total, candidate) => total + candidate.heuristicTokens, 0);
+    let removed = 0;
+    for (let index = startIdx; index <= endIdx; index++)
+        removed += nodes[index].heuristicTokens;
     return { tokens, deltaTokens: tokens - removed, node, target: { startIdx, endIdx } };
 }
 /**

@@ -6,7 +6,7 @@ import { deriveEventMessage, SessionSeq } from 'dsh-nexttavern-native-session'
 import type { SessionEvent } from 'dsh-nexttavern-native-session'
 import { canonicalHeader } from 'dsh-nexttavern-native-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
-import { estimateContent, estimateMessage, ROLE_OVERHEAD } from './estimate.js'
+import { estimateContent, estimateMessage, ROLE_OVERHEAD } from 'dsh-nexttavern-native-llm/output-cap'
 
 const seqSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq)
 const countSchema = z.number()

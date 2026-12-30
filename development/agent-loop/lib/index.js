@@ -116,15 +116,19 @@ class FactoryOwnership {
         throwCollectedFailures(failures, 'agent loop disposal failed');
     }
 }
+/** Preserve the caller's Error or retain a non-Error cancellation reason as its cause. */
+function creationAborted(id, reason) {
+    if (reason instanceof Error)
+        return reason;
+    const message = `agent "${id}" creation aborted`;
+    return /* plain-error: callers expect an Error for cancellation. */ new Error(message, { cause: reason });
+}
 /** Await `operation`, or throw the signal's reason as soon as it aborts. */
 async function raceAbort(operation, signal, id) {
-    const toAbortError = () => signal.reason instanceof Error
-        ? signal.reason
-        : new Error(`agent "${id}" creation aborted`, { cause: signal.reason });
     if (signal.aborted)
-        throw toAbortError();
+        throw creationAborted(id, signal.reason);
     const aborted = Promise.withResolvers();
-    const listener = () => { aborted.reject(toAbortError()); };
+    const listener = () => { aborted.reject(creationAborted(id, signal.reason)); };
     signal.addEventListener('abort', listener, { once: true });
     try {
         return await Promise.race([Promise.resolve(operation), aborted.promise]);
@@ -133,23 +137,13 @@ async function raceAbort(operation, signal, id) {
         signal.removeEventListener('abort', listener);
     }
 }
-/** Start an abortable operation and release a value that arrives after cancellation. */
-async function raceAbortCall(operation, signal, id, releaseAbandoned) {
-    if (signal.aborted) {
-        throw signal.reason instanceof Error
-            ? signal.reason
-            : new Error(`agent "${id}" creation aborted`, { cause: signal.reason });
-    }
-    const pending = Promise.resolve().then(operation);
+/** Report a failed writer release without replacing the startup error. */
+async function closeWriter(ctx, data) {
     try {
-        return await raceAbort(pending, signal, id);
+        await data.close();
     }
     catch (error) {
-        // oxlint-disable-next-line typescript/no-unnecessary-condition -- the signal can abort while the operation is awaited.
-        if (signal.aborted && releaseAbandoned !== undefined) {
-            void pending.then(releaseAbandoned, () => undefined);
-        }
-        throw error;
+        ctx.logger.warn(`Failed to close Session "${data.header.id}" after Agent startup failed: ${String(error)}`);
     }
 }
 /** Reject an output-token cap that cannot be represented exactly on the request wire. */
@@ -182,14 +176,15 @@ export class AgentLoop extends Service {
     ownership;
     /** Plain holder prevents Cordis from re-tracing the factory's dependency context through a caller shadow. */
     runtime;
-    /** Plain factory registered on `ctx.agents`; delegates to the loop's private creation paths. */
     factory = {
-        createAgent: (ownerCtx, options) => this.createAgent(ownerCtx, options),
-        resume: (ownerCtx, options) => this.resume(ownerCtx, options),
-        createFromData: (ownerCtx, data, options) => this.createFromData(ownerCtx, data, options),
+        start: (ownerCtx, request) => {
+            const published = this.startAgent(ownerCtx, request);
+            this.ownership.trackWrapper(published);
+            return published;
+        },
     };
-    modelProjection;
-    inboxProjection;
+    modelProjectionHandle;
+    inboxProjectionHandle;
     constructor(ctx, { agents, maxParallelToolCalls }) {
         super(ctx, 'agentLoop');
         if (agents && (!Array.isArray(agents) || agents.length > 0)) {
@@ -204,8 +199,8 @@ export class AgentLoop extends Service {
         const ownership = this.ownership;
         // Agent projections remain readable until teardown finishes.
         ctx.effect(() => () => ownership.dispose(), 'agentLoop.transactions()');
-        this.modelProjection = await ctx.sessionProjections.register(modelSelectionProjectionDefinition);
-        this.inboxProjection = await ctx.sessionProjections.register(inboxProjectionDefinition);
+        this.modelProjectionHandle = await ctx.sessionProjections.register(modelSelectionProjectionDefinition);
+        this.inboxProjectionHandle = await ctx.sessionProjections.register(inboxProjectionDefinition);
         ctx.effect(() => ctx.agents.setFactory(this.factory), 'agentLoop.setFactory()');
         ctx.systemPrompt.variable('provider', context => context.modelSelection?.provider ?? context.agent?.options.provider);
         ctx.systemPrompt.variable('model', context => context.modelSelection?.model ?? context.agent?.options.model);
@@ -245,9 +240,7 @@ export class AgentLoop extends Service {
         // shutdown can end the Agent's lifetime both during and after creation.
         const abort = new AbortController();
         const onCallerAbort = () => {
-            abort.abort(callerSignal?.reason instanceof Error
-                ? callerSignal.reason
-                : new Error(`agent "${id}" creation aborted`, { cause: callerSignal?.reason }));
+            abort.abort(creationAborted(id, callerSignal?.reason));
         };
         const onFactoryTeardown = () => { abort.abort(this.ownership.signal.reason); };
         callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
@@ -337,18 +330,13 @@ export class AgentLoop extends Service {
         try {
             assertAgentOptions(agentOptions);
             ownerCtx.fiber.assertActive();
-            // Factory dispatch and resume's load barrier already require a live owner.
-            /* v8 ignore next -- unreachable backstop for factory ownership */
             if (!this.ownership.isActive())
                 throw new Error('agent loop is not active');
-            if (callerSignal?.aborted) {
-                throw callerSignal.reason instanceof Error
-                    ? callerSignal.reason
-                    : new Error(`agent "${id}" creation aborted`, { cause: callerSignal.reason });
-            }
+            if (callerSignal?.aborted)
+                throw creationAborted(id, callerSignal.reason);
             const projections = {
-                modelSelection: this.modelProjection.readerFor(session),
-                inbox: this.inboxProjection.readerFor(session),
+                modelSelection: this.modelProjectionHandle.readerFor(session),
+                inbox: this.inboxProjectionHandle.readerFor(session),
             };
             unfollowOwner = ownerCtx.effect(function* () {
                 const created = machine = new ReactLoopAgent(loopCtx, id, agentOptions, session, projections, abort.signal);
@@ -377,9 +365,7 @@ export class AgentLoop extends Service {
             untrack();
             callerSignal?.removeEventListener('abort', onCallerAbort);
             this.ownership.signal.removeEventListener('abort', onFactoryTeardown);
-            await data.close().catch((_closeError) => {
-                // Initialization failure remains primary when releasing the acquired handle fails.
-            });
+            await closeWriter(loopCtx, data);
             throw error;
         }
         const assertLive = () => {
@@ -444,55 +430,64 @@ export class AgentLoop extends Service {
             throw error;
         }
     }
-    /**
-     * Create an agent and session under one caller-supplied identity, owned by
-     * the accessing fiber. Delegates to `ctx.agents.create()`. When a persistence
-     * backend is mounted, the session's durable identity and any seed are stored
-     * before publication.
-     * @param id - shared agent/session identity.
-     * @param options - concrete loop options.
-     * @param meta - optional fresh-session workspace metadata.
-     * @returns the published running agent.
-     */
-    async create(id, options = {}, meta = {}) {
-        return (await this.ctx.agents.create({ sessionId: id, agentOptions: options, meta })).agent;
+    /** Forward caller, owner and factory cancellation until the data service hands over a writer. */
+    async acquireSessionData(ownerCtx, request) {
+        const { ctx } = this.runtime;
+        const { sessionId, signal } = request;
+        if (request.kind === 'resume' && ctx.get('sessionPersistence') === undefined) {
+            throw new Error('cannot resume: session persistence is not configured (load a dsh-session-persistence backend)');
+        }
+        const ownerAbort = new AbortController();
+        const fused = AbortSignal.any([
+            ...signal === undefined ? [] : [signal],
+            ownerAbort.signal,
+            this.ownership.signal,
+        ]);
+        let acquiring = true;
+        const unfollowOwner = ownerCtx.effect(() => () => {
+            if (acquiring) {
+                ownerAbort.abort(/* plain-error: owner disposal cancels acquisition. */ new Error(`agent "${sessionId}" setup aborted: owner disposed during setup`));
+            }
+        }, 'agentLoop.acquire()');
+        try {
+            fused.throwIfAborted();
+            if (request.kind === 'resume')
+                return await ctx.sessionData.open(sessionId, { mode: 'write', signal: fused });
+            return await ctx.sessionData.create(sessionId, { ...request.meta }, { signal: fused });
+        }
+        catch (error) {
+            if (fused.aborted && error === fused.reason)
+                throw creationAborted(sessionId, error);
+            throw error;
+        }
+        finally {
+            acquiring = false;
+            await unfollowOwner();
+        }
     }
-    /**
-     * Create an owned agent on a caller-supplied session id.
-     * @param ownerCtx - caller context that structurally owns the lifecycle.
-     * @param options - identities, optional live parent, session seed/metadata, loop options, setup, and cancellation.
-     * @returns the published handle.
-     */
-    async createAgent(ownerCtx, options) {
-        const sessionId = options.sessionId;
-        const meta = options.meta === undefined ? undefined : { ...options.meta };
-        const published = (async () => {
+    /** Own the writer through Session preparation, then transfer it to the Agent lifecycle. */
+    async startAgent(ownerCtx, request) {
+        const { ctx } = this.runtime;
+        const { signal, setup, agentOptions = {} } = request;
+        const resume = request.kind === 'resume';
+        let data = request.kind === 'data' ? request.data : await this.acquireSessionData(ownerCtx, request);
+        try {
             const env_1 = { stack: [], error: void 0, hasError: false };
             try {
-                // raceAbortCall closes data that finishes creating after cancellation.
-                const data = options.signal === undefined
-                    ? await this.runtime.ctx.sessionData.create(sessionId, meta, options)
-                    : await raceAbortCall(() => this.runtime.ctx.sessionData.create(sessionId, meta, options), options.signal, sessionId, (abandoned) => { void abandoned.close().catch(() => { }); });
-                let session;
-                /* jscpd:ignore-start -- Each creation entry closes the data it acquired and hands it to initializeAgent inline. */
-                try {
-                    session = this.runtime.ctx.sessions.prepare(data, { mode: 'create' });
-                }
-                catch (error) {
-                    await data.close().catch(() => { });
-                    throw error;
-                }
-                const preparation = __addDisposableResource(env_1, SessionPreparation.create(session)
-                /* jscpd:ignore-end */
-                , false);
-                /* jscpd:ignore-end */
+                if (signal?.aborted)
+                    throw creationAborted(data.header.id, signal.reason);
+                const preparation = __addDisposableResource(env_1, SessionPreparation.create(ctx.sessions.prepare(data, { mode: resume ? 'restore' : 'create' })), false);
+                if (resume)
+                    await data.flush();
+                const owned = data;
+                data = undefined; // initializeAgent owns rollback and teardown from here.
                 return await this.initializeAgent(ownerCtx, {
                     session: preparation.session,
-                    data,
-                    agentOptions: options.agentOptions ?? {},
-                    setup: options.setup,
-                    signal: options.signal,
-                    source: 'startup',
+                    data: owned,
+                    agentOptions,
+                    setup,
+                    signal,
+                    source: resume ? 'resume' : 'startup',
                 });
             }
             catch (e_1) {
@@ -502,120 +497,11 @@ export class AgentLoop extends Service {
             finally {
                 __disposeResources(env_1);
             }
-        })();
-        this.ownership.trackWrapper(published);
-        return published;
-    }
-    /**
-     * Create an owned agent on writable data handed over by the caller.
-     * @param ownerCtx - caller context that structurally owns the lifecycle.
-     * @param data - writable data that no Session was constructed from; closed on failure and at teardown.
-     * @param options - mode, loop options, setup, and cancellation.
-     * @returns the published handle.
-     */
-    async createFromData(ownerCtx, data, options) {
-        const published = (async () => {
-            const env_2 = { stack: [], error: void 0, hasError: false };
-            try {
-                let session;
-                /* jscpd:ignore-start -- Each creation entry closes the data it acquired and hands it to initializeAgent inline. */
-                try {
-                    session = this.runtime.ctx.sessions.prepare(data, { mode: options.mode });
-                    // A cancelled handover stores no resume marker; initializeAgent reports the cancellation.
-                    if (options.mode === 'restore' && options.signal?.aborted !== true)
-                        await data.flush();
-                }
-                catch (error) {
-                    await data.close().catch(() => { });
-                    throw error;
-                }
-                const preparation = __addDisposableResource(env_2, SessionPreparation.create(session), false);
-                return await this.initializeAgent(ownerCtx, {
-                    session: preparation.session,
-                    data,
-                    agentOptions: options.agentOptions ?? {},
-                    setup: options.setup,
-                    signal: options.signal,
-                    source: options.mode === 'create' ? 'startup' : 'resume',
-                });
-            }
-            catch (e_2) {
-                env_2.error = e_2;
-                env_2.hasError = true;
-            }
-            finally {
-                __disposeResources(env_2);
-            }
-        })();
-        this.ownership.trackWrapper(published);
-        return published;
-    }
-    /**
-     * Resume an owned agent from the configured persistence service.
-     * @param ownerCtx - caller context that owns load, setup, and the live lifecycle.
-     * @param options - persisted identity, optional live parent, loop options, setup, and cancellation.
-     * @returns the published handle.
-     */
-    async resume(ownerCtx, options) {
-        const persistence = this.runtime.ctx.get('sessionPersistence');
-        if (persistence === undefined) {
-            throw new Error('cannot resume: session persistence is not configured (load a dsh-session-persistence backend)');
         }
-        return this.resumeWith(ownerCtx, options);
-    }
-    /** Resume through the SessionData service after the caller has found a mounted persistence backend. */
-    resumeWith(ownerCtx, options) {
-        const id = options.resumeSessionId;
-        const published = (async () => {
-            // The open and read may outlive their owner: race them against caller
-            // cancellation, owner-fiber unload, and factory teardown so a
-            // never-settling backend cannot pin the identity.
-            const ownerAbort = new AbortController();
-            const unfollowOwner = ownerCtx.effect(() => () => {
-                ownerAbort.abort(new Error(`agent "${id}" setup aborted: owner disposed during setup`));
-            }, `agentLoop.resume-load(${id})`);
-            const fused = AbortSignal.any([
-                ...options.signal === undefined ? [] : [options.signal],
-                ownerAbort.signal,
-                this.ownership.signal,
-            ]);
-            let data;
-            let preparation;
-            try {
-                try {
-                    // Taking write ownership FIRST excludes a concurrent resume of the
-                    // same id (in this process, a live agent's handle holds the claim).
-                    data = await raceAbortCall(() => this.runtime.ctx.sessionData.open(id, { mode: 'write', signal: fused }), fused, id, (abandoned) => { void abandoned.close(); });
-                    // Reading the stored log, closing an interrupted final turn, and
-                    // storing the closers happen in SessionDataService.open (persisted
-                    // implementation: @deepseek-ai/dsh-session-data-persisted).
-                    preparation = SessionPreparation.create(this.runtime.ctx.sessions.prepare(data, { mode: 'restore' }));
-                    await data.flush();
-                }
-                finally {
-                    await unfollowOwner();
-                }
-                ownerCtx.fiber.assertActive();
-                if (!this.ownership.isActive())
-                    throw new Error('agent loop is not active');
-                const owned = data;
-                data = undefined; // initializeAgent owns the data through rollback and teardown.
-                return await this.initializeAgent(ownerCtx, {
-                    session: preparation.session,
-                    data: owned,
-                    agentOptions: options.agentOptions ?? {},
-                    setup: options.setup,
-                    signal: options.signal,
-                    source: 'resume',
-                });
-            }
-            finally {
-                preparation?.[Symbol.dispose]();
-                await data?.close().catch(() => { });
-            }
-        })();
-        this.ownership.trackWrapper(published);
-        return published;
+        finally {
+            if (data)
+                await closeWriter(ctx, data);
+        }
     }
 }
 export default AgentLoop;

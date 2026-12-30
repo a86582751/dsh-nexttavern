@@ -13,7 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 import {renderPrompt} from '@deepseek-ai/dsh-system-prompt'
 import type {PromptAssembly} from '@deepseek-ai/dsh-system-prompt'
-declare module 'dsh-nexttavern-native-llm' {
+declare module 'dsh-nexttavern-native-llm/types' {
   interface MessageSourceMap {
     'runtime-context': { kind: 'runtime-context' } & ContextFormed
   }

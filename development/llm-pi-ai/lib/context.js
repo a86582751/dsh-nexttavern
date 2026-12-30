@@ -9,7 +9,7 @@ import { contentHasImage, extractTextContent, LlmError, offloadedImageText, proj
 import { randomUUID } from 'node:crypto';
 import { toPiAssistant, assertPiRequestProjectionV1 } from './replay.js';
 import { requestImageDimensions } from '@deepseek-ai/dsh-attachment';
-import { DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET } from './config.js';
+import { DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEFAULT_REQUEST_IMAGE_MAX_HEIGHT, DEFAULT_REQUEST_IMAGE_MAX_WIDTH, DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET, } from './config.js';
 function textBlocks(content) {
     return content.filter((block) => block.type === 'text' && block.text.length > 0);
 }
@@ -307,6 +307,8 @@ async function prepareImageHistory(messages, signal, images) {
     const { attachments, resolveImageAccess, maxRequestImageBytes, maxRequestImages, imageOffloadCountQuantum } = images;
     const requestImagePolicy = images.requestImagePolicy ?? {
         maxPixels: DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET,
+        maxWidth: DEFAULT_REQUEST_IMAGE_MAX_WIDTH,
+        maxHeight: DEFAULT_REQUEST_IMAGE_MAX_HEIGHT,
         maxImageBytes: DEFAULT_REQUEST_IMAGE_MAX_BYTES,
     };
     const refs = uniqueRequestImageRefs(messages);

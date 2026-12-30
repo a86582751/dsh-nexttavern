@@ -18,11 +18,6 @@
       "upstreamSha256": "7b2bee9b2d30ac128bddba1c1cd182180fcd7268a5bcef51381c8123876600dc"
     },
     {
-      "source": "src/estimate.ts",
-      "upstream": "packages/llm/token-meter/src/estimate.ts",
-      "upstreamSha256": "30ecc576a77aa3a65fb8173c551e13d7651ddba2d7bbd907845a003f17ee189d"
-    },
-    {
       "source": "src/route-pricing.ts",
       "upstream": "packages/llm/token-meter/src/route-pricing.ts",
       "upstreamSha256": "4201c430b66e12fd40dcf264034bbc517cb73867f4b31a68b90c8a3ff3210840"
@@ -68,7 +63,30 @@
     "Native cursor replay, embedded streams, retries, image offload and file request pricing retained",
     "Required message edits reprice current nodes in event order without rewriting usage or completed request anchors",
     "Compact retained-node prices support pure context pressure/breakdown checkpoint replay; no retained story text",
-    "Native tokenUsage state v2 retained; pressure v7 and breakdown v6 invalidate older incompatible caches"
+    "DSH tokenUsage v3 closes finished attempts. Native pressure v7 and breakdown v8 retain edited-history support."
   ],
-  "formalForkSynchronized": false
+  "formalForkSynchronized": false,
+  "hostUpgrade": {
+    "tag": "dsh-v0.4.0-rc.2",
+    "commit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
+    "upstreamPath": "packages/llm/token-meter",
+    "files": [
+      {
+        "source": "src/usage-projection.ts",
+        "sha256": "664b2c33b6b94872fa59d25cb75957a2d4fc9fbb5c7b0b614bbab31c75761629"
+      },
+      {
+        "source": "src/turn-usage.ts",
+        "sha256": "c04176052c5b7e651ec921d1d74326039a09877a1fb0e232a45f63a9f6b0d83a"
+      },
+      {
+        "source": "src/estimate.ts",
+        "sha256": "5bba60d08cd8b3ef9945f18d7ef6c62b1e96d768d1f33184fc7da9bd88134d3e"
+      }
+    ],
+    "changes": [
+      "Account for successive attempts without an explicit retry event, including equal usage, in replay and turn disclosure.",
+      "Use native-llm/output-cap for projected sizing and the original fixed-density functions. The token meter owns route-specific image and file prices."
+    ]
+  }
 }

@@ -495,6 +495,10 @@ export class ReactLoopAgent {
     inject(input) {
         this.send(input, 'next-step', false);
     }
+    wake() {
+        if (this.inbox.hasPending)
+            this.wakeDriver(this.phase.kind !== 'idle' && this.phase.abort.signal.aborted);
+    }
     cancel(cause, options = {}) {
         if (this.phase.kind === 'running' && this.phase.programmatic?.opening) {
             this.openingDomainCompletion = { status: 'unknown', code: 'OPENING_GENERATION_CANCELLED',
@@ -1584,7 +1588,7 @@ export class ReactLoopAgent {
     async runIsolatedInput(input) {
         if (this.phase.kind !== 'idle' || this.isolatedInput || this.inputAdmission || this.inputDisposed)
             throw Error('ISOLATED_INPUT_AGENT_BUSY');
-        this.isolatedInput = { message: freezeMessage(input.message), entered: false, onEnter: input.onEnter };
+        this.isolatedInput = { ...input, message: freezeMessage(input.message), entered: false };
         this.wakeDriver();
         await this.whenIdle();
     }
@@ -1646,10 +1650,9 @@ export class ReactLoopAgent {
                 owned.onEnter();
                 owned.entered = true;
             }
-            const assembled = await this.assembleStep(this.phase.abort.signal);
-            // Registered tools still belong to the child preset. Their Native result
-            // messages remain in history, while preset pre-step/inbox additions have
-            // no input authority over this one-shot private conversation.
+            // An empty binding set still exposes the PTC transport. An explicitly
+            // tool-free task must suppress that root for every step of its run.
+            const assembled = await this.assembleStep(this.phase.abort.signal, owned.allowTools);
             return { kind: 'enter', messages: position.step === 1 ? [owned.message] : [], ...assembled };
         }
         const activeOpening = this.phase.programmatic?.opening;
@@ -2268,7 +2271,13 @@ export class ReactLoopAgent {
         const targets = new Map(cut.targets?.map(target => [target.seq, new Set(target.imageIndexes)]));
         for (const [index, row] of before.boundary.messageNodes.entries()) {
             const actual = after.boundary.messageNodes[index];
+            if (!actual || actual.seq !== row.seq)
+                this.#failSelection(lineage, 'REQUEST_MATERIAL_IMAGE_OFFLOAD_MESSAGE_CHANGED');
             const indexes = targets.get(Number(row.seq));
+            // Both cuts own frozen messages. Only targets need a synthetic expected
+            // value, and selection already priced every real message by identity.
+            if (!indexes && actual.message === row.message)
+                continue;
             let imageIndex = 0;
             const expected = indexes ? { ...row.message, content: row.message.content.map(block => {
                     if (block.type !== 'image')
@@ -2276,7 +2285,8 @@ export class ReactLoopAgent {
                     const selected = indexes.has(imageIndex++);
                     return selected ? { ...block, offloaded: true } : block;
                 }) } : row.message;
-            if (!actual || actual.seq !== row.seq || nativeInputSha256(actual.message) !== nativeInputSha256(expected)) {
+            const digest = indexes ? nativeInputSha256(expected) : this.#ownedMaterialMessageSha256(row.message);
+            if (this.#ownedMaterialMessageSha256(actual.message) !== digest) {
                 this.#failSelection(lineage, 'REQUEST_MATERIAL_IMAGE_OFFLOAD_MESSAGE_CHANGED');
             }
         }
@@ -2771,13 +2781,8 @@ export class ReactLoopAgent {
                 : candidate ? (candidate.kind === 'material' ? this.commitMaterialRequest(decision, candidate)
                     : this.commitRequest(candidate)) : this.materialRequestOwner(decision)
                     ? this.buildMaterialRequest(decision, { config, preparedCall, turn, step, firstAttempt, signal }) : undefined;
-            if (request === undefined) {
-                request = this.buildRequest(decision, { config, preparedCall, turn, step, firstAttempt, signal }, startsRequestSeries);
-                firstAttempt = false;
-            }
-            else {
-                firstAttempt = false;
-            }
+            request ??= this.buildRequest(decision, { config, preparedCall, turn, step, firstAttempt, signal }, startsRequestSeries);
+            firstAttempt = false;
             if (this.#materialSelection) {
                 this.#assertSelectionCurrent();
                 if (this.#materialSelection.pendingCursor !== this.#materialSelection.pending.length) {
@@ -2793,12 +2798,15 @@ export class ReactLoopAgent {
             const projectStream = story ? createNativeStoryStreamProjectionV1(story) : undefined;
             const live = new AssistantStreamAttempt(this.session.id, ++this.assistantAttemptCounter, () => ++this.assistantStreamRevision, turn, step, frame => this.dispatch.emit('agent/assistant-stream', { frame }), projectStream);
             let started = false;
+            const servingCall = this.storyPreparedCalls.get(request) ?? preparedCall;
+            const startTime = Date.now();
+            let endTime;
             const observation = { request, turn, step, signal, started: performance.now(), firstOutputMs: null };
             this.requestObservation = observation;
             try {
                 if (admission)
                     signal.throwIfAborted();
-                const stream = (this.storyPreparedCalls.get(request) ?? preparedCall)?.stream(request) ?? this.loopCtx.llm.stream(request);
+                const stream = servingCall?.stream(request) ?? this.loopCtx.llm.stream(request);
                 signal.throwIfAborted();
                 live.start();
                 started = true;
@@ -2820,46 +2828,13 @@ export class ReactLoopAgent {
                     }
                     live.push(chunk);
                 }
+                endTime = Math.max(startTime, Date.now());
                 signal.throwIfAborted();
             }
             catch (error) {
                 if (!started)
                     throw error;
-                // Thrown/aborted streams have no recovery reentry. Retire proof before
-                // the established interrupted/attempt settlement, including aborted signals.
-                this.#retireSelection();
-                try {
-                    if (signal.aborted) {
-                        const content = live.interruptedBlocks();
-                        if (content.length > 0) {
-                            live.settle('assistant/message', () => this.session.append('assistant/message', {
-                                turn,
-                                step,
-                                message: createAssistantMessage({
-                                    content,
-                                    source: {
-                                        provider: request.provider,
-                                        model: request.model,
-                                        ...live.replayState === undefined ? {} : { replayState: live.replayState },
-                                    },
-                                }),
-                                interrupted: true,
-                                ...live.usage === undefined ? {} : { usage: live.usage },
-                                stream: live.stream,
-                            }, { surfaceOp: 'append' }).seq);
-                        }
-                        else {
-                            live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq);
-                        }
-                    }
-                    else {
-                        live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq);
-                    }
-                }
-                catch (settlementError) {
-                    throw new AggregateError([error, settlementError], 'Assistant stream failed and its durable settlement was rejected', { cause: error });
-                }
-                throw error;
+                this.#settleStreamFailure(live, request, signal, error);
             }
             finally {
                 const observed = this.requestObservation;
@@ -2873,33 +2848,47 @@ export class ReactLoopAgent {
             }
             try {
                 const finish = live.finish;
-                if (finish.kind === 'error' || finish.kind === 'aborted') {
-                    const failure = new LlmError(finish.failure.message, finish.failure.code, finish.failure);
-                    let recovery;
+                const failure = finish.kind === 'error' || finish.kind === 'aborted' ? finish.failure : undefined;
+                const settleAttempt = () => live.settle('assistant/attempt', () => this.#recordSelectionAppend(() => this.session.append('assistant/attempt', {
+                    turn, step, stream: live.stream,
+                })).seq);
+                let recovery;
+                if (failure) {
                     try {
-                        live.settle('assistant/attempt', () => this.#recordSelectionAppend(() => this.session.append('assistant/attempt', { turn, step, stream: live.stream })).seq);
-                        recovery = this.#recoveryCut(finish.failure);
+                        settleAttempt();
+                        recovery = this.#recoveryCut(failure);
                     }
                     catch (settlementError) {
-                        throw new AggregateError([failure, settlementError], 'Assistant provider failed and its durable settlement was rejected', { cause: failure });
+                        const cause = LlmError.fromFailure(failure);
+                        throw new AggregateError([cause, settlementError], 'Assistant provider failed and its durable settlement was rejected', { cause });
                     }
-                    if (this.authorGeneration)
-                        throw failure;
-                    const action = await this.dispatch.waterfall('agent/request-error', {
-                        turn,
-                        step,
-                        provider: request.provider,
-                        failure: finish.failure,
-                        retryPolicy: preparedCall?.retryPolicy,
-                        signal,
+                }
+                // A one-shot author callback owns its own result and must never trigger a
+                // second transport. Other callers delegate the decision to the host once.
+                const authorCall = this.authorGeneration !== undefined;
+                let action;
+                try {
+                    action = await this.dispatch.waterfall('agent/request-finish', {
+                        turn, step, attemptId: live.attemptId, config: servingCall?.config ?? config, reason: finish,
+                        ...live.usage === undefined ? {} : { usage: live.usage },
+                        startTime, endTime, retryPolicy: authorCall ? undefined : servingCall?.retryPolicy, signal,
                     }, () => Promise.resolve(undefined));
                     signal.throwIfAborted();
-                    if (action?.kind !== 'retry') {
-                        throw failure;
-                    }
+                }
+                catch (error) {
+                    this.#settleStreamFailure(live, request, signal, error);
+                }
+                if (!authorCall && action?.kind === 'retry') {
+                    if (!live.ended)
+                        settleAttempt();
+                    signal.throwIfAborted();
+                    await action.beforeResend?.();
+                    signal.throwIfAborted();
                     this.#acceptRecovery(recovery);
                     continue;
                 }
+                if (failure)
+                    throw LlmError.fromFailure(failure);
                 this.#assertSelectionCurrent();
                 // A successful model message closes this request lineage. Tool output
                 // and the next step are admitted under their own fresh preparation.
@@ -2962,6 +2951,49 @@ export class ReactLoopAgent {
                 throw error;
             }
         }
+    }
+    /** A finish hook can still cancel or fail after a provider has returned.
+     * In both cases settle the billed stream once, before response transforms.
+     * A failed provider attempt has already been recorded for retry listeners. */
+    #settleStreamFailure(live, request, signal, error) {
+        if (live.ended)
+            throw error;
+        const { turn, step } = live;
+        // Thrown/aborted streams have no recovery reentry. Retire proof before
+        // the established interrupted/attempt settlement, including aborted signals.
+        this.#retireSelection();
+        try {
+            if (signal.aborted) {
+                const content = live.interruptedBlocks();
+                if (content.length > 0) {
+                    live.settle('assistant/message', () => this.session.append('assistant/message', {
+                        turn,
+                        step,
+                        message: createAssistantMessage({
+                            content,
+                            source: {
+                                provider: request.provider,
+                                model: request.model,
+                                ...live.replayState === undefined ? {} : { replayState: live.replayState },
+                            },
+                        }),
+                        interrupted: true,
+                        ...live.usage === undefined ? {} : { usage: live.usage },
+                        stream: live.stream,
+                    }, { surfaceOp: 'append' }).seq);
+                }
+                else {
+                    live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq);
+                }
+            }
+            else {
+                live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq);
+            }
+        }
+        catch (settlementError) {
+            throw new AggregateError([error, settlementError], 'Assistant stream failed and its durable settlement was rejected', { cause: error });
+        }
+        throw error;
     }
     /** Resolve request config and bind its adapter before admitting model-visible input. */
     async prepareRequest(turn, step, signal, selection) {

@@ -4,9 +4,11 @@ import type { ContentBlock, ToolSchema, ToolUpdate, ToolHistory } from './types.
 import type { RequestMessage, RequestMaterialMessageV1 } from './types.js'
 import type { Message } from './message.js'
 import type {
-  AttachmentStore, FileAttachmentRef, ImageAttachmentRef, ImageMediaType, RequestImageAttachment,
+  AttachmentStore, FileAttachmentRef, ImageAttachmentRef,
 } from '@deepseek-ai/dsh-attachment'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
+import { fileHandleText, textOnlyImageText } from './host-abi.js'
+export { fileHandleText, offloadedImageText, requestImageHandleText, textOnlyImageText } from './host-abi.js'
 
 /** Request material is already one owned immutable text block. Attachment
  * projection cannot replace its tuple, content hash or Native provenance. */
@@ -48,80 +50,6 @@ export function resolveImageAttachmentAccess(
   return readonlyPath === undefined ? undefined : { readonlyPath }
 }
 
-function quoted(value: string): string {
-  return JSON.stringify(value)
-}
-
-function imageIdentity(ref: ImageAttachmentRef): string {
-  return ref.name === undefined
-    ? String(ref.attachmentId)
-    : `${quoted(ref.name)} (${ref.attachmentId})`
-}
-
-function extension(mediaType: ImageMediaType): string {
-  switch (mediaType) {
-    case 'image/png': return '.png'
-    case 'image/jpeg': return '.jpg'
-    case 'image/webp': return '.webp'
-    case 'image/gif': return '.gif'
-    default: return assertNever(mediaType, 'image extension')
-  }
-}
-
-function normalizedAccessText(ref: ImageAttachmentRef, access: ImageAttachmentAccess): string {
-  return ` Normalized copy (read-only; may be resized or re-encoded): ${quoted(access.readonlyPath)} (${ref.width}x${ref.height}px, ${ref.mediaType}).`
-    + ' Source dimensions, format, and byte size may differ.'
-    + ` Copy to a writable path ending in ${extension(ref.mediaType)} before editing.`
-}
-
-/**
- * Stable text shown to a model that cannot accept one durable image reference.
- * @param ref - durable normalized attachment omitted from the request.
- * @returns deterministic text-only placeholder.
- */
-export function textOnlyImageText(ref: ImageAttachmentRef): string {
-  const digest = String(ref.attachmentId).slice('sha256:'.length, 'sha256:'.length + 8)
-  return `[image omitted because this model accepts text only; attachment sha256:${digest}]`
-}
-
-/**
- * Stable model-facing handle for one exact request image. Identity comes from
- * the occurrence's own durable reference: request versions are prepared per
- * attachment id, so one shared version may serve occurrences whose display
- * names differ.
- * @param ref - the occurrence's durable normalized attachment.
- * @param version - exact request-image dimensions shown beside the text.
- * @param access - optional path resolved for the current tool execution world.
- * @returns attachment handle and request-image dimensions.
- */
-export function requestImageHandleText(
-  ref: ImageAttachmentRef,
-  version: Pick<RequestImageAttachment, 'width' | 'height'>,
-  access?: ImageAttachmentAccess,
-): string {
-  const preview = `Image ${imageIdentity(ref)}; request preview ${version.width}x${version.height}px.`
-  return access === undefined
-    ? `${preview} It may be resized or re-encoded; source dimensions, format, and byte size may differ.`
-    : preview + normalizedAccessText(ref, access)
-}
-
-/**
- * Stable per-image placeholder for a request-limit omission.
- * @param ref - durable normalized attachment omitted from this request.
- * @param access - optional provider-resolved path for model tools.
- * @returns identity, normalized metadata, and the available recovery path.
- */
-export function offloadedImageText(
-  ref: ImageAttachmentRef,
-  access?: ImageAttachmentAccess,
-): string {
-  const identity = `image omitted to fit request image limits; ${imageIdentity(ref)}.`
-  if (access === undefined) {
-    return `[${identity} No local normalized image path is available; ask the user to attach it again if needed.]`
-  }
-  return `[${identity}${normalizedAccessText(ref, access)}]`
-}
-
 /**
  * True when typed model content contains an image block. This is the one image
  * walk shared by every image policy (capability gating, text-only
@@ -144,23 +72,6 @@ export function contentHasFile(content: readonly ContentBlock[]): boolean {
     if (block.type === 'file') return true
   }
   return false
-}
-
-/**
- * Stable model-facing handle for one durable file reference: the address of
- * the verbatim stored copy and the instruction to read it on demand. This is
- * the only representation a provider ever receives for a file.
- * @param ref - durable verbatim file reference.
- * @param readonlyPath - execution-world path of the stored copy, when resolvable.
- * @returns deterministic handle text naming the file, its size, and its address.
- */
-export function fileHandleText(ref: FileAttachmentRef, readonlyPath: string | undefined): string {
-  const digest = String(ref.attachmentId).slice('sha256:'.length, 'sha256:'.length + 8)
-  const identity = `File ${quoted(ref.name)} (${ref.bytes} bytes, sha256:${digest})`
-  if (readonlyPath === undefined) {
-    return `[${identity} was uploaded, but the current execution environment cannot access a readable path. Report that limitation if its contents are needed; do not claim to have read it.]`
-  }
-  return `[${identity}: verbatim read-only copy saved at ${quoted(readonlyPath)}. Read that path with your file tools when its contents are needed; copy it to a writable location before modifying it. When delegating file work, include this saved path in the delegation prompt; only subagents sharing this execution environment can read it.]`
 }
 
 /** Replace every file occurrence with handle text. */

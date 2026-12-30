@@ -1,15 +1,7 @@
 // Generated from runtime/alpha3/compat/llm-pi-ai/src/catalog.ts; edit the TypeScript source.
 /**
- * Materialization of one provider route's model catalog. The installed pi-ai
- * catalog supplies defaults keyed by model id, and a profile's own model
- * entries override them field by field, so a route naming a catalog provider
- * stays configuration-free while a route pi-ai has never heard of is fully
- * describable from `cordis.patch.yml`.
- *
- * Strict resolution rejects unserviceable models before settings writes.
- * Deferred resolution retains their diagnostics so stored catalog drift does
- * not prevent inspection, repair, or requests to independently valid models.
- *
+ * Merges profile overrides with installed model defaults. Validate before saving changes. Stored invalid
+ * entries retain diagnostics without blocking valid models on the same route.
  * @module dsh-llm-pi-ai/catalog
  */
 import { builtinProviders, getAllBuiltinModels, getBuiltinModels } from 'dsh-nexttavern-pi-ai/providers/all';
@@ -112,6 +104,13 @@ const PROMPT_CACHE_KEY_MODE_GATE = {
 };
 /** The `prompt_cache_key` modes a profile may name. */
 export const PROMPT_CACHE_KEY_MODES = Object.keys(PROMPT_CACHE_KEY_MODE_GATE);
+/** Drift gate over {@link PiAiGoogleThinkingConfig}; a new upstream control fails compilation until named. */
+const GOOGLE_THINKING_CONFIG_GATE = {
+    level: true,
+    budget: true,
+};
+/** The Gemini thinking controls a profile may name. */
+export const GOOGLE_THINKING_CONFIGS = Object.keys(GOOGLE_THINKING_CONFIG_GATE);
 /** Drift gate over {@link PiAiChatTemplateVar}; a new upstream placeholder fails compilation until named. */
 const CHAT_TEMPLATE_VAR_GATE = {
     'thinking.enabled': true,
@@ -254,6 +253,8 @@ const MISTRAL_COMPAT_GATE = {
 /** Disposition of every `GoogleCompat` field, which both Google protocols share. */
 const GOOGLE_COMPAT_GATE = {
     supportsStrictMode: 'offer',
+    thinkingConfig: 'offer',
+    requiresToolCallId: 'offer',
 };
 /**
  * The compat gate of every wire protocol a profile may configure.
@@ -286,16 +287,8 @@ function compatGate(api) {
     return COMPAT_GATES[api];
 }
 /**
- * The compat entries a profile actually set.
- *
- * schemastery materializes an absent dict as `{}` — the behavior
- * `reasoningEfforts` works around with a union — so every parsed profile
- * carries both template-argument keys whether or not anyone wrote them. An
- * empty one states nothing here: it would send no arguments, which is exactly
- * what leaving the field out does, so absent and empty are the same request
- * and neither may make a route look like it configured a switch. A valueless
- * scalar is the other thing schemastery lets through, and it is refused by
- * {@link assertOfferedCompatFields} before this runs rather than filtered.
+ * Ignore empty template dictionaries because parsing adds them even for omitted fields and they send
+ * no arguments. Scalar values must already have passed {@link assertOfferedCompatFields}.
  * @param compat - the configured switches, when any.
  * @returns the entries carrying a value, in declaration order.
  */
@@ -402,17 +395,8 @@ function sharedCatalogApi(defaults) {
     return apis.size === 1 ? [...apis][0] : undefined;
 }
 /**
- * Resolve one model's reasoning capability from its declared efforts.
- *
- * A declared dict translates to pi-ai's `thinkingLevelMap` with every level
- * decided explicitly: declared levels carry their wire spelling, undeclared
- * levels are pinned to `null` (unsupported). Pinning matters because pi-ai's
- * own defaulting is asymmetric — an absent key means "supported" for the five
- * base levels but "unsupported" for `xhigh`/`max` — and a profile author
- * should not need to know that. A declared `off` with no value is the one
- * exception: it stays absent from the map, which pi-ai reads as "supported,
- * dispatched the protocol's own way" (see {@link PiAiReasoningEfforts}),
- * while `off` with a value sends that value.
+ * Set undeclared levels to null because pi-ai defaults differ by level. Leave a declared off without a
+ * wire value absent so the protocol supplies its native behavior.
  * @param provider - provider route key, for diagnostics.
  * @param entry - the configured model entry.
  * @param base - the installed catalog entry of the same id, when one exists.
@@ -473,16 +457,8 @@ function resolveModelReasoning(provider, entry, base) {
     return { reasoning: true, thinkingLevelMap: map };
 }
 /**
- * Resolve one model's compat block from the profile's switches.
- *
- * A model switch wins over the route switch field by field; whatever neither
- * sets keeps the installed entry's value, and a field no layer decides falls
- * through to pi-ai's own detection. A model-level switch its protocol does not
- * take fails resolution — about one named model it can only be a mistake —
- * while a route-level one skips past such models, since a route default must
- * stay settable on a route whose models do not all speak one protocol. Every
- * field reaching here is offered by some protocol; {@link
- * assertOfferedCompatFields} has already refused the rest.
+ * Model settings override route defaults and catalog values. Reject an incompatible model-specific
+ * switch but skip an incompatible route default because one route can serve several protocols.
  * @param provider - provider route key, for diagnostics.
  * @param entry - the configured model entry.
  * @param route - the route-level switches, when any.

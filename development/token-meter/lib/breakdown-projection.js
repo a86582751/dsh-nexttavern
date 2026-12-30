@@ -6,7 +6,7 @@
  */
 import { z } from 'zod';
 import { canonicalHeader } from 'dsh-nexttavern-native-session';
-import { estimateToolsTokens } from './estimate.js';
+import { estimateToolsTokens } from 'dsh-nexttavern-native-llm/output-cap';
 import { nextRetainedPrices, planRetainedSurface, retainedPriceSchema } from './surface-fold.js';
 const tokenCount = z.number().int().nonnegative();
 const breakdownSchema = z.object({
@@ -27,9 +27,9 @@ const contextBreakdownStateSchema = z.object({
  */
 export const contextBreakdownProjectionDefinition = {
     key: 'contextBreakdown',
-    // Version 7 is shared by the old single-system fold and Harness's distinct
-    // systems-based schema. Recompute both from the original events once.
-    stateVersion: 8,
+    // v8 retained exact edit positions but used pre-RC2 system prices.
+    // Rebuild from events with the same estimator as request output caps.
+    stateVersion: 9,
     stateSchema: contextBreakdownStateSchema,
     init: () => ({
         nodes: [],
@@ -61,6 +61,7 @@ export const contextBreakdownProjectionDefinition = {
         return { nodes, breakdown };
     },
     wire: {
+        summary: false,
         viewSchema: breakdownSchema,
         view: state => state.breakdown,
     },

@@ -95,6 +95,8 @@ function classifyPiAiError(message: string, status?: number, rawStopReason?: str
   // pi-ai gives the same Gemini stop this wording when OpenRouter relays it as a completed turn without visible output.
   if (status === undefined && /returned an empty response/i.test(message)) return EMPTY_RESPONSE_CODE
   if (status === undefined && /^Throttling error:/i.test(message)) return 'RATE_LIMIT'
+  // Claude 5.6 and later end a generation that cannot match a strict schema with this stop; the request is valid.
+  if (status === undefined && /schema_enforcement_failed/i.test(message)) return 'SERVER'
   return transportCode(message) ?? 'PI_AI_ERROR'
 }
 
@@ -175,7 +177,7 @@ function responseFacts(
 export function mapStopReason(message: AssistantMessage, contextWindow?: number, response?: ProviderResponse): FinishReason {
   const text = message.errorMessage ?? 'pi-ai stream error'
   const facts = message.stopReason === 'error' ? responseFacts(text, response) : {}
-  // PI 1.9 recognizes an HTTP 413 on the response itself as overflow.
+  // pi-ai recognizes an HTTP 413 on the response itself as overflow.
   // Quoted codes inside other gateway responses stay with the classifier below.
   const piAiOverflow = isContextOverflow(message, contextWindow)
   const harnessOverflow = message.stopReason === 'error'

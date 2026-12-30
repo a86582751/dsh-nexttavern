@@ -63,7 +63,7 @@ import { imagePricing, inlineImages, prepareFileIds, prepareImages } from './ima
 import { serialize } from './serialize.js';
 import { parseSse } from './sse.js';
 import { translate } from './translate.js';
-import { providerError, providerErrorDetail } from './transport.js';
+import { providerError, providerErrorDetail, responseIdentity, retryAfterMs } from './transport.js';
 import { resolveRequestImageTarget } from '@deepseek-ai/dsh-llm-deepseek';
 /** DeepSeek provider using Messages content and native thinking replay. */
 export class DeepSeekAdapter extends LlmAdapter {
@@ -118,7 +118,8 @@ export class DeepSeekAdapter extends LlmAdapter {
             const consumer = new AbortController();
             const signal = options.signal === undefined ? consumer.signal : AbortSignal.any([consumer.signal, options.signal]);
             const watchdog = __addDisposableResource(env_1, idleWatchdog(signal, connection.streamIdleTimeoutMs, 'MESSAGES_IDLE'), false);
-            const iterator = this.request(options, connection, watchdog.signal, () => { watchdog.pulse(); });
+            const reading = { identity: {} };
+            const iterator = this.request(options, connection, watchdog.signal, () => { watchdog.pulse(); }, reading);
             try {
                 while (true) {
                     const next = await watchdog.next(iterator);
@@ -128,13 +129,18 @@ export class DeepSeekAdapter extends LlmAdapter {
                 }
             }
             catch (error) {
+                const { identity } = reading;
+                const facts = { cause: error, ...identity };
                 if (timeoutOf(watchdog.signal, 'MESSAGES_IDLE') !== undefined)
-                    throw new LlmError('DeepSeek Messages stream idle timeout', 'TIMEOUT', { cause: error });
+                    throw new LlmError('DeepSeek Messages stream idle timeout', 'TIMEOUT', facts);
                 if (options.signal?.aborted)
-                    throw new LlmError('DeepSeek Messages request aborted', 'ABORTED', { cause: error });
-                if (error instanceof LlmError)
+                    throw new LlmError('DeepSeek Messages request aborted', 'ABORTED', facts);
+                if (!(error instanceof LlmError))
+                    throw new LlmError('DeepSeek Messages transport failed', 'TRANSPORT', facts);
+                const failure = { ...identity, ...error.failure };
+                if (failure.requestId === error.failure.requestId && failure.traceId === error.failure.traceId)
                     throw error;
-                throw new LlmError('DeepSeek Messages transport failed', 'TRANSPORT', { cause: error });
+                throw LlmError.fromFailure(failure, { cause: error });
             }
             finally {
                 consumer.abort();
@@ -153,7 +159,7 @@ export class DeepSeekAdapter extends LlmAdapter {
             __disposeResources(env_1);
         }
     }
-    async *request(options, connection, signal, activity) {
+    async *request(options, connection, signal, activity, reading) {
         signal.throwIfAborted();
         const { messages, versions } = await prepareImages(options.messages, connection, options.model, this.dependencies.resolveAttachments?.(), this.imageAccess, signal);
         const auth = await this.dependencies.resolveAuth(connection, connection.baseURL);
@@ -219,6 +225,8 @@ export class DeepSeekAdapter extends LlmAdapter {
                         ...requestIdentity.purpose === 'compaction' ? { 'x-deepseek-harness-compact': '1' } : {},
                     },
                 });
+                const identity = responseIdentity(response.headers);
+                reading.identity = identity;
                 if (!response.ok) {
                     const text = await response.text();
                     let raw;
@@ -229,9 +237,16 @@ export class DeepSeekAdapter extends LlmAdapter {
                         // HTTP status is authoritative when a gateway does not return JSON.
                     }
                     const detail = providerErrorDetail(raw);
+                    // File recovery may replace the response. Its own failures have no Messages response.
+                    reading.identity = {};
                     if (await files.retry(detail))
                         continue;
-                    const failure = providerError(raw, response.status, response.headers);
+                    reading.identity = identity;
+                    const delay = retryAfterMs(response.headers);
+                    const failure = providerError(raw, response.status, {
+                        ...identity,
+                        ...delay === undefined ? {} : { providerRetryAfterMs: delay },
+                    });
                     const message = files.errorMessage(response.status, failure.message, detail);
                     // A request-only assistant entry has no model thinking to replay.
                     // Keep the authored role intact and offer recovery only after a real rejection.
@@ -249,7 +264,7 @@ export class DeepSeekAdapter extends LlmAdapter {
                 await extensions.accept();
                 if (response.body === null)
                     throw new LlmError('DeepSeek Messages returned no response body', 'EMPTY_RESPONSE');
-                yield* translate(parseSse(response.body, activity), options.model);
+                yield* translate(parseSse(response.body, activity), options.model, identity);
                 return;
             }
         }

@@ -65,7 +65,11 @@ export class NativeRequestBudget {
         });
         // Calibration stays with the actual model window. A preset only lowers
         // the allowance for this projection and never changes the route.
-        const contextWindow = request.contextLimit ?? request.context?.contextWindow, outputReserve = request.options.maxTokens, calibration = this.errors.get(this.route(request));
+        // A transport cap shrinks to fit the present input. Using that reduced
+        // value here would hide pressure and skip a recoverable checkpoint.
+        const contextWindow = request.contextLimit ?? request.context?.contextWindow;
+        const outputReserve = request.requestedMaxTokens ?? request.options.maxTokens;
+        const calibration = this.errors.get(this.route(request));
         let capacity;
         if (contextWindow === undefined)
             capacity = { status: 'unknown', reason: 'context-window' };

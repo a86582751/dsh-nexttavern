@@ -43,10 +43,6 @@ import type {
   OwnedRubyTaskActivationV1,
   OwnedRubyTaskOwnerV1,
 } from 'dsh-nexttavern-native-subagent'
-import {
-  attachStructuredRuntime,
-  type StructuredAttachment,
-} from './structured.ts'
 import {composeOwnedRubyTaskActivationV1} from './ruby-task-child.ts'
 import type {OwnedRubyTaskChildV1} from './ruby-task-child.ts'
 
@@ -56,11 +52,6 @@ declare module 'dsh-nexttavern-native-session/types' {
     'roleplay/ruby-task-activation': OwnedRubyTaskActivationV1
   }
 }
-
-export {
-  STRUCTURED_OUTPUT_TOOL,
-  STRUCTURED_OUTPUT_INSTRUCTION,
-} from './structured.ts'
 
 /** Map a session turn outcome to the subagent seam's terminal vocabulary. */
 function toStopReason(reason: TurnEndReason | undefined): SubagentStopReason {
@@ -146,12 +137,11 @@ export async function startInProcessRun(
   // parent's future.
   const inherited = captureDelegatedPolicyOverrides(parent)
 
-  let structured: StructuredAttachment | undefined
   let rubyChild:OwnedRubyTaskChildV1|undefined
   const cwd = await workingDirectoryOf(parent.ctx).ensure(parent, request.signal)
   const setup = async (childCtx: Context, child: Agent): Promise<void> => {
-    appendDelegatedPolicyOverrides(child.session, inherited)
-    await workingDirectoryOf(childCtx).set(child, cwd, request.signal)
+    appendDelegatedPolicyOverrides(childCtx, child.session, inherited)
+    await workingDirectoryOf(childCtx).set(child, cwd, request.signal, inherited.execHosts?.host)
     applyChildComposition(childCtx, parent, {
       persona: request.persona,
       isolatedSystem: request.isolatedSystem,
@@ -162,9 +152,6 @@ export async function startInProcessRun(
       const native=nativeInputAdmissionCapability(child)
       if(!native)throw Error('owned Ruby task Native input capability unavailable')
       rubyChild=composeOwnedRubyTaskActivationV1(childCtx,native,rubyActivation,rubyOwner!)
-    }
-    if (request.outputSchema !== undefined) {
-      structured = attachStructuredRuntime(childCtx, request.outputSchema)
     }
     if(request.isolatedSystem===undefined)attachDescriptorAppend(childCtx, request)
   }
@@ -181,10 +168,11 @@ export async function startInProcessRun(
     request.signal,
     request.prompt,
     childId,
-    structured,
     request.activation,
     rubyChild,
-    request.isolatedSystem===undefined?undefined:request.descriptor,
+    request.isolatedSystem===undefined?undefined:{
+      descriptor:request.descriptor,allowTools:request.toolFilter?.allow?.length!==0,
+    },
     request.authorOwner,
   )
 }
@@ -198,10 +186,9 @@ function drivePublishedRun(
   signal: AbortSignal,
   prompt: ContentBlock[],
   childId: SessionId,
-  structured: StructuredAttachment | undefined,
   activation?:OwnedAuthorDialogActivationV1,
   rubyChild?:OwnedRubyTaskChildV1,
-  isolatedDescriptor?:ResolvedSubagentStartRequest['descriptor'],
+  isolatedTask?:{descriptor:ResolvedSubagentStartRequest['descriptor'];allowTools:boolean},
   authorOwner?:import('dsh-nexttavern-native-agent-loop').NativeAuthorGenerationOwnerV1,
 ): SubagentRun {
   const child = handle.agent
@@ -224,21 +211,17 @@ function drivePublishedRun(
           await child.whenIdle()
         }else if(activation!==undefined) {
           await driveOwnedAuthorDialogActivationV1(child as Agent&OwnedAuthorDialogProgrammaticDriverV1,activation,authorOwner!)
-        }else if(isolatedDescriptor!==undefined) {
+        }else if(isolatedTask!==undefined) {
           const isolated=nativeIsolatedInputCapability(child)
           if(!isolated)throw Error('isolated task Native input capability unavailable')
           await isolated.runIsolatedInput({message:createUserMessage({content:prompt,source:{kind:'user'}}),
-            onEnter:()=>{child.session.append('subagent/descriptor',isolatedDescriptor)}})
+            allowTools:isolatedTask.allowTools,onEnter:()=>{child.session.append('subagent/descriptor',isolatedTask.descriptor)}})
         }else {
           child.followup(createUserMessage({ content: prompt, source: { kind: 'user' } }))
           await child.whenIdle()
         }
       }
-      return readResult(
-        child,
-        flags.cancelled,
-        structured ? { captured: structured.captured() } : undefined,
-      )
+      return readResult(child, flags.cancelled)
     } finally {
       signal.removeEventListener('abort', onAbort)
     }
@@ -264,7 +247,6 @@ function drivePublishedRun(
 function readResult(
   child: Agent,
   cancelled: boolean,
-  structured?: { captured?: { value: unknown } | undefined },
 ): SubagentResult {
   // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
   const own = child.session.snapshotEvents()
@@ -279,11 +261,5 @@ function readResult(
   // Disposal can tear the owner down before the loop records its ordinary
   // `aborted` end, yielding `disposed` instead.
   const stopReason: SubagentStopReason = cancelled && recorded !== 'completed' ? 'aborted' : recorded
-  if (structured !== undefined) {
-    if (structured.captured !== undefined) {
-      return { output, structured: structured.captured.value, stopReason }
-    }
-    if (stopReason === 'completed') return { output, stopReason: cancelled ? 'aborted' : 'error' }
-  }
   return { output, stopReason }
 }

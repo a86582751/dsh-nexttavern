@@ -2,7 +2,6 @@
 import { scopeTarget } from '@deepseek-ai/dsh-scope';
 import SubagentHost, { SUBAGENT_DESCRIPTOR_VERSION, assertSubagentMaxDepth, SubagentError, } from '@deepseek-ai/dsh-subagent';
 import { TYPERT } from '@deepseek-ai/dsh-subagent/typert';
-import { assertObjectJsonSchema } from '@deepseek-ai/dsh-tools';
 import { establishCatalogChild } from "./catalog.js";
 import { createLifecycleEmitter, observeRun } from "./lifecycle.js";
 import { readOwnedAuthorDialogActivationV1 } from "./author-dialog-activation.js";
@@ -15,7 +14,7 @@ export { SubagentRunId } from "./types.js";
 export { SubagentError } from '@deepseek-ai/dsh-subagent';
 export { settleRun } from "./run-settlement.js";
 export { assertSubagentMaxDepth, delegationDepthOf } from '@deepseek-ai/dsh-subagent';
-export { appendDelegatedPolicyOverrides, captureDelegatedPolicyOverrides, childSessionMeta, parentAgentOptionsForDelegation, resolveChildAgentOptions, resolveChildDepth, SubagentDepthError, } from '@deepseek-ai/dsh-subagent';
+export { appendDelegatedPolicyOverrides, captureDelegatedPolicyOverrides, childSessionMeta, resolveChildAgentOptions, resolveChildDepth, SubagentDepthError, } from '@deepseek-ai/dsh-subagent';
 export { applyChildComposition } from "./child-agent.js";
 /** Keep the host activation manager and its remotes. Native author and Ruby
  * work add a one-shot operation on the same provider registration. */
@@ -52,8 +51,6 @@ export class SubagentRuntime extends SubagentHost {
         const ownedProvider = provider;
         this.assertOwnedCapabilities(ownedProvider, request);
         assertSubagentMaxDepth(request.maxDepth);
-        if (request.outputSchema !== undefined)
-            assertObjectJsonSchema(request.outputSchema);
         const activation = request.activation === undefined ? undefined : readOwnedAuthorDialogActivationV1(request.activation);
         if ((activation === undefined) !== (request.authorOwner === undefined))
             throw Error('author generation requires its separate live owner');
@@ -61,10 +58,10 @@ export class SubagentRuntime extends SubagentHost {
         if ((rubyActivation === undefined) !== (request.rubyOwner === undefined))
             throw Error('owned Ruby task requires separate activation and live owner');
         if (rubyActivation !== undefined && (activation !== undefined || request.prompt.length !== 0
-            || request.persona !== undefined || request.outputSchema !== undefined))
-            throw Error('owned Ruby task cannot add another activation, user input, persona or structured output');
-        if (activation !== undefined && (request.prompt.length !== 0 || request.persona !== undefined || request.outputSchema !== undefined))
-            throw Error('owned author dialogue activation cannot add user input, persona or structured output');
+            || request.persona !== undefined))
+            throw Error('owned Ruby task cannot add another activation, user input or persona');
+        if (activation !== undefined && (request.prompt.length !== 0 || request.persona !== undefined))
+            throw Error('owned author dialogue activation cannot add user input or persona');
         const descriptor = {
             version: SUBAGENT_DESCRIPTOR_VERSION,
             mode: 'one-shot',
@@ -125,7 +122,6 @@ export class SubagentRuntime extends SubagentHost {
     assertOwnedCapabilities(provider, request) {
         const needs = [
             { when: request.agentOptions !== undefined, cap: 'agentOptions' },
-            { when: request.outputSchema !== undefined, cap: 'outputSchema' },
             { when: request.maxDepth !== undefined, cap: 'depthLimit' },
             { when: request.toolFilter !== undefined, cap: 'toolFilter' },
             { when: request.persona !== undefined, cap: 'persona' },

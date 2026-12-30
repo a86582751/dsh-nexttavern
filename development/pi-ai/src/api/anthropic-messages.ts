@@ -28,6 +28,7 @@ import type {
 	Model,
 	ProviderEnv,
 	ProviderHeaders,
+	ProviderStreams,
 	SimpleStreamOptions,
 	StopReason,
 	StreamFunction,
@@ -70,10 +71,10 @@ import {
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.js";
 import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext } from "./simple-options.js";
 import {
-	hasExceededStrictToolLimits,
-	isStrictToolLimitErrorMessage,
-	markStrictToolLimitsExceeded,
-} from "./strict-tool-limits.js";
+	haveStrictToolsBeenRejected,
+	markStrictToolsRejected,
+	strictToolRejectionReason,
+} from "./strict-tool-rejections.js";
 import { splitErrorToolResultImages, transformMessages } from "./transform-messages.js";
 
 /**
@@ -448,7 +449,7 @@ function recordThreadReply(
 	thread: PreparedThreadRequest,
 	params: MessageCreateParamsStreaming,
 	output: AssistantMessage,
-	isOAuth: boolean,
+	claudeCodeToolNames: boolean,
 	allowEmptySignature: boolean,
 ): void {
 	// `responseModel` is set only when a fallback model answered; the server does not store those
@@ -458,7 +459,7 @@ function recordThreadReply(
 	// (transformMessages adds placeholder results for trailing tool calls).
 	const reply = convertMessages(
 		transformMessages([output], model, normalizeToolCallId),
-		isOAuth,
+		claudeCodeToolNames,
 		undefined,
 		allowEmptySignature,
 	).messages.filter((message) => message.role === "assistant");
@@ -535,7 +536,16 @@ export interface AnthropicOptions extends StreamOptions {
 	 * `AnthropicVertex` that shares the same messaging API.
 	 */
 	client?: Anthropic;
+	/**
+	 * With an OAuth token (Claude Pro/Max), send tools under Claude Code's names (`bash` as `Bash`, `read` as
+	 * `Read`, ...), so the model sees those names. Tool calls in the reply are mapped back to the request's tool names.
+	 * Default: true.
+	 */
+	claudeCodeToolNames?: boolean;
 }
+
+/** Settings applied to every request of `anthropicMessagesStreams()`; a request's own options win. */
+export type AnthropicMessagesSettings = Pick<AnthropicOptions, "claudeCodeToolNames">;
 
 function mergeHeaders(...headerSources: (ProviderHeaders | undefined)[]): ProviderHeaders {
 	const merged: ProviderHeaders = {};
@@ -703,6 +713,12 @@ async function* iterateAnthropicEvents(
 	}
 }
 
+// Stop reason of Claude 5.6 and later when its output cannot match a strict tool schema or output format. The reply
+// holds only thinking, text before the failure, or nothing; Anthropic advises discarding it and sending the request
+// again.
+// https://platform.claude.com/docs/en/build-with-claude/structured-outputs/output-that-never-matches
+const SCHEMA_ENFORCEMENT_FAILED = "schema_enforcement_failed";
+
 export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
@@ -774,6 +790,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 				client = created.client;
 				isOAuth = created.isOAuthToken;
 			}
+			const claudeCodeToolNames = isOAuth && options?.claudeCodeToolNames !== false;
 			const requestOptions = {
 				...(options?.signal ? { signal: options.signal } : {}),
 				...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
@@ -786,7 +803,8 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					signal: options?.signal,
 					onErrorResponse: (errorResponse) => options?.onResponse?.(errorResponse, model),
 				});
-			let disablePreferredStrictTools = hasExceededStrictToolLimits(options?.sessionId);
+			let disablePreferredStrictTools = haveStrictToolsBeenRejected(options?.sessionId);
+			let hasPreferredStrictTools = false;
 			let response: Response;
 			let params: MessageCreateParamsStreaming;
 			// The thread request that produced the response; undefined when no `thread` was sent.
@@ -798,6 +816,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 					messageThreads: threadSessionId !== undefined,
 				});
 				if (built.providerThinkingLevel) output.providerThinkingLevel = built.providerThinkingLevel;
+				hasPreferredStrictTools = built.hasPreferredStrictTools;
 				params = built.params;
 				const nextParams = await options?.onPayload?.(params, model);
 				if (nextParams !== undefined) {
@@ -822,18 +841,19 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						!built.hasPreferredStrictTools ||
 						!(error instanceof Anthropic.APIError) ||
 						error.status !== 400 ||
-						error.type !== "invalid_request_error" ||
-						!isStrictToolLimitErrorMessage(error.message)
+						error.type !== "invalid_request_error"
 					) {
 						throw error;
 					}
+					const reason = strictToolRejectionReason(error.message);
+					if (reason === undefined) throw error;
 					disablePreferredStrictTools = true;
-					markStrictToolLimitsExceeded(options?.sessionId);
+					markStrictToolsRejected(options?.sessionId);
 					appendAssistantMessageDiagnostic(output, {
 						type: "anthropic_strict_tools_fallback",
 						timestamp: Date.now(),
 						error: { message: error.message },
-						details: { reason: "strict_tool_limits_exceeded" },
+						details: { reason },
 					});
 				}
 			}
@@ -905,7 +925,7 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 						output.content.push({
 							type: "toolCall",
 							id: event.content_block.id,
-							name: isOAuth
+							name: claudeCodeToolNames
 								? fromClaudeCodeName(event.content_block.name, currentTools)
 								: event.content_block.name,
 							arguments: (event.content_block.input as Record<string, any>) ?? {},
@@ -1044,10 +1064,22 @@ export const stream: StreamFunction<"anthropic-messages", AnthropicOptions> = (
 			if (output.stopReason === "pending") {
 				throw new Error("Anthropic stream ended without a stop reason");
 			}
+			if (output.rawStopReason === SCHEMA_ENFORCEMENT_FAILED && hasPreferredStrictTools) {
+				// The reply is unusable and must be sent again (the error is retryable). Its preferred strict tools go
+				// non-strict from now on, so the next attempt cannot fail the same way.
+				markStrictToolsRejected(options?.sessionId);
+				appendAssistantMessageDiagnostic(output, {
+					type: "anthropic_strict_tools_fallback",
+					timestamp: Date.now(),
+					details: { reason: "schema_enforcement_failed" },
+				});
+			}
 			if (output.stopReason === "aborted" || output.stopReason === "error") {
 				throw new Error(output.errorMessage || "An unknown error occurred");
 			}
-			if (thread) recordThreadReply(model, thread, params, output, isOAuth, compat.allowEmptySignature);
+			if (thread) {
+				recordThreadReply(model, thread, params, output, claudeCodeToolNames, compat.allowEmptySignature);
+			}
 			if (inputTransformations && inputTransformations.length > 0) {
 				appendAssistantMessageDiagnostic(output, {
 					type: "anthropic_input_transformations",
@@ -1103,16 +1135,31 @@ function mapThinkingLevelToEffort(
 export type AnthropicSimpleOptions = SimpleStreamOptions &
 	Pick<AnthropicOptions, "topP" | "topK" | "frequencyPenalty" | "presencePenalty">;
 
-export const streamSimple: StreamFunction<"anthropic-messages", AnthropicSimpleOptions> = (
+export const streamSimple: StreamFunction<"anthropic-messages", AnthropicSimpleOptions> = (model, context, options) =>
+	streamSimpleWith(model, context, {}, options);
+
+/** `stream` and `streamSimple` with `settings` applied to every request; a request's own options win. */
+export function anthropicMessagesStreams(settings: AnthropicMessagesSettings): ProviderStreams {
+	return {
+		stream: (model: Model<"anthropic-messages">, context: TranscriptContext, options?: AnthropicOptions) =>
+			stream(model, context, { ...settings, ...options }),
+		streamSimple: (model: Model<"anthropic-messages">, context: TranscriptContext, options?: AnthropicSimpleOptions) =>
+			streamSimpleWith(model, context, settings, options),
+	};
+}
+
+function streamSimpleWith(
 	model: Model<"anthropic-messages">,
 	context: TranscriptContext,
+	settings: AnthropicMessagesSettings,
 	options?: AnthropicSimpleOptions,
-): AssistantMessageEventStream => {
+): AssistantMessageEventStream {
 	if (!getAnthropicFederation(model, options?.apiKey, options?.headers, options?.env)) {
 		assertRequestAuth(model.provider, options?.apiKey, options?.headers);
 	}
 
 	const base = {
+		...settings,
 		...buildBaseOptions(model, context, options, options?.apiKey),
 		topP: options?.topP,
 		topK: options?.topK,
@@ -1155,7 +1202,7 @@ export const streamSimple: StreamFunction<"anthropic-messages", AnthropicSimpleO
 		thinkingEnabled: true,
 		thinkingBudgetTokens: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
 	} satisfies AnthropicOptions);
-};
+}
 
 function isOAuthToken(apiKey: string): boolean {
 	return apiKey.includes("sk-ant-oat");
@@ -1340,6 +1387,7 @@ function buildParams(
 	}
 	const { cacheControl } = getCacheControl(model, options?.cacheRetention, options?.env);
 	const compat = getAnthropicCompat(model);
+	const claudeCodeToolNames = isOAuthToken && options?.claudeCodeToolNames !== false;
 	const initialSystemMessage = getInitialSystemMessage(context.messages);
 	const initialSystemText = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : "";
 	const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId);
@@ -1352,7 +1400,7 @@ function buildParams(
 	const convertToolDefinitions = (tools: Tool[], toolCacheControl?: CacheControlEphemeral): BetaTool[] => {
 		const definitions = convertTools(
 			tools,
-			isOAuthToken,
+			claudeCodeToolNames,
 			compat.supportsEagerToolInputStreaming,
 			compat.supportsStrictTools,
 			toolCacheControl,
@@ -1376,7 +1424,7 @@ function buildParams(
 	const effortMessages = model.compat?.supportsMidConvoEffort === true && !thinkingDisabled;
 	const converted = convertMessages(
 		conversationMessages,
-		isOAuthToken,
+		claudeCodeToolNames,
 		cacheControl,
 		compat.allowEmptySignature,
 		effortMessages ? model.provider : undefined,
@@ -1529,7 +1577,7 @@ interface ConvertedAnthropicMessages {
 
 function convertMessages(
 	transformedMessages: Message[],
-	isOAuthToken: boolean,
+	claudeCodeToolNames: boolean,
 	cacheControl?: CacheControlEphemeral,
 	allowEmptySignature = false,
 	managedProvider?: string,
@@ -1567,7 +1615,10 @@ function convertMessages(
 					if (redefined.has(tool.name)) continue;
 					blocks.push({
 						type: "tool_removal",
-						tool: { type: "tool_reference", name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name },
+						tool: {
+							type: "tool_reference",
+							name: claudeCodeToolNames ? toClaudeCodeName(tool.name) : tool.name,
+						},
 					});
 				}
 				for (const definition of convertToolDefinitions(added)) {
@@ -1655,7 +1706,7 @@ function convertMessages(
 					blocks.push({
 						type: "tool_use",
 						id: block.id,
-						name: isOAuthToken ? toClaudeCodeName(block.name) : block.name,
+						name: claudeCodeToolNames ? toClaudeCodeName(block.name) : block.name,
 						input: block.arguments ?? {},
 					});
 				}
@@ -1799,7 +1850,7 @@ const isAnthropicStrictUnsupportedKeyword: UnsupportedStrictSchemaKeywordCheck =
 
 function convertTools(
 	tools: Tool[],
-	isOAuthToken: boolean,
+	claudeCodeToolNames: boolean,
 	supportsEagerToolInputStreaming: boolean,
 	supportsStrictTools: boolean,
 	cacheControl?: CacheControlEphemeral,
@@ -1842,7 +1893,7 @@ function convertTools(
 				: legacyInputSchema;
 
 		return {
-			name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name,
+			name: claudeCodeToolNames ? toClaudeCodeName(tool.name) : tool.name,
 			description: tool.description,
 			...(supportsEagerToolInputStreaming ? { eager_input_streaming: true } : {}),
 			...(strict === true ? { strict: true } : {}),
@@ -1874,6 +1925,11 @@ function mapStopReason(
 			return { stopReason: "stop" }; // We don't supply stop sequences, so this should never happen
 		case "sensitive": // Content flagged by safety filters (not yet in SDK types)
 			return { stopReason: "error", errorMessage: "Provider stopped with: sensitive" };
+		case SCHEMA_ENFORCEMENT_FAILED:
+			return {
+				stopReason: "error",
+				errorMessage: `Claude's output did not match a strict schema (${SCHEMA_ENFORCEMENT_FAILED}); the request can be sent again`,
+			};
 		default:
 			// Handle unknown stop reasons gracefully (API may add new values)
 			throw new Error(`Unhandled stop reason: ${reason}`);

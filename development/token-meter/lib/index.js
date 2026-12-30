@@ -11,7 +11,7 @@ import { deepFreeze } from '@deepseek-ai/dsh-util-values';
 import { canonicalHeader, headerEquals, isSurfaceEvent, SessionLogOffset, SessionSeq, } from 'dsh-nexttavern-native-session';
 import { contextBreakdownProjectionDefinition } from './breakdown-projection.js';
 import { contextPressureProjectionDefinition, tokenUsageProjectionDefinition } from './usage-projection.js';
-import { estimateMessage, estimateToolsTokens } from './estimate.js';
+import { estimateMessage, estimateToolsTokens } from 'dsh-nexttavern-native-llm/output-cap';
 import { commitSurfaceTokens, planSurfaceTokens } from './surface-fold.js';
 import { priceRequest, priceSurface } from './route-pricing.js';
 import { isMessageEdit } from 'dsh-nexttavern-session-format/projection';

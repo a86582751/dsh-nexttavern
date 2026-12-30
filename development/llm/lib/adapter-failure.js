@@ -68,6 +68,7 @@ function failureSnapshot(value) {
         const status = candidate.status;
         const providerRetryAfterMs = candidate.providerRetryAfterMs;
         const requestId = candidate.requestId;
+        const traceId = candidate.traceId;
         const offloadImages = candidate.offloadImages;
         if (typeof message !== 'string' || message.length === 0
             || typeof code !== 'string' || code.length === 0
@@ -75,6 +76,7 @@ function failureSnapshot(value) {
             || (providerRetryAfterMs !== undefined
                 && (!Number.isFinite(providerRetryAfterMs) || providerRetryAfterMs <= 0))
             || (requestId !== undefined && (typeof requestId !== 'string' || requestId.length === 0))
+            || (traceId !== undefined && (typeof traceId !== 'string' || traceId.length === 0))
             || (offloadImages !== undefined && (!Number.isSafeInteger(offloadImages) || offloadImages <= 0)))
             return undefined;
         return Object.freeze({
@@ -83,6 +85,7 @@ function failureSnapshot(value) {
             ...status === undefined ? {} : { status },
             ...providerRetryAfterMs === undefined ? {} : { providerRetryAfterMs },
             ...requestId === undefined ? {} : { requestId },
+            ...traceId === undefined ? {} : { traceId },
             ...offloadImages === undefined ? {} : { offloadImages },
         });
     }

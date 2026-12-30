@@ -21,7 +21,7 @@ import { getCurrentTools, getInitialSystemMessage, resolveTranscript, } from "..
 import { getJsonSchemaToolParameters, prefersJsonSchemaStrictSampling, resolveJsonSchemaStrictSampling, } from "./constrained-sampling.js";
 import { buildCopilotDynamicHeaders, hasCopilotVisionInput } from "./github-copilot-headers.js";
 import { adjustMaxTokensForThinking, buildBaseOptions, clampMaxTokensToContext } from "./simple-options.js";
-import { hasExceededStrictToolLimits, isStrictToolLimitErrorMessage, markStrictToolLimitsExceeded, } from "./strict-tool-limits.js";
+import { haveStrictToolsBeenRejected, markStrictToolsRejected, strictToolRejectionReason, } from "./strict-tool-rejections.js";
 import { splitErrorToolResultImages, transformMessages } from "./transform-messages.js";
 /**
  * Resolve cache retention preference.
@@ -314,14 +314,14 @@ async function sendThreadRequest(thread, params, send, output, signal) {
  * Records where the session's next request can continue: after `output`, the clean reply to the
  * thread request `thread`, whose full request was `params`.
  */
-function recordThreadReply(model, thread, params, output, isOAuth, allowEmptySignature) {
+function recordThreadReply(model, thread, params, output, claudeCodeToolNames, allowEmptySignature) {
     // `responseModel` is set only when a fallback model answered; the server does not store those
     // replies, so they cannot be continued.
     if (output.responseId === undefined || output.responseModel !== undefined)
         return;
     // Convert the reply like the next request will, keeping only the assistant message
     // (transformMessages adds placeholder results for trailing tool calls).
-    const reply = convertMessages(transformMessages([output], model, normalizeToolCallId), isOAuth, undefined, allowEmptySignature).messages.filter((message) => message.role === "assistant");
+    const reply = convertMessages(transformMessages([output], model, normalizeToolCallId), claudeCodeToolNames, undefined, allowEmptySignature).messages.filter((message) => message.role === "assistant");
     const prefix = [...params.messages, ...reply];
     setThreadState(thread.sessionId, {
         prefixCount: prefix.length,
@@ -470,6 +470,11 @@ async function* iterateAnthropicEvents(response, signal) {
         throw new Error("Anthropic stream ended before message_stop");
     }
 }
+// Stop reason of Claude 5.6 and later when its output cannot match a strict tool schema or output format. The reply
+// holds only thinking, text before the failure, or nothing; Anthropic advises discarding it and sending the request
+// again.
+// https://platform.claude.com/docs/en/build-with-claude/structured-outputs/output-that-never-matches
+const SCHEMA_ENFORCEMENT_FAILED = "schema_enforcement_failed";
 export const stream = (model, context, options) => {
     const stream = new AssistantMessageEventStream();
     const compat = getAnthropicCompat(model);
@@ -525,6 +530,7 @@ export const stream = (model, context, options) => {
                 client = created.client;
                 isOAuth = created.isOAuthToken;
             }
+            const claudeCodeToolNames = isOAuth && options?.claudeCodeToolNames !== false;
             const requestOptions = {
                 ...(options?.signal ? { signal: options.signal } : {}),
                 ...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs } : {}),
@@ -536,7 +542,8 @@ export const stream = (model, context, options) => {
                 signal: options?.signal,
                 onErrorResponse: (errorResponse) => options?.onResponse?.(errorResponse, model),
             });
-            let disablePreferredStrictTools = hasExceededStrictToolLimits(options?.sessionId);
+            let disablePreferredStrictTools = haveStrictToolsBeenRejected(options?.sessionId);
+            let hasPreferredStrictTools = false;
             let response;
             let params;
             // The thread request that produced the response; undefined when no `thread` was sent.
@@ -549,6 +556,7 @@ export const stream = (model, context, options) => {
                 });
                 if (built.providerThinkingLevel)
                     output.providerThinkingLevel = built.providerThinkingLevel;
+                hasPreferredStrictTools = built.hasPreferredStrictTools;
                 params = built.params;
                 const nextParams = await options?.onPayload?.(params, model);
                 if (nextParams !== undefined) {
@@ -572,17 +580,19 @@ export const stream = (model, context, options) => {
                         !built.hasPreferredStrictTools ||
                         !(error instanceof Anthropic.APIError) ||
                         error.status !== 400 ||
-                        error.type !== "invalid_request_error" ||
-                        !isStrictToolLimitErrorMessage(error.message)) {
+                        error.type !== "invalid_request_error") {
                         throw error;
                     }
+                    const reason = strictToolRejectionReason(error.message);
+                    if (reason === undefined)
+                        throw error;
                     disablePreferredStrictTools = true;
-                    markStrictToolLimitsExceeded(options?.sessionId);
+                    markStrictToolsRejected(options?.sessionId);
                     appendAssistantMessageDiagnostic(output, {
                         type: "anthropic_strict_tools_fallback",
                         timestamp: Date.now(),
                         error: { message: error.message },
-                        details: { reason: "strict_tool_limits_exceeded" },
+                        details: { reason },
                     });
                 }
             }
@@ -655,7 +665,7 @@ export const stream = (model, context, options) => {
                         output.content.push({
                             type: "toolCall",
                             id: event.content_block.id,
-                            name: isOAuth
+                            name: claudeCodeToolNames
                                 ? fromClaudeCodeName(event.content_block.name, currentTools)
                                 : event.content_block.name,
                             arguments: event.content_block.input ?? {},
@@ -796,11 +806,22 @@ export const stream = (model, context, options) => {
             if (output.stopReason === "pending") {
                 throw new Error("Anthropic stream ended without a stop reason");
             }
+            if (output.rawStopReason === SCHEMA_ENFORCEMENT_FAILED && hasPreferredStrictTools) {
+                // The reply is unusable and must be sent again (the error is retryable). Its preferred strict tools go
+                // non-strict from now on, so the next attempt cannot fail the same way.
+                markStrictToolsRejected(options?.sessionId);
+                appendAssistantMessageDiagnostic(output, {
+                    type: "anthropic_strict_tools_fallback",
+                    timestamp: Date.now(),
+                    details: { reason: "schema_enforcement_failed" },
+                });
+            }
             if (output.stopReason === "aborted" || output.stopReason === "error") {
                 throw new Error(output.errorMessage || "An unknown error occurred");
             }
-            if (thread)
-                recordThreadReply(model, thread, params, output, isOAuth, compat.allowEmptySignature);
+            if (thread) {
+                recordThreadReply(model, thread, params, output, claudeCodeToolNames, compat.allowEmptySignature);
+            }
             if (inputTransformations && inputTransformations.length > 0) {
                 appendAssistantMessageDiagnostic(output, {
                     type: "anthropic_input_transformations",
@@ -847,11 +868,20 @@ function mapThinkingLevelToEffort(model, level) {
             return "high";
     }
 }
-export const streamSimple = (model, context, options) => {
+export const streamSimple = (model, context, options) => streamSimpleWith(model, context, {}, options);
+/** `stream` and `streamSimple` with `settings` applied to every request; a request's own options win. */
+export function anthropicMessagesStreams(settings) {
+    return {
+        stream: (model, context, options) => stream(model, context, { ...settings, ...options }),
+        streamSimple: (model, context, options) => streamSimpleWith(model, context, settings, options),
+    };
+}
+function streamSimpleWith(model, context, settings, options) {
     if (!getAnthropicFederation(model, options?.apiKey, options?.headers, options?.env)) {
         assertRequestAuth(model.provider, options?.apiKey, options?.headers);
     }
     const base = {
+        ...settings,
         ...buildBaseOptions(model, context, options, options?.apiKey),
         topP: options?.topP,
         topK: options?.topK,
@@ -885,7 +915,7 @@ export const streamSimple = (model, context, options) => {
         thinkingEnabled: true,
         thinkingBudgetTokens: Math.min(adjusted.thinkingBudget, Math.max(0, maxTokens - 1024)),
     });
-};
+}
 function isOAuthToken(apiKey) {
     return apiKey.includes("sk-ant-oat");
 }
@@ -1006,6 +1036,7 @@ function buildParams(model, context, isOAuthToken, options, flags) {
     }
     const { cacheControl } = getCacheControl(model, options?.cacheRetention, options?.env);
     const compat = getAnthropicCompat(model);
+    const claudeCodeToolNames = isOAuthToken && options?.claudeCodeToolNames !== false;
     const initialSystemMessage = getInitialSystemMessage(context.messages);
     const initialSystemText = initialSystemMessage ? getSystemMessageText(initialSystemMessage) : "";
     const transformedMessages = transformMessages(context.messages, model, normalizeToolCallId);
@@ -1016,7 +1047,7 @@ function buildParams(model, context, isOAuthToken, options, flags) {
     // active tool to anchor the placeholder. Otherwise the current tool list is sent.
     let hasPreferredStrictTools = false;
     const convertToolDefinitions = (tools, toolCacheControl) => {
-        const definitions = convertTools(tools, isOAuthToken, compat.supportsEagerToolInputStreaming, compat.supportsStrictTools, toolCacheControl, flags.disablePreferredStrictTools);
+        const definitions = convertTools(tools, claudeCodeToolNames, compat.supportsEagerToolInputStreaming, compat.supportsStrictTools, toolCacheControl, flags.disablePreferredStrictTools);
         if (definitions.some((definition, index) => definition.strict === true && prefersJsonSchemaStrictSampling(tools[index]))) {
             hasPreferredStrictTools = true;
         }
@@ -1027,7 +1058,7 @@ function buildParams(model, context, isOAuthToken, options, flags) {
     const thinkingDisabled = model.reasoning && options?.thinkingEnabled === false && model.thinkingLevelMap?.off !== null;
     // Effort cannot change between messages while thinking is disabled, so "off" sends no effort markers.
     const effortMessages = model.compat?.supportsMidConvoEffort === true && !thinkingDisabled;
-    const converted = convertMessages(conversationMessages, isOAuthToken, cacheControl, compat.allowEmptySignature, effortMessages ? model.provider : undefined, nativeToolChanges ? convertToolDefinitions : undefined);
+    const converted = convertMessages(conversationMessages, claudeCodeToolNames, cacheControl, compat.allowEmptySignature, effortMessages ? model.provider : undefined, nativeToolChanges ? convertToolDefinitions : undefined);
     const activeEffort = options?.effort ?? "high";
     const betaFeatures = getBetaFeatures(model, context, options, {
         isOAuthToken,
@@ -1161,7 +1192,7 @@ function convertToolResult(msg, content = msg.content) {
         is_error: msg.isError,
     };
 }
-function convertMessages(transformedMessages, isOAuthToken, cacheControl, allowEmptySignature = false, managedProvider, convertToolDefinitions) {
+function convertMessages(transformedMessages, claudeCodeToolNames, cacheControl, allowEmptySignature = false, managedProvider, convertToolDefinitions) {
     const params = [];
     const assistantLevels = new Map();
     // Later system messages are held back and emitted directly before the next assistant
@@ -1194,7 +1225,10 @@ function convertMessages(transformedMessages, isOAuthToken, cacheControl, allowE
                         continue;
                     blocks.push({
                         type: "tool_removal",
-                        tool: { type: "tool_reference", name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name },
+                        tool: {
+                            type: "tool_reference",
+                            name: claudeCodeToolNames ? toClaudeCodeName(tool.name) : tool.name,
+                        },
                     });
                 }
                 for (const definition of convertToolDefinitions(added)) {
@@ -1290,7 +1324,7 @@ function convertMessages(transformedMessages, isOAuthToken, cacheControl, allowE
                     blocks.push({
                         type: "tool_use",
                         id: block.id,
-                        name: isOAuthToken ? toClaudeCodeName(block.name) : block.name,
+                        name: claudeCodeToolNames ? toClaudeCodeName(block.name) : block.name,
                         input: block.arguments ?? {},
                     });
                 }
@@ -1417,7 +1451,7 @@ const isAnthropicStrictUnsupportedKeyword = (key, value) => {
         return typeof value !== "string" || !ANTHROPIC_STRICT_STRING_FORMATS.has(value);
     return false;
 };
-function convertTools(tools, isOAuthToken, supportsEagerToolInputStreaming, supportsStrictTools, cacheControl, disablePreferredStrictTools = false) {
+function convertTools(tools, claudeCodeToolNames, supportsEagerToolInputStreaming, supportsStrictTools, cacheControl, disablePreferredStrictTools = false) {
     if (!tools)
         return [];
     return tools.map((tool, index) => {
@@ -1445,7 +1479,7 @@ function convertTools(tools, isOAuthToken, supportsEagerToolInputStreaming, supp
             }
             : legacyInputSchema;
         return {
-            name: isOAuthToken ? toClaudeCodeName(tool.name) : tool.name,
+            name: claudeCodeToolNames ? toClaudeCodeName(tool.name) : tool.name,
             description: tool.description,
             ...(supportsEagerToolInputStreaming ? { eager_input_streaming: true } : {}),
             ...(strict === true ? { strict: true } : {}),
@@ -1473,6 +1507,11 @@ function mapStopReason(reason, stopDetails) {
             return { stopReason: "stop" }; // We don't supply stop sequences, so this should never happen
         case "sensitive": // Content flagged by safety filters (not yet in SDK types)
             return { stopReason: "error", errorMessage: "Provider stopped with: sensitive" };
+        case SCHEMA_ENFORCEMENT_FAILED:
+            return {
+                stopReason: "error",
+                errorMessage: `Claude's output did not match a strict schema (${SCHEMA_ENFORCEMENT_FAILED}); the request can be sent again`,
+            };
         default:
             // Handle unknown stop reasons gracefully (API may add new values)
             throw new Error(`Unhandled stop reason: ${reason}`);

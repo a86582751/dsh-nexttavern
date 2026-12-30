@@ -1,6 +1,7 @@
 /** Native inbox identity and conservative append-only ownership interpretation. */
 import {createHash} from 'node:crypto'
 import type {Agent, InboxTarget} from '@deepseek-ai/dsh-agent'
+import {isReplacementSurfaceEvent} from 'dsh-nexttavern-native-session/surface'
 import type {NativeInputLinkV1, NativeInputRef, NativePreparationReceiptV1, SessionEvent, UserMessage} from 'dsh-nexttavern-native-session'
 import type {NativePublishedInputAssociationV1} from 'dsh-nexttavern-native-session/types'
 import {createNativePublishedInputHistory} from './published-input.js'
@@ -302,8 +303,13 @@ export interface NativeInputAdmissionCapabilityV2 {
 export interface NativeInputAdmissionAgentV2 extends Agent, NativeInputAdmissionCapabilityV2, NativeInputStopCapabilityV1 {}
 /** One host-owned task. Its ordinary user input and Native tool results are
  * the complete conversation, excluding external inbox/context contributions. */
+export interface NativeIsolatedInputV1 {
+  readonly message: UserMessage
+  readonly allowTools?: boolean
+  onEnter(): void
+}
 export interface NativeIsolatedInputAgentV1 {
-  runIsolatedInput(input:{message:UserMessage;onEnter():void}):Promise<void>
+  runIsolatedInput(input:NativeIsolatedInputV1):Promise<void>
 }
 export type NativeInputWakeResult = {kind: 'started' | 'latched' | 'running' | 'empty' | 'disposed' | 'blocked'}
 
@@ -550,7 +556,9 @@ export function createNativeInboxHistoryOwner(
     } else if (event.type === 'user/message') {
       const requestId = promptRequestId(event.data.source)
       if (requestId !== undefined) visiblePromptRequests.add(requestId)
-      if (openTurn !== undefined) turnsWithUsers.add(openTurn)
+      // A replacement retires or edits a prior surface entry. It cannot
+      // admit the pending player message during this turn's preparation.
+      if (openTurn !== undefined && !isReplacementSurfaceEvent(event)) turnsWithUsers.add(openTurn)
       const sameId = entriesByMessageId.get(event.data.id) ?? []
       const fingerprint = nativeInputSha256(event.data)
       published.append(event,[fingerprint])

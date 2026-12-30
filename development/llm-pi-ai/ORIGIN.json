@@ -70,11 +70,10 @@
   ],
   "changes": [
     "Generated .js import paths and independent plugin identity",
-    "Published v0.3.0-rc.2 uses the owned pi-ai 0.85.1 package with four terminal fixes; the current unpublished runtime candidate uses owned pi-ai 1.9.0 while retaining this adapter source ancestry",
-    "Settings candidates publish only after directory and route acceptance; rejected updates preserve accepted request snapshots",
+    "Published v0.3.0-rc.2 uses the owned pi-ai 0.85.1 package with four terminal fixes. The current candidate incorporates the Harness and SDK upgrades below.",
+    "Settings candidates publish only after directory and route acceptance. Rejected updates preserve accepted request snapshots.",
     "Upstream cancellation, consumer finalization, idle watchdog, provider baseURL and headers remain at the adapter boundary",
-    "NextTavern preserves request-only system placement through the provider payload hooks and reports explicit remote role and position rejections",
-    "Current package peers require Harness >=0.3.0-rc.5 while the adapter source retains its 0.1.7-rc.2 ancestry"
+    "NextTavern preserves request-only system placement through the provider payload hooks and reports explicit remote role and position rejections"
   ],
   "runtimeSdkClarification": {
     "publishedRc2": {
@@ -83,14 +82,102 @@
     },
     "currentDevelopmentCandidate": {
       "package": "@earendil-works/pi-ai",
-      "version": "1.9.0",
-      "npmArchiveSha256": "dc9c4beb852d9b97cc99a53c9950d6f7d353e30cb2bc55de8690180af66b0b5c",
-      "harnessTag": "dsh-v0.3.0-rc.5",
-      "harnessCommit": "42235f1263a2e7bd2e07617d27f498dcbb77a261",
+      "version": "1.11.0",
+      "npmArchiveSha256": "b1ccd2f7bdb787ed8d7ee7255e7354a691f9a0a6108addbc6637ef751453ee01",
+      "harnessTag": "dsh-v0.4.0-rc.2",
+      "harnessCommit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
       "harnessPatchSha256": "ea28b0076c337ea67a1d01770a0b0721856143f595eb6ce3db9ea5699bb899da",
-      "status": "unpublished; behavior and package evaluation in progress"
+      "status": "Unpublished development build"
     }
   },
   "publicSource": "https://github.com/a86582751/dsh-nexttavern/tree/main/development/llm-pi-ai",
-  "formalForkSynchronized": false
+  "formalForkSynchronized": false,
+  "hostUpgrade": {
+    "tag": "dsh-v0.4.0-rc.2",
+    "commit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
+    "upstreamPath": "packages/llm/llm-pi-ai",
+    "files": [
+      {
+        "source": "src/adapter.ts",
+        "sha256": "afe5af8f41d0f0491662c1076e3a8075d4e253e4f97833a7eb812bede2364a98"
+      },
+      {
+        "source": "src/auth.ts",
+        "sha256": "5f86b822c82ea4f3f878007e7d6a2e1a97609f60c370171b51af9966c44a5a6a"
+      },
+      {
+        "source": "src/catalog.ts",
+        "sha256": "991d34e8f7c4bf99b2ed10fbbeeb6f770d4a64225a60345ef8fe95fd9596d5e0"
+      },
+      {
+        "source": "src/config.ts",
+        "sha256": "465e974d870f5b508498bbde21fd3c724e19cd193fdb74425bf8671bcba2c90a"
+      },
+      {
+        "source": "src/context.ts",
+        "sha256": "550410a7e971ae2c357d12afde05154ee2fb575d25d1c971d6798e07455d724d"
+      },
+      {
+        "source": "src/discovery.ts",
+        "sha256": "e77fcc0cd0f2545a54eaf9d94a5c13a93b04593e693150b973192d917026f498"
+      },
+      {
+        "source": "src/image-policy.ts",
+        "sha256": "546b6208d0ed6affef00ff5feec811495307d7bdcdf705a9132a7992f88eedaf"
+      },
+      {
+        "source": "src/index.ts",
+        "sha256": "d33a55c62f90fb48142dee0cdbffbbcd7e527a48f925ec89f71fb624e22872f2"
+      },
+      {
+        "source": "src/login.ts",
+        "sha256": "b5c265c92e4a86ff39abfb497107a2a00a030ed24964f4faf071116eb2292f8b"
+      },
+      {
+        "source": "src/models.ts",
+        "sha256": "5371f5f8e82cc7c70943bb09e0aba1d261df2a76408e45d56651705382b908b9"
+      },
+      {
+        "source": "src/prefix-binding.ts",
+        "sha256": "c84809bd847bb25c60db63fbcbac18d9b72b39a8311ef1264d036b16748293c2"
+      },
+      {
+        "source": "src/provider-data.generated.ts",
+        "sha256": "bebc3125d4b9b9c7ae02a6e7f0625701b56775d56fcd486e39692605b78bcc72"
+      },
+      {
+        "source": "src/provider-data.ts",
+        "sha256": "2baee1f97bb5bf66d702d8efc6fdd68d90c6f11206b3aadef6584525510e7ec3"
+      },
+      {
+        "source": "src/provider-row.ts",
+        "sha256": "e85e32a48bf50cba568c37777456db11313f20f85dbb8c1614601f000d0929a4"
+      },
+      {
+        "source": "src/provider.ts",
+        "sha256": "7732aedc2cb082c553479ccc6933ddca747a71b18a301a395ac570ea7db58d10"
+      },
+      {
+        "source": "src/registry.ts",
+        "sha256": "9fbcfb46c5bd40dc6b77d92aea577e1c6e1d6350c2b2264a8cb6012a36ba6a46"
+      },
+      {
+        "source": "src/replay.ts",
+        "sha256": "9521f22c41aede0c0c94692c3b50a171c162e2ca16e760775e9aa9595286abcb"
+      },
+      {
+        "source": "src/stream.ts",
+        "sha256": "3477fafeb4a22707e4fed9d0732519ab6c3eb13928019143ddcb15e7676f73c5"
+      },
+      {
+        "source": "src/types.ts",
+        "sha256": "4872e0b11250d1d50c78f573bd3fd77c701b1e3796e4b814490fb321e7d27f32"
+      }
+    ],
+    "changes": [
+      "Carry the 0.3.0-rc.5 adapter forward with the RC2 Google thinking and tool ID controls, request image dimensions and Anthropic schema failure classification.",
+      "Use the SDK models entry point, catalog and built-in provider implementations. Keep explicit protocol overrides separate from incompatible catalog defaults.",
+      "Preserve settings ownership, the llm-pi-ai credential scope, accepted route snapshots, native transport, ordered Chat input and replay, and request-local sampling and tool controls."
+    ]
+  }
 }

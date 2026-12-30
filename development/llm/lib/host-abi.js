@@ -10,3 +10,6 @@ export const HarnessError = host.HarnessError;
 export const LlmError = host.LlmError;
 export const markAgentLoopRequest = host.markAgentLoopRequest;
 export const isAgentLoopRequest = host.isAgentLoopRequest;
+// Provider serialization and the Host's price estimate must see the same
+// handles, including the coordinate space of a resized preview.
+export const { fileHandleText, textOnlyImageText, offloadedImageText, requestImageHandleText } = host;

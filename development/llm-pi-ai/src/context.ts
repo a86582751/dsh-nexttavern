@@ -20,7 +20,12 @@ import type { PrefixDigests } from './prefix-binding.js'
 import {randomUUID} from 'node:crypto'
 import { toPiAssistant,assertPiRequestProjectionV1 } from './replay.js'
 import { requestImageDimensions } from '@deepseek-ai/dsh-attachment'
-import { DEFAULT_REQUEST_IMAGE_MAX_BYTES, DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET } from './config.js'
+import {
+  DEFAULT_REQUEST_IMAGE_MAX_BYTES,
+  DEFAULT_REQUEST_IMAGE_MAX_HEIGHT,
+  DEFAULT_REQUEST_IMAGE_MAX_WIDTH,
+  DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET,
+} from './config.js'
 import type {OrderedCompletionsInputV1,OrderedCompletionsMessageV1,
   OrderedCompletionsInputV2,OrderedCompletionsMessageV2} from
   'dsh-nexttavern-pi-ai/api/openai-ordered-input'
@@ -286,7 +291,7 @@ export interface PiImageRequestContext {
   maxRequestImages?: number
   /** Oldest occurrences offloaded per count overflow; omission offloads the minimum. */
   imageOffloadCountQuantum?: number
-  /** Route pixel and raw encoded-byte budgets. */
+  /** Resolved image limits for the route. Omission uses the adapter defaults without catalog limits. */
   requestImagePolicy?: PiImageRequestBudget
 }
 
@@ -294,10 +299,10 @@ export interface PiImageRequestContext {
 export interface PiImageRequestBudget {
   /** Total-pixel budget; larger sources are downscaled proportionally. */
   maxPixels: number
-  /** Maximum width inherited from the model or explicitly overridden by the route. */
-  maxWidth?: number
-  /** Maximum height inherited from the model or explicitly overridden by the route. */
-  maxHeight?: number
+  /** Maximum request width in pixels. */
+  maxWidth: number
+  /** Maximum request height in pixels. */
+  maxHeight: number
   /** Hard encoded-byte limit for one request image; pi also uses it as the preferred target. */
   maxImageBytes: number
 }
@@ -442,6 +447,8 @@ async function prepareImageHistory(messages:readonly RequestMessage[],signal:Abo
   const { attachments, resolveImageAccess, maxRequestImageBytes, maxRequestImages, imageOffloadCountQuantum } = images
   const requestImagePolicy = images.requestImagePolicy ?? {
     maxPixels: DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET,
+    maxWidth: DEFAULT_REQUEST_IMAGE_MAX_WIDTH,
+    maxHeight: DEFAULT_REQUEST_IMAGE_MAX_HEIGHT,
     maxImageBytes: DEFAULT_REQUEST_IMAGE_MAX_BYTES,
   }
   const refs = uniqueRequestImageRefs(messages)

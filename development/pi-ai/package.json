@@ -1,13 +1,14 @@
 {
   "name": "dsh-nexttavern-pi-ai",
-  "version": "0.3.0-dev.1",
-  "description": "NextTavern runtime based on Pi AI 1.9.0 and the official Harness 0.3.0-rc.5 patch",
+  "version": "0.4.0-dev.1",
+  "description": "NextTavern runtime based on Pi AI 1.11.0 and the official Harness 0.4.0-rc.2 patch",
   "type": "module",
   "main": "./lib/index.js",
   "types": "./lib/index.d.ts",
   "sideEffects": [
     "./lib/compat.js",
     "./lib/images.js",
+    "./lib/providers/classifiers/register-builtins.js",
     "./lib/providers/images/register-builtins.js"
   ],
   "exports": {
@@ -74,8 +75,8 @@
     "@anthropic-ai/sdk": "0.129.0",
     "@aws-sdk/client-bedrock-runtime": "3.1127.0",
     "@aws-sdk/credential-provider-node": "3.972.82",
-    "@earendil-works/pi-schema": "1.9.0",
-    "@earendil-works/pi-telemetry": "1.9.0",
+    "@earendil-works/pi-schema": "1.11.0",
+    "@earendil-works/pi-telemetry": "1.11.0",
     "@google/genai": "3.6.1",
     "@smithy/node-http-handler": "4.12.1",
     "http-proxy-agent": "9.1.0",

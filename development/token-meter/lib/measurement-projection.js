@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { assembleAssistantStream } from 'dsh-nexttavern-native-llm';
 import { deriveEventMessage, SessionSeq } from 'dsh-nexttavern-native-session';
 import { canonicalHeader } from 'dsh-nexttavern-native-session';
-import { estimateContent, estimateMessage, ROLE_OVERHEAD } from './estimate.js';
+import { estimateContent, estimateMessage, ROLE_OVERHEAD } from 'dsh-nexttavern-native-llm/output-cap';
 const seqSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq);
 const countSchema = z.number();
 const usageFields = z.looseObject({

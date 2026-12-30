@@ -112,10 +112,11 @@ function stopReason(raw) {
 /** Translate decoded SSE data into the Harness stream protocol.
  * @param events - framed, decoded provider events in arrival order.
  * @param model - requested model id stored in durable replay state.
+ * @param identity - identifiers of the completed HTTP response.
  * @returns blocks, then final usage and a finish chunk on completion. A refusal yields final usage before throwing `CONTENT_REFUSED`;
  *   empty replies and malformed tool calls retain the provider's final input and output counts when both are available.
  */
-export async function* translate(events, model) {
+export async function* translate(events, model, identity) {
     const blocks = new Map();
     const reported = {};
     let started = false;
@@ -200,7 +201,7 @@ export async function* translate(events, model) {
                         checkToolArguments(content);
                 }
             }
-            yield { type: 'finish', reason, replayState: replayState(model, [...blocks.values()].map(block => block.replay)) };
+            yield { type: 'finish', reason, replayState: replayState(model, [...blocks.values()].map(block => block.replay)), ...identity };
             return;
         }
     }

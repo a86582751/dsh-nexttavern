@@ -13,7 +13,7 @@ import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { ContentBlock } from 'dsh-nexttavern-native-llm'
 import type { SessionId } from 'dsh-nexttavern-native-session'
-import type { ObjectJsonSchema, ToolRestriction } from '@deepseek-ai/dsh-tools'
+import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 import type { OneShotSubagentDescriptorData } from '@deepseek-ai/dsh-subagent'
 import type {OwnedAuthorDialogActivationV1} from './author-dialog-activation.ts'
 import type {OwnedRubyTaskActivationV1,OwnedRubyTaskOwnerV1} from './owned-ruby-task.ts'
@@ -73,7 +73,6 @@ export interface SubagentRunEndInfo extends SubagentRunInfo {
  * children from its own SubagentProvider contract. */
 export interface SubagentCapabilities {
   readonly agentOptions: boolean
-  readonly outputSchema: boolean
   readonly depthLimit: boolean
   readonly toolFilter: boolean
   readonly persona: boolean
@@ -125,12 +124,6 @@ export interface SubagentStartRequest {
    * before initializing the separate child runtime.
    */
   readonly agentOptions?: AgentOptions
-  /**
-   * Object-rooted JSON Schema within `assertObjectJsonSchema`'s enforced subset. Start rejects
-   * unsupported schemas or providers without the capability. Data must be plain host-realm JSON;
-   * a successful child returns the matching value as {@link SubagentResult.structured}.
-   */
-  readonly outputSchema?: ObjectJsonSchema
   /**
    * Optional absolute delegation-depth cap for the child being started: its
    * computed depth must be less than or equal to this non-negative safe
@@ -198,15 +191,6 @@ export interface SubagentResult {
    * assistant text stream, or `[]` when the child produced neither.
    */
   readonly output: readonly ContentBlock[]
-  /**
-   * The structured result after a requested `outputSchema` was successfully
-   * satisfied. Requesting a schema does not guarantee presence: a provider can
-   * end with `stopReason: 'error'` when the child fails or finishes without a
-   * valid capture. The structured value is validated against the requested
-   * output schema by the provider; `unknown` here because the seam is
-   * schema-agnostic.
-   */
-  readonly structured?: unknown
   /**
    * Provider-authored, non-assistant failure detail for a non-`completed`
    * result. Providers keep this text free of tool inputs, file contents,

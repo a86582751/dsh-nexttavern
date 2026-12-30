@@ -7,7 +7,7 @@
 import { z } from 'zod'
 import { canonicalHeader } from 'dsh-nexttavern-native-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
-import { estimateToolsTokens } from './estimate.js'
+import { estimateToolsTokens } from 'dsh-nexttavern-native-llm/output-cap'
 import { nextRetainedPrices, planRetainedSurface, retainedPriceSchema } from './surface-fold.js'
 // Import for the `contextBreakdown` SessionProjectionStateMap key merge.
 import type {} from './projection.js'
@@ -38,9 +38,9 @@ type ContextBreakdownState = z.infer<typeof contextBreakdownStateSchema>
  */
 export const contextBreakdownProjectionDefinition = {
   key: 'contextBreakdown',
-  // Version 7 is shared by the old single-system fold and Harness's distinct
-  // systems-based schema. Recompute both from the original events once.
-  stateVersion: 8,
+  // v8 retained exact edit positions but used pre-RC2 system prices.
+  // Rebuild from events with the same estimator as request output caps.
+  stateVersion: 9,
   stateSchema: contextBreakdownStateSchema,
   init: (): ContextBreakdownState => ({
     nodes: [],
@@ -70,6 +70,7 @@ export const contextBreakdownProjectionDefinition = {
     return { nodes, breakdown }
   },
   wire: {
+    summary: false,
     viewSchema: breakdownSchema,
     view: state => state.breakdown,
   },

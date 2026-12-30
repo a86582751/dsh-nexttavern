@@ -1,7 +1,7 @@
 {
   "name": "dsh-nexttavern-native-llm",
   "description": "NextTavern private Native LLM provider with shared official Host ABI",
-  "version": "0.3.0-dev.1",
+  "version": "0.4.0-dev.1",
   "type": "module",
   "main": "lib/index.js",
   "types": "src/index.ts",
@@ -31,7 +31,11 @@
       "default": "./lib/assistant-stream.js"
     },
     "./src/*": "./src/*",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./output-cap": {
+      "types": "./src/output-cap.ts",
+      "default": "./lib/output-cap.js"
+    }
   },
   "files": [
     "src",
@@ -43,15 +47,15 @@
   ],
   "license": "MIT",
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.2.1",
-    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.5",
-    "@deepseek-ai/dsh-attachment": ">=0.3.0-rc.5",
-    "@deepseek-ai/dsh-brand": ">=0.3.0-rc.5",
-    "@deepseek-ai/dsh-timeout": ">=0.3.0-rc.5",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.5",
-    "@deepseek-ai/dsh-util-crypto": ">=0.3.0-rc.5",
-    "@deepseek-ai/dsh-util-values": ">=0.3.0-rc.5",
-    "@deepseek-ai/schemastery": "^3.20.1"
+    "@deepseek-ai/cordis": "^4.3.0",
+    "@deepseek-ai/dsh-llm": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-attachment": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-brand": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-timeout": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-util-crypto": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-util-values": ">=0.4.0-rc.2",
+    "@deepseek-ai/schemastery": "^3.21.0"
   },
   "private": true
 }

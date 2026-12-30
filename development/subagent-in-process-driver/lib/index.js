@@ -17,9 +17,7 @@ import { foldConsumedWork } from '@deepseek-ai/dsh-agent';
 import { createUserMessage } from 'dsh-nexttavern-native-llm';
 import { nativeInputAdmissionCapability, nativeIsolatedInputCapability } from 'dsh-nexttavern-native-agent-loop';
 import { SubagentError, appendDelegatedPolicyOverrides, applyChildComposition, assertSubagentMaxDepth, captureDelegatedPolicyOverrides, childSessionMeta, finalAssistantOutput, resolveChildAgentOptions, resolveChildDepth, composeOwnedAuthorDialogActivationV1, driveOwnedAuthorDialogActivationV1, } from 'dsh-nexttavern-native-subagent';
-import { attachStructuredRuntime, } from "./structured.js";
 import { composeOwnedRubyTaskActivationV1 } from "./ruby-task-child.js";
-export { STRUCTURED_OUTPUT_TOOL, STRUCTURED_OUTPUT_INSTRUCTION, } from "./structured.js";
 /** Map a session turn outcome to the subagent seam's terminal vocabulary. */
 function toStopReason(reason) {
     switch (reason?.kind) {
@@ -91,12 +89,11 @@ export async function startInProcessRun(request, options) {
     // Capture before the first await: a later parent switch belongs to the
     // parent's future.
     const inherited = captureDelegatedPolicyOverrides(parent);
-    let structured;
     let rubyChild;
     const cwd = await workingDirectoryOf(parent.ctx).ensure(parent, request.signal);
     const setup = async (childCtx, child) => {
-        appendDelegatedPolicyOverrides(child.session, inherited);
-        await workingDirectoryOf(childCtx).set(child, cwd, request.signal);
+        appendDelegatedPolicyOverrides(childCtx, child.session, inherited);
+        await workingDirectoryOf(childCtx).set(child, cwd, request.signal, inherited.execHosts?.host);
         applyChildComposition(childCtx, parent, {
             persona: request.persona,
             isolatedSystem: request.isolatedSystem,
@@ -110,9 +107,6 @@ export async function startInProcessRun(request, options) {
                 throw Error('owned Ruby task Native input capability unavailable');
             rubyChild = composeOwnedRubyTaskActivationV1(childCtx, native, rubyActivation, rubyOwner);
         }
-        if (request.outputSchema !== undefined) {
-            structured = attachStructuredRuntime(childCtx, request.outputSchema);
-        }
         if (request.isolatedSystem === undefined)
             attachDescriptorAppend(childCtx, request);
     };
@@ -123,13 +117,15 @@ export async function startInProcessRun(request, options) {
         signal: request.signal,
         setup,
     }));
-    return drivePublishedRun(handle, request.signal, request.prompt, childId, structured, request.activation, rubyChild, request.isolatedSystem === undefined ? undefined : request.descriptor, request.authorOwner);
+    return drivePublishedRun(handle, request.signal, request.prompt, childId, request.activation, rubyChild, request.isolatedSystem === undefined ? undefined : {
+        descriptor: request.descriptor, allowTools: request.toolFilter?.allow?.length !== 0,
+    }, request.authorOwner);
 }
 /**
  * Wrap a published child in the single run lifecycle that owns signal handoff,
  * one turn, result settlement, and quiescent disposal.
  */
-function drivePublishedRun(handle, signal, prompt, childId, structured, activation, rubyChild, isolatedDescriptor, authorOwner) {
+function drivePublishedRun(handle, signal, prompt, childId, activation, rubyChild, isolatedTask, authorOwner) {
     const child = handle.agent;
     const flags = { cancelled: false };
     const onAbort = () => {
@@ -152,19 +148,19 @@ function drivePublishedRun(handle, signal, prompt, childId, structured, activati
                 else if (activation !== undefined) {
                     await driveOwnedAuthorDialogActivationV1(child, activation, authorOwner);
                 }
-                else if (isolatedDescriptor !== undefined) {
+                else if (isolatedTask !== undefined) {
                     const isolated = nativeIsolatedInputCapability(child);
                     if (!isolated)
                         throw Error('isolated task Native input capability unavailable');
                     await isolated.runIsolatedInput({ message: createUserMessage({ content: prompt, source: { kind: 'user' } }),
-                        onEnter: () => { child.session.append('subagent/descriptor', isolatedDescriptor); } });
+                        allowTools: isolatedTask.allowTools, onEnter: () => { child.session.append('subagent/descriptor', isolatedTask.descriptor); } });
                 }
                 else {
                     child.followup(createUserMessage({ content: prompt, source: { kind: 'user' } }));
                     await child.whenIdle();
                 }
             }
-            return readResult(child, flags.cancelled, structured ? { captured: structured.captured() } : undefined);
+            return readResult(child, flags.cancelled);
         }
         finally {
             signal.removeEventListener('abort', onAbort);
@@ -187,7 +183,7 @@ function drivePublishedRun(handle, signal, prompt, childId, structured, activati
     };
 }
 /** Read one settled child's result from events in its fresh session. */
-function readResult(child, cancelled, structured) {
+function readResult(child, cancelled) {
     // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
     const own = child.session.snapshotEvents();
     // `droppedUnrun` is deliberately unread: a one-shot prompt is claimed by its
@@ -201,12 +197,5 @@ function readResult(child, cancelled, structured) {
     // Disposal can tear the owner down before the loop records its ordinary
     // `aborted` end, yielding `disposed` instead.
     const stopReason = cancelled && recorded !== 'completed' ? 'aborted' : recorded;
-    if (structured !== undefined) {
-        if (structured.captured !== undefined) {
-            return { output, structured: structured.captured.value, stopReason };
-        }
-        if (stopReason === 'completed')
-            return { output, stopReason: cancelled ? 'aborted' : 'error' };
-    }
     return { output, stopReason };
 }
