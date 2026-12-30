@@ -26,8 +26,10 @@ export const ownedForks = new WeakSet<object>()
  * Opened for reading, it is a snapshot taken at open with `persistedEventCount`.
  */
 export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
-  private readonly readCount: SessionLogOffset | undefined
-  private readonly handle: (SessionHandle & { readonly persistedEventCount?: SessionLogOffset }) | undefined
+  // Only a cold observation contains unstored crash closers. A live fork
+  // asks the persistence backend to drain its writer before copying the cut.
+  readonly persistedEventCount?: SessionLogOffset
+  private readonly handle: SessionHandle | undefined
   private storedCount: number
   private queue: Promise<void> = Promise.resolve()
   private closing: Promise<void> | undefined
@@ -51,13 +53,7 @@ export class ReadonlyPersistedSessionData extends ReadonlyArraySessionData {
     super(log, service)
     this.handle = options.handle
     this.storedCount = options.storedCount ?? 0
-    this.readCount = options.persistedEventCount
-  }
-
-  /** A child inherits the selected log cut, but only the already stored
-   * prefix can be attributed to the parent by the persistence backend. */
-  get persistedEventCount(): SessionLogOffset {
-    return this.readCount ?? this.handle?.persistedEventCount ?? SessionLogOffset(this.storedCount)
+    if (options.persistedEventCount !== undefined) this.persistedEventCount = options.persistedEventCount
   }
 
   /**

@@ -499,7 +499,24 @@ export interface NativeOpeningClosingAckV1 {
   readonly ackSha256:string
 }
 
+type WorkflowRunId = Branded<'WorkflowRunId'>
+
 export interface SessionEventMap {
+  // Historical records from the retired Workflow plugin remain readable.
+  'tool-workflow/run-start': { readonly runId: WorkflowRunId; readonly name: string }
+  'tool-workflow/agent-start': {
+    readonly runId: WorkflowRunId
+    readonly seq: number
+    readonly label: string
+    readonly phase?: string
+    readonly childId: SessionId
+  }
+  'tool-workflow/agent-end': {
+    readonly runId: WorkflowRunId
+    readonly seq: number
+    readonly outcome: 'completed' | 'failed' | 'cancelled'
+  }
+  'tool-workflow/run-end': { readonly runId: WorkflowRunId; readonly stopReason: 'completed' | 'cancelled' | 'error' }
   /** Required Native no-player generation records. They are immutable recovery
    * data; only the actual Agent's live opening registration grants execution. */
   'opening/invocation': NativeOpeningInvocationV1

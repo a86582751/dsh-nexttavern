@@ -347,6 +347,40 @@ export class ApiSessionAgentController {
     }
   }
 
+  /** A Workspace names a candidate from its last list, not a required identity.
+   * Never wake a known started conversation or retarget its bound preset. */
+  async reuseWorkspaceBlank(sessionId:SessionId,cwd:string,presetId:string|undefined,
+    member:()=>boolean):Promise<Agent|undefined> {
+    if(!member())return
+    const target=presetId??this.ctx.get('agentPresets')?.defaultId
+    let result:ApiSessionAgentResult
+    if(this.ctx.agents.get(sessionId)) {
+      result=await this.resolveAgent(sessionId)
+    } else {
+      this.assertAvailable(sessionId)
+      try {
+        using source=await this.ctx.sessionQuery.observeSession(sessionId)
+        if(source.header.cwd!==cwd||source.header.origin==='subagent'||source.header.origin==='side'
+          ||!source.projections?.values.sessionListMetadata?.blank||this.presetForObservation(source)!==target)return
+        result=await this.resolveObservedAgent(source)
+      } catch(error) {
+        if(error instanceof SessionQueryError&&error.code==='SESSION_QUERY_SESSION_NOT_FOUND')return
+        throw error
+      }
+    }
+    if('error' in result) {
+      // A list hint is optional. Never borrow another writer or migrate a
+      // previous generation just to start a fresh conversation.
+      if(result.error.code==='session/writer-held'||result.error.code==='session/migration-required')return
+      throw result.error
+    }
+    // The activation above may have joined a concurrent resume or first input.
+    const {agent}=result,session=agent.session
+    if(!member()||session.header.cwd!==cwd||session.header.origin==='side'
+      ||this.presetForSession(session)!==target||!this.ctx.sessionQuery.getListMetadata(session).blank)return
+    return agent
+  }
+
   /**
    * Resolve one requested identity, creating or resuming it once.
    * @param sessionId - requested Session identity.

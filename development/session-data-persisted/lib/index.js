@@ -1,15 +1,8 @@
 // Generated from runtime/alpha3/compat/session-data-persisted/src/index.ts; edit the TypeScript source.
 /**
- * Persisted SessionData service (`ctx.sessionData`): Session events stay in
- * memory and are stored through the session persistence backend resolved in
- * the service's domain at each call. Persisted states are read back from the
- * projection cache resolved the same way: a read open seeds the data's state
- * cells from the rows the cache accepts for it, folding each seeded key to the
- * log end to validate its row (a row its key cannot fold through the log is
- * dropped, and that key folds from `init` on its first read like a key without
- * a row); nothing folds otherwise and the open never throws for a row.
- * `getStatesFromCache` decodes the rows the cache accepts for a header without
- * opening the log.
+ * Resolves persistence and projection cache services per call. Validate each checkpoint by replaying its
+ * suffix. Discard a failed row and rebuild that key on first read without failing the open.
+ * @see [Open stored Session data](../README.md#open-stored-session-data)
  * @module @deepseek-ai/dsh-session-data-persisted
  */
 import { HarnessError } from '@deepseek-ai/dsh-error';
@@ -36,7 +29,7 @@ export class PersistedSessionDataService extends SessionDataService {
         }
         const handle = await persistence?.create(log.header, {
             inheritedEventCount: log.inheritedEventCount,
-            ...parentSource === undefined ? {} : { parentSource: { ...parentSource, events: log.events } },
+            ...parentSource === undefined ? {} : { parentSource: { ...parentSource, continuation: log.events.slice(parentSource.endSeq) } },
             ...signal === undefined ? {} : { signal },
         });
         return prepared.bind(new PersistedSessionData(log, this, {
@@ -47,7 +40,11 @@ export class PersistedSessionDataService extends SessionDataService {
     async open(id, options) {
         // Checked before the handle opens so that an expired service touches no storage.
         this.assertLive(id);
-        return options.mode === 'write' ? await this.openWrite(id, options.signal) : await this.openRead(id, options.signal);
+        if (options.mode === 'read')
+            return this.openRead(id, options.signal);
+        const { signal } = options;
+        signal?.throwIfAborted();
+        return this.waitForWriter(id, this.openWrite(id, signal), signal);
     }
     /** Open a stored Session through the persistence backend mounted in this service's domain; the caller owns the handle. */
     openHandle(id, access, signal) {
@@ -59,6 +56,7 @@ export class PersistedSessionDataService extends SessionDataService {
     async openWrite(id, signal) {
         const handle = await this.openHandle(id, 'write', signal);
         try {
+            signal?.throwIfAborted();
             // The read, crash repair, and closer write of the agent loop's resume
             // path. Semantic crash repair belongs above storage: persistence returns
             // the physically valid log; an interrupted final turn receives synthetic
@@ -72,9 +70,12 @@ export class PersistedSessionDataService extends SessionDataService {
             return prepared.bind(new PersistedSessionData(prepared.log, this, { handle, storedCount: prepared.log.events.length }));
         }
         catch (error) {
-            await handle.close().catch((_closeError) => {
-                // The open failure remains primary when releasing the write handle fails.
-            });
+            try {
+                await handle.close();
+            }
+            catch (closeError) {
+                this.ctx.logger.warn(`Failed to close Session "${id}" after open failed: ${String(closeError)}`);
+            }
             throw error;
         }
     }

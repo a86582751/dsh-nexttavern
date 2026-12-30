@@ -8,9 +8,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SubagentAddress } from '@deepseek-ai/dsh-subagent/client'
 import type { SessionId } from 'dsh-nexttavern-native-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
-import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import type { AgentContext } from '../scope.js'
-import type { SessionSearchResultItem } from '../sessions/manager.js'
+import type { SessionSearchFrame, SessionSearchStreamRequest } from '../../types.js'
 import type { SessionBinding, SessionListState } from '../sessions/service.js'
 import type { SessionFace } from './session.js'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
@@ -100,8 +99,8 @@ export interface ISessions {
    */
   retainInfo(id: SessionId): ObservableSnapshot<SessionRetainInfo>
   /**
-   * The `session.search` result bound the wire schema fixes, exposed to
-   * presentation as injected data. Not per-connection state: every transport
+   * The number of hits the first `session.searchStream` page requests, exposed
+   * to presentation as injected data. Not per-connection state: every transport
    * (fixture included) reports the same number.
    */
   readonly searchResultLimit: number
@@ -138,16 +137,13 @@ export interface ISessions {
    */
   refresh(): Promise<void>
   /**
-   * Search the Host's visible message-content index. Results stay
-   * request-local; the list snapshot remains the metadata authority.
-   * @param query - non-blank literal phrase.
-   * @param signal - cancellation for a superseded search.
-   * @returns bounded results, or a business/transport error.
+   * Stream ranked content search hits from the Host's index. Results stay request-local; the list
+   * snapshot remains the metadata authority.
+   * @param request - search text, archived-Session choice, and follow-up `expanded`, `seen`, and `continuation` options.
+   * @param signal - cancellation for a superseded search; it closes the Remote stream.
+   * @returns `matches` batches followed by one `done` frame; a transport or Host failure rejects iteration.
    */
-  search(
-    query: string,
-    signal: AbortSignal,
-  ): Promise<RemoteResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>>
+  searchStream(request: SessionSearchStreamRequest, signal: AbortSignal): AsyncIterable<SessionSearchFrame>
   /**
    * Fork a session from an exact inclusive prefix of the source; on
    * resolution the child is catalogued and can be explicitly retained.
@@ -166,10 +162,8 @@ export interface ISessions {
     atSeq?: number
     increaseTitle?: boolean
     onCreated?: (childId: SessionId) => void
-    /** False refuses source migration; omission preserves the Host default. */
+    /** Omission refuses source migration until the player confirms it. */
     allowMigration?: boolean
-    /** `side` records the child as a side conversation; omission creates an ordinary Session. */
-    origin?: 'side'
   }): Promise<SessionId>
   /**
    * Borrow an already-retained Agent-scoped Context without extending its lifetime.

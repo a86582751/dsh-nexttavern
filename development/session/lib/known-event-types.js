@@ -37,6 +37,7 @@ export const KNOWN_SESSION_EVENT_TYPES = new Set([
     'compaction/summary',
     'deliverables/presented',
     'developer/message',
+    'environment/change',
     'feedback/message-delete',
     'feedback/message-put',
     'feedback/record',

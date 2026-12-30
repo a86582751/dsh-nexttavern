@@ -5,7 +5,7 @@ import { RemoteJournalStream, RemoteSnapshotStream, RemoteStreamCarrierError, } 
 import { tailPageStart } from './sessions/buffered-pages.js';
 import { historyEntries, historyRecordFirstSeq, historyRecordLastSeq, historyRecords, } from './sessions/history-records.js';
 import { assertSessionWireEvent } from './session-wire-event.js';
-export { SESSION_SEARCH_RESULT_LIMIT, SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS, } from '../types.js';
+export { SESSION_SEARCH_RESULT_LIMIT, } from '../types.js';
 function toSessionJournalChange(change) {
     switch (change.type) {
         case 'replace':
@@ -115,6 +115,7 @@ export class SessionEventStream extends RemoteJournalStream {
                     type: 'opened',
                     cursor: frame.cursor,
                     page: {
+                        header: frame.header,
                         records: frame.records,
                         hasMore: frame.hasMore,
                         projections: frame.projections,
@@ -145,7 +146,7 @@ export class SessionEventStream extends RemoteJournalStream {
             this.buffered.records = buffered.slice(0, start);
             return { records: buffered.slice(start), hasMore: start > 0 || this.buffered.hostHasMore };
         }
-        const result = await this.remote.session.page({ address: this.address, throughSeq, ...request }, signal);
+        const result = await this.remote.session.events({ address: this.address, throughSeq, ...request }, signal);
         if (!result.ok)
             throw result.error;
         for (const record of result.value.records)

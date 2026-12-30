@@ -68,25 +68,9 @@ import { canonicalClientTimeZone } from '@deepseek-ai/dsh-util-time';
 import { assertNever, snapshotJsonValue } from '@deepseek-ai/dsh-util-values';
 import { RemoteError, principalOf, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol';
 import { ApiSessionAgentController, ApiSessionCwdConflict, ApiSessionNotFound, ApiSessionPresetConflict, ApiSessionSubagentOwnership, apiSessionSubagentOwnershipError, sessionWriteRefusal, hasApiSessionSubagentOwner, inspectApiSession, } from './agent.js';
+import { forkUnavailableMessage, resolveForkBoundary } from './fork-cut.js';
 function hasPromptContent(content) {
     return content.some(part => part.type !== 'text' || part.text.trim().length > 0);
-}
-/**
- * Resolve the omitted-`atSeq` default to the latest completed-turn prefix,
- * including standalone events before the next turn begins.
- */
-function latestCompletedPrefixBoundary(events) {
-    const lastTurnEnd = events.findLast(event => event.type === 'turn/end');
-    if (lastTurnEnd === undefined)
-        return undefined;
-    let boundary = lastTurnEnd.seq;
-    for (const next of events.slice(boundary + 1)) {
-        if (next.type === 'turn/start' || (next.type === 'user/message' && next.surfaceOp === 'append')
-            || next.type === 'agent/inbox/spliced')
-            break;
-        boundary = next.seq;
-    }
-    return boundary;
 }
 /** Implements Session business commands delegated by the Session Controller Remote service. */
 export class SessionCommandController {
@@ -94,6 +78,7 @@ export class SessionCommandController {
     agents;
     defaultCwd;
     continuation;
+    lifetime = new AbortController();
     async initialize() {
         this.continuation = await this.ctx.sessionProjections.register(continuationProjectionDefinition);
     }
@@ -215,6 +200,7 @@ export class SessionCommandController {
         this.ctx = ctx;
         this.agents = agents;
         this.defaultCwd = defaultCwd;
+        ctx.effect(() => () => { this.lifetime.abort(); }, 'sessionController.fork');
     }
     /**
      * Create or idempotently adopt one ordinary Session.
@@ -225,7 +211,7 @@ export class SessionCommandController {
         if (request.workspaceId !== undefined && request.cwd !== undefined) {
             throw new RemoteError('gateway/bad-request', 'session.create accepts workspaceId or cwd, not both', {});
         }
-        const sessionId = request.sessionId ?? brandString(`session-${randomUUID()}`);
+        let sessionId = request.sessionId ?? brandString(`session-${randomUUID()}`);
         let workspace;
         if (request.workspaceId !== undefined) {
             workspace = this.ctx.workspaceRegistry.get(request.workspaceId);
@@ -235,10 +221,21 @@ export class SessionCommandController {
                 });
             }
         }
-        const cwd = workspace?.path ?? request.cwd ?? this.defaultCwd;
+        let cwd = request.cwd ?? this.defaultCwd;
+        if (workspace !== undefined)
+            cwd = this.ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId);
         let adopted;
         try {
-            adopted = await this.agents.ensureSession(sessionId, cwd, request.sessionId !== undefined, request.agentPreset);
+            if (workspace && request.sessionId !== undefined) {
+                const candidate = request.sessionId;
+                const blank = await this.agents.reuseWorkspaceBlank(candidate, cwd, request.agentPreset, () => workspace.sessionIds.includes(candidate) && !this.ctx.workspaceRegistry.archivedSessionIds.includes(candidate));
+                if (!blank)
+                    sessionId = brandString(`session-${randomUUID()}`);
+                adopted = blank ?? await this.agents.ensureSession(sessionId, cwd, false, request.agentPreset);
+            }
+            else {
+                adopted = await this.agents.ensureSession(sessionId, cwd, request.sessionId !== undefined, request.agentPreset);
+            }
         }
         catch (error) {
             this.rejectCreation(sessionId, error);
@@ -318,44 +315,65 @@ export class SessionCommandController {
     /**
      * Create a new ordinary Session from an exact event prefix. An explicit
      * `atSeq` is the inclusive cut; an omitted value selects the latest
-     * completed-turn prefix. An open cut receives synthetic fork closers.
+     * completed-turn prefix. The cut is a stored event: the interrupted-turn
+     * closers a cold read appends in memory are neither selected nor inherited.
+     * An open cut receives synthetic fork closers. Keep the parent for worldline navigation.
      * @param request - source Session and optional exact event boundary.
      * @returns the new Session identity.
      */
     async fork(request, beforePublish) {
+        let cut;
+        try {
+            cut = request.atSeq === undefined ? { kind: 'latest-completed-turn' } : { kind: 'exact', seq: SessionSeq(request.atSeq) };
+        }
+        catch {
+            throw new RemoteError('gateway/bad-request', 'atSeq must be a non-negative safe integer', {});
+        }
+        if (request.allowMigration === false && this.ctx.sessions.get(request.sessionId) === undefined) {
+            const stored = await this.ctx.get('sessionPersistence')?.stat(request.sessionId);
+            if (stored?.formatStatus === 'migration-required' && this.ctx.sessions.get(request.sessionId) === undefined) {
+                throw new RemoteError('session/migration-required', 'Open the source Session to complete migration before forking', { sessionId: request.sessionId });
+            }
+        }
+        return this.forkSession(request.sessionId, () => ({ cut }), beforePublish);
+    }
+    /**
+     * Fork one Session into a live child: observe the source without resuming
+     * it, let `plan` inspect it and choose the cut, resolve that cut over the
+     * source's stored events, store the child through `ReadonlySessionData.fork`,
+     * publish its Agent composed from the source's Agent preset, and attach it to
+     * the Workspace the source belongs to. The source is never changed.
+     * @param sessionId - source Session.
+     * @param plan - inspects the observed source and returns the cut, child header fields, and setup hooks.
+     * @returns the new Session identity.
+     * @throws {RemoteError} `session/not-found`; whatever `plan` throws; `session/fork-unavailable` when no stored
+     *   event satisfies the cut; the `agent-preset/*` refusal of the source's Agent preset, before any child is
+     *   stored; `gateway/internal` when the source cannot be read, its Workspace cannot be resolved, or the child
+     *   cannot be stored or published, in which case a stored child stays a complete stored Session; or
+     *   `session/workspace-attach-failed`, carrying the child id, once the child is published.
+     */
+    async forkSession(sessionId, plan, beforePublish) {
         const env_1 = { stack: [], error: void 0, hasError: false };
         try {
-            let atSeq;
+            const source = __addDisposableResource(env_1, await this.observeForkSource(sessionId), false);
+            const chosen = await plan(source);
+            let stored;
             try {
-                atSeq = request.atSeq === undefined ? undefined : SessionSeq(request.atSeq);
+                // A cold observation also holds the closers its read appended in memory; only stored events are fork points.
+                stored = await source.data.readEvents(SessionLogOffset(0), source.persistedEventCount ?? SessionLogOffset(source.cursor + 1));
             }
-            catch {
-                throw new RemoteError('gateway/bad-request', 'atSeq must be a non-negative safe integer', {});
+            catch (error) {
+                throw new RemoteError('gateway/internal', `fork source unavailable for session "${sessionId}": ${String(error)}`, {});
             }
-            if (request.origin !== undefined && request.origin !== 'side') {
-                throw new RemoteError('gateway/bad-request', 'origin must be "side"', {});
-            }
-            if (request.allowMigration === false && this.ctx.sessions.get(request.sessionId) === undefined) {
-                const stored = await this.ctx.get('sessionPersistence')?.stat(request.sessionId);
-                if (stored?.formatStatus === 'migration-required' && this.ctx.sessions.get(request.sessionId) === undefined) {
-                    throw new RemoteError('session/migration-required', 'Open the source Session to complete migration before forking', { sessionId: request.sessionId });
-                }
-            }
-            const source = __addDisposableResource(env_1, await this.observeForkSource(request.sessionId), false);
-            if (request.origin === 'side' && (source.header.origin === 'subagent' || source.header.origin === 'side')) {
-                throw new RemoteError('gateway/bad-request', 'a side conversation requires a main Session', {});
-            }
-            const boundary = atSeq ?? latestCompletedPrefixBoundary(source.events);
-            if (boundary === undefined || source.events[boundary]?.seq !== boundary) {
-                throw new RemoteError('session/fork-unavailable', request.atSeq === undefined
-                    ? `session "${request.sessionId}" has no completed turn to fork from`
-                    : `event ${String(request.atSeq)} does not exist in session "${request.sessionId}" (last seq: ${String(source.events.at(-1)?.seq ?? 'none')})`, { sessionId: request.sessionId });
+            const boundary = resolveForkBoundary(stored, chosen.cut);
+            if (boundary === undefined) {
+                throw new RemoteError('session/fork-unavailable', forkUnavailableMessage(sessionId, stored, chosen.cut), { sessionId });
             }
             let cut = SessionLogOffset(boundary + 1);
             // Roleplay's prepared fork includes late edit/ownership metadata before
             // the next turn. Ordinary Remote fork retains the official boundary.
-            if (beforePublish && source.events[boundary]?.type === 'turn/end') {
-                while (cut < source.events.length && source.events[cut]?.type !== 'turn/start')
+            if (beforePublish && stored[boundary]?.type === 'turn/end') {
+                while (cut < stored.length && stored[cut]?.type !== 'turn/start')
                     cut = SessionLogOffset(cut + 1);
             }
             let workspace;
@@ -363,7 +381,7 @@ export class SessionCommandController {
                 workspace = await this.forkWorkspace(source.header);
             }
             catch (error) {
-                throw new RemoteError('gateway/internal', `failed to resolve fork workspace for session "${request.sessionId}": ${String(error)}`, {});
+                throw new RemoteError('gateway/internal', `failed to resolve fork workspace for session "${sessionId}": ${String(error)}`, {});
             }
             const childId = brandString(`session-${randomUUID()}`);
             const composition = await this.agents.composeAgent(this.agents.presetForObservation(source));
@@ -375,7 +393,7 @@ export class SessionCommandController {
                 await beforePublish(reservation);
             else
                 afterCreate = await this.ordinaryForkPreparation?.(reservation);
-            return this.publishFork(source, cut, childId, composition, workspace, afterCreate, request.origin);
+            return this.publishFork(source, cut, childId, composition, workspace, afterCreate, chosen);
         }
         catch (e_1) {
             env_1.error = e_1;
@@ -452,14 +470,14 @@ export class SessionCommandController {
             throw error;
         }
     }
-    async publishFork(source, cut, childId, composition, workspace, afterCreate, origin) {
+    async publishFork(source, cut, childId, composition, workspace, afterCreate, plan) {
         this.agents.assertAvailable(childId);
         try {
             const agents = this.ctx.agents;
             const agentOptions = this.agents.agentOptions();
             const meta = {
                 parentSession: source.header.id,
-                ...(origin === undefined ? {} : { origin }),
+                ...plan?.meta,
                 ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
             };
             // A zero-length prefix has no inclusive boundary. It is still a fork,
@@ -467,9 +485,17 @@ export class SessionCommandController {
             const child = cut === 0
                 ? await this.ctx.sessionData.create(childId, {
                     ...meta, isSeeded: true, ...(source.header.cwd === undefined ? {} : { cwd: source.header.cwd }),
-                }, { seed: [], inheritedEventCount: cut, parentSource: { sessionId: source.header.id, endSeq: cut } })
-                : await source.data.fork(childId, { at: SessionSeq(cut - 1), meta });
-            this.agents.retainOwnedHandle(await agents.createFromData(child, { mode: 'create', agentOptions, setup: composition.setup }));
+                }, { seed: [], inheritedEventCount: cut, parentSource: { sessionId: source.header.id, endSeq: cut }, signal: this.lifetime.signal })
+                : await source.data.fork(childId, { at: SessionSeq(cut - 1), meta, signal: this.lifetime.signal });
+            this.agents.retainOwnedHandle(await agents.createFromData(child, {
+                agentOptions, signal: this.lifetime.signal,
+                setup: async (agentCtx, agent) => {
+                    await plan?.beforePresetMount?.(agentCtx, agent);
+                    const commit = await composition.setup(agentCtx, agent);
+                    await plan?.afterPresetMount?.(agentCtx, agent);
+                    return commit;
+                },
+            }));
         }
         catch (error) {
             throw new RemoteError('gateway/internal', `failed to fork session "${source.header.id}": ${String(error)}`, {});
@@ -656,16 +682,7 @@ export class SessionCommandController {
             }
             agent = found.agent;
         }
-        if (hasApiSessionSubagentOwner(this.ctx, agent.session, agent)) {
-            const snapshot = this.ctx.sessionProjections.getProjections(agent.session, ['subagent']);
-            if ('error' in snapshot)
-                throw snapshot.error;
-            const identity = snapshot.values.subagent;
-            if (identity?.mode !== 'continuable'
-                || !agent.session.isOwnSeq(identity.seq)) {
-                throw apiSessionSubagentOwnershipError(request.sessionId);
-            }
-        }
+        this.assertQueueMutable(agent, request.sessionId);
         const nextTurn = agent.inbox.nextTurn.find(message => message.id === request.itemId);
         const nextStep = agent.inbox.nextStep.find(message => message.id === request.itemId);
         const located = nextTurn === undefined
@@ -712,6 +729,37 @@ export class SessionCommandController {
                 assertNever(request.action, 'queue action');
         }
         return { accepted: true };
+    }
+    /**
+     * Wake an idle Agent to consume its already-pending inbox in original order,
+     * restoring an ordinary cold Agent when needed.
+     * @param request - Session whose pending inbox should resume.
+     * @returns acknowledgement that queue resumption was admitted.
+     */
+    async resumeQueue(request) {
+        let agent = this.ctx.agents.get(request.sessionId);
+        if (agent === undefined) {
+            const found = await this.agents.resolveAgent(request.sessionId);
+            if ('error' in found)
+                throw found.error;
+            agent = found.agent;
+        }
+        this.assertQueueMutable(agent, request.sessionId);
+        agent.wake();
+        return { accepted: true };
+    }
+    /** Enforce the queue-mutation ownership fence (ordinary sessions and live own-suffix continuable children). */
+    assertQueueMutable(agent, sessionId) {
+        if (!hasApiSessionSubagentOwner(this.ctx, agent.session, agent))
+            return;
+        const snapshot = this.ctx.sessionProjections.getProjections(agent.session, ['subagent']);
+        // A stopped subagent unit fails the ownership check as its own fold did.
+        if ('error' in snapshot)
+            throw snapshot.error;
+        const identity = snapshot.values.subagent;
+        if (identity?.mode !== 'continuable' || !agent.session.isOwnSeq(identity.seq)) {
+            throw apiSessionSubagentOwnershipError(sessionId);
+        }
     }
     /**
      * Cancel one live ordinary Agent while retaining pending inbox work.

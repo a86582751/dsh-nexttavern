@@ -1,7 +1,7 @@
 /** Session-specific adapters for Gateway-owned Remote stream lifecycles. */
 
 import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
-import type {} from '@deepseek-ai/dsh-api-remote-access'
+import type {} from '@deepseek-ai/dsh-api-remote-access/types'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import {
   RemoteJournalStream,
@@ -23,6 +23,7 @@ import type {
   SessionPage,
   SessionPageRequest,
   SessionProjectionBaseline,
+  SessionWireHeader,
 } from '../types.js'
 import { tailPageStart } from './sessions/buffered-pages.js'
 import {
@@ -37,7 +38,6 @@ import { assertSessionWireEvent } from './session-wire-event.js'
 
 export {
   SESSION_SEARCH_RESULT_LIMIT,
-  SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS,
 } from '../types.js'
 
 /** Pagination fields bound to an already-addressed Session journal. */
@@ -52,6 +52,7 @@ export type SessionRemote = ClientRemote['session'] & {
 
 /** Opening metadata carried only by a follow snapshot, never by loadOlder pages. */
 interface SessionJournalPage extends SessionPage {
+  readonly header?: SessionWireHeader
   readonly projections?: SessionProjectionBaseline
   readonly assistantStream?: SessionAssistantStreamBaseline
 }
@@ -237,6 +238,7 @@ export class SessionEventStream extends RemoteJournalStream<
           type: 'opened',
           cursor: frame.cursor,
           page: {
+            header: frame.header,
             records: frame.records,
             hasMore: frame.hasMore,
             projections: frame.projections,
@@ -274,7 +276,7 @@ export class SessionEventStream extends RemoteJournalStream<
       this.buffered.records = buffered.slice(0, start)
       return { records: buffered.slice(start), hasMore: start > 0 || this.buffered.hostHasMore }
     }
-    const result = await this.remote.session.page(
+    const result = await this.remote.session.events(
       { address: this.address, throughSeq, ...request },
       signal,
     )

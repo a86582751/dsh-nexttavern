@@ -5,11 +5,12 @@ import { SessionSeq, type SessionId, type SessionOrigin } from 'dsh-nexttavern-n
 import { workspaceTitleOf } from '@deepseek-ai/dsh-util-workspace-path'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { SESSION_SEARCH_RESULT_LIMIT } from '../../types.js'
+import type { SessionSearchFrame, SessionSearchStreamRequest } from '../../types.js'
 import type { SessionProjectionSummaryValues } from '@deepseek-ai/dsh-session-projection/types'
 import {
   createSnapshotStore, notifySubscribers, type ObservableSnapshot, type SnapshotStore,
 } from '@deepseek-ai/dsh-client-store'
-import type { RemoteFailure, RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
+import type { RemoteFailure } from '@deepseek-ai/dsh-typert-protocol'
 import type { SessionEventSource } from '../contract/events.js'
 import type { SessionFace } from '../contract/session.js'
 import type {
@@ -20,7 +21,7 @@ import { createScope, scopeIdentityOf, scopeOf as scopeTagOf } from '../scope.js
 import { EMPTY_RETAIN_INFO, heldFacets, shiftRetention } from './facets.js'
 import { SessionManager } from './manager.js'
 import type { SessionRemotes } from './remotes.js'
-import type { SessionListSnapshot, SessionListPhase, SessionSearchResultItem, SessionProjectionSnapshot } from './manager.js'
+import type { SessionListSnapshot, SessionListPhase, SessionProjectionSnapshot } from './manager.js'
 import type { Session } from './session.js'
 import type { SessionListEntry } from './lineage.js'
 
@@ -256,9 +257,9 @@ class ClientSessionReference implements SessionReference {
 /** Host catalog and local reference allocator; view selection remains outside the Controller. */
 export class ClientSessions implements ISessions {
   /**
-   * The wire schema's own result bound, re-exposed for presentation plugins as
-   * injected data. Not per-connection state: the `session.search` response
-   * schema caps `items` at this constant, so every transport (fixture included)
+   * The first `session.searchStream` page size, re-exposed for presentation
+   * plugins as injected data. Not per-connection state: the Host requests at
+   * most this many hits for that page, so every transport (fixture included)
    * reports the same number.
    */
   readonly searchResultLimit = SESSION_SEARCH_RESULT_LIMIT
@@ -416,17 +417,14 @@ export class ClientSessions implements ISessions {
   }
 
   /**
-   * Search the Host's visible message-content index. Results stay
-   * request-local; the list snapshot remains the metadata authority.
-   * @param query - non-blank literal phrase.
+   * Stream ranked content search hits from the Host's index. Results stay request-local; the
+   * list snapshot remains the metadata authority.
+   * @param request - search text, archived-Session choice, and follow-up `expanded`, `seen`, and `continuation` options.
    * @param signal - cancellation for a superseded search.
-   * @returns bounded results or a business/transport error.
+   * @returns `matches` batches followed by one `done` frame.
    */
-  search(
-    query: string,
-    signal: AbortSignal,
-  ): Promise<RemoteResult<{ items: SessionSearchResultItem[]; hasMore: boolean }>> {
-    return this.manager.search(query, signal)
+  searchStream(request: SessionSearchStreamRequest, signal: AbortSignal): AsyncIterable<SessionSearchFrame> {
+    return this.manager.searchStream(request, signal)
   }
 
   /**
@@ -510,7 +508,7 @@ export class ClientSessions implements ISessions {
    *   turn is balanced Host-side with synthetic closers, and omission selects
    *   the latest completed-turn prefix), and whether to increment an
    *   inherited durable title, skipping numbers Host-listed titles already use,
-   *   before resolving, plus permission to start source migration and the child origin.
+   *   before resolving, plus permission to start source migration.
    *   `onCreated` also observes a child published before Workspace attachment failed.
    * @returns the child session id.
    * @throws {SessionForkError} with the source id.
@@ -522,7 +520,6 @@ export class ClientSessions implements ISessions {
     increaseTitle?: boolean
     onCreated?: (childId: SessionId) => void
     allowMigration?: boolean
-    origin?: 'side'
   }): Promise<SessionId> {
     const sourceTitle = opts.increaseTitle
       ? this.list.getSnapshot().byId[opts.sessionId]?.title
@@ -531,20 +528,19 @@ export class ClientSessions implements ISessions {
       sessionId: opts.sessionId,
       ...(opts.atSeq === undefined ? {} : { atSeq: SessionSeq(opts.atSeq) }),
       allowMigration: opts.allowMigration ?? false,
-      ...(opts.origin === undefined ? {} : { origin: opts.origin }),
     })
     if (!result.ok) {
       // A Workspace attachment failure still published the child, so the caller can open it.
       if (result.error.code === 'session/workspace-attach-failed') {
         this.projectList()
-        if (opts.origin !== 'side') this.rootCtx.emit('session-controller/client-forked', result.error.details.sessionId)
+        this.rootCtx.emit('session-controller/client-forked', result.error.details.sessionId)
         opts.onCreated?.(result.error.details.sessionId)
       }
       throw new SessionForkError(result.error, opts.sessionId)
     }
     this.projectList()
     const childId = result.value.sessionId
-    if (opts.origin !== 'side') this.rootCtx.emit('session-controller/client-forked', childId)
+    this.rootCtx.emit('session-controller/client-forked', childId)
     opts.onCreated?.(childId)
     if (sourceTitle !== undefined) {
       const list = this.list.getSnapshot()
@@ -673,6 +669,7 @@ export class ClientSessions implements ISessions {
   private materializeScope(id: SessionId): ScopeRecord {
     const { fiber, ctx } = createScope(this.rootCtx, id)
     const session = this.manager.get(id)
+    session.handleDirectory(this.list.getSnapshot().byId[id]?.cwd)
     // The Session owns its scoped dispatch point (host Agent.loopCtx mirror);
     // mint and bind are one step so a live scope record implies a bound actx.
     session.bindScope(ctx)
@@ -744,7 +741,11 @@ export class ClientSessions implements ISessions {
       }
     }
     for (const [id, record] of this.scopes) {
-      if (byId[id] !== undefined) continue
+      const row = byId[id]
+      if (row !== undefined) {
+        record.session.handleDirectory(row.cwd)
+        continue
+      }
       const address = this.manager.subagentAddress(id)
       if (address === undefined) continue
       const previous = previousById[id]

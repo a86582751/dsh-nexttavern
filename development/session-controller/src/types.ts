@@ -23,6 +23,7 @@ export interface SessionPurgeArchivedConversationValue {
 }
 
 export interface TavernArchivePurgeService {
+  assertNativeDeletionAllowed(sessionId: string): Promise<void>
   purge(sessionId: string): Promise<void>
   assertAvailable(sessionId: string): void
   withForkSource?<Result>(sessionId: string, work: () => Promise<Result>): Promise<Result>

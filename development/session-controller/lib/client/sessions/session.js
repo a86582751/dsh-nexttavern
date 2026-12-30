@@ -5,6 +5,7 @@ import { SessionLogOffset, SessionSeq } from 'dsh-nexttavern-native-session/type
 import { isDurableEntry, tailPageStart } from './buffered-pages.js';
 import { SessionEventStream } from '../transport.js';
 import { MutableSessionEventSource } from '../contract/events.js';
+import { executionDirectory, sessionDirectory } from './directories.js';
 import { Notifier } from './notifier.js';
 import { isRemoteFailure } from '@deepseek-ai/dsh-api-gateway/client';
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol';
@@ -81,21 +82,13 @@ export class Session {
     /** Owns the addressed page/follow lifecycle while this Session is open. */
     events;
     /**
-     * Per-session projection value store (push model; see the session-projection
-     * subsystem page, docs/subsystems/session-projection.md): finished whole
-     * values computed on the Host, seeded by the tail page's
-     * projections block and updated by Session Controller control frames;
-     * Host-sequenced writes merge under higher-seq-wins and cached list blocks
-     * yield to them (projection-store.ts). Keys are read via `projections.faceOf(key)`
-     * (the useProjection resolution face); the conversation snapshot never
-     * carries projection values, and no client-side domain folding exists.
-     * Manager-owned when constructed through SessionManager (frames route and
-     * the store outlives instantiation, the title-snapshot precedent); a bare
-     * construction gets a private store.
+     * Host projections for this Session ID. Managed values survive replacement of the Session object.
+     * @see [Session projections](../../../../../../docs/subsystems/session-projection.md)
      */
     projections;
     /** Contiguous history and live tail consumed by Conversation assembly. */
     eventSource = new MutableSessionEventSource();
+    cwd;
     snapshotCache;
     notifier;
     /**
@@ -266,6 +259,10 @@ export class Session {
     /** Apply one operation to a still-pending queue occurrence. */
     async updateQueue(itemId, action) {
         return this.remote.session.updateQueue({ sessionId: this.sessionId, itemId, action });
+    }
+    /** Wake an idle Agent to consume already-pending queued messages in original order. */
+    async resumeQueue() {
+        return this.remote.session.resumeQueue({ sessionId: this.sessionId });
     }
     /**
      * Stop the active turn while the Host preserves pending inbox work; failures
@@ -524,6 +521,12 @@ export class Session {
         this.notifier.markDirty();
         await this.open();
     }
+    workingDirectory() {
+        return sessionDirectory(this);
+    }
+    executionWorkingDirectory() {
+        return executionDirectory(this);
+    }
     // ---- Subscription API (useSyncExternalStore direct wiring) ----
     /**
      * uSES subscription entry.
@@ -542,6 +545,17 @@ export class Session {
         return this.snapshotCache;
     }
     // ---- Manager-only entry points (@internal; never called by the UI) ----
+    /**
+     * Record the header directory that a catalog row or the follow opening supplies.
+     * Both carry the same header field, so the latest known value replaces the earlier one.
+     * @param cwd - Original project directory; undefined keeps the recorded value.
+     */
+    handleDirectory(cwd) {
+        if (cwd === undefined || this.cwd === cwd)
+            return;
+        this.cwd = cwd;
+        this.notifier.markDirty();
+    }
     /**
      * Running-bit relay from the host stream (list entry and snapshot stay consistent).
      * @param running - the new running state.
@@ -714,6 +728,7 @@ export class Session {
     acceptEventChange(change) {
         switch (change.type) {
             case 'replace':
+                this.handleDirectory(change.page.header?.cwd);
                 this.installWindow(change.entries, change.hasMore, change.page.projections === undefined ? undefined : projectionsBaseline(change.page.projections), change.page.assistantStream);
                 return;
             case 'prepend':
@@ -988,6 +1003,7 @@ export class Session {
         const identity = this.projections.values().subagent;
         return {
             sessionId: this.sessionId,
+            ...(this.cwd === undefined ? {} : { cwd: this.cwd }),
             pendingSubmissions: this.acceptedSubmissions,
             running: this.running,
             subagent: this.address === undefined

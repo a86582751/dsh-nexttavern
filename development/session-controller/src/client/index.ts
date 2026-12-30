@@ -16,7 +16,6 @@ export {
   createSessionControlStream,
   SessionEventStream,
   SESSION_SEARCH_RESULT_LIMIT,
-  SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS,
 } from './transport.js'
 export type {
   ClientSessionPageRequest,
@@ -33,9 +32,12 @@ export type { SessionBinding, SessionListState, SessionSummary } from './session
 export type {
   SessionListPhase,
   SessionListSnapshot,
-  SessionSearchResultItem,
   SessionProjectionSnapshot,
 } from './sessions/manager.js'
+export type {} from '@deepseek-ai/dsh-working-directory/types'
+export type {
+  SessionSearchArchived, SessionSearchFrame, SessionSearchItem, SessionSearchStreamRequest,
+} from '../types.js'
 export type { Session } from './sessions/session.js'
 export type {
   ProjectionsBaseline,
@@ -109,9 +111,9 @@ export const inject = [
   'fileUpload',
   'typert',
   'remote',
-  'remote.commands',
-  'remote.session',
-  'remote.subagents',
+  'remote:commands',
+  'remote:session',
+  'remote:subagents',
 ]
 
 /**

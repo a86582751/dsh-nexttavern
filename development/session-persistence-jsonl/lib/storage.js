@@ -55,10 +55,8 @@ export class JsonlSessionHandle {
     get inheritedEventCount() {
         return this.state.inheritedEventCount;
     }
-    /** Excludes live events buffered behind the writer's durability barrier. */
-    get persistedEventCount() {
-        return SessionLogOffset(this.state.cursor);
-    }
+    /** Fork and read opens join a pending close so they see its final drain. */
+    get closeCompletion() { return this.closing; }
     /**
      * Read a slice of the valid contiguous logical log; see the seam contract.
      * @param offset - first logical seq to include (default 0).
@@ -288,8 +286,7 @@ export class JsonlSessionHandle {
             // the owned durable prefix before publishing it, not only on cold read.
             // A raw edit still needs its full surface. Ordinary marker batches only
             // interpret the durable suffix since this writer's last marker check.
-            const path = await this.storage.resolveCurrentLog(this.id);
-            const cut = path === undefined ? undefined : await this.storage.readStoredLogCut(path, this.id, this.durableCut);
+            const cut = this.state.materialized ? await this.storage.readStoredLogCut(this.header, this.durableCut) : undefined;
             this.durableCut = cut;
             let marker = this.markerPrefix;
             if (changesSurface || !marker || !cut || marker.cut?.owner !== cut.owner || cut.length !== this.state.cursor) {
@@ -414,6 +411,8 @@ export class JsonlBackendTracker {
     /** `null` marks a claim whose handle is still being constructed. */
     writers = new Map();
     pending = new Map();
+    /** Held deletion reservations; teardown releases what a caller left behind. */
+    reservations = new Map();
     counter = 0;
     /** @param name - backend label used in in-memory revision tokens and teardown errors. */
     constructor(name) {
@@ -452,11 +451,27 @@ export class JsonlBackendTracker {
         this.writers.set(id, null);
     }
     /**
-     * Roll a failed write open back.
+     * Drop a write claim: roll a failed write open, unmaterialized creation, or deletion reservation back.
      * @param id - the session whose claim is dropped.
      */
     releaseClaim(id) {
         this.writers.delete(id);
+        this.pending.delete(id);
+    }
+    /**
+     * Track a held deletion reservation so teardown can release it.
+     * @param reservation - the reservation the backend just constructed.
+     * @param id - the reserved session.
+     */
+    adoptDeletion(reservation, id) {
+        this.reservations.set(id, reservation);
+    }
+    /**
+     * Forget a reservation that ended through `delete` or `release`.
+     * @param id - the reserved session.
+     */
+    dropDeletion(id) {
+        this.reservations.delete(id);
     }
     /**
      * The pending entry for a created-but-unmaterialized session, if any.
@@ -473,6 +488,42 @@ export class JsonlBackendTracker {
      */
     hasPending(id) {
         return this.pending.has(id);
+    }
+    /**
+     * Join an already-started writer close before reading its stored history.
+     * @param id - Session whose writer may still be draining.
+     * @returns completion of that writer's close, or undefined when no close is active.
+     */
+    closeCompletion(id) {
+        return this.writers.get(id)?.closeCompletion;
+    }
+    /**
+     * Store everything an open writer of one Session has accepted: join its
+     * close when one has started, otherwise drain its routed live buffer and
+     * flush. Does nothing when this process holds no writer for the Session.
+     * @param id - Session whose stored log a fork is about to read.
+     * @returns settlement of the writer's drain; rejects when the drain or flush fails.
+     */
+    async settleWriter(id) {
+        const writer = this.writers.get(id);
+        if (writer === null || writer === undefined)
+            return;
+        const closing = writer.closeCompletion;
+        if (closing !== undefined)
+            return closing;
+        await writer.drainLive();
+        try {
+            await writer.flush();
+        }
+        catch (error) {
+            // A close that started during drainLive() or while flush() waited on the
+            // chain refuses flush(), while close itself finishes the durable drain.
+            if (error instanceof SessionHandleClosedError) {
+                await writer.closeCompletion;
+                return;
+            }
+            throw error;
+        }
     }
     /**
      * Iterate the pending sessions for listing.
@@ -544,18 +595,28 @@ export class JsonlBackendTracker {
     /**
      * Install the backend's live session routing and teardown. Persistence
      * enforces one active write handle per id, so the listeners route published
-     * sessions' events by id; the teardown effect closes every open handle —
-     * close drains the routed buffer — and aggregates failures. This provider
-     * owns no separate storage connection, so closing handles is the complete
+     * sessions' events by id; the teardown effect releases held deletion
+     * reservations, then closes every open handle — close drains the routed
+     * buffer — and aggregates failures. This provider owns no separate storage
+     * connection, so releasing reservations and closing handles is the complete
      * teardown. The returned effect removes listeners before closing handles.
      * @param ctx - the backend's resource-owning context.
      * @returns the disposer to run after persistence consumers finish unloading.
      */
     install(ctx) {
-        const { writers, openHandles, name } = this;
+        const { writers, openHandles, reservations, name } = this;
         return ctx.effect(function* () {
             yield async () => {
                 const errors = [];
+                for (const reservation of [...reservations.values()]) {
+                    try {
+                        await reservation.release();
+                    }
+                    catch (error) {
+                        errors.push(error);
+                    }
+                }
+                reservations.clear();
                 for (const handle of [...openHandles]) {
                     try {
                         await handle.close();

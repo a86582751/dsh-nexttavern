@@ -1,6 +1,6 @@
 {
   "name": "dsh-nexttavern-native-http",
-  "version": "0.3.0-dev.1",
+  "version": "0.4.0-dev.1",
   "private": true,
   "type": "module",
   "description": "NextTavern product-owned HTTP/1 transport using the official Host proxy policy",
@@ -26,6 +26,6 @@
     "undici"
   ],
   "peerDependencies": {
-    "@deepseek-ai/dsh-http-proxy": ">=0.3.0-rc.5"
+    "@deepseek-ai/dsh-http-proxy": ">=0.4.0-rc.2"
   }
 }

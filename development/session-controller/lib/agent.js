@@ -366,6 +366,55 @@ export class ApiSessionAgentController {
             };
         }
     }
+    /** A Workspace names a candidate from its last list, not a required identity.
+     * Never wake a known started conversation or retarget its bound preset. */
+    async reuseWorkspaceBlank(sessionId, cwd, presetId, member) {
+        if (!member())
+            return;
+        const target = presetId ?? this.ctx.get('agentPresets')?.defaultId;
+        let result;
+        if (this.ctx.agents.get(sessionId)) {
+            result = await this.resolveAgent(sessionId);
+        }
+        else {
+            this.assertAvailable(sessionId);
+            try {
+                const env_2 = { stack: [], error: void 0, hasError: false };
+                try {
+                    const source = __addDisposableResource(env_2, await this.ctx.sessionQuery.observeSession(sessionId), false);
+                    if (source.header.cwd !== cwd || source.header.origin === 'subagent' || source.header.origin === 'side'
+                        || !source.projections?.values.sessionListMetadata?.blank || this.presetForObservation(source) !== target)
+                        return;
+                    result = await this.resolveObservedAgent(source);
+                }
+                catch (e_2) {
+                    env_2.error = e_2;
+                    env_2.hasError = true;
+                }
+                finally {
+                    __disposeResources(env_2);
+                }
+            }
+            catch (error) {
+                if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND')
+                    return;
+                throw error;
+            }
+        }
+        if ('error' in result) {
+            // A list hint is optional. Never borrow another writer or migrate a
+            // previous generation just to start a fresh conversation.
+            if (result.error.code === 'session/writer-held' || result.error.code === 'session/migration-required')
+                return;
+            throw result.error;
+        }
+        // The activation above may have joined a concurrent resume or first input.
+        const { agent } = result, session = agent.session;
+        if (!member() || session.header.cwd !== cwd || session.header.origin === 'side'
+            || this.presetForSession(session) !== target || !this.ctx.sessionQuery.getListMetadata(session).blank)
+            return;
+        return agent;
+    }
     /**
      * Resolve one requested identity, creating or resuming it once.
      * @param sessionId - requested Session identity.
@@ -466,17 +515,17 @@ export class ApiSessionAgentController {
         if (supplied !== undefined)
             return this.resumeObserved(sessionId, supplied);
         try {
-            const env_2 = { stack: [], error: void 0, hasError: false };
+            const env_3 = { stack: [], error: void 0, hasError: false };
             try {
-                const observation = __addDisposableResource(env_2, await this.ctx.sessionQuery.observeSession(sessionId), false);
+                const observation = __addDisposableResource(env_3, await this.ctx.sessionQuery.observeSession(sessionId), false);
                 return await this.resumeObserved(sessionId, observation);
             }
-            catch (e_2) {
-                env_2.error = e_2;
-                env_2.hasError = true;
+            catch (e_3) {
+                env_3.error = e_3;
+                env_3.hasError = true;
             }
             finally {
-                __disposeResources(env_2);
+                __disposeResources(env_3);
             }
         }
         catch (error) {
@@ -517,9 +566,9 @@ export class ApiSessionAgentController {
             return live;
         if (checkPersistedIdentity) {
             try {
-                const env_3 = { stack: [], error: void 0, hasError: false };
+                const env_4 = { stack: [], error: void 0, hasError: false };
                 try {
-                    const observation = __addDisposableResource(env_3, await this.ctx.sessionQuery.observeSession(sessionId), false);
+                    const observation = __addDisposableResource(env_4, await this.ctx.sessionQuery.observeSession(sessionId), false);
                     if (hasApiSessionSubagentOwner(this.ctx, { header: observation.header }, undefined)) {
                         throw new ApiSessionSubagentOwnership(sessionId);
                     }
@@ -536,12 +585,12 @@ export class ApiSessionAgentController {
                         setup: composition.setup,
                     }));
                 }
-                catch (e_3) {
-                    env_3.error = e_3;
-                    env_3.hasError = true;
+                catch (e_4) {
+                    env_4.error = e_4;
+                    env_4.hasError = true;
                 }
                 finally {
-                    __disposeResources(env_3);
+                    __disposeResources(env_4);
                 }
             }
             catch (error) {

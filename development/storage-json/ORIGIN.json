@@ -39,5 +39,27 @@
     "The product-owned scoped domain uses indexed reads, committed row versions and atomic retention of immutable files.",
     "Per-record writes create missing parents on demand. Roleplay records use one-space indentation."
   ],
-  "synchronization": "Maintained compatibility fork; source hashes above identify upstream files, not the modified local files."
+  "synchronization": "Maintained compatibility fork; source hashes above identify upstream files, not the modified local files.",
+  "hostUpgrade": {
+    "tag": "dsh-v0.4.0-rc.2",
+    "commit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
+    "upstreamPath": "packages/storage/storage-json",
+    "files": [
+      {
+        "source": "src/atomic.ts",
+        "sha256": "9345af0510da64c886693edde626a304d7274e4a77bf354f97d01fc10c8725be"
+      },
+      {
+        "source": "src/per-record-unit.ts",
+        "sha256": "7e648396c3a8596ee2a9cc08ec437588e1db5ac1ccdff915a9d92dfac7776afb"
+      },
+      {
+        "source": "src/single-unit.ts",
+        "sha256": "02eccefa61cf6dae331976103356bf2020ae8f577bd47d26c0fa185a807ced42"
+      }
+    ],
+    "changes": [
+      "The upstream RC2 source changes from RC5 are comments only. Retain scoped reads, sequential cold loading and the existing writer."
+    ]
+  }
 }

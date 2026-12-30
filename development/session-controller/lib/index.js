@@ -89,7 +89,7 @@ import { Context, Service } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
 import { errorChain } from 'dsh-nexttavern-native-llm';
 import {} from '@deepseek-ai/dsh-session-query';
-import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
+import { principalOf, Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { ApiSessionAgentController, inspectApiSession, } from './agent.js';
 import { SessionCommandController } from './commands.js';
 import { SessionControlController } from './control.js';
@@ -133,7 +133,7 @@ let SessionController = (() => {
     let _classSuper = TypertRemoteService;
     let _instanceExtraInitializers = [];
     let _list_decorators;
-    let _search_decorators;
+    let _searchStream_decorators;
     let _create_decorators;
     let _selectModel_decorators;
     let _rename_decorators;
@@ -143,8 +143,8 @@ let SessionController = (() => {
     let _prompt_decorators;
     let _attachment_decorators;
     let _updateQueue_decorators;
+    let _resumeQueue_decorators;
     let _cancel_decorators;
-    let _page_decorators;
     let _events_decorators;
     let _observeEvent_decorators;
     let _observeProjections_decorators;
@@ -158,7 +158,7 @@ let SessionController = (() => {
         static {
             const _metadata = typeof Symbol === "function" && Symbol.metadata ? Object.create(_classSuper[Symbol.metadata] ?? null) : void 0;
             _list_decorators = [Remote('list')];
-            _search_decorators = [Remote('search')];
+            _searchStream_decorators = [Remote({ mode: 'stream' })];
             _create_decorators = [Remote('create')];
             _selectModel_decorators = [Remote('selectModel')];
             _rename_decorators = [Remote('rename')];
@@ -168,8 +168,8 @@ let SessionController = (() => {
             _prompt_decorators = [Remote('prompt')];
             _attachment_decorators = [Remote('attachment')];
             _updateQueue_decorators = [Remote('updateQueue')];
+            _resumeQueue_decorators = [Remote('resumeQueue')];
             _cancel_decorators = [Remote('cancel')];
-            _page_decorators = [Remote('page')];
             _events_decorators = [Remote];
             _observeEvent_decorators = [Remote({ mode: 'stream' })];
             _observeProjections_decorators = [Remote({ mode: 'stream' })];
@@ -180,7 +180,7 @@ let SessionController = (() => {
             _projections_decorators = [Remote('projections')];
             _control_decorators = [Remote({ mode: 'stream' })];
             __esDecorate(this, null, _list_decorators, { kind: "method", name: "list", static: false, private: false, access: { has: obj => "list" in obj, get: obj => obj.list }, metadata: _metadata }, null, _instanceExtraInitializers);
-            __esDecorate(this, null, _search_decorators, { kind: "method", name: "search", static: false, private: false, access: { has: obj => "search" in obj, get: obj => obj.search }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _searchStream_decorators, { kind: "method", name: "searchStream", static: false, private: false, access: { has: obj => "searchStream" in obj, get: obj => obj.searchStream }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _create_decorators, { kind: "method", name: "create", static: false, private: false, access: { has: obj => "create" in obj, get: obj => obj.create }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _selectModel_decorators, { kind: "method", name: "selectModel", static: false, private: false, access: { has: obj => "selectModel" in obj, get: obj => obj.selectModel }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _rename_decorators, { kind: "method", name: "rename", static: false, private: false, access: { has: obj => "rename" in obj, get: obj => obj.rename }, metadata: _metadata }, null, _instanceExtraInitializers);
@@ -190,8 +190,8 @@ let SessionController = (() => {
             __esDecorate(this, null, _prompt_decorators, { kind: "method", name: "prompt", static: false, private: false, access: { has: obj => "prompt" in obj, get: obj => obj.prompt }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _attachment_decorators, { kind: "method", name: "attachment", static: false, private: false, access: { has: obj => "attachment" in obj, get: obj => obj.attachment }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _updateQueue_decorators, { kind: "method", name: "updateQueue", static: false, private: false, access: { has: obj => "updateQueue" in obj, get: obj => obj.updateQueue }, metadata: _metadata }, null, _instanceExtraInitializers);
+            __esDecorate(this, null, _resumeQueue_decorators, { kind: "method", name: "resumeQueue", static: false, private: false, access: { has: obj => "resumeQueue" in obj, get: obj => obj.resumeQueue }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _cancel_decorators, { kind: "method", name: "cancel", static: false, private: false, access: { has: obj => "cancel" in obj, get: obj => obj.cancel }, metadata: _metadata }, null, _instanceExtraInitializers);
-            __esDecorate(this, null, _page_decorators, { kind: "method", name: "page", static: false, private: false, access: { has: obj => "page" in obj, get: obj => obj.page }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _events_decorators, { kind: "method", name: "events", static: false, private: false, access: { has: obj => "events" in obj, get: obj => obj.events }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _observeEvent_decorators, { kind: "method", name: "observeEvent", static: false, private: false, access: { has: obj => "observeEvent" in obj, get: obj => obj.observeEvent }, metadata: _metadata }, null, _instanceExtraInitializers);
             __esDecorate(this, null, _observeProjections_decorators, { kind: "method", name: "observeProjections", static: false, private: false, access: { has: obj => "observeProjections" in obj, get: obj => obj.observeProjections }, metadata: _metadata }, null, _instanceExtraInitializers);
@@ -224,20 +224,29 @@ let SessionController = (() => {
         static Config = z.object({
             nativeOpen: z.never().description('Moved to the workspace-files plugin configuration.'),
             listWorkSliceMs: z.natural().min(1).default(16),
+            searchExpandedLimit: z.natural().min(1).max(1_000).default(100),
         });
-        agents = __runInitializers(this, _instanceExtraInitializers);
-        commands;
-        controlState;
-        historyController;
+        historyController = __runInitializers(this, _instanceExtraInitializers);
         stateController;
         webController;
+        agents;
+        commands;
+        controlState;
         listState;
+        listWorkSliceMs;
+        searchExpandedLimit;
         promotions = new Set();
         /**
          * @param ctx - Host context containing the Session capability assembly.
          */
         constructor(ctx, config) {
             super(ctx, 'sessionController', { namespace: 'session' });
+            const resolved = SessionController.Config(config);
+            this.listWorkSliceMs = resolved.listWorkSliceMs;
+            this.searchExpandedLimit = resolved.searchExpandedLimit;
+        }
+        async [Service.init]() {
+            const ctx = this.ctx;
             ctx.typert.resources.register('session', { resolve: resolveSessionResource });
             this.agents = new ApiSessionAgentController(ctx);
             this.commands = new SessionCommandController(ctx, this.agents, process.cwd());
@@ -261,8 +270,12 @@ let SessionController = (() => {
             }, 'session-controller.promotions');
             this.historyController = new HistoryController(ctx);
             this.stateController = new StateController(ctx, this.historyController);
-            this.webController = new WebController(ctx, this.historyController, observation => { this.promote(observation); });
-            this.listState = new ApiSessionList(ctx, SessionController.Config(config).listWorkSliceMs);
+            this.webController = new WebController(ctx, this.historyController, (observation) => { this.promote(observation); });
+            this.listState = new ApiSessionList(ctx, this.listWorkSliceMs, this.searchExpandedLimit);
+            await this.commands.initialize();
+            ctx.fiber.assertActive();
+            await this.listState.initialize();
+            ctx.fiber.assertActive();
             ctx.plugin(SessionMediaReferences);
             ctx.plugin(SessionSkillCatalog);
             // An archived Session, or a subagent descendant of one, runs no model step
@@ -293,12 +306,6 @@ let SessionController = (() => {
                     return;
                 ctx.emit('api-session/activity', session.id, event.time);
             });
-        }
-        async [Service.init]() {
-            await this.commands.initialize();
-            this.ctx.fiber.assertActive();
-            await this.listState.initialize();
-            this.ctx.fiber.assertActive();
         }
         promote(observation) {
             const sessionId = observation.header.id;
@@ -366,14 +373,28 @@ let SessionController = (() => {
             return { items: items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })) };
         }
         /**
-         * Search visible Session content without resuming an Agent.
-         * @param request - literal message-content query.
-         * @param signal - cancellation for list and search reads.
-         * @returns authorized bounded Session search results.
+         * Restrict ranking to the caller's session grants before applying any limit.
+         * A grant can be revoked while the index is working, so delivery still
+         * checks the current invocation.
+         * @param request - search text, archived-Session choice, and follow-up `expanded`, `seen`, and `continuation` options.
+         * @param signal - cancellation owned by the Remote stream carrier.
+         * @returns authorized `matches` batches followed by one `done` frame.
          */
-        async search(request, signal) {
-            const result = await this.listState.search(request.query, signal);
-            return { ...result, items: result.items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId })) };
+        async *searchStream(request, signal) {
+            const principal = principalOf(this.ctx.invocation);
+            const access = principal && this.ctx.remoteAccess.snapshotFor(principal);
+            const scope = access && !access.owner
+                ? access.grants.flatMap(({ resource, actions }) => resource.kind === 'session' && actions.includes('session/searchStream') ? [resource.id] : [])
+                : undefined;
+            for await (const frame of this.listState.searchStream(request, signal, scope)) {
+                if (frame.type === 'done') {
+                    yield frame;
+                    return;
+                }
+                const items = frame.items.filter(item => this.ctx.remoteAccess.allows({ kind: 'session', id: item.sessionId }));
+                if (items.length > 0)
+                    yield { type: 'matches', items };
+            }
         }
         /**
          * Create or idempotently adopt one ordinary Session.
@@ -463,7 +484,7 @@ let SessionController = (() => {
          * Fork one cold-readable exact event prefix into a new Session. An omitted
          * boundary selects the latest completed-turn prefix; an open cut receives
          * synthetic fork closers.
-         * @param request - source Session and optional exact inclusive event boundary.
+         * @param request - source Session, optional exact inclusive event boundary, and migration preflight choice.
          * @returns the new Session identity.
          */
         fork(request) {
@@ -484,6 +505,21 @@ let SessionController = (() => {
             if (typeof beforePublish !== 'function')
                 throw new TypeError('forkBeforeFirstPrepared requires a reservation callback');
             return this.agents.withForkSource(request.sessionId, () => this.commands.forkBeforeFirstPrepared(request, beforePublish));
+        }
+        /**
+         * Fork one Session into a live child for another Host API domain: observe the
+         * source without resuming it, let `plan` choose the cut, child header fields,
+         * and setup hooks, store the child, publish its Agent composed from the
+         * source's Agent preset, and attach it to the source's Workspace.
+         * @param sessionId - source Session.
+         * @param plan - inspects the observed source and returns its fork; a refusal is thrown as a `RemoteError`.
+         * @returns the new Session identity.
+         * @throws {RemoteError} `session/not-found`, whatever `plan` throws, `session/fork-unavailable` when no stored
+         *   event satisfies the cut, the `agent-preset/*` refusal of the source's Agent preset, `gateway/internal`, or
+         *   `session/workspace-attach-failed` once the child is published.
+         */
+        forkSession(sessionId, plan) {
+            return this.agents.withForkSource(sessionId, () => this.commands.forkSession(sessionId, plan));
         }
         /**
          * Admit one prompt after explicitly resuming its Session.
@@ -520,22 +556,20 @@ let SessionController = (() => {
             return this.commands.updateQueue(request, signal);
         }
         /**
+         * Wake an idle Agent to consume its already-pending inbox in original order, resuming a cold Agent first.
+         * @param request - target Session.
+         * @returns acknowledgement that queue resumption was admitted.
+         */
+        resumeQueue(request) {
+            return this.commands.resumeQueue(request);
+        }
+        /**
          * Cancel one active Agent turn without dropping its pending inbox.
          * @param request - Session whose active Agent turn is cancelled.
          * @returns acknowledgement that cancellation was requested.
          */
         cancel(request) {
             return this.commands.cancel(request);
-        }
-        /**
-         * Read one cold-safe, message-aligned Session history page.
-         * @deprecated Use `events`; this entry point remains for existing Web callers.
-         * @param request - durable address, optional fixed cut, backward cursor, and page budget.
-         * @param signal - cancellation for persistence reads.
-         * @returns one chronological page with its inclusive cursor; an omitted `throughSeq` selects the observed log end.
-         */
-        page(request, signal) {
-            return this.historyController.events(request, signal);
         }
         /**
          * Read one cold-safe, message-aligned Session history page.

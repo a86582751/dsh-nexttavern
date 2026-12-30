@@ -117,6 +117,8 @@ export class SessionManager {
         if (session !== expected)
             return Promise.resolve();
         this.sessions.delete(sessionId);
+        if (session.getSnapshot().removed)
+            this.discardRemovedProjections(sessionId);
         this.addresses.delete(sessionId);
         this.pruneEngagement(sessionId, this.retainedIds(this.summaries));
         return this.startSessionDisposal(session);
@@ -397,23 +399,14 @@ export class SessionManager {
         return this.listInflight;
     }
     /**
-     * Search visible session message content without adding transient query
-     * state to the list snapshot.
-     * @param query - non-blank literal phrase.
-     * @param signal - cancellation for superseded UI queries.
-     * @returns the Host result or a folded transport error.
+     * Stream ranked content search hits as the Host's index finds them, without adding transient
+     * query state to the list snapshot.
+     * @param request - search text, archived-Session choice, and follow-up `expanded`, `seen`, and `continuation` options.
+     * @param signal - cancellation for a superseded search; it closes the Remote stream.
+     * @returns `matches` batches followed by one `done` frame; a transport or Host failure rejects iteration.
      */
-    async search(query, signal) {
-        const result = await this.remote.session.search({ query }, signal);
-        if (!result.ok)
-            return result;
-        return {
-            ok: true,
-            value: {
-                items: [...result.value.items],
-                hasMore: result.value.hasMore,
-            },
-        };
+    searchStream(request, signal) {
+        return this.remote.session.searchStream(request, signal);
     }
     /**
      * Contract session.create; on success merge into summaries immediately (no
@@ -456,11 +449,11 @@ export class SessionManager {
     /**
      * Contract session.fork; on success merge the child into summaries
      * immediately (same synchronous-addressability guarantee as create).
-     * A successful ordinary fork already contains a completed turn. An explicit
-     * cut can precede the first turn and must wait for the Host's blank flag;
-     * only a `side` child records its source, as `parentSessionId`. A child published before Workspace
-     * attachment fails is also reconciled into the list.
-     * @param opts - source session, optional exact inclusive boundary seq, permission to start migration, and child origin.
+     * A successful latest-completed-turn fork already contains a turn. Show it
+     * even if the subsequent rename fails before a Host summary arrives.
+     * An exact cut may precede the first turn. For that and partial Workspace
+     * failures let the Host establish whether the child is blank.
+     * @param opts - source session, optional exact inclusive boundary seq, and permission to start migration.
      * @returns the fork result (the child session id).
      */
     async fork(opts) {
@@ -469,7 +462,6 @@ export class SessionManager {
             sessionId: opts.sessionId,
             ...opts.atSeq === undefined ? {} : { atSeq: opts.atSeq },
             ...opts.allowMigration === undefined ? {} : { allowMigration: opts.allowMigration },
-            ...opts.origin === undefined ? {} : { origin: opts.origin },
         });
         const childId = result.ok
             ? result.value.sessionId
@@ -477,9 +469,8 @@ export class SessionManager {
         if (childId !== undefined) {
             this.recordMutation({ kind: 'placeholder', summary: { agentAvailable: true,
                     sessionId: childId, updatedAt: Date.now(), running: false, formatStatus: 'current',
-                    blank: !result.ok || opts.atSeq !== undefined || opts.origin === 'side',
+                    blank: !result.ok || opts.atSeq !== undefined,
                     ...(source?.cwd !== undefined ? { cwd: source.cwd } : {}),
-                    ...(opts.origin === 'side' ? { origin: opts.origin, parentSessionId: opts.sessionId } : {}),
                 } });
         }
         return result;
@@ -613,14 +604,28 @@ export class SessionManager {
             this.sessions.get(sessionId)?.handleRunning(false);
         else
             this.sessions.get(sessionId)?.handleRemoved(true);
-        const catalog = this.projectionStores.get(sessionId)?.values().subagentCatalog;
-        if (!durableSubagent && (catalog === undefined || catalog.length === 0)) {
-            this.projectionStores.delete(sessionId);
-        }
+        if (!durableSubagent)
+            this.discardRemovedProjections(sessionId);
         this.pruneEngagement(sessionId, this.retainedIds(this.summaries));
         this.projectionInflight.get(sessionId)?.controller.abort();
         this.projectionInflight.delete(sessionId);
         this.projectionLoads.delete(sessionId);
+    }
+    /**
+     * Discard the projections of a removed Session unless they hold a subagent catalog, which keeps its children addressable.
+     * A resident Session and its subscribers hold the store, so it is emptied in place and deleted when
+     * {@link drop} releases that Session.
+     */
+    discardRemovedProjections(sessionId) {
+        const store = this.projectionStores.get(sessionId);
+        const catalog = store?.values().subagentCatalog;
+        if (catalog !== undefined && catalog.length > 0)
+            return;
+        if (this.sessions.has(sessionId))
+            store?.clear();
+        else
+            this.projectionStores.delete(sessionId);
+        this.notifier.markDirty();
     }
     /**
      * Apply one live Agent running-state change.

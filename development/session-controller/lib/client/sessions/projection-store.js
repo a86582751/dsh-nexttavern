@@ -1,18 +1,9 @@
 // Generated from runtime/alpha3/compat/session-controller/src/client/sessions/projection-store.ts; edit the TypeScript source.
 import { Notifier } from './notifier.js';
 /**
- * One session's projection values. Framework semantics, uniform across every
- * key. Sequenced writes (a baseline seeds rows at its cut, a push frame
- * updates one row) compare seqs among themselves: a lower-or-equal seq within
- * the Host generation loses, so a replayed frame cannot regress a value and a
- * stale baseline cannot overwrite a newer frame. Cached writes (the session
- * list's zero-I/O block) only fill keys no sequenced row holds, and a baseline
- * discards every cached row before it seeds, regardless of seq: the connected
- * Session is the truth and a cached value never outranks it. A key the store
- * has never seen reads `undefined` (capability absent). Faces are identity-stable
- * per key (create-on-demand, cached) so the React side binds each exactly
- * once; the store-level channel (`subscribeAny`) serves coarse consumers (the
- * manager's list projection reads the `title` key).
+ * Keeps a stable observable per key, including absent keys. Within one connection, ignore stale
+ * or repeated frames. A baseline removes all cached values but preserves newer Host updates.
+ * Use subscribeAny for consumers that rebuild the Session list.
  */
 export class ProjectionValueStore {
     rows = new Map();
