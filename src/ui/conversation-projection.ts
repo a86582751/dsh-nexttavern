@@ -6,7 +6,8 @@ export interface ConversationCatalog {
 export interface SessionSummary {
   readonly updatedAt?: number | string | null
   readonly running?: boolean
-  readonly parentSessionId?: string | null
+  readonly parentId?: string | null
+  readonly origin?: string
   readonly retainedBy?: { readonly mainView?: number }
   readonly [field: string]: unknown
 }
@@ -42,7 +43,11 @@ const validCatalog = (catalog: CatalogInput): catalog is Required<ConversationCa
   !!(catalog?.schemaVersion === 1 && catalog.worldlines && catalog.conversations)
 
 /** Project native Session summaries into one row per known worldline root. */
-export function projectConversationList(nativeState: SessionList | null | undefined, catalog: CatalogInput) {
+export function projectConversationList(
+  nativeState: SessionList | null | undefined,
+  catalog: CatalogInput,
+  activeSessionId = nativeState?.current,
+) {
   // Native context timelines can be megabytes. Share read-only nested values.
   const result = { ...nativeState }
   if (!validCatalog(catalog) || !Array.isArray(nativeState?.ids) || !nativeState?.byId || typeof nativeState.byId !== 'object') return result
@@ -76,20 +81,33 @@ export function projectConversationList(nativeState: SessionList | null | undefi
       if (item.running === true) running = true
       mainViews += item.retainedBy?.mainView ?? 0
     }
-    const parentSessionId = summary.parentSessionId ? catalogRoot(summary.parentSessionId, catalog) : summary.parentSessionId
+    const parentId = catalogRoot(summary.parentId, catalog)
     // Native retains the opened worldline. The single visible row represents
     // all its members, but only for display, never for acquiring a reference.
     const retainedBy = mainViews === (summary.retainedBy?.mainView ?? 0)
       ? summary.retainedBy : { ...summary.retainedBy, mainView: mainViews }
     projectedById[id] = summary.updatedAt === updatedAt && summary.running === running
-      && summary.parentSessionId === parentSessionId && retainedBy === summary.retainedBy
+      && summary.parentId === parentId && retainedBy === summary.retainedBy
       ? summary : {
         ...summary, updatedAt, running,
-        ...(parentSessionId !== summary.parentSessionId ? { parentSessionId } : {}),
+        ...(parentId !== summary.parentId ? { parentId } : {}),
         ...(retainedBy !== summary.retainedBy ? { retainedBy } : {}),
       }
   }
-  return { ...result, ids: projectedIds, byId: projectedById, current: catalogRoot(nativeState.current, catalog), missingConversationIds: [...missing] }
+  const current = catalogRoot(activeSessionId, catalog)
+  // The native sidebar uses retained descendants to highlight their visible ancestor.
+  // A retained subagent can exist only in byId, so keep its selected ancestry available to that lookup.
+  const knownCurrent = current ? projectedById[current] : undefined
+  let extra = knownCurrent === undefined ? current
+    : knownCurrent.origin === 'subagent' || knownCurrent.origin === 'side' ? knownCurrent.parentId : undefined
+  while (extra && !Object.hasOwn(projectedById, extra)) {
+    const summary = nativeState.byId[extra]
+    if (summary === undefined || (summary.origin !== 'subagent' && summary.origin !== 'side')) break
+    const parentId = catalogRoot(summary.parentId, catalog)
+    projectedById[extra] = parentId === summary.parentId ? summary : { ...summary, parentId }
+    extra = parentId
+  }
+  return { ...result, ids: projectedIds, byId: projectedById, current, missingConversationIds: [...missing] }
 }
 
 /** Project workspace membership without mutating the native snapshot. */

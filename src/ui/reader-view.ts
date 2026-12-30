@@ -1290,6 +1290,7 @@ React,
 .rp-reader-content { display: flex; flex-direction: column; align-items: center; flex-shrink: 0; }
 .rp-reader-feedback { width: min(1500px, 100%); flex-shrink: 0; }
 .rp-reader-content > .rp-author-frame-host, .rp-reader-content > .rp-reader { width: 100%; flex-shrink: 0; }
+
 .rp-author-guard-frame { display: block; width: 100%; height: 150px; border: 0; }
 .rp-author-action-layer { position: absolute; inset: 0; pointer-events: none; }
 .rp-author-shared-action-row { position: absolute; display: flow-root; box-sizing: border-box;
@@ -1583,8 +1584,6 @@ React,
 
             React.createElement('div', {className: 'rp-reader-content', ref:contentRef,
                 style: {width: '100%', maxWidth: '1500px'}},
-            React.createElement('div', {className: 'rp-author-frame-host', ref: browserContainerRef,
-                style: {display: actualBrowserFramed ? undefined : 'none'}}),
             React.createElement('div', {className: 'rp-author-frame-host',
                 style: {display: actualSharedFramed ? undefined : 'none'}},
                 React.createElement('div',{ref:readerDocumentContainerRef}),
@@ -1608,7 +1607,9 @@ React,
                     html: part.html, readerKey: readerPartKey(part), fragments:part.fragments,
                     fill:part.fragments?text=>fillComposer(text,false):undefined,
                     key: `${part.kind}:${part.seq ?? index}:${part.messageId ?? ''}`,
-                })))),
+                }))),
+            React.createElement('div', {className: 'rp-author-frame-host', ref: browserContainerRef,
+                style: {display: actualBrowserFramed ? undefined : 'none'}})),
 
             React.createElement('div', {className:'rp-reader-feedback',ref:feedbackRef,tabIndex:showRecovery?-1:undefined},
                 pendingPlayerBubble(activity, nodes),

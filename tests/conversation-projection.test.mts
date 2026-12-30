@@ -20,7 +20,7 @@ const catalog = {
     ids: ['root', 'childA', 'childB', 'independent', 'independentChild'],
     current: 'childA',
     byId: {
-      root: { sessionId: 'root', parentSessionId: 'childA', updatedAt: 10, running: false, blank: false, title: 'Root title', projectionValues },
+      root: { sessionId: 'root', parentId: 'childA', updatedAt: 10, running: false, blank: false, title: 'Root title', projectionValues },
       childA: { sessionId: 'childA', updatedAt: 30, running: true, blank: false, title: 'Child A' },
       childB: { sessionId: 'childB', updatedAt: 50, running: false, blank: false, title: 'Child B' },
       independent: { sessionId: 'independent', updatedAt: 20, running: false, blank: true, title: 'Independent' },
@@ -34,12 +34,12 @@ const catalog = {
   assert.equal(actual.byId.root.title, 'Root title')
   assert.equal(actual.byId.root.updatedAt, 50)
   assert.equal(actual.byId.root.running, true)
-  assert.equal(actual.byId.root.parentSessionId, 'root')
+  assert.equal(actual.byId.root.parentId, 'root')
   assert.notEqual(actual, native, 'list projection returns a new outer state object')
   assert.notEqual(actual.byId, native.byId, 'list projection returns a new projected row map')
   assert.notEqual(actual.byId.root, native.byId.root, 'changed aggregate fields create a new root row')
   assert.equal(actual.byId.root.projectionValues, projectionValues, 'unchanged nested projections remain shared')
-  assert.equal(native.byId.root.parentSessionId, 'childA', 'native root row remains unchanged')
+  assert.equal(native.byId.root.parentId, 'childA', 'native root row remains unchanged')
   assert.equal(native.byId.root.running, false, 'native root running state remains unchanged')
   assert.equal(actual.byId.childA, undefined)
   assert.deepEqual(native, before, 'list projection does not mutate native state')
@@ -217,8 +217,8 @@ const catalog = {
     nodePaths: [fileURLToPath(new URL('../build-tools/node_modules', import.meta.url))],
     bundle: true, write: false, format: 'esm', platform: 'node',
   })
-  const {deriveGroups, deriveSearchResults, owningGroupKey, UNGROUPED_KEY} = await import(
-    `data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`)
+  const {currentRowSessionId, deriveGroups, deriveSearchResults, sessionSearchIndex, matchSessionMetadata,
+    owningGroupKey, UNGROUPED_KEY} = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`)
   const sideGroup = {key:'nexttavern:side-chat',label:'酒馆侧聊',sessionIds:['from-workspace','current-side','archived-side']}
   const ids = ['current-side','ordinary','from-workspace','normal-workspace','archived-side']
   const list = {ids, byId:Object.fromEntries(ids.map((id,index) => [id, {
@@ -243,10 +243,18 @@ const catalog = {
   assert.deepEqual(archived.map(group => group.sessions.map(row => row.id)),[['archived-side']])
   const noVisibleSide = deriveGroups(list,workspaces,rowState,status,{...view,presentationGroups:[{...sideGroup,sessionIds:['archived-side']}]})
   assert.equal(noVisibleSide.some(group => group.key === sideGroup.key),false)
-  const search = deriveSearchResults(list,workspaces,sideGroup.label,rowState.archivedSessionIds,'default',status,
-    {items:[],hasMore:false},10,view.presentationGroups)
+  const index = sessionSearchIndex(list,workspaces,rowState.archivedSessionIds,'default',undefined,view.presentationGroups)
+  const search = deriveSearchResults(matchSessionMetadata(index,sideGroup.label),status,{items:[],hasMore:false},10)
   assert.deepEqual(search.items.map(({id,workspace}) => [id,workspace]), [
     ['from-workspace',sideGroup.label],['current-side',sideGroup.label],
   ])
+  const retainedChild = {id:'retained-child', parentId:'childA', origin:'subagent', retainedBy:{mainView:1}}
+  const activeDescendant = projectConversationList({
+    ids: ['root','childA'],
+    byId: {root:{id:'root', retainedBy:{}}, childA:{id:'childA', retainedBy:{}}, 'retained-child':retainedChild},
+  }, catalog, retainedChild.id)
+  assert.deepEqual(activeDescendant.ids, ['root'])
+  assert.equal(currentRowSessionId(activeDescendant), 'root', 'the native browser highlights the visible ancestor of a retained subagent')
+  assert.equal(retainedChild.parentId, 'childA', 'the real Session keeps its durable direct parent')
 }
 console.log('conversation-projection=ok')

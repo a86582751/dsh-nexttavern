@@ -63,10 +63,14 @@ export type AuthorNativeCharacterLibraryMutationResultV1=AuthorWorldbookResultV1
 export interface AuthorLibraryOfferV1 {
   readonly characterEpoch?:string
   readonly characterEntriesEpoch?:string
+  readonly characterRuleRefsV1?:true
 }
 
 export interface AuthorLibraryDeliveryV1 {
   readonly characterLibrary?:AuthorCharacterLibraryPacketV1
+  /** Only this wire form can use a numeric replace_string. Each index
+   * points into the preceding long strings in this packet. */
+  readonly indexedCharacterLibraryV1?:AuthorCharacterLibraryPacketV1
   readonly retainedCharacterEpoch?:string
   readonly characterLibraryCatalog?:Omit<AuthorCharacterLibraryPacketV1,'entries'>
 }
@@ -80,11 +84,17 @@ export function encodeCharacterLibrary(packet:AuthorCharacterLibraryPacketV1|und
   const {profileId,epoch,entriesEpoch,catalog}=packet
   if(entriesEpoch&&entriesEpoch===offer.characterEntriesEpoch)
     return {characterLibraryCatalog:{profileId,epoch,entriesEpoch,catalog}}
+  if(offer.characterRuleRefsV1){
+    const entries=indexCharacterText(packet.entries)
+    if(entries!==packet.entries)return {indexedCharacterLibraryV1:{...packet,entries}}
+  }
   return {characterLibrary:packet}
 }
 
 export function decodeCharacterLibrary(data:AuthorLibraryDeliveryV1,retained?:AuthorCharacterLibraryPacketV1) {
   if(data.characterLibrary)return data.characterLibrary
+  const packet=data.indexedCharacterLibraryV1
+  if(packet)return {...packet,entries:mapCharacterText(packet.entries,restoreText())}
   if(retained&&data.retainedCharacterEpoch===retained.epoch)return retained
   const catalog=data.characterLibraryCatalog
   if(retained?.entriesEpoch&&catalog?.entriesEpoch===retained.entriesEpoch&&catalog.profileId===retained.profileId)
@@ -193,10 +203,17 @@ export function decodePresetDelivery<T extends PresetView>(view:T&PresetDelivery
 }
 
 export const AUTHOR_BROWSER_SNAPSHOT_HEADER='x-nexttavern-snapshot-v1'
-export interface BrowserSnapshotOfferV1 extends PresetWireOffer {
+export interface BrowserSnapshotOfferV1 extends PresetWireOffer,AuthorLibraryOfferV1 {
   readonly worldbookCatalog?:true
   readonly characterAvatarSha256?:string
   readonly worldbookDataSha256?:string
+  /** Present on an initial attach. Null requests a full first delivery. */
+  readonly scriptVariablesV1?:string|null
+}
+
+export interface BrowserScriptVariablesDeliveryV1 {
+  readonly identity:string
+  readonly retained?:true
 }
 
 export interface ReaderSnapshotOfferV1 extends AuthorLibraryOfferV1,PresetWireOffer {
@@ -261,6 +278,62 @@ function indexText(texts:readonly unknown[]) {
   const seen=new Map<string,number>()
   for(const [index,text] of texts.entries())if(typeof text==='string'&&text.length>=MIN_INDEXED_TEXT)seen.set(text,index)
   return seen
+}
+
+function referenceText(rules:readonly string[]=[]) {
+  const seen=indexText(rules)
+  let next=rules.length
+  return (text:string)=>{
+    if(text.length>=MIN_INDEXED_TEXT) {
+      const index=seen.get(text)
+      if(index!==undefined)return index
+      seen.set(text,next++)
+    }
+    return text
+  }
+}
+
+function restoreText(texts:string[]=[]) {
+  return (text:string|number)=>{
+    if(typeof text==='number')return texts[text]!
+    if(text.length>=MIN_INDEXED_TEXT)texts.push(text)
+    return text
+  }
+}
+
+type CharacterEntries=AuthorCharacterLibraryPacketV1['entries']
+// Rules are normalized DTOs. Share only exact replacement strings, never
+// a character identity, flags, registration, mutation head or write address.
+function mapCharacterText(entries:CharacterEntries,project:(value:string|number)=>string|number):CharacterEntries {
+  let edited:CharacterEntries[number][]|undefined
+  entries.forEach((entry,index)=>{
+    const rules=entry.regex.rules
+    let changed:(typeof rules)[number][]|undefined
+    rules.forEach((rule,i)=>{
+      const text=rule.replace_string as string|number
+      const next=project(text)
+      if(text===next)return
+      changed??=rules.slice()
+      changed[i]={...rule,replace_string:next}
+    })
+    if(!changed)return
+    edited??=entries.slice()
+    edited[index]={...entry,regex:{...entry.regex,rules:changed}}
+  })
+  return edited??entries
+}
+
+// Initial Reader and Helper calls run concurrently. Both may need this
+// publication before either can offer its epoch. Reuse the immutable view.
+const indexedLibraries=new WeakMap<CharacterEntries,CharacterEntries>()
+function indexCharacterText(entries:CharacterEntries) {
+  let indexed=indexedLibraries.get(entries)
+  if(!indexed){
+    const reference=referenceText()
+    indexed=mapCharacterText(entries,t=>typeof t==='string'?reference(t):t)
+    indexedLibraries.set(entries,indexed)
+  }
+  return indexed
 }
 
 export function encodeSnapshotRefs<T extends AuthorNativeSnapshotDataV1>(snapshot:T,characterAvatarSha256?:string,
@@ -373,17 +446,7 @@ function matchesDisplay({displayText,fragments,rawText}:ReaderDisplayRow) {
 }
 
 export function encodeReaderContent(rows:ReaderDisplayResponse['rows'],{snapshot,program}:ReaderExecution) {
-  const rules=snapshot.formatter?.rules.map(rule=>rule.replaceString)??[]
-  const seen=indexText(rules)
-  let next=rules.length
-  function reference(text:string) {
-    if(text.length>=MIN_INDEXED_TEXT) {
-      const index=seen.get(text)
-      if(index!==undefined)return index
-      seen.set(text,next++)
-    }
-    return text
-  }
+  const reference=referenceText(snapshot.formatter?.rules.map(rule=>rule.replaceString))
   const documents=program.documents.map(document=>{
     const html=reference(document.html)
     return typeof html==='string'?document:{...document,html}
@@ -408,12 +471,7 @@ function referencedPart(part:DeliveryPart):part is ReferencedPart {
   return typeof part.text==='number'
 }
 export function decodeReaderContent(rows:readonly DeliveryRow[],program:DeliveryProgram,snapshot:ReaderExecution['snapshot']) {
-  const texts=snapshot.formatter?.rules.map(rule=>rule.replaceString)??[]
-  function resolve(text:string|number) {
-    if(typeof text==='number')return texts[text]!
-    if(text.length>=MIN_INDEXED_TEXT)texts.push(text)
-    return text
-  }
+  const resolve=restoreText(snapshot.formatter?.rules.map(rule=>rule.replaceString))
   const documents=program.documents.map(document=>({...document,html:resolve(document.html)}))
   const decoded=rows.map(row=>{
     const rawText=typeof row.rawText==='string'?row.rawText:snapshot.messages[row.rawText]!.message

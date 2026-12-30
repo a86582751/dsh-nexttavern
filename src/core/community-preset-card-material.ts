@@ -93,6 +93,8 @@ interface MappingScope {readonly sessionId:string;readonly conversationId:string
 export interface CommunityPresetCardMaterialInputV1 {
   readonly captured:Pick<Captured,'record'|'decoded'|'source'|'residual'|'contributions'>
   readonly override?:CommunityCardFieldMappingV1
+  /** Standalone Helper requests may use only the slots an author supplied. */
+  readonly standalone?:boolean
   readonly mappingScope?:MappingScope
   /** Current account persona, used only when no actual native user card exists. */
   readonly persona?:readonly CommunityCardSourceInputV1[]
@@ -219,7 +221,11 @@ function residualCore(part:AuthorContributionPartV1,content:string):AuthorContri
 }
 
 export function produceCommunityPresetCardMaterialV1(input:CommunityPresetCardMaterialInputV1):CommunityPresetCardMaterialV1 {
-  const {captured}=input,{record,source,residual,contributions}=captured,regions=sourceRegions(captured)
+  const {captured}=input,{record,source,residual,contributions}=captured
+  // A Native document has no implicit ST split between NPC text, personality
+  // and scenario. With no preset or saved mapping, leave those slots absent.
+  const standalone=input.standalone&&!input.override&&captured.decoded.format==='json-nexttavern-v1'
+  const regions=standalone?[]:sourceRegions(captured)
   const output:Record<CommunityCardMarkerV1,CommunityCardSourceInputV1[]>={
     charDescription:[],charPersonality:[],scenario:[],personaDescription:[]}
   const residualCards:AuthorContributionPartV1[]=[],residualRules:AuthorContributionPartV1[]=[]
@@ -236,6 +242,11 @@ export function produceCommunityPresetCardMaterialV1(input:CommunityPresetCardMa
       hasUserCard=true
       output.personaDescription.push({key:`community-persona-${sha256(part.identity).slice(0,16)}`,
         pointer:`/native/current-author/${escape(part.identity)}/persona`,text:part.text})
+      continue
+    }
+    if(standalone){
+      if(part.kind==='card')residualCards.push(part)
+      else residualRules.push(part)
       continue
     }
     if(part.kind==='card'){

@@ -5,7 +5,7 @@ import {
   projectConversationSearch,
   resolveConversationExecution,
 } from './conversation-projection.js';
-import type { ConversationCatalog, SessionList, WorkspaceSnapshot, SearchItem, SearchResult } from './conversation-projection.js';
+import type { ConversationCatalog, SessionList, WorkspaceSnapshot, SearchItem } from './conversation-projection.js';
 interface Catalog extends ConversationCatalog {
   revision?: number;
   ok?: boolean;
@@ -36,8 +36,6 @@ interface BrowserProps {
   useSessions: SessionSelector;
   useWorkspaces: WorkspaceSelector;
   open(id: string): unknown;
-  forkSession(id: string): unknown;
-  searchSessions(query: string, signal: AbortSignal): Promise<SearchResult>;
 }
 interface WorkspaceProps {
   browserProps: BrowserProps;
@@ -45,13 +43,14 @@ interface WorkspaceProps {
     presentationGroups: readonly SessionGroup[];
     searchMembershipPending: boolean;
     refreshSessionList(): Promise<void>;
+    onSearchItems(items: readonly SearchItem[], signal: AbortSignal): void;
     projectSearchItems(items: readonly SearchItem[]): readonly SearchItem[];
   }): ReactAPI.ReactNode;
 }
 // One catalog/cache per plugin application. Keep requests, projection and
 // subscription cleanup together; the entry owns native slot registration.
 export function createConversationPresentation(
-  { React, sessionsService, toast, errorMessage }: {
+  { React, sessionsService, toast, errorMessage, useMainSessionId = () => null }: {
     React: typeof ReactAPI;
     sessionsService: {
       refresh(): unknown | PromiseLike<unknown>;
@@ -61,6 +60,7 @@ export function createConversationPresentation(
     };
     toast(message: string): unknown;
     errorMessage(error: unknown): string;
+    useMainSessionId?(): string | null;
   }) {
   let conversationCatalog: CatalogState & { known: ReadonlySet<string> } = {
     status: 'loading', value: null, knownIds: NO_SESSION_IDS, sideChatSessionIds: [], known: new Set(), error: null
@@ -168,6 +168,7 @@ export function createConversationPresentation(
   };
   function TavernWorkspacePresentation({ browserProps, renderDefault }: WorkspaceProps) {
     const native = browserProps.useSessions(s => s);
+    const currentSessionId = useMainSessionId() ?? native.current;
     const catalog = React.useSyncExternalStore(
       React.useCallback(
         listener => {
@@ -231,21 +232,21 @@ export function createConversationPresentation(
     const reconciledRef = React.useRef(new Set());
     React.useEffect(
       () => {
-        if (!native.current || !catalog.value)
+        if (!currentSessionId || !catalog.value)
           return;
-        const member = catalog.value.worldlines?.[native.current];
-        const root = member?.conversationId ?? native.current;
+        const member = catalog.value.worldlines?.[currentSessionId];
+        const root = member?.conversationId ?? currentSessionId;
         const active = resolveConversationExecution(root, catalog.value);
-        const key = `${catalog.value.revision}:${root}:${native.current}:${active}`;
-        if (active === native.current || reconciledRef.current.has(key))
+        const key = `${catalog.value.revision}:${root}:${currentSessionId}:${active}`;
+        if (active === currentSessionId || reconciledRef.current.has(key))
           return;
         reconciledRef.current.add(key);
         browserProps.open(active);
       },
-      [native.current, catalog.value?.revision]);
+      [currentSessionId, catalog.value?.revision]);
     const { known } = catalog;
     const listProjections = React.useMemo(
-      () => new WeakMap<SessionList, { list: SessionList; unconfirmed: boolean }>(), [catalog.value, known]);
+      () => new WeakMap<SessionList, { list: SessionList; unconfirmed: boolean }>(), [catalog.value, currentSessionId, known]);
     const workspaceProjections = React.useMemo(() => new WeakMap<WorkspaceSnapshot, WorkspaceSnapshot>(), [catalog.value]);
     const completeGrouping = React.useCallback(async (list: SessionList | undefined, hits?: readonly SearchItem[]) => {
       const latest = conversationCatalog;
@@ -261,16 +262,12 @@ export function createConversationPresentation(
       }
       await loadConversations(hits).catch(() => {});
     }, []);
-    // The native workspace owns the query and its unmodified result page.
-    // A grouping retry must not cancel the query or discard a successful page.
-    const searchSessions = React.useCallback(async (query: string, signal: AbortSignal) => {
-      const result = await browserProps.searchSessions(query, signal);
-      if (!signal.aborted) {
-        const list = catalogTrailing.current !== null ? sessionsService.list?.getSnapshot?.() : undefined;
-        await completeGrouping(list, result.items);
-      }
-      return result;
-    }, [browserProps.searchSessions, completeGrouping]);
+    // Grouping can finish after a native search frame; projection updates without restarting the stream.
+    const onSearchItems = React.useCallback((items: readonly SearchItem[], signal: AbortSignal) => {
+      if (signal.aborted) return;
+      const list = catalogTrailing.current !== null ? sessionsService.list?.getSnapshot?.() : undefined;
+      void completeGrouping(list, items);
+    }, [completeGrouping]);
     const projectSearchItems = React.useCallback((items: readonly SearchItem[]) =>
       projectConversationSearch({ items }, catalog.value).items ?? [], [catalog.value]);
     // A failed native pull must leave the workspace controls accessible.
@@ -305,7 +302,7 @@ export function createConversationPresentation(
       // Once a baseline is visible, a new ungrouped id only hides that id.
       const nativeIds = snapshot.ids ?? NO_SESSION_IDS;
       const ids = nativeIds.filter(id => known.has(id));
-      const projected = projectConversationList({ ...snapshot, ids }, catalog.value);
+      const projected = projectConversationList({ ...snapshot, ids }, catalog.value, currentSessionId);
       // A confirmed list remains usable. Search needs the hidden titles too
       // before it can say that there are no matches.
       const unconfirmed = ids.length < nativeIds.length;
@@ -325,7 +322,6 @@ export function createConversationPresentation(
       value => selector(cached(listProjections, value, projectList).list));
     const usePresentedWorkspaces: WorkspaceSelector = selector => browserProps.useWorkspaces(
       value => selector(cached(workspaceProjections, value, snapshot => projectConversationWorkspaces(snapshot, catalog.value))));
-    const executionId = (id: string) => resolveConversationExecution(id, catalog.value);
     const workspace = renderDefault(
       {
         useSessions: usePresentedSessions,
@@ -334,8 +330,7 @@ export function createConversationPresentation(
         open: id => {
           void loadConversations().then(latest => browserProps.open(resolveConversationExecution(id, latest))).catch(error => toast(errorMessage(error)));
         },
-        forkSession: id => browserProps.forkSession(executionId(id)),
-        searchSessions, projectSearchItems, refreshSessionList,
+        onSearchItems, projectSearchItems, refreshSessionList,
         searchMembershipPending: presented.unconfirmed || pullFailed,
       });
     // Keep the native workspace in the first slot while loading and on

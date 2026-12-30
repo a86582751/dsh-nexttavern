@@ -186,7 +186,11 @@ function residualCore(part, content) {
     return { ...part, text, textSha256: sha256(text) };
 }
 export function produceCommunityPresetCardMaterialV1(input) {
-    const { captured } = input, { record, source, residual, contributions } = captured, regions = sourceRegions(captured);
+    const { captured } = input, { record, source, residual, contributions } = captured;
+    // A Native document has no implicit ST split between NPC text, personality
+    // and scenario. With no preset or saved mapping, leave those slots absent.
+    const standalone = input.standalone && !input.override && captured.decoded.format === 'json-nexttavern-v1';
+    const regions = standalone ? [] : sourceRegions(captured);
     const output = {
         charDescription: [], charPersonality: [], scenario: [], personaDescription: []
     };
@@ -205,6 +209,13 @@ export function produceCommunityPresetCardMaterialV1(input) {
             hasUserCard = true;
             output.personaDescription.push({ key: `community-persona-${sha256(part.identity).slice(0, 16)}`,
                 pointer: `/native/current-author/${escape(part.identity)}/persona`, text: part.text });
+            continue;
+        }
+        if (standalone) {
+            if (part.kind === 'card')
+                residualCards.push(part);
+            else
+                residualRules.push(part);
             continue;
         }
         if (part.kind === 'card') {

@@ -226,6 +226,7 @@ export function createRoleplayAuthorDialogContentV1(deps:Dependencies) {
       // requests. Capture its head under the same input read as the preset.
       const livePreset=!update&&communityPolicy.preset?deps.capturePresetVariables(sid,current):undefined
       const cardMaterial=produceCommunityPresetCardMaterialV1({captured,persona:deps.persona?.(),
+          standalone:!communityPolicy.preset&&!presetMode,
           mappingScope:{sessionId:sid,conversationId:communityPolicy.conversationId},
           override:communityPolicy.effective.features.nativeCardMapping as unknown as CommunityCardFieldMappingV1|undefined})
       if(cardMaterial.kind==='mapping-required')fail('COMMUNITY_CARD_MAPPING_REQUIRED')

@@ -104,6 +104,9 @@ for(const failure of [
     pendingPlayer:{messageId:'unsent-player',text:'Keep my original action.\nSecond line.',attachmentCount:1}},
   {inputFailure:{code:'TEMPLATE_PARENT_TIMEOUT',requestDispatched:false},stage:'paused',
     pendingPlayer:{messageId:'template-player',text:'A fresh start.',attachmentCount:0}},
+  {inputFailure:{code:'AUTHOR_HOST_HISTORY_UNAVAILABLE',requestDispatched:false},stage:'paused',
+    pendingPlayer:{messageId:'historical-player',text:'Wait for the next train.',attachmentCount:0}},
+  {inputFailure:{code:'AUTHOR_HOST_HISTORY_UNAVAILABLE',requestDispatched:false},retryPublishedTurn:16,stage:'paused'},
   {inputFailure:{code:'TEMPLATE_PARENT_TIMEOUT',requestDispatched:false},retryPublishedTurn:12,stage:'paused'},
   {presetFailure:{code:'COMMUNITY_PRESET_STOP_UNSUPPORTED',requestDispatched:false},retryPublishedTurn:13},
   {readerRequired:true,retryPublishedTurn:14,stage:'paused'},
@@ -174,6 +177,8 @@ for(const failure of [
       assert.equal(h.calls.length,0)
       continue
     }
+    if(failure.inputFailure?.code==='AUTHOR_HOST_HISTORY_UNAVAILABLE')
+      assert.match(JSON.stringify(banner),/作者执行环境.*支持这份存档的酒馆版本.*原消息已在对话中/)
     if(activity.presetFailure)assert.ok(button('切换主模型渠道'))
     if(activity.readerRequired){
       hook=0
@@ -208,6 +213,8 @@ for(const failure of [
       Object.assign(activity.inputFailure,{archive:{status:'completed',turnStartSeq:9}})
       assert.equal(button('重试剧情归档'),undefined)
       assert.match(JSON.stringify(renderBanner()),/归档已完成.*手动/)
+    }else if(failure.inputFailure.code==='AUTHOR_HOST_HISTORY_UNAVAILABLE'){
+      assert.match(JSON.stringify(banner),/作者执行环境.*本轮主剧情请求尚未发出.*仍可查看旧剧情.*手动发送/)
     }else if(failure.inputFailure.code==='TEMPLATE_PARENT_TIMEOUT'){
       assert.match(JSON.stringify(banner),/主剧情准备失败.*本轮主剧情请求尚未发出.*TEMPLATE_PARENT_TIMEOUT/)
       assert.equal(button('打开预设'),undefined)
@@ -502,9 +509,11 @@ console.log('conversation-actions=ok (idempotent registration, admission recover
     sessions.handleSessionAdded({sessionId:'source',cwd:'D:/fixture',running:false,blank:false,formatStatus:'current',
       agentAvailable:true,updatedAt:1,projections:{kind:'cached',values:{title:'Original'}}})
     await Promise.resolve()
-    const workspace=new UiWorkspaceService(ctx,{}, {list:{
-      subscribe:()=>()=>{},getSnapshot:()=>({phase:'pending',items:[],archivedSessionIds:[]}),
-    }},sessions,{},()=>{})
+    const constant=value=>({subscribe:()=>()=>{},getSnapshot:()=>value})
+    ctx.provide('uiSession',{sessionStatus:constant(new Map())})
+    const workspace=new UiWorkspaceService(ctx,{},{
+      list:constant({phase:'pending',items:[],archivedSessionIds:[],pinnedSessionIds:[]}),
+    },sessions,{},()=>{},constant(0),()=>{})
     const visible=()=>visibleSessionIds(sessions.list.getSnapshot(),[],'show')
     const children=[]
     const stop=ctx.on('session-controller/client-forked',childId=>{
@@ -530,6 +539,56 @@ console.log('conversation-actions=ok (idempotent registration, admission recover
     await sessions.fork({sessionId:'ordinary',atSeq:0})
     assert.ok(sessions.list.getSnapshot().ids.includes('early-child'),'the exact cut is addressable after ACK')
     assert.ok(!visible().includes('early-child'),'an explicit cut before the first turn remains a hidden blank row')
+
+    const savedSelection='dsh.sessions.current'
+    const originalStorage=Object.getOwnPropertyDescriptor(globalThis,'localStorage')
+    const storage=new Map()
+    Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{
+      getItem:key=>storage.get(key)??null,
+      setItem:(key,value)=>storage.set(key,value),
+    }})
+    try {
+      const legacy={id:'legacy-blank',cwd:'D:/fixture',blank:true,formatStatus:'migration-required'}
+      const current={...legacy,id:'current-blank',formatStatus:'current'}
+      const workspaceState={phase:'ready',archivedSessionIds:[],pinnedSessionIds:[],items:[
+        {workspaceId:'fixture',path:legacy.cwd,sessionIds:[legacy.id,current.id]},
+      ]}
+      for(const confirmed of [true,false]) {
+        storage.set(savedSelection,JSON.stringify({sessionId:legacy.id}))
+        const navigationCtx=new Context(),opened=[],inspected=[],created=[]
+        navigationCtx.provide('uiSession',{sessionStatus:constant(new Map())})
+        navigationCtx.provide('layout',{beginNavigation:()=>new AbortController().signal,selectPanel:()=>{}})
+        const decision=Promise.withResolvers()
+        try {
+          const navigation=new UiWorkspaceService(navigationCtx,{},{
+            list:constant(workspaceState),environments:constant([]),
+          },{
+            list:constant({phase:'ready',ids:[legacy.id,current.id],byId:{[legacy.id]:legacy,[current.id]:current}}),
+            prepareOpen:id=>{inspected.push(id);return decision.promise},
+            retain:id=>{opened.push(id);return {sessionId:id,release:()=>{}}},
+            subagentAddress:()=>undefined,
+            refreshProjections:async()=>{},
+            create:async request=>{created.push(request);return current.id},
+          },{},()=>{},constant(0),()=>{})
+          await new Promise(resolve=>setImmediate(resolve))
+          assert.deepEqual(inspected,[legacy.id],'startup asks about the saved old-format Session')
+          assert.deepEqual(opened,[],'startup waits for migration consent before retaining')
+          decision.resolve(confirmed)
+          await new Promise(resolve=>setImmediate(resolve))
+          assert.deepEqual(opened,confirmed?[legacy.id]:[],'accepting retains the saved Session and cancel leaves it unopened')
+          assert.deepEqual(created,[],'restoring an explicit old-format selection never creates a replacement')
+          assert.deepEqual(JSON.parse(storage.get(savedSelection)),{sessionId:legacy.id})
+          assert.equal(await navigation.connectWorkspace('fixture'),current.id)
+          assert.deepEqual(created,[{workspaceId:'fixture',sessionId:current.id}],
+            'starting a new Session skips the first, old-format blank and reuses the current blank')
+        } finally {
+          await navigationCtx.fiber.dispose()
+        }
+      }
+    } finally {
+      if(originalStorage)Object.defineProperty(globalThis,'localStorage',originalStorage)
+      else Reflect.deleteProperty(globalThis,'localStorage')
+    }
   }finally {
     hook.deregister()
     try {await ctx.fiber.dispose()} finally {packages.close()}

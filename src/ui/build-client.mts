@@ -63,6 +63,7 @@ const result = await build({
   external,
   nodePaths,
   jsx: 'automatic',
+  loader: {'.png': 'dataurl'},
   minifyWhitespace: recipe?.browser?.minifyWhitespace ?? false,
   plugins: [{
     name: 'owned-client-assets',
@@ -90,7 +91,16 @@ const result = await build({
         const stylesheet = relative(dirname(resolve(entry)), args.path).replaceAll('\\', '/')
         const modules = args.path.endsWith('.module.css')
         const css = transform({filename: stylesheet, code: readFileSync(args.path), minify: true,
-          cssModules: modules ? {pattern: '[hash]_[local]'} : false})
+          cssModules: modules ? {pattern: '[hash]_[local]'} : false, analyzeDependencies: true})
+        // Injected style tags resolve URLs against the page. Route local
+        // assets through esbuild so the browser recipe owns their bytes.
+        let styleText = JSON.stringify(css.code.toString())
+        for (const dep of css.dependencies ?? []) {
+          if (dep.type === 'url') {
+            const value = dep.url.startsWith('.') ? 'require(' + JSON.stringify(dep.url) + ')' : JSON.stringify(dep.url)
+            styleText = styleText.replaceAll(dep.placeholder, () => '" + ' + value + ' + "')
+          }
+        }
         const classes: Record<string, string> = {}
         // lightningcss exports come from a native hash map: sort names so
         // repeated builds produce identical bytes across processes.
@@ -106,7 +116,7 @@ const result = await build({
           if (![...document.querySelectorAll('style[data-plugin-css]')].some(tag => tag.dataset.pluginCss === key)) {
             const style = document.createElement('style');
             style.dataset.plugin = owner; style.dataset.pluginCss = key;
-            style.textContent = ${JSON.stringify(css.code.toString())}; document.head.appendChild(style);
+            style.textContent = ${styleText}; document.head.appendChild(style);
           }
           export default ${JSON.stringify(classes)};
         `}

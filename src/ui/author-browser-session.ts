@@ -19,7 +19,7 @@ import type {ReaderDisplayResponse,ReaderRenderHtmlReplyV1} from '../core/rolepl
 import type {ReaderRegexDocumentSnapshotV1} from '../core/reader-regex-document-types.mjs';
 import type {FetchReaderDisplay,FetchReaderRenderHtml} from './reader-beauty.js';
 import type {AuthorBrowserAttachment,AuthorBrowserReply,AuthorBrowserRequest,AuthorBrowserSnapshot,
-    AuthorBrowserSnapshotWithRefsV1,BrowserSnapshotOfferV1,
+    AuthorBrowserSnapshotWithRefsV1,BrowserSnapshotOfferV1,BrowserScriptVariablesDeliveryV1,
     RetainedCharacterAvatar,SnapshotAvatarOffer,ReaderSnapshotOfferV1,ReaderDisplayPayloadV1,
     RetainedPresetLibrary,PresetLibraryOffer,
     AuthorNativeNamespaceRequestV1,AuthorNativeWorldbookRequestV1,AuthorNativeWorldbookManagementRequestV1,
@@ -84,7 +84,36 @@ interface RetainedAuthorBrowserData extends SnapshotAvatarOffer,PresetLibraryOff
     readonly library?:AuthorCharacterLibraryPacketV1;
     readonly worldbook?:AuthorBrowserSnapshot['worldbook'];
     readonly worldbookCatalog?:true;
+    readonly scriptVariables?:RetainedScriptVariables;
+    readonly retainScriptVariables?:(next:RetainedScriptVariables|undefined)=>void;
 }
+interface RetainedScriptVariables {
+    readonly identity:string;
+    readonly values:ReadonlyMap<string,MvuJsonObject>;
+}
+function decodeAttachScriptVariables<T extends {snapshot:Pick<AuthorBrowserSnapshot,'context'>}>(
+    wire:T&{scriptVariablesV1?:BrowserScriptVariablesDeliveryV1},offer?:RetainedAuthorBrowserData){
+    const {scriptVariablesV1:delivery,...attachment}=wire;
+    if(!delivery){
+        offer?.retainScriptVariables?.(undefined);
+        return attachment;
+    }
+    const {snapshot}=attachment;
+    const scripts=Object.entries(snapshot.context?.realmScripts as Readonly<Record<string,AuthorNativeSelfScriptV1>>);
+    if(delivery.retained){
+        const retained=offer?.scriptVariables;
+        if(retained?.identity!==delivery.identity)throw Error('AUTHOR_BROWSER_SCRIPT_VARIABLES_OFFER_MISMATCH');
+        offer?.retainScriptVariables?.(retained);
+        return {...attachment,snapshot:{...snapshot,context:{...snapshot.context,
+            realmScripts:Object.fromEntries(scripts.map(([realm,script])=>[realm,retained.values.has(realm)
+                ?{...script,variables:retained.values.get(realm)}:script]))}}};
+    }
+    const values=new Map<string,MvuJsonObject>();
+    for(const [realm,script] of scripts)if(script.variables!==undefined)values.set(realm,script.variables);
+    offer?.retainScriptVariables?.({identity:delivery.identity,values});
+    return attachment;
+}
+
 export type AuthorBrowserTransport=((request:AuthorBrowserRequest,signal?:AbortSignal,
     retained?:RetainedAuthorBrowserData)=>Promise<AuthorBrowserReply<SdkWorldbookRead>>)&{readonly reader?:ReaderDisplayTransport};
 export const authorBrowserTransport:AuthorBrowserTransport=async(request,signal,retained)=>{
@@ -94,7 +123,10 @@ export const authorBrowserTransport:AuthorBrowserTransport=async(request,signal,
         ?retained.presets?.epochs??{}:undefined;
     if(presetRefsV1||worldbookCatalog||request.action==='attach'||request.action==='generation-wait'){
         const offer:BrowserSnapshotOfferV1={worldbookCatalog,worldbookDataSha256:worldbook?.dataSha256,
-            characterAvatarSha256:characterAvatar?.sha256,presetRefsV1};
+            characterAvatarSha256:characterAvatar?.sha256,presetRefsV1,
+            characterRuleRefsV1:true,characterEntriesEpoch:retained?.library?.entriesEpoch,
+            scriptVariablesV1:request.action==='attach'&&!request.binding&&retained?.retainScriptVariables
+                ?retained.scriptVariables?.identity??null:undefined};
         headers[AUTHOR_BROWSER_SNAPSHOT_HEADER]=JSON.stringify(offer);
     }
     // A numeric revision suppresses the whole catalog inside Core. With an
@@ -107,11 +139,16 @@ export const authorBrowserTransport:AuthorBrowserTransport=async(request,signal,
     // The JSON becomes an AuthorBrowserReply only after restoring references
     // with the immutable offer captured before this particular fetch.
     type Wire=(AuthorBrowserSnapshot|AuthorBrowserSnapshotWithRefsV1)&{readonly retainedWorldbook?:true};
-    const library=reply.kind==='attached'?decodeCharacterLibrary(reply.attachment,retained?.library):reply.characterLibrary;
+    const library=decodeCharacterLibrary(reply.kind==='attached'?reply.attachment:reply,retained?.library);
     if(reply.kind==='attached'){
-        reply.attachment=decodePresetDelivery(reply.attachment,retained);
+        const {indexedCharacterLibraryV1,characterLibraryCatalog,retainedCharacterEpoch,...delivered}=reply.attachment;
+        reply.attachment=decodeAttachScriptVariables(decodePresetDelivery(delivered,retained),retained);
         if(library)reply.attachment.characterLibrary=library;
-    }else if(reply.kind==='preset-managed'&&reply.presetRefsV1){
+    }else if(library&&!reply.characterLibrary){
+        const {indexedCharacterLibraryV1,characterLibraryCatalog,retainedCharacterEpoch,...data}=reply;
+        reply={...data,characterLibrary:library};
+    }
+    if(reply.kind==='preset-managed'&&reply.presetRefsV1){
         const {presetLibrary,...ack}=decodePresetDelivery(reply,retained);
         reply={...ack,catalog:presetLibrary};
     }
@@ -127,6 +164,26 @@ export const authorBrowserTransport:AuthorBrowserTransport=async(request,signal,
 function createReaderOffers(){
     let library:AuthorCharacterLibraryPacketV1|undefined;
     let presets:RetainedPresetLibrary|undefined,presetOrder=0;
+    const scripts=new Map<string,{packet?:RetainedScriptVariables}>();
+    function offerScripts(sessionId:string){
+        const packet=scripts.get(sessionId)?.packet,slot={packet};
+        scripts.delete(sessionId);
+        scripts.set(sessionId,slot);
+        // Claim by request order. A late response can decode against its
+        // own offer but cannot replace a newer response for this session.
+        return {scriptVariables:packet,
+            retainScriptVariables(next:RetainedScriptVariables|undefined){slot.packet=next},
+            finishScripts(){
+                if(scripts.get(sessionId)!==slot)return;
+                if(!slot.packet){scripts.delete(sessionId);return;}
+                // Empty, failed and still-pending cold attaches hold no
+                // variables and must not evict a previous card's large data.
+                if(scripts.size>4){
+                    const held=[...scripts].filter(([,entry])=>entry.packet);
+                    if(held.length>4)scripts.delete(held[0]![0]);
+                }
+            }};
+    }
     // Newest request first, independent of the order in which sessions reply.
     // A removal keeps its slot so a late response cannot undo it.
     const avatars:{sessionId:string;order:number;avatar?:RetainedCharacterAvatar}[]=[];
@@ -136,10 +193,11 @@ function createReaderOffers(){
         const [entry]=avatars.splice(index,1);
         bytes-=entry!.avatar?.value.length??0;
     }
-    return (sessionId:string,includeLibrary=true,includePresets=true)=>{
+    return (sessionId:string,includePresets=true,includeScripts=false)=>{
         const order=++sequence;
         const hint=avatars.find(entry=>entry.sessionId===sessionId)??avatars.find(entry=>entry.avatar);
-        return {presets:includePresets?presets:undefined,library:includeLibrary?library:undefined,characterAvatar:hint?.avatar,
+        return {...includeScripts?offerScripts(sessionId):{},presets:includePresets?presets:undefined,
+            library,characterAvatar:hint?.avatar,
             retainPresets:includePresets?(next:RetainedPresetLibrary)=>{
                 if(order<presetOrder)return;
                 presetOrder=order;
@@ -174,7 +232,7 @@ export function createReaderDisplayTransport(offer=createReaderOffers()):ReaderD
         // Helper and Reader fetch concurrently. Each response refers only to
         // the immutable packet offered before this specific await.
         const delivery=offer(sessionId),{library,characterAvatar,retainLibrary}=delivery;
-        const readerRefsV1:ReaderSnapshotOfferV1={characterEpoch:library?.epoch,
+        const readerRefsV1:ReaderSnapshotOfferV1={characterRuleRefsV1:true,characterEpoch:library?.epoch,
             presetRefsV1:delivery.presets?.epochs??{},
             characterEntriesEpoch:library?.entriesEpoch,characterAvatarSha256:characterAvatar?.sha256};
         const response=await globalThis.fetch('/api/roleplay/state',{method:'POST',
@@ -188,7 +246,7 @@ export function createReaderDisplayTransport(offer=createReaderOffers()):ReaderD
             if(!payload.execution)return payload;
             const {execution:wireExecution,...display}=payload;
             const execution=decodePresetDelivery(wireExecution,delivery);
-            const {characterLibraryCatalog,retainedCharacterEpoch,snapshot:wire,...base}=execution;
+            const {indexedCharacterLibraryV1,characterLibraryCatalog,retainedCharacterEpoch,snapshot:wire,...base}=execution;
             const packet=decodeCharacterLibrary(execution,library);
             const snapshot=decodeSnapshotRefs<ReaderRegexDocumentSnapshotV1>(wire,delivery,packet);
             if(packet)retainLibrary(packet);
@@ -210,18 +268,22 @@ export function createReaderDisplayTransport(offer=createReaderOffers()):ReaderD
     };
 }
 
-/** Reader and Helper share the latest profile packet and recent character images.
+/** Reader and Helper share profile DATA and retain recent images and script variables.
  * The owner confirms its current identities on each HTTP request. */
 export function createReaderAuthorBrowserTransport(send:AuthorBrowserTransport=authorBrowserTransport) {
     const offer=createReaderOffers();
     const transport:AuthorBrowserTransport=async(request,signal,retainedData)=>{
         const initialAttach=request.action==='attach'&&!request.binding;
         const sessionId='sessionId' in request?request.sessionId:'binding' in request?request.binding.sessionId:request.operation.sessionId;
-        const delivery=offer(sessionId,initialAttach,request.action==='attach'||request.action==='manage-preset');
-        const {library:retained,retainLibrary}=delivery;
-        const reply=await send(initialAttach&&retained?{...request,characterEpoch:retained.epoch,
-            characterEntriesEpoch:retained.entriesEpoch}:request,signal,
-            {...retainedData,...delivery,worldbookCatalog:true});
+        const delivery=offer(sessionId,request.action==='attach'||request.action==='manage-preset',initialAttach);
+        const {library:retained,retainLibrary,finishScripts}=delivery;
+        let reply:Awaited<ReturnType<AuthorBrowserTransport>>;
+        try{
+            reply=await send(initialAttach&&retained?{...request,characterEpoch:retained.epoch,
+                characterEntriesEpoch:retained.entriesEpoch}:request,signal,
+                {...retainedData,...delivery,worldbookCatalog:true});
+            if(reply.ok&&reply.kind==='inactive')delivery.retainScriptVariables?.(undefined);
+        }finally{finishScripts?.();}
         if(!reply.ok)return reply;
         if(reply.characterLibrary)retainLibrary(reply.characterLibrary);
         if(reply.kind!=='attached')return reply;

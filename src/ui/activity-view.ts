@@ -8,6 +8,9 @@ export const ACTIVITY_CSS = `
 .rp-activity{display:flex;align-items:center;gap:12px;margin:20px auto;padding:14px 18px;max-width:var(--dsh-chat-content-width,900px);box-sizing:border-box;border:1px solid var(--dsw-alias-border-l2,#ddd);border-radius:14px;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#333);font:inherit;box-shadow:var(--dsw-shadow-lv1,0 2px 8px #00000006)}
 .rp-activity strong{font-weight:500}.rp-activity small{display:block;font-size:12px;color:var(--dsw-alias-label-caption,#888);margin-top:4px}.rp-activity time{margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--dsw-alias-label-caption,#888)}.rp-activity-whale{font-size:24px;animation:rp-whale-breathe 2.4s ease-in-out infinite}
 .rp-pending-player{width:fit-content;max-width:85%;margin:16px 0 16px auto;padding:12px 18px;border-radius:14px;background:var(--dsw-alias-interactive-bg-hover-solid,#efede8);color:var(--dsw-alias-label-primary,#333);white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}.rp-pending-player small{display:block;margin-top:6px;font-size:12px;color:var(--dsw-alias-label-caption,#888)}
+.rp-authored-card{flex-wrap:wrap;overflow-wrap:anywhere}
+.rp-authored-card>div{flex:1 1 17em;line-height:1.6}
+.rp-authored-card .dsh-rp-btn{display:inline-flex;align-items:center;min-height:40px;white-space:nowrap}
 .rp-protocol-failure{display:block}.rp-protocol-failure p{margin:8px 0;line-height:1.7}.rp-protocol-failure-actions{display:flex;gap:8px;flex-wrap:wrap}
 .rp-protocol-failure-actions .dsh-rp-btn{font-size:13px;min-height:44px;padding:8px 12px;white-space:normal;text-align:start}
 @keyframes rp-whale-breathe{50%{transform:translateY(-3px)}}@media(prefers-reduced-motion:reduce){.rp-activity-whale{animation:none}}
@@ -36,6 +39,7 @@ export interface ActivityState extends Record<string, unknown> {
   readerRequired?: boolean
   retryPublishedTurn?:number|null
   emptyStory?:boolean
+  savedCard?:{resourceId:string;name:string}
   presetFailure?: {code:'COMMUNITY_PRESET_STOP_UNSUPPORTED';requestDispatched:false}
   inputFailure?: {code:string;requestDispatched:false;archive?:{
     status:'failed'|'running'|'completed';turnStartSeq:number;error?:string
@@ -342,6 +346,7 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
     const refusal=activity?.presetFailure??activity?.inputFailure
     if(refusal&&!activity?.running&&!awaitingActivity) {
       const stop=!!activity?.presetFailure,limit=refusal.code==='PROMPT_TRANSFORM_LIMIT'
+      const missingRuntime=refusal.code==='AUTHOR_HOST_HISTORY_UNAVAILABLE'
       let title='主剧情准备失败',detail='本轮主剧情请求尚未发出。请先保留输入，解决问题后再手动发送。'
       const archive=activity?.inputFailure?.archive
       const archiveKey=archive?String(activity?.sessionId)+':'+archive.turnStartSeq:undefined
@@ -353,6 +358,9 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
         detail='本轮主剧情请求尚未发出。'+(archive.status==='completed'?'请检查保留的输入，确认后手动发送。'
           :busy?'请等待归档完成，原输入会继续保留。'
           :'请先重试剧情归档。有可用笔记时直接复用，否则可能调用一次记忆模型。完成后需手动发送原输入。')
+      }else if(missingRuntime){
+        title='无法加载旧剧情所需的作者执行环境'
+        detail='本轮主剧情请求尚未发出。仍可查看旧剧情。请用支持这份存档的酒馆版本重新打开，再手动发送保留的输入。'
       }else if(refusal.code==='STORY_MEMORY_PREPARATION_FAILED'){
         title='剧情记忆准备失败'
         detail='本轮主剧情请求尚未发出。请检查记忆设置和正在进行的整理任务，再手动发送保留的输入。'
@@ -369,6 +377,7 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
         detail=busy?'正在整理剧情记忆，原消息已保留。':'请先重试剧情归档，完成后可用原消息继续。整理可能调用一次记忆模型。'
       }else if(canResume){
         const next=stop?'请先切换渠道或关闭预设采样。':limit?'请先检查预设和角色卡的正则替换。'
+          :missingRuntime?'请用支持这份存档的酒馆版本重新打开。'
           :refusal.code==='STORY_MEMORY_PREPARATION_FAILED'?'请先检查记忆设置和整理进度。':''
         detail='本轮主剧情请求尚未发出。'+next+'原消息已在对话中，无需重发。点击继续会重新准备剧情，生成回复可能计费。'
       }
@@ -474,6 +483,15 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
         copyResult?React.createElement('small',{role:'status'},copyResult):null,
         React.createElement('small',null,recovery.code))
     }
+    if(activity?.savedCard&&!activity.running&&!awaitingActivity){
+      const {name,resourceId}=activity.savedCard
+      const query=new URLSearchParams({sessionId:String(activity.sessionId),resourceId})
+      return React.createElement('div',{className:'rp-activity rp-authored-card',role:'status'},
+        React.createElement('div',null,
+          React.createElement('strong',null,name+' 已存入资源库'),
+          React.createElement('div',null,'当前故事可以继续。在同一工作区新建会话，打开酒馆管理 → 资源库，找到这张卡并点「载入当前」。')),
+        React.createElement('a',{className:'dsh-rp-btn',href:'/api/roleplay/download?'+query,download:name},'下载成稿'))
+    }
     if(activity?.emptyStory&&!activity.running&&!awaitingActivity) {
       return React.createElement('div',{className:'rp-activity rp-protocol-failure',role:'alert'},
         React.createElement('strong',null,'模型只返回了推理内容，没有生成剧情正文。'),
@@ -528,7 +546,7 @@ export function createActivityComponents({ React, isRoleplaySession, peekState, 
       : []
     return React.createElement(React.Fragment, null, React.createElement('style', null, ACTIVITY_CSS),
       pendingPlayerBubble(activity, nodes, props.hasNativePending),
-      activity?.protocolFailure||activity?.incompleteTurnRecovery||activity?.readerRequired||activity?.presetFailure||activity?.inputFailure
+      activity?.savedCard||activity?.protocolFailure||activity?.incompleteTurnRecovery||activity?.readerRequired||activity?.presetFailure||activity?.inputFailure
         ?React.createElement(ActivityBanner,{activity,
           openReader:props.openView?()=>props.openView?.('roleplay-reader', {kind: 'author-source'}):undefined}):null)
   }

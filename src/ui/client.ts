@@ -37,10 +37,7 @@ interface SessionService extends Omit<ActionDependencies['sessionsService'], 'li
     subscribe(listener: () => void): () => void
   }
 }
-type RemoteSession = NonNullable<ActionDependencies['remoteSession']> & {
-  subscribeState?(listener: () => void): () => void;
-  subscribe?(listener: () => void): () => void
-}
+type RemoteSession = NonNullable<ActionDependencies['remoteSession']>
 interface RemoteCommands {
   execute(id: string, line: string, images: unknown[]): Promise<{
     ok?: boolean;
@@ -73,8 +70,8 @@ interface Services {
   'slots': Slots | undefined;
   'sessions': SessionService;
   'workspaces': ActionDependencies['workspacesService'];
-  'remote.session': RemoteSession | null;
-  'remote.commands': RemoteCommands | undefined;
+  'remote:session': RemoteSession | null;
+  'remote:commands': RemoteCommands | undefined;
   'uiSession': {adapter: {current: {getSnapshot(): {key?: string}; subscribe(listener: () => void): () => void}}};
   'uiWorkspace': {openSession(id: string): void}
 }
@@ -139,7 +136,7 @@ export {
 // 变更：操作按钮从会话头部移到消息操作行（与复制/反馈同列），含重新生成
 // 版本翻页（k/N）；角色扮演面板由原生 sidebar slots 统一管理。
 
-export const inject = ['slots', 'remote.commands', 'remote.session', 'sessions', 'workspaces', 'uiSession', 'uiWorkspace', 'fileUpload']
+export const inject = ['slots', 'remote:commands', 'remote:session', 'sessions', 'workspaces', 'uiSession', 'uiWorkspace', 'fileUpload']
 const DSH_ROLEPLAY_UI_PATCH = 'dsh-roleplay-ui-bundle-v2'
 
 const IMMERSIVE_KEY = 'dsh-roleplay-ui.immersive'
@@ -148,6 +145,10 @@ export function apply(ctx: ClientContext) {
   const React = require('react')
   const slots = ctx.get('slots')
   const mainSelection = ctx.get('uiSession').adapter.current
+  // Only the main-view owner reports this selection; a side pane keeps its own Session scope.
+  const resolveActiveSessionId = () => mainSelection.getSnapshot().key ?? null
+  const useMainSessionId = () => React.useSyncExternalStore(
+    notify => mainSelection.subscribe(notify), resolveActiveSessionId, () => null)
   const readerHandoff = createReaderSubmissionHandoff(mainSelection)
   const authorTransport = createReaderAuthorBrowserTransport()
   ctx.effect(() => () => readerHandoff.dispose(), 'roleplay-ui: Reader submission handoff')
@@ -161,15 +162,13 @@ export function apply(ctx: ClientContext) {
   const navigation = ctx.get('uiWorkspace')
   const sessionsService = ctx.get('sessions')
   const workspacesService = ctx.get('workspaces')
-  let remoteSession: RemoteSession | null = null
-  try {
-    remoteSession = ctx.get('remote.session')
-  } catch { }
+  const remoteSession = ctx.get('remote:session')
   const { acceptConversations, loadConversations, recordOrdinaryFork, recordSideChatSession, TavernWorkspacePresentation } = createConversationPresentation(
     {
       React,
       sessionsService,
       errorMessage,
+      useMainSessionId,
       // The native slot is registered before toast initialization, as before.
       // Resolve notification lazily when an open action actually fails.
       toast: message => toast(message),
@@ -180,11 +179,6 @@ export function apply(ctx: ClientContext) {
       () => slots.register({ name: 'sidebar.workspaces.presentation', id: 'tavern-conversation-presentation' }, TavernWorkspacePresentation))
   }
 
-  // The main-view owner publishes explicit absence when archived or released.
-  // Secondary SessionProvider views keep their own scoped props.
-  const resolveActiveSessionId = () => mainSelection.getSnapshot().key ?? null
-  const useMainSessionId = () => React.useSyncExternalStore(
-    notify => mainSelection.subscribe(notify), resolveActiveSessionId, () => null)
   // The roleplay UI is mounted at the application level, while agent preset
   // identity is already available in the native session-list projection. Do
   // not probe roleplay REST routes (or wake a session) merely because the user
@@ -217,17 +211,14 @@ export function apply(ctx: ClientContext) {
   const toast = createToastController(document)
 
   const runCommand = async (sessionId: string, line: string) => {
-    const commands = ctx.get('remote.commands')
+    const commands = ctx.get('remote:commands')
     if (commands === undefined) {
       const error = new Error('命令服务尚未就绪')
       toast('命令失败：' + errorMessage(error))
       return { ok: false, error }
     }
     try {
-      // alpha.3 direct remote signature is (sessionId, line, images, signal?).
-      // The third business argument is required and strictly validated as an
-      // array: omitting it reports arity=2, while undefined is rejected as
-      // invalid images. This matches the official composer implementation.
+      // The native command RPC requires an attachment array, even when empty.
       const remoteResult = await commands.execute(sessionId, line, [])
       if (!remoteResult?.ok) {
         const code = remoteResult?.error?.code ? String(remoteResult.error.code) + ': ' : ''

@@ -4,12 +4,13 @@ import type {AuthorNativeLifecyclePublisher} from './author-native-lifecycle.js'
 import {randomUUID} from 'node:crypto'
 import type {RoleplayInputSourceDataWindowV1} from './roleplay-input-preparation.js'
 import {jsonResponse} from './roleplay-state.js'
-import type {AuthorNativeBindingV1 as BrowserBindingV1} from './author-native-helper-types.js'
+import type {AuthorNativeBindingV1 as BrowserBindingV1,AuthorNativeSelfScriptV1} from './author-native-helper-types.js'
 import type {MvuPlayerEditResponse} from './roleplay-mvu-player-types.js'
 import {AUTHOR_BROWSER_SNAPSHOT_HEADER,mapBrowserSnapshot,encodeCharacterLibrary,encodePresetDelivery,encodeSnapshotRefs,
   type BrowserSnapshotOfferV1} from './roleplay-author-browser-types.js'
 import type {AuthorBrowserRequest,AuthorBrowserReply,AuthorBrowserSnapshot,
-  AuthorBrowserWriteProgram,AuthorNativeNamespaceRequestV1,AuthorNativeGenerateRawRequestV1,
+  AuthorBrowserAttachment,AuthorBrowserWriteProgram,BrowserScriptVariablesDeliveryV1,
+  AuthorNativeNamespaceRequestV1,AuthorNativeGenerateRawRequestV1,
   AuthorNativeWorldbookRequestV1,AuthorNativeWorldbookManagementRequestV1,
   AuthorNativePersonaRequestV1,AuthorNativeCharacterLibraryMutationV1,
   AuthorNativeCharacterLibraryMutationResultV1} from './roleplay-author-browser-types.js'
@@ -50,16 +51,44 @@ import {CommunityAuthorPresetRefusalV1} from './community-preset-types.js'
 import type {AuthorCharacterLibraryPacketV1} from './roleplay-author-character-library.js'
 import {createAuthorNativeLibraryReadsV1} from './author-native-library-reads.js'
 import type {AuthorNativeResolvedLibraryReadV1} from './author-native-helper-types.js'
+import {recordSha256} from './roleplay-data.js'
 
 const sceneTopOffsets=new WeakMap<AuthorNativeProgramV1,Readonly<Record<number,readonly number[]>>>()
+
+function encodeAttachScriptVariables<T extends Pick<AuthorBrowserAttachment,'program'|'binding'>
+  &{snapshot:Pick<AuthorBrowserSnapshot,'context'>}>(attachment:T,offered:string|null) {
+  const {snapshot,program,binding}=attachment
+  const realmScripts=snapshot.context?.realmScripts as Readonly<Record<string,AuthorNativeSelfScriptV1>>|undefined
+  if(!realmScripts)return attachment
+  const scripts=Object.entries(realmScripts)
+  // Keep empty maps inline. Their offer alone costs more than the payload
+  // and would displace a card that has actual script data.
+  if(!scripts.some(([,script])=>script.variables&&Object.keys(script.variables).length))return attachment
+  const sources=scripts.flatMap(([realm,script])=>script.variables===undefined?[]:[{
+    realm,sourceSnapshotSha256:script.sourceSnapshotSha256,descriptorSha256:script.descriptorSha256,
+    root:script.ordinary.root,scopeRef:script.ordinary.scopeRef}])
+  // The program seals the Source material. The ordinary root and scope ref
+  // seal its effective overlay, including forks and deletions.
+  const identity=recordSha256({sessionId:binding.sessionId,programSha256:program.programSha256,sources})
+  const scriptVariablesV1:BrowserScriptVariablesDeliveryV1=identity===offered?{identity,retained:true}:{identity}
+  if(!scriptVariablesV1.retained)return {...attachment,scriptVariablesV1}
+  return {...attachment,scriptVariablesV1,snapshot:{...snapshot,context:{...snapshot.context,
+    realmScripts:Object.fromEntries(scripts.map(([realm,{variables:_variables,...metadata}])=>[realm,metadata]))}}}
+}
 
 function encodeBrowserReply(reply:Extract<AuthorBrowserReply,{ok:true}>,input:AuthorBrowserRequest,offer?:BrowserSnapshotOfferV1) {
   // Keep the original packet until HTTP projection. A concurrent publication
   // can change the attachment owner while the response is in flight.
   const library=reply.kind==='attached'?reply.attachment.characterLibrary:reply.characterLibrary
-  if(reply.kind==='attached'&&input.action==='attach'&&!input.binding&&library) {
+  if(reply.kind==='attached'&&input.action==='attach'&&library){
     const {characterLibrary,...attachment}=reply.attachment
-    reply={...reply,attachment:{...attachment,...encodeCharacterLibrary(characterLibrary,input)}}
+    const refs=input.binding?offer:{characterEpoch:input.characterEpoch,
+      characterEntriesEpoch:input.characterEntriesEpoch,characterRuleRefsV1:offer?.characterRuleRefsV1}
+    if(refs)reply={...reply,attachment:{...attachment,...encodeCharacterLibrary(characterLibrary,refs)}}
+  }else if(reply.characterLibrary&&offer?.characterRuleRefsV1){
+    // A write or generation poll can also publish a new library.
+    const {characterLibrary,...rest}=reply
+    reply={...rest,...encodeCharacterLibrary(characterLibrary,offer)}
   }
   if(!offer)return reply
   if(reply.kind==='worldbook-read'&&offer.worldbookCatalog)return {...reply,book:sdkWorldbookRead(reply.book)}
@@ -70,7 +99,12 @@ function encodeBrowserReply(reply:Extract<AuthorBrowserReply,{ok:true}>,input:Au
     else if(offer.worldbookCatalog)data=sdkWorldbookSnapshot(original)
     return encodeSnapshotRefs(data,offer.characterAvatarSha256,library)??data
   })
-  if(projected.kind==='attached')return {...projected,attachment:encodePresetDelivery(projected.attachment,offer)}
+  if(projected.kind==='attached') {
+    const offered=offer.scriptVariablesV1
+    const attachment=input.action==='attach'&&!input.binding&&(offered===null||typeof offered==='string')
+      ?encodeAttachScriptVariables(projected.attachment,offered):projected.attachment
+    return {...projected,attachment:encodePresetDelivery(attachment,offer)}
+  }
   if(projected.kind==='preset-managed'&&offer.presetRefsV1) {
     const {catalog,...ack}=projected
     return encodePresetDelivery({...ack,presetLibrary:catalog},offer)
@@ -386,7 +420,8 @@ export function createRoleplayAuthorBrowser(deps:Dependencies) {
       if(disposed)return {ok:false,code:'BROWSER_ATTACHMENT_REVOKED'}
       const key=binding?.browserSessionId,before=key?attachments.get(key)?.facts.characterLibrary:undefined,
         reply=await work(),after=key?attachments.get(key)?.facts.characterLibrary:undefined
-      if(reply.ok&&after&&after!==before) {
+      // Attach already delivered and acknowledged its current packet.
+      if(reply.ok&&reply.kind!=='attached'&&after&&after!==before) {
         attachments.get(key!)!.libraryReads.deliverCharacter(after)
         return {...reply,characterLibrary:after}
       }

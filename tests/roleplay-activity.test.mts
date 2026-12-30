@@ -77,6 +77,19 @@ const {backgroundNotesPresentation,tavernActivityPresentation}=await import('../
  await tick();assert.equal(reads,2)
 }
 const player={id:'player',role:'user',source:{kind:'user'},content:[{type:'text',text:'走进庭院'}]}
+{
+ const saved={ok:true,status:'saved',activated:false,originalSourceKind:'authored-document',
+  name:'新故事.json',resourceId:'new-story'}
+ const call=(seq:number,id:string)=>({seq,type:'tool/call',data:{turn:1,id,name:'rp_commit_card'}})
+ const result=(seq:number,callId:string,answer:object)=>({seq,type:'tool/result',data:{turn:1,
+  message:{source:{kind:'tool',callId},content:[{type:'text',text:JSON.stringify(answer)}]}}})
+ const completed={id:'test-authoring',surface:{nodes:[]},events:[
+  {seq:0,type:'turn/start',data:{turn:1}},call(1,'earlier'),result(2,'earlier',{ok:false}),
+  call(3,'saved'),result(4,'saved',saved),{seq:5,type:'turn/end',data:{turn:1,reason:{kind:'completed'}}}]}
+ assert.deepEqual(readRoleplayActivity(completed,null).savedCard,{name:saved.name,resourceId:saved.resourceId},
+  'reopening the completed turn retains the successful download after a failed first attempt')
+}
+
 const session={id:'a',events:[{seq:0,type:'turn/start',time:1000,data:{turn:1}}],surface:{nodes:[]}}
 const preparation={sessionId:'a',turn:1,status:'preparing',createdAt:1000,messages:[player]}
 let state=readRoleplayActivity(session,preparation,[],2000)
