@@ -25,9 +25,12 @@ function stableRequestPromptAnchor(context, match, previous, isInitial) {
  * `system/message` event on the Chat target so the unknown-surface fallback
  * never renders the prompt as a transcript row. Each nonempty append owns a
  * prompt card, even without a loaded request header. Initial cards precede
- * their step's input; in-history updates stay at their own positions. The
+ * their step's input; in-history updates stay at their own positions, and one
+ * carrying section metadata is the only prompt card Chat shows. The
  * request-prompt Definition owns replacement and later-series cards. Positional
  * replacements advance the effective prompt without changing historical cards.
+ * A published node becomes `hidden` under the same key while a prepended replacement
+ * leaves its prompt order unknown, and `visible` again once older history resolves it.
  * @param inspect - Pure surface interpretation supplied by uiConversation.
  * @returns The Chat system-prompt Definition.
  */
@@ -47,11 +50,21 @@ export function systemMessageDefinition(inspect) {
         update: context => context.state,
         buildViewNode: (context) => {
             const state = context.state?.introduced;
-            if (state === undefined || state.text === ''
-                || context.start?.event.type !== 'system/message' || context.start.event.surfaceOp !== 'append')
-                return null;
+            // An update that only retires or clears sources has no text but still presents its section reading.
+            const sectioned = state?.update === true && state.message !== undefined;
+            if (state === undefined || (state.text === '' && !sectioned)
+                || context.start?.event.type !== 'system/message' || context.start.event.surfaceOp !== 'append') {
+                const current = context.current.get('chat');
+                if (current?.kind !== 'system-prompt')
+                    return null;
+                return chatNode(context, 'system-prompt', current.anchorSeq, current.data, { visibility: 'hidden' });
+            }
             const anchor = state.update ? state.seq : requestPromptAnchor(context.start, undefined, true);
-            return chatNode(context, 'system-prompt', anchor, { text: state.text, ...state.update ? { update: true } : {} });
+            return chatNode(context, 'system-prompt', anchor, {
+                text: state.text,
+                ...state.update ? { update: true } : {},
+                ...state.update && state.message !== undefined ? { message: state.message } : {},
+            });
         },
     };
 }

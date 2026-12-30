@@ -1,16 +1,13 @@
-export type { CompactionSummaryNode } from './chat-nodes.ts'
-import type {
-  ConversationNode, ConversationTimelineSnapshot, PartialAssistant, RunningToolCall,
-} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ConversationTimelineSnapshot } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { ChatConversationViewNode, ChatNodeDataMap, ChatNodeKind } from './chat-nodes.ts'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { TurnProcessSpec } from './turn-process.ts'
 
 export type {
   AssistantBlock, AssistantMessageNode, AssistantProviderMetadataView, AssistantRequestConfig,
-  AssistantTiming, CommandNode, ContextMessageNode, ConversationNode,
+  AssistantTiming, CommandNode, CompactionSummaryNode, ContextMessageNode, ConversationNode,
   ModelRetryNode, PartialAssistant, PreparingToolCall, RunningToolCall, StartedToolCall, SteeringMessageNode, TodoItem,
-  ToolCallBlock, ToolResultNode, TurnErrorNode, TurnMaxTokensNode, UnknownSurfaceNode,
+  ToolArgs, ToolCallBlock, ToolResultNode, TurnErrorNode, TurnMaxTokensNode, UnknownSurfaceNode,
   UserMessageNode,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 
@@ -37,6 +34,11 @@ export interface ChatNodeStore {
   /** @param key - stable Conversation Context key. @returns its identity-stable observable source. */
   source(key: string): ChatNodeSource
   /**
+   * @param key - Chat Node identity.
+   * @returns whether the visible Node belongs to the latest loaded exchange (see `ChatConversationViewNode.groupTree`).
+   */
+  bottomSource(key: string): ObservableSnapshot<boolean>
+  /**
    * Observe one Turn's data for a single Node kind, including hidden Nodes, in anchor order.
    * Other Turns and kinds do not notify this source.
    * @param turn - resolved owning Turn.
@@ -59,7 +61,7 @@ export interface TurnNavigationItem {
   readonly prompt: string
   /** Bounded assistant-response preview; empty until the Turn answers. */
   readonly response: string
-  /** A known Turn answer may be empty while its original lies outside the loaded window. */
+  /** An empty response still belongs to this Turn's answer owner. */
   readonly responseFromTurnAnswer?: true
 }
 
@@ -90,18 +92,10 @@ export interface ChatTurnProcessPresentation {
   readonly turnStarted: boolean
   readonly turnClosed: boolean
   readonly hasExternalProcess: boolean
+  /** Like `hasExternalProcess`, but a reply from another Step counts only through its reasoning. */
+  readonly hasNonReplyProcess: boolean
   /** A visible input after process output prevents one disclosure from hiding its surrounding groups. */
   readonly hasInterleavedInput: boolean
-  readonly compactAnswer: boolean
-}
-
-/** Compatibility projection backing StatsPills and the legacy top-level snapshot fields. */
-export interface LegacyConversationSlice {
-  readonly nodes: readonly ConversationNode[]
-  readonly turnTimings: ReadonlyMap<number, { readonly startTime: number; readonly endTime?: number }>
-  readonly turnEnds: ReadonlyMap<number, number>
-  readonly partial: PartialAssistant | null
-  readonly runningCalls: readonly RunningToolCall[]
 }
 
 /** Incremental Chat publication with immutable order and stable live keyed readers. */
@@ -111,7 +105,6 @@ export interface ChatSnapshot {
   readonly locations: ChatLocationNodeIndex
   readonly navigation: ChatTurnNavigationIndex
   readonly timeline: ConversationTimelineSnapshot
-  readonly legacy: LegacyConversationSlice
 }
 
 declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
@@ -124,6 +117,10 @@ const EMPTY_LIST: readonly never[] = []
 const EMPTY_TIMELINE: ConversationTimelineSnapshot = { turnOrder: EMPTY_LIST, turns: new Map() }
 const EMPTY_NODE_SOURCE: ChatNodeSource = {
   getSnapshot: () => undefined,
+  subscribe: () => () => {},
+}
+const EMPTY_BOTTOM_SOURCE: ObservableSnapshot<boolean> = {
+  getSnapshot: () => false,
   subscribe: () => () => {},
 }
 const EMPTY_NODE_PROCESS_SOURCE: ChatNodeProcessSource = {
@@ -141,6 +138,7 @@ export const EMPTY_CHAT_SNAPSHOT: ChatSnapshot = {
   nodes: {
     get: () => undefined,
     source: () => EMPTY_NODE_SOURCE,
+    bottomSource: () => EMPTY_BOTTOM_SOURCE,
     turnDataSource: () => EMPTY_TURN_NODE_SOURCE,
     processSource: () => EMPTY_NODE_PROCESS_SOURCE,
     values: () => EMPTY_LIST,
@@ -153,11 +151,4 @@ export const EMPTY_CHAT_SNAPSHOT: ChatSnapshot = {
     items: () => EMPTY_LIST,
   },
   timeline: EMPTY_TIMELINE,
-  legacy: {
-    nodes: EMPTY_LIST,
-    turnTimings: new Map(),
-    turnEnds: new Map(),
-    partial: null,
-    runningCalls: EMPTY_LIST,
-  },
 }

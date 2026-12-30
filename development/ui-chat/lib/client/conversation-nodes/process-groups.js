@@ -3,8 +3,8 @@
 import { brandString } from '@deepseek-ai/dsh-brand';
 import { hasAssistantReplyContent } from "../contract/assistant-content.js";
 import { isVisibleChatNode } from "../contract/chat-visibility.js";
+import { isAtOrOutside } from "../contract/group-tree.js";
 import { processActivity } from "./process-activity.js";
-const INDEPENDENT = new Set(['user', 'steering', 'turn-trigger', 'model-retry', 'turn-error', 'turn-max-tokens', 'turn-tail']);
 function turnOf(node) {
     const location = node.location;
     return location.kind === 'turn' || location.kind === 'step' ? location.turn.turn : undefined;
@@ -30,6 +30,7 @@ function structureChanged(previous, current) {
     return previous === undefined || previous.kind !== current.kind
         || turnOf(previous) !== turnOf(current)
         || isVisibleChatNode(previous) !== isVisibleChatNode(current)
+        || previous.groupTree !== current.groupTree
         || reasoning(previous) !== reasoning(current) || reply(previous) !== reply(current);
 }
 function readNode(input, key) {
@@ -142,14 +143,12 @@ class TurnGroups {
             previous = key;
             followed = position.next !== undefined;
             const node = readNode(input, key);
-            if (INDEPENDENT.has(node.kind)) {
+            if (isAtOrOutside(node, 'process')) {
                 flush(true);
                 emit(key, { kind: 'node', key });
             }
-            else if (node.kind === 'turn-process') {
-                emit(key, { kind: 'node', key });
-            }
             else if (node.kind === 'assistant-step') {
+                // One Node, two rows: reasoning joins the step run, a reply stands outside it.
                 if (reasoning(node))
                     pending.push({ kind: 'node', key, groupPart: 'reasoning' });
                 if (reply(node)) {

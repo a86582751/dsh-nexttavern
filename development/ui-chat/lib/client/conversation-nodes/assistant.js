@@ -1,16 +1,16 @@
 // Generated from runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/assistant.ts; edit the TypeScript source.
 import { isAppendSurfaceEvent } from 'dsh-nexttavern-native-session/surface';
 import { CHAT_SYNTHETIC_SEQ_OFFSETS, chatNode } from "./common.js";
-import { emptyAssistantBlock, isTokenDelta, toAssistantBlock, toAssistantBlocks, } from "./event-projection.js";
+import { emptyAssistantBlock, toAssistantBlock, toAssistantBlocks, } from "./event-projection.js";
 function initialState(turn, step) {
     return {
         turn,
         step,
         blocks: [],
+        visibleByIndex: [],
         visibleBlocks: 0,
         firstVisibleSeq: undefined,
         firstVisibleTime: undefined,
-        firstTokenTime: undefined,
         final: undefined,
         usage: undefined,
     };
@@ -25,13 +25,6 @@ function blockIsVisible(block) {
         return block.text.trim() !== '';
     return true;
 }
-function countVisibleBlocks(blocks) {
-    let count = 0;
-    for (const block of blocks)
-        if (blockIsVisible(block))
-            count++;
-    return count;
-}
 function hasVisibleContent(blocks) {
     return blocks.some(blockIsVisible);
 }
@@ -42,55 +35,58 @@ function hasInterruptionEvidence(blocks) {
         return true;
     });
 }
-function resetForRetry(state) {
-    return {
-        ...initialState(state.turn, state.step),
-        firstTokenTime: state.firstTokenTime,
-    };
-}
 function updateChunk(state, chunk, seq, time) {
+    if (chunk.type === 'tool-call-delta') {
+        const previous = state.blocks[chunk.index];
+        if (previous?.kind === 'tool-call' && previous.callId !== ''
+            && (chunk.name === undefined || chunk.name === previous.name))
+            return state;
+    }
     const blocks = [...state.blocks];
     let changedIndex = -1;
     let previousVisible = false;
+    let nextVisible = false;
     switch (chunk.type) {
         case 'block-start':
             changedIndex = chunk.index;
-            previousVisible = blockIsVisible(blocks[chunk.index]);
+            previousVisible = state.visibleByIndex[chunk.index] === true;
             blocks[chunk.index] = emptyAssistantBlock(chunk.blockType);
+            nextVisible = blockIsVisible(blocks[chunk.index]);
             break;
         case 'text-delta': {
             const previous = blocks[chunk.index];
             changedIndex = chunk.index;
-            previousVisible = blockIsVisible(previous);
+            previousVisible = state.visibleByIndex[chunk.index] === true;
             blocks[chunk.index] = { kind: 'text', text: (previous?.kind === 'text' ? previous.text : '') + chunk.text };
+            nextVisible = (previous?.kind === 'text' && previousVisible) || chunk.text.trim() !== '';
             break;
         }
         case 'reasoning-delta': {
             const previous = blocks[chunk.index];
             changedIndex = chunk.index;
-            previousVisible = blockIsVisible(previous);
+            previousVisible = state.visibleByIndex[chunk.index] === true;
             blocks[chunk.index] = { kind: 'reasoning', text: (previous?.kind === 'reasoning' ? previous.text : '') + chunk.text };
+            nextVisible = (previous?.kind === 'reasoning' && previousVisible) || chunk.text.trim() !== '';
             break;
         }
         case 'tool-call-delta': {
             const previous = blocks[chunk.index];
             changedIndex = chunk.index;
-            previousVisible = blockIsVisible(previous);
-            const base = previous?.kind === 'tool-call'
-                ? previous
-                : { kind: 'tool-call', callId: '', name: '', argsRaw: '' };
+            previousVisible = state.visibleByIndex[chunk.index] === true;
+            // Tool Nodes own streamed arguments; Assistant protocol blocks retain identity until full settlement.
             blocks[chunk.index] = {
                 kind: 'tool-call',
-                callId: base.callId || String(chunk.id),
-                name: chunk.name ?? base.name,
-                argsRaw: base.argsRaw + chunk.argumentsDelta,
+                callId: (previous?.kind === 'tool-call' ? previous.callId : '') || String(chunk.id),
+                name: chunk.name ?? (previous?.kind === 'tool-call' ? previous.name : ''),
+                argsRaw: previous?.kind === 'tool-call' ? previous.argsRaw : '',
             };
             break;
         }
         case 'block-end':
             changedIndex = chunk.index;
-            previousVisible = blockIsVisible(blocks[chunk.index]);
+            previousVisible = state.visibleByIndex[chunk.index] === true;
             blocks[chunk.index] = toAssistantBlock(chunk.block);
+            nextVisible = blockIsVisible(blocks[chunk.index]);
             break;
         case 'usage':
             return { ...state, usage: chunk.usage };
@@ -99,29 +95,33 @@ function updateChunk(state, chunk, seq, time) {
     }
     const visibleBlocks = state.visibleBlocks
         - Number(previousVisible)
-        + Number(blockIsVisible(blocks[changedIndex]));
-    const firstToken = isTokenDelta(chunk);
+        + Number(nextVisible);
+    let visibleByIndex = state.visibleByIndex;
+    if (previousVisible !== nextVisible) {
+        const next = [...visibleByIndex];
+        next[changedIndex] = nextVisible;
+        visibleByIndex = next;
+    }
     return {
         ...state,
         blocks,
+        visibleByIndex,
         visibleBlocks,
         ...visibleBlocks > 0 && state.firstVisibleSeq === undefined
             ? { firstVisibleSeq: seq, firstVisibleTime: time }
             : {},
-        ...firstToken && state.firstTokenTime === undefined
-            ? { firstTokenTime: time }
-            : {},
     };
 }
 function settleMessage(state, match, event) {
-    // Model-only replacements must never change transcript identity, including cold replay.
     if (!isAppendSurfaceEvent(event))
         return state;
     const blocks = toAssistantBlocks(event.data.message.content);
+    const visibleByIndex = blocks.map(blockIsVisible);
     return {
         ...state,
         blocks,
-        visibleBlocks: countVisibleBlocks(blocks),
+        visibleByIndex,
+        visibleBlocks: visibleByIndex.reduce((count, visible) => count + Number(visible), 0),
         final: match,
         usage: event.data.usage,
     };
@@ -149,11 +149,6 @@ function finalNode(state, context) {
             step: state.step,
             blocks: toAssistantBlocks(event.data.message.content),
             usage: event.data.usage,
-            timing: {
-                stepStartTime: context.start?.event.time ?? null,
-                firstTokenTime: state.firstTokenTime ?? null,
-                completedTime: event.time,
-            },
             ...event.data.interrupted === true ? { interrupted: true } : {},
         };
     }
@@ -188,7 +183,7 @@ function fallbackState(context) {
             continue;
         }
         if (match.event.type === 'llm/retry' && state !== undefined) {
-            state = resetForRetry(state);
+            state = initialState(state.turn, state.step);
         }
     }
     return state;
@@ -198,28 +193,20 @@ function projectAssistant(context) {
     if (state === undefined)
         return undefined;
     const settled = finalNode(state, context);
-    const blocks = settled?.blocks ?? compactBlocks(state.blocks);
-    const visible = settled === undefined ? state.visibleBlocks > 0 : hasVisibleContent(blocks);
-    const status = settled?.interrupted === true
-        ? 'interrupted'
-        : settled === undefined ? 'running' : 'settled';
-    const anchorSeq = (settled?.interrupted === true ? settled.seq : state.firstVisibleSeq ?? settled?.seq)
+    const presentationSeq = (settled?.interrupted === true ? settled.seq : state.firstVisibleSeq ?? settled?.seq)
         ?? context.matches[0]?.event.seq ?? 0;
-    const time = state.firstVisibleTime ?? settled?.time ?? context.matches[0]?.event.time ?? 0;
+    let status = 'running';
+    if (settled !== undefined)
+        status = settled.interrupted === true ? 'interrupted' : 'settled';
     return {
-        anchorSeq,
-        visible,
-        settled,
-        data: {
-            status,
-            turn: state.turn,
-            step: state.step,
-            blocks,
-            time,
-            presentationSeq: anchorSeq,
-            ...state.usage === undefined ? {} : { usage: state.usage },
-            ...settled === undefined ? {} : { finalNode: settled },
-        },
+        status,
+        turn: state.turn,
+        step: state.step,
+        blocks: settled?.blocks ?? compactBlocks(state.blocks),
+        time: state.firstVisibleTime ?? settled?.time ?? context.matches[0]?.event.time ?? 0,
+        presentationSeq,
+        ...state.usage === undefined ? {} : { usage: state.usage },
+        ...settled === undefined ? {} : { finalNode: settled },
     };
 }
 function publishedAssistantData(context) {
@@ -254,7 +241,7 @@ export const assistantDefinition = {
         if (match.event.type === 'assistant/message')
             return settleMessage(context.state, match, match.event);
         if (match.event.type === 'llm/retry') {
-            return resetForRetry(context.state);
+            return initialState(context.state.turn, context.state.step);
         }
         return context.state;
     },
@@ -274,10 +261,10 @@ export const assistantDefinition = {
             return null;
         return {
             kind: 'step',
-            turn: projected.data.turn,
-            step: projected.data.step,
+            turn: projected.turn,
+            step: projected.step,
             key: 'assistant-step',
-            value: projected.data,
+            value: projected,
         };
     },
     buildViewNode: (context) => {
@@ -291,8 +278,8 @@ export const assistantDefinition = {
         const visible = settled === undefined ? state.visibleBlocks > 0 : hasVisibleContent(data.blocks);
         if (settled === undefined && !visible && current == null)
             return null;
-        const anchorSeq = data.presentationSeq;
-        return chatNode(context, 'assistant-step', anchorSeq, data, {
+        // A successful message retains its live anchor alongside pending Tool calls.
+        return chatNode(context, 'assistant-step', data.presentationSeq, data, {
             visibility: settled?.interrupted === true || visible ? 'visible' : 'hidden',
         });
     },
@@ -302,5 +289,14 @@ export const assistantDefinition = {
  * @param ctx - owning UI Conversation context.
  */
 export function registerAssistantConversationNode(ctx) {
-    ctx.uiConversation.events.register(assistantDefinition);
+    const match = assistantDefinition.match.bind(assistantDefinition);
+    ctx.uiConversation.events.register({
+        ...assistantDefinition,
+        match: {
+            'step/start': match,
+            'assistant/live-chunk': match,
+            'assistant/message': match,
+            'llm/retry': match,
+        },
+    });
 }

@@ -3,7 +3,7 @@ import type {
   ConversationLocation, ConversationNodeContext, ConversationNodeDefinition, TurnLocation,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
-import type { StreamChunk } from 'dsh-nexttavern-native-llm'
+import type { StreamChunk } from 'dsh-nexttavern-native-llm/types'
 import type {} from '@deepseek-ai/dsh-tool-registry-ptc/client'
 import { hasAssistantReplyContent } from '../contract/assistant-content.ts'
 import type { AssistantChatData, ChatNode, FinalAssistantChatData } from '../contract/chat-nodes.ts'
@@ -12,7 +12,7 @@ import {
 } from '../contract/turn-process.ts'
 import { CHAT_SYNTHETIC_SEQ_OFFSETS, chatNode } from './common.ts'
 import { toAssistantBlocks } from './event-projection.ts'
-import {roleplayPhase, roleplayStory, type RoleplayPhase} from './roleplay-story.ts'
+import { roleplayPhase, roleplayStory, type RoleplayPhase } from './roleplay-story.ts'
 
 declare module '../contract/chat-nodes.ts' {
   interface ChatNodeDataMap {
@@ -29,8 +29,8 @@ declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
 }
 
 interface TurnProcessState {
-  readonly roleplayPhase?: RoleplayPhase
   readonly turn: number
+  readonly roleplayPhase?: RoleplayPhase
   readonly assistantStartByStep: ReadonlyMap<number, number>
   readonly messageCountByStep: ReadonlyMap<number, number>
   readonly otherStartSeq?: number
@@ -90,6 +90,46 @@ function processEvidence(event: ConversationEvent): ProcessEvidence | undefined 
   return undefined
 }
 
+/** Turn of one Step that recorded durable process evidence. */
+export interface ProcessEvidenceState {
+  readonly turn: number
+}
+
+function durableEvidenceStep(event: ConversationEvent): { readonly turn: number; readonly step: number } | undefined {
+  if (processEvidence(event) === undefined) return undefined
+  switch (event.type) {
+    case 'assistant/message':
+    case 'tool/call':
+    case 'tool/result':
+    case 'llm/retry':
+      return { turn: event.data.turn, step: event.data.step }
+    default:
+      return undefined
+  }
+}
+
+/**
+ * State-only record of each Step whose durable events include process evidence, keyed by Turn and Step.
+ * An input follows its Turn's process control exactly when its Turn recorded evidence before it, so an
+ * input reads the nearest earlier record through `reader.previous`. A Step's evidence is logged before
+ * a later Step admits input, so the record a later input reads no longer changes; transient live chunks
+ * are not needed because a Step's durable settlement precedes the next Step's input.
+ */
+export const processEvidenceDefinition: ConversationNodeDefinition<ProcessEvidenceState> = {
+  kind: 'process-evidence',
+  match: (event) => {
+    const coordinates = durableEvidenceStep(event)
+    return coordinates === undefined ? null : { id: `${coordinates.turn}:${coordinates.step}`, role: 'start' }
+  },
+  start: (_context, match) => {
+    const coordinates = durableEvidenceStep(match.event)
+    if (coordinates === undefined) throw new Error('process-evidence start requires durable process evidence')
+    return { turn: coordinates.turn }
+  },
+  update: context => context.state,
+  publication: () => 'none',
+}
+
 function turnLocation(context: ConversationNodeContext<TurnProcessState>): TurnLocation | undefined {
   const location: ConversationLocation | undefined = context.start?.location ?? context.matches.at(-1)?.location
   return location?.kind === 'turn' || location?.kind === 'step' ? location.turn : undefined
@@ -116,8 +156,7 @@ function isFinalAssistant(
   return data?.finalNode !== undefined
 }
 
-function latestAnswer(turn: TurnLocation, state: TurnProcessState): Readonly<FinalAssistantChatData> | null {
-  if (state.roleplayPhase !== undefined) return roleplayStory(turn, state.roleplayPhase)
+function latestAnswer(turn: TurnLocation): Readonly<FinalAssistantChatData> | null {
   const latestStep = turn.steps.at(-1)
   const data: Readonly<AssistantChatData> | undefined = latestStep?.data.get('assistant-step')
   if (!isFinalAssistant(data) || !hasAssistantReplyContent(data.blocks)) return null
@@ -127,9 +166,10 @@ function latestAnswer(turn: TurnLocation, state: TurnProcessState): Readonly<Fin
 function processSpec(state: TurnProcessState, turn: TurnLocation): TurnProcessSpec | null {
   const controlAnchorSeq = state.controlAnchorSeq ?? turn.start?.seq
   if (controlAnchorSeq === undefined) return null
-  const answer = latestAnswer(turn, state)
-  const maintenanceStartSeq = roleplayStory(turn, state.roleplayPhase) === null
-    ? null : state.roleplayPhase!.markerSeq
+  const phase = state.roleplayPhase
+  const answer = phase === undefined ? latestAnswer(turn) : roleplayStory(turn, phase)
+  const maintenanceStartSeq = answer === null ? null : phase?.markerSeq ?? null
+  const answerIdentity = phase === undefined ? {} : { roleplayAnswer: true as const }
   const counts = {
     messageCount: answer === null
       ? state.messageCount
@@ -139,7 +179,6 @@ function processSpec(state: TurnProcessState, turn: TurnLocation): TurnProcessSp
     toolCallCount: state.toolCallCount,
     subagentCount: state.subagentCount,
   }
-  const answerIdentity = state.roleplayPhase === undefined ? {} : {roleplayAnswer: true as const}
   if (answer === null) {
     return {
       turn: turn.turn,
@@ -180,7 +219,7 @@ function processSpec(state: TurnProcessState, turn: TurnLocation): TurnProcessSp
 function updateProcessState(state: TurnProcessState, event: ConversationEvent): TurnProcessState {
   let current = state
   const phase = roleplayPhase(event)
-  if (phase?.turn === state.turn && current.roleplayPhase === undefined) current = {...current, roleplayPhase: phase}
+  if (phase?.turn === state.turn && state.roleplayPhase === undefined) current = { ...current, roleplayPhase: phase }
   if (event.type === 'assistant/message'
     && event.surfaceOp === 'append'
     && hasAssistantReplyContent(toAssistantBlocks(event.data.message.content))) {
@@ -310,14 +349,40 @@ export const turnProcessDefinition: ConversationNodeDefinition<TurnProcessState>
       'turn-process',
       data.controlAnchorSeq + CHAT_SYNTHETIC_SEQ_OFFSETS.processControl,
       data,
+      { groupTree: 'turn' },
     )
   },
 }
 
 /**
- * Register the Turn-scoped process disclosure projection.
+ * Register the Turn-scoped process disclosure projection and its per-Step evidence record.
  * @param ctx - owning UI Conversation context.
  */
 export function registerTurnProcess(ctx: Context): void {
-  ctx.uiConversation.events.register(turnProcessDefinition)
+  const match = turnProcessDefinition.match.bind(turnProcessDefinition)
+  ctx.uiConversation.events.register({
+    ...turnProcessDefinition,
+    match: {
+      'turn/start': match,
+      'user/message': match,
+      'assistant/live-chunk': match,
+      'assistant/message': match,
+      'tool/call': match,
+      'tool/result': match,
+      'llm/retry': match,
+      'step/start': match,
+      'step/end': match,
+      'turn/end': match,
+    },
+  })
+  const evidence = processEvidenceDefinition.match.bind(processEvidenceDefinition)
+  ctx.uiConversation.events.register({
+    ...processEvidenceDefinition,
+    match: {
+      'assistant/message': evidence,
+      'tool/call': evidence,
+      'tool/result': evidence,
+      'llm/retry': evidence,
+    },
+  })
 }

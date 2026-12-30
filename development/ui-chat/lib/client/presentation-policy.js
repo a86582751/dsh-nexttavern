@@ -1,9 +1,7 @@
 // Generated from runtime/alpha3/compat/ui-chat/src/client/presentation-policy.ts; edit the TypeScript source.
-/**
- * Runtime vocabulary derived from the persisted work-details mode. Renderers
- * and seats select single fields of this policy; none of them compares the
- * mode enum, so adding a mode changes only the table below.
- */
+/** Chat presentation derived from Host-backed detail, collapse timing, and folded replies. */
+import { DEFAULT_FOLDED_REPLIES } from "../chat-settings.js";
+export { COLLAPSE_TIMINGS, FOLDED_REPLIES } from "../chat-settings.js";
 const POLICIES = {
     compact: {
         mode: 'compact',
@@ -38,24 +36,43 @@ const POLICIES = {
         programCallsOpen: true,
     },
 };
+function withTiming(collapseTiming, foldedReplies) {
+    return {
+        compact: { ...POLICIES.compact, collapseTiming, foldedReplies },
+        standard: { ...POLICIES.standard, collapseTiming, foldedReplies },
+        detailed: { ...POLICIES.detailed, collapseTiming, foldedReplies },
+        verbose: { ...POLICIES.verbose, collapseTiming, foldedReplies },
+    };
+}
+const TIMING_POLICIES = {
+    completion: { all: withTiming('completion', 'all'), final: withTiming('completion', 'final') },
+    'next-input': { all: withTiming('next-input', 'all'), final: withTiming('next-input', 'final') },
+};
 /**
- * Resolve the policy constant for one mode. The same mode always yields the
- * same object, so selectors over a policy see stable identities.
+ * Resolve a stable policy for one detail mode, collapse timing, and folded-reply choice.
  * @param mode - persisted work-details mode.
- * @returns the mode's presentation policy.
+ * @param collapseTiming - persisted timing; defaults to immediate completion folding.
+ * @param foldedReplies - persisted folded-reply choice; defaults to keeping every reply visible.
+ * @returns the same policy object for the same choices.
  */
-export function presentationPolicyFor(mode) {
-    return POLICIES[mode];
+export function presentationPolicyFor(mode, collapseTiming = 'completion', foldedReplies = DEFAULT_FOLDED_REPLIES) {
+    return TIMING_POLICIES[collapseTiming][foldedReplies][mode];
 }
 /**
- * Derive a policy observable from the mode observable without a subscription of
- * its own: reads are a table lookup and change notifications are the mode's.
+ * Combine Host-backed detail, persisted timing, and folded replies without owning subscriptions.
  * @param mode - live work-details mode.
- * @returns observable policy that changes exactly when the mode changes.
+ * @param collapseTiming - live Host-backed collapse timing.
+ * @param foldedReplies - live Host-backed folded-reply choice.
+ * @returns observable policy whose subscriptions follow all three preferences.
  */
-export function derivePresentationPolicy(mode) {
+export function derivePresentationPolicy(mode, collapseTiming, foldedReplies) {
     return {
-        getSnapshot: () => POLICIES[mode.getSnapshot()],
-        subscribe: listener => mode.subscribe(listener),
+        getSnapshot: () => presentationPolicyFor(mode.getSnapshot(), collapseTiming.getSnapshot(), foldedReplies.getSnapshot()),
+        subscribe: (listener) => {
+            const unsubscribeMode = mode.subscribe(listener);
+            const unsubscribeTiming = collapseTiming.subscribe(listener);
+            const unsubscribeReplies = foldedReplies.subscribe(listener);
+            return () => { unsubscribeMode(); unsubscribeTiming(); unsubscribeReplies(); };
+        },
     };
 }

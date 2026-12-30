@@ -13,108 +13,108 @@
   align-items: flex-end;
   gap: 8px;
   min-width: 0;
-  /* The figma 525px cap held as a share of the width axis (525/748 ≈ 0.702):
-     resolves to the original 525px on the default column and widens with a
-     dragged or adaptive column. The 748px fallback covers mounts outside the
-     conversation column, where the axis variable is absent. */
-  max-width: min(calc(var(--dsh-chat-content-width, 748px) * 0.702), 82%);
+  /* The figma 525px cap held as a share of the content width (525/748 ≈
+     0.702), which ui-conversation publishes as --dsh-chat-bubble-max-width: it
+     widens with a dragged or adaptive column. The fallback covers mounts
+     outside a Conversation. */
+  max-width: min(var(--dsh-chat-bubble-max-width, calc(748px * 0.702)), 82%);
 }
-.bubble {
-  /* Figma's 525px cap held as a share of the width axis (525/748 ≈ 0.702) so
-     the bubble widens with a user-dragged or adaptive column; percentage
-     keeps narrow windows sane. */
-  max-width: 100%;
-  background: var(--dsw-specific-bubble);
-  border-radius: var(--dsw-radius-xl);
-  /* 42px single-line bubble at the default size: 22 line + 10 vertical
-     padding each side; the Settings font-size preference moves size and line
-     height together through the body-published axis. */
-  padding: 10px 16px;
-  font-size: var(--dsh-content-font-size, 14px);
-  line-height: calc(22px + var(--dsh-content-font-delta, 0px));
-  color: var(--dsw-alias-label-primary);
-  /* The projected user text is inline runs; the bubble owns wrapping so a
-     decorated single-line message stays one line. */
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
 .referenceSummary {
   color: var(--dsw-alias-label-tertiary);
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(18px + var(--dsh-content-font-delta-secondary, 0px));
+  -webkit-user-select: none;
+  user-select: none;
 }
 .contextRow {
   padding: 2px 0;
 }
 
-/* Compaction marker: one dim 24px row with a context icon at rest and a
-   hover/focus disclosure for the summary body. Dimmed title (not
-   label-primary) — the row is a boundary notice, not conversation content. */
+/* Inherited-history divider: a hairline split by a centered caption. The
+   bottom padding approaches the inter-turn space above it, so the divider
+   does not read as the next message's header. */
+.inheritedHistoryRow {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 0 20px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.inheritedHistoryLine {
+  flex: 1 1 0;
+  min-width: 16px;
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+/* Glyph and label share one caption and its tertiary ink. The 6px gap matches
+   a flow row's glyph-to-label gap; without the flow row's 16px leading box the
+   label starts 20px in rather than 22px. */
+.inheritedHistoryCaption {
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* The 14px flow-row glyph edge shared with DisclosureRow's leading icon: the
+   CSS edge overrides the svg's own width/height so the glyph follows the font
+   delta. */
+.inheritedHistoryIcon {
+  flex: none;
+  width: calc(14px + var(--dsh-content-font-delta, 0px));
+  height: calc(14px + var(--dsh-content-font-delta, 0px));
+}
+
+.inheritedHistoryLabel {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Compaction marker: one 24px row with a context icon at rest and a
+   hover/focus chevron for opening the checkpoint in the right Sidebar. */
 .compactionRow {
-  /* The toggle's line, and the band a pinned toggle occupies. The button's
-     height and the offset that holds a summary's code banner below that band
-     are the same measurement, so both read it from here. */
-  --dsh-compaction-header-height: calc(24px + var(--dsh-content-font-delta, 0px));
   padding: 2px 0;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .compactionButton {
   display: flex;
   align-items: center;
   width: 100%;
-  height: var(--dsh-compaction-header-height);
+  height: calc(24px + var(--dsh-content-font-delta, 0px));
   min-width: 0;
   padding: 0;
   border: none;
   border-radius: var(--dsw-radius-sm);
   background: none;
-  color: inherit;
+  color: var(--dsw-alias-label-tertiary);
+  transition: color 100ms ease;
   font: inherit;
   text-align: left;
-}
-
-/* The summary body flows uncapped with the page, so a long checkpoint summary
-   carries this toggle off the top of the viewport. Pin it to the conversation
-   scroll container's top while the row is open (the body is a sibling rendered
-   only when expanded); the base background masks the prose scrolling under it.
-   The square corners apply for as long as the row is open, pinned or not: the
-   fill is what masks the prose, and rounded corners would leave that prose visible
-   in the corners. z-index outranks the markdown code block's own sticky banner
-   (z-index 6 in CodeBlock.module.css); that banner itself stops below this
-   toggle (rule below), so a summary's fenced code block never puts a control
-   inside the toggle's band. */
-.compactionRow:has(.compactionBody) .compactionButton {
-  position: sticky;
-  top: 0;
-  z-index: 7;
-  border-radius: 0;
-  background: var(--dsw-alias-bg-base);
-}
-
-/* A fenced code block in the summary pins its banner at the scrollport top,
-   where this pinned toggle already sits, and the toggle's band covers the
-   banner's Copy control. Stop the banner below the toggle instead, on the same
-   measurement the toggle's own height uses. This rule beats CodeBlock's
-   `.bannerWrap { top: 0 }` by specificity (0,2,0 against 0,1,0), not by
-   declaration order: the two sheets load in their own packages. */
-.compactionBody :has(> [data-code-block-banner]) {
-  top: var(--dsh-compaction-header-height);
-}
-
-/* Pinned, the toggle needs an opaque hover fill: the default translucent hover
-   token below would let the scrolling prose show through the moment the pointer
-   lands on the toggle to collapse it. */
-.compactionRow:has(.compactionBody) .compactionButton:hover {
-  background: var(--dsw-alias-interactive-bg-hover-solid);
 }
 
 .compactionButton:not(:disabled) {
   cursor: pointer;
 }
 
-.compactionButton:not(:disabled):hover {
-  background: var(--dsw-alias-interactive-bg-hover);
+@media (hover: hover) {
+  .compactionButton:hover {
+    color: var(--dsw-alias-label-secondary);
+  }
+
+  .compactionButton:not(:disabled):hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
 }
 
 .compactionLeading {
@@ -124,7 +124,7 @@
   width: calc(16px + var(--dsh-content-font-delta, 0px));
   height: calc(16px + var(--dsh-content-font-delta, 0px));
   margin-right: 6px;
-  color: var(--dsw-alias-label-secondary);
+  color: inherit;
 }
 
 /* Same glyph-scaling rule as DisclosureRow's leading: the CSS edge overrides
@@ -135,32 +135,42 @@
 }
 
 .compactionContextIcon,
-.compactionDisclosureIcon {
+.compactionOpenIcon {
   display: inline-flex;
   grid-area: 1 / 1;
   align-items: center;
   justify-content: center;
 }
 
-.compactionDisclosureIcon {
+.compactionOpenIcon {
   opacity: 0;
 }
 
-.compactionButton:not(:disabled):hover .compactionContextIcon,
 .compactionButton:not(:disabled):focus-visible .compactionContextIcon {
   opacity: 0;
 }
 
-.compactionButton:not(:disabled):hover .compactionDisclosureIcon,
-.compactionButton:not(:disabled):focus-visible .compactionDisclosureIcon {
+@media (hover: hover) {
+  .compactionButton:not(:disabled):hover .compactionContextIcon {
+    opacity: 0;
+  }
+}
+
+.compactionButton:not(:disabled):focus-visible .compactionOpenIcon {
   opacity: 1;
+}
+
+@media (hover: hover) {
+  .compactionButton:not(:disabled):hover .compactionOpenIcon {
+    opacity: 1;
+  }
 }
 
 .compactionTitle {
   flex: none;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
-  color: var(--dsw-alias-label-primary-dimmed);
+  color: inherit;
 }
 
 .compactionSep {
@@ -176,94 +186,72 @@
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
-  color: var(--dsw-alias-label-tertiary);
+  color: inherit;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.compactionBody {
-  /* Indent under the title, which starts at leading (16 + delta) + gap 6. */
-  padding: 4px 0 4px calc(22px + var(--dsh-content-font-delta, 0px));
-  color: var(--dsw-alias-label-tertiary);
+@media (prefers-reduced-motion: reduce) {
+  .compactionButton {
+    transition: none;
+  }
+}
+
+/* The retry row matches its neighbours: step rows (secondary size) when the
+   Turn shows its step runs flat, and group headers (body size) when it shows
+   them grouped. It keeps the 24px line, but its status wraps in a narrow column
+   instead of clipping: the row grows from its single-line height and the glyph
+   stays on the first line. */
+[data-disclosure-row].retryRow {
+  height: auto;
+  min-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  align-items: flex-start;
+}
+
+[data-disclosure-row] .retryLeading {
+  margin-top: 4px;
+}
+
+[data-disclosure-row] .retryTitle {
+  flex: 0 1 auto;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Title (attempt/maximum) · countdown, with the tool-row separator dot and summary type. */
+.retrySeparator {
+  flex: none;
+  align-self: center;
+  width: 2px;
+  height: 2px;
+  margin: 0 8px;
+  border-radius: 1px;
+  background: var(--dsw-alias-label-caption);
+}
+
+.retryProgress {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
 }
 
-.retryRow {
-  color: var(--dsw-alias-label-tertiary);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+.retryBesideGroups [data-disclosure-row] .retryTitle,
+.retryBesideGroups .retryProgress {
+  font-size: var(--dsh-content-font-size, 14px);
 }
 
-.retrySummary {
-  display: inline-flex;
-  align-items: center;
-  width: fit-content;
-  padding: 2px 0;
-  gap: 7px;
-  border-radius: var(--dsw-radius-sm);
-  color: inherit;
-  cursor: pointer;
-  list-style: none;
-  user-select: none;
-}
-
-.retrySummary::-webkit-details-marker {
-  display: none;
-}
-
-.retrySummary::after {
-  width: 6px;
-  height: 6px;
-  border-right: 1.5px solid currentcolor;
-  border-bottom: 1.5px solid currentcolor;
-  content: '';
-  opacity: 0.8;
-  transform: rotate(-45deg);
-  transition: transform 120ms ease;
-}
-
-.retrySummary:hover {
-  color: var(--dsw-alias-label-secondary);
-}
-
-.retrySummary:focus-visible {
-  outline: 1.5px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  outline-offset: 2px;
-}
-
-.retryText {
-  color: inherit;
-}
-
-.retryRow[data-active] .retryText {
-  background:
-    linear-gradient(
-      90deg,
-      var(--dsw-alias-label-tertiary) 0%,
-      var(--dsw-alias-label-tertiary) 40%,
-      var(--dsw-alias-label-secondary) 50%,
-      var(--dsw-alias-label-tertiary) 60%,
-      var(--dsw-alias-label-tertiary) 100%
-    );
-  background-position: 100% 50%;
-  background-size: 200% 100%;
-  background-clip: text;
-  color: transparent;
-  animation: retry-shimmer 1.6s ease-in-out infinite;
-}
-
-.retryRow[open] .retrySummary::after {
-  transform: rotate(45deg);
-}
-
+/* Retry delay and failure under the expanded retry row, aligned with its title text. */
 .retryDetails {
   display: grid;
   gap: 2px;
-  margin-top: 3px;
-  padding-left: 14px;
+  margin-top: 2px;
+  padding-left: calc(22px + var(--dsh-content-font-delta, 0px));
+  color: var(--dsw-alias-label-tertiary);
   overflow-wrap: anywhere;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(18px + var(--dsh-content-font-delta-secondary, 0px));
@@ -296,6 +284,8 @@
   margin-right: 6px;
   color: var(--dsw-alias-state-error-primary);
   font-weight: 600;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .turnErrorMessage {
@@ -311,24 +301,8 @@
   margin-right: 6px;
   color: var(--dsw-alias-state-warn-primary);
   font-weight: 600;
-}
-
-@keyframes retry-shimmer {
-  from {
-    background-position: 100% 50%;
-  }
-
-  to {
-    background-position: 0 50%;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .retryRow[data-active] .retryText {
-    background: none;
-    color: inherit;
-    animation: none;
-  }
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .attachmentRow {
@@ -337,6 +311,8 @@
   justify-content: flex-end;
   max-width: 100%;
   gap: 8px;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .fileCard {
@@ -347,8 +323,8 @@
   width: 240px;
   min-height: 64px;
   padding: 8px 12px;
-  border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12));
-  border-radius: var(--dsw-radius-xl);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
   background: var(--dsw-specific-input-major, transparent);
   box-sizing: border-box;
 }
@@ -380,7 +356,7 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  color: var(--dsw-alias-label-tertiary, rgba(0, 0, 0, 0.45));
+  color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
   line-height: 15px;
 }

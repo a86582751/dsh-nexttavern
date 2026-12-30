@@ -1,6 +1,7 @@
 // Generated from runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/turn-process-presentation.ts; edit the TypeScript source.
 import { isVisibleChatNode } from "../contract/chat-visibility.js";
-import { turnProcessMember } from "../contract/turn-process.js";
+import { isAtOrOutside } from "../contract/group-tree.js";
+import { isTurnMaintenance, turnProcessMember } from "../contract/turn-process.js";
 function nodeTurn(node) {
     const location = node?.location;
     return location?.kind === 'turn' || location?.kind === 'step' ? location.turn.turn : undefined;
@@ -12,8 +13,8 @@ function samePresentation(left, right) {
         && left.turnStarted === right.turnStarted
         && left.turnClosed === right.turnClosed
         && left.hasExternalProcess === right.hasExternalProcess
-        && left.hasInterleavedInput === right.hasInterleavedInput
-        && left.compactAnswer === right.compactAnswer);
+        && left.hasNonReplyProcess === right.hasNonReplyProcess
+        && left.hasInterleavedInput === right.hasInterleavedInput);
 }
 function derivePresentation(turn, locations, nodes) {
     const keys = locations.getTurn(turn);
@@ -29,28 +30,31 @@ function derivePresentation(turn, locations, nodes) {
     let openingHumanAnchor;
     for (const key of keys) {
         const node = nodes.get(key);
-        if ((node?.kind === 'user' || node?.kind === 'steering' || node?.kind === 'turn-trigger')
+        if (node !== undefined && isAtOrOutside(node, 'input')
             && (spec.controlAnchorSeq === location.turn.start?.seq || node.anchorSeq < spec.controlAnchorSeq)) {
             openingHumanAnchor = Math.max(openingHumanAnchor ?? node.anchorSeq, node.anchorSeq);
         }
     }
     let hasExternalProcess = false;
+    let hasNonReplyProcess = false;
     let hasInterleavedInput = false;
-    let compactAnswer = true;
     for (const key of keys) {
         const node = nodes.get(key);
         if (node === undefined || !isVisibleChatNode(node) || node.kind === 'turn-process')
             continue;
-        if ((node.kind === 'user' || node.kind === 'steering' || node.kind === 'turn-trigger')
+        if (isAtOrOutside(node, 'input')
             && (openingHumanAnchor === undefined || node.anchorSeq > openingHumanAnchor)) {
             hasInterleavedInput = true;
-            if (spec.answerAnchorSeq === null || node.anchorSeq < spec.answerAnchorSeq)
-                compactAnswer = false;
         }
         if (!turnProcessMember(node, spec))
             continue;
         if (node.kind !== 'assistant-step' || spec.answerStep === null || node.data.step !== spec.answerStep) {
             hasExternalProcess = true;
+            // When every reply stays visible, another Step's reply folds only its reasoning.
+            if (isTurnMaintenance(node, spec) || node.kind !== 'assistant-step'
+                || node.data.blocks.some(block => block.kind === 'reasoning' && block.text.trim() !== '')) {
+                hasNonReplyProcess = true;
+            }
         }
     }
     return {
@@ -59,8 +63,8 @@ function derivePresentation(turn, locations, nodes) {
         turnStarted: location.turn.start !== undefined,
         turnClosed: location.turn.status === 'closed',
         hasExternalProcess,
+        hasNonReplyProcess,
         hasInterleavedInput,
-        compactAnswer,
     };
 }
 /** Mutable projection of cross-Node process layout facts by Turn. */

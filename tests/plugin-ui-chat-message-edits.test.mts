@@ -1,4 +1,4 @@
-/** Real alpha7 assembler and owned Chat builders; no Harness, DOM or model calls. */
+/** Locked host assembler and owned Chat builders; no Harness, DOM or model calls. */
 import assert from 'node:assert/strict'
 import {after, test} from 'node:test'
 import {createRequire} from 'node:module'
@@ -109,7 +109,7 @@ test('native programmatic opening assembles the chat and turn tail without bille
   assert.equal(get(snapshot,'turn-tail').data.tokenUsage,undefined)
 })
 
-test('native cold assembly applies required edits to chat, tail, navigation and legacy without rewriting billing', () => {
+test('native cold assembly applies required edits to chat, tail and navigation without rewriting billing', () => {
   const {journal,usage} = fixture()
   const original = JSON.stringify(journal)
   const a = engine()
@@ -126,7 +126,6 @@ test('native cold assembly applies required edits to chat, tail, navigation and 
   assert.equal(get(s,'turn-tail').data.closing.blocks.find((b: any) => b.kind === 'text').text,'new answer')
   assert.equal(s.navigation.items()[0].response,'new answer')
   assert.equal(s.navigation.items()[0].prompt,'new prompt')
-  assert.equal(s.legacy.nodes.find((n: any) => n.kind === 'assistant').blocks.find((b: any) => b.kind === 'text').text,'new answer')
   assert.equal(s.nodes.values().some((n: any) => n.kind === 'message-edit'),false)
   assert.equal(JSON.stringify(journal),original)
 })
@@ -232,7 +231,10 @@ test('native phase evidence keeps story and maintenance separate through cold, l
   assert.equal(rail.mergeTurnRailItems(runningPartial.navigation.items(),outline)[0].response,'')
   partial.append(records(later.slice(-1))[0]);partial.flush()
   const closedPartial = partial.snapshot('chat')
-  assert.equal(get(closedPartial,'turn-tail').data.closing,null,'missing original never becomes maintenance prose')
+  const partialTail = get(closedPartial,'turn-tail')
+  assert.equal(partialTail.location.turn.turn,1,'the footer keeps its Turn when the window begins with a phase marker')
+  assert.equal(partialTail.data.closing,null,'missing original never becomes maintenance prose')
+  assert.equal(partialTail.data.branchUnavailable,true,'branching is disabled until the Story is loaded')
   assert.equal(closedPartial.navigation.items()[0].response,'')
   assert.equal(rail.mergeTurnRailItems(closedPartial.navigation.items(),outline)[0].response,'',
     'the known empty Story preview cannot borrow the outline maintenance response')

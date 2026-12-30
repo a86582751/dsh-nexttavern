@@ -1,6 +1,12 @@
 // Generated from runtime/alpha3/compat/ui-chat/src/client/chat/ContextBody.tsx; edit the TypeScript source.
 import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
-import { JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives';
+// Expanded bodies for the context disclosure, one per durable context form.
+// The producer declares the form; this module only chooses a presentation for
+// it. Every form falls back to OpaqueBody, which is the documented default for
+// an absent, unknown, or malformed form — a resumed or foreign log must render
+// even when this UI version has never seen its producer.
+import { useCallback } from 'react';
+import { JsonBlock } from '@deepseek-ai/dsh-client-ui-primitives/client';
 import css from './ContextBody.module.css';
 /** Model-facing text stays bounded at the disclosure, not at the producer. */
 const MAX_CHARS = 20_000;
@@ -84,7 +90,8 @@ function SourceFields({ source, formRendered, t }) {
  * @returns One generic JSON block per unknown entry.
  */
 function UnknownBlocks({ blocks, t }) {
-    return (_jsx(_Fragment, { children: blocks.map((block, index) => (_jsx(JsonBlock, { label: t('message.unknownBlock'), payload: block, truncatedLabel: total => t('json.truncated', { total }) }, index))) }));
+    const truncatedLabel = useCallback((total) => t('json.truncated', { total }), [t]);
+    return (_jsx(_Fragment, { children: blocks.map((block, index) => (_jsx(JsonBlock, { label: t('message.unknownBlock'), payload: block, truncatedLabel: truncatedLabel }, index))) }));
 }
 /**
  * The model-facing content of one context, shared by every form that shows it:
@@ -94,9 +101,10 @@ function UnknownBlocks({ blocks, t }) {
  * @returns The content blocks as the model received them.
  */
 function ModelFacingContent({ content, t }) {
+    const truncatedLabel = useCallback((total) => t('json.truncated', { total }), [t]);
     return (_jsx(_Fragment, { children: contentRuns(content).map((run, index) => ('text' in run
             ? run.text !== '' && (_jsx("pre", { className: css.text, "data-context-text": true, children: boundedText(run.text, t) }, index))
-            : (_jsx(JsonBlock, { label: t('message.unknownBlock'), payload: run.block, truncatedLabel: total => t('json.truncated', { total }) }, index)))) }));
+            : (_jsx(JsonBlock, { label: t('message.unknownBlock'), payload: run.block, truncatedLabel: truncatedLabel }, index)))) }));
 }
 /**
  * Default presentation: the model-facing text as text, with its real line
@@ -266,6 +274,15 @@ export function SnapshotBody({ content, source, t }) {
     if (sections === null)
         return _jsx(OpaqueBody, { content: content, source: source, t: t });
     return (_jsxs(_Fragment, { children: [_jsx("p", { className: css.catalogNotice, "data-context-snapshot-supersedes": true, children: t('message.context.snapshot.supersedes') }), _jsx("dl", { className: css.sections, "data-context-sections": true, children: sections.map((section, index) => (_jsxs("div", { className: css.section, children: [_jsx("dt", { className: css.sectionName, children: section.name }), _jsx("dd", { className: css.sectionText, children: boundedText(section.text, t) })] }, index))) })] }));
+}
+/**
+ * One incremental system message split by the sources it names, in the order the model read them:
+ * what each source did, the notices attached to it, then the text the message carries for it.
+ * @param props - Section-attributed reading of the message and the locale seat.
+ * @returns The system update body.
+ */
+export function SystemSectionsBody({ message, t }) {
+    return (_jsxs(_Fragment, { children: [message.reset && (_jsx("p", { className: css.catalogNotice, "data-system-reset": true, children: t('message.systemPromptReset') })), message.notices.map((notice, index) => (_jsx("p", { className: css.catalogNotice, "data-system-notice": true, children: boundedText(notice, t) }, index))), _jsx("dl", { className: css.sections, "data-system-sections": true, children: message.changes.map(change => (_jsxs("div", { className: css.section, "data-system-section": change.change, children: [_jsx("dt", { className: css.sectionName, children: t(`message.systemSection.${change.change}`, { name: change.name }) }), change.notices.map((notice, index) => (_jsx("dd", { className: css.sectionNotice, "data-system-notice": true, children: boundedText(notice, t) }, index))), change.text !== '' && _jsx("dd", { className: css.sectionText, children: boundedText(change.text, t) })] }, change.name))) })] }));
 }
 /**
  * `notice` form: what just happened, with the model-facing text beneath it.

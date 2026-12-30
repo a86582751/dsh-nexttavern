@@ -5,6 +5,18 @@ import z from '@deepseek-ai/schemastery';
 export const CHAT_SETTINGS_NAMESPACE = 'ui-chat';
 /** Field carrying the work-details presentation mode. */
 export const TRANSCRIPT_VIEW_FIELD = 'transcriptView';
+/** Field carrying the independent work-details collapse timing. */
+export const COLLAPSE_TIMING_FIELD = 'collapseTiming';
+/** Available points when a completed Turn returns to its historical presentation. */
+export const COLLAPSE_TIMINGS = ['completion', 'next-input'];
+/** Preserve completion-time folding when no timing preference is saved. */
+export const DEFAULT_COLLAPSE_TIMING = 'completion';
+/** Field carrying which Assistant replies stay visible in a folded Turn. */
+export const FOLDED_REPLIES_FIELD = 'foldedReplies';
+/** Assistant replies kept visible while a completed Turn folds its process: every reply, or only the final answer. */
+export const FOLDED_REPLIES = ['all', 'final'];
+/** Keep every Assistant reply visible when no folded-reply preference is saved. */
+export const DEFAULT_FOLDED_REPLIES = 'all';
 /** Work-details presentation modes a user can choose. */
 export const TRANSCRIPT_VIEW_MODES = ['compact', 'standard', 'detailed', 'verbose'];
 /**
@@ -18,8 +30,8 @@ export const LEGACY_EXPANDED_TRANSCRIPT_VIEW_MODE = 'expanded';
 const TRANSCRIPT_VIEW_SETTING_VALUES = [
     ...TRANSCRIPT_VIEW_MODES, LEGACY_TRANSCRIPT_VIEW_MODE, LEGACY_EXPANDED_TRANSCRIPT_VIEW_MODE,
 ];
-/** Standard process summaries for users without an explicit preference. */
-export const DEFAULT_TRANSCRIPT_VIEW_MODE = 'standard';
+/** Default work details for non-Desktop Web clients. */
+export const DEFAULT_TRANSCRIPT_VIEW_MODE = 'detailed';
 /** Performance and usage detail levels accepted by user settings. */
 export const PERFORMANCE_USAGE_MODES = ['compact', 'detailed'];
 /** Preserve detailed accounting for users without an explicit preference. */
@@ -28,10 +40,12 @@ export const DEFAULT_PERFORMANCE_USAGE = 'detailed';
 export const DEFAULT_LINK_OPENING = 'sidebar';
 /** Durable Chat schema; also the wire envelope the browser scope validates against. */
 export const ChatSettingsFields = {
+    [COLLAPSE_TIMING_FIELD]: z.union([...COLLAPSE_TIMINGS]).default(DEFAULT_COLLAPSE_TIMING),
+    [FOLDED_REPLIES_FIELD]: z.union([...FOLDED_REPLIES]).default(DEFAULT_FOLDED_REPLIES),
     linkOpening: z.union(['sidebar', 'new-tab']).default(DEFAULT_LINK_OPENING),
     performanceUsage: z.union([...PERFORMANCE_USAGE_MODES]).default(DEFAULT_PERFORMANCE_USAGE),
-    // Missing and unrecognized modes both use Standard.
-    [TRANSCRIPT_VIEW_FIELD]: z.union([...TRANSCRIPT_VIEW_SETTING_VALUES]).default(DEFAULT_TRANSCRIPT_VIEW_MODE).loose(),
+    // Missing and unrecognized modes defer to the client's default.
+    [TRANSCRIPT_VIEW_FIELD]: z.union([...TRANSCRIPT_VIEW_SETTING_VALUES]).loose(),
 };
 /** Schema for shared configuration values. */
 export const ChatSettingsSchema = z.object(ChatSettingsFields);

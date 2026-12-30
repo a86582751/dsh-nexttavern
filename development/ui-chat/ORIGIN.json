@@ -1,103 +1,134 @@
 {
   "schemaVersion": 1,
   "package": "ui-chat",
-  "upstreamCommit": "477b4f420553e8a52c2fbccc464d7561b239c443",
+  "upstreamCommit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
   "upstreamRepository": "deepseek-ai/deepseek-harness",
   "sourceRoot": "packages/client/ui-chat/src",
   "packageMetadataSource": "packages/client/ui-chat/package.json",
   "licenseSource": "LICENSE",
-  "generatedAt": "2026-09-24",
+  "generatedAt": "2026-12-30",
   "notes": [
-    "Extracted from the fixed upstream commit without reading the dirty upstream worktree.",
-    "Upstream MIT notices are retained in LICENSE.upstream; maintained modifications are GPL-3.0-only.",
-    "The owned package supplies one native dsh.client identity; root composition must register it only once.",
-    "Types use the shipped canonical TypeScript sources; JavaScript and browser bundles are generated through source-manifest.json."
+    "Rebased on the official dsh-v0.4.0-rc.2 source archive.",
+    "Upstream MIT notices remain in LICENSE.upstream; maintained modifications are GPL-3.0-only.",
+    "The owned package supplies one native dsh.client identity; root composition registers it once.",
+    "Types use the shipped TypeScript sources; JavaScript and browser bundles are generated through source-manifest.json.",
+    "Private message-edit and Roleplay story-phase projections remain in src/client/conversation-nodes/."
   ],
   "files": [
     {
       "path": "src/chat-settings.ts",
       "sourcePath": "packages/client/ui-chat/src/chat-settings.ts",
-      "originalSha256": "a4faeb70fce2d2850632fa9900076e0763d8f0c6993add2198b5331b58f6cac2"
+      "originalSha256": "60e3ccc9a1e550fa5c00d079b38f89ebd9e7f2b94a4ffc82958bba10b5903e60"
     },
     {
       "path": "src/client/apply.ts",
       "sourcePath": "packages/client/ui-chat/src/client/apply.ts",
-      "originalSha256": "8948ecd7943051f1e3680a5a487e035f90ca198cde7eb66af5737d2ecd1179a7"
+      "originalSha256": "3a5ebfc74b74ff38680e2168f5f904673de564830438ac0c6c876ac2a0caafe3"
+    },
+    {
+      "path": "src/client/assets/running-whale@2x.png",
+      "sourcePath": "packages/client/ui-chat/src/client/assets/running-whale@2x.png",
+      "originalSha256": "0fd990d118113d19af7af4480f2b55d610b103451a08be6f7bf5a146823f8bd3"
     },
     {
       "path": "src/client/chat/accessibility.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/accessibility.module.css",
-      "originalSha256": "57cfa9a890cb754cbd2cf9ade7d7379873620b7ee86cb8f11f0177065065788d"
+      "originalSha256": "ae83dc5cde12e574159d33ae9408c07faec64c12529305527a585d3fcd4dda09"
     },
     {
       "path": "src/client/chat/ApprovalCommand.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/ApprovalCommand.tsx",
-      "originalSha256": "5fe1d13f1072d5393d765ccfd8e61734ee5e75cf57949a45e14f392cc874d844"
+      "originalSha256": "8546b11450b7dc3aaa8519d2c451bd02187403d77e6814a61a94b7c31c3d775f"
     },
     {
       "path": "src/client/chat/AssistantMarkdown.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/AssistantMarkdown.module.css",
-      "originalSha256": "e10c5986e93070cf87bbd5c4a570a64a103c0d596d178ad4b8e170bbb6883908"
+      "originalSha256": "0cf666da47d30b8ef88f0cf216277b5e7263813add3879a9bd3082e7a7f1467c"
     },
     {
       "path": "src/client/chat/AssistantMarkdown.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/AssistantMarkdown.tsx",
-      "originalSha256": "ac98e943bde17e8f5e7ace6d16d0343297e7cb86da14d066eb6a856cf8363f07"
+      "originalSha256": "ad9b5dae651f46313a9e82199ee5abba8b5f6113f0114ce7a6abe81f844a6114"
     },
     {
       "path": "src/client/chat/AssistantNodeView.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/AssistantNodeView.tsx",
-      "originalSha256": "239c8fe1305ede17d3786bfdd61e7e52f3cab30ae548befe172867c52deef388"
+      "originalSha256": "bb0da4703729e8bcaffa7d06424fbd421cfe95f261c3d69c5477a7fb9daa4407"
+    },
+    {
+      "path": "src/client/chat/ChatAside.tsx",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/ChatAside.tsx",
+      "originalSha256": "591510d2f32bb4dff7c949f76d5f993b9a2294cf17a018eb9955d74ffe5dbf23"
+    },
+    {
+      "path": "src/client/chat/ChatFlow.tsx",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/ChatFlow.tsx",
+      "originalSha256": "b59efa758483b71de82be7476df0454e9c0d227a6d7a43229ddd718643b972cf"
     },
     {
       "path": "src/client/chat/ChatGroupSeat.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/ChatGroupSeat.module.css",
-      "originalSha256": "cc75419e5f33318595a798ad5929762ca039953d1e2daf6f4634620aac0fdbe6"
+      "originalSha256": "8d19b54e6bef0576a589097981f3e7f1932f468fee36207c048c309731a48f1e"
     },
     {
       "path": "src/client/chat/ChatGroupSeat.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/ChatGroupSeat.tsx",
-      "originalSha256": "ab89c1f8095a53b7a6aa46e46ac5db22cd2533a5248aa1a125d25eff612e6002"
+      "originalSha256": "21063c9f1af05bfbbcee34226ce2ab2354650f8376580fe3f296400f805c608e"
     },
     {
       "path": "src/client/chat/ChatNodeSeat.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/ChatNodeSeat.tsx",
-      "originalSha256": "e07866ad8348f0b3d7d88be05f230828500982a046acfdc0bbd1d5dd18b61d51"
+      "originalSha256": "a4d9780b198049dfc153ab7670115241c6f8cdd1b2f6bf2f3ee496255ebd73d1"
     },
     {
       "path": "src/client/chat/ChatView.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/ChatView.module.css",
-      "originalSha256": "d6f51ea3c7699f139c192ea4317c7ae5221a9ba6bb3cc621361c994bf12e736e"
+      "originalSha256": "92d4d2d153ed50e44ece78ae9c8c78a0ba9697c41909e2298bef836627fa4b5c"
     },
     {
       "path": "src/client/chat/ChatView.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/ChatView.tsx",
-      "originalSha256": "f27c88bee5687d4c61505569532352112497cf29a814ddd9ef6a3791c15ecf90"
+      "originalSha256": "cbb8ba9d275d3f398e1eea81e19577d8fa07e40314fd07e46cbfe47e47fb5dd4"
     },
     {
       "path": "src/client/chat/CommandNodeView.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/CommandNodeView.tsx",
-      "originalSha256": "d6a6139993ef23d1d85a9457e64936f5522e86a72c2581203904a812a17b6dde"
+      "originalSha256": "e961966d64bcedfa1a4d2852dfefd9a2d51d6a815755bd104fa7eacdfdb1f0c1"
+    },
+    {
+      "path": "src/client/chat/CommandStatusRow.module.css",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/CommandStatusRow.module.css",
+      "originalSha256": "b20c378e81c992132575f631bb134c52043d62b1c802b5817472cc74896312c5"
+    },
+    {
+      "path": "src/client/chat/CommandStatusRow.tsx",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/CommandStatusRow.tsx",
+      "originalSha256": "015c37f49276cb29cb4dc885d2590b9b0e49161acd4d1649b782fae9be726909"
+    },
+    {
+      "path": "src/client/chat/compaction-preview.ts",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/compaction-preview.ts",
+      "originalSha256": "8dda6dd6e4828eedf6b96a8d3a7ee6e9c0ab0cd9af1b7deef53b92cd1932a285"
     },
     {
       "path": "src/client/chat/CompactionCommandCard.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/CompactionCommandCard.tsx",
-      "originalSha256": "4dc3650ef3abfc42350868f16f90ea1d668ac534a23bab9ffff52d0845716cbd"
+      "originalSha256": "eef949bdac3ccd9c8d5c1bcb780deba990a997c611d41609c8157616193734a0"
     },
     {
       "path": "src/client/chat/CompactionItem.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/CompactionItem.tsx",
-      "originalSha256": "3e8f5a4b1392fa2d824d25e068667cbb982e3f9c11913977ff7806fb3ccc3f30"
+      "originalSha256": "c7a01fcdeb25972db013075aebb61657ed85dc3643003ab59d7e814050004f10"
     },
     {
       "path": "src/client/chat/ContextBody.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/ContextBody.module.css",
-      "originalSha256": "f15582b800ea2c8a92c7e5d09d0d38586c5e42ab7654d27f6e45167269d3dec2"
+      "originalSha256": "a51315a42a41d066de03778d5a014af316f13c7cda36043743f10a39222d0730"
     },
     {
       "path": "src/client/chat/ContextBody.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/ContextBody.tsx",
-      "originalSha256": "4f5f29eb0bee911a017f5f25647f1a8806d7ecdbe581250639d52ed57f87282d"
+      "originalSha256": "beee4fbe1a3156ccb7f728e71083828346424a93451d3a9d7c0eb207f439fbfe"
     },
     {
       "path": "src/client/chat/ContextInjectionRow.module.css",
@@ -107,57 +138,67 @@
     {
       "path": "src/client/chat/ContextInjectionRow.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/ContextInjectionRow.tsx",
-      "originalSha256": "0cb1121df57c18d158ab077ebf3ad69675b97d78137b7d53699db3dfa22f6eb1"
+      "originalSha256": "1995c33e232be8625f06cdd2635d952198c32005f1c3ccaf562f0649858ce752"
     },
     {
-      "path": "src/client/chat/GenericCommandCard.module.css",
-      "sourcePath": "packages/client/ui-chat/src/client/chat/GenericCommandCard.module.css",
-      "originalSha256": "593ca99a0e1d85915db85d7c69069c838070eba6ced984744342472f25812604"
+      "path": "src/client/chat/flow-motion.ts",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/flow-motion.ts",
+      "originalSha256": "e95c44bc895c37d2835b2de100f06c97b09d53ca73e94b6ed1d1a396e1de319c"
     },
     {
       "path": "src/client/chat/GenericCommandCard.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/GenericCommandCard.tsx",
-      "originalSha256": "c7c128854f1ee5e3a990aa287ccb98dce5242ae06abe2d7096d19bc21f31ba3b"
+      "originalSha256": "798b55d88102a42bc19113a9b8e6b169d7a24f4276299017608833a649e2e0a9"
     },
     {
       "path": "src/client/chat/message-chrome.ts",
       "sourcePath": "packages/client/ui-chat/src/client/chat/message-chrome.ts",
-      "originalSha256": "c9756738dca756da4c0fb2bb88d32d85977ccc8f014cfae9733a189828f117d7"
+      "originalSha256": "5a6c83b48f4219b4c96d558f6177b4a3135a69c17b2ef714847ca2b7fd459271"
     },
     {
       "path": "src/client/chat/MessageIconActions.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/MessageIconActions.module.css",
-      "originalSha256": "b5e3ced5112bb676345eaa7d1bf7ec291b87f56ffa87579b6ece7b6ca6c72902"
+      "originalSha256": "ef9c17146aabd400d955f9102d98fcdbd53d146df248389f8a63a5992e6f18af"
     },
     {
       "path": "src/client/chat/MessageIconActions.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/MessageIconActions.tsx",
-      "originalSha256": "57bbf290748e848503b92d8659b4197c6cc62293cd2301bbe95bec43c8626fb5"
+      "originalSha256": "21801eaa05ee752081e2a1c266f907a2021157aedbfe4a78beb6f6872d44819d"
     },
     {
       "path": "src/client/chat/MessageItem.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/MessageItem.module.css",
-      "originalSha256": "3aafbe5f99bb3556187bedf8be19c5f0cf750e0774dcdd936205a0b4f4be8202"
+      "originalSha256": "c99dbc092b1450d113da3e1b1c2b23bfd36d7e8512f0b9192a6cdbf2df7153e8"
     },
     {
       "path": "src/client/chat/MessageItem.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/MessageItem.tsx",
-      "originalSha256": "ae4f777114bfd175bc7655acdfc0a6356f3de5bf5f4c9df3b1d2d0b27073598d"
+      "originalSha256": "bff7644aa4a64bfef3087d196ded9a0bf2e51cd7dd3a89ca32fc096d57524b93"
+    },
+    {
+      "path": "src/client/chat/QuotaNoticeHost.tsx",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/QuotaNoticeHost.tsx",
+      "originalSha256": "f3c6a354b46e30479c265c50c19d6c53a9a2e67cebbf074b654aac4285e6343b"
+    },
+    {
+      "path": "src/client/chat/ReasoningContent.tsx",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/ReasoningContent.tsx",
+      "originalSha256": "bef9508d8662bf9452f2de74fb50ced6f1622ae2b85b9af5c40b36e8386018b3"
     },
     {
       "path": "src/client/chat/ReasoningRow.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/ReasoningRow.module.css",
-      "originalSha256": "9d543c8e13999780a74ca6e94472b1a1ed5abadb1271856f56614bc2308b372e"
+      "originalSha256": "5c28a61623c3bda67513c728422141921909d5227dbfb6c2e8a1a2e7e59079b1"
     },
     {
       "path": "src/client/chat/ReasoningRow.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/ReasoningRow.tsx",
-      "originalSha256": "2b4cc402fdef8435fa573d3438d8cb2052839d22555ef68389f1fc58ca746e3e"
+      "originalSha256": "a70acff24c1ded8146c6a88bce9a3c59ffcc208dec789b94cafb7a3d8d215990"
     },
     {
       "path": "src/client/chat/register-node-renderers.ts",
       "sourcePath": "packages/client/ui-chat/src/client/chat/register-node-renderers.ts",
-      "originalSha256": "641d1215b345f1d794b6c49008bac50d582fc6c4bef64fffa5d87b7fa4c94679"
+      "originalSha256": "3b1c1b598ab82b1eb0281634491923247ed927eecf58ff24aeaea94143028fdf"
     },
     {
       "path": "src/client/chat/render-entry.ts",
@@ -165,39 +206,59 @@
       "originalSha256": "6eb62854a3bc50f9088808f8b3d7d63e201db13c1de84122890e832b9a3df50a"
     },
     {
+      "path": "src/client/chat/RunningStatus.tsx",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/RunningStatus.tsx",
+      "originalSha256": "9e3faed8b6244d33ae6d6b8076a11ca05689489dbaf5616acc7bd2aca3543a4f"
+    },
+    {
+      "path": "src/client/chat/RunningWhaleTail.tsx",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/RunningWhaleTail.tsx",
+      "originalSha256": "0ddb0ab3819c0eb3b8a5ab96d8c3d5ada30771fa66d16e594faa5e552161905d"
+    },
+    {
       "path": "src/client/chat/searchable-hidden.ts",
       "sourcePath": "packages/client/ui-chat/src/client/chat/searchable-hidden.ts",
-      "originalSha256": "3892ee496505fc086f33343f9d7b40034dcc966edf3586f2c193cf5e64115055"
+      "originalSha256": "5903ec5cc2c882e2f1234636c08aa56fe18cd0f4c1a58f39b545bb9a86e4e981"
     },
     {
       "path": "src/client/chat/stat-dialog.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/stat-dialog.module.css",
-      "originalSha256": "5dd6d59fceff90b5f8ec4066f14982a161cb492532eabe538823665f9315715d"
+      "originalSha256": "0c47aed407f1cbd26c2441fc791e1b6f4a070e6d18519ef27ac74c1b9448a4ba"
     },
     {
       "path": "src/client/chat/stat-dialog.ts",
       "sourcePath": "packages/client/ui-chat/src/client/chat/stat-dialog.ts",
-      "originalSha256": "b2ed41cce24be8522dea0508ebdab109da2f1fe98f69a830a52f886304b66ada"
+      "originalSha256": "90b5e336173348de99bc295cb6dae3d2d26455f1556947c39097068813b1dad9"
     },
     {
       "path": "src/client/chat/StatsPills.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/StatsPills.module.css",
-      "originalSha256": "409248425512a70d9287d0a67d2a045b9cd025e4cefb09c908e97c0ab5edb211"
+      "originalSha256": "54c8593deae58daa06db7c3a4a5351956e6df6dbb0af7edfdfe4f113a1c6a099"
     },
     {
       "path": "src/client/chat/StatsPills.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/StatsPills.tsx",
-      "originalSha256": "7c74b7b3538e297d6f3352508f4d17a424c962dcd1bc61d13f70093e0b02667c"
+      "originalSha256": "7829c86f793d02d21a4b64b7986e7f0a036a42a6564bb58e720b6fdeb3a1de21"
     },
     {
       "path": "src/client/chat/step-process.ts",
       "sourcePath": "packages/client/ui-chat/src/client/chat/step-process.ts",
-      "originalSha256": "9a0b117d4adae19137cf2ed5e5dcfa2c3070733fe5b68a7e65626a409d3d2d36"
+      "originalSha256": "bf2b42fca95f2a2ab5dde049ad7cba17944d9e96cfd4f5f67df8855ab8cd84c2"
     },
     {
       "path": "src/client/chat/SystemPromptRow.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/SystemPromptRow.tsx",
-      "originalSha256": "25172bf4a68dcb6cdaa5164c1b54afe0f1202bc1e7860d835bc84017d3a651fb"
+      "originalSha256": "52817a1a6f988a3b4090f9ed803dbf850a3aa31d1958646fb705c30ae0c1ff53"
+    },
+    {
+      "path": "src/client/chat/text-interaction.ts",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/text-interaction.ts",
+      "originalSha256": "a35748921a91df892f61cd845c6f81a74ee3460c9fb2ec3b19375eff4bcfc563"
+    },
+    {
+      "path": "src/client/chat/text-selection.ts",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/text-selection.ts",
+      "originalSha256": "4fcb711d41f9fc2c1956aaaf25cfcb73e5608af1c93c835bacab38888597eb7a"
     },
     {
       "path": "src/client/chat/token-format.ts",
@@ -217,57 +278,57 @@
     {
       "path": "src/client/chat/turn-trigger.ts",
       "sourcePath": "packages/client/ui-chat/src/client/chat/turn-trigger.ts",
-      "originalSha256": "4ee54bdad8891c7e8a52992f3ebfa9ea2bdb87719dc791fd21731064dacb2813"
+      "originalSha256": "5aae78273b0229a72a5f9f896bbd32c69407775a4fcc348936824bd9cccf1d9a"
     },
     {
       "path": "src/client/chat/TurnNavigator.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/TurnNavigator.module.css",
-      "originalSha256": "114ad82f41d9676dfd39ee6c8f9c239fcbbe343f9555dc9fbaea4814d9b8acdc"
+      "originalSha256": "5012be96fc97fee29697c25e7161ae6ab51881ce7383d22ecb89039efb8ccd81"
     },
     {
       "path": "src/client/chat/TurnNavigator.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/TurnNavigator.tsx",
-      "originalSha256": "be03cfad53e5b0211651ba17a3d5170872139c8f3d7c086e60625f5d38a0998f"
+      "originalSha256": "59f9c75be7efd9c787ce9d34bac9804ff2781bbdbd80f01eda215a32cc8217f7"
     },
     {
       "path": "src/client/chat/TurnProcessNodeView.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/TurnProcessNodeView.module.css",
-      "originalSha256": "7c86bb575337bb661714c72c1776bcfbf81519b0d8b37f5f432c786b774d5945"
+      "originalSha256": "78d895af1b89880659f0d7e0f6fe8f3908e130ee5ff8ea2661962ff8b3cc2980"
     },
     {
       "path": "src/client/chat/TurnProcessNodeView.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/TurnProcessNodeView.tsx",
-      "originalSha256": "731a879e517c9ff28c7d833863e774745666cffe3a2fd2f9aa3fff1adcbc4a17"
+      "originalSha256": "51ed47186d088ec48d0cc2b8ddc3ce9e11fd422d50623de5a644b33b5d811db1"
     },
     {
       "path": "src/client/chat/TurnTailNodeView.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/TurnTailNodeView.module.css",
-      "originalSha256": "9a40577b0c47199b8c9f2801ad484b1947e9b53f57182b4176badf03bbbc113f"
+      "originalSha256": "5faf2b0395e49bcfcc2a71c20ec4c920ecd4cac05227636fd7657798f821ac4c"
     },
     {
       "path": "src/client/chat/TurnTailNodeView.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/TurnTailNodeView.tsx",
-      "originalSha256": "4b493845e7d28b93a2db2198e70deffcf4b290c31218923fc7c945af737b56d1"
+      "originalSha256": "d97ba4372a074606b473b0e6253a63afe3992d5c6823641915305c8d1a8abb5c"
     },
     {
       "path": "src/client/chat/TurnTriggerNodeView.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/TurnTriggerNodeView.module.css",
-      "originalSha256": "29bb7457616515327d7f23d96a1e29ad34523fa22d41e9332ce571a929aa0993"
+      "originalSha256": "edc538e28f9de4b4e3e0d8f6f70199098724b50d3ad0b37d07fe8ed480836086"
     },
     {
       "path": "src/client/chat/TurnTriggerNodeView.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/TurnTriggerNodeView.tsx",
-      "originalSha256": "acfaf0642b0620e88c6e8324d672730ae9c4e28a50d8e3e4ec5fe21a7a06975f"
+      "originalSha256": "af5b4945f655abe50816992608603ef625f37edd14907d3c7f48755b42ed0244"
     },
     {
       "path": "src/client/chat/TurnUsagePanel.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/chat/TurnUsagePanel.module.css",
-      "originalSha256": "04bf7fd6d5e3a243225d66faf731774555a0c36a393415ae4f0479528f2f7fd4"
+      "originalSha256": "4fec2bd6d9ed86bf76b4fe20f9cb54550e68d2be181065f46d5e65088eae0860"
     },
     {
       "path": "src/client/chat/TurnUsagePanel.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/chat/TurnUsagePanel.tsx",
-      "originalSha256": "50c74e7cafb5d2a3373e728f31c37a8e07271fdc888369e818551cd458cc9b1e"
+      "originalSha256": "f3f582915b423da1c379e258c6eb0e6a4e8b484d83826d2c807fcfbc9974f9f6"
     },
     {
       "path": "src/client/chat/use-calendar-day.ts",
@@ -277,22 +338,22 @@
     {
       "path": "src/client/chat/use-chat-navigation.ts",
       "sourcePath": "packages/client/ui-chat/src/client/chat/use-chat-navigation.ts",
-      "originalSha256": "46ccb074aee0453e2f7541638caf1b6fa19c1d58c4f30f949975db20a69ab3a5"
+      "originalSha256": "569dcc33fe5ee6969e40ca599ff1e499b6cc6d617b212263e30fb9708029ebb1"
     },
     {
       "path": "src/client/chat/use-chat-reading.ts",
       "sourcePath": "packages/client/ui-chat/src/client/chat/use-chat-reading.ts",
-      "originalSha256": "3b1394c43c1c73c17e1a087e40382e5445623fbea310793a2e8d2f16d3dbf41e"
+      "originalSha256": "5642ca7f3acf96d41c97418094eaf48664eab766db52905de1fb9da2f485d4b9"
     },
     {
       "path": "src/client/chat/use-chat-scroll.ts",
       "sourcePath": "packages/client/ui-chat/src/client/chat/use-chat-scroll.ts",
-      "originalSha256": "791c8344abf5969139c71a7b5b2dabb9bff402561695d82819fd834094aee24c"
+      "originalSha256": "200885756fb2816aab670fb7adf220cd5b5310bcc17c823b54bcfc8850caaea9"
     },
     {
       "path": "src/client/chat/use-chat-viewport.ts",
       "sourcePath": "packages/client/ui-chat/src/client/chat/use-chat-viewport.ts",
-      "originalSha256": "171ab98296b21398b1909a4f346f23ee7988da8bf77bcbfac26ae9ad1dad1303"
+      "originalSha256": "4e834bff7dd5261f3db8fccc6c96211095668cff9949bc1873eb585ab7e0188e"
     },
     {
       "path": "src/client/chat/use-disclosure.ts",
@@ -300,9 +361,24 @@
       "originalSha256": "2855d4d62ea556b37e53efdaac6dc0e589f2b22e81abc0f00f413bca35f1cddf"
     },
     {
+      "path": "src/client/chat/use-process-scroll.ts",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/use-process-scroll.ts",
+      "originalSha256": "d00fcb83dc80974b399d890506c877960f808cc86a72826e3bd95c1cafc04395"
+    },
+    {
+      "path": "src/client/chat/use-scroll-follow.ts",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/use-scroll-follow.ts",
+      "originalSha256": "fd0734320e326292e614991476c1ffe492a40b90e44534b47a0368528a9415f0"
+    },
+    {
       "path": "src/client/chat/use-turn-data.ts",
       "sourcePath": "packages/client/ui-chat/src/client/chat/use-turn-data.ts",
       "originalSha256": "d73a23b1310ad7933698daa2c831cacae8b009490823a36b6f6542ff4d07dfad"
+    },
+    {
+      "path": "src/client/chat/UserContent.tsx",
+      "sourcePath": "packages/client/ui-chat/src/client/chat/UserContent.tsx",
+      "originalSha256": "35f72a660c021e734025f681a84f2a5c91229699a89c1174ebce96908fcee896"
     },
     {
       "path": "src/client/contract/assistant-content.ts",
@@ -312,147 +388,152 @@
     {
       "path": "src/client/contract/chat-nodes.ts",
       "sourcePath": "packages/client/ui-chat/src/client/contract/chat-nodes.ts",
-      "originalSha256": "51bb2fe064dbb0f766817cefce2537642339d0e34b175ca09a0fb5b145ca9023"
+      "originalSha256": "9c28fb57c1772cc64ee67446e5a1b2bce39ab2e69ad681e7bca5fa8066f13760"
     },
     {
       "path": "src/client/contract/chat-visibility.ts",
       "sourcePath": "packages/client/ui-chat/src/client/contract/chat-visibility.ts",
-      "originalSha256": "e562d4b8d3a50891e29957763e1fa63cf8a204321257c534acaa89e3d5a486a5"
+      "originalSha256": "dc204ae3e17f74533ff732f71d8652596a8c0cd5c17e499b62aa04cb3844be12"
+    },
+    {
+      "path": "src/client/contract/group-tree.ts",
+      "sourcePath": "packages/client/ui-chat/src/client/contract/group-tree.ts",
+      "originalSha256": "adac187552b1459eaeb5bf9ae02fcae1b4e2a7e7e4f023a59fc1ebcd22865f33"
     },
     {
       "path": "src/client/contract/process-groups.ts",
       "sourcePath": "packages/client/ui-chat/src/client/contract/process-groups.ts",
-      "originalSha256": "c918a12f1e719d3311b95b6a3b06f2c6d26c2cf8fca137dd2cae5539c20bb806"
+      "originalSha256": "e300abf1b611f6f9cd6cc6c3a7ce899d3e98ea808fc6d09433d19d5951c27afb"
     },
     {
       "path": "src/client/contract/slots.ts",
       "sourcePath": "packages/client/ui-chat/src/client/contract/slots.ts",
-      "originalSha256": "99071c39ccc88d63505acf4cce7b2cf2a8b4cf5a9856b473e3ef11f8c7c52a7e"
+      "originalSha256": "db52e1bbaf9946150ee0122b65a8e8fb4bcd39f989558c212d60b0643cd553aa"
     },
     {
       "path": "src/client/contract/snapshot.ts",
       "sourcePath": "packages/client/ui-chat/src/client/contract/snapshot.ts",
-      "originalSha256": "8392f513d36a0ce21d6b1e6e2c7f02b628bba8e84fd5c6d8e41146f8175fb10a"
+      "originalSha256": "5a37ce86259539230e1769a014937334d53089e5143ebe459dcd8eab3da98bc0"
     },
     {
       "path": "src/client/contract/store.ts",
       "sourcePath": "packages/client/ui-chat/src/client/contract/store.ts",
-      "originalSha256": "27070e718256245834a050b4e4a2096e48d267261cd77dc5262acc5a57076d43"
-    },
-    {
-      "path": "src/client/contract/turn-metrics.ts",
-      "sourcePath": "packages/client/ui-chat/src/client/contract/turn-metrics.ts",
-      "originalSha256": "73d4f7efa088db97c091daa921f4489e43ce52ef6e8e199f09a5733a90b2705b"
+      "originalSha256": "55c9312bbee39187fbbaa15c077efc8f2bac050cf89572b2527f57ae737a5f10"
     },
     {
       "path": "src/client/contract/turn-process.ts",
       "sourcePath": "packages/client/ui-chat/src/client/contract/turn-process.ts",
-      "originalSha256": "7d7143b39b0fd8b940033dcb9b62e8b55035192ae8bff476af3ba0824e80b561"
+      "originalSha256": "dce44841b376607f143df8c990b4f9e54579655a2d6adc8fead2fe7112efe7ef"
     },
     {
       "path": "src/client/conversation-nodes/assistant.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/assistant.ts",
-      "originalSha256": "5e3c7279ddab97d2b0a479f8bb02f0005e78f9f58b1e97f4c487d60549594f5e"
+      "originalSha256": "c4630f9bec2ffe4a5c669e67f571cf2099b67f311c794731748510b8e37de112"
     },
     {
       "path": "src/client/conversation-nodes/chat-snapshot-builder.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/chat-snapshot-builder.ts",
-      "originalSha256": "086f72d1b0b5bb1dceafc8520cb3b976d4de697dd93445585e88a4bdbfd3f464"
+      "originalSha256": "69e9d3a9651b5aa609e56f68bab6efe202ba73940ae2f033676608bbff714552"
     },
     {
       "path": "src/client/conversation-nodes/command.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/command.ts",
-      "originalSha256": "a5e6d3750a53498b8e84f53294ab5ad975ec1937d951578bf1307bc09bd95382"
+      "originalSha256": "3e9df83204bfb989b698aacd8789f3e52b52ccfe1e36b4f397727f4801019743"
     },
     {
       "path": "src/client/conversation-nodes/common.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/common.ts",
-      "originalSha256": "9f9bb2cefd6c6f178a2a419cc21f8086985b8c5f76370f938e6ff77ee57dfba0"
+      "originalSha256": "17758782f5c5741be07f4a226ac9ce53e07658ad1e58ca4377b04d70fb8219b8"
     },
     {
       "path": "src/client/conversation-nodes/compaction.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/compaction.ts",
-      "originalSha256": "b420560a28747b8a76fbc5888bc7ab99ce9d4be596b65324d3b18319d5b5b0fb"
+      "originalSha256": "67b632539c9fdf28cfb58af7899fd116ade8117095fa5550fed649f99bc891b4"
     },
     {
       "path": "src/client/conversation-nodes/event-projection.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/event-projection.ts",
-      "originalSha256": "9b112628ca6b6678504d373a8a017a9cc3c6f89189abd3fa1d38fe035b796a6c"
+      "originalSha256": "a39ed1adff0ba0be7a179d462c6bfd1ad661d6cd1cb14e436222a9ebd5af40c6"
     },
     {
       "path": "src/client/conversation-nodes/fallback.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/fallback.ts",
-      "originalSha256": "fdc96dc409a0e1021d668bf56ca10eed11c25f5fd4c949e8afef9f8a70a46eb2"
+      "originalSha256": "90e5abc3573592d5fc68289c9ab5e951101a73021a8917f77a0f2e1faf3adc0e"
+    },
+    {
+      "path": "src/client/conversation-nodes/group-tree-segments.ts",
+      "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/group-tree-segments.ts",
+      "originalSha256": "a401ff8f27ef5d38b39f1ed58624028f66d8d93a369e785bb8e9a32a9e7a8304"
     },
     {
       "path": "src/client/conversation-nodes/inbox.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/inbox.ts",
-      "originalSha256": "4f3bda9da7638b74a3831e1968af2c9baa9741f84de617ee7b8bb0a70bef63db"
+      "originalSha256": "854cb21d1f53454cfe5ec12d424b5794d5bc8d94830ffa9a49b107055f35ff0e"
+    },
+    {
+      "path": "src/client/conversation-nodes/inherited-history.ts",
+      "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/inherited-history.ts",
+      "originalSha256": "c23f04ff182f029549898f7a2d6d4eaebb1459486383201b62a6a7469f0252d2"
     },
     {
       "path": "src/client/conversation-nodes/message.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/message.ts",
-      "originalSha256": "0ce690fcec8fb7776805750c1fbe2801861d714eadeaa6b62a3344d14095b621"
-    },
-    {
-      "path": "src/client/conversation-nodes/partial.ts",
-      "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/partial.ts",
-      "originalSha256": "937eff22c07497b2ca35b15da402cceeb5d8b752b08797704c8959d68fe04e6f"
+      "originalSha256": "b2f3ce3ca7ec3e6e8720c38bd30e8f0cca914686272523751eea259fd5bb6985"
     },
     {
       "path": "src/client/conversation-nodes/process-activity.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/process-activity.ts",
-      "originalSha256": "490b28f3fa34aaeee6f28af8e0b389b2646e3bb30f6f49b066c190b5eb98bb93"
+      "originalSha256": "df3da0bbabbf230913f303efd7c971a149ad73e9be7deb2667d093067cdae26b"
     },
     {
       "path": "src/client/conversation-nodes/process-groups.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/process-groups.ts",
-      "originalSha256": "2d7188a9c35c846d0ec25c1de94b69cd5d77aa9c46ed44d94707a3794c18cd45"
+      "originalSha256": "53e9f137db840f90b2d1a419ff39687234e35ae7d8a68a5a17795db93e82cd95"
     },
     {
       "path": "src/client/conversation-nodes/README.i18n.yaml",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/README.i18n.yaml",
-      "originalSha256": "bf421f8ce68ac7253484d0274d75f6c99a345391bffa3a5b1887f593488d8dbf"
+      "originalSha256": "4e8cae041a9ffdc7dbf0a0c14eae8bfa37fa2b81dc20afd88af517ca467aa04b"
     },
     {
       "path": "src/client/conversation-nodes/README.md",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/README.md",
-      "originalSha256": "9345ec08a6646e8515cb4a9c8d14ae33ad35773f3de4c4bf346534f9c31c0c2c"
+      "originalSha256": "b91bd83d21847e58d8350c39952fc4d4adbf342c6bfa924efa33819c3ad017ff"
     },
     {
       "path": "src/client/conversation-nodes/README.zh.md",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/README.zh.md",
-      "originalSha256": "72c014c579427ca5c67c75b54e59b81afefa99a882730fd4506ea86e3182ae51"
+      "originalSha256": "6c50d9f7f18510abb81e55f056d4c3c2760a5d07b00ff6035d7f1b7d0471cdc6"
     },
     {
       "path": "src/client/conversation-nodes/register.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/register.ts",
-      "originalSha256": "86b44818a574e07f70f4209a2bf3bc38314f6dcd540643bfc933ccd6457e01c5"
+      "originalSha256": "8a6296acbdb2a56d9364bd6996e08502f404dca277778645879adb9f5e77bbc9"
     },
     {
       "path": "src/client/conversation-nodes/request-prompt.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/request-prompt.ts",
-      "originalSha256": "dc5407a1e3d0536a83993e9eb55bbf84021ca82a23166c456c04180c812db8be"
+      "originalSha256": "8d262beacf510a835dfab2097c7f1955e1636259f06df5aa84065fc348063935"
     },
     {
       "path": "src/client/conversation-nodes/retry.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/retry.ts",
-      "originalSha256": "84ab3f98fb7de541934942d7b403a2d3293188effc0222069bab0844e332cafd"
+      "originalSha256": "191b51a52398330fdfd81403028ae1cfd6dbaa614fb5e27eeaacc475db5e8f9e"
     },
     {
       "path": "src/client/conversation-nodes/tool.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/tool.ts",
-      "originalSha256": "46effcfeb407b69024593fa6d5129d1f3515d0b2f62bc6a8a004404870d8c985"
+      "originalSha256": "44f4dc9d4d65b829cb428161861d811909c10fbab2308ca46329150e10e2a402"
     },
     {
       "path": "src/client/conversation-nodes/turn-error.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/turn-error.ts",
-      "originalSha256": "7ec4c4c351ad404a56a0e402fa5fa27a620b7005b764a9eccff4a0538a0b7cc7"
+      "originalSha256": "32a1db551de873ce64a63f2513d4a045ce7d85bc02e3de5a7494417183003054"
     },
     {
       "path": "src/client/conversation-nodes/turn-max-tokens.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/turn-max-tokens.ts",
-      "originalSha256": "e3b5deec4a57f7f24e65c957c94726c4a477204584f5065f92f43947b2cd3285"
+      "originalSha256": "12a30d3096c0bfe8032088dff17853811445be2d6283ffa8dc48a7a7efefdc70"
     },
     {
       "path": "src/client/conversation-nodes/turn-navigation.ts",
@@ -462,32 +543,47 @@
     {
       "path": "src/client/conversation-nodes/turn-process-presentation.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/turn-process-presentation.ts",
-      "originalSha256": "ebd46e6345ba0998315b8810c2faaee47b3c46290e227a999e7cd69a1010d883"
+      "originalSha256": "9f635b0741ba1ac72f860c1b9b303fd313638ffb9f19d108224f17070a379bae"
     },
     {
       "path": "src/client/conversation-nodes/turn-process.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/turn-process.ts",
-      "originalSha256": "abe53ea43138a6b6850ab51ac975a9ec63670c16bce60c6e6f081d261fdd1983"
+      "originalSha256": "20b180feedfa3a0da90222cdc4e9acb92244a6e06582422ebc53b1b92f7ef37b"
     },
     {
       "path": "src/client/conversation-nodes/turn-tail.ts",
       "sourcePath": "packages/client/ui-chat/src/client/conversation-nodes/turn-tail.ts",
-      "originalSha256": "3756f393cc699b5345f16c2bb08c6c3e235f73117859f74ce61293c593399c2d"
+      "originalSha256": "b9dd998444352fa1d18b5404b789db60cbd12957cca1e46ad57631e415faf084"
+    },
+    {
+      "path": "src/client/fence/FenceLayers.tsx",
+      "sourcePath": "packages/client/ui-chat/src/client/fence/FenceLayers.tsx",
+      "originalSha256": "e329d4dfa62b406ca32983d3ca27bf049809568a98953c74a78925ad7414b630"
+    },
+    {
+      "path": "src/client/fence/register.ts",
+      "sourcePath": "packages/client/ui-chat/src/client/fence/register.ts",
+      "originalSha256": "bac17542c6e03e784c79e032ad1a741e5f32628c910952a5f386499de392a655"
+    },
+    {
+      "path": "src/client/file-path.ts",
+      "sourcePath": "packages/client/ui-chat/src/client/file-path.ts",
+      "originalSha256": "0ecbcf2c2b947ba9620331c7658e215f732bddb37a4b5ad5005cdeb1ef30ff65"
     },
     {
       "path": "src/client/index.ts",
       "sourcePath": "packages/client/ui-chat/src/client/index.ts",
-      "originalSha256": "174de3cdb3d13a5ecdaa2b614623028f96967b1b31d74d0cfe6b33174697f942"
+      "originalSha256": "eb8e9077680d2437e557d3d317003899b77086f93584232ca1296c9cc560ccf8"
     },
     {
       "path": "src/client/locale.ts",
       "sourcePath": "packages/client/ui-chat/src/client/locale.ts",
-      "originalSha256": "145b3a96e158d1edd632c85cd0e17b7ac4c5aafe4d0208f01dd44e61776f20c7"
+      "originalSha256": "ce5d01a641dfad6d4355cb6733a8e23420cbeee5bd0fe2e26aaa3f41dce59ef2"
     },
     {
       "path": "src/client/markdown-labels.ts",
       "sourcePath": "packages/client/ui-chat/src/client/markdown-labels.ts",
-      "originalSha256": "ecb76d9db853ca785b532001c31df3be7d60f98e5bcd221b28196a18db94600a"
+      "originalSha256": "57bcdef738b0ae27adee2a0b251e104951ea265728eb14d5d96f94cba777c85c"
     },
     {
       "path": "src/client/model/conversation-context.ts",
@@ -502,52 +598,57 @@
     {
       "path": "src/client/model/tool-call-tree.ts",
       "sourcePath": "packages/client/ui-chat/src/client/model/tool-call-tree.ts",
-      "originalSha256": "4a7a6dc8c9878045cf070808d2e9935dd65abe3bb2266e906dd6de408dd883f7"
+      "originalSha256": "dc222f779176840b1ebacecaff98c9a172126e6308f91d522026819d918c8de0"
     },
     {
       "path": "src/client/performance-usage.ts",
       "sourcePath": "packages/client/ui-chat/src/client/performance-usage.ts",
-      "originalSha256": "8297e867be1f20632d5e32c9f2dbb3c65e075a35d53f968797817a86bfff4540"
+      "originalSha256": "dd1a1f24f5f6f1105c1f45b15b59dcfbc642cd9f18b681d4cf22a685647d90b4"
     },
     {
       "path": "src/client/presentation-policy.ts",
       "sourcePath": "packages/client/ui-chat/src/client/presentation-policy.ts",
-      "originalSha256": "bee42e3e81e43374ecd029879c94f3af606c5fbcd36fa6dd60223cb7db4fb6d9"
+      "originalSha256": "a32f51ab4977ff5c828ddca6fc2179670c171bc7bf8d9926edd1d05028c5a714"
+    },
+    {
+      "path": "src/client/reasoning-text.ts",
+      "sourcePath": "packages/client/ui-chat/src/client/reasoning-text.ts",
+      "originalSha256": "e65bed4c7627f02ed2f1db4595cbeca24d767c4c23da517d1bb262995a1bdb17"
     },
     {
       "path": "src/client/settings/LinkOpeningRow.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/settings/LinkOpeningRow.tsx",
-      "originalSha256": "38087158c52152aca273848c899fe3197e05a14a0bccbde581e31db0ddd5748f"
+      "originalSha256": "6f1c6bf39816353e6e2a7d62671abb68357f927f02b85dd52777fe3e2243d973"
     },
     {
       "path": "src/client/settings/PerformanceUsageRow.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/settings/PerformanceUsageRow.tsx",
-      "originalSha256": "0986fe1fb1f6d64edfa3dbb191a5d785a0893faae202983746a27863b0591b1d"
+      "originalSha256": "b38e22decaa05a8674dc86be6da3b4e045a5955247b5dfe000ed7c3732724088"
     },
     {
       "path": "src/client/settings/PreferenceRow.module.css",
       "sourcePath": "packages/client/ui-chat/src/client/settings/PreferenceRow.module.css",
-      "originalSha256": "1e1d409eb08a85038358d116378493b62593dcbce71033334882da78b2cd0741"
+      "originalSha256": "30d793fd7b9f3d762849fee68cb1315172f956dddcdd4b761fb3649c774f91a9"
     },
     {
       "path": "src/client/settings/PreferenceRow.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/settings/PreferenceRow.tsx",
-      "originalSha256": "f16f2b1103247e918e5831340677dbb78c225a27697ca3025ae65cc2a2559979"
+      "originalSha256": "4ccde83c044f5e367ec9166271990240836df8913c26c22f97d6a922ee3208e3"
     },
     {
       "path": "src/client/settings/TranscriptViewRow.tsx",
       "sourcePath": "packages/client/ui-chat/src/client/settings/TranscriptViewRow.tsx",
-      "originalSha256": "da6f5f968a7039cdaef72dd1c7d83c4382de09d8ed011dbcee3bcd4b3d942447"
+      "originalSha256": "d394cf05581f35264595f22518fce55552ffab83df1e12d5147b991318166f64"
     },
     {
       "path": "src/client/stores.ts",
       "sourcePath": "packages/client/ui-chat/src/client/stores.ts",
-      "originalSha256": "8d2a54863cc64f4b45f8db60e07e962dbca56929ffaed9fbc9f495eff2fcbaab"
+      "originalSha256": "1587f1cc9895ee8d3b56b2ba876d4d5445473980380c34c9392ab84967ea4fa8"
     },
     {
       "path": "src/client/transcript-view.ts",
       "sourcePath": "packages/client/ui-chat/src/client/transcript-view.ts",
-      "originalSha256": "1caaf2648baf2845a9f86cbbe80f1806787cf4b37b24e917d372f7545079c07d"
+      "originalSha256": "1d71a6ba5c7c1b2f91fe4f79c6dff9e87a23b75a0ab5325a660f64230eaf076d"
     },
     {
       "path": "src/css-modules.d.ts",
@@ -557,22 +658,7 @@
     {
       "path": "src/index.ts",
       "sourcePath": "packages/client/ui-chat/src/index.ts",
-      "originalSha256": "9834a5ac6a8ef01e2be2938c6f2a6edb69adf354f9c7dc0145053f8830b3a929"
-    },
-    {
-      "path": "src/client/chat/QuotaNoticeHost.tsx",
-      "sourcePath": "packages/client/ui-chat/src/client/chat/QuotaNoticeHost.tsx",
-      "originalSha256": "87e881c1501b51f312877c939bba430a0d456f408e26a335156c0fdac573f845"
-    },
-    {
-      "path": "src/client/chat/use-process-scroll.ts",
-      "sourcePath": "packages/client/ui-chat/src/client/chat/use-process-scroll.ts",
-      "originalSha256": "3178e93c8ffec6274444dd700b6959d9f6d932db04c22d6483cde62baff47b56"
-    },
-    {
-      "path": "src/client/chat/use-scroll-follow.ts",
-      "sourcePath": "packages/client/ui-chat/src/client/chat/use-scroll-follow.ts",
-      "originalSha256": "0bab39adaa5560162047ef8a7fc525d335fc31ea0bd2e0eec8cd599f7a566bc5"
+      "originalSha256": "8674fc4c1cd0b61074de3e6e2def3d990006f0096850bbc2f648a083ae4f63e4"
     }
   ]
 }

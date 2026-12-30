@@ -6,6 +6,8 @@ export { CHAT_SETTINGS_NAMESPACE, DEFAULT_TRANSCRIPT_VIEW_MODE, LEGACY_TRANSCRIP
 /** Live preferences projected to the browser. */
 export const Config = z.object({
     [TRANSCRIPT_VIEW_FIELD]: ChatSettingsFields[TRANSCRIPT_VIEW_FIELD].volatile(),
+    collapseTiming: ChatSettingsFields.collapseTiming.volatile(),
+    foldedReplies: ChatSettingsFields.foldedReplies.volatile(),
     performanceUsage: ChatSettingsFields['performanceUsage'].volatile(),
     linkOpening: ChatSettingsFields.linkOpening.volatile(),
 });

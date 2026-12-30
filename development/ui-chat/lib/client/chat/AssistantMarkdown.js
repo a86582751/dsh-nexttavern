@@ -1,11 +1,10 @@
 // Generated from runtime/alpha3/compat/ui-chat/src/client/chat/AssistantMarkdown.tsx; edit the TypeScript source.
 import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
-import { Fragment, memo, useMemo } from 'react';
+import { Fragment, memo, useCallback, useMemo } from 'react';
 import { fileMediaUrl } from '@deepseek-ai/dsh-util-workspace-path';
-import { JsonBlock, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives';
+import { JsonBlock, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives/client';
 import { markdownLabels } from "../markdown-labels.js";
 import { ReasoningRow } from "./ReasoningRow.js";
-import { useSearchableHidden } from "./searchable-hidden.js";
 import css from './AssistantMarkdown.module.css';
 /**
  * Standalone fallback for image destinations (query/fragment suffixes are ignored).
@@ -27,8 +26,8 @@ export function localPathMediaUrl(base, value) {
     } // Malformed URL escapes cannot identify a file.
     return fileMediaUrl(base, path);
 }
-/** Reasoning block as the Think variant summary row (figma 39:28304). */
-export const AssistantMarkdown = memo(function AssistantMarkdown({ blocks, streaming, interrupted, loadImage, renderSlot, groupPart, useDisclosure, reasoningHidden = false, usePresentation, revealProcess, mentions, t, }) {
+/** Renders non-blank reasoning blocks as independent disclosures alongside the response. */
+export const AssistantMarkdown = memo(function AssistantMarkdown({ blocks, streaming, textInteractionSource = false, interrupted, loadImage, groupPart, useDisclosure, reasoningHidden = false, usePresentation, revealProcess, mentions, renderSlot, useGroupAction, t, }) {
     // Stable per locale revision (t identity changes on switch): a fresh object
     // per render would rebuild MarkdownText's component table every chunk.
     const labels = useMemo(() => markdownLabels(t), [t]);
@@ -36,6 +35,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({ blocks, strea
     const pathImages = useMemo(() => {
         return { resolve: value => localPathMediaUrl(document.baseURI, value) };
     }, []);
+    const truncatedLabel = useCallback((total) => t('json.truncated', { total }), [t]);
     const last = blocks.length - 1;
     // Tool-call heads render as tool rows in the chat view's grouping pass, so
     // a node that is only those heads (or empty) would paint an empty root
@@ -56,10 +56,12 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({ blocks, strea
             continue;
         switch (block.kind) {
             case 'text':
-                rendered.push(_jsx(MarkdownText, { text: block.text, streaming: streaming, labels: labels, fileMentions: mentions, pathImages: pathImages }, i));
+                rendered.push(_jsx(MarkdownText, { text: block.text, streaming: streaming, labels: labels, fileMentions: mentions, pathImages: pathImages, textInteractionSource: textInteractionSource }, i));
                 break;
             case 'reasoning':
-                rendered.push(_jsx(ProcessReasoning, { hidden: reasoningHidden, reveal: revealProcess, children: _jsx(ReasoningRow, { text: block.text, running: streaming && i === last, usePresentation: usePresentation, useDisclosure: useDisclosure, t: t }) }, i));
+                if (block.text.trim() === '')
+                    break;
+                rendered.push(_jsx(ProcessReasoning, { hidden: reasoningHidden, reveal: revealProcess, useGroupAction: useGroupAction, children: _jsx(ReasoningRow, { text: block.text, running: streaming && i === last, usePresentation: usePresentation, useDisclosure: useDisclosure, renderSlot: renderSlot, textInteractionSource: textInteractionSource, t: t }) }, i));
                 break;
             case 'image': {
                 // Consecutive image blocks share one gallery so several images tile
@@ -77,8 +79,7 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({ blocks, strea
                     i += 1;
                 }
                 rendered.push(_jsx(Fragment, { children: renderSlot('conversation.chat.message.images', {
-                        images: group.map(({ attachment }) => ({ attachment })), loadImage,
-                        align: 'start',
+                        images: group.map(({ attachment }) => ({ attachment })), loadImage, align: 'start',
                     }) }, start));
                 break;
             }
@@ -86,15 +87,15 @@ export const AssistantMarkdown = memo(function AssistantMarkdown({ blocks, strea
             case 'tool-call':
                 break;
             default:
-                rendered.push(_jsx(JsonBlock, { label: t('message.unknownBlock'), payload: block.block, truncatedLabel: total => t('json.truncated', { total }) }, i));
+                rendered.push(_jsx(JsonBlock, { label: t('message.unknownBlock'), payload: block.block, truncatedLabel: truncatedLabel }, i));
         }
     }
     return (_jsx("div", { className: css.root, "data-streaming": streaming || undefined, children: _jsxs("div", { className: css.body, children: [rendered, interrupted && (groupPart === undefined || groupPart === 'response'
                     || !blocks.some(block => block.kind !== 'reasoning' && block.kind !== 'tool-call'))
                     && _jsx("span", { className: css.stopped, children: t('message.stopped') })] }) }));
 });
-function ProcessReasoning({ hidden, reveal, children }) {
-    const ref = useSearchableHidden(hidden, reveal ?? NOOP);
-    return _jsx("div", { ref: ref, "data-turn-process-inline": hidden || undefined, children: children });
+function ProcessReasoning({ hidden, reveal, useGroupAction, children }) {
+    const ref = useGroupAction(hidden, reveal ?? NOOP);
+    return _jsx("div", { ref: ref, className: css.reasoning, "data-turn-process-inline": hidden || undefined, children: children });
 }
 const NOOP = () => { };

@@ -6,7 +6,7 @@ import { jsx as _jsx } from "react/jsx-runtime";
  * `shell.quota-notice` entry may replace the generic Toast for codes it claims.
  */
 import { Fragment } from 'react';
-import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives';
+import { IconWarningOutlineRegular, Toast } from '@deepseek-ai/dsh-client-ui-primitives/client';
 /**
  * @param props - the live notice, its dismissal, the chain outlet, and the locale seat.
  * @returns the notice on display, or null while none is live.

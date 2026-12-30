@@ -2,13 +2,11 @@
 import { deriveTurnTokenUsage } from 'dsh-nexttavern-token-meter/client';
 import { CHAT_SYNTHETIC_SEQ_OFFSETS, chatNode } from "./common.js";
 import { phaseFromMatches, roleplayPhase, roleplayStory } from "./roleplay-story.js";
-function isSessionEvent(event) {
-    return event.type !== 'assistant/live-chunk';
-}
+// Turn totals consume only the durable matches registered below. Live
+// deltas belong to the streaming nodes and never participate in a footer.
 function turnCoordinates(event) {
     if (event.type === 'assistant/message'
         || event.type === 'assistant/attempt'
-        || event.type === 'assistant/live-chunk'
         || event.type === 'step/start'
         || event.type === 'step/end') {
         return { turn: event.data.turn, step: event.data.step };
@@ -18,17 +16,30 @@ function turnCoordinates(event) {
     }
     return undefined;
 }
-function turnLocation(context) {
-    // A tail page can begin with a phase marker before the first loaded step.
-    // That marker has no turn location yet; later matched boundaries still do.
-    const ownTurn = context.state?.turn ?? Number(context.id);
-    const location = context.start?.location ?? context.matches.find(match => (match.location.kind === 'turn' || match.location.kind === 'step')
-        && match.location.turn.turn === ownTurn)?.location;
-    return location?.kind === 'turn' || location?.kind === 'step' ? location.turn : undefined;
+function tailLocation(context) {
+    const start = context.start?.location;
+    if (start?.kind === 'turn')
+        return start;
+    // An after-story marker can precede every loaded Turn boundary in a partial window.
+    const turn = Number(context.id);
+    for (const { location } of context.matches) {
+        if ((location.kind === 'turn' || location.kind === 'step') && location.turn.turn === turn)
+            return location;
+    }
+    return undefined;
 }
 function hasText(data) {
     return data.finalNode !== undefined
         && data.blocks.some(block => block.kind === 'text' && block.text.trim() !== '');
+}
+function ordinaryClosing(turn) {
+    let closing = null;
+    for (const step of turn.steps) {
+        const data = step.data.get('assistant-step');
+        if (data !== undefined && hasText(data) && (closing === null || data.finalNode.seq > closing.finalNode.seq))
+            closing = data;
+    }
+    return closing;
 }
 function tailData(context) {
     const end = context.state === undefined
@@ -36,42 +47,20 @@ function tailData(context) {
         : context.state.end;
     if (end?.event.type !== 'turn/end')
         return null;
-    const turn = turnLocation(context);
+    const turn = tailLocation(context)?.turn;
     if (turn === undefined)
         return null;
-    const assistants = turn.steps
-        .map(step => step.data.get('assistant-step'))
-        .filter((candidate) => candidate !== undefined);
-    const finalized = assistants
-        .filter((candidate) => candidate.finalNode !== undefined)
-        .sort((left, right) => left.presentationSeq - right.presentationSeq);
-    const proof = phaseFromMatches(context.matches);
-    const story = roleplayStory(turn, proof);
-    const closing = proof === undefined ? finalized.findLast(hasText) ?? null : story;
-    let latestTranscriptSeq = finalized.at(-1)?.presentationSeq;
-    for (const match of context.matches) {
-        const event = match.event;
-        const candidate = event.type === 'tool/call'
-            || (event.type === 'tool/result' && event.surfaceOp === 'append')
-            || (event.type === 'turn/end' && event.data.reason.kind === 'error')
-            || event.type === 'llm/retry'
-            ? event.seq
-            : undefined;
-        if (candidate !== undefined && (latestTranscriptSeq === undefined || candidate > latestTranscriptSeq)) {
-            latestTranscriptSeq = candidate;
-        }
-    }
-    if (story !== null)
-        latestTranscriptSeq = story.presentationSeq;
+    const phase = phaseFromMatches(context.matches);
+    const closing = phase === undefined ? ordinaryClosing(turn) : roleplayStory(turn, phase);
     const tokenUsage = context.start?.event.type === 'turn/start'
-        ? deriveTurnTokenUsage(context.matches.map(match => match.event).filter(isSessionEvent))
+        ? deriveTurnTokenUsage(context.matches.map(match => match.event))
         : undefined;
     return {
         turn: end.event.data.turn,
         seq: end.event.seq,
         time: end.event.time,
         closing,
-        branchUnavailable: closing === null || latestTranscriptSeq !== closing.presentationSeq,
+        branchUnavailable: closing === null || end.event.data.reason.kind === 'interrupted',
         ...tokenUsage === undefined ? {} : { tokenUsage },
     };
 }
@@ -116,9 +105,11 @@ export const turnTailDefinition = {
         };
     },
     buildViewNode: (context) => {
-        const turn = turnLocation(context);
-        const data = turn?.data.get('turn-tail');
-        return data === undefined ? null : chatNode(context, 'turn-tail', data.seq + CHAT_SYNTHETIC_SEQ_OFFSETS.finalizedFollowup, data);
+        const location = tailLocation(context);
+        if (location === undefined)
+            return null;
+        const data = location.turn.data.get('turn-tail');
+        return data === undefined ? null : chatNode(context, 'turn-tail', data.seq + CHAT_SYNTHETIC_SEQ_OFFSETS.finalizedFollowup, data, { location, groupTree: 'turn' });
     },
 };
 /**
@@ -126,5 +117,21 @@ export const turnTailDefinition = {
  * @param ctx - owning UI Conversation context.
  */
 export function registerTurnTailConversationNode(ctx) {
-    ctx.uiConversation.events.register(turnTailDefinition);
+    const match = turnTailDefinition.match.bind(turnTailDefinition);
+    ctx.uiConversation.events.register({
+        ...turnTailDefinition,
+        match: {
+            'turn/start': match,
+            'user/message': match,
+            'turn/end': match,
+            'tool/call': match,
+            'tool/result': match,
+            'assistant/message': match,
+            'assistant/attempt': match,
+            'step/start': match,
+            'step/end': match,
+            'llm/retry': match,
+            'llm/retry-started': match,
+        },
+    });
 }

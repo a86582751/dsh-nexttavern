@@ -1,8 +1,8 @@
 // Generated from runtime/alpha3/compat/ui-chat/src/client/chat/TurnTriggerNodeView.tsx; edit the TypeScript source.
 import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
-/** An independent, expandable notice explaining a non-human Turn trigger. */
+/** Recorded Turn triggers and compact manual-continuation receipts. */
 import { useId, useState } from 'react';
-import { IconAgentPresetOutlineRegular, IconAlarmClockOutlineRegular, IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconContextInjectionOutlineRegular, IconCordisPluginOutlineRegular, IconGoalOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconQueueOutlineRegular, IconPlayOutlineRegular, } from '@deepseek-ai/dsh-client-ui-primitives';
+import { IconAgentsOutlineRegular, IconClockOutlineRegular, IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconContextInjectionOutlineRegular, IconCordisPluginOutlineRegular, IconGoalOutlineRegular, IconGlobeOutlineRegular, IconPaperPlaneOutlineRegular, IconPlayOutlineRegular, IconTerminalOutlineRegular, } from '@deepseek-ai/dsh-client-ui-primitives/client';
 import { formatMessageClock } from "./message-chrome.js";
 import { NoticeBody } from "./ContextBody.js";
 import { turnTriggerDetails } from "./turn-trigger.js";
@@ -12,12 +12,12 @@ const TRIGGER_ICONS = {
     request: IconContextInjectionOutlineRegular,
     goal: IconGoalOutlineRegular,
     agent: IconPaperPlaneOutlineRegular,
-    team: IconAgentPresetOutlineRegular,
-    subagent: IconAgentPresetOutlineRegular,
+    team: IconAgentsOutlineRegular,
+    subagent: IconAgentsOutlineRegular,
     github: IconBranchOutlineRegular,
     webhook: IconGlobeOutlineRegular,
-    schedule: IconAlarmClockOutlineRegular,
-    job: IconQueueOutlineRegular,
+    schedule: IconClockOutlineRegular,
+    job: IconTerminalOutlineRegular,
     plugin: IconCordisPluginOutlineRegular,
 };
 /** Render recorded trigger attribution above the whole-Turn disclosure. */

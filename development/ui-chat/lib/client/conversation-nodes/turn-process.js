@@ -54,6 +54,41 @@ function processEvidence(event) {
         return { kind: 'other', seq: event.seq };
     return undefined;
 }
+function durableEvidenceStep(event) {
+    if (processEvidence(event) === undefined)
+        return undefined;
+    switch (event.type) {
+        case 'assistant/message':
+        case 'tool/call':
+        case 'tool/result':
+        case 'llm/retry':
+            return { turn: event.data.turn, step: event.data.step };
+        default:
+            return undefined;
+    }
+}
+/**
+ * State-only record of each Step whose durable events include process evidence, keyed by Turn and Step.
+ * An input follows its Turn's process control exactly when its Turn recorded evidence before it, so an
+ * input reads the nearest earlier record through `reader.previous`. A Step's evidence is logged before
+ * a later Step admits input, so the record a later input reads no longer changes; transient live chunks
+ * are not needed because a Step's durable settlement precedes the next Step's input.
+ */
+export const processEvidenceDefinition = {
+    kind: 'process-evidence',
+    match: (event) => {
+        const coordinates = durableEvidenceStep(event);
+        return coordinates === undefined ? null : { id: `${coordinates.turn}:${coordinates.step}`, role: 'start' };
+    },
+    start: (_context, match) => {
+        const coordinates = durableEvidenceStep(match.event);
+        if (coordinates === undefined)
+            throw new Error('process-evidence start requires durable process evidence');
+        return { turn: coordinates.turn };
+    },
+    update: context => context.state,
+    publication: () => 'none',
+};
 function turnLocation(context) {
     const location = context.start?.location ?? context.matches.at(-1)?.location;
     return location?.kind === 'turn' || location?.kind === 'step' ? location.turn : undefined;
@@ -77,9 +112,7 @@ function fallbackState(context) {
 function isFinalAssistant(data) {
     return data?.finalNode !== undefined;
 }
-function latestAnswer(turn, state) {
-    if (state.roleplayPhase !== undefined)
-        return roleplayStory(turn, state.roleplayPhase);
+function latestAnswer(turn) {
     const latestStep = turn.steps.at(-1);
     const data = latestStep?.data.get('assistant-step');
     if (!isFinalAssistant(data) || !hasAssistantReplyContent(data.blocks))
@@ -90,9 +123,10 @@ function processSpec(state, turn) {
     const controlAnchorSeq = state.controlAnchorSeq ?? turn.start?.seq;
     if (controlAnchorSeq === undefined)
         return null;
-    const answer = latestAnswer(turn, state);
-    const maintenanceStartSeq = roleplayStory(turn, state.roleplayPhase) === null
-        ? null : state.roleplayPhase.markerSeq;
+    const phase = state.roleplayPhase;
+    const answer = phase === undefined ? latestAnswer(turn) : roleplayStory(turn, phase);
+    const maintenanceStartSeq = answer === null ? null : phase?.markerSeq ?? null;
+    const answerIdentity = phase === undefined ? {} : { roleplayAnswer: true };
     const counts = {
         messageCount: answer === null
             ? state.messageCount
@@ -102,7 +136,6 @@ function processSpec(state, turn) {
         toolCallCount: state.toolCallCount,
         subagentCount: state.subagentCount,
     };
-    const answerIdentity = state.roleplayPhase === undefined ? {} : { roleplayAnswer: true };
     if (answer === null) {
         return {
             turn: turn.turn,
@@ -137,7 +170,7 @@ function processSpec(state, turn) {
 function updateProcessState(state, event) {
     let current = state;
     const phase = roleplayPhase(event);
-    if (phase?.turn === state.turn && current.roleplayPhase === undefined)
+    if (phase?.turn === state.turn && state.roleplayPhase === undefined)
         current = { ...current, roleplayPhase: phase };
     if (event.type === 'assistant/message'
         && event.surfaceOp === 'append'
@@ -275,13 +308,38 @@ export const turnProcessDefinition = {
             && turn.steps.at(-1)?.status !== 'closed'
             && current.location === (context.start?.location ?? context.matches[0]?.location))
             return current;
-        return chatNode(context, 'turn-process', data.controlAnchorSeq + CHAT_SYNTHETIC_SEQ_OFFSETS.processControl, data);
+        return chatNode(context, 'turn-process', data.controlAnchorSeq + CHAT_SYNTHETIC_SEQ_OFFSETS.processControl, data, { groupTree: 'turn' });
     },
 };
 /**
- * Register the Turn-scoped process disclosure projection.
+ * Register the Turn-scoped process disclosure projection and its per-Step evidence record.
  * @param ctx - owning UI Conversation context.
  */
 export function registerTurnProcess(ctx) {
-    ctx.uiConversation.events.register(turnProcessDefinition);
+    const match = turnProcessDefinition.match.bind(turnProcessDefinition);
+    ctx.uiConversation.events.register({
+        ...turnProcessDefinition,
+        match: {
+            'turn/start': match,
+            'user/message': match,
+            'assistant/live-chunk': match,
+            'assistant/message': match,
+            'tool/call': match,
+            'tool/result': match,
+            'llm/retry': match,
+            'step/start': match,
+            'step/end': match,
+            'turn/end': match,
+        },
+    });
+    const evidence = processEvidenceDefinition.match.bind(processEvidenceDefinition);
+    ctx.uiConversation.events.register({
+        ...processEvidenceDefinition,
+        match: {
+            'assistant/message': evidence,
+            'tool/call': evidence,
+            'tool/result': evidence,
+            'llm/retry': evidence,
+        },
+    });
 }

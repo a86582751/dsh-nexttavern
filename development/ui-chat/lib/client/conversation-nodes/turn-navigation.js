@@ -76,33 +76,18 @@ export function turnNavigationItem(turn, locations, nodes) {
     const anchor = user ?? loaded[0];
     if (anchor === undefined)
         return undefined;
-    // Turn data survives a partial window even when its process view has no
-    // loaded Location. The rail consumes that existing answer owner directly.
     const location = anchor.location;
     const owner = location.kind === 'turn' || location.kind === 'step' ? location.turn : undefined;
     const process = owner?.data.get('turn-process');
     const responseFromTurnAnswer = process?.roleplayAnswer === true;
-    let response;
-    if (responseFromTurnAnswer) {
-        const tail = owner?.data.get('turn-tail');
-        if (tail !== undefined) {
-            response = tail.closing === null ? '' : preview(tail.closing.blocks.flatMap(block => block.kind === 'text' ? [block.text] : []), RESPONSE_PREVIEW_LIMIT);
-        }
-        else {
-            const answer = loaded.find(node => node.kind === 'assistant-step'
-                && node.anchorSeq === process.answerAnchorSeq);
-            response = answer === undefined ? '' : responseText(answer);
-        }
-    }
-    else {
-        const latest = loaded.findLast(node => responseText(node) !== '');
-        response = latest === undefined ? '' : responseText(latest);
-    }
+    const response = responseFromTurnAnswer
+        ? loaded.find(node => node.kind === 'assistant-step' && node.anchorSeq === process.answerAnchorSeq)
+        : loaded.findLast(node => responseText(node) !== '');
     return {
         turn,
         anchorKey: anchor.key,
         prompt: user === undefined ? '' : promptText(user),
-        response,
+        response: response === undefined ? '' : responseText(response),
         ...responseFromTurnAnswer ? { responseFromTurnAnswer: true } : {},
     };
 }

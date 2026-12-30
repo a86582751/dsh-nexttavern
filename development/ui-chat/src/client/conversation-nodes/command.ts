@@ -1,15 +1,8 @@
-import type { CompactionSummaryNode } from '../contract/chat-nodes.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type {
-  CommandNode, ConversationMatch, ConversationNodeContext, ConversationNodeDefinition,
+  CommandNode, CompactionSummaryNode, ConversationMatch, ConversationNodeContext, ConversationNodeDefinition,
 } from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { CompactionCheckpointSource } from '@deepseek-ai/dsh-compaction/checkpoint'
-
-// The browser consumes the pure checkpoint contract without importing the host
-// service and its Context augmentation. Preserve its durable source vocabulary.
-declare module 'dsh-nexttavern-native-llm' {
-  interface MessageSourceMap {'compact-checkpoint': CompactionCheckpointSource}
-}
+import type { CompactionCheckpointSource } from '@deepseek-ai/dsh-compaction/types'
 import type {} from '@deepseek-ai/dsh-compaction/types'
 import type {} from '@deepseek-ai/dsh-commands/types'
 import { isReplacementSurfaceEvent } from 'dsh-nexttavern-native-session/surface'
@@ -106,17 +99,10 @@ function compactSource(event: Parameters<ConversationNodeDefinition['match']>[0]
  * @returns final compaction summary Node data.
  */
 function compactSummary(match: ConversationMatch | undefined, checkpoint: ConversationMatch): CompactionSummaryNode {
-  let summary: string | null = null
   let shadowedItemCount: number | null = null
   let shadowedTokenCount: number | null = null
   if (match?.event.type === 'compaction/summary') {
     const data = match.event.data
-    if (Array.isArray(data.summary)) {
-      const text = data.summary
-        .map(block => block.type === 'text' ? block.text : '')
-        .join('')
-      summary = text.trim() === '' ? null : text
-    }
     shadowedItemCount = Array.isArray(data.shadowedSeqs)
       && data.shadowedSeqs.every(seq => Number.isSafeInteger(seq) && seq >= 0)
       ? data.shadowedSeqs.length
@@ -130,7 +116,6 @@ function compactSummary(match: ConversationMatch | undefined, checkpoint: Conver
     kind: 'compaction',
     seq: checkpoint.event.seq,
     time: checkpoint.event.time,
-    summary,
     summaryEventSeq: match?.event.seq ?? null,
     shadowedItemCount,
     shadowedTokenCount,

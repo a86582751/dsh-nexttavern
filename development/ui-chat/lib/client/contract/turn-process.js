@@ -1,16 +1,5 @@
 // Generated from runtime/alpha3/compat/ui-chat/src/client/contract/turn-process.ts; edit the TypeScript source.
-const TURN_PROCESS_INDEPENDENT_KIND_LIST = [
-    'system-prompt',
-    'user',
-    'steering',
-    'turn-trigger',
-    'turn-process',
-    'turn-error',
-    'turn-max-tokens',
-    'turn-tail',
-];
-/** Chat Node kinds that remain independent of a Turn's process disclosure. */
-export const TURN_PROCESS_INDEPENDENT_KINDS = new Set(TURN_PROCESS_INDEPENDENT_KIND_LIST);
+import { isAtOrOutside } from "./group-tree.js";
 /**
  * Compare immutable Turn-process specifications by their published fields.
  * @param left - previous specification.
@@ -30,13 +19,16 @@ export function sameTurnProcessSpec(left, right) {
         && left.toolCallCount === right.toolCallCount
         && left.subagentCount === right.subagentCount;
 }
+/** Treat maintenance as the owning Turn's process even after its final story answer. */
+export function isTurnMaintenance(node, spec) {
+    return spec.maintenanceStartSeq !== null && node.anchorSeq >= spec.maintenanceStartSeq
+        && (!isAtOrOutside(node, 'turn') || node.kind === 'system-prompt');
+}
 export function turnProcessMember(node, spec) {
-    if (TURN_PROCESS_INDEPENDENT_KINDS.has(node.kind)
-        && !(node.kind === 'system-prompt' && spec.maintenanceStartSeq !== null))
-        return false;
-    return node.anchorSeq >= spec.processStartSeq && (spec.answerAnchorSeq === null
-        || node.anchorSeq < spec.answerAnchorSeq
-        || (spec.maintenanceStartSeq !== null && node.anchorSeq >= spec.maintenanceStartSeq));
+    if (isTurnMaintenance(node, spec))
+        return true;
+    return !isAtOrOutside(node, 'turn') && node.anchorSeq >= spec.processStartSeq
+        && (spec.answerAnchorSeq === null || node.anchorSeq < spec.answerAnchorSeq);
 }
 /**
  * Recognize the shipped subagent delegation name and its configured variants.
@@ -57,5 +49,5 @@ export function turnProcessAlwaysOpen(node) {
     if (location?.kind !== 'turn' && location?.kind !== 'step')
         return false;
     const reason = location.turn.end?.data.reason.kind;
-    return location.turn.status === 'open' || reason === 'aborted' || reason === 'error';
+    return location.turn.status === 'open' || reason === 'aborted' || reason === 'interrupted' || reason === 'error';
 }

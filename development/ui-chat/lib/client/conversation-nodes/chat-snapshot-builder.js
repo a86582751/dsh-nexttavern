@@ -1,9 +1,10 @@
 // Generated from runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/chat-snapshot-builder.ts; edit the TypeScript source.
 import { notifySubscribers } from '@deepseek-ai/dsh-client-store';
-import { isRunningTool } from "../contract/chat-nodes.js";
 import { isVisibleChatNode } from "../contract/chat-visibility.js";
-import { TURN_PROCESS_INDEPENDENT_KINDS } from "../contract/turn-process.js";
+import { isAtOrOutside } from "../contract/group-tree.js";
+import { locationCoordinates } from "./common.js";
 import { sessionRecallLabels, skillInvocationName } from "./event-projection.js";
+import { GroupTreeSegments } from "./group-tree-segments.js";
 import { sameTurnNavigationItem, turnNavigationItem } from "./turn-navigation.js";
 import { ChatTurnProcessProjector } from "./turn-process-presentation.js";
 import { ChatMessageEditProjector } from "./message-edits.js";
@@ -83,7 +84,11 @@ class MutableChatNodeStore {
     turnProcesses = new ChatTurnProcessProjector();
     sources = new Map();
     processSources = new Map();
+    bottomSources = new Map();
+    /** Bottom membership: the latest loaded exchange. */
+    exchanges = new GroupTreeSegments('exchange');
     dirtyKeys = new Set();
+    dirtyBottomKeys = new Set();
     dirtyProcessKeys = new Set();
     turnKinds = new Map();
     dirtyTurnKinds = new Set();
@@ -94,6 +99,25 @@ class MutableChatNodeStore {
     }
     source(key) {
         return cachedSource(this.sources, key, () => new MutableChatSource(() => this.get(key), `[ui-chat] node source ${key}`));
+    }
+    bottomSource(key) {
+        return cachedSource(this.bottomSources, key, () => new MutableChatSource(() => {
+            const node = this.get(key);
+            return node !== undefined && isVisibleChatNode(node)
+                && this.exchanges.inLatest(locationCoordinates(node.location).turn);
+        }, `[ui-chat] node bottom source ${key}`));
+    }
+    /**
+     * Settle the latest exchange for the loaded Turns and mark the Nodes of
+     * Turns that entered or left it.
+     * @param turnOrder - loaded Turns in ascending timeline order.
+     * @param locations - current Chat Location index.
+     */
+    settleBottom(turnOrder, locations) {
+        for (const turn of this.exchanges.settle(turnOrder)) {
+            for (const key of locations.getTurn(turn))
+                this.dirtyBottomKeys.add(key);
+        }
     }
     turnDataSource(turn, kind) {
         return this.turnKind(turn, kind).source();
@@ -136,6 +160,7 @@ class MutableChatNodeStore {
             this.byKey.set(node.key, node);
             if (previous.get(node.key) !== node) {
                 this.updateTurnKind(previous.get(node.key), node);
+                this.exchanges.track(previous.get(node.key), node);
                 this.dirtyKeys.add(node.key);
                 this.dirtyProcessKeys.add(node.key);
             }
@@ -143,6 +168,7 @@ class MutableChatNodeStore {
         }
         for (const key of previous.keys()) {
             this.updateTurnKind(previous.get(key), undefined);
+            this.exchanges.track(previous.get(key), undefined);
             this.dirtyKeys.add(key);
             this.dirtyProcessKeys.add(key);
         }
@@ -155,6 +181,7 @@ class MutableChatNodeStore {
             if (this.byKey.get(node.key) === node)
                 continue;
             this.updateTurnKind(this.byKey.get(node.key), node);
+            this.exchanges.track(this.byKey.get(node.key), node);
             this.byKey.set(node.key, node);
             this.dirtyKeys.add(node.key);
             this.dirtyProcessKeys.add(node.key);
@@ -177,13 +204,17 @@ class MutableChatNodeStore {
     }
     publish() {
         const dirty = [...this.dirtyKeys];
+        const dirtyBottom = new Set([...this.dirtyBottomKeys, ...dirty]);
         const dirtyProcesses = [...this.dirtyProcessKeys];
         const dirtyTurnKinds = [...this.dirtyTurnKinds];
         this.dirtyKeys.clear();
+        this.dirtyBottomKeys.clear();
         this.dirtyProcessKeys.clear();
         this.dirtyTurnKinds.clear();
         for (const key of dirty)
             this.sources.get(key)?.publish();
+        for (const key of dirtyBottom)
+            this.bottomSources.get(key)?.publish();
         for (const key of dirtyProcesses)
             this.processSources.get(key)?.publish();
         for (const collection of dirtyTurnKinds)
@@ -339,13 +370,6 @@ class MutableTurnNavigationIndex {
 function stepKey(turn, step) {
     return `${turn}:${step}`;
 }
-function locationCoordinates(location) {
-    if (location.kind === 'step')
-        return { turn: location.turn.turn, step: location.step.step };
-    if (location.kind === 'turn')
-        return { turn: location.turn.turn };
-    return {};
-}
 function locationTurnStatus(location) {
     return location.kind === 'turn' || location.kind === 'step' ? location.turn.status : undefined;
 }
@@ -376,7 +400,7 @@ function turnProcessPresentations(nodes) {
             continue;
         const current = presentations.get(location.turn.turn) ?? {};
         const controlAnchor = current.control?.data.controlAnchorSeq;
-        if ((node.kind === 'user' || node.kind === 'turn-trigger' || node.kind === 'steering')
+        if (isAtOrOutside(node, 'input')
             && controlAnchor !== undefined
             && (controlAnchor === location.turn.start?.seq || node.anchorSeq < controlAnchor)) {
             presentations.set(location.turn.turn, {
@@ -385,7 +409,7 @@ function turnProcessPresentations(nodes) {
             });
             continue;
         }
-        if (TURN_PROCESS_INDEPENDENT_KINDS.has(node.kind))
+        if (isAtOrOutside(node, 'turn'))
             continue;
         presentations.set(location.turn.turn, {
             ...current,
@@ -407,7 +431,7 @@ function presentationPosition(raw, presentations) {
     const openingInputAnchor = presentation.openingInputAnchor;
     if (openingInputAnchor !== undefined
         && node.anchorSeq < openingInputAnchor
-        && !TURN_PROCESS_INDEPENDENT_KINDS.has(node.kind)) {
+        && !isAtOrOutside(node, 'turn')) {
         return { anchor: openingInputAnchor, rank: 2, originalAnchor: node.anchorSeq };
     }
     if (presentation.control !== undefined && node.key === presentation.control.key) {
@@ -721,226 +745,12 @@ export class SkillNameProjector {
         }
     }
 }
-const EMPTY_CONTRIBUTION = {
-    anchorSeq: 0,
-    nodes: EMPTY_LIST,
-    partial: null,
-    running: null,
-};
-function legacyContribution(raw) {
-    const node = raw;
-    // Content-free settled Assistants remain in the finalized compatibility
-    // stream so StatsPills preserves its pre-assembly step counts; hidden running
-    // attempts have no final Node to contribute.
-    if (raw.visibility !== 'visible' && node.kind !== 'assistant-step')
-        return EMPTY_CONTRIBUTION;
-    switch (node.kind) {
-        case 'user':
-        case 'steering':
-        case 'context':
-        case 'command':
-        case 'compaction':
-        case 'turn-error':
-        case 'turn-max-tokens':
-        case 'unknown':
-            return { anchorSeq: node.anchorSeq, nodes: [node.data], partial: null, running: null };
-        case 'assistant-step': {
-            const data = node.data;
-            if (data.status === 'running') {
-                if (raw.visibility !== 'visible')
-                    return EMPTY_CONTRIBUTION;
-                return {
-                    anchorSeq: node.anchorSeq,
-                    nodes: EMPTY_LIST,
-                    partial: { turn: data.turn, step: data.step, blocks: data.blocks },
-                    running: null,
-                };
-            }
-            return {
-                anchorSeq: node.anchorSeq,
-                nodes: data.finalNode === undefined ? EMPTY_LIST : [data.finalNode],
-                partial: null,
-                running: null,
-            };
-        }
-        case 'tool-call': {
-            const root = node.data.root;
-            return isRunningTool(root)
-                ? { anchorSeq: node.anchorSeq, nodes: EMPTY_LIST, partial: null, running: root }
-                : { anchorSeq: node.anchorSeq, nodes: [root], partial: null, running: null };
-        }
-        case 'manual-compaction': {
-            const data = node.data;
-            return {
-                anchorSeq: node.anchorSeq,
-                nodes: data.compaction === null ? [data.command] : [data.command, data.compaction],
-                partial: null,
-                running: null,
-            };
-        }
-        case 'model-retry':
-            return {
-                anchorSeq: node.anchorSeq,
-                nodes: node.data.attempts,
-                partial: null,
-                running: null,
-            };
-        case 'turn-tail':
-        case 'system-prompt':
-            // These known Chat rows intentionally make no legacy timeline contribution.
-            return EMPTY_CONTRIBUTION;
-        default:
-            return EMPTY_CONTRIBUTION;
-    }
-}
-function sameContribution(left, right) {
-    return left !== undefined
-        && left.anchorSeq === right.anchorSeq
-        && left.partial?.blocks === right.partial?.blocks
-        && left.partial?.turn === right.partial?.turn
-        && left.partial?.step === right.partial?.step
-        && left.running === right.running
-        && sameReferences(left.nodes, right.nodes);
-}
-/** Incremental compatibility projection for StatsPills and legacy top-level snapshot fields. */
-class LegacySliceBuilder {
-    contributions = new Map();
-    finalizedContributions = new Map();
-    runningContributions = new Map();
-    partialContributions = new Map();
-    finalized = EMPTY_LIST;
-    runningCalls = EMPTY_LIST;
-    partial = null;
-    timeline;
-    turnTimings = new Map();
-    turnEnds = new Map();
-    replace(nodes, timeline) {
-        this.contributions.clear();
-        this.finalizedContributions.clear();
-        this.runningContributions.clear();
-        this.partialContributions.clear();
-        for (const node of nodes) {
-            const contribution = legacyContribution(node);
-            this.contributions.set(node.key, contribution);
-            this.indexContribution(node.key, contribution);
-        }
-        this.rebuildFinalized();
-        this.rebuildRunning();
-        this.rebuildPartial();
-        this.updateTimeline(timeline);
-        return this.snapshot();
-    }
-    apply(upserts, timeline) {
-        let finalizedChanged = false;
-        let runningChanged = false;
-        let partialChanged = false;
-        for (const node of upserts) {
-            const contribution = legacyContribution(node);
-            const previous = this.contributions.get(node.key);
-            if (sameContribution(previous, contribution))
-                continue;
-            finalizedChanged ||= finalizedContributionChanged(previous, contribution);
-            runningChanged ||= runningContributionChanged(previous, contribution);
-            partialChanged ||= partialContributionChanged(previous, contribution);
-            this.contributions.set(node.key, contribution);
-            this.indexContribution(node.key, contribution);
-        }
-        if (finalizedChanged)
-            this.rebuildFinalized();
-        if (runningChanged)
-            this.rebuildRunning();
-        if (partialChanged)
-            this.rebuildPartial();
-        this.updateTimeline(timeline);
-        return this.snapshot();
-    }
-    indexContribution(key, contribution) {
-        updateContributionIndex(this.finalizedContributions, key, contribution, contribution.nodes.length > 0);
-        updateContributionIndex(this.runningContributions, key, contribution, contribution.running !== null);
-        updateContributionIndex(this.partialContributions, key, contribution, contribution.partial !== null);
-    }
-    rebuildFinalized() {
-        const finalized = [...this.finalizedContributions.values()]
-            .flatMap(value => value.nodes)
-            .sort((left, right) => left.seq - right.seq);
-        if (!sameReferences(this.finalized, finalized))
-            this.finalized = finalized;
-    }
-    rebuildRunning() {
-        const runningCalls = [...this.runningContributions.values()]
-            .sort((left, right) => left.anchorSeq - right.anchorSeq)
-            .flatMap(value => value.running === null ? [] : [value.running]);
-        if (!sameReferences(this.runningCalls, runningCalls))
-            this.runningCalls = runningCalls;
-    }
-    rebuildPartial() {
-        const partial = [...this.partialContributions.values()]
-            .sort((left, right) => left.anchorSeq - right.anchorSeq)
-            .findLast(value => value.partial !== null)?.partial ?? null;
-        if (this.partial?.blocks !== partial?.blocks
-            || this.partial?.turn !== partial?.turn
-            || this.partial?.step !== partial?.step)
-            this.partial = partial;
-    }
-    updateTimeline(timeline) {
-        if (this.timeline === timeline)
-            return;
-        this.timeline = timeline;
-        const turnTimings = new Map();
-        const turnEnds = new Map();
-        for (const turn of timeline.turns.values()) {
-            if (turn.start !== undefined) {
-                turnTimings.set(turn.turn, {
-                    startTime: turn.start.time,
-                    ...turn.end === undefined ? {} : { endTime: turn.end.time },
-                });
-            }
-            if (turn.end !== undefined)
-                turnEnds.set(turn.turn, turn.end.seq);
-        }
-        this.turnTimings = turnTimings;
-        this.turnEnds = turnEnds;
-    }
-    snapshot() {
-        return {
-            nodes: this.finalized,
-            turnTimings: this.turnTimings,
-            turnEnds: this.turnEnds,
-            partial: this.partial,
-            runningCalls: this.runningCalls,
-        };
-    }
-}
-function updateContributionIndex(index, key, contribution, present) {
-    if (present)
-        index.set(key, contribution);
-    else
-        index.delete(key);
-}
-function finalizedContributionChanged(previous, next) {
-    const previousNodes = previous?.nodes ?? EMPTY_LIST;
-    return !sameReferences(previousNodes, next.nodes)
-        || ((previousNodes.length > 0 || next.nodes.length > 0) && previous?.anchorSeq !== next.anchorSeq);
-}
-function runningContributionChanged(previous, next) {
-    return previous?.running !== next.running
-        || ((previous.running !== null || next.running !== null)
-            && previous.anchorSeq !== next.anchorSeq);
-}
-function partialContributionChanged(previous, next) {
-    return previous?.partial?.blocks !== next.partial?.blocks
-        || previous?.partial?.turn !== next.partial?.turn
-        || previous?.partial?.step !== next.partial?.step
-        || (((previous?.partial ?? null) !== null || next.partial !== null)
-            && previous?.anchorSeq !== next.anchorSeq);
-}
 /** Incremental keyed Chat builder registered under the `chat` target. */
 export class ChatSnapshotBuilder {
     messageEdits = new ChatMessageEditProjector();
     store = new MutableChatNodeStore();
     locations = new MutableChatLocationIndex();
     navigation = new MutableTurnNavigationIndex();
-    legacy = new LegacySliceBuilder();
     referenceLabels = new ReferenceLabelProjector();
     skillNames = new SkillNameProjector();
     order = EMPTY_KEYS;
@@ -968,6 +778,7 @@ export class ChatSnapshotBuilder {
         this.order = orderedVisibleChatNodes(nodes).map(node => node.key);
         this.locations.rebuild(this.order, this.store);
         this.store.replaceProcesses(this.order, this.locations);
+        this.store.settleBottom(input.timeline.turnOrder, this.locations);
         this.navigation.rebuild(input.timeline, this.locations, this.store);
         this.timeline = input.timeline;
         this.latestGroupInput = {
@@ -978,11 +789,11 @@ export class ChatSnapshotBuilder {
             readPosition: this.readGroupPosition,
             timeline: input.timeline,
         };
-        const snapshot = this.snapshot(input.timeline, this.legacy.replace(nodes, input.timeline));
-        return snapshot;
+        return this.snapshot(input.timeline);
     }
     apply(input) {
-        const upserts = this.skillNames.apply(this.referenceLabels.apply(this.messageEdits.apply(input.upserts), this.store), this.store);
+        const edited = this.messageEdits.apply(input.upserts);
+        const upserts = this.skillNames.apply(this.referenceLabels.apply(edited, this.store), this.store);
         const processTurns = new Set();
         let structural = false;
         const contentOnly = [];
@@ -995,6 +806,7 @@ export class ChatSnapshotBuilder {
                 || previous.kind !== node.kind
                 || previous.anchorSeq !== node.anchorSeq
                 || previous.visibility !== node.visibility
+                || previous.groupTree !== node.groupTree
                 || locationIdentity(previous.location) !== locationIdentity(node.location);
             structural ||= nodeStructural;
             if (!nodeStructural)
@@ -1017,6 +829,7 @@ export class ChatSnapshotBuilder {
         }
         this.locations.touch(contentOnly);
         this.store.updateProcesses(processTurns, this.locations);
+        this.store.settleBottom(input.timeline.turnOrder, this.locations);
         if (structural || input.timeline !== this.timeline) {
             this.navigation.rebuild(input.timeline, this.locations, this.store);
         }
@@ -1035,8 +848,7 @@ export class ChatSnapshotBuilder {
             changedTurns: input.changedTurns ?? EMPTY_TURNS,
             changedTurnOrders,
         };
-        const snapshot = this.snapshot(input.timeline, this.legacy.apply(upserts, input.timeline));
-        return snapshot;
+        return this.snapshot(input.timeline);
     }
     groupInput() {
         return this.latestGroupInput;
@@ -1044,14 +856,13 @@ export class ChatSnapshotBuilder {
     publish() {
         this.store.publish();
     }
-    snapshot(timeline, legacy = this.legacy.replace(EMPTY_LIST, timeline)) {
+    snapshot(timeline) {
         return {
             order: this.order,
             nodes: this.store,
             locations: this.locations,
             navigation: this.navigation,
             timeline,
-            legacy,
         };
     }
 }

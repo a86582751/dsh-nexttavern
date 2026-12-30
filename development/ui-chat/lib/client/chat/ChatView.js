@@ -1,20 +1,17 @@
 // Generated from runtime/alpha3/compat/ui-chat/src/client/chat/ChatView.tsx; edit the TypeScript source.
 import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
-import { createElement as _createElement } from "react";
 // An enclosing `[data-conversation-scroll]` owns scrolling when present;
 // otherwise this view owns it. Each row subscribes to one stable node key.
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
-import { Button, IconChevronDownOutlineRegular, MarkdownDelegateProvider, Modal, } from '@deepseek-ai/dsh-client-ui-primitives';
-import { PendingSteeringBubble, PendingSubmissionBubble } from "./MessageItem.js";
-import { ChatNodeSeat } from "./ChatNodeSeat.js";
-import { ChatGroupSeat } from "./ChatGroupSeat.js";
-import { chatRenderKey } from "./render-entry.js";
-import { assertNever } from '@deepseek-ai/dsh-util-values';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Button, FenceCodeBlock, IconChevronDownOutlineRegular, MarkdownDelegateProvider, Modal, } from '@deepseek-ai/dsh-client-ui-primitives/client';
+import { isAtOrOutside } from "../contract/group-tree.js";
+import { markdownLabels } from "../markdown-labels.js";
 import { TurnNavigator } from "./TurnNavigator.js";
+import { ChatAside } from "./ChatAside.js";
 import { mergeTurnRailItems } from "./turn-rail-items.js";
+import { useTextInteraction } from "./text-interaction.js";
 import { useChatScroll } from "./use-chat-scroll.js";
-import { fileMediaUrl, resolveWorkspacePath, sessionFileAddress } from '@deepseek-ai/dsh-util-workspace-path';
-import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories';
+import { fileMediaUrl, resolveWorkingDirectory, resolveWorkspacePath, sessionFileAddress, } from '@deepseek-ai/dsh-util-workspace-path';
 import css from './ChatView.module.css';
 /** Host/OS refusal text for the file-open dialog; empty throws keep a locale fallback. */
 function openFailureMessage(error, fallback) {
@@ -31,79 +28,101 @@ function observedInputs(order, nodes) {
     let lastInputTurn;
     for (const key of order) {
         const node = nodes.get(key);
-        if (node === undefined || (node.kind !== 'user' && node.kind !== 'steering' && node.kind !== 'turn-trigger'))
+        if (node === undefined || !isAtOrOutside(node, 'input'))
             continue;
         if (node.location.kind === 'turn' || node.location.kind === 'step')
             lastInputTurn = node.location.turn.turn;
-        if (node.kind === 'turn-trigger')
-            continue;
-        const source = node.data.source;
-        if (source?.kind === 'user' && typeof source.rpcId === 'string')
+        const data = node.data;
+        const source = typeof data === 'object' && data !== null && 'source' in data ? data.source : undefined;
+        if (typeof source === 'object' && source !== null && 'kind' in source && source.kind === 'user'
+            && 'rpcId' in source && typeof source.rpcId === 'string')
             observed.add(source.rpcId);
     }
     return { rpcIds: observed, lastInputTurn };
 }
-const ChatNodeList = memo(function ChatNodeList({ entries, useChatGroup, pendingInputs, lastInputTurn, ...seatProps }) {
-    const rows = entries.map((entry) => {
-        switch (entry.kind) {
-            case 'node':
-                return _createElement(ChatNodeSeat, { ...seatProps, key: chatRenderKey(entry), nodeKey: entry.key, ...entry.groupPart === undefined ? {} : { groupPart: entry.groupPart } });
-            case 'group':
-                return _createElement(ChatGroupSeat, { ...seatProps, key: chatRenderKey(entry), groupKey: entry.key, useChatGroup: useChatGroup });
-            default:
-                return assertNever(entry);
-        }
-    });
-    const pendingRows = pendingInputs.map(item => 'requestId' in item ? (_jsx(PendingSubmissionBubble, { submission: item, renderMessageImages: seatProps.renderMessageImages, renderFactorySlot: seatProps.renderFactorySlot, t: seatProps.t }, item.requestId)) : (_jsx(PendingSteeringBubble, { content: item.content, renderMessageImages: seatProps.renderMessageImages, renderFactorySlot: seatProps.renderFactorySlot, t: seatProps.t }, item.id)));
-    const tail = entries.at(-1);
-    const node = tail?.kind === 'node' ? seatProps.nodeStore.get(tail.key) : undefined;
-    // An empty opening control follows one local transcript echo, never steering.
-    // All rows share this keyed list so inserting the control keeps the echo mounted.
-    if (node?.kind === 'turn-process' && node.location.kind === 'turn'
-        && node.location.turn.status === 'open' && node.location.turn.turn !== lastInputTurn) {
-        const index = pendingInputs.findIndex(item => 'requestId' in item && item.placement === 'transcript');
-        if (index !== -1)
-            rows.splice(rows.length - 1, 0, ...pendingRows.splice(index, 1));
-    }
-    return [...rows, ...pendingRows];
-});
+/** How long fold transitions stay enabled after a Turn stops running. */
+const MOTION_TAIL_MS = 800;
 /**
  * The chat view slot entry: pure component over the composed props; each
  * ordered business Node crosses the keyed renderer seat.
  */
-export function ChatView({ useSession, useChat, useChatNode, useChatNodeProcess, useChatGroup, useConversation, useSessions, useStore, actions, renderSlot, sessionId, openFile, openSkill, openExternalLink, loadOlder, loadThrough, loadImage, inspectCall, chatScroll, forkAt, fileMentions, usePresentation, useProjection, renderFactorySlot, fileDrag, openView, t, }) {
+export function ChatView({ useSession, useChat, useConversation, renderSlot, sessionId, openFile, openExternalLink, resolveFilePath, openView, useContextMenu, loadOlder, consumeOlder, loadThrough, loadImage, inspectCall, inspectRequest, chatScroll, forkAt, usePresentation, useProjection, useInteractionIds, dispatchInteraction, t, fileDrag, }) {
+    const { getTriggerProps } = useContextMenu();
+    const execHost = useProjection('workingDirectoryHost') ?? undefined;
+    const hostId = execHost?.id;
+    const getMarkdownTriggerProps = useCallback((target) => getTriggerProps(() => {
+        const hostField = hostId === undefined ? {} : { hostId };
+        switch (target.kind) {
+            case 'file': return { kind: 'file', value: { sessionId, path: resolveFilePath(target.path), ...hostField,
+                    ...(target.line === undefined ? {} : { line: target.line }) } };
+            case 'url': return { kind: 'url', value: { sessionId, url: target.url } };
+            case 'image': return { kind: 'image', value: { sessionId, url: target.url, ...hostField,
+                    ...(target.name === undefined ? {} : { name: target.name }),
+                    ...(target.mediaType === undefined ? {} : { mediaType: target.mediaType }),
+                    ...(target.path === undefined ? {} : { path: resolveFilePath(target.path) }) } };
+        }
+    }), [getTriggerProps, hostId, resolveFilePath, sessionId]);
     const order = useChat(s => s.order);
     const groupedEntries = useConversation(snapshot => snapshot.views.grouped('chat')?.entries);
     const entries = useMemo(() => groupedEntries
         ?? order.map(key => ({ kind: 'node', key: key })), [groupedEntries, order]);
     const nodeStore = useChat(s => s.nodes);
+    // A folded Conversation withholds inherited history: the Chat requests no older pages and shows no history control.
+    const inheritedFolded = useConversation(snapshot => snapshot.inheritedHistoryFolded === true);
+    const hasMore = useSession(s => s.hasMore) && !inheritedFolded;
+    const deferCompletedTurns = usePresentation(policy => policy.collapseTiming === 'next-input');
+    const transcriptView = usePresentation(policy => policy.mode);
     // The rail's items are accumulated in the Chat snapshot, so this selector is
     // both the data and its change signal: the array identity moves only when a
     // Turn enters, leaves, or changes its preview.
     const turnNavigationItems = useChat(s => s.navigation.items());
     // Host-computed whole-log outline; the merge is view-layer only (the
-    // conversation snapshot never carries projection values).
+    // conversation snapshot never carries projection values). A folded
+    // Conversation keeps the whole-log outline out: it points into the withheld history.
     const turnOutline = useProjection('turnOutline');
-    const railItems = useMemo(() => mergeTurnRailItems(turnNavigationItems, turnOutline), [turnNavigationItems, turnOutline]);
+    const railItems = useMemo(() => mergeTurnRailItems(turnNavigationItems, inheritedFolded ? undefined : turnOutline), [turnNavigationItems, turnOutline, inheritedFolded]);
     const inbox = useProjection('inbox');
-    // Workspace root off the session list row: path summaries display relative to it.
-    const cwd = useSessions(s => s.byId[sessionId]?.cwd);
-    // The workspace label stays at the initial root. Relative links and images follow directory changes.
-    const directory = useSessions(s => selectSessionDirectory(s, sessionId));
+    // Original project directory: path summaries display relative to it.
+    const cwd = useSession(s => s.cwd);
+    const projectedCwd = useProjection('workingDirectory');
+    // The directory the Session works in now: a relative image target resolves from it, as a relative link does.
+    const directory = execHost?.cwd ?? resolveWorkingDirectory(projectedCwd, cwd);
     const fileImages = useMemo(() => ({
         fileDrag,
         resolve: (path) => fileMediaUrl(document.baseURI, resolveWorkspacePath(directory, path)),
-        resourceAddress: (path) => sessionFileAddress(sessionId, resolveWorkspacePath(directory, path)),
+        resourceAddress: (path) => sessionFileAddress(sessionId, resolveWorkspacePath(directory, path), hostId),
         labels: {
             open: t('image.open'), loading: t('image.loading'), failed: t('image.failed'),
             dialog: t('image.dialog'), close: t('image.close'),
         },
-    }), [directory, fileDrag, sessionId, t]);
+    }), [directory, hostId, t, fileDrag, sessionId]);
+    const codeLabels = useMemo(() => markdownLabels(t).code, [t]);
+    // Every fence in the flow dispatches by language; the content is the plain
+    // code block, so a language without a layer renders as code without diff rows.
+    const renderCode = useCallback((fence) => renderSlot('conversation.chat.markdown.fence', fence, {
+        entryKey: fence.lang,
+        children: (_jsx(FenceCodeBlock, { lang: fence.lang, code: fence.code, streaming: fence.streaming, labels: codeLabels, diff: false })),
+    }), [renderSlot, codeLabels]);
     const running = useSession(s => s.running);
+    // Fold transitions run while a Turn is live, while an input is pending, and briefly after settling.
+    const [motionTail, setMotionTail] = useState(false);
+    useEffect(() => {
+        if (!deferCompletedTurns) {
+            setMotionTail(false);
+            return;
+        }
+        if (running) {
+            setMotionTail(true);
+            return;
+        }
+        const timer = setTimeout(() => { setMotionTail(false); }, MOTION_TAIL_MS);
+        return () => { clearTimeout(timer); };
+    }, [running, deferCompletedTurns]);
     const openState = useSession(s => s.openState);
     const openError = useSession(s => s.openError);
-    const hasMore = useSession(s => s.hasMore);
     const loadingOlder = useSession(s => s.loadingOlder);
+    const historyLoadStatus = useSession(s => s.historyLoadStatus);
+    const historyWasPartial = useSession(s => s.historyWasPartial);
     const [fileOpenError, setFileOpenError] = useState(null);
     const [fileOpenBusy, setFileOpenBusy] = useState(false);
     // Close/retry must ignore a settlement that started before the latest
@@ -132,6 +151,10 @@ export function ChatView({ useSession, useChat, useChatNode, useChatNodeProcess,
         setFileOpenError(null);
         setFileOpenBusy(false);
     }, []);
+    const retryFileOpen = useCallback(() => {
+        if (fileOpenError !== null)
+            requestOpenFile(fileOpenError.path);
+    }, [fileOpenError, requestOpenFile]);
     const inboxSteering = useMemo(() => inbox?.['next-step'].filter(message => message.source.kind === 'user') ?? [], [inbox]);
     const pendingSubmissions = useSession(s => s.pendingSubmissions);
     // Submission echoes still awaiting their durable counterpart. `order` is the
@@ -160,7 +183,8 @@ export function ChatView({ useSession, useChat, useChatNode, useChatNodeProcess,
         });
         return [...pending, ...local.values()];
     }, [inboxSteering, pendingSubmissions, visibleSubmissions]);
-    const renderMessageImages = useCallback(owner => renderSlot('conversation.chat.user.images', { ...owner, loadImage }), [loadImage, renderSlot]);
+    const deferCollapse = deferCompletedTurns
+        && !pendingInputs.some(item => 'requestId' in item && item.placement === 'transcript');
     const firstKey = order[0];
     const firstSeq = firstKey === undefined ? null : nodeStore.get(firstKey)?.anchorSeq ?? null;
     const lastKey = order.at(-1) ?? null;
@@ -168,14 +192,42 @@ export function ChatView({ useSession, useChat, useChatNode, useChatNodeProcess,
     const steeringId = latestSteering?.source.kind === 'user' && 'rpcId' in latestSteering.source
         ? latestSteering.source.rpcId : latestSteering?.id ?? null;
     const scroll = useChatScroll({
-        ready: openState === 'open',
-        order, firstSeq, lastKey, running, loadingOlder, hasMore, chatScroll, loadOlder, loadThrough,
+        isOpen: openState === 'open',
+        order, firstSeq, lastKey, running, loadingOlder, historyLoadStatus, hasMore, chatScroll,
+        loadOlder, consumeOlder, loadThrough, deferCompletedTurns,
         lastIsUser: lastKey !== null && nodeStore.get(lastKey)?.kind === 'user',
         steeringId,
         submissionId: visibleSubmissions.at(-1)?.requestId ?? null,
+        submissionSteers: visibleSubmissions.at(-1)?.placement === 'steering',
         loadedTurns: turnNavigationItems,
+        transcriptView,
     });
-    return (_jsxs("div", { className: css.frame, children: [scroll.initialized && (_jsx(TurnNavigator, { items: railItems, activeTurn: scroll.activeTurn, busyTurn: scroll.busyTurn, onNavigate: scroll.navigateToTurn, t: t })), _jsx("div", { className: css.root, "data-chat-following-tail": scroll.followingTail ? '' : undefined, children: _jsx("div", { ref: scroll.listRef, className: css.scroll, children: _jsxs("div", { ref: scroll.columnRef, className: css.column, "data-chat-flow": "", children: [openState === 'loading' && _jsx("div", { className: css.hint, children: t('chat.loadingHistory') }), openState === 'error' && openError !== null && (_jsx("div", { className: css.openError, children: t('chat.loadError', { message: openError.message, code: openError.code }) })), hasMore && (_jsx("div", { className: css.older, children: _jsx("button", { type: "button", disabled: loadingOlder, onClick: scroll.loadEarlier, children: loadingOlder ? t('loading') : t('chat.loadOlder') }) })), _jsx(MarkdownDelegateProvider, { openExternalLink: openExternalLink, openFile: requestOpenFile, fileImages: fileImages, children: _jsx(ChatNodeList, { entries: entries, pendingInputs: pendingInputs, lastInputTurn: lastInputTurn, nodeStore: nodeStore, useChatGroup: useChatGroup, useChatNode: useChatNode, useChatNodeProcess: useChatNodeProcess, usePresentation: usePresentation, useStore: useStore, actions: actions, cwd: cwd, openFile: requestOpenFile, openSkill: openSkill, inspectCall: inspectCall, forkAt: forkAt, loadImage: loadImage, renderMessageImages: renderMessageImages, renderFactorySlot: renderFactorySlot, fileMentions: fileMentions, renderSlot: renderSlot, t: t }) }), renderSlot('conversation.chat.roleplay-progress', { hasNativePending: pendingInputs.length > 0, openView })] }) }) }), !scroll.followingTail && (_jsx("div", { className: css.toBottomSlot, children: _jsx("button", { type: "button", className: css.toBottom, "aria-label": t('chat.toBottom'), onClick: scroll.returnToBottom, children: _jsx(IconChevronDownOutlineRegular, {}) }) })), fileOpenError !== null && (_jsx(FileOpenErrorDialog, { message: fileOpenError.message, busy: fileOpenBusy, onClose: closeFileOpenError, onRetry: () => { requestOpenFile(fileOpenError.path); }, t: t }))] }));
+    const { listRef } = scroll;
+    const focusTranscript = useCallback(() => { listRef.current?.focus({ preventScroll: true }); }, [listRef]);
+    const interactionSurfaceRef = useRef(null);
+    const interactionIds = useInteractionIds(ids => ids);
+    const textInteraction = useTextInteraction(scroll.columnRef, interactionSurfaceRef, dispatchInteraction, interactionIds);
+    const flowContext = useMemo(() => ({ motion: scroll.motion }), [scroll.motion]);
+    return (_jsxs("div", { className: css.frame, children: [scroll.initialized && (_jsx(TurnNavigator, { items: railItems, activeTurn: scroll.activeTurn, busyTurn: scroll.busyTurn, onNavigate: scroll.navigateToTurn, onHiddenBlur: focusTranscript, t: t })), _jsx(ChatAside, { renderSlot: renderSlot }), _jsx("div", { className: css.root, "data-chat-following-tail": scroll.followingTail ? '' : undefined, children: _jsxs("div", { ref: listRef, className: css.scroll, tabIndex: -1, children: [_jsxs("div", { ref: scroll.columnRef, className: css.column, "data-chat-flow": "", "data-chat-motion": deferCompletedTurns && scroll.initialized
+                                && (running || motionTail || pendingInputs.length > 0) ? '' : undefined, children: [openState === 'loading' && _jsx("div", { className: css.hint, children: t('chat.loadingHistory') }), openState === 'error' && openError !== null && (_jsx("div", { className: css.openError, children: t('chat.loadError', { message: openError.message, code: openError.code }) })), !inheritedFolded && (hasMore || historyWasPartial) && (_jsx("div", { className: css.older, ref: scroll.historyEdgeRef, "data-chat-history": historyLoadStatus, children: _jsx("button", { type: "button", disabled: !hasMore, onClick: scroll.loadEarlier, children: [
+                                            ['more', t('chat.loadOlder')],
+                                            ['loading', t('chat.loadingOlder')],
+                                            ['processing', t('chat.processingOlder')],
+                                            ['error', t('chat.retryOlder')],
+                                            ['start', t('chat.historyStart')],
+                                        ].map(([state, label]) => {
+                                            const current = !hasMore ? 'start' : loadingOlder ? 'loading'
+                                                : historyLoadStatus === 'error' ? 'error'
+                                                    : scroll.historyInputHeld ? 'more'
+                                                        : scroll.historyProcessing ? 'processing' : 'more';
+                                            return _jsx("span", { "aria-hidden": state !== current, className: state === current ? undefined : css.historyHidden, children: label }, state);
+                                        }) }) })), _jsx(MarkdownDelegateProvider, { selectionRef: textInteraction.selectionRef, getTriggerProps: getMarkdownTriggerProps, openFile: requestOpenFile, openExternalLink: openExternalLink, fileImages: fileImages, renderCode: renderCode, children: renderSlot('conversation.chat.flow', {
+                                        entries, pendingInputs, lastInputTurn, deferCollapse,
+                                        cwd, openFile: requestOpenFile, inspectCall, inspectRequest, forkAt, loadImage,
+                                    }, { hookContext: flowContext }) }), renderSlot('conversation.chat.roleplay-progress', { hasNativePending: pendingInputs.length > 0, openView }), _jsx("div", { ref: interactionSurfaceRef, className: css.textInteraction, "data-text-interaction-surface": "", "aria-hidden": textInteraction.active === null, children: textInteraction.active !== null && renderSlot('conversation.chat.text-interaction', {
+                                        trigger: textInteraction.active.trigger, readText: textInteraction.readText,
+                                        dismiss: textInteraction.dismiss, clearSelection: textInteraction.clearSelection,
+                                    }, { entryKey: textInteraction.active.id }) })] }), _jsx("div", { className: css.turnSpacer, "data-chat-turn-spacer": true, "aria-hidden": "true" })] }) }), !scroll.followingTail && (_jsx("div", { className: css.toBottomSlot, children: _jsx("button", { type: "button", className: css.toBottom, "aria-label": t('chat.toBottom'), onClick: scroll.returnToBottom, children: _jsx(IconChevronDownOutlineRegular, { size: 16 }) }) })), fileOpenError !== null && (_jsx(FileOpenErrorDialog, { message: fileOpenError.message, busy: fileOpenBusy, onClose: closeFileOpenError, onRetry: retryFileOpen, t: t }))] }));
 }
 /** In-page Host open-path refusal: the wire reason plus a retry of the same path. */
 function FileOpenErrorDialog({ message, busy, onClose, onRetry, t, }) {
