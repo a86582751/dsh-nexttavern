@@ -1410,6 +1410,16 @@
       "exactOptionalPropertyTypes": true
     },
     {
+      "artifact": "compat-session-persistence-jsonl-lib-deletion-js",
+      "source": "development/session-persistence-jsonl/src/deletion.ts",
+      "banner": "runtime/alpha3/compat/session-persistence-jsonl/src/deletion.ts",
+      "primaryOutput": "development/session-persistence-jsonl/lib/deletion.js",
+      "outputs": [
+        "development/session-persistence-jsonl/lib/deletion.js"
+      ],
+      "exactOptionalPropertyTypes": true
+    },
+    {
       "artifact": "compat-session-preparation-js",
       "source": "development/session/src/preparation.ts",
       "banner": "runtime/alpha3/compat/session/src/preparation.ts",
@@ -1545,15 +1555,6 @@
       ]
     },
     {
-      "artifact": "compat-subagent-in-process-driver-structured-js",
-      "source": "development/subagent-in-process-driver/src/structured.ts",
-      "banner": "runtime/alpha3/compat/subagent-in-process-driver/src/structured.ts",
-      "primaryOutput": "development/subagent-in-process-driver/lib/structured.js",
-      "outputs": [
-        "development/subagent-in-process-driver/lib/structured.js"
-      ]
-    },
-    {
       "artifact": "compat-subagent-index-js",
       "source": "development/subagent/src/index.ts",
       "banner": "runtime/alpha3/compat/subagent/src/index.ts",
@@ -1632,15 +1633,6 @@
       "primaryOutput": "development/token-meter/lib/client.js",
       "outputs": [
         "development/token-meter/lib/client.js"
-      ]
-    },
-    {
-      "artifact": "compat-token-meter-estimate-js",
-      "source": "development/token-meter/src/estimate.ts",
-      "banner": "runtime/alpha3/compat/token-meter/src/estimate.ts",
-      "primaryOutput": "development/token-meter/lib/estimate.js",
-      "outputs": [
-        "development/token-meter/lib/estimate.js"
       ]
     },
     {
@@ -2175,15 +2167,6 @@
       ]
     },
     {
-      "artifact": "compat-ui-chat-client-contract-turn-metrics-js-bundle",
-      "source": "development/ui-chat/src/client/contract/turn-metrics.ts",
-      "banner": "runtime/alpha3/compat/ui-chat/src/client/contract/turn-metrics.ts",
-      "primaryOutput": "development/ui-chat/lib/client/contract/turn-metrics.js",
-      "outputs": [
-        "development/ui-chat/lib/client/contract/turn-metrics.js"
-      ]
-    },
-    {
       "artifact": "compat-ui-chat-client-contract-turn-process-js-bundle",
       "source": "development/ui-chat/src/client/contract/turn-process.ts",
       "banner": "runtime/alpha3/compat/ui-chat/src/client/contract/turn-process.ts",
@@ -2280,15 +2263,6 @@
       "primaryOutput": "development/ui-chat/lib/client/conversation-nodes/message.js",
       "outputs": [
         "development/ui-chat/lib/client/conversation-nodes/message.js"
-      ]
-    },
-    {
-      "artifact": "compat-ui-chat-client-conversation-nodes-partial-js-bundle",
-      "source": "development/ui-chat/src/client/conversation-nodes/partial.ts",
-      "banner": "runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/partial.ts",
-      "primaryOutput": "development/ui-chat/lib/client/conversation-nodes/partial.js",
-      "outputs": [
-        "development/ui-chat/lib/client/conversation-nodes/partial.js"
       ]
     },
     {
@@ -2544,6 +2518,168 @@
       ]
     },
     {
+      "artifact": "compat-ui-chat-client-chat-ChatAside-js-bundle",
+      "source": "development/ui-chat/src/client/chat/ChatAside.tsx",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/ChatAside.tsx",
+      "primaryOutput": "development/ui-chat/lib/client/chat/ChatAside.js",
+      "outputs": [
+        "development/ui-chat/lib/client/chat/ChatAside.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-chat-ChatFlow-js-bundle",
+      "source": "development/ui-chat/src/client/chat/ChatFlow.tsx",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/ChatFlow.tsx",
+      "primaryOutput": "development/ui-chat/lib/client/chat/ChatFlow.js",
+      "outputs": [
+        "development/ui-chat/lib/client/chat/ChatFlow.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-chat-CommandStatusRow-js-bundle",
+      "source": "development/ui-chat/src/client/chat/CommandStatusRow.tsx",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/CommandStatusRow.tsx",
+      "primaryOutput": "development/ui-chat/lib/client/chat/CommandStatusRow.js",
+      "outputs": [
+        "development/ui-chat/lib/client/chat/CommandStatusRow.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-chat-ReasoningContent-js-bundle",
+      "source": "development/ui-chat/src/client/chat/ReasoningContent.tsx",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/ReasoningContent.tsx",
+      "primaryOutput": "development/ui-chat/lib/client/chat/ReasoningContent.js",
+      "outputs": [
+        "development/ui-chat/lib/client/chat/ReasoningContent.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-chat-RunningStatus-js-bundle",
+      "source": "development/ui-chat/src/client/chat/RunningStatus.tsx",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/RunningStatus.tsx",
+      "primaryOutput": "development/ui-chat/lib/client/chat/RunningStatus.js",
+      "outputs": [
+        "development/ui-chat/lib/client/chat/RunningStatus.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-chat-RunningWhaleTail-js-bundle",
+      "source": "development/ui-chat/src/client/chat/RunningWhaleTail.tsx",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/RunningWhaleTail.tsx",
+      "primaryOutput": "development/ui-chat/lib/client/chat/RunningWhaleTail.js",
+      "outputs": [
+        "development/ui-chat/lib/client/chat/RunningWhaleTail.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-chat-UserContent-js-bundle",
+      "source": "development/ui-chat/src/client/chat/UserContent.tsx",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/UserContent.tsx",
+      "primaryOutput": "development/ui-chat/lib/client/chat/UserContent.js",
+      "outputs": [
+        "development/ui-chat/lib/client/chat/UserContent.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-chat-compaction-preview-js-bundle",
+      "source": "development/ui-chat/src/client/chat/compaction-preview.ts",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/compaction-preview.ts",
+      "primaryOutput": "development/ui-chat/lib/client/chat/compaction-preview.js",
+      "outputs": [
+        "development/ui-chat/lib/client/chat/compaction-preview.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-chat-flow-motion-js-bundle",
+      "source": "development/ui-chat/src/client/chat/flow-motion.ts",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/flow-motion.ts",
+      "primaryOutput": "development/ui-chat/lib/client/chat/flow-motion.js",
+      "outputs": [
+        "development/ui-chat/lib/client/chat/flow-motion.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-chat-text-interaction-js-bundle",
+      "source": "development/ui-chat/src/client/chat/text-interaction.ts",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/text-interaction.ts",
+      "primaryOutput": "development/ui-chat/lib/client/chat/text-interaction.js",
+      "outputs": [
+        "development/ui-chat/lib/client/chat/text-interaction.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-chat-text-selection-js-bundle",
+      "source": "development/ui-chat/src/client/chat/text-selection.ts",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/text-selection.ts",
+      "primaryOutput": "development/ui-chat/lib/client/chat/text-selection.js",
+      "outputs": [
+        "development/ui-chat/lib/client/chat/text-selection.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-contract-group-tree-js-bundle",
+      "source": "development/ui-chat/src/client/contract/group-tree.ts",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/contract/group-tree.ts",
+      "primaryOutput": "development/ui-chat/lib/client/contract/group-tree.js",
+      "outputs": [
+        "development/ui-chat/lib/client/contract/group-tree.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-conversation-nodes-group-tree-segments-js-bundle",
+      "source": "development/ui-chat/src/client/conversation-nodes/group-tree-segments.ts",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/group-tree-segments.ts",
+      "primaryOutput": "development/ui-chat/lib/client/conversation-nodes/group-tree-segments.js",
+      "outputs": [
+        "development/ui-chat/lib/client/conversation-nodes/group-tree-segments.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-conversation-nodes-inherited-history-js-bundle",
+      "source": "development/ui-chat/src/client/conversation-nodes/inherited-history.ts",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/inherited-history.ts",
+      "primaryOutput": "development/ui-chat/lib/client/conversation-nodes/inherited-history.js",
+      "outputs": [
+        "development/ui-chat/lib/client/conversation-nodes/inherited-history.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-fence-FenceLayers-js-bundle",
+      "source": "development/ui-chat/src/client/fence/FenceLayers.tsx",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/fence/FenceLayers.tsx",
+      "primaryOutput": "development/ui-chat/lib/client/fence/FenceLayers.js",
+      "outputs": [
+        "development/ui-chat/lib/client/fence/FenceLayers.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-fence-register-js-bundle",
+      "source": "development/ui-chat/src/client/fence/register.ts",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/fence/register.ts",
+      "primaryOutput": "development/ui-chat/lib/client/fence/register.js",
+      "outputs": [
+        "development/ui-chat/lib/client/fence/register.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-file-path-js-bundle",
+      "source": "development/ui-chat/src/client/file-path.ts",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/file-path.ts",
+      "primaryOutput": "development/ui-chat/lib/client/file-path.js",
+      "outputs": [
+        "development/ui-chat/lib/client/file-path.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-chat-client-reasoning-text-js-bundle",
+      "source": "development/ui-chat/src/client/reasoning-text.ts",
+      "banner": "runtime/alpha3/compat/ui-chat/src/client/reasoning-text.ts",
+      "primaryOutput": "development/ui-chat/lib/client/reasoning-text.js",
+      "outputs": [
+        "development/ui-chat/lib/client/reasoning-text.js"
+      ]
+    },
+    {
       "artifact": "compat-ui-workspace-client-contract-slots-js-bundle",
       "source": "development/ui-workspace/src/client/contract/slots.ts",
       "banner": "runtime/alpha3/compat/ui-workspace/src/client/contract/slots.ts",
@@ -2589,15 +2725,6 @@
       ]
     },
     {
-      "artifact": "compat-ui-workspace-client-rows-AnimatedRows-js-bundle",
-      "source": "development/ui-workspace/src/client/rows/AnimatedRows.tsx",
-      "banner": "runtime/alpha3/compat/ui-workspace/src/client/rows/AnimatedRows.tsx",
-      "primaryOutput": "development/ui-workspace/lib/client/rows/AnimatedRows.js",
-      "outputs": [
-        "development/ui-workspace/lib/client/rows/AnimatedRows.js"
-      ]
-    },
-    {
       "artifact": "compat-ui-workspace-client-rows-Rows-js-bundle",
       "source": "development/ui-workspace/src/client/rows/Rows.tsx",
       "banner": "runtime/alpha3/compat/ui-workspace/src/client/rows/Rows.tsx",
@@ -2631,15 +2758,6 @@
       "primaryOutput": "development/ui-workspace/lib/client/session-actions/derived.js",
       "outputs": [
         "development/ui-workspace/lib/client/session-actions/derived.js"
-      ]
-    },
-    {
-      "artifact": "compat-ui-workspace-client-session-actions-ForkSession-js-bundle",
-      "source": "development/ui-workspace/src/client/session-actions/ForkSession.tsx",
-      "banner": "runtime/alpha3/compat/ui-workspace/src/client/session-actions/ForkSession.tsx",
-      "primaryOutput": "development/ui-workspace/lib/client/session-actions/ForkSession.js",
-      "outputs": [
-        "development/ui-workspace/lib/client/session-actions/ForkSession.js"
       ]
     },
     {
@@ -2712,6 +2830,105 @@
       "primaryOutput": "development/ui-workspace/lib/index.js",
       "outputs": [
         "development/ui-workspace/lib/index.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-workspace-client-EditProjectDialog-js-bundle",
+      "source": "development/ui-workspace/src/client/EditProjectDialog.tsx",
+      "banner": "runtime/alpha3/compat/ui-workspace/src/client/EditProjectDialog.tsx",
+      "primaryOutput": "development/ui-workspace/lib/client/EditProjectDialog.js",
+      "outputs": [
+        "development/ui-workspace/lib/client/EditProjectDialog.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-workspace-client-contract-toast-js-bundle",
+      "source": "development/ui-workspace/src/client/contract/toast.ts",
+      "banner": "runtime/alpha3/compat/ui-workspace/src/client/contract/toast.ts",
+      "primaryOutput": "development/ui-workspace/lib/client/contract/toast.js",
+      "outputs": [
+        "development/ui-workspace/lib/client/contract/toast.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-workspace-client-path-suffix-js-bundle",
+      "source": "development/ui-workspace/src/client/path-suffix.ts",
+      "banner": "runtime/alpha3/compat/ui-workspace/src/client/path-suffix.ts",
+      "primaryOutput": "development/ui-workspace/lib/client/path-suffix.js",
+      "outputs": [
+        "development/ui-workspace/lib/client/path-suffix.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-workspace-client-recent-views-js-bundle",
+      "source": "development/ui-workspace/src/client/recent-views.ts",
+      "banner": "runtime/alpha3/compat/ui-workspace/src/client/recent-views.ts",
+      "primaryOutput": "development/ui-workspace/lib/client/recent-views.js",
+      "outputs": [
+        "development/ui-workspace/lib/client/recent-views.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-workspace-client-rows-SearchResultItem-js-bundle",
+      "source": "development/ui-workspace/src/client/rows/SearchResultItem.tsx",
+      "banner": "runtime/alpha3/compat/ui-workspace/src/client/rows/SearchResultItem.tsx",
+      "primaryOutput": "development/ui-workspace/lib/client/rows/SearchResultItem.js",
+      "outputs": [
+        "development/ui-workspace/lib/client/rows/SearchResultItem.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-workspace-client-rows-WorkspaceDialogs-js-bundle",
+      "source": "development/ui-workspace/src/client/rows/WorkspaceDialogs.tsx",
+      "banner": "runtime/alpha3/compat/ui-workspace/src/client/rows/WorkspaceDialogs.tsx",
+      "primaryOutput": "development/ui-workspace/lib/client/rows/WorkspaceDialogs.js",
+      "outputs": [
+        "development/ui-workspace/lib/client/rows/WorkspaceDialogs.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-workspace-client-session-actions-SessionMenu-js-bundle",
+      "source": "development/ui-workspace/src/client/session-actions/SessionMenu.tsx",
+      "banner": "runtime/alpha3/compat/ui-workspace/src/client/session-actions/SessionMenu.tsx",
+      "primaryOutput": "development/ui-workspace/lib/client/session-actions/SessionMenu.js",
+      "outputs": [
+        "development/ui-workspace/lib/client/session-actions/SessionMenu.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-workspace-client-session-actions-context-menus-js-bundle",
+      "source": "development/ui-workspace/src/client/session-actions/context-menus.tsx",
+      "banner": "runtime/alpha3/compat/ui-workspace/src/client/session-actions/context-menus.tsx",
+      "primaryOutput": "development/ui-workspace/lib/client/session-actions/context-menus.js",
+      "outputs": [
+        "development/ui-workspace/lib/client/session-actions/context-menus.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-workspace-client-toast-Toast-js-bundle",
+      "source": "development/ui-workspace/src/client/toast/Toast.tsx",
+      "banner": "runtime/alpha3/compat/ui-workspace/src/client/toast/Toast.tsx",
+      "primaryOutput": "development/ui-workspace/lib/client/toast/Toast.js",
+      "outputs": [
+        "development/ui-workspace/lib/client/toast/Toast.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-workspace-client-toast-register-js-bundle",
+      "source": "development/ui-workspace/src/client/toast/register.ts",
+      "banner": "runtime/alpha3/compat/ui-workspace/src/client/toast/register.ts",
+      "primaryOutput": "development/ui-workspace/lib/client/toast/register.js",
+      "outputs": [
+        "development/ui-workspace/lib/client/toast/register.js"
+      ]
+    },
+    {
+      "artifact": "compat-ui-workspace-types-js-bundle",
+      "source": "development/ui-workspace/src/types.ts",
+      "banner": "runtime/alpha3/compat/ui-workspace/src/types.ts",
+      "primaryOutput": "development/ui-workspace/lib/types.js",
+      "outputs": [
+        "development/ui-workspace/lib/types.js"
       ]
     },
     {
@@ -8984,6 +9201,15 @@
       ]
     },
     {
+      "artifact": "compat-session-controller-fork-cut-js",
+      "source": "development/session-controller/src/fork-cut.ts",
+      "banner": "runtime/alpha3/compat/session-controller/src/fork-cut.ts",
+      "primaryOutput": "development/session-controller/lib/fork-cut.js",
+      "outputs": [
+        "development/session-controller/lib/fork-cut.js"
+      ]
+    },
+    {
       "artifact": "compat-llm-deepseek-api-key-config-js",
       "source": "development/llm-deepseek-api-key/src/config.ts",
       "banner": "runtime/alpha3/compat/llm-deepseek-api-key/src/config.ts",
@@ -9017,6 +9243,15 @@
       "primaryOutput": "development/llm/lib/request-images.js",
       "outputs": [
         "development/llm/lib/request-images.js"
+      ]
+    },
+    {
+      "artifact": "compat-llm-output-cap-js",
+      "source": "development/llm/src/output-cap.ts",
+      "banner": "runtime/alpha3/compat/llm/src/output-cap.ts",
+      "primaryOutput": "development/llm/lib/output-cap.js",
+      "outputs": [
+        "development/llm/lib/output-cap.js"
       ]
     },
     {
@@ -10816,6 +11051,11 @@
         "canonicalSource": "runtime/alpha3/compat/session-persistence-jsonl/lib/zstd-public-decoder.js"
       },
       {
+        "id": "compat-session-persistence-jsonl-lib-deletion-js",
+        "source": "development/session-persistence-jsonl/lib/deletion.js",
+        "canonicalSource": "runtime/alpha3/compat/session-persistence-jsonl/lib/deletion.js"
+      },
+      {
         "id": "compat-session-persistence-jsonl-license",
         "source": "development/session-persistence-jsonl/LICENSE",
         "canonicalSource": "runtime/alpha3/compat/session-persistence-jsonl/LICENSE"
@@ -10899,6 +11139,11 @@
         "id": "compat-session-persistence-jsonl-src-zstd-ts",
         "source": "development/session-persistence-jsonl/src/zstd.ts",
         "canonicalSource": "runtime/alpha3/compat/session-persistence-jsonl/src/zstd.ts"
+      },
+      {
+        "id": "compat-session-persistence-jsonl-src-deletion-ts",
+        "source": "development/session-persistence-jsonl/src/deletion.ts",
+        "canonicalSource": "runtime/alpha3/compat/session-persistence-jsonl/src/deletion.ts"
       },
       {
         "id": "compat-session-preparation-js",
@@ -11066,16 +11311,6 @@
         "canonicalSource": "runtime/alpha3/compat/subagent-in-process-driver/src/ruby-task-child.ts"
       },
       {
-        "id": "compat-subagent-in-process-driver-structured-js",
-        "source": "development/subagent-in-process-driver/lib/structured.js",
-        "canonicalSource": "runtime/alpha3/compat/subagent-in-process-driver/lib/structured.js"
-      },
-      {
-        "id": "compat-subagent-in-process-driver-structured-typescript",
-        "source": "development/subagent-in-process-driver/src/structured.ts",
-        "canonicalSource": "runtime/alpha3/compat/subagent-in-process-driver/src/structured.ts"
-      },
-      {
         "id": "compat-subagent-index-js",
         "source": "development/subagent/lib/index.js",
         "canonicalSource": "runtime/alpha3/compat/subagent/lib/index.js"
@@ -11194,16 +11429,6 @@
         "id": "compat-token-meter-client-ts",
         "source": "development/token-meter/src/client.ts",
         "canonicalSource": "runtime/alpha3/compat/token-meter/src/client.ts"
-      },
-      {
-        "id": "compat-token-meter-estimate-js",
-        "source": "development/token-meter/lib/estimate.js",
-        "canonicalSource": "runtime/alpha3/compat/token-meter/lib/estimate.js"
-      },
-      {
-        "id": "compat-token-meter-estimate-ts",
-        "source": "development/token-meter/src/estimate.ts",
-        "canonicalSource": "runtime/alpha3/compat/token-meter/src/estimate.ts"
       },
       {
         "id": "compat-token-meter-index-js",
@@ -11566,11 +11791,6 @@
         "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/contract/store.js"
       },
       {
-        "id": "compat-ui-chat-client-contract-turn-metrics-js-bundle",
-        "source": "development/ui-chat/lib/client/contract/turn-metrics.js",
-        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/contract/turn-metrics.js"
-      },
-      {
         "id": "compat-ui-chat-client-contract-turn-process-js-bundle",
         "source": "development/ui-chat/lib/client/contract/turn-process.js",
         "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/contract/turn-process.js"
@@ -11624,11 +11844,6 @@
         "id": "compat-ui-chat-client-conversation-nodes-message-js-bundle",
         "source": "development/ui-chat/lib/client/conversation-nodes/message.js",
         "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/conversation-nodes/message.js"
-      },
-      {
-        "id": "compat-ui-chat-client-conversation-nodes-partial-js-bundle",
-        "source": "development/ui-chat/lib/client/conversation-nodes/partial.js",
-        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/conversation-nodes/partial.js"
       },
       {
         "id": "compat-ui-chat-client-conversation-nodes-process-activity-js-bundle",
@@ -11771,6 +11986,96 @@
         "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/index.js"
       },
       {
+        "id": "compat-ui-chat-client-chat-ChatAside-js-bundle",
+        "source": "development/ui-chat/lib/client/chat/ChatAside.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/chat/ChatAside.js"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-ChatFlow-js-bundle",
+        "source": "development/ui-chat/lib/client/chat/ChatFlow.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/chat/ChatFlow.js"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-CommandStatusRow-js-bundle",
+        "source": "development/ui-chat/lib/client/chat/CommandStatusRow.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/chat/CommandStatusRow.js"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-ReasoningContent-js-bundle",
+        "source": "development/ui-chat/lib/client/chat/ReasoningContent.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/chat/ReasoningContent.js"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-RunningStatus-js-bundle",
+        "source": "development/ui-chat/lib/client/chat/RunningStatus.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/chat/RunningStatus.js"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-RunningWhaleTail-js-bundle",
+        "source": "development/ui-chat/lib/client/chat/RunningWhaleTail.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/chat/RunningWhaleTail.js"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-UserContent-js-bundle",
+        "source": "development/ui-chat/lib/client/chat/UserContent.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/chat/UserContent.js"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-compaction-preview-js-bundle",
+        "source": "development/ui-chat/lib/client/chat/compaction-preview.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/chat/compaction-preview.js"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-flow-motion-js-bundle",
+        "source": "development/ui-chat/lib/client/chat/flow-motion.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/chat/flow-motion.js"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-text-interaction-js-bundle",
+        "source": "development/ui-chat/lib/client/chat/text-interaction.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/chat/text-interaction.js"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-text-selection-js-bundle",
+        "source": "development/ui-chat/lib/client/chat/text-selection.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/chat/text-selection.js"
+      },
+      {
+        "id": "compat-ui-chat-client-contract-group-tree-js-bundle",
+        "source": "development/ui-chat/lib/client/contract/group-tree.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/contract/group-tree.js"
+      },
+      {
+        "id": "compat-ui-chat-client-conversation-nodes-group-tree-segments-js-bundle",
+        "source": "development/ui-chat/lib/client/conversation-nodes/group-tree-segments.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/conversation-nodes/group-tree-segments.js"
+      },
+      {
+        "id": "compat-ui-chat-client-conversation-nodes-inherited-history-js-bundle",
+        "source": "development/ui-chat/lib/client/conversation-nodes/inherited-history.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/conversation-nodes/inherited-history.js"
+      },
+      {
+        "id": "compat-ui-chat-client-fence-FenceLayers-js-bundle",
+        "source": "development/ui-chat/lib/client/fence/FenceLayers.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/fence/FenceLayers.js"
+      },
+      {
+        "id": "compat-ui-chat-client-fence-register-js-bundle",
+        "source": "development/ui-chat/lib/client/fence/register.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/fence/register.js"
+      },
+      {
+        "id": "compat-ui-chat-client-file-path-js-bundle",
+        "source": "development/ui-chat/lib/client/file-path.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/file-path.js"
+      },
+      {
+        "id": "compat-ui-chat-client-reasoning-text-js-bundle",
+        "source": "development/ui-chat/lib/client/reasoning-text.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/lib/client/reasoning-text.js"
+      },
+      {
         "id": "compat-ui-chat-LICENSE-source",
         "source": "development/ui-chat/LICENSE",
         "canonicalSource": "runtime/alpha3/compat/ui-chat/LICENSE"
@@ -11884,11 +12189,6 @@
         "id": "compat-ui-chat-src-client-chat-ContextInjectionRow-tsx-source",
         "source": "development/ui-chat/src/client/chat/ContextInjectionRow.tsx",
         "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/ContextInjectionRow.tsx"
-      },
-      {
-        "id": "compat-ui-chat-src-client-chat-GenericCommandCard-module-css-source",
-        "source": "development/ui-chat/src/client/chat/GenericCommandCard.module.css",
-        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/GenericCommandCard.module.css"
       },
       {
         "id": "compat-ui-chat-src-client-chat-GenericCommandCard-tsx-source",
@@ -12131,11 +12431,6 @@
         "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/contract/store.ts"
       },
       {
-        "id": "compat-ui-chat-src-client-contract-turn-metrics-ts-source",
-        "source": "development/ui-chat/src/client/contract/turn-metrics.ts",
-        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/contract/turn-metrics.ts"
-      },
-      {
         "id": "compat-ui-chat-src-client-contract-turn-process-ts-source",
         "source": "development/ui-chat/src/client/contract/turn-process.ts",
         "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/contract/turn-process.ts"
@@ -12189,11 +12484,6 @@
         "id": "compat-ui-chat-src-client-conversation-nodes-message-ts-source",
         "source": "development/ui-chat/src/client/conversation-nodes/message.ts",
         "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/message.ts"
-      },
-      {
-        "id": "compat-ui-chat-src-client-conversation-nodes-partial-ts-source",
-        "source": "development/ui-chat/src/client/conversation-nodes/partial.ts",
-        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/partial.ts"
       },
       {
         "id": "compat-ui-chat-src-client-conversation-nodes-process-activity-ts-source",
@@ -12361,6 +12651,106 @@
         "canonicalSource": "runtime/alpha3/compat/ui-chat/src/index.ts"
       },
       {
+        "id": "compat-ui-chat-src-client-assets-running-whale-2x-png-source",
+        "source": "development/ui-chat/src/client/assets/running-whale@2x.png",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/assets/running-whale@2x.png"
+      },
+      {
+        "id": "compat-ui-chat-src-client-chat-ChatAside-tsx-source",
+        "source": "development/ui-chat/src/client/chat/ChatAside.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/ChatAside.tsx"
+      },
+      {
+        "id": "compat-ui-chat-src-client-chat-ChatFlow-tsx-source",
+        "source": "development/ui-chat/src/client/chat/ChatFlow.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/ChatFlow.tsx"
+      },
+      {
+        "id": "compat-ui-chat-src-client-chat-CommandStatusRow-module-css-source",
+        "source": "development/ui-chat/src/client/chat/CommandStatusRow.module.css",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/CommandStatusRow.module.css"
+      },
+      {
+        "id": "compat-ui-chat-src-client-chat-CommandStatusRow-tsx-source",
+        "source": "development/ui-chat/src/client/chat/CommandStatusRow.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/CommandStatusRow.tsx"
+      },
+      {
+        "id": "compat-ui-chat-src-client-chat-ReasoningContent-tsx-source",
+        "source": "development/ui-chat/src/client/chat/ReasoningContent.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/ReasoningContent.tsx"
+      },
+      {
+        "id": "compat-ui-chat-src-client-chat-RunningStatus-tsx-source",
+        "source": "development/ui-chat/src/client/chat/RunningStatus.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/RunningStatus.tsx"
+      },
+      {
+        "id": "compat-ui-chat-src-client-chat-RunningWhaleTail-tsx-source",
+        "source": "development/ui-chat/src/client/chat/RunningWhaleTail.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/RunningWhaleTail.tsx"
+      },
+      {
+        "id": "compat-ui-chat-src-client-chat-UserContent-tsx-source",
+        "source": "development/ui-chat/src/client/chat/UserContent.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/UserContent.tsx"
+      },
+      {
+        "id": "compat-ui-chat-src-client-chat-compaction-preview-ts-source",
+        "source": "development/ui-chat/src/client/chat/compaction-preview.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/compaction-preview.ts"
+      },
+      {
+        "id": "compat-ui-chat-src-client-chat-flow-motion-ts-source",
+        "source": "development/ui-chat/src/client/chat/flow-motion.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/flow-motion.ts"
+      },
+      {
+        "id": "compat-ui-chat-src-client-chat-text-interaction-ts-source",
+        "source": "development/ui-chat/src/client/chat/text-interaction.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/text-interaction.ts"
+      },
+      {
+        "id": "compat-ui-chat-src-client-chat-text-selection-ts-source",
+        "source": "development/ui-chat/src/client/chat/text-selection.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/chat/text-selection.ts"
+      },
+      {
+        "id": "compat-ui-chat-src-client-contract-group-tree-ts-source",
+        "source": "development/ui-chat/src/client/contract/group-tree.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/contract/group-tree.ts"
+      },
+      {
+        "id": "compat-ui-chat-src-client-conversation-nodes-group-tree-segments-ts-source",
+        "source": "development/ui-chat/src/client/conversation-nodes/group-tree-segments.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/group-tree-segments.ts"
+      },
+      {
+        "id": "compat-ui-chat-src-client-conversation-nodes-inherited-history-ts-source",
+        "source": "development/ui-chat/src/client/conversation-nodes/inherited-history.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/inherited-history.ts"
+      },
+      {
+        "id": "compat-ui-chat-src-client-fence-FenceLayers-tsx-source",
+        "source": "development/ui-chat/src/client/fence/FenceLayers.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/fence/FenceLayers.tsx"
+      },
+      {
+        "id": "compat-ui-chat-src-client-fence-register-ts-source",
+        "source": "development/ui-chat/src/client/fence/register.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/fence/register.ts"
+      },
+      {
+        "id": "compat-ui-chat-src-client-file-path-ts-source",
+        "source": "development/ui-chat/src/client/file-path.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/file-path.ts"
+      },
+      {
+        "id": "compat-ui-chat-src-client-reasoning-text-ts-source",
+        "source": "development/ui-chat/src/client/reasoning-text.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-chat/src/client/reasoning-text.ts"
+      },
+      {
         "id": "compat-ui-workspace-browser",
         "source": "development/ui-workspace/lib/client.js",
         "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client.js"
@@ -12391,11 +12781,6 @@
         "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/pin-order.js"
       },
       {
-        "id": "compat-ui-workspace-client-rows-AnimatedRows-js-bundle",
-        "source": "development/ui-workspace/lib/client/rows/AnimatedRows.js",
-        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/rows/AnimatedRows.js"
-      },
-      {
         "id": "compat-ui-workspace-client-rows-Rows-js-bundle",
         "source": "development/ui-workspace/lib/client/rows/Rows.js",
         "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/rows/Rows.js"
@@ -12414,11 +12799,6 @@
         "id": "compat-ui-workspace-client-session-actions-derived-js-bundle",
         "source": "development/ui-workspace/lib/client/session-actions/derived.js",
         "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/session-actions/derived.js"
-      },
-      {
-        "id": "compat-ui-workspace-client-session-actions-ForkSession-js-bundle",
-        "source": "development/ui-workspace/lib/client/session-actions/ForkSession.js",
-        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/session-actions/ForkSession.js"
       },
       {
         "id": "compat-ui-workspace-client-session-actions-PinSession-js-bundle",
@@ -12461,6 +12841,61 @@
         "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/index.js"
       },
       {
+        "id": "compat-ui-workspace-client-EditProjectDialog-js-bundle",
+        "source": "development/ui-workspace/lib/client/EditProjectDialog.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/EditProjectDialog.js"
+      },
+      {
+        "id": "compat-ui-workspace-client-contract-toast-js-bundle",
+        "source": "development/ui-workspace/lib/client/contract/toast.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/contract/toast.js"
+      },
+      {
+        "id": "compat-ui-workspace-client-path-suffix-js-bundle",
+        "source": "development/ui-workspace/lib/client/path-suffix.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/path-suffix.js"
+      },
+      {
+        "id": "compat-ui-workspace-client-recent-views-js-bundle",
+        "source": "development/ui-workspace/lib/client/recent-views.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/recent-views.js"
+      },
+      {
+        "id": "compat-ui-workspace-client-rows-SearchResultItem-js-bundle",
+        "source": "development/ui-workspace/lib/client/rows/SearchResultItem.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/rows/SearchResultItem.js"
+      },
+      {
+        "id": "compat-ui-workspace-client-rows-WorkspaceDialogs-js-bundle",
+        "source": "development/ui-workspace/lib/client/rows/WorkspaceDialogs.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/rows/WorkspaceDialogs.js"
+      },
+      {
+        "id": "compat-ui-workspace-client-session-actions-SessionMenu-js-bundle",
+        "source": "development/ui-workspace/lib/client/session-actions/SessionMenu.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/session-actions/SessionMenu.js"
+      },
+      {
+        "id": "compat-ui-workspace-client-session-actions-context-menus-js-bundle",
+        "source": "development/ui-workspace/lib/client/session-actions/context-menus.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/session-actions/context-menus.js"
+      },
+      {
+        "id": "compat-ui-workspace-client-toast-Toast-js-bundle",
+        "source": "development/ui-workspace/lib/client/toast/Toast.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/toast/Toast.js"
+      },
+      {
+        "id": "compat-ui-workspace-client-toast-register-js-bundle",
+        "source": "development/ui-workspace/lib/client/toast/register.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/client/toast/register.js"
+      },
+      {
+        "id": "compat-ui-workspace-types-js-bundle",
+        "source": "development/ui-workspace/lib/types.js",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/lib/types.js"
+      },
+      {
         "id": "compat-ui-workspace-LICENSE-source",
         "source": "development/ui-workspace/LICENSE",
         "canonicalSource": "runtime/alpha3/compat/ui-workspace/LICENSE"
@@ -12469,6 +12904,11 @@
         "id": "compat-ui-workspace-LICENSE-upstream-source",
         "source": "development/ui-workspace/LICENSE.upstream",
         "canonicalSource": "runtime/alpha3/compat/ui-workspace/LICENSE.upstream"
+      },
+      {
+        "id": "compat-ui-workspace-LICENSE-fuzzysort-source",
+        "source": "development/ui-workspace/LICENSE.fuzzysort",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/LICENSE.fuzzysort"
       },
       {
         "id": "compat-ui-workspace-ORIGIN-json-source",
@@ -12506,16 +12946,6 @@
         "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/pin-order.ts"
       },
       {
-        "id": "compat-ui-workspace-src-client-rows-AnimatedRows-module-css-source",
-        "source": "development/ui-workspace/src/client/rows/AnimatedRows.module.css",
-        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/rows/AnimatedRows.module.css"
-      },
-      {
-        "id": "compat-ui-workspace-src-client-rows-AnimatedRows-tsx-source",
-        "source": "development/ui-workspace/src/client/rows/AnimatedRows.tsx",
-        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/rows/AnimatedRows.tsx"
-      },
-      {
         "id": "compat-ui-workspace-src-client-rows-Rows-module-css-source",
         "source": "development/ui-workspace/src/client/rows/Rows.module.css",
         "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/rows/Rows.module.css"
@@ -12544,11 +12974,6 @@
         "id": "compat-ui-workspace-src-client-session-actions-derived-ts-source",
         "source": "development/ui-workspace/src/client/session-actions/derived.ts",
         "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/session-actions/derived.ts"
-      },
-      {
-        "id": "compat-ui-workspace-src-client-session-actions-ForkSession-tsx-source",
-        "source": "development/ui-workspace/src/client/session-actions/ForkSession.tsx",
-        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/session-actions/ForkSession.tsx"
       },
       {
         "id": "compat-ui-workspace-src-client-session-actions-PinSession-tsx-source",
@@ -12599,6 +13024,66 @@
         "id": "compat-ui-workspace-src-index-ts-source",
         "source": "development/ui-workspace/src/index.ts",
         "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/index.ts"
+      },
+      {
+        "id": "compat-ui-workspace-src-client-EditProjectDialog-module-css-source",
+        "source": "development/ui-workspace/src/client/EditProjectDialog.module.css",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/EditProjectDialog.module.css"
+      },
+      {
+        "id": "compat-ui-workspace-src-client-EditProjectDialog-tsx-source",
+        "source": "development/ui-workspace/src/client/EditProjectDialog.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/EditProjectDialog.tsx"
+      },
+      {
+        "id": "compat-ui-workspace-src-client-contract-toast-ts-source",
+        "source": "development/ui-workspace/src/client/contract/toast.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/contract/toast.ts"
+      },
+      {
+        "id": "compat-ui-workspace-src-client-path-suffix-ts-source",
+        "source": "development/ui-workspace/src/client/path-suffix.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/path-suffix.ts"
+      },
+      {
+        "id": "compat-ui-workspace-src-client-recent-views-ts-source",
+        "source": "development/ui-workspace/src/client/recent-views.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/recent-views.ts"
+      },
+      {
+        "id": "compat-ui-workspace-src-client-rows-SearchResultItem-tsx-source",
+        "source": "development/ui-workspace/src/client/rows/SearchResultItem.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/rows/SearchResultItem.tsx"
+      },
+      {
+        "id": "compat-ui-workspace-src-client-rows-WorkspaceDialogs-tsx-source",
+        "source": "development/ui-workspace/src/client/rows/WorkspaceDialogs.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/rows/WorkspaceDialogs.tsx"
+      },
+      {
+        "id": "compat-ui-workspace-src-client-session-actions-SessionMenu-tsx-source",
+        "source": "development/ui-workspace/src/client/session-actions/SessionMenu.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/session-actions/SessionMenu.tsx"
+      },
+      {
+        "id": "compat-ui-workspace-src-client-session-actions-context-menus-tsx-source",
+        "source": "development/ui-workspace/src/client/session-actions/context-menus.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/session-actions/context-menus.tsx"
+      },
+      {
+        "id": "compat-ui-workspace-src-client-toast-Toast-tsx-source",
+        "source": "development/ui-workspace/src/client/toast/Toast.tsx",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/toast/Toast.tsx"
+      },
+      {
+        "id": "compat-ui-workspace-src-client-toast-register-ts-source",
+        "source": "development/ui-workspace/src/client/toast/register.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/client/toast/register.ts"
+      },
+      {
+        "id": "compat-ui-workspace-src-types-ts-source",
+        "source": "development/ui-workspace/src/types.ts",
+        "canonicalSource": "runtime/alpha3/compat/ui-workspace/src/types.ts"
       },
       {
         "id": "controller-browser-vendor-dsh-api-session-controller-lib-types-types-js",
@@ -21296,9 +21781,19 @@
         "canonicalSource": "runtime/alpha3/compat/session-controller/src/continuation.ts"
       },
       {
+        "id": "compat-session-controller-fork-cut-ts",
+        "source": "development/session-controller/src/fork-cut.ts",
+        "canonicalSource": "runtime/alpha3/compat/session-controller/src/fork-cut.ts"
+      },
+      {
         "id": "compat-session-controller-continuation-js",
         "source": "development/session-controller/lib/continuation.js",
         "canonicalSource": "runtime/alpha3/compat/session-controller/lib/continuation.js"
+      },
+      {
+        "id": "compat-session-controller-fork-cut-js",
+        "source": "development/session-controller/lib/fork-cut.js",
+        "canonicalSource": "runtime/alpha3/compat/session-controller/lib/fork-cut.js"
       },
       {
         "id": "compat-llm-deepseek-api-key-config-ts",
@@ -21336,9 +21831,19 @@
         "canonicalSource": "runtime/alpha3/compat/llm/src/request-images.ts"
       },
       {
+        "id": "compat-llm-output-cap-ts",
+        "source": "development/llm/src/output-cap.ts",
+        "canonicalSource": "runtime/alpha3/compat/llm/src/output-cap.ts"
+      },
+      {
         "id": "compat-llm-request-images-js",
         "source": "development/llm/lib/request-images.js",
         "canonicalSource": "runtime/alpha3/compat/llm/lib/request-images.js"
+      },
+      {
+        "id": "compat-llm-output-cap-js",
+        "source": "development/llm/lib/output-cap.js",
+        "canonicalSource": "runtime/alpha3/compat/llm/lib/output-cap.js"
       },
       {
         "id": "controller-browser-vendor-dsh-error-lib-index-js",
@@ -21446,9 +21951,14 @@
         "canonicalSource": "runtime/alpha3/lib/memory/memory-local-runtime.js"
       },
       {
-        "id": "chat-browser-vendor-dsh-api-session-controller-lib-types-client-sessions-directories-js",
-        "source": "build-tools/node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/client/sessions/directories.js",
-        "canonicalSource": "runtime/alpha3/build-tools/node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/client/sessions/directories.js"
+        "id": "workspace-browser-vendor-fuzzysort-fuzzysort-js",
+        "source": "build-tools/node_modules/fuzzysort/fuzzysort.js",
+        "canonicalSource": "runtime/alpha3/build-tools/node_modules/fuzzysort/fuzzysort.js"
+      },
+      {
+        "id": "workspace-browser-vendor-dsh-util-text-search-lib-index-js",
+        "source": "build-tools/node_modules/@deepseek-ai/dsh-util-text-search/lib/index.js",
+        "canonicalSource": "runtime/alpha3/build-tools/node_modules/@deepseek-ai/dsh-util-text-search/lib/index.js"
       }
     ],
     "publicRelease": {
@@ -21457,7 +21967,7 @@
       "status": "candidate",
       "repository": "a86582751/dsh-nexttavern",
       "packageName": "dsh-nexttavern",
-      "candidateVersion": "0.3.0-rc.2.dev.1",
+      "candidateVersion": "0.3.0-rc.2.dev.2",
       "portableHarness": {
         "packageArtifact": "public-harness-package",
         "lockArtifact": "public-harness-lock"
@@ -21762,7 +22272,7 @@
         },
         {
           "artifact": "conversation-projection-test",
-          "path": "tests/conversation-projection.test.mjs"
+          "path": "tests/conversation-projection.test.mts"
         },
         {
           "artifact": "conversation-view-contract",
@@ -22466,7 +22976,53 @@
         "lib/core/tavern-author-reader-surface.js",
         "tools/build-modules.mjs",
         "lib/operations/public-build-modules.mjs",
-        "lib/operations/build-typescript.mjs"
+        "lib/operations/build-typescript.mjs",
+        "lib/core/tavern-author-combined-compiler-v8.mjs",
+        "lib/core/tavern-author-host-provider.mjs",
+        "lib/core/tavern-mvu-author-execution-classifier-v4.mjs",
+        "lib/core/tavern-mvu-schema-compiler-ast-v4.js",
+        "lib/core/tavern-mvu-schema-compiler-v4.js",
+        "lib/core/tavern-mvu-schema-compiler-worker-v4.mjs",
+        "lib/operations/author-host-runtime-assets.mjs",
+        "lib/operations/bundled-library-assembly.mjs",
+        "lib/operations/mvu-schema-runtime-assets.mjs",
+        "lib/operations/native-fork-host-profile.mjs",
+        "lib/operations/native-fork-payload-verifier.mjs",
+        "lib/operations/owned-dependency.mjs",
+        "lib/operations/quality-actions.mjs",
+        "lib/operations/quality-cli.mjs",
+        "lib/operations/quality-context.mjs",
+        "lib/operations/quality-inputs.mjs",
+        "lib/operations/quality-plan.mjs",
+        "lib/operations/quality-process.mjs",
+        "lib/operations/quality-projection.mjs",
+        "lib/operations/quality-run.mjs",
+        "lib/operations/quality-types.mjs",
+        "lib/operations/qwen-reasoning-profile.mjs",
+        "lib/operations/reader-native-library-assets.mjs",
+        "lib/operations/released-component-types.mjs",
+        "lib/operations/runtime-asset-source-scope.mjs",
+        "lib/operations/tavern-template-ejs-runtime-assets.mjs",
+        "lib/operations/test-temp.mjs",
+        "lib/operations/tool-resolution.mjs",
+        ".coderabbit.yaml",
+        ".gitattributes",
+        "status-template.js",
+        "status-template.ts",
+        "product/package.json",
+        "tools/native-fork-host-activation.mjs",
+        "tools/native-fork-host-apply.mjs",
+        "tools/native-fork-host-cli.mjs",
+        "tools/native-fork-host-plan.mjs",
+        "tools/native-fork-host-profile.mjs",
+        "integrations/auth-webserver/src",
+        "integrations/auth-webserver/test.mts",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "DEVELOPMENT-0.3.md",
+        "SCREENSHOTS.md",
+        "screenshots.json",
+        "lib/operations/public-access-recipes.mjs"
       ],
       "checkoutExcludedRoots": [
         "development/history"
@@ -24779,6 +25335,21 @@
         "banner": "runtime/alpha3/compat/session-persistence-jsonl/src/zstd-public-decoder.ts"
       },
       {
+        "id": "compat-session-persistence-jsonl-deletion-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-session-persistence-jsonl-lib-deletion-js",
+        "entry": "development/session-persistence-jsonl/src/deletion.ts",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "session-storage",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "banner": "runtime/alpha3/compat/session-persistence-jsonl/src/deletion.ts"
+      },
+      {
         "id": "compat-session-preparation-build",
         "kind": "typescript-module",
         "artifact": "compat-session-preparation-js",
@@ -25003,21 +25574,6 @@
         "banner": "runtime/alpha3/compat/subagent-in-process-driver/src/ruby-task-child.ts"
       },
       {
-        "id": "compat-subagent-in-process-driver-structured-build",
-        "kind": "typescript-module",
-        "artifact": "compat-subagent-in-process-driver-structured-js",
-        "entry": "development/subagent-in-process-driver/src/structured.ts",
-        "typeContext": "fork-compat",
-        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
-        "inputs": [
-          "build-tools/tsconfig.json",
-          "lib/operations/build-typescript.mjs",
-          "build-tools/package.json",
-          "build-tools/package-lock.json"
-        ],
-        "banner": "runtime/alpha3/compat/subagent-in-process-driver/src/structured.ts"
-      },
-      {
         "id": "compat-subagent-index-build",
         "kind": "typescript-module",
         "artifact": "compat-subagent-index-js",
@@ -25148,20 +25704,6 @@
           "build-tools/package-lock.json"
         ],
         "banner": "runtime/alpha3/compat/token-meter/src/client.ts"
-      },
-      {
-        "id": "compat-token-meter-estimate-build",
-        "kind": "typescript-module",
-        "artifact": "compat-token-meter-estimate-js",
-        "entry": "development/token-meter/src/estimate.ts",
-        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
-        "inputs": [
-          "build-tools/tsconfig.json",
-          "lib/operations/build-typescript.mjs",
-          "build-tools/package.json",
-          "build-tools/package-lock.json"
-        ],
-        "banner": "runtime/alpha3/compat/token-meter/src/estimate.ts"
       },
       {
         "id": "compat-token-meter-index-build",
@@ -25301,7 +25843,9 @@
           "lib/operations/build-typescript.mjs",
           "build-tools/package.json",
           "build-tools/package-lock.json",
-          "development/ui-chat/src/css-modules.d.ts"
+          "development/ui-chat/src/css-modules.d.ts",
+          "development/ui-workspace/src/client/EditProjectDialog.module.css",
+          "development/ui-chat/src/client/chat/CommandStatusRow.module.css"
         ],
         "typeContext": "ui-compat-client",
         "banner": "runtime/alpha3/compat/ui-chat/src/client/apply.ts"
@@ -25413,7 +25957,8 @@
           "lib/operations/build-typescript.mjs",
           "build-tools/package.json",
           "build-tools/package-lock.json",
-          "development/ui-chat/src/css-modules.d.ts"
+          "development/ui-chat/src/css-modules.d.ts",
+          "development/ui-chat/src/client/chat/CommandStatusRow.module.css"
         ],
         "typeContext": "ui-compat-client",
         "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/CommandNodeView.tsx"
@@ -25429,7 +25974,8 @@
           "lib/operations/build-typescript.mjs",
           "build-tools/package.json",
           "build-tools/package-lock.json",
-          "development/ui-chat/src/css-modules.d.ts"
+          "development/ui-chat/src/css-modules.d.ts",
+          "development/ui-chat/src/client/chat/CommandStatusRow.module.css"
         ],
         "typeContext": "ui-compat-client",
         "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/CompactionCommandCard.tsx"
@@ -25493,7 +26039,8 @@
           "lib/operations/build-typescript.mjs",
           "build-tools/package.json",
           "build-tools/package-lock.json",
-          "development/ui-chat/src/css-modules.d.ts"
+          "development/ui-chat/src/css-modules.d.ts",
+          "development/ui-chat/src/client/chat/CommandStatusRow.module.css"
         ],
         "typeContext": "ui-compat-client",
         "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/GenericCommandCard.tsx"
@@ -25541,7 +26088,8 @@
           "lib/operations/build-typescript.mjs",
           "build-tools/package.json",
           "build-tools/package-lock.json",
-          "development/ui-chat/src/css-modules.d.ts"
+          "development/ui-chat/src/css-modules.d.ts",
+          "development/ui-chat/src/client/chat/CommandStatusRow.module.css"
         ],
         "typeContext": "ui-compat-client",
         "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/MessageItem.tsx"
@@ -25589,7 +26137,8 @@
           "lib/operations/build-typescript.mjs",
           "build-tools/package.json",
           "build-tools/package-lock.json",
-          "development/ui-chat/src/css-modules.d.ts"
+          "development/ui-chat/src/css-modules.d.ts",
+          "development/ui-chat/src/client/chat/CommandStatusRow.module.css"
         ],
         "typeContext": "ui-compat-client",
         "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/register-node-renderers.ts"
@@ -26091,22 +26640,6 @@
         "banner": "runtime/alpha3/compat/ui-chat/src/client/contract/store.ts"
       },
       {
-        "id": "compat-ui-chat-client-contract-turn-metrics-js-build",
-        "kind": "typescript-module",
-        "artifact": "compat-ui-chat-client-contract-turn-metrics-js-bundle",
-        "entry": "development/ui-chat/src/client/contract/turn-metrics.ts",
-        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
-        "inputs": [
-          "build-tools/tsconfig.json",
-          "lib/operations/build-typescript.mjs",
-          "build-tools/package.json",
-          "build-tools/package-lock.json",
-          "development/ui-chat/src/css-modules.d.ts"
-        ],
-        "typeContext": "ui-compat-client",
-        "banner": "runtime/alpha3/compat/ui-chat/src/client/contract/turn-metrics.ts"
-      },
-      {
         "id": "compat-ui-chat-client-contract-turn-process-js-build",
         "kind": "typescript-module",
         "artifact": "compat-ui-chat-client-contract-turn-process-js-bundle",
@@ -26281,22 +26814,6 @@
         ],
         "typeContext": "ui-compat-client",
         "banner": "runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/message.ts"
-      },
-      {
-        "id": "compat-ui-chat-client-conversation-nodes-partial-js-build",
-        "kind": "typescript-module",
-        "artifact": "compat-ui-chat-client-conversation-nodes-partial-js-bundle",
-        "entry": "development/ui-chat/src/client/conversation-nodes/partial.ts",
-        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
-        "inputs": [
-          "build-tools/tsconfig.json",
-          "lib/operations/build-typescript.mjs",
-          "build-tools/package.json",
-          "build-tools/package-lock.json",
-          "development/ui-chat/src/css-modules.d.ts"
-        ],
-        "typeContext": "ui-compat-client",
-        "banner": "runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/partial.ts"
       },
       {
         "id": "compat-ui-chat-client-conversation-nodes-process-activity-js-build",
@@ -26517,7 +27034,9 @@
           "lib/operations/build-typescript.mjs",
           "build-tools/package.json",
           "build-tools/package-lock.json",
-          "development/ui-chat/src/css-modules.d.ts"
+          "development/ui-chat/src/css-modules.d.ts",
+          "development/ui-workspace/src/client/EditProjectDialog.module.css",
+          "development/ui-chat/src/client/chat/CommandStatusRow.module.css"
         ],
         "typeContext": "ui-compat-client",
         "banner": "runtime/alpha3/compat/ui-chat/src/client/index.ts"
@@ -26746,6 +27265,293 @@
         "banner": "runtime/alpha3/compat/ui-chat/src/index.ts"
       },
       {
+        "id": "compat-ui-chat-client-chat-ChatAside-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-chat-ChatAside-js-bundle",
+        "entry": "development/ui-chat/src/client/chat/ChatAside.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json",
+          "development/ui-chat/src/client/chat/ChatView.module.css"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/ChatAside.tsx"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-ChatFlow-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-chat-ChatFlow-js-bundle",
+        "entry": "development/ui-chat/src/client/chat/ChatFlow.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json",
+          "development/ui-chat/src/client/chat/ChatView.module.css",
+          "development/ui-chat/src/client/chat/ChatGroupSeat.module.css",
+          "development/ui-chat/src/client/chat/accessibility.module.css",
+          "development/ui-chat/src/client/chat/CommandStatusRow.module.css",
+          "development/ui-chat/src/client/chat/MessageItem.module.css",
+          "development/ui-chat/src/client/chat/ContextBody.module.css",
+          "development/ui-chat/src/client/chat/ContextInjectionRow.module.css",
+          "development/ui-chat/src/client/chat/MessageIconActions.module.css"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/ChatFlow.tsx"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-CommandStatusRow-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-chat-CommandStatusRow-js-bundle",
+        "entry": "development/ui-chat/src/client/chat/CommandStatusRow.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json",
+          "development/ui-chat/src/client/chat/accessibility.module.css",
+          "development/ui-chat/src/client/chat/CommandStatusRow.module.css"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/CommandStatusRow.tsx"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-ReasoningContent-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-chat-ReasoningContent-js-bundle",
+        "entry": "development/ui-chat/src/client/chat/ReasoningContent.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/ReasoningContent.tsx"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-RunningStatus-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-chat-RunningStatus-js-bundle",
+        "entry": "development/ui-chat/src/client/chat/RunningStatus.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json",
+          "development/ui-chat/src/client/chat/ChatView.module.css",
+          "development/ui-chat/src/client/chat/accessibility.module.css"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/RunningStatus.tsx"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-RunningWhaleTail-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-chat-RunningWhaleTail-js-bundle",
+        "entry": "development/ui-chat/src/client/chat/RunningWhaleTail.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json",
+          "development/ui-chat/src/client/chat/ChatView.module.css"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/RunningWhaleTail.tsx"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-UserContent-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-chat-UserContent-js-bundle",
+        "entry": "development/ui-chat/src/client/chat/UserContent.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json",
+          "development/ui-chat/src/client/chat/MessageItem.module.css"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/UserContent.tsx"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-compaction-preview-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-chat-compaction-preview-js-bundle",
+        "entry": "development/ui-chat/src/client/chat/compaction-preview.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json",
+          "development/ui-chat/src/client/chat/accessibility.module.css",
+          "development/ui-chat/src/client/chat/MessageItem.module.css"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/compaction-preview.ts"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-flow-motion-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-chat-flow-motion-js-bundle",
+        "entry": "development/ui-chat/src/client/chat/flow-motion.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/flow-motion.ts"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-text-interaction-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-chat-text-interaction-js-bundle",
+        "entry": "development/ui-chat/src/client/chat/text-interaction.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/text-interaction.ts"
+      },
+      {
+        "id": "compat-ui-chat-client-chat-text-selection-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-chat-text-selection-js-bundle",
+        "entry": "development/ui-chat/src/client/chat/text-selection.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/chat/text-selection.ts"
+      },
+      {
+        "id": "compat-ui-chat-client-contract-group-tree-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-contract-group-tree-js-bundle",
+        "entry": "development/ui-chat/src/client/contract/group-tree.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/contract/group-tree.ts"
+      },
+      {
+        "id": "compat-ui-chat-client-conversation-nodes-group-tree-segments-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-conversation-nodes-group-tree-segments-js-bundle",
+        "entry": "development/ui-chat/src/client/conversation-nodes/group-tree-segments.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/group-tree-segments.ts"
+      },
+      {
+        "id": "compat-ui-chat-client-conversation-nodes-inherited-history-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-conversation-nodes-inherited-history-js-bundle",
+        "entry": "development/ui-chat/src/client/conversation-nodes/inherited-history.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/inherited-history.ts"
+      },
+      {
+        "id": "compat-ui-chat-client-fence-FenceLayers-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-fence-FenceLayers-js-bundle",
+        "entry": "development/ui-chat/src/client/fence/FenceLayers.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/fence/FenceLayers.tsx"
+      },
+      {
+        "id": "compat-ui-chat-client-fence-register-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-fence-register-js-bundle",
+        "entry": "development/ui-chat/src/client/fence/register.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/fence/register.ts"
+      },
+      {
+        "id": "compat-ui-chat-client-file-path-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-file-path-js-bundle",
+        "entry": "development/ui-chat/src/client/file-path.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/file-path.ts"
+      },
+      {
+        "id": "compat-ui-chat-client-reasoning-text-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-chat-client-reasoning-text-js-bundle",
+        "entry": "development/ui-chat/src/client/reasoning-text.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-chat/src/client/reasoning-text.ts"
+      },
+      {
         "id": "compat-ui-workspace-client-contract-slots-js-build",
         "kind": "typescript-module",
         "artifact": "compat-ui-workspace-client-contract-slots-js-bundle",
@@ -26772,7 +27578,8 @@
           "lib/operations/build-typescript.mjs",
           "build-tools/package.json",
           "build-tools/package-lock.json",
-          "development/ui-workspace/src/css-modules.d.ts"
+          "development/ui-workspace/src/css-modules.d.ts",
+          "development/ui-workspace/src/client/EditProjectDialog.module.css"
         ],
         "typeContext": "ui-compat-client",
         "banner": "runtime/alpha3/compat/ui-workspace/src/client/index.ts"
@@ -26824,22 +27631,6 @@
         ],
         "typeContext": "ui-compat-client",
         "banner": "runtime/alpha3/compat/ui-workspace/src/client/pin-order.ts"
-      },
-      {
-        "id": "compat-ui-workspace-client-rows-AnimatedRows-js-build",
-        "kind": "typescript-module",
-        "artifact": "compat-ui-workspace-client-rows-AnimatedRows-js-bundle",
-        "entry": "development/ui-workspace/src/client/rows/AnimatedRows.tsx",
-        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
-        "inputs": [
-          "build-tools/tsconfig.json",
-          "lib/operations/build-typescript.mjs",
-          "build-tools/package.json",
-          "build-tools/package-lock.json",
-          "development/ui-workspace/src/css-modules.d.ts"
-        ],
-        "typeContext": "ui-compat-client",
-        "banner": "runtime/alpha3/compat/ui-workspace/src/client/rows/AnimatedRows.tsx"
       },
       {
         "id": "compat-ui-workspace-client-rows-Rows-js-build",
@@ -26904,22 +27695,6 @@
         ],
         "typeContext": "ui-compat-client",
         "banner": "runtime/alpha3/compat/ui-workspace/src/client/session-actions/derived.ts"
-      },
-      {
-        "id": "compat-ui-workspace-client-session-actions-ForkSession-js-build",
-        "kind": "typescript-module",
-        "artifact": "compat-ui-workspace-client-session-actions-ForkSession-js-bundle",
-        "entry": "development/ui-workspace/src/client/session-actions/ForkSession.tsx",
-        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
-        "inputs": [
-          "build-tools/tsconfig.json",
-          "lib/operations/build-typescript.mjs",
-          "build-tools/package.json",
-          "build-tools/package-lock.json",
-          "development/ui-workspace/src/css-modules.d.ts"
-        ],
-        "typeContext": "ui-compat-client",
-        "banner": "runtime/alpha3/compat/ui-workspace/src/client/session-actions/ForkSession.tsx"
       },
       {
         "id": "compat-ui-workspace-client-session-actions-PinSession-js-build",
@@ -27047,6 +27822,173 @@
           "development/ui-workspace/src/css-modules.d.ts"
         ],
         "banner": "runtime/alpha3/compat/ui-workspace/src/index.ts"
+      },
+      {
+        "id": "compat-ui-workspace-client-EditProjectDialog-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-workspace-client-EditProjectDialog-js-bundle",
+        "entry": "development/ui-workspace/src/client/EditProjectDialog.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json",
+          "development/ui-workspace/src/client/EditProjectDialog.module.css"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-workspace/src/client/EditProjectDialog.tsx"
+      },
+      {
+        "id": "compat-ui-workspace-client-contract-toast-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-workspace-client-contract-toast-js-bundle",
+        "entry": "development/ui-workspace/src/client/contract/toast.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-workspace/src/client/contract/toast.ts"
+      },
+      {
+        "id": "compat-ui-workspace-client-path-suffix-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-workspace-client-path-suffix-js-bundle",
+        "entry": "development/ui-workspace/src/client/path-suffix.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-workspace/src/client/path-suffix.ts"
+      },
+      {
+        "id": "compat-ui-workspace-client-recent-views-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-workspace-client-recent-views-js-bundle",
+        "entry": "development/ui-workspace/src/client/recent-views.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-workspace/src/client/recent-views.ts"
+      },
+      {
+        "id": "compat-ui-workspace-client-rows-SearchResultItem-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-workspace-client-rows-SearchResultItem-js-bundle",
+        "entry": "development/ui-workspace/src/client/rows/SearchResultItem.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json",
+          "development/ui-workspace/src/client/rows/Rows.module.css"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-workspace/src/client/rows/SearchResultItem.tsx"
+      },
+      {
+        "id": "compat-ui-workspace-client-rows-WorkspaceDialogs-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-workspace-client-rows-WorkspaceDialogs-js-bundle",
+        "entry": "development/ui-workspace/src/client/rows/WorkspaceDialogs.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json",
+          "development/ui-workspace/src/client/rows/WorkspaceBrowser.module.css"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-workspace/src/client/rows/WorkspaceDialogs.tsx"
+      },
+      {
+        "id": "compat-ui-workspace-client-session-actions-SessionMenu-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-workspace-client-session-actions-SessionMenu-js-bundle",
+        "entry": "development/ui-workspace/src/client/session-actions/SessionMenu.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-workspace/src/client/session-actions/SessionMenu.tsx"
+      },
+      {
+        "id": "compat-ui-workspace-client-session-actions-context-menus-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-workspace-client-session-actions-context-menus-js-bundle",
+        "entry": "development/ui-workspace/src/client/session-actions/context-menus.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-workspace/src/client/session-actions/context-menus.tsx"
+      },
+      {
+        "id": "compat-ui-workspace-client-toast-Toast-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-workspace-client-toast-Toast-js-bundle",
+        "entry": "development/ui-workspace/src/client/toast/Toast.tsx",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-workspace/src/client/toast/Toast.tsx"
+      },
+      {
+        "id": "compat-ui-workspace-client-toast-register-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-workspace-client-toast-register-js-bundle",
+        "entry": "development/ui-workspace/src/client/toast/register.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "typeContext": "ui-compat-client",
+        "banner": "runtime/alpha3/compat/ui-workspace/src/client/toast/register.ts"
+      },
+      {
+        "id": "compat-ui-workspace-types-js-build",
+        "kind": "typescript-module",
+        "artifact": "compat-ui-workspace-types-js-bundle",
+        "entry": "development/ui-workspace/src/types.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "banner": "runtime/alpha3/compat/ui-workspace/src/types.ts"
       },
       {
         "id": "conversation-presentation-js-build",
@@ -36258,6 +37200,20 @@
         "banner": "runtime/alpha3/compat/session-controller/src/continuation.ts"
       },
       {
+        "id": "compat-session-controller-fork-cut-build",
+        "kind": "typescript-module",
+        "artifact": "compat-session-controller-fork-cut-js",
+        "entry": "development/session-controller/src/fork-cut.ts",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "banner": "runtime/alpha3/compat/session-controller/src/fork-cut.ts"
+      },
+      {
         "id": "compat-llm-deepseek-api-key-config-build",
         "kind": "typescript-module",
         "artifact": "compat-llm-deepseek-api-key-config-js",
@@ -36316,6 +37272,21 @@
           "build-tools/package-lock.json"
         ],
         "banner": "runtime/alpha3/compat/llm/src/request-images.ts"
+      },
+      {
+        "id": "compat-llm-output-cap-build",
+        "kind": "typescript-module",
+        "artifact": "compat-llm-output-cap-js",
+        "entry": "development/llm/src/output-cap.ts",
+        "typeContext": "fork-compat",
+        "builder": "runtime/alpha3/lib/operations/build-typescript.mjs",
+        "inputs": [
+          "build-tools/tsconfig.json",
+          "lib/operations/build-typescript.mjs",
+          "build-tools/package.json",
+          "build-tools/package-lock.json"
+        ],
+        "banner": "runtime/alpha3/compat/llm/src/output-cap.ts"
       },
       {
         "id": "compat-llm-pi-ai-image-policy-build",
@@ -36974,6 +37945,9 @@
             ],
             "dsh-nexttavern-native-session/*": [
               "../development/session/src/*.ts"
+            ],
+            "dsh-nexttavern-session-controller/client": [
+              "../development/session-controller/src/client/index.ts"
             ]
           }
         },
@@ -37237,7 +38211,11 @@
           "legalComments": "none"
         },
         "sourceGraph": "esbuild-metafile-input-sha256",
-        "dependencyClosure": "locked-published-template-ejs-dependencies"
+        "dependencyClosure": "locked-published-template-ejs-dependencies",
+        "originalBuild": {
+          "lockSha256": "2d288b272fc43fcfb9d60a899abd6d75c3507e46cc5986888fbf52ba72e27bb4",
+          "fingerprint": "e337f208c4b77f662b1db7aaa03b003a6238b8464d960a088d4e6849897a53fe"
+        }
       },
       "authorHostRuntime": {
         "schemaVersion": 1,
@@ -37261,7 +38239,11 @@
           "legalComments": "none"
         },
         "sourceGraph": "esbuild-metafile-input-sha256",
-        "dependencyClosure": "bundled-owned-host-source-only"
+        "dependencyClosure": "bundled-owned-host-source-only",
+        "originalBuild": {
+          "lockSha256": "2d288b272fc43fcfb9d60a899abd6d75c3507e46cc5986888fbf52ba72e27bb4",
+          "fingerprint": "c1bbdf0dd22946c0dc167d8a19cebd2105dc9c63a2331ff077a4dabc688df58e"
+        }
       },
       "packageArtifact": "nexttavern-product-package",
       "publishedReleases": {
@@ -37271,17 +38253,17 @@
       "bundleLibraries": {
         "@anthropic-ai/sdk": "0.129.0",
         "@aws-sdk/client-bedrock-runtime": "3.1127.0",
-        "@earendil-works/pi-telemetry": "1.9.0",
+        "@earendil-works/pi-telemetry": "1.11.0",
         "@google/genai": "3.6.1",
         "@smithy/node-http-handler": "4.12.1",
         "http-proxy-agent": "9.1.0",
         "https-proxy-agent": "9.1.0",
-        "koffi": "3.5.1",
+        "koffi": "3.6.0",
         "mime-db": "1.54.0",
         "mime-types": "3.0.2",
         "openai": "7.59.0",
         "partial-json": "0.1.7",
-        "eventsource-parser": "4.1.3",
+        "eventsource-parser": "4.1.4",
         "zod": "4.6.6",
         "typescript": "5.9.3",
         "quickjs-emscripten-core": "0.32.0",
@@ -37291,7 +38273,7 @@
         "yaml": "2.9.1",
         "undici": "8.14.1",
         "@aws-sdk/credential-provider-node": "3.972.82",
-        "@earendil-works/pi-schema": "1.9.0"
+        "@earendil-works/pi-schema": "1.11.0"
       },
       "bundlePlatforms": {
         "koffi": [
@@ -37303,7 +38285,7 @@
         "libraries": {
           "@anthropic-ai/sdk": "0.129.0",
           "@aws-sdk/client-bedrock-runtime": "3.1127.0",
-          "@earendil-works/pi-telemetry": "1.9.0",
+          "@earendil-works/pi-telemetry": "1.11.0",
           "@google/genai": "3.6.1",
           "@smithy/node-http-handler": "4.12.1",
           "http-proxy-agent": "9.1.0",
@@ -37317,7 +38299,7 @@
           "undici": "8.14.1",
           "zod": "4.6.6",
           "@aws-sdk/credential-provider-node": "3.972.82",
-          "@earendil-works/pi-schema": "1.9.0"
+          "@earendil-works/pi-schema": "1.11.0"
         },
         "vendorRuntimeFiles": {
           "omitSourceMaps": true,
@@ -37328,7 +38310,8 @@
               "browser/**"
             ],
             "undici": [
-              "scripts/strip-comments.js"
+              "scripts/strip-comments.js",
+              "docs/**"
             ]
           }
         },
@@ -37360,7 +38343,8 @@
         {
           "packageArtifact": "compat-pi-ai-package-json",
           "installExcludedRoots": [
-            "src"
+            "src",
+            "lib/cli.js"
           ],
           "assembly": "pi-ai",
           "vendorRuntimeFiles": {
@@ -37378,7 +38362,9 @@
             "omitDevelopmentSources": true,
             "omitNonNodeFiles": {
               "@google/genai": [
-                "dist/index.{mjs,cjs}"
+                "dist/index.{mjs,cjs}",
+                "dist/web/**",
+                "web/**"
               ],
               "@aws-sdk/*": [
                 "dist-es/**"
@@ -37390,8 +38376,26 @@
                 "dist/*.min.js",
                 "dist/*.mjs"
               ],
+              "@protobufjs/float": [
+                "bench/**"
+              ],
+              "buffer-equal-constant-time": [
+                "test.js"
+              ],
               "protobufjs": [
-                "dist/**"
+                "dist/**",
+                "ext/descriptor/test.js"
+              ],
+              "@earendil-works/pi-telemetry": [
+                "dist/testing/**"
+              ]
+            },
+            "nodeOnlyExports": {
+              "@google/genai": [
+                "./web"
+              ],
+              "@earendil-works/pi-telemetry": [
+                "./testing"
               ]
             }
           }
@@ -37441,7 +38445,8 @@
             }
           },
           "installExcludedRoots": [
-            "src"
+            "src",
+            "lib/testing"
           ]
         },
         {
@@ -37476,10 +38481,6 @@
             {
               "artifact": "compat-ui-chat-src-client-chat-ContextInjectionRow-module-css-source",
               "path": "lib/client/chat/ContextInjectionRow.module.css"
-            },
-            {
-              "artifact": "compat-ui-chat-src-client-chat-GenericCommandCard-module-css-source",
-              "path": "lib/client/chat/GenericCommandCard.module.css"
             },
             {
               "artifact": "compat-ui-chat-src-client-chat-MessageIconActions-module-css-source",
@@ -37524,6 +38525,14 @@
             {
               "artifact": "compat-ui-chat-src-client-settings-PreferenceRow-module-css-source",
               "path": "lib/client/settings/PreferenceRow.module.css"
+            },
+            {
+              "artifact": "compat-ui-chat-src-client-assets-running-whale-2x-png-source",
+              "path": "lib/client/assets/running-whale@2x.png"
+            },
+            {
+              "artifact": "compat-ui-chat-src-client-chat-CommandStatusRow-module-css-source",
+              "path": "lib/client/chat/CommandStatusRow.module.css"
             }
           ],
           "installExcludedRoots": [
@@ -37535,10 +38544,6 @@
           "packageArtifact": "compat-ui-workspace-package-json-source",
           "resources": [
             {
-              "artifact": "compat-ui-workspace-src-client-rows-AnimatedRows-module-css-source",
-              "path": "lib/client/rows/AnimatedRows.module.css"
-            },
-            {
               "artifact": "compat-ui-workspace-src-client-rows-Rows-module-css-source",
               "path": "lib/client/rows/Rows.module.css"
             },
@@ -37549,6 +38554,10 @@
             {
               "artifact": "compat-ui-workspace-src-client-WorkspacePicker-module-css-source",
               "path": "lib/client/WorkspacePicker.module.css"
+            },
+            {
+              "artifact": "compat-ui-workspace-src-client-EditProjectDialog-module-css-source",
+              "path": "lib/client/EditProjectDialog.module.css"
             }
           ],
           "installExcludedRoots": [
@@ -37957,19 +38966,22 @@
         {
           "packageArtifact": "compat-llm-package-json",
           "installExcludedRoots": [
-            "src"
+            "src",
+            "lib/invariant.js"
           ]
         },
         {
           "packageArtifact": "compat-session-package-json",
           "installExcludedRoots": [
-            "src"
+            "src",
+            "lib/invariant.js"
           ]
         },
         {
           "packageArtifact": "compat-agent-loop-package-json",
           "installExcludedRoots": [
-            "src"
+            "src",
+            "lib/invariant.js"
           ]
         },
         {
