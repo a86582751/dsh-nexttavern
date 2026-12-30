@@ -63,6 +63,21 @@ export function createWorkspaceViewStore() {
                     return [key, selected.has(key) ? [sessionId, ...order.filter(id => id !== sessionId)] : order];
                 }));
             },
+            placeForkOrder: (d, childId, sourceId, accountKeys, source) => {
+                if (d.orderBy !== 'manual')
+                    return;
+                const selected = new Set(accountKeys);
+                for (const [key, members] of Object.entries(source.members)) {
+                    if (!selected.has(key) || d.sessionOrderByAccount[key]?.includes(childId))
+                        continue;
+                    const order = reconcileManualOrder(members, d.sessionOrderByAccount[key], source.summaries, source.rowState)
+                        .filter(id => id !== childId);
+                    const at = order.indexOf(sourceId);
+                    if (at === -1)
+                        continue;
+                    d.sessionOrderByAccount[key] = [...order.slice(0, at), childId, ...order.slice(at)];
+                }
+            },
             setArchivedFilter: (d, filter) => { d.archivedFilter = filter; },
         },
     });

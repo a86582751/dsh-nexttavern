@@ -1,49 +1,22 @@
 // Generated from runtime/alpha3/compat/ui-workspace/src/client/session-actions/ArchiveSession.tsx; edit the TypeScript source.
 import { jsx as _jsx, Fragment as _Fragment, jsxs as _jsxs } from "react/jsx-runtime";
-/**
- * The archive action: a `sidebar.workspaces.session.menu.item` row and a
- * `sidebar.workspaces.session.row.action` button over one injected behavior,
- * plus the `shell.overlay` dialog that confirms stopping a Session's running
- * work before archiving it. The same entries restore an archived row; the
- * notice a successful archive raises and the diagnostics for Host rejections
- * live in the injected callbacks, not here.
- */
-import { useState } from 'react';
-import { Button, IconArchiveOutlineRegular, IconTrashOutlineRegular, IconUnarchiveOutlineRegular, MenuItemButton, Modal, Tooltip, } from '@deepseek-ai/dsh-client-ui-primitives';
+/** Archive hover button and confirmation for stopping the Session’s running work. */
+import { useCallback, useState } from 'react';
+import { Button, IconArchiveOutlineRegular, IconUnarchiveOutlineRegular, Modal, Tooltip, } from '@deepseek-ai/dsh-client-ui-primitives/client';
 import css from '../rows/Rows.module.css';
 import browserCss from '../rows/WorkspaceBrowser.module.css';
 /**
- * Menu row (order 400): archive, or restore an archived row.
- * @param props - owner share, the archive share, and the menu open state.
- * @returns the row.
+ * Hover button (order 100): archive, or restore an archived row. Absent while the Session's access
+ * snapshot excludes that toggle.
+ * @param props - owner share, the access Hook, and the archive share.
+ * @returns the button, or nothing when the caller may not toggle this Session's archival.
  */
-export function ArchiveSessionMenuItem({ sessionId, useArchived, useMenuOpenState, useShortcuts, archiveSession, unarchiveSession, t, }) {
-    const [, setMenuOpen] = useMenuOpenState();
-    const shortcut = useShortcuts(rows => rows.find(row => row.id === 'session.archive'));
+export function ArchiveSessionRowButton({ sessionId, useArchived, useSessionAccess, archiveSession, unarchiveSession, t, }) {
     const archived = useArchived(set => set.has(sessionId));
-    return (_jsx(MenuItemButton, { shortcut: archived ? undefined : shortcut, icon: archived ? _jsx(IconUnarchiveOutlineRegular, { size: 14 }) : _jsx(IconArchiveOutlineRegular, { size: 14 }), onSelect: () => {
-            setMenuOpen(false);
-            (archived ? unarchiveSession : archiveSession)(sessionId);
-        }, children: t(archived ? 'menu.unarchiveSession' : 'menu.archiveSession') }));
-}
-export function ArchivedSessionDeleteMenuItem({ sessionId, displayTitle, useArchived, useMenuOpenState, requestArchivedSessionDelete, t, }) {
-    const [, setMenuOpen] = useMenuOpenState();
-    const archived = useArchived(set => set.has(sessionId));
-    if (!archived)
+    const allowed = useSessionAccess(sessionId, archived ? 'workspace/unarchiveSession' : 'workspace/archiveSession');
+    if (!allowed)
         return null;
-    return (_jsx(MenuItemButton, { icon: _jsx(IconTrashOutlineRegular, { size: 14 }), danger: true, separatorBefore: true, onSelect: () => {
-            setMenuOpen(false);
-            requestArchivedSessionDelete({ sessionId, displayTitle });
-        }, children: t('menu.deleteArchivedSession') }));
-}
-/**
- * Hover button (order 100): archive, or restore an archived row.
- * @param props - owner share and the archive share.
- * @returns the button.
- */
-export function ArchiveSessionRowButton({ sessionId, useArchived, archiveSession, unarchiveSession, t, }) {
-    const archived = useArchived(set => set.has(sessionId));
-    return (_jsx(Tooltip, { label: t(archived ? 'actions.unarchive' : 'actions.archive'), side: "bottom", align: "end", delayMs: 500, children: _jsx("button", { type: "button", className: css.iconButton, "aria-label": t(archived ? 'menu.unarchiveSession' : 'menu.archiveSession'), onClick: () => { (archived ? unarchiveSession : archiveSession)(sessionId); }, children: archived ? _jsx(IconUnarchiveOutlineRegular, { size: 14 }) : _jsx(IconArchiveOutlineRegular, { size: 14 }) }) }));
+    return (_jsx(Tooltip, { label: t(archived ? 'actions.unarchive' : 'actions.archive'), side: "bottom", align: "end", delayMs: 500, portal: true, children: _jsx("button", { type: "button", className: css.iconButton, "aria-label": t(archived ? 'menu.unarchiveSession' : 'menu.archiveSession'), onClick: () => { (archived ? unarchiveSession : archiveSession)(sessionId); }, children: archived ? _jsx(IconUnarchiveOutlineRegular, { size: 14 }) : _jsx(IconArchiveOutlineRegular, { size: 14 }) }) }));
 }
 /**
  * The `shell.overlay` entry: nothing while no confirmation is pending,
@@ -63,12 +36,12 @@ export function SessionArchiveConfirmDialog({ useArchiveRequest, settleSessionAr
 function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }) {
     const [archiving, setArchiving] = useState(false);
     const [error, setError] = useState(null);
-    const close = () => {
+    const close = useCallback(() => {
         if (archiving)
             return;
         onSettle();
-    };
-    const confirm = () => {
+    }, [archiving, onSettle]);
+    const confirm = useCallback(() => {
         setArchiving(true);
         setError(null);
         stopAndArchiveSession(request.sessionId).then(() => {
@@ -78,15 +51,8 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }) {
             setArchiving(false);
             setError(reason instanceof Error ? reason.message : String(reason));
         });
-    };
+    }, [onSettle, request.sessionId, stopAndArchiveSession]);
     return (_jsxs(Modal, { open: true, onClose: close, closeLabel: t('close'), title: t('archive.confirm.title'), description: t('archive.confirm.desc', { title: request.displayTitle }), footer: (_jsxs(_Fragment, { children: [_jsx(Button, { variant: "outline", disabled: archiving, onClick: close, children: t('cancel') }), _jsx(Button, { variant: "outline", className: browserCss.deleteAction, disabled: archiving, onClick: confirm, children: t('archive.confirm.action') })] })), children: [_jsx("ul", { className: browserCss.archiveActivity, "aria-label": t('archive.confirm.activity'), children: request.activity.map((entry, index) => (_jsx("li", { children: activityLine(entry, t) }, `${entry.kind}-${String(index)}`))) }), archiving && _jsx("div", { className: browserCss.deleteStatus, role: "status", children: t('archive.confirm.pending') }), error !== null && _jsx("div", { className: browserCss.renameError, role: "alert", children: error })] }));
-}
-export function ArchivedSessionDeleteDialog({ useArchivedSessionDeleteRequest, cancelArchivedSessionDelete, confirmArchivedSessionDelete, t, }) {
-    const request = useArchivedSessionDeleteRequest(pending => pending);
-    if (request === null)
-        return null;
-    const deleting = request.status === 'deleting';
-    return (_jsxs(Modal, { open: true, onClose: cancelArchivedSessionDelete, closeLabel: t('close'), title: t('archivedSessionDelete.title'), description: t('archivedSessionDelete.desc', { title: request.displayTitle }), footer: (_jsxs(_Fragment, { children: [_jsx(Button, { variant: "outline", disabled: deleting, onClick: cancelArchivedSessionDelete, children: t('cancel') }), _jsx(Button, { variant: "outline", className: browserCss.deleteAction, disabled: deleting, onClick: () => { void confirmArchivedSessionDelete(); }, children: t(request.status === 'error' ? 'archivedSessionDelete.retry' : 'menu.deleteArchivedSession') })] })), children: [deleting && _jsx("div", { className: browserCss.deleteStatus, role: "status", children: t('archivedSessionDelete.pending') }), request.status === 'error' && (_jsx("div", { className: browserCss.renameError, role: "alert", children: request.error || t('archivedSessionDelete.failed') }))] }));
 }
 /**
  * One family's line: its count and the items' labels (ids when a family
@@ -105,4 +71,11 @@ function activityLine(entry, t) {
         case 'schedule': return t(`archive.confirm.schedules.${plural}`, { n, names });
         default: return t(`archive.confirm.other.${plural}`, { kind: entry.kind, n });
     }
+}
+export function ArchivedSessionDeleteDialog({ useArchivedSessionDeleteRequest, cancelArchivedSessionDelete, confirmArchivedSessionDelete, t, }) {
+    const request = useArchivedSessionDeleteRequest(pending => pending);
+    if (request === null)
+        return null;
+    const deleting = request.status === 'deleting';
+    return (_jsxs(Modal, { open: true, onClose: cancelArchivedSessionDelete, closeLabel: t('close'), title: t('archivedSessionDelete.title'), description: t('archivedSessionDelete.desc', { title: request.displayTitle }), footer: (_jsxs(_Fragment, { children: [_jsx(Button, { variant: "outline", disabled: deleting, onClick: cancelArchivedSessionDelete, children: t('cancel') }), _jsx(Button, { variant: "outline", className: browserCss.deleteAction, disabled: deleting, onClick: () => { void confirmArchivedSessionDelete(); }, children: t(request.status === 'error' ? 'archivedSessionDelete.retry' : 'menu.deleteArchivedSession') })] })), children: [deleting && _jsx("div", { className: browserCss.deleteStatus, role: "status", children: t('archivedSessionDelete.pending') }), request.status === 'error' && (_jsx("div", { className: browserCss.renameError, role: "alert", children: request.error || t('archivedSessionDelete.failed') }))] }));
 }

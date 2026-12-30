@@ -208,9 +208,10 @@ export async function controllerFixture(options: {
     const events = source.snapshotEvents()
     const sessionModule = options.nativeServices?.session ?? {buildForkSeed, SessionSeq}
     const seed = sessionModule.buildForkSeed(events, sessionModule.SessionSeq(events.length - 1))
+    // This fixture imports an in-memory source, not a stored parent prefix.
     const data = await ctx.sessionData.create(id, {
       cwd: dir, parentSession: source.id, isSeeded: true, agentPreset: 'probe',
-    }, {seed, inheritedEventCount: events.length, parentSource: {sessionId: source.id, endSeq: 0}})
+    }, {seed, inheritedEventCount: events.length})
     try {
       const child = ctx.sessions.prepare(data, {mode: 'create'})
       await data.flush()
