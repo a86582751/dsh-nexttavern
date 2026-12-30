@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {createRequire} from 'node:module'
 import {createHash} from 'node:crypto'
+import {finishRuntimeAssets,type RuntimeBuildOrigin} from './runtime-asset-source-scope.mjs'
 
 const supportedPackageName='dsh-nexttavern-author-host-runtime-v5-update-batch-v1'
 const providerOutput='dist/index.mjs',sourceInputOutput='assets/source-inputs.json'
@@ -17,6 +18,7 @@ export interface AuthorHostRuntimeAssetRecipeV5 {
   modules:readonly {role:'provider';artifact:string;output:'dist/index.mjs'}[]
   sourceInputOutput:'assets/source-inputs.json'
   lockArtifact:string
+  originalBuild?:RuntimeBuildOrigin
   dependencies:Record<string,string>
   builder:{esbuildVersion:'0.24.2';target:'es2023';bundle:true;write:false;legalComments:'none'}
   sourceGraph:'esbuild-metafile-input-sha256'
@@ -105,10 +107,10 @@ export async function buildAuthorHostRuntimeAssetsV5(options:{repo:string;plan:A
   }).sort((left,right)=>left.path<right.path?-1:left.path>right.path?1:0)
   const graphs={provider:inputs},outputs=new Map<string,Buffer>()
   outputs.set(providerOutput,Buffer.from(output.contents))
-  outputs.set(sourceInputOutput,Buffer.from(JSON.stringify({schemaVersion:1,
+  const build=finishRuntimeAssets(recipe,outputs,lock,lockBytes,sourceLock=>Buffer.from(JSON.stringify({schemaVersion:1,
     encoding:'owned-author-host-runtime-source-inputs-v5',name:packageName,version:packageVersion,
     package:{artifact:recipe.packageArtifact,sha256:sha(metadataBytes)},
-    builder:{esbuildVersion:esbuild.version,lock:{artifact:recipe.lockArtifact,sha256:sha(lockBytes)}},
+    builder:{esbuildVersion:esbuild.version,lock:sourceLock},
     dependencyClosure:recipe.dependencyClosure,graphs},null,2)+'\n'))
   const root=path.resolve(options.packageRoot),writeOutput=options.writeOutput??fs.writeFileSync
   for(const [output,bytes] of outputs) {
@@ -118,6 +120,5 @@ export async function buildAuthorHostRuntimeAssetsV5(options:{repo:string;plan:A
     fs.mkdirSync(path.dirname(file),{recursive:true})
     writeOutput(file,bytes)
   }
-  return {name:packageName,version:packageVersion,graphs,outputs,
-    files:[...outputs].map(([output,bytes])=>({path:output,sha256:sha(bytes)}))}
+  return {name:packageName,version:packageVersion,graphs,outputs,...build}
 }

@@ -1,6 +1,8 @@
 /** Keep public and private source identities aligned across esbuild layouts. */
 import fs from 'node:fs'
 import path from 'node:path'
+import {createHash} from 'node:crypto'
+import {bundledLibraryLockFingerprint,type BundledLibraryLock} from './bundled-library-assembly.mjs'
 import type {Plugin,Loader} from 'esbuild'
 
 export interface RuntimeAssetSourceArtifactV1 {id:string;source:string;canonicalSource?:string}
@@ -46,4 +48,50 @@ export function createCanonicalRuntimeSourceFiles(options:{repo:string;
     })
   }}
   return {plugin,mappedLayout,physicalByLogical}
+}
+
+/** Evidence for the one current build, never a list of loadable generations. */
+export interface RuntimeBuildOrigin {
+  lockSha256:string
+  fingerprint:string
+}
+
+interface RuntimeInputRecipe {
+  lockArtifact:string
+  sourceInputOutput:string
+  dependencies:Record<string,string>
+  builder:{esbuildVersion:string}
+  originalBuild?:RuntimeBuildOrigin
+}
+
+/** A full development lock also covers unrelated DSH plugins. Preserve the
+ * original package receipt only when rebuilding with today's lock reproduces
+ * all its bytes, source graph and effective dependency closure. Runtime still
+ * admits exactly one complete package by its ordinary inventory hash. */
+export function finishRuntimeAssets(
+  recipe:RuntimeInputRecipe,
+  outputs:Map<string,Buffer>,
+  lock:BundledLibraryLock,
+  lockBytes:Buffer,
+  receipt:(lock:{artifact:string;sha256:string})=>Buffer,
+) {
+  const digest=(data:string|Buffer)=>createHash('sha256').update(data).digest('hex')
+  const files=[...outputs].map(([path,bytes])=>({path,sha256:digest(bytes)}))
+  const verifiedLock={artifact:recipe.lockArtifact,sha256:digest(lockBytes)}
+  const dependencies=bundledLibraryLockFingerprint({lock,
+    libraries:{esbuild:recipe.builder.esbuildVersion,...recipe.dependencies}})
+  const describe=(lockSha256:string)=>{
+    const bytes=receipt({artifact:recipe.lockArtifact,sha256:lockSha256})
+    const input={path:recipe.sourceInputOutput,sha256:digest(bytes)}
+    const fingerprint=digest(JSON.stringify({dependencies,files:[...files,input]}))
+    return {bytes,input,origin:{lockSha256,fingerprint}}
+  }
+  const original=recipe.originalBuild
+  let result=describe(original?.lockSha256??verifiedLock.sha256)
+  if(original&&result.origin.fingerprint!==original.fingerprint&&original.lockSha256!==verifiedLock.sha256) {
+    result=describe(verifiedLock.sha256)
+  }
+  outputs.set(result.input.path,result.bytes)
+  files.push(result.input)
+  return {files,verifiedLock,origin:result.origin}
 }

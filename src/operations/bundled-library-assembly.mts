@@ -29,6 +29,8 @@ export interface BundledLibraryRuntimeFiles {
   omitDevelopmentSources?: true
   /** Package glob → audited build-only or alternate distribution paths, relative to each package. */
   omitNonNodeFiles?: Readonly<Record<string, readonly string[]>>
+  /** Retire non-runtime subpaths and select the Node root condition when available. */
+  nodeOnlyExports?: Readonly<Record<string, readonly string[]>>
   omitOptionalPeers?: readonly {package: string; peer: string}[]
 }
 interface PackageReceipt {
@@ -203,6 +205,16 @@ function publishedFiles(sources: string[]): PublishedPackageFiles[] {
   // removes it. Normalize that prefix before applying the contained-path gate.
   return (JSON.parse(output) as PublishedPackageFiles[]).map(row=>({...row,
     files:[...new Set(row.files.map(file=>relativeFile(slash(file).replace(/^\.\//,''))))].sort()}))
+}
+
+function installedMetadata(metadata: Metadata, runtimeFiles?: BundledLibraryRuntimeFiles): Metadata {
+  const omitted = runtimeFiles?.nodeOnlyExports?.[metadata.name]
+  if (!omitted) return metadata
+  const { browser, module, ...installed } = metadata
+  const entries = { ...metadata.exports as Record<string, unknown> }
+  entries['.'] = (entries['.'] as { node?: unknown }).node ?? entries['.']
+  for (const subpath of omitted) delete entries[subpath]
+  return { ...installed, exports: entries }
 }
 
 function declaredEntries(metadata: Metadata, runtimeOnly: boolean, nodeOnly: boolean) {
@@ -446,7 +458,8 @@ export function materializeBundledLibraries(options: {
   for (const item of packages) {
     const input = inputs.packages.get(item.source)!, published = input.published!
     const runtimeFiles = options.runtimeFiles
-    const policy = bundledLibraryFilePolicy(item.metadata, runtimeFiles, published.files)
+    const metadata = installedMetadata(item.metadata, runtimeFiles)
+    const policy = bundledLibraryFilePolicy(metadata, runtimeFiles, published.files)
     let admissions = input.admitted.get(options.admit)
     if (!admissions) input.admitted.set(options.admit, admissions = new Map())
     const files: AdmittedFile[] = []
@@ -459,6 +472,14 @@ export function materializeBundledLibraries(options: {
       // Project before reading bytes. A later full closure can still request
       // a skipped file, so only actual admission decisions are shared.
       if (runtimeFiles && policy.omit(file)) continue
+      // Only the install projection owns this metadata. The input cache can
+      // also serve a complete SDK in the same assembly.
+      if (file === 'package.json' && metadata !== item.metadata) {
+        const bytes = Buffer.from(JSON.stringify(metadata, null, 2) + '\n')
+        if (!options.admit(file, bytes)) throw Error('Bundled metadata rejected: ' + item.relative)
+        files.push({path: file, bytes, sha256: digest(bytes)})
+        continue
+      }
       const previous = admissions.get(file)
       if (previous !== undefined) {
         if (previous) files.push(previous)

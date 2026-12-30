@@ -99,7 +99,7 @@ function presetFixture(conflict = false, pathProbe?: Record<string, unknown>, co
       coreProbe.presetFile = path.join(productRoot, 'preset/agent.cordis.yml')
       coreProbe.before = fs.readFileSync(coreProbe.presetFile)
     }
-    return {rows: [declaration], peers: {'@deepseek-ai/dsh-agent-preset': '>=0.3.0-rc.5'},
+    return {rows: [declaration], peers: {'@deepseek-ai/dsh-agent-preset': '>=0.4.0-rc.2'},
       async initialize(ctx: any) {
         if (pathProbe) ctx.on('nexttavern/preset-path', (value: object) => Object.assign(pathProbe, value))
         if (coreProbe) ctx.on('nexttavern/core-config', (value: Record<string, unknown>) => coreProbe.received.push(value))

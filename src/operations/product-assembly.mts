@@ -229,6 +229,7 @@ interface Metadata {
   version: string
   files?:string[]
   types?:string
+  devDependencies?:Record<string,string>
   exports?:Record<string,string|Record<string,string>>
   scripts?:Record<string,string>
   license?: string
@@ -264,8 +265,10 @@ function projectInstalledMetadata(pkg:Metadata,roots:readonly string[]) {
   for(const [key,value] of Object.entries(pkg.exports??{})) {
     if(typeof value==='string') {
       if(omitted(value))delete pkg.exports![key]
-    }else if(value.types&&omitted(value.types))delete value.types
+    }else if(value.default&&omitted(value.default))delete pkg.exports![key]
+    else if(value.types&&omitted(value.types))delete value.types
   }
+  if(roots.includes('src'))delete pkg.devDependencies
   if(pkg.scripts&&roots.includes('src')) {
     delete pkg.scripts.bundle
     delete pkg.scripts.watch

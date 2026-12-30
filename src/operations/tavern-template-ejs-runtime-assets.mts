@@ -5,6 +5,7 @@ import path from 'node:path'
 import {createRequire} from 'node:module'
 import {createHash,randomUUID} from 'node:crypto'
 import {pathToFileURL} from 'node:url'
+import {finishRuntimeAssets,type RuntimeBuildOrigin} from './runtime-asset-source-scope.mjs'
 import {materializeBundledLibraries,type BundledLibraryAssemblyContext,type BundledLibraryRuntimeFiles}
   from './bundled-library-assembly.mjs'
 import {EJS_RUNTIME_PACKAGE,EJS_RUNTIME_VERSION} from '../core/tavern-template-ejs-runtime-types.mjs'
@@ -30,6 +31,7 @@ export interface TavernTemplateEjsRuntimeAssetRecipeV1 {
   sourceInputOutput:'assets/source-inputs.json'
   policyArtifact:string
   lockArtifact:string
+  originalBuild?:RuntimeBuildOrigin
   dependencies:Record<string,string>
   builder:{esbuildVersion:'0.24.2';target:'es2023';bundle:true;write:false;legalComments:'none'}
   sourceGraph:'esbuild-metafile-input-sha256'
@@ -122,10 +124,10 @@ export async function buildTavernTemplateEjsRuntimeAssetsV1(options:{repo:string
   const descriptor={schemaVersion:1,name:EJS_RUNTIME_PACKAGE,version:EJS_RUNTIME_VERSION,modules:MODULES,
     dependencies:PINS,policySha256:recordSha256(policy.EJS_RUNTIME_POLICY)}
   outputs.set(recipe.descriptorOutput,Buffer.from(JSON.stringify(descriptor,null,2)+'\n'))
-  outputs.set(recipe.sourceInputOutput,Buffer.from(JSON.stringify({schemaVersion:1,
+  const build=finishRuntimeAssets(recipe,outputs,lock,lockBytes,sourceLock=>Buffer.from(JSON.stringify({schemaVersion:1,
     encoding:'owned-template-ejs-runtime-source-inputs-v1',name:EJS_RUNTIME_PACKAGE,version:EJS_RUNTIME_VERSION,
     package:{artifact:recipe.packageArtifact,sha256:sha(metadata)},
-    builder:{esbuildVersion:esbuild.version,lock:{artifact:recipe.lockArtifact,sha256:sha(lockBytes)}},graphs},null,2)+'\n'))
+    builder:{esbuildVersion:esbuild.version,lock:sourceLock},graphs},null,2)+'\n'))
   const root=path.resolve(options.packageRoot)
   for(const [output,bytes] of outputs) {
     const file=inside(root,output)
@@ -141,8 +143,7 @@ export async function buildTavernTemplateEjsRuntimeAssetsV1(options:{repo:string
       fs.rmSync(temporary,{force:true})
     }
   }
-  return {name:EJS_RUNTIME_PACKAGE,version:EJS_RUNTIME_VERSION,graphs,
-    files:[...outputs].map(([output,bytes])=>({path:output,sha256:sha(bytes)}))}
+  return {name:EJS_RUNTIME_PACKAGE,version:EJS_RUNTIME_VERSION,graphs,...build}
 }
 /** The existing lock-aware copier supplies all EJS, QuickJS, WASM/FFI and
  * license files. Dependency closure is evaluated only by that owner. */
