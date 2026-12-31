@@ -861,7 +861,20 @@ async function showSidebar():Promise<void> {
   // underlying button reappears. Use an exact, unique semantic AX click,
   // not pre-transition coordinates. A second action is allowed only after
   // observing the sidebar still closed and the same explicit action exposed.
-  controlAction(opener()[0],'click-control');
+  const clickOpen=async()=>{
+    try {controlAction(opener()[0],'click-control')}
+    catch(error) {
+      if(!(error instanceof UiFailure)||error.code!=='ACCESSIBILITY_CLICK_NOT_ACCEPTED')throw error;
+      await until(()=>!onboarding()&&(opened()||opener().length===1),45,'SIDEBAR_TOUCH_TARGET_NOT_EXPOSED');
+      if(opened())return;
+      const open=opener();
+      requireUi(open.length===1&&!current.some(node=>node.package===pkg&&node.class==='android.app.Dialog'
+        &&inWebView(node)&&visibleBounds(node)),'SIDEBAR_TOUCH_TARGET_NOT_SAFE');
+      emit('observed',{interaction:'sidebar-visible-touch-fallback',uniqueExplicitAction:true});
+      tapNode(open[0]);
+    }
+  };
+  await clickOpen();
   try {await until(()=>!onboarding()&&opened(),60,'SIDEBAR_DID_NOT_OPEN')}
   catch(error) {
     if(!(error instanceof UiFailure)||error.code!=='SIDEBAR_DID_NOT_OPEN')throw error;
@@ -872,7 +885,7 @@ async function showSidebar():Promise<void> {
       &&!current.some(node=>node.package===pkg&&node.class==='android.app.Dialog'
         &&inWebView(node)&&visibleBounds(node)), 'SIDEBAR_RETRY_NOT_SAFE');
     emit('observed',{interaction:'sidebar-open-retry',stillClosed:true,uniqueExplicitAction:true});
-    controlAction(open[0],'click-control');
+    await clickOpen();
     await until(()=>!onboarding()&&opened(),60,'SIDEBAR_DID_NOT_OPEN_AFTER_RETRY');
   }
 }
@@ -1705,10 +1718,24 @@ async function pickStandardFixtureModel():Promise<void> {
   await until(hasFixture,60,'STANDARD_FIXTURE_MODEL_NOT_SELECTED');
 }
 
+function useTallFixtureViewport():void {
+  // Synthetic device only. Maintain phone width while using a modern 20:9
+  // aspect ratio. This is not a claim about the earlier compact viewport.
+  requireUi(command('shell','getprop','ro.kernel.qemu').trim()==='1','VIEWPORT_REQUIRES_EMULATOR');
+  const size='480x1067';
+  if(!/^Override size: 480x1067\r?$/m.test(command('shell','wm','size'))) {
+    command('shell','wm','size',size);
+  }
+  requireUi(/^Override size: 480x1067\r?$/m.test(command('shell','wm','size')),'TALL_QA_VIEWPORT_NOT_CONFIRMED');
+  emit('observed',{interaction:'qa-tall-phone-viewport',width:480,height:1067,standardCompactLayoutVerified:false});
+}
+
 /** Run alone or after the memory and install gates. The fixture's final reply
  * requires actual tool result receipts, not merely advertised tool schemas. */
 async function runStandardToolsFixture():Promise<void> {
   stage='standard-tools-new-session';
+  useTallFixtureViewport();
+  await until(()=>has(ready)&&!onboarding()&&has(webChrome),180,'STANDARD_TALL_VIEWPORT_NOT_READY');
   const roleplay=['NextTavern','角色扮演模式'],standard=['标准模式','Standard mode'];
   const chip=(names:string[])=>visibleNamed(names,node=>button(node)&&inWebView(node));
   await showSidebar();await readySnapshot();tapNode(newSessionTarget());await hideSidebar();
@@ -1758,6 +1785,7 @@ async function runStandardToolsFixture():Promise<void> {
 try {
   stage='verify-self-created-emulator';
   requireUi(command('shell','getprop','ro.kernel.qemu').trim()==='1','NOT_SELF_CREATED_EMULATOR');
+  if(seededCreate||standardOnly)useTallFixtureViewport();
   stage='native-first-screen';
   command('shell','input','keyevent','KEYCODE_WAKEUP');
   command('shell','am','start','-W','-n',pkg+'/app.nexttavern.android.mobile.MainActivity');
