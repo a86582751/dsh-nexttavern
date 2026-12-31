@@ -17,7 +17,7 @@ export function readerNativeBeautyBootstrap(channel:string,sharedDom=false):void
   const root=readerDocument.createElement('div'),sheet=readerDocument.createElement('style')
   root.className='rp-reader';const viewport=readerDocument.createElement('div');viewport.className='rp-reader-view'
   // TavernHelper looks up the real message nodes in its shared document.
-  if(sharedDom)root.id='chat'
+  if(sharedDom){viewport.id='sheld';root.id='chat'}
   viewport.append(root);host.append(sheet,viewport)
   type Row = {node:HTMLElement;actions:HTMLElement;content:string;disposeDocuments?:(()=>void)[]}
   const rows=new Map<string,Row>(),documents=new Map<string,HTMLElement>()
@@ -28,11 +28,60 @@ export function readerNativeBeautyBootstrap(channel:string,sharedDom=false):void
     readerWindow.clearTimeout(layoutTimer)
     layoutFrame=undefined;layoutTimer=undefined
   }
+  // The normal Reader scrolls in Main. Some author pages give #sheld its
+  // own viewport and expose the live #chat through an opening in the page.
+  const clip=sharedDom?readerDocument.querySelector<HTMLElement>('body > [data-author-document-layer]'):null
+  const plane=clip?.firstElementChild as HTMLElement|undefined
+  let track:HTMLElement|undefined,follow=true,offset=0
+  // The message iframes own their own wheel and touch targets. Let the browser
+  // chain any unused scroll to their parent, then move the two layers together.
+  const scrolled=(event:Event)=>{
+    const next=(event.target as HTMLElement).scrollTop
+    if(next===offset)return
+    offset=next
+    if(event.target===root)clip!.scrollTop=next
+    else root.scrollTop=next
+    follow=root.scrollHeight-root.clientHeight-next<2
+  }
+  const releasePane=()=>{
+    if(!track)return
+    root.removeEventListener('scroll',scrolled)
+    clip!.removeEventListener('scroll',scrolled)
+    track.remove();track=undefined
+    clip!.style.cssText='display:contents'
+    plane!.style.top='0px'
+  }
+  const syncPane=(origin:DOMRect,body:DOMRect)=>{
+    if(!clip)return 0
+    const height=root.clientHeight,extent=root.scrollHeight
+    if(!height||extent<=height||!['auto','scroll'].includes(readerWindow.getComputedStyle(root).overflowY)){
+      releasePane()
+      return 0
+    }
+    if(!track){
+      follow=root.scrollTop===0
+      root.addEventListener('scroll',scrolled)
+      clip.addEventListener('scroll',scrolled)
+      clip.style.cssText='position:absolute;left:0;width:100%;overflow:hidden auto;scrollbar-width:none;pointer-events:none'
+      track=readerDocument.createElement('div')
+      clip.append(track)
+    }
+    const chatTop=origin.top-body.top+root.clientTop
+    clip.style.top=chatTop+'px'
+    clip.style.height=height+'px'
+    plane!.style.top=-chatTop+'px'
+    track.style.height=extent+'px'
+    if(follow)root.scrollTop=extent
+    offset=root.scrollTop
+    clip.scrollTop=offset
+    return offset
+  }
   const measure=()=>{
     cancelMeasure();if(!active)return
     const origin=root.getBoundingClientRect(),body=host.getBoundingClientRect()
+    const scroll=syncPane(origin,body)
     const box=(node:HTMLElement)=>{const rect=node.getBoundingClientRect()
-      return {top:rect.top-body.top,left:rect.left-body.left,width:rect.width}}
+      return {top:rect.top-body.top+scroll,left:rect.left-body.left,width:rect.width}}
     const present=(node:HTMLElement)=>{
       if(!root.isConnected||!root.contains(node))return false
       const style=readerWindow.getComputedStyle(node)
@@ -166,6 +215,7 @@ export function readerNativeBeautyBootstrap(channel:string,sharedDom=false):void
     resizeSlots()
   }
   const finish=()=>{if(!active)return;active=false;cancelMeasure();resize.disconnect();mutation.disconnect()
+    releasePane()
     for(const row of rows.values())releaseRow(row)
     try{cleanup?.()}finally{cleanup=undefined;viewport.remove();sheet.remove();port?.close()}}
   const connect=(event:MessageEvent)=>{

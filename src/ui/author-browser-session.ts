@@ -128,7 +128,7 @@ export const authorBrowserTransport:AuthorBrowserTransport=async(request,signal,
             mountedV1:mounted&&{readRevision:mounted.readRevision,presentationRevision:mounted.presentationRevision},
             characterAvatarSha256:characterAvatar?.sha256,presetRefsV1,
             characterRuleRefsV1:true,characterEntriesEpoch:retained?.library?.entriesEpoch,
-            scriptVariablesV1:request.action==='attach'&&!request.binding&&retained?.retainScriptVariables
+            scriptVariablesV1:request.action==='attach'&&retained?.retainScriptVariables
                 ?retained.scriptVariables?.identity??null:undefined};
         headers[AUTHOR_BROWSER_SNAPSHOT_HEADER]=JSON.stringify(offer);
     }
@@ -284,7 +284,7 @@ export function createReaderAuthorBrowserTransport(send:AuthorBrowserTransport=a
     const transport:AuthorBrowserTransport=async(request,signal,retainedData)=>{
         const initialAttach=request.action==='attach'&&!request.binding;
         const sessionId='sessionId' in request?request.sessionId:'binding' in request?request.binding.sessionId:request.operation.sessionId;
-        const delivery=offer(sessionId,request.action==='attach'||request.action==='manage-preset',initialAttach);
+        const delivery=offer(sessionId,request.action==='attach'||request.action==='manage-preset',request.action==='attach');
         const {library:retained,retainLibrary,finishScripts}=delivery;
         let reply:Awaited<ReturnType<AuthorBrowserTransport>>;
         try{

@@ -209,7 +209,7 @@ export interface BrowserSnapshotOfferV1 extends PresetWireOffer,AuthorLibraryOff
   readonly worldbookDataSha256?:string
   /** A mounted Helper keeps its program and the exact DATA and presentation offered for this refresh. */
   readonly mountedV1?:Pick<AuthorBrowserSnapshot,'readRevision'|'presentationRevision'>
-  /** Present on an initial attach. Null requests a full first delivery. */
+  /** Offered on attach, including a refresh with a changed snapshot. Null requests a first delivery. */
   readonly scriptVariablesV1?:string|null
 }
 

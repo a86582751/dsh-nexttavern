@@ -109,7 +109,7 @@ function encodeBrowserReply(reply:Extract<AuthorBrowserReply,{ok:true}>,input:Au
   })
   if(projected.kind==='attached') {
     const offered=offer.scriptVariablesV1
-    const attachment=input.action==='attach'&&!input.binding&&(offered===null||typeof offered==='string')
+    const attachment=input.action==='attach'&&(offered===null||typeof offered==='string')
       ?encodeAttachScriptVariables(projected.attachment,offered):projected.attachment
     return {...projected,attachment:encodePresetDelivery(attachment,offer)}
   }

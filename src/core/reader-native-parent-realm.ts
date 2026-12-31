@@ -171,6 +171,13 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
       input.addEventListener('change',offer)
       document.body.append(input)
     }
+    // A shared Reader can scroll inside the author's chat pane. Group the
+    // sibling message frames before mounting so no scroll ever reparents one.
+    const clip=document.createElement('div'),documents=document.createElement('div')
+    clip.dataset.authorDocumentLayer=''
+    clip.style.display='contents'
+    documents.style.cssText='position:absolute;left:0;top:0;width:100%;height:0;pointer-events:auto'
+    clip.append(documents);document.body.append(clip)
     const children=new Map<string,{node:HTMLElement;frame:HTMLElement;port?:MessagePort}>()
     const pending=new Map<string,{bridge:MessagePort;kind:string;finish(payload:any):void}>()
     const readerBootstraps=new Map<string,{values:Map<number,ReaderFrameFields>;sdk:string;libraries:readonly string[]}>()
@@ -238,7 +245,8 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
           for(const javascript of fresh)libraries.add(javascript)
           const helper=data.kind==='helper',background=data.kind==='background'
           const mounted=mount({...payload,sdkGlobals:[],helper,background},bridge,data.channel,
-            background?undefined:frame=>domControls.watchFrame(data.id,frame),fresh)
+            background?undefined:frame=>domControls.watchFrame(data.id,frame),fresh,
+            data.kind==='reader'?documents:document.body)
           // The shared context follows the session's Helper. Reader children
           // retain their own message-scoped APIs.
           if(helper){
@@ -271,7 +279,9 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
         if(data.kind==='background')frame.dataset.authorSceneBackground='true'
         const url=new URL(data.url);url.hash=new URLSearchParams({channel:data.channel}).toString()
         frame.addEventListener('load',()=>frame.contentWindow!.postMessage({op:'connect-parent',channel:data.channel},url.origin,[bridge]),{once:true})
-        frame.src=url.href;document.body.append(frame);children.set(data.id,{node:frame,frame,port:bridge})
+        frame.src=url.href
+        const container=data.kind==='reader'?documents:document.body
+        container.append(frame);children.set(data.id,{node:frame,frame,port:bridge})
         control.postMessage({op:'scene-attached',id:data.id})
       }else if(data.op==='scene-error'){
         releaseChild(data.id)
@@ -303,7 +313,7 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
     control.start();control.postMessage({op:'scene-ready',sourceDataProtocol:1})
   }
   function mount(data:any,port:MessagePort,childChannel:string,observeFrame?:(frame:HTMLIFrameElement)=>void,
-    parentLibraries:readonly string[]=data.libraries)
+    parentLibraries:readonly string[]=data.libraries,container:HTMLElement=document.body)
     :{node:HTMLElement;frame:AuthorPersonaFrame} {
     for(const javascript of parentLibraries){
       const script=document.createElement('script');script.textContent=javascript;document.head.appendChild(script)
@@ -346,7 +356,7 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
       return {node:background,frame}
     }
     if(data.helper){frame.hidden=true;frame.style.display='none';document.body.appendChild(frame);return {node:frame,frame}}
-    content.appendChild(frame);message.appendChild(content);document.body.appendChild(message)
+    content.appendChild(frame);message.appendChild(content);container.appendChild(message)
     return {node:message,frame}
   }
   addEventListener('message',connect)
