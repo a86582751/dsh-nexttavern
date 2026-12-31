@@ -144,13 +144,15 @@ async function prepareFixture(root: string, options: FixtureOptions) {
     // settings service can publish the namespace and write through Loader.
     write(host, options.settings ? `import z from '@deepseek-ai/schemastery';
       export const Config = z.object({service: z.string().default('entryProbe'),
-        value: z.string().default('original').volatile()});
+        value: z.string().default('original').volatile(),
+        routes: z.dict(z.object({models: z.array(z.object({id:z.string(), contextWindow:z.number().default(65536)}))})).default({}).volatile()});
       export function apply(ctx, config) {
         const read = () => typeof config.value?.get === 'function' ? config.value.get() : config.value;
         ctx.productProbe.attempt(${self}, read());
         if (${self} === 'owned' && (ctx.productProbe.fail || read() === 'reject')) throw Error('owned provider failed');
         ctx.effect(() => ctx.productProbe.acquire(${self}, {...config, value: read()}));
         ctx.provide(config.service, {owner:${self}, get value(){return read()}});
+        ctx.provide(config.service + 'Routes', () => config.routes.get());
       }` : `export default function(ctx,config) {
       ctx.productProbe.attempt(${self}, config.value);
       if (${self} === 'owned' && (ctx.productProbe.fail || config.value === 'reject')) throw Error('owned provider failed');

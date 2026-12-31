@@ -222,6 +222,26 @@ test('saving a replaced provider through Settings preserves the running host and
     assert.equal(f.ctx.get('entryProbe'),provider,'a settings save must not unmount the running provider')
     assert.equal(f.ctx.get('hostRoutes'),host,'a settings save must not revoke the running host')
     assert.equal(provider.value,'saved-live')
+    const entry=f.ctx.configEditor.entries().find((row:{options:{id:string}})=>row.options.id==='meter')
+    assert.ok(entry,'the mounted replacement must be addressable through the real ConfigEditor')
+    const update=entry.update.bind(entry)
+    let boundaryChecks=0
+    entry.update=async (options: {config?: {routes?: Record<string, unknown>}}, ...args: unknown[])=>{
+      if(options.config?.routes?.fixture) {
+        boundaryChecks++
+        assert.equal(Object.isFrozen(options.config.routes),false,'Loader must receive a mutable routes dictionary')
+      }
+      return update(options,...args)
+    }
+    const routes=f.ctx.get('entryProbeRoutes')
+    assert.deepEqual({...routes()},{})
+    await f.ctx.settings.mutate('meter',[{op:'set',path:['routes','fixture'],value:{models:[{id:'first-model',contextWindow:65536}]}}],namespace().revision)
+    assert.deepEqual({...routes()},{fixture:{models:[{id:'first-model',contextWindow:65536}]}},'nested normalization reaches the live volatile dictionary')
+    await f.ctx.settings.mutate('meter',[{op:'set',path:['routes','fixture'],value:{models:[{id:'edited-model',contextWindow:65536}]}}],namespace().revision)
+    assert.deepEqual({...routes()},{fixture:{models:[{id:'edited-model',contextWindow:65536}]}})
+    assert.equal(boundaryChecks,2,'both provider updates traverse the Loader boundary')
+    await f.ctx.settings.mutate('meter',[{op:'unset',path:['routes','fixture']}],namespace().revision)
+    assert.deepEqual({...routes()},{})
     assert.deepEqual(f.changes,before,'a settings save must not restart any product component')
     assert.deepEqual(f.graph(),graph)
     const persisted=f.profileRows()
