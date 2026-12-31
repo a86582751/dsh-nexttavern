@@ -20,7 +20,8 @@ const pacedParts=['【本地协议测试，不是真实模型】','酒馆的','�
 interface ChatMessage {role?:string;content?:unknown;tool_calls?:{id?:string;function?:{name?:string;arguments?:string}}[];tool_call_id?:string}
 interface ChatBody {model?:string;messages?:ChatMessage[];stream?:boolean;tools?:{type?:string;function?:{name?:string;parameters?:{required?:string[]}}}[];
   input?:unknown;dimensions?:number;encoding_format?:string}
-const maintenancePrefix='当前是系统维护阶段，尚不能生成或续写剧情。'
+const maintenancePrefixes=['当前是系统维护阶段，尚不能生成或续写剧情。',
+  '当前为维护阶段。回复正文保持为空，使用原生工具调用 rp_task_submit 逐项提交。']
 const taskMarker='\n待办：\n'
 const sharedMarker='\n资料引用：currentContextRef 指当前请求已有的同名上下文，不必重读；sharedContextRef 指以下公共资料，分别应用各任务规则。\n'
 const messageText=(message:ChatMessage|undefined):string=>typeof message?.content==='string'?message.content
@@ -110,7 +111,10 @@ function fixturePlan(body:ChatBody,requestNumber:number):FixturePlan {
       return {mode:'maintenance-complete',content:FIXTURE_MAINTENANCE_ACK}
     }
   }
-  if(latest?.role!=='user'||!text.startsWith(maintenancePrefix)) {
+  // RC3 may put the worldbook in a separate preceding text part. Match the
+  // exact trusted instruction, not the first character of the merged message.
+  const maintenanceStart=Math.max(...maintenancePrefixes.map(prefix=>text.lastIndexOf(prefix)));
+  if(latest?.role!=='user'||maintenanceStart<0) {
     // Spawned workers return JSON content; only synthetic background notes are supported.
     if(latest?.role==='user') {
       let envelope:Record<string,unknown>|undefined
@@ -152,7 +156,7 @@ function fixturePlan(body:ChatBody,requestNumber:number):FixturePlan {
     return {mode:'story'}
   }
   const submit=body.tools?.find(tool=>tool.type==='function'&&tool.function?.name==='rp_task_submit')?.function
-  const start=text.indexOf(taskMarker);if(start<0)return fixtureFailure()
+  const start=text.indexOf(taskMarker,maintenanceStart);if(start<0)return fixtureFailure()
   const tail=text.slice(start+taskMarker.length),split=tail.indexOf(sharedMarker)
   let tasks:unknown
   try {
