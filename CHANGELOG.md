@@ -12,6 +12,7 @@
 - 打开支持迁移的 V3 会话时，可以先取消并保留原文件。确认后，系统另存 V4，仍保留 V3 原件。
 - 导入角色卡时，失效的上传回执不再锁住文件选择框。已确认失败的导入可以点击「结束这次导入」后重选文件。[#26](https://github.com/a86582751/dsh-nexttavern/issues/26)
 - 酒馆普通正文中的对话另起一行时，上一行旁白按自然宽度左对齐。作者页面和编辑器继续使用各自样式。[#27](https://github.com/a86582751/dsh-nexttavern/issues/27)
+- 全屏作者页按应用窗口高度展开。长档的底栏和角色资料不再隔着几千像素，关闭后回到原阅读位置。重开分支时，同一段继承历史的输入队列只需回放一次。
 - 社区预设可按会话选择，切换故事时复用未变的预设内容。可在请求详情中查看上下文和缓存用量。世界线恢复后，可直接在界面切换到已准备好的分支。
 - 交互式写卡可以在游玩中另存新卡，原故事仍能继续。修复了长对话保存新回复后阅读器打不开的问题，实测原会话从第 56 轮恢复并续写到第 69 轮。
 - 更新内置参考卡、作者面板和数值结算。Web 抽测覆盖六张社区卡、五份预设、30 次续写、12 次重生成和分支切换。[测试详情](DEVELOPMENT-0.3.md)
@@ -23,6 +24,7 @@
 - Opening a supported V3 session prompts for confirmation. Cancelling leaves the file untouched. Confirming creates a separate V4 file and keeps the original.
 - An expired upload receipt no longer locks the card picker. After a confirmed failure, end the import and choose another file. [#26](https://github.com/a86582751/dsh-nexttavern/issues/26)
 - Starting dialogue on a new line no longer stretches the preceding narration in the Tavern Reader. Author pages and the editor keep their own styles. [#27](https://github.com/a86582751/dsh-nexttavern/issues/27)
+- Full-screen author pages now use the app window height. This keeps the bottom controls and character details close together in long stories and restores your reading position on exit. Reopening a branch replays the input queues once for the same inherited history.
 - Select community presets per conversation, inspect context and cache usage, and switch to a prepared worldline from the recovery panel. The Reader reuses unchanged preset content across conversations.
 - Save a new card during play without replacing your story. A fix for long sessions restored access to a saved reply at turn 56 and let us continue to turn 69.
 - Updated the two reference cards, author panels and state handling. We tested six community cards and five presets on Web with 30 story turns, 12 regenerations and branch switching. [Test coverage](DEVELOPMENT-0.3.md)
