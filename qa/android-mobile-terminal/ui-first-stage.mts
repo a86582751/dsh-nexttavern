@@ -804,9 +804,31 @@ async function closeWebDialog():Promise<void> {
   await press(['关闭','Close'],node=>dialogButton(node)&&inWebView(node));
 }
 async function showSidebar():Promise<void> {
+  const names=['打开侧边栏','Open sidebar'],collapse=['收起侧边栏','Collapse sidebar'];
+  const opened=()=>visibleNamed(collapse).length===1;
+  const opener=()=>visibleNamed(names,node=>button(node)&&inWebView(node));
   await readySnapshot();
-  const open=visibleNamed(['打开侧边栏','Open sidebar']);
-  if(open.length===1) {tapNode(open[0]);await until(()=>has(['收起侧边栏','Collapse sidebar']),30,'SIDEBAR_DID_NOT_OPEN');}
+  if(opened())return;
+  await until(()=>opened()||opener().length===1,30,'SIDEBAR_OPEN_CONTROL_NOT_UNIQUE');
+  if(opened())return;
+  // The workspace chooser may close on a different React render than the
+  // underlying button reappears. Use an exact, unique semantic AX click,
+  // not pre-transition coordinates. A second action is allowed only after
+  // observing the sidebar still closed and the same explicit action exposed.
+  controlAction(opener()[0],'click-control');
+  try {await until(opened,30,'SIDEBAR_DID_NOT_OPEN')}
+  catch(error) {
+    if(!(error instanceof UiFailure)||error.code!=='SIDEBAR_DID_NOT_OPEN')throw error;
+    await readySnapshot();
+    if(opened())return;
+    const open=opener();
+    requireUi(open.length===1&&!has(collapse)
+      &&!current.some(node=>node.package===pkg&&node.class==='android.app.Dialog'
+        &&inWebView(node)&&visibleBounds(node)), 'SIDEBAR_RETRY_NOT_SAFE');
+    emit('observed',{interaction:'sidebar-open-retry',stillClosed:true,uniqueExplicitAction:true});
+    controlAction(open[0],'click-control');
+    await until(opened,30,'SIDEBAR_DID_NOT_OPEN_AFTER_RETRY');
+  }
 }
 async function hideSidebar():Promise<void> {
   await readySnapshot();
@@ -861,6 +883,10 @@ async function prepareRoleplaySessionAndCardPage(openCardPage=true):Promise<void
   await press(['选择工作区','Choose workspace']);
   await until(()=>visibleNamed(['默认工作区','Default workspace']).length===1,30,'OFFICIAL_DEFAULT_WORKSPACE_NOT_LISTED');
   await press(['默认工作区','Default workspace']);
+  // Wait for the actual chooser to dismiss before addressing underlying
+  // navigation, rather than mistaking a still-open popover tap for open.
+  await until(()=>visibleNamed(['打开侧边栏','Open sidebar']).length===1
+    &&visibleNamed(['默认工作区','Default workspace']).length===0,30,'WORKSPACE_CHOOSER_NOT_SETTLED');
   await openManager();
   stage='fixture-main-and-worker-model-routing';
   await pressManagerTab(['模型','Models']);
@@ -885,8 +911,10 @@ async function prepareRoleplaySessionAndCardPage(openCardPage=true):Promise<void
   await until(()=>current.some(node=>node.package===pkg&&inWebView(node)
     &&named(node,['切换当前对话主模型'])&&button(node)&&node.enabled!=='false'),20,'FIXTURE_ROUTE_CHOICE_NOT_APPLIED_TO_PANEL');
   await press(['切换当前对话主模型']);
-  await until(()=>current.some(node=>node.package===pkg&&node.text===
-    '主模型已切换；不会自动发送或重发。若有失败输入，请按聊天中的恢复提示操作。'),60,'MAIN_MODEL_SWITCH_NOT_CONFIRMED');
+  const confirmedSwitch=upgradeApk
+    ? '主模型已切换；不会自动发送或重发。若有失败输入，请按聊天中的恢复提示操作。'
+    : '主模型已切换。系统不会自动发送或重发，请按聊天中的提示继续。';
+  await until(()=>current.some(node=>node.package===pkg&&named(node,[confirmedSwitch])),60,'MAIN_MODEL_SWITCH_NOT_CONFIRMED');
   // Keep the ordinary default untouched. This WebView's AX checked bit is
   // demonstrably false for a checked box, and SHOW does not fix its geometry.
   // Worker routing remains a separate unqualified gate, not a chat prerequisite.
