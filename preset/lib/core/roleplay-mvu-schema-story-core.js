@@ -1120,11 +1120,11 @@ export function createRoleplayMvuSchemaStoryCore(deps) {
             fail('OPENING_VARIANT_HISTORY_UNPROVEN');
         return { plan, setRef: event.plan.setRef, event, completion };
     }
-    function storyClosureEvents(sid, events, event, supersededBatches, reconcileOriginalPlanSha256) {
+    function storyClosureEvents(session, events, event, supersededBatches, reconcileOriginalPlanSha256) {
         // Revised and metadata-only selections retain the original completed
         // receipt. An unresolved body edit must still be tested against the full
         // selected prefix so it cannot silently reuse the old settlement.
-        const metadataBodyVersion = messageOrdinaryEdits.bodyVersion(deps.session(sid) ?? { id: sid, events }, event.plan.canonical.seq, events.length);
+        const metadataBodyVersion = messageOrdinaryEdits.bodyVersion(session, event.plan.canonical.seq, events.length);
         return metadataBodyVersion === event.plan.canonical.versionSha256
             || supersededBatches?.has(event.phases[0].association.batchId)
             || event.plan.planSha256 === reconcileOriginalPlanSha256
@@ -1615,13 +1615,16 @@ export function createRoleplayMvuSchemaStoryCore(deps) {
             }
             return entry.closure;
         };
+        // All original completions in this fold see the same edit index, including
+        // the detached ancestor whose live Session is no longer mounted.
+        const ordinarySession = deps.session(sid) ?? { id: sid, events };
         const closedStory = (key, event) => {
             if (key !== mvuSchemaStoryEventKey(sid, event.eventId))
                 fail('SCHEMA_STORY_HISTORY_UNPROVEN');
             const preparationId = event.plan.scope.currency.preparationId;
             let facts = closedStories.get(preparationId);
             if (!facts || facts.planSha256 !== event.plan.planSha256) {
-                const closureEvents = storyClosureEvents(sid, events, event, supersededBatches, reconcileOriginalPlanSha256);
+                const closureEvents = storyClosureEvents(ordinarySession, events, event, supersededBatches, reconcileOriginalPlanSha256);
                 const closure = closedStoryFacts(sid, inheritedEventCount, closureEvents, key, event, frozen);
                 facts = { planSha256: event.plan.planSha256, closureSha256: schemaRecordSha256(closure) };
                 closedStories.set(preparationId, facts);
@@ -1665,7 +1668,6 @@ export function createRoleplayMvuSchemaStoryCore(deps) {
         // Replayed full frames name the selected metadata version. The live
         // numerical index owns one entry per body, even across later renames.
         let replayAliases;
-        const ordinarySession = deps.session(sid) ?? { id: sid, events };
         const ordinary = ordinaryIndexFor(ordinarySession, scopeSeed?.ordinary, [], (namespace, current, expected, before) => {
             if (!current || !expected)
                 return false;
@@ -6014,7 +6016,7 @@ export function createRoleplayMvuSchemaStoryCore(deps) {
     /** Read completed publication DATA across all retained author realms. This
      * never selects today's import, restores a numerical head or executes authors. */
     function publishedStoryText(session, nativeCut) {
-        const sid = session.id, actual = all(session), events = nativeCut === actual.length ? actual : actual.slice(0, nativeCut), inherited = session.inheritedEventCount ? deps.readDerivedGenesis?.(sid) : undefined, recovered = inherited?.inheritedReady ? recoveredPrefixes.get(inherited.inheritedReady) : undefined;
+        const sid = session.id, actual = all(session), events = nativeCut === actual.length ? actual : sessionEventPrefix(actual, nativeCut), inherited = session.inheritedEventCount ? deps.readDerivedGenesis?.(sid) : undefined, recovered = inherited?.inheritedReady ? recoveredPrefixes.get(inherited.inheritedReady) : undefined;
         // Ordinary Native branches also inherit events. The schema lineage owner
         // determines whether this prefix requires its numerical genesis proof.
         if (session.inheritedEventCount && (inherited || deps.derivedRequired?.(sid))
@@ -6055,7 +6057,7 @@ export function createRoleplayMvuSchemaStoryCore(deps) {
                 // The discovery index owns membership. Exact immutable rows and their
                 // terminal/settlement closure alone belong to this fixed-cut proof.
                 prefixInputs.status.get(row.key);
-                closedStoryFacts(sid, session.inheritedEventCount, storyClosureEvents(sid, events, event, superseded), row.key, event, true);
+                closedStoryFacts(sid, session.inheritedEventCount, storyClosureEvents(session, events, event, superseded), row.key, event, true);
                 accept(event);
             }
             else if (isSuffixEvent(event)) {

@@ -77,6 +77,7 @@ const owners = new Set<HistoryOwner>()
 const nativePrefixes = new WeakMap<readonly unknown[], {
   length: number; prefixes: readonly string[]; nativeInputPrefixes?: readonly string[]
   historical?:true
+  replayOwner?:object
 }>
 
 function failure(message: string): Error {
@@ -125,6 +126,10 @@ export function sessionHistoryCut<E>(session: object | null | undefined, length?
   if (loaded) {
     if(length!==undefined&&(!Number.isSafeInteger(length)||length<0||length>loaded.length))
       throw RangeError('Session history range is outside this cut')
+    // One inherited snapshot can be read at many logical cuts during recovery.
+    // Its readers may share indexes, but never the live ledger or its authority.
+    const replay=sessionReplayOwner(loaded)
+    if(replay)return boundedCut(replay,'loaded',loaded,undefined,undefined,length)
     return boundedCut(Object.freeze({}), 'loaded', Object.freeze(loaded.slice(0,length)))
   }
   const ledger = ledgers.get(session!)
@@ -188,8 +193,16 @@ export function sessionEventPrefix<E>(events:readonly E[],end:number):readonly E
   if(!owned)return events.slice(0,end)
   if(owned.historical&&end===events.length)return events
   const selected=Object.freeze(events.slice(0,end))
-  nativePrefixes.set(selected,{...owned,length:selected.length,historical:true})
+  nativePrefixes.set(selected,{length:selected.length,prefixes:owned.prefixes,
+    nativeInputPrefixes:owned.nativeInputPrefixes,historical:true})
   return selected
+}
+
+/** An immutable snapshot can be replayed as DATA. This identity is always
+ * distinct from the ledger's current read and write authority. */
+export function sessionReplayOwner(events:readonly unknown[]):object|undefined {
+  const snapshot=nativePrefixes.get(events)
+  return snapshot&&(snapshot.replayOwner??=Object.freeze({}))
 }
 
 /** Only an array materialized by this accepted Native cut has the exact
