@@ -40647,7 +40647,7 @@
     "dependencyAssemblies": {
       "pi-ai": {
         "targetTree": "lib",
-        "upstreamVersion": "0.85.1",
+        "upstreamVersion": "1.11.0",
         "ownedRoot": "development/pi-ai",
         "packageArtifact": "compat-pi-ai-package-json",
         "overlays": [

@@ -288,7 +288,7 @@ test('Koffi override requires the exact Android companion of the pinned release'
   lock.packages['node_modules/koffi']={...koffi,integrity:'fixture'}
   const options={harnessRoot:f.harness,productRoot:f.product,out:f.out,abi:'x64' as const}
   await write(lockFile,JSON.stringify(lock))
-  assert.throws(()=>inspectHostGraph(options),/needs koffi@3\.1\.1, got 3\.3\.1/)
+  assert.throws(()=>inspectHostGraph(options),/needs koffi@3\.1\.1, got 3\.6\.0/)
   await write(path.join(root,androidKoffi.name,'package.json'),JSON.stringify(androidKoffi))
   lock.packages['node_modules/@koromix/koffi-android-x64']={...androidKoffi,integrity:'fixture'}
   await write(lockFile,JSON.stringify(lock))

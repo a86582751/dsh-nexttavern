@@ -307,7 +307,11 @@ export function stageHostForks(repo: string, packageRoot: string, plan: Plan) {
     plan.artifacts.find(artifact=>artifact.id===build.artifact)!.source,build,
   ]))
   const rows = recipes.map(row => {
-    if (row.version !== '0.1.7-rc.2' || !safeRelative(row.source)
+    const allowedVersion = plan.product.bundleTarget?.platform === 'android'
+      ? row.name === '@deepseek-ai/dsh-attachment-local' ? '0.4.0-rc.2'
+        : row.name === '@deepseek-ai/node-addon-system' ? '0.1.2' : undefined
+      : '0.1.7-rc.2'
+    if (row.version !== allowedVersion || !safeRelative(row.source)
       || !safeRelative(row.target) || row.target !== `host-overrides/${row.name}`) {
       throw Error('Invalid host fork identity or delivery target: ' + row.name)
     }
@@ -316,7 +320,9 @@ export function stageHostForks(repo: string, packageRoot: string, plan: Plan) {
       throw Error('Host fork source is not a regular directory: ' + row.source)
     }
     const metadata = json<Metadata>(inside(repo, `${row.source}/package.json`))
-    if (metadata.name !== row.name || metadata.version !== row.version || metadata.license !== 'MIT') {
+    const allowedLicense = plan.product.bundleTarget?.platform === 'android' &&
+      row.name === '@deepseek-ai/node-addon-system' ? 'BSD-3-Clause' : 'MIT'
+    if (metadata.name !== row.name || metadata.version !== row.version || metadata.license !== allowedLicense) {
       throw Error('Host fork package identity mismatch: ' + row.name)
     }
     const files = regularPackageFiles(source).filter(file => {
