@@ -4,7 +4,7 @@
 
 NextTavern 在 DeepSeek Harness 的原生 Agent Loop 上组织长篇角色扮演。角色卡、剧情、记忆、角色协作、分支和导出共享同一套 Session 来源与任务生命周期。它的设计目标是让长篇叙事既能持续演进，也能解释“当前看到的内容从哪里来”。
 
-本页描述已发布 `0.3.0-rc.2` 的角色扮演设计。该公开版本通过官方 profile 挂载自有组件，最低宿主为 `0.2.2-rc.5`。编辑后的正文、记忆与导出共享原生持久事件。作者兼容机制见[社区卡与世界书](COMMUNITY-CARDS.md)、[原生卡与 EJS](NATIVE-CARD-FORMAT.md)及[原生状态、MVU 与 Ruby](NATIVE-STATE.md)。
+本页描述已发布 `0.3.0-rc.3` 的角色扮演设计。该版本最低要求 DeepSeek Harness `0.4.0-rc.2` 和 Node.js `^24.22.3 || >=26.13.1`。编辑后的正文、记忆与导出共享原生持久事件。作者兼容机制见[社区卡与世界书](COMMUNITY-CARDS.md)、[原生卡与 EJS](NATIVE-CARD-FORMAT.md)及[原生状态、MVU 与 Ruby](NATIVE-STATE.md)。
 
 ## 1. 程序准备上下文，Agent 决定如何行动
 
@@ -233,4 +233,4 @@ flowchart LR
 
 上文保留的记忆、嵌入、长文本及轮询测量属于对应历史样本，不是性能、质量或固定包体积承诺。Windows 安装器未签名，纯净 Win11 VM、Linux 与 ARM64 真机范围不能由跨平台构建或合成夹具推定通过。
 
-已发布的 v0.3.0-rc.2 支持 Harness 0.2.2-rc.5 的 Web 和官方 Windows Desktop，随包 pi-ai 为 0.85.1。平台与迁移方式见[安装指南](README.md#一键安装)。2026-12-10 的未发行桌面稳定性候选使用基于 pi-ai 1.3.0 的 SDK，该历史范围见[开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html#桌面稳定性开发2026-12-10)。截至 2026-12-30，未发行开发线以 Harness 0.4.0-rc.2 为目标；公开 RC2 的发行与支持边界未变。后续开发依赖与各版本来源见[第三方声明](NOTICE.md)。
+已发布的 v0.3.0-rc.3 要求 Harness 0.4.0-rc.2 或更高兼容版本，随包 pi-ai 为 1.11.0。平台安装操作见[项目首页](README.md#一键安装)。2026-12-10 的桌面稳定性开发记录使用 pi-ai 1.3.0 SDK，仍作为历史条目保留；该记录不代表 RC3 的依赖。RC3 的会话迁移与样本范围见[开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)。各版本依赖与来源见[第三方声明](NOTICE.md)。

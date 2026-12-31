@@ -2,31 +2,33 @@
 
 [返回首页](README.md) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
-**公开发行仍为 0.3.0-rc.2。** 本页记录各阶段的开发、验收与兼容边界。RC2 的安装与迁移说明见[项目首页](README.md)，发行页见 [v0.3.0-rc.2](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)。
+**当前公开发行是 0.3.0-rc.3。** 本页保留各阶段的开发与验证记录。RC3 要求 DeepSeek Harness `0.4.0-rc.2` 或更高兼容版本，Node.js 为 `^24.22.3 || >=26.13.1`；便携安装器内置 Node.js `24.24.0`。安装和升级步骤见[项目首页](README.md)，发行页见 [v0.3.0-rc.3](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3)。
 
-**当前开发目标**　未发行的 `main` 分支对齐 [DeepSeek Harness 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2)。公开 RC2 的最低宿主仍为 `0.2.2-rc.5`，随包依赖见[第三方声明](NOTICE.md)。
+**Current public release.** NextTavern `0.3.0-rc.3` requires DeepSeek Harness `0.4.0-rc.2` or a compatible newer release and Node.js `^24.22.3 || >=26.13.1`. Portable installers include Node.js `24.24.0`. See the [project README](README.md) for installation and upgrade instructions, the [RC3 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3), and [third-party notices](NOTICE.md).
 
-**Development target.** The unreleased `main` branch targets [Harness 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2). The published RC2 still requires Harness `0.2.2-rc.5` or newer.
+## 2026-12-31 · v0.3.0-rc.3 发布范围
 
-## 12 月 31 日的 DSH 0.4.0-rc.2 预览（未发行开发线）
-
-这次主要验证了写卡、旧会话迁移和真实社区卡的交互。
+本次在 DSH `0.4.0-rc.2` 上复测了从写卡到续玩的完整流程。
 
 - **从问答到开局。** 交互式写卡会先确认偏好，完成十二项创作检查后，由你决定是否定稿。正在游玩时，新卡会另存到工作区的资源库，原剧情可以继续。定稿后可点击「下载成稿」。想玩新卡时，在同一工作区新建会话，从「酒馆管理」的资源库载入即可。
 - **两张参考卡。** 龙女皇的五轮和《雾港第十三声钟》的四轮数值更新均成功。重开后，战局案卷中的三条战报、港口值班台中的十一条证据都与存档一致。值班台的手动校准、日志和顾问按钮也已实测。
 - **旧会话。** 用官方格式生成的 V3 测试档验证了确认流程。取消时原文件不变，确认时创建 V4 并保留 V3。
 - **社区卡。** 在 Web 上用五份社区预设测试了六张卡，每张完成五轮对话、两次重生成和前后切换。个别早期回复缺少作者规定的状态标记。遇到这种情况，界面不会自行补造状态。
 - **长会话。** 修复了长档里新回复已写入、阅读器却无法打开的问题。更新后重开同一份第 56 轮存档，继续到第 69 轮。原回复和数值保留，无需重发。
-- **桌面版。** 已验证在 Windows x64 上通过宿主自带的 CLI 升级开发包并重启。桌面处于锁屏状态，插件页的前台点击未验证。
+- **导入与排版。** 在真实 Web 面板里选择一张普通 PNG，结束失败的导入后，重新选择有效 PNG 卡即可开局。模拟上传回执失效后，重新选择 JSON 卡也能开局。使用 [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) 的原文，在正文宽度为 942 和 686 像素时，旁白宽度均为 272 像素。
 
-## DSH 0.4.0-rc.2 preview on December 31 (unreleased)
+## December 31, 2026 · NextTavern 0.3 RC3
+
+We tested the authoring and reading flows on DSH `0.4.0-rc.2`.
 
 - **From draft to opening.** The writing assistant asks about your preferences and reviews the draft against twelve criteria before you approve it. If a story is already open, the new card goes to the workspace library and you can continue the original story. You can download the finished card or start a new conversation in the same workspace and load it from the library in Tavern Management.
 - **Reference cards.** All five Dragon Empress turns and four Steam Tide turns applied their state updates. After reopening, the three reports in the dossier and eleven clues on the port watch panel matched the saved records. We also tested manual calibration, the watch log and the advisor.
 - **Older sessions.** We tested a V3 session generated with the official codec. Cancelling left the file unchanged. Confirming created a V4 session and kept the V3 original.
 - **Community cards.** We used five presets with six cards on the Web. Each test included five turns, two regenerations and switching between replies. Some early replies lacked the tags their authors required for the status display. The Reader leaves missing values out.
 - **Long sessions.** We fixed a replay limit that could prevent the Reader from opening after a reply had been saved. We reopened the affected conversation at turn 56 and continued through turn 69 without resending the saved reply.
-- **Desktop.** We upgraded the preview package with the bundled CLI on Windows x64 and verified startup after a restart. The desktop was locked, so we could not click through the plugin page.
+- **Import and layout.** We ended a failed import of an ordinary PNG and selected a valid PNG card in the same Web panel. We also simulated an expired upload receipt and successfully retried with JSON. The narration from [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) measured 272 pixels at both 942 and 686 pixels of available width.
+
+[查看 RC3 的安装方式与限制](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) · [RC3 installation and test coverage](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3)
 
 ## 12 月 30 日的十卡复测与预设加载（未发行开发线）
 

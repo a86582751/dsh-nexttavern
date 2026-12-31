@@ -6,9 +6,9 @@
 
 Windows 玩家推荐在官方 DeepSeek Harness 桌面版的插件页面安装 NextTavern。[官方桌面版下载和安装步骤](README.md#官方-windows-桌面版推荐)
 
-**NextTavern 0.3.0-rc.2 Windows 便携安装。** 以下步骤为 Web 准备独立的 Harness 0.2.2-rc.5 环境。从 0.2.x 迁移请使用新目录，例如 `%LOCALAPPDATA%\NextTavern-0.3`。
+**NextTavern 0.3.0-rc.3 Windows 便携 Web 安装。** 此安装方式准备独立的 DeepSeek Harness `0.4.0-rc.2` 环境。官方 Windows Desktop 安装步骤见[首页](README.md#官方-windows-桌面版推荐)。
 
-**版本范围** 本页说明已发行 `0.3.0-rc.2` 的便携安装器及其随附的 Node.js `24.16.0` 运行时。未发行开发线现以 Harness `0.4.0-rc.2` 为目标。本页的安装器和命令仍只适用于公开 RC2。
+**版本要求** RC3 要求 Harness `0.4.0-rc.2` 或更高兼容版本，Node.js `^24.22.3 || >=26.13.1`。便携安装器会下载并校验 Node.js `24.24.0`。
 
 首次启动默认等待最多 600 秒。若提示仍在准备，进程会保留；再次使用启动入口可继续等待，需要停止时使用停止入口。更慢的存储可在启动前设置环境变量 `NEXTTAVERN_READY_TIMEOUT_MS` 为正整数毫秒，例如 `900000`。它只控制安装器就绪等待，与模型首响应设置分别生效。
 
@@ -16,7 +16,7 @@ Windows 玩家推荐在官方 DeepSeek Harness 桌面版的插件页面安装 Ne
 
 | 安装器负责 | 需要你 |
 | --- | --- |
-| 准备便携的 PowerShell 7.6.6 和 Node.js 24.16.0 运行时，不占用你系统里已有的 Node。 | 确认安装目录（或直接用默认目录）。 |
+| 准备便携的 PowerShell 和 Node.js 24.24.0 运行时，不占用你系统里已有的 Node。 | 确认安装目录（或直接用默认目录）。 |
 | 按镜像优先的顺序下载主包与依赖，逐文件校验 SHA-256，并缓存已校验的文件。 | 有可用的网络；需要代理时填写代理地址。 |
 | 自动检查并按需安装 Microsoft Visual C++ 运行库。 | 如果系统提示需要管理员授权，允许一次即可；已装过则完全跳过。 |
 | 建立工作区、桌面快捷方式和开始菜单的启动/停止入口。 | 第一次打开后，在浏览器里填写自己的模型供应商和 Key。 |
@@ -24,11 +24,13 @@ Windows 玩家推荐在官方 DeepSeek Harness 桌面版的插件页面安装 Ne
 
 **它不会替你准备模型。** API Key 始终由你自己填写、只保存在本机，安装包不携带、也不分发任何密钥。
 
+**Windows ARM64 文档处理限制。** AnyDoc `0.2.5` 没有 Windows ARM64 原生绑定。在原生 ARM64 Node.js 环境中使用 DOCX、PDF 等资料前，请先将内容转换为 TXT 或 Markdown；本版不承诺该架构上的原生文档解析。
+
 ## 三步完成安装
 
 1. **运行安装器。** 双击下载到的 `NextTavern-Setup.exe`（64 位系统用它），Windows on ARM 设备使用 `NextTavern-Setup-arm64.exe`。它会打开一个原生窗口，不需要额外的框架或运行库。
-2. **选择安装文件夹。** 默认是 `%LOCALAPPDATA%\NextTavern`，也就是你自己账号的本地应用目录。从 0.2.x 迁移时必须选新目录，例如 `%LOCALAPPDATA%\NextTavern-0.3`。请选择本机磁盘上的普通目录，不要用网络共享路径。
-3. **等待，然后开始。** 窗口里会显示当前阶段和下载进度。完成后浏览器会自动打开工作台；第一次进入时按提示选择工作区、填写模型供应商，然后在新建会话的预设菜单里切到“角色扮演模式”。
+2. **选择安装文件夹。** 默认是 `%LOCALAPPDATA%\NextTavern`，也就是你自己账号的本地应用目录。升级旧便携安装时保留旧目录，并选择新根目录，例如 `%LOCALAPPDATA%\NextTavern-0.4`。请选择本机磁盘上的普通目录，不要用网络共享路径。
+3. **等待，然后开始。** 窗口里会显示当前阶段和下载进度。完成后浏览器会自动打开工作台；第一次进入时按提示选择工作区、填写模型供应商，然后在新建会话的预设菜单里切到「NextTavern」。
 
 安装过程中途关掉窗口不会留下半套可用环境：重新运行安装器会继续复用已经下载并校验过的文件，不必从头再来。
 
@@ -64,7 +66,7 @@ Windows 玩家推荐在官方 DeepSeek Harness 桌面版的插件页面安装 Ne
 
 ## 升级已有安装
 
-从 0.2.x 迁移时先在旧环境导出卡片或小说，停止旧服务并备份原 home 和工作区，再用新的安装根目录。完整旧会话留给原宿主读取。已在兼容的 0.3 环境中安装插件时，可参考[官方插件更新流程](README.md#更新卸载与回滚)。
+从 RC2 或更早宿主升级时，先停止旧服务并备份完整 DSH profile 和工作区，再升级宿主到 `0.4.0-rc.2`，之后更新插件。旧版便携安装保留在原目录，不要把它的运行时、`home` 或 profile 与官方 Desktop 安装混用。已在兼容宿主中安装插件时，可参考[官方插件更新流程](README.md#更新卸载与回滚)。
 
 ## 安全边界
 
@@ -92,22 +94,19 @@ Windows 玩家推荐在官方 DeepSeek Harness 桌面版的插件页面安装 Ne
 
 **仅停用或卸载酒馆插件：** 使用官方设置中的 `dsh-nexttavern` 总开关，或停止目标服务后在该安装的 `DSH_HOME` 下执行 `dsh plugin --profile web remove dsh-nexttavern`。详情见[更新、卸载与回滚](README.md#更新卸载与回滚)。受控卸载保留故事、资源、笔记和模型设置。
 
-**回到旧版：** 停止新服务，使用原来保留的旧安装与对应备份。新版会话不能借此转换成旧版会话；不要混用两个实例的 home、receipt 或 pin。
+**回到旧版：** 停止新服务，使用原来保留的旧安装与对应的完整 profile／工作区备份。不要混用两个实例的 home、receipt 或 pin。支持的 V3 会话转成 V4 时会要求确认并保留 V3 原件；不能据此推定所有旧档都能迁移。
 
 **完全删除便携安装：** 停止服务，先单独备份 `home` 与 `workspace`，再删除桌面和开始菜单里的 `NextTavern`／`Stop Next Tavern` 快捷方式及要删除的安装根目录。删除根目录会删除其中的角色卡、故事、笔记、导出文件和模型配置，不等同于插件的受控卸载。
 
 ## 我们还不能保证的事
 
 - **安装器没有代码签名。** 首次运行时 Windows SmartScreen 可能弹出提示，这是未签名程序的正常表现，不代表安装包被篡改。
-- **没有在全新 Win11 虚拟机和真实 ARM64 设备上验证过。** 构建产物与安装契约检查不代表这些环境已通过真机安装验收；欢迎反馈实际结果。
 - **安装需要网络。** 便携运行时和主包在安装时下载，首次安装不可避免需要联网。
 - **Visual C++ 运行库若需新装，会请求一次管理员授权。** 已安装且版本足够时会自动跳过。
 - 安装目录请使用本机磁盘路径（不支持 `\\` 网络路径）。
 
 ## 下载
 
-- [NextTavern-Setup.exe（x64）](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.exe)
-- [NextTavern-Setup-arm64.exe（Windows on ARM）](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup-arm64.exe)
-- [SHA256SUMS](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/SHA256SUMS) 与[版本说明](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)
+请从 [NextTavern v0.3.0-rc.3 Release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) 选择该版本的安装器与校验文件。
 
 已有 Node.js、需要固定端口或明确隔离新目录，请用首页的[官方插件安装步骤](README.md#安装)。无需沿用 alpha.3 的手工 preset 初始化和补丁命令。

@@ -1,12 +1,10 @@
 # Contributing
 
-The published NextTavern release remains `0.3.0-rc.2` and requires Harness
-`0.2.2-rc.5` or newer. The unreleased development line now targets the official
-Harness [0.4.0-rc.2 release](https://github.com/DeepSeek-ai/DeepSeek-Harness/releases/tag/dsh-v0.4.0-rc.2).
-This does not change RC2's published requirements.
-Use the complete public source archive or tag `v0.3.0-rc.2` for an RC2 release
-rebuild. The `main` branch continues to change. See the [CHANGELOG](CHANGELOG.md)
-for dated release and development scope.
+The published NextTavern release is `0.3.0-rc.3` and requires Harness
+`0.4.0-rc.2` or a compatible newer release. Node.js must satisfy
+`^24.22.3 || >=26.13.1`. Use the complete public source archive or tag
+`v0.3.0-rc.3` for an RC3 release rebuild. The `main` branch continues to change.
+See the [CHANGELOG](CHANGELOG.md) for dated release and development scope.
 
 Match the host to the source revision you are testing. The [development log](https://a86582751.github.io/dsh-nexttavern/development-0.3.html) records which host, packages and workflows were verified for each revision.
 

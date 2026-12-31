@@ -1,8 +1,32 @@
 # Changelog
 
-按日期倒序，同日按主题合并。**开发源码、文档发布与产品发行分别标明**。旧条目中的版本、计划和验证范围均指当日状态。当前版本为 0.3.0-rc.2，兼容范围与验收见 [0.3 开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)。
+按日期倒序，同日按主题合并。**开发源码、文档发布与产品发行分别标明**。旧条目中的版本、计划和验证范围均指当日状态。当前版本为 0.3.0-rc.3，要求 DeepSeek Harness 0.4.0-rc.2 或更高兼容版本，Node.js 为 `^24.22.3 || >=26.13.1`。便携安装器内置 Node.js 24.24.0。
 
 本页合并重复流水，保留用户可见变化、迁移要求和验证限制。完整清理前记录见 [2026-10-24 历史快照](https://github.com/a86582751/dsh-nexttavern/blob/d84a35c41189846faaca5643a88a1949fcff776d/CHANGELOG.md)，可追溯原始测试数字、失败记录和候选演变。
+
+## 2026-12-31
+
+### v0.3.0-rc.3 发布说明
+
+- 升级到 RC3 前请先退出应用，备份整个 DSH 数据目录和工作区，再把宿主升级到 DeepSeek Harness `0.4.0-rc.2` 或更高兼容版本。便携安装器请另选新目录。
+- 打开支持迁移的 V3 会话时，可以先取消并保留原文件。确认后，系统另存 V4，仍保留 V3 原件。
+- 导入角色卡时，失效的上传回执不再锁住文件选择框。已确认失败的导入可以点击「结束这次导入」后重选文件。[#26](https://github.com/a86582751/dsh-nexttavern/issues/26)
+- 酒馆普通正文中的对话另起一行时，上一行旁白按自然宽度左对齐。作者页面和编辑器继续使用各自样式。[#27](https://github.com/a86582751/dsh-nexttavern/issues/27)
+- 社区预设可按会话选择，切换故事时复用未变的预设内容。可在请求详情中查看上下文和缓存用量。世界线恢复后，可直接在界面切换到已准备好的分支。
+- 交互式写卡可以在游玩中另存新卡，原故事仍能继续。修复了长对话保存新回复后阅读器打不开的问题，实测原会话从第 56 轮恢复并续写到第 69 轮。
+- 更新内置参考卡、作者面板和数值结算。Web 抽测覆盖六张社区卡、五份预设、30 次续写、12 次重生成和分支切换。[测试详情](DEVELOPMENT-0.3.md)
+- Android 继续使用单独发布的 [RC2 预览版](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2#android)。
+
+### v0.3.0-rc.3 release notes
+
+- Quit DSH and back up its data directory and workspace. Upgrade to DeepSeek Harness `0.4.0-rc.2` or a newer compatible version before installing RC3. Choose a new directory for a portable installation.
+- Opening a supported V3 session prompts for confirmation. Cancelling leaves the file untouched. Confirming creates a separate V4 file and keeps the original.
+- An expired upload receipt no longer locks the card picker. After a confirmed failure, end the import and choose another file. [#26](https://github.com/a86582751/dsh-nexttavern/issues/26)
+- Starting dialogue on a new line no longer stretches the preceding narration in the Tavern Reader. Author pages and the editor keep their own styles. [#27](https://github.com/a86582751/dsh-nexttavern/issues/27)
+- Select community presets per conversation, inspect context and cache usage, and switch to a prepared worldline from the recovery panel. The Reader reuses unchanged preset content across conversations.
+- Save a new card during play without replacing your story. A fix for long sessions restored access to a saved reply at turn 56 and let us continue to turn 69.
+- Updated the two reference cards, author panels and state handling. We tested six community cards and five presets on Web with 30 story turns, 12 regenerations and branch switching. [Test coverage](DEVELOPMENT-0.3.md)
+- Android remains a separate [RC2 preview](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2#android).
 
 ## 2026-12-30
 

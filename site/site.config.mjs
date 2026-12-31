@@ -21,9 +21,9 @@ export const site = {
     issuesUrl: 'https://github.com/a86582751/dsh-nexttavern/issues/new/choose',
     licenseName: 'GPL-3.0-only',
     licenseUrl: 'https://github.com/a86582751/dsh-nexttavern/blob/main/LICENSE',
-    releaseVersion: '0.3.0-rc.2',
-    developmentLine: '0.3 第二个公开候选版',
-    harnessLine: 'DeepSeek Harness 0.2.2-rc.5+',
+    releaseVersion: '0.3.0-rc.3',
+    developmentLine: '0.3 第三个公开候选版',
+    harnessLine: 'DeepSeek Harness 0.4.0-rc.2+',
     hero: {
         eyebrow: 'NEXT TAVERN · 你的下一段冒险',
         title: '是非真伪，选择无关错对',
@@ -66,32 +66,32 @@ export const site = {
         primary: { label: '开始你的故事', href: '#install' },
         secondary: { label: '翻开使用手册', href: 'quickstart.html' },
         facts: [
-            { label: '最新发行', value: '0.3.0-rc.2' },
+            { label: '最新发行', value: '0.3.0-rc.3' },
             { label: '运行宿主', value: 'DeepSeek Harness' },
             { label: '许可证', value: 'GPL-3.0-only' }
         ]
     },
     quickInstall: {
         title: '安装 NextTavern',
-        lead: '推荐使用官方 Windows 桌面版。最低宿主为 DeepSeek Harness 0.2.2-rc.5。从 0.2.x 迁移时，先导出卡片或小说，再使用新的 home 和工作区。',
+        lead: 'RC3 需要 DeepSeek Harness 0.4.0-rc.2 或更高版本。升级前请退出应用，备份个人配置、存档与工作区，再更新宿主。便携版请另选新目录。',
         tabs: [
             {
                 id: 'desktop',
                 label: '官方桌面版（推荐）',
-                note: '在「设置 → 插件」打开「添加插件」的下拉菜单，选择「安装第三方插件」。填入以下 npm 包名，安装并启用后重启桌面应用。',
+                note: '打开侧栏「插件」，在「添加插件」中选择安装第三方插件。粘贴下方安装包地址，确认来源并安装，启用后重启桌面应用。',
                 download: {
-                    label: '下载官方桌面版 0.2.2-rc.5（Windows x64）',
-                    href: 'https://download.deepseek.com/dsh-desk/bin/win-x64/deepseek-harness-0.2.2-rc.5-win-x64.exe'
+                    label: '下载官方桌面版 0.4.0-rc.2（Windows x64）',
+                    href: 'https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.4.0-rc.2-win-x64.exe'
                 },
                 primary: { label: '桌面安装步骤', href: 'quickstart.html#官方-windows-桌面版推荐' },
-                code: 'dsh-nexttavern@0.3.0-rc.2'
+                code: 'https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz'
             },
             {
                 id: 'manual',
                 label: 'Web CLI',
-                note: 'Web CLI 需要 Node.js 24.9+。已有兼容宿主可直接运行第二行。',
+                note: '建议使用 Node.js 24.24.0。已有兼容宿主可从第二行开始。安装地址固定为本次 GitHub 发行包。',
                 primary: { label: '目录与恢复步骤', href: 'manual-install.html' },
-                code: 'npm install -g @deepseek-ai/dsh@0.2.2-rc.5\ndsh plugin --profile web add dsh-nexttavern@0.3.0-rc.2\ndsh web --host 127.0.0.1'
+                code: 'npm install -g @deepseek-ai/dsh@0.4.0-rc.2\ndsh plugin --profile web add https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz\ndsh web --host 127.0.0.1'
             },
             {
                 id: 'windows',
@@ -105,7 +105,7 @@ export const site = {
                 label: 'Linux',
                 note: '自包含脚本，x86_64 与 aarch64（glibc），不需要 root，也不需要包管理器。',
                 primary: { label: 'Linux 安装指南', href: 'install-linux.html' },
-                code: 'curl -fsSLO https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.sh\nsh NextTavern-Setup.sh --root "$HOME/NextTavern-0.3"'
+                code: 'curl -fsSLO https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/NextTavern-Setup.sh\nsh NextTavern-Setup.sh --root "$HOME/NextTavern-0.3-rc3"'
             }
         ]
     },
