@@ -64,8 +64,8 @@ function admitTaskProfileTemplate(filename:string,bytes:string,clientClaims:read
     const row=Array.isArray(rows)&&rows.length===1?rows[0] as Record<string,unknown>|undefined:undefined
     const labels=new Set(clientClaims)
     if(row&&typeof row==='object'&&Object.keys(row).length===1&&Array.isArray(row.insert)&&row.insert.length===labels.size
-      &&row.insert.every(value=>value&&typeof value==='object'&&Object.keys(value).length===2
-        &&value.disabled===true&&typeof value.id==='string'&&labels.delete(value.id))&&labels.size===0)return
+      &&row.insert.every(value=>value&&typeof value==='object'&&Object.keys(value).length===3
+        &&value.disabled===true&&typeof value.id==='string'&&value.name===value.id&&labels.delete(value.id))&&labels.size===0)return
   }
   throw new Error(`Unexpected task profile configuration: ${filename}; inspect before packing`)
 }

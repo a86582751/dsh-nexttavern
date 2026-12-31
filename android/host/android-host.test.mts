@@ -8,15 +8,17 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire, registerHooks } from 'node:module'
 import { pathToFileURL } from 'node:url'
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context as CordisContext } from '@deepseek-ai/cordis'
 import type { AndroidHostContext } from './android-host.mts'
 
 const maintenanceTools = new URL('../../runtime/alpha3/build-tools/package.json', import.meta.url)
 const require = createRequire(existsSync(maintenanceTools) ? maintenanceTools : new URL('../../build-tools/package.json', import.meta.url))
 const appBoot = pathToFileURL(require.resolve('@deepseek-ai/dsh-app-boot')).href
+const cordis = pathToFileURL(require.resolve('@deepseek-ai/cordis')).href
 const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
-  return nextResolve(specifier === '@deepseek-ai/dsh-app-boot' ? appBoot : specifier, context)
+  return nextResolve(specifier === '@deepseek-ai/dsh-app-boot' ? appBoot : specifier === '@deepseek-ai/cordis' ? cordis : specifier, context)
 } })
+const { Context } = await import(cordis) as typeof import('@deepseek-ai/cordis')
 const { apply, PROTOCOL, runWorkspaceCommand } = await import('./android-host.mts')
 hooks.deregister()
 
@@ -60,11 +62,11 @@ async function fixture(run: (f: {
       for (const cleanup of cleanups) cleanup()
       await disposal.promise
     } },
-  } as unknown as Context
+  } as unknown as CordisContext
   const ctx: AndroidHostContext = {
     tools: { register(definition) { assert.equal(definition.name, 'workspace_command') } },
     workingDirectory: { async ensure() { return process.cwd() } },
-    root,
+    [Context.root]: root,
     webServer: { port: 41327 },
     connection: { authenticatedUrl(baseUrl) { authCalls++; return `${baseUrl}/?token=private-test-token` } },
     get(name: 'loader' | 'tavernConversations') {

@@ -41,6 +41,15 @@ export function prepareProduct(options) {
     const inventory = assembleProduct({ repo, plan, packageRoot: output, archives: options.archives,
         libraryRoot: options.libraryRoot ?? path.join(repo, 'build-tools/node_modules'),
         includeDevelopmentCopies: false, admitVendoredFile: admitPublicVendorFile });
+    // These separately assembled trees are not present in the source npm files
+    // list. Admit only their inventoried paths to the Android delivery package.
+    const assembledPaths = [...inventory.bundles, ...inventory.hostForks].map(row => row.path);
+    if (assembledPaths.length) {
+        const manifestPath = path.join(output, 'package.json');
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        manifest.files = [...new Set([...manifest.files, ...assembledPaths])];
+        fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+    }
     return { output, abi: options.abi, productVersion: inventory.productVersion,
         packages: inventory.packages.length, hostForks: inventory.hostForks.length, bundles: inventory.bundles.length };
 }

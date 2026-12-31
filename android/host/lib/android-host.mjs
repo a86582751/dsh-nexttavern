@@ -56,6 +56,7 @@ import { createInterface } from 'node:readline';
 import { constants } from 'node:fs';
 import { open, opendir } from 'node:fs/promises';
 import { isAbsolute, relative } from 'node:path';
+import { Context } from '@deepseek-ai/cordis';
 import { auditStartupEntries, getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot';
 export const name = 'nexttavern-mobile-host';
 export const inject = ['connection', 'webServer', 'tools', 'workingDirectory'];
@@ -89,7 +90,7 @@ export function apply(ctx) {
         // disposal. Cancellation/settlement is interruption, not turn success.
         void (async () => {
             await ctx.get('tavernConversations')?.stopOwnedWork();
-            await ctx.root.fiber.dispose();
+            await ctx[Context.root].fiber.dispose();
         })().then(() => {
             emit({ event: 'STOPPED', completion: 'interrupted', drained: false });
         }).catch(() => {
@@ -106,7 +107,7 @@ export function apply(ctx) {
     // for this activation. Follow the pinned web-app's detached readiness path.
     const settled = ctx.get('loader')?.await() ?? Promise.resolve();
     void settled.then(async () => {
-        await auditStartupEntries(ctx.root, 'nexttavern mobile', () => { });
+        await auditStartupEntries(ctx[Context.root], 'nexttavern mobile', () => { });
         if (disposed || stopping)
             return;
         const product = ctx.get('tavernConversations');

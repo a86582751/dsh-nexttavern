@@ -198,11 +198,11 @@ test('missing official profile install or unexpected user patch blocks packing i
     inventory.packages.push({name,version:'1.0.0',files:[{path:'package.json',sha256:createHash('sha256').update(bytes).digest('hex')}]})
   }
   await write(inventoryFile,JSON.stringify(inventory))
-  const patch=(names:string[])=>JSON.stringify([{insert:names.map(id=>({id,disabled:true}))}])
+  const patch=(names:string[])=>JSON.stringify([{insert:names.map(id=>({id,name:id,disabled:true}))}])
   await write(path.join(f.profile,'cordis.patch.yml'),patch(labels))
   assert.equal(inspectHostGraph(options).hostVersion,'0.4.0-rc.2')
   for(const invalid of ['', '[]', '# claims were removed\n', patch(labels.slice(1)),patch([...labels,'unknown']),patch([...labels.slice(1),labels[1]]),
-    patch(labels).replace('"disabled":true','"disabled":false'),patch(labels).replace('"disabled":true','"disabled":true,"config":{}')]) {
+    patch(labels).replace('"disabled":true','"disabled":false'),patch(labels).replace(/"name":"[^"]+/,'"name":"not-the-id'),patch(labels).replace('"disabled":true','"disabled":true,"config":{}')]) {
     await write(path.join(f.profile,'cordis.patch.yml'),invalid)
     assert.throws(()=>inspectHostGraph(options),/Unexpected task profile configuration/)
   }

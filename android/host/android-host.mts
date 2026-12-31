@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline'
 import { constants } from 'node:fs'
 import { open, opendir, type FileHandle } from 'node:fs/promises'
 import { isAbsolute, relative } from 'node:path'
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { auditStartupEntries, getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
 
 export const name = 'nexttavern-mobile-host'
@@ -11,7 +11,7 @@ export const inject = ['connection', 'webServer', 'tools', 'workingDirectory']
 export const PROTOCOL = 'nexttavern-mobile-v1'
 
 export interface AndroidHostContext {
-  root: Context
+  [Context.root]: Context
   connection: { authenticatedUrl(baseUrl: string): string }
   webServer: { port: number }
   tools: { register(definition: ReturnType<typeof workspaceTool>): unknown }
@@ -44,7 +44,7 @@ export function apply(ctx: AndroidHostContext): void {
     // disposal. Cancellation/settlement is interruption, not turn success.
     void (async () => {
       await ctx.get('tavernConversations')?.stopOwnedWork()
-      await ctx.root.fiber.dispose()
+      await ctx[Context.root].fiber.dispose()
     })().then(() => {
       emit({ event: 'STOPPED', completion: 'interrupted', drained: false })
     }).catch(() => {
@@ -62,7 +62,7 @@ export function apply(ctx: AndroidHostContext): void {
   // for this activation. Follow the pinned web-app's detached readiness path.
   const settled = ctx.get('loader')?.await() ?? Promise.resolve()
   void settled.then(async () => {
-    await auditStartupEntries(ctx.root, 'nexttavern mobile', () => {})
+    await auditStartupEntries(ctx[Context.root], 'nexttavern mobile', () => {})
     if (disposed || stopping) return
     const product = ctx.get('tavernConversations')
     if (!product) throw new Error('NextTavern conversation service is not active')

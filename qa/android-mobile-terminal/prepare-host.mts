@@ -124,7 +124,7 @@ try {
     backup:path.join(work,'bootstrap-backup'),resolvePeerManifest:(name:string,parentURL:string)=>
       ctx.get('pluginPackages').packageOf(name,parentURL)?.manifestPath})
   if(bootstrap.clientClaims.state==='refused')throw new Error('Official client claims were refused; refusing to pack an incomplete profile')
-}finally{await ctx.root.fiber.dispose()}
+}finally{await ctx.fiber.dispose()}
 const profilePackage=read(path.join(profileRoot,'package.json'))
 if(!profilePackage.dependencies?.dshmarket)run(dsh,['plugin','--profile','web','add','--save-exact','dshmarket@1.89.3'],harness)
 run(dsh,['plugin','--profile','web','install'],harness)
