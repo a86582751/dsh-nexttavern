@@ -6,7 +6,9 @@
 
 **NextTavern [0.3.0-rc.3](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3)** · 最低宿主 **DSH 0.4.0-rc.2** · Web 与官方 Windows 桌面版 · GPL-3.0-only
 
-Web 命令行需要 Node.js `^24.22.3 || >=26.13.1`。桌面版自带运行环境，便携安装器会下载并校验 Node.js `24.24.0`。[直接下载 RC3 主包](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz) · [升级说明](CHANGELOG.md#2026-12-31)
+**[下载官方 DSH 桌面版 0.4.0-rc.2（Windows x64）](https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.4.0-rc.2-win-x64.exe)** · [下载 NextTavern RC3 插件](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz) · [npm](https://www.npmjs.com/package/dsh-nexttavern/v/0.3.0-rc.3) · [升级说明](CHANGELOG.md#2026-12-31)
+
+桌面版自带运行环境。Web 命令行需要 Node.js `^24.22.3 || >=26.13.1`，便携安装器会下载并校验 Node.js `24.24.0`。
 
 [RC3 发行页](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) · [下载安装](#一键安装) · [0.3 新变化](#03-有什么新变化) · [核心能力](#核心能力) · [开始体验](#开始体验) · [官网](https://a86582751.github.io/dsh-nexttavern/) · [更新日志](https://a86582751.github.io/dsh-nexttavern/changelog.html) · [截图集](https://a86582751.github.io/dsh-nexttavern/screenshots.html) · [Android 路线](#android) · [反馈问题](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
@@ -34,13 +36,13 @@ RC3 修复了导入失败后无法重选角色卡、对话另起一行时旁白�
 
 **已有 NextTavern 的用户请先退出应用，备份整个 DSH 数据目录和工作区。** 先把宿主升级到 `0.4.0-rc.2` 或更高兼容版本，再安装 RC3。保留旧便携目录，另选新目录安装。打开支持迁移的 V3 会话时，确认后会生成 V4 并保留原件。取消不会改写原件。
 
-桌面插件安装无需本机 npm，默认直接使用下面的 GitHub `.tgz` URL。若偏好 npm，先运行 `npm view dsh-nexttavern version`；仅当结果为 `0.3.0-rc.3` 时才使用包名短命令。
+[npm](https://www.npmjs.com/package/dsh-nexttavern/v/0.3.0-rc.3) 和 [GitHub](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) 提供同一份 RC3 主包。安装时任选包名或下载地址即可。使用官方桌面版无需另装 Node.js 或 npm。
 
 ### 官方 Windows 桌面版（推荐）
 
-1. 安装并打开 DeepSeek Harness `0.4.0-rc.2`。[下载官方 Windows x64 安装程序](https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.4.0-rc.2-win-x64.exe) · [查看官方发行页](https://github.com/DeepSeek-ai/DeepSeek-Harness/releases/tag/dsh-v0.4.0-rc.2)
+1. 安装并打开 DeepSeek Harness `0.4.0-rc.2`。[下载 DSH 0.4.0-rc.2（Windows x64）](https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.4.0-rc.2-win-x64.exe) · [查看官方发行页](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2)
 2. 在侧栏点击「插件」，打开「添加插件」菜单，选择「安装第三方插件」。
-3. 粘贴 `https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz`。若 npm 已提供 RC3，也可以输入 `dsh-nexttavern@0.3.0-rc.3`。
+3. 输入 `dsh-nexttavern@0.3.0-rc.3`。如果你使用的镜像还没同步，可直接粘贴 `https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz`。
 
 安装完成后启用插件，完整退出并重新打开桌面应用。在新会话的模式菜单里选择「NextTavern」。
 
@@ -50,11 +52,11 @@ RC3 修复了导入失败后无法重选角色卡、对话另起一行时旁白�
 
 ```powershell
 npm install -g @deepseek-ai/dsh@0.4.0-rc.2
-dsh plugin --profile web add https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz
+dsh plugin --profile web add dsh-nexttavern@0.3.0-rc.3
 dsh web --host 127.0.0.1
 ```
 
-也可在确认 npm 版本后，将第二行的 URL 换成 `dsh-nexttavern@0.3.0-rc.3`。需要先核对文件时，下载主包并对照发行页的 `SHA256SUMS`，再按[手动安装](#安装)里的绝对路径示例操作。
+如果无法连接 npm，可将第二行的包名换成上面的 GitHub 主包地址。需要先校验文件时，下载主包并对照发行页的 `SHA256SUMS`，再按[手动安装](#安装)使用本地绝对路径。
 
 ### Windows
 
@@ -468,14 +470,14 @@ flowchart TD
 **架构说完，下面是取用与维护这一版需要的材料。** RC3 主包下载链接如下；其他发行资产、校验文件和公开源码归档以 [RC3 Release 页面](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3)为准。
 
 - [主包 dsh-nexttavern.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz)，含统一插件、预构建 UI、preset、参考卡与运行依赖。
-- npm 安装是可选方式，版本检查步骤见[一键安装](#一键安装)。
+- [npm 固定版本 `dsh-nexttavern@0.3.0-rc.3`](https://www.npmjs.com/package/dsh-nexttavern/v/0.3.0-rc.3)，与 GitHub 主包的 SHA-256 一致。
 - Android 仍是单独的 [RC2 预览包](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk)，不随 RC3 更新。
 
 ## 安装
 
 ### 桌面版随附命令行
 
-退出桌面应用，在其安装目录执行命令，再重新打开应用。默认使用 GitHub 主包 URL；如果已按[一键安装](#一键安装)确认 npm 版本，则可换用 npm 包名。
+退出桌面应用，在其安装目录执行以下三种方式中的一种，然后重新打开应用。
 
 ```powershell
 .\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz
@@ -488,7 +490,7 @@ $archivePath = (Resolve-Path -LiteralPath '.\dsh-nexttavern.tgz').Path
 .\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add "file:$archivePath"
 ```
 
-已确认 npm 版本时的包名示例：
+通过 npm 安装指定版本时，可在安装目录执行以下命令。
 
 ```powershell
 .\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add dsh-nexttavern@0.3.0-rc.3
@@ -498,7 +500,7 @@ $archivePath = (Resolve-Path -LiteralPath '.\dsh-nexttavern.tgz').Path
 
 此处适合指定独立 home、工作区与固定端口的玩家。Node.js 需要满足 `^24.22.3 || >=26.13.1`；以下为 PowerShell 示例，每条命令成功后再继续。
 
-**从 RC2 或更早宿主升级前，先退出宿主并备份完整 profile 与工作区，然后升级宿主。** 以下命令创建独立 Web 环境。使用 GitHub 主包 URL；若已确认 npm 版本，可将插件命令中的 URL 换成 `dsh-nexttavern@0.3.0-rc.3`。
+**从 NextTavern RC2 或更早版本升级前，先退出应用，备份完整的配置目录和工作区，再升级宿主。** 以下命令用 GitHub 主包创建独立 Web 环境，也可将主包地址换成 `dsh-nexttavern@0.3.0-rc.3`。
 
 ```powershell
 npm install -g @deepseek-ai/dsh@0.4.0-rc.2
@@ -509,11 +511,9 @@ dsh plugin --profile web add https://github.com/a86582751/dsh-nexttavern/release
 dsh web --host 127.0.0.1 --port 3510
 ```
 
-需要离线安装时，先下载并核对 Release 页的 `SHA256SUMS`，再使用 `file:` 加本地绝对路径。
-
 浏览器中选择刚建的工作区，配置自己的模型供应商，新建会话时选「NextTavern」。后续启动仍须使用同一个 `DSH_HOME`，再运行最后一条命令。
 
-也可以从 [v0.3.0-rc.3 Release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) 下载主包，与 `SHA256SUMS` 核对后，以本地归档替代 npm 包名：
+使用本地归档时，先下载 [RC3 主包](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz)，对照发行页的 `SHA256SUMS` 校验，再在下载目录执行以下命令。
 
 ```powershell
 $archivePath = (Resolve-Path -LiteralPath '.\dsh-nexttavern.tgz').Path
@@ -563,7 +563,7 @@ pi-ai 由 NextTavern 按本次宿主锁定的官方版本维护。旧版插件�
 
 **升级到 RC3 前请先退出宿主。** 备份整个 `DSH_HOME`（默认在用户目录的 `.dsh`，包含会话和各个 profile）及工作区。先将 DSH 升级至 `0.4.0-rc.2` 或更高兼容版本，再更新 NextTavern。便携版请换新目录安装，保留旧目录用于回退。
 
-默认使用 [RC3 GitHub 主包 URL](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz)。若要从 npm 安装，先按[一键安装](#一键安装)中的步骤确认版本。停止目标宿主后安装，完成后重启宿主。
+停止目标宿主后，按[一键安装](#一键安装)选择 npm 包名或 GitHub 主包地址，安装完成后重启。
 
 支持的 V3 会话在迁移时会显示确认。确认后新内容写入另存的 V4 文件，V3 原件保留；取消不会改写原件。此行为不表示所有历史会话或旧档案都可迁移。
 

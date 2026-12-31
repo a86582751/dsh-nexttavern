@@ -8,6 +8,7 @@
 
 ### v0.3.0-rc.3 发布说明
 
+- [GitHub](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) 和 [npm](https://www.npmjs.com/package/dsh-nexttavern/v/0.3.0-rc.3) 已同步发布 RC3，主包从 RC2 的 47.15 MB 减到 20.90 MB。运行入口、内置参考卡和正式旧档依赖的执行器仍随包提供。
 - 升级到 RC3 前请先退出应用，备份整个 DSH 数据目录和工作区，再把宿主升级到 DeepSeek Harness `0.4.0-rc.2` 或更高兼容版本。便携安装器请另选新目录。
 - 打开支持迁移的 V3 会话时，可以先取消并保留原文件。确认后，系统另存 V4，仍保留 V3 原件。
 - 导入角色卡时，失效的上传回执不再锁住文件选择框。已确认失败的导入可以点击「结束这次导入」后重选文件。[#26](https://github.com/a86582751/dsh-nexttavern/issues/26)
@@ -16,11 +17,16 @@
 - 开着作者页面时，酒馆会检查内容是否变化。页面、剧情和状态都没变，就复用已收到的内容，避免反复下载同一份脚本和数据。
 - 社区预设可按会话选择，切换故事时复用未变的预设内容。可在请求详情中查看上下文和缓存用量。世界线恢复后，可直接在界面切换到已准备好的分支。
 - 交互式写卡可以在游玩中另存新卡，原故事仍能继续。修复了长对话保存新回复后阅读器打不开的问题，实测原会话从第 56 轮恢复并续写到第 69 轮。
+- 稳定的预设、世界书和作者脚本可重复使用。在开发版上做十卡 30 次切换，主要压缩响应合计从 64.51 MB 降到 9.83 MB。长档重开复用已核对的历史材料，分支按各自的继承位置恢复。
+- 修复了锁定事实、导演笔记和人物记忆跨分支恢复的问题。暂停向量索引后可按需补齐。维护中断时能先查结果，再决定是否重试。
+- 侧聊和自诊断可以查看请求、失败原因和用量。感谢 SachaHu 在 [#29](https://github.com/a86582751/dsh-nexttavern/pull/29) 中贡献的作者通知和首次点击决策交互方案。
 - 更新内置参考卡、作者面板和数值结算。Web 抽测覆盖六张社区卡、五份预设、30 次续写、12 次重生成和分支切换。[测试详情](DEVELOPMENT-0.3.md)
+- 在 Windows x64 官方桌面验证了插件激活、旧档交互和重启后状态栏恢复，在便携版验证了全新安装和启动。
 - Android 继续使用单独发布的 [RC2 预览版](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2#android)。
 
 ### v0.3.0-rc.3 release notes
 
+- [GitHub](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) and [npm](https://www.npmjs.com/package/dsh-nexttavern/v/0.3.0-rc.3) now serve the same RC3 plugin. The download shrank from 47.15 MB to 20.90 MB while retaining the prebuilt entry points, both reference cards and the executors required by released saves.
 - Quit DSH and back up its data directory and workspace. Upgrade to DeepSeek Harness `0.4.0-rc.2` or a newer compatible version before installing RC3. Choose a new directory for a portable installation.
 - Opening a supported V3 session prompts for confirmation. Cancelling leaves the file untouched. Confirming creates a separate V4 file and keeps the original.
 - An expired upload receipt no longer locks the card picker. After a confirmed failure, end the import and choose another file. [#26](https://github.com/a86582751/dsh-nexttavern/issues/26)
@@ -29,7 +35,11 @@
 - While an author page is open, the Reader checks for changes and reuses unchanged scripts and data. Preset and character library updates continue to arrive independently.
 - Select community presets per conversation, inspect context and cache usage, and switch to a prepared worldline from the recovery panel. The Reader reuses unchanged preset content across conversations.
 - Save a new card during play without replacing your story. A fix for long sessions restored access to a saved reply at turn 56 and let us continue to turn 69.
+- Stable presets, Worldbook content and author scripts can be reused. In development tests covering 30 switches between ten cards, the main compressed responses fell from 64.51 MB to 9.83 MB. Long histories reuse verified material while retaining each branch’s actual fork point.
+- Fixed recovery of pinned facts, director notes and character memories across branches. Resume paused indexing and check the result of interrupted maintenance before retrying.
+- Side chat and diagnostics can inspect requests, failures and usage. Thanks to SachaHu for the scoped notification and first-click decision work in [#29](https://github.com/a86582751/dsh-nexttavern/pull/29).
 - Updated the two reference cards, author panels and state handling. We tested six community cards and five presets on Web with 30 story turns, 12 regenerations and branch switching. [Test coverage](DEVELOPMENT-0.3.md)
+- Verified activation, prior saves and status recovery after restart on Windows x64 Desktop, plus a clean install and launch of the portable build.
 - Android remains a separate [RC2 preview](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2#android).
 
 ## 2026-12-30

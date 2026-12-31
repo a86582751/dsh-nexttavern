@@ -6,7 +6,9 @@
 
 **NextTavern [0.3.0-rc.3](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3)** · Requires **DSH 0.4.0-rc.2** or later · Web and official Windows Desktop · GPL-3.0-only
 
-The Web CLI requires Node.js `^24.22.3 || >=26.13.1`. Desktop includes its runtime. The portable installers download and verify Node.js `24.24.0`. [Download the plugin](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz) · [Upgrade notes](CHANGELOG.md#2026-12-31)
+**[Download official DSH Desktop 0.4.0-rc.2 for Windows x64](https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.4.0-rc.2-win-x64.exe)** · [Download the NextTavern RC3 plugin](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz) · [npm](https://www.npmjs.com/package/dsh-nexttavern/v/0.3.0-rc.3) · [Upgrade notes](CHANGELOG.md#2026-12-31)
+
+Desktop includes its runtime. The Web CLI requires Node.js `^24.22.3 || >=26.13.1`. The portable installers download and verify Node.js `24.24.0`.
 
 [RC3 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) · [Install](#one-click-install) · [What’s new](#whats-new-in-03) · [Capabilities](#capabilities) · [Get started](#getting-started) · [Website](https://a86582751.github.io/dsh-nexttavern/) · [Changelog](https://a86582751.github.io/dsh-nexttavern/changelog.html) · [Screenshots](https://a86582751.github.io/dsh-nexttavern/screenshots.html) · [Report an issue](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
@@ -34,13 +36,13 @@ When moving from 0.2.x, keep the original environment, export the cards or manus
 
 **Before upgrading, quit DSH and back up the entire DSH data directory and workspace.** Install a compatible host at version `0.4.0-rc.2` or later before installing RC3. Keep your previous portable directory and install into a fresh one. For supported V3 sessions, confirming migration creates a V4 file and retains the original. Cancelling leaves the original untouched.
 
-Desktop plugin installation does not require npm. Use the GitHub main package URL by default. If you prefer npm, first run `npm view dsh-nexttavern version` and use the short package spec only when the output is exactly `0.3.0-rc.3`.
+[npm](https://www.npmjs.com/package/dsh-nexttavern/v/0.3.0-rc.3) and [GitHub](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) serve the same RC3 plugin archive. Use either the package name or the download URL. The official desktop app includes everything needed to install the plugin.
 
 ### Official Windows Desktop app (recommended)
 
-1. Install and open DeepSeek Harness `0.4.0-rc.2`. [Download the official Windows x64 installer](https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.4.0-rc.2-win-x64.exe) · [Official release page](https://github.com/DeepSeek-ai/DeepSeek-Harness/releases/tag/dsh-v0.4.0-rc.2)
+1. Install and open DeepSeek Harness `0.4.0-rc.2`. [Download DSH 0.4.0-rc.2 for Windows x64](https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.4.0-rc.2-win-x64.exe) · [Official release page](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2)
 2. Open the sidebar **Plugins** panel and choose **Add plugin → Install third-party plugin**.
-3. Paste `https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz` into the installer. If npm already offers RC3, you can also enter `dsh-nexttavern@0.3.0-rc.3`.
+3. Enter `dsh-nexttavern@0.3.0-rc.3`. If your registry mirror has not synced yet, paste `https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz` instead.
 
 Enable the plugin, quit the desktop app completely, then reopen it. Select **NextTavern** in the mode menu of a new session.
 
@@ -50,11 +52,11 @@ Node.js `24.24.0` is a suitable choice. For a new installation, run these comman
 
 ```powershell
 npm install -g @deepseek-ai/dsh@0.4.0-rc.2
-dsh plugin --profile web add https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz
+dsh plugin --profile web add dsh-nexttavern@0.3.0-rc.3
 dsh web --host 127.0.0.1
 ```
 
-After confirming the npm version, you can replace the URL with `dsh-nexttavern@0.3.0-rc.3`. To verify the package first, download it, check its hash against `SHA256SUMS` and follow the [local archive instructions](#manual-install).
+If npm is unavailable, replace the package name on the second line with the GitHub URL above. To verify the package first, download it, check its hash against `SHA256SUMS` and follow the [local archive instructions](#manual-install).
 
 ### Windows
 
@@ -407,7 +409,7 @@ flowchart TD
 ## Downloads
 
 - [Main package dsh-nexttavern.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz) — unified plugin, prebuilt UI, preset, reference cards and runtime dependencies.
-- npm is optional. See [one-click install](#one-click-install) for the version check.
+- [`dsh-nexttavern@0.3.0-rc.3` on npm](https://www.npmjs.com/package/dsh-nexttavern/v/0.3.0-rc.3) has the same SHA-256 digest as the GitHub download.
 - Android remains a separate [RC2 preview package](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk), unchanged in this release.
 
 Other release assets, installers, checksums and the public source archive are listed on the [RC3 Release page](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3).
@@ -416,7 +418,7 @@ Other release assets, installers, checksums and the public source archive are li
 
 ### Bundled Desktop CLI
 
-Quit the desktop app and run the command from its installation directory, then reopen it. Use the GitHub main package URL by default. If the npm check under [one-click install](#one-click-install) confirmed RC3, you may use the npm package spec.
+Quit the desktop app, use one of the three methods below from its installation directory, then reopen the app.
 
 ```powershell
 .\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz
@@ -429,7 +431,7 @@ $archivePath = (Resolve-Path -LiteralPath '.\dsh-nexttavern.tgz').Path
 .\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add "file:$archivePath"
 ```
 
-npm package name, after confirming the RC3 version:
+To install this exact version from npm, run the following command.
 
 ```powershell
 .\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add dsh-nexttavern@0.3.0-rc.3
@@ -439,7 +441,7 @@ npm package name, after confirming the RC3 version:
 
 For a separate home/workspace and fixed port, use Node.js `^24.22.3 || >=26.13.1`. These are PowerShell examples; continue only after each command succeeds.
 
-**Before updating from RC2 or an older host, quit it and back up the full profile and workspace, then upgrade the host.** Portable installers include Node.js `24.24.0`. The following commands create a separate Web environment and use the GitHub main package URL.
+**Before upgrading from NextTavern RC2 or earlier, quit DSH and back up your profile and workspace, then upgrade the host.** Portable installers include Node.js `24.24.0`. These commands create a separate Web environment using the GitHub download. You can replace the URL with `dsh-nexttavern@0.3.0-rc.3`.
 
 ```powershell
 npm install -g @deepseek-ai/dsh@0.4.0-rc.2
@@ -502,7 +504,7 @@ For public access, explicitly configure the bundled auth plugin, your Cloudflare
 
 **Quit DSH before upgrading to RC3.** Back up the entire `DSH_HOME` data directory, including sessions and profiles, along with your workspace. The default is `.dsh` in your user directory. Upgrade DSH to `0.4.0-rc.2` or a newer compatible version, then update NextTavern. For a portable install, use a new directory and keep the old one for rollback.
 
-Use the [RC3 GitHub main package URL](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz) by default. If you prefer npm, follow the optional version check under [one-click install](#one-click-install). Stop the target host before installing and restart it afterward.
+Stop the target host, use either the package name or the GitHub URL under [one-click install](#one-click-install), then restart the host.
 
 Supported V3 sessions show a confirmation before migration. Confirming writes new progress to a separate V4 file and keeps the V3 original; cancelling does not alter the original. This does not mean every historical session or archive can be migrated.
 

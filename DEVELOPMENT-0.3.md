@@ -8,7 +8,7 @@
 
 ## 2026-12-31 · v0.3.0-rc.3 发布范围
 
-本次在 DSH `0.4.0-rc.2` 上复测了从写卡到续玩的完整流程。
+本次升级覆盖从交互式写卡、选择开场，到长档恢复和分支续玩的流程。下面区分两版公开归档、开发期间的性能对照和 RC3 发行包实测。[对比 RC2 与 RC3 的 211 个公开提交](https://github.com/a86582751/dsh-nexttavern/compare/v0.3.0-rc.2...v0.3.0-rc.3)
 
 - **从问答到开局。** 交互式写卡会先确认偏好，完成十二项创作检查后，由你决定是否定稿。正在游玩时，新卡会另存到工作区的资源库，原剧情可以继续。定稿后可点击「下载成稿」。想玩新卡时，在同一工作区新建会话，从「酒馆管理」的资源库载入即可。
 - **两张参考卡。** 龙女皇的五轮和《雾港第十三声钟》的四轮数值更新均成功。重开后，战局案卷中的三条战报、港口值班台中的十一条证据都与存档一致。值班台的手动校准、日志和顾问按钮也已实测。
@@ -17,9 +17,26 @@
 - **长会话。** 修复了长档里新回复已写入、阅读器却无法打开的问题。更新后重开同一份第 56 轮存档，继续到第 69 轮。原回复和数值保留，无需重发。
 - **导入与排版。** 在真实 Web 面板里选择一张普通 PNG，结束失败的导入后，重新选择有效 PNG 卡即可开局。模拟上传回执失效后，重新选择 JSON 卡也能开局。使用 [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) 的原文，在正文宽度为 942 和 686 像素时，旁白宽度均为 272 像素。
 
+### 性能、缓存与实装
+
+| 观察项目 | 实测结果 | 测量范围 |
+| --- | --- | --- |
+| 下载插件主包 | 47.15 MB → 20.90 MB，减少 55.7% | RC2 与 RC3 的公开 `.tgz`，条目从 22,820 减到 6,008。 |
+| 重开六张卡并切换 12 次 | 7.99 MB → 3.62 MB | DSH `0.4.0-rc.2` 开发期间，比较两次构建中主要响应压缩后的合计大小。 |
+| 重载大型角色卡 | 31.84 MB → 10.07 MB | 同一份存档，统计展示数据和作者页面加载的两份压缩响应。 |
+| 页面内容不变时的定期刷新 | 原来一次传输 2,405,479 B，RC3 连续三次各 895 B | 仅统计作者页挂接请求，约每 30 秒一次。初次载入、剧情更新和重生成仍会传输变化内容。 |
+
+我们把稳定的预设、人物资料和世界书内容留给后续请求复用。每回合仍按作者的顺序处理动态世界书、正则和数值。模型服务商按实际前缀计算缓存，网页传输量单独统计。
+
+在 DSH `0.4.0-rc.2` 上，第二组六张新档用 DeepSeek Flash 完成 30 次续写和 12 次重生成。按输入 token 加权，正文命中率分别为 **37.86%** 和 **82.34%**。同组首 token 中位耗时 854 ms。
+
+另用 [RC3 发行包](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) 打开一份已玩 70 轮的长档，续写、重生成、前后切换三次，再重新加载并继续到第 72 轮。作者面板和数据均可操作。六笔正文及维护请求合计命中 1,035,904 / 1,086,356 个输入 token，约 **95.36%**。这一数字只代表该热档。
+
+Windows x64 官方桌面升级后，实点作者面板页签、数值、预设和导入入口。手动刷新另一份会话的状态栏，退出再启动后，标题和七个字段逐项一致。Windows x64 便携版完成全新安装与启动。Windows ARM64 和 Linux 完成构建和安装逻辑检查，未在对应设备实装。
+
 ## December 31, 2026 · NextTavern 0.3 RC3
 
-We tested the authoring and reading flows on DSH `0.4.0-rc.2`.
+We tested authoring, opening a card, resuming long saves and switching replies. The results below distinguish released archives, development comparisons and tests of the final RC3 package. [Compare RC2 with RC3 across 211 public commits](https://github.com/a86582751/dsh-nexttavern/compare/v0.3.0-rc.2...v0.3.0-rc.3).
 
 - **From draft to opening.** The writing assistant asks about your preferences and reviews the draft against twelve criteria before you approve it. If a story is already open, the new card goes to the workspace library and you can continue the original story. You can download the finished card or start a new conversation in the same workspace and load it from the library in Tavern Management.
 - **Reference cards.** All five Dragon Empress turns and four Steam Tide turns applied their state updates. After reopening, the three reports in the dossier and eleven clues on the port watch panel matched the saved records. We also tested manual calibration, the watch log and the advisor.
@@ -27,6 +44,23 @@ We tested the authoring and reading flows on DSH `0.4.0-rc.2`.
 - **Community cards.** We used five presets with six cards on the Web. Each test included five turns, two regenerations and switching between replies. Some early replies lacked the tags their authors required for the status display. The Reader leaves missing values out.
 - **Long sessions.** We fixed a replay limit that could prevent the Reader from opening after a reply had been saved. We reopened the affected conversation at turn 56 and continued through turn 69 without resending the saved reply.
 - **Import and layout.** We ended a failed import of an ordinary PNG and selected a valid PNG card in the same Web panel. We also simulated an expired upload receipt and successfully retried with JSON. The narration from [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) measured 272 pixels at both 942 and 686 pixels of available width.
+
+### Performance, caching and installation
+
+| Measurement | Result | Scope |
+| --- | --- | --- |
+| Plugin download | 47.15 MB to 20.90 MB, down 55.7% | Published RC2 and RC3 archives. Entry count fell from 22,820 to 6,008. |
+| Twelve switches across six cards | 7.99 MB to 3.62 MB | Combined compressed response bodies in two development builds on DSH `0.4.0-rc.2`. |
+| Reloading one large card | 31.84 MB to 10.07 MB | Compressed Reader and author-page responses for the same save. |
+| Periodic refresh with unchanged content | 2,405,479 bytes before the change, 895 bytes each on three consecutive RC3 refreshes | Only the author attachment request, about every 30 seconds. Initial loads, new turns and regeneration can transfer more data. |
+
+Requests reuse stable presets, character data and Worldbook text. Dynamic entries, regex rules and variables still run in their original order. Model providers meter prefix cache reads separately from Web transfers.
+
+In the second six-card trial on DSH `0.4.0-rc.2`, DeepSeek Flash reported **37.86%** cached input for 30 continuations of new stories and **82.34%** for 12 regenerations, weighted by input tokens. Median time to first token was 854 ms.
+
+With the [RC3 release package](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) we reopened a 70-turn save, continued it, regenerated a reply, switched versions three times and resumed after reloading. Both controls and data worked at turn 72. Across six story and maintenance requests, the provider reported 1,035,904 cached tokens out of 1,086,356 inputs (**95.36%**). This result applies to that warm save.
+
+On official Windows x64 Desktop, we clicked through author tabs, state, presets and card import after upgrading. A manually refreshed status panel retained its heading and all seven fields after restarting. We also installed and launched the Windows x64 portable build from scratch. Windows ARM64 and Linux received build and installer checks only.
 
 [查看 RC3 的安装方式与限制](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) · [RC3 installation and test coverage](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3)
 
