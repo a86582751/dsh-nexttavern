@@ -1028,6 +1028,23 @@ React,
                             getSnapshot:scene.getControls,subscribe:scene.subscribeControls,activate:scene.activateControl,
                         });
                     },
+                    suspendStory: () => {
+                        const scroller=scrollRef.current!;
+                        const offset=scroller.scrollTop,wasFollowing=followingTail.current;
+                        // A page may appear before React has mounted the story toolbars.
+                        // Keep them measurable but out of the author's pointer targets.
+                        scroller.setAttribute('data-author-page','');
+                        followingTail.current=false;
+                        tailOffset.current=null;
+                        scroller.scrollTop=0;
+                        return () => {
+                            scroller.removeAttribute('data-author-page');
+                            if(!active)return;
+                            followingTail.current=wasFollowing;
+                            scroller.scrollTop=wasFollowing?scroller.scrollHeight:offset;
+                            tailOffset.current=wasFollowing?scroller.scrollTop:null;
+                        };
+                    },
                     current: () => active && readerSessionRef.current === sessionId && readerSurfaceRef.current === created,
                     layout: value => setReaderSurfaceLayout({surface:created,page:readerSurfacePageRef.current,value}),
                     mountStaticDocument: (node,html,layout) => mountStaticAuthorDocument(node,html,{
@@ -1297,6 +1314,7 @@ React,
   color: var(--rp-reader-ink); }
 .rp-author-shared-action-row :is(button, a[href], .rp-reader-meta) { pointer-events: auto; }
 .rp-author-shared-action-layer { z-index: 1; }
+.rp-reader-view[data-author-page] :is(.rp-author-shared-action-layer, .rp-reader-tail-slot) { visibility: hidden; }
 `;
 
         // Keep every hook above all exits; otherwise switching between loading,
@@ -1460,7 +1478,8 @@ React,
                     if (event.deltaY < 0) followingTail.current = false;
                     // Saves, layout and latest navigation also scroll this view.
                     // Only an explicit upward gesture requests an earlier page.
-                    if (event.deltaY < 0 && event.currentTarget.scrollTop < 140 && !historyError) void requestOlder();
+                    if (event.deltaY < 0 && event.currentTarget.scrollTop < 140 && !historyError
+                        && !event.currentTarget.hasAttribute('data-author-page')) void requestOlder();
                 },
             },
 

@@ -38,6 +38,7 @@ interface Options {
   sessionId?:string
   reportExtensionFailure?(failure:RoleplayExtensionFailureV1):void|(()=>void)
   sceneChanged?(active:boolean,scene?:AuthorDomScene):void
+  suspendStory?():()=>void
   offerDraft?(text:string):void
   nativeDocuments?:boolean
   current():boolean
@@ -67,6 +68,7 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
   let releaseBeautyFailure:(()=>void)|undefined
   let sourceScene:AuthorDomScene|undefined
   let authorViewportActive=false
+  let resumeStory:(()=>void)|undefined
   let sceneUsers=0
   const hasVisibleOwner=()=>!!beautyExecution||!!sourceScene
   let lastDocumentHeights:Readonly<Record<string,number>>={}
@@ -124,31 +126,37 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     const node=document!.createElement('div');failureRail.append(node)
     failure.fallback={node,view:failureView(node,failure.code)}
   }
+  function applyHeight(height:number):void {
+    outer.style.height=height+'px'
+    // Resume only after Main can reach the original position again. A scene
+    // may also close by losing its owner, before the next plain Reader layout.
+    if(!authorViewportActive&&resumeStory){
+      resumeStory()
+      resumeStory=undefined
+    }
+  }
   function publishFailureLayout(force=false):void {
     if(!hasVisibleOwner())return
     const layout=lastBeautyLayout
-    // A fullscreen author page expects the app viewport. Its iframe sits in
-    // the shorter Reader scroller, which can reveal the rest of that page.
-    const viewportHeight=authorViewportActive?Math.max(view.innerHeight,documentLayout.get().viewportHeight):0
+    // A fixed full-screen child uses this scene as its parent window. Keep
+    // the complete story layout for exit, but never size that window to it.
+    const sceneHeight=authorViewportActive
+      ?Math.max(view.innerHeight,documentLayout.get().viewportHeight)
+      :Math.max(1,layout?.height??0)
     if(!layout||layout.revision!==renderRevision){
       if(sourceScene){
-        const sceneHeight=Math.max(1,layout?.height??0,viewportHeight)
         sourceScene.height(sceneHeight)
-        outer.style.height=sceneHeight+lastRailHeight+'px'
+        applyHeight(sceneHeight+lastRailHeight)
       }
       return
     }
     const height=Math.ceil(failureRail?.getBoundingClientRect().height??0)
     if(!force&&height===lastRailHeight)return
     lastRailHeight=height
-    // A live Source can publish DOM asynchronously after an empty layout.
-    // Chromium suspends descendant animation frames inside a zero-height owner.
-    // A fixed author frontend takes its viewport from the scene iframe. Its
-    // height must stay usable even before the worldline has any story rows.
-    const sceneHeight=Math.max(layout.height,viewportHeight)
     sourceScene?.height(sceneHeight)
-    const total=Math.max(1,sceneHeight+height)
-    outer.style.height=total+'px';options.layout({height:total,renderRevision,rows:layout.rows})
+    const total=sceneHeight+height
+    applyHeight(total)
+    options.layout({height:total,renderRevision,rows:layout.rows})
   }
   const updateAuthorViewport=()=>{
     if(authorViewportActive)publishFailureLayout(true)
@@ -200,7 +208,8 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
         const slot=row.actions.getBoundingClientRect()
         return [key,{top:slot.top-top,left:slot.left-bounds.left,width:slot.width}]
       }))
-      outer.style.height=height+'px';options.layout({height,renderRevision,rows:positions})
+      applyHeight(height)
+      options.layout({height,renderRevision,rows:positions})
     })
   }
   function updateDocumentSlotVisibility(node:HTMLElement,hasSlot:boolean):void {
@@ -435,7 +444,9 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     beauty?.dispose();beauty=undefined;beautyIdentity='';sourceScene?.dispose()
     authorViewportActive=false
     sourceScene=createAuthorDomScene(document!.body,source,code=>console.warn('[roleplay-reader] Author scene:',code),active=>{
-      authorViewportActive=active;publishFailureLayout(true)
+      if(active)resumeStory??=options.suspendStory?.()
+      authorViewportActive=active
+      publishFailureLayout(true)
     },options.offerDraft)
     sceneUsers=1
     options.sceneChanged?.(true,sourceScene)
@@ -510,6 +521,7 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     if(!active)return
     active=false;outer.removeEventListener('load',loaded);releaseDocumentLayout()
     view.removeEventListener('resize',updateAuthorViewport)
+    resumeStory?.();resumeStory=undefined
     releaseBeautyFailure?.();releaseBeautyFailure=undefined
     if(sourceScene)options.sceneChanged?.(false)
     beauty?.dispose();beautyHost?.remove();beauty=undefined;beautyExecution=undefined;sourceScene?.dispose();sourceScene=undefined
