@@ -1021,11 +1021,34 @@ async function chooseOpeningAndChat():Promise<void> {
   const opening=current.filter(node=>node.package===pkg&&button(node)&&node.enabled!=='false'
     &&named(node,['用这个开场开始','使用此开场']));
   requireUi(opening.length===1,'ORIGINAL_OPENING_CONTROL_NOT_UNIQUE');
-  showControl(opening[0]);controlAction(opening[0],'click-control');
-  await until(()=>current.some(node=>node.package===pkg&&(node.text==='开场与初始状态已确认。'
-    ||/^已写入第 \d+ 回合$/.test(node.text??''))),60,'ORIGINAL_OPENING_NOT_COMMITTED');
-  await closeWebDialog();await hideSidebar();
+  const openingNames=['用这个开场开始','使用此开场'];
+  const candidate=opening[0];
+  if(visibleBounds(candidate))tapNode(candidate);
+  else {
+    showControl(candidate);
+    await readySnapshot();
+    const revealed=current.filter(node=>node.package===pkg&&button(node)&&node.enabled!=='false'
+      &&named(node,openingNames));
+    requireUi(revealed.length===1,'ORIGINAL_OPENING_CONTROL_NOT_UNIQUE_AFTER_REVEAL');
+    if(visibleBounds(revealed[0]))tapNode(revealed[0]);
+    else controlAction(revealed[0],'click-control');
+  }
+  // The completion callback refreshes the import panel immediately. The toast
+  // can disappear before another AX snapshot, and then the panel reports the
+  // prior opening instead. Neither is the authoritative transcript readback.
+  await until(()=>{
+    requireUi(!current.some(node=>node.package===pkg&&node.text?.startsWith('开场选择失败：')),
+      'ORIGINAL_OPENING_ACTION_FAILED');
+    const settled=current.some(node=>node.package===pkg&&(node.text==='开场与初始状态已确认。'
+      ||node.text==='开场已写入当前会话，可在酒馆中查看。'||/^已写入第 \d+ 回合$/.test(node.text??'')));
+    const actionStillExposed=current.some(node=>node.package===pkg&&button(node)
+      &&named(node,[...openingNames,'确认中…','处理中…','确认原开场选择','重试同一次选择']));
+    return settled||(!actionStillExposed&&visibleNamed(['关闭','Close'],node=>dialogButton(node)&&inWebView(node)).length===1);
+  },60,'ORIGINAL_OPENING_ACTION_NOT_SETTLED');
+  if(visibleNamed(['关闭','Close'],node=>dialogButton(node)&&inWebView(node)).length===1)await closeWebDialog();
+  await hideSidebar();
   await until(()=>Boolean(visibleMessage('旅人把蓝色书签放在桌上')),60,'ORIGINAL_OPENING_NOT_VISIBLE_IN_CONVERSATION');
+  emit('passed',{scope:'exact-author-opening-visible-in-conversation'});
   stage='one-synthetic-fixture-prompt';
   const composers=current.filter(node=>node.package===pkg&&node.class==='android.widget.EditText'
     &&node.enabled!=='false'&&inWebView(node)&&visibleBounds(node));
