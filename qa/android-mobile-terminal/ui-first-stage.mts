@@ -746,7 +746,7 @@ async function configureFixtureProvider():Promise<void> {
 }
 
 const fileButton=['选择角色卡文件'];
-const selectedFile=['角色卡文件已选择，等待确认导入'];
+const selectedFile=['已选择「nexttavern-ui-card.json」，等待确认导入。'];
 // Chromium exposes the file input as its label plus the current filename,
 // separately from the label TextView (observed on the real Card import page).
 const cardFileControl=(node:Node)=>node.package===pkg&&node.class==='android.widget.Button'
@@ -812,9 +812,15 @@ async function selectSyntheticCard(workDir:string):Promise<void> {
 async function submitSelectedCard():Promise<void> {
   stage='upload-and-import-card';
   await press(['上传并导入']);
-  const inDialog=(node:Node)=>button(node)&&ancestors(node).some(parent=>parent.class==='android.app.Dialog');
-  await until(()=>has(['导入角色卡'])&&current.some(node=>named(node,['上传并导入'])&&inDialog(node)),30,'CARD_IMPORT_CONFIRMATION_NOT_EXPOSED');
-  await press(['上传并导入'],inDialog);
+  const withinCardConfirmation=(node:Node,title:string)=>{
+    if(!button(node)||!inWebView(node))return false;
+    const dialog=ancestors(node).find(parent=>parent.class==='android.app.Dialog');
+    return !!dialog&&(named(dialog,[title])||current.some(label=>label.class==='android.widget.TextView'
+      &&named(label,[title])&&ancestors(label).find(parent=>parent.class==='android.app.Dialog')===dialog));
+  };
+  const inImportConfirm=(node:Node)=>withinCardConfirmation(node,'导入角色卡');
+  await until(()=>current.some(node=>named(node,['上传并导入'])&&inImportConfirm(node)),45,'CARD_IMPORT_CONFIRMATION_NOT_EXPOSED');
+  await press(['上传并导入'],inImportConfirm);
   let recovered=false,recoveryConfirmed=false;
   await until(()=>{
     if(current.some(node=>node.package===pkg&&node.enabled!=='false'&&button(node)
@@ -825,7 +831,7 @@ async function submitSelectedCard():Promise<void> {
       if(recovery.length===1) {tapNode(recovery[0]);recovered=true;}
     } else if(!recoveryConfirmed) {
       const confirm=current.filter(node=>node.package===pkg&&node.enabled!=='false'
-        &&named(node,['确认原导入任务'])&&inDialog(node)&&visibleBounds(node));
+        &&named(node,['确认原导入任务'])&&withinCardConfirmation(node,'确认原导入任务')&&visibleBounds(node));
       if(confirm.length===1) {tapNode(confirm[0]);recoveryConfirmed=true;}
     }
     return false;
@@ -1049,7 +1055,10 @@ async function rememberSyntheticConversation():Promise<void> {
     .map(value=>value.slice(0,-' — DeepSeek Harness'.length)));
   requireUi(titles.size===1,'SYNTHETIC_CONVERSATION_TITLE_NOT_UNIQUE');
   stableTitle=[...titles][0];
-  requireUi(stableTitle.startsWith('【本地协议测试，不是真实模型】'),'SYNTHETIC_CONVERSATION_TITLE_NOT_OBSERVED');
+  // The companion explicitly names the real session before setup. Other
+  // fixtures exercise auto-titling and use the actual auto-generated title.
+  requireUi(seededCreate ? stableTitle==='Android synthetic roleplay card session'
+    : stableTitle.startsWith('【本地协议测试，不是真实模型】'),'SYNTHETIC_CONVERSATION_TITLE_NOT_OBSERVED');
   emit('observed',{interaction:'remember-actual-synthetic-title',renameVerified:false});
 }
 function ownedNodeProcesses():{app:number;nodes:number[]} {
