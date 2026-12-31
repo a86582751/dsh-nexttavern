@@ -128,7 +128,10 @@ export function mountSettingsBridge(ctx: Context, rows: () => RehomedSettingsRow
         // Loader must resolve the mounted module if this update remounts it.
         const declared = entry.options.name
         entry.options.name = draft.replacement
-        try { await entry.update({config}) } finally { entry.options.name = declared }
+        // The composed profile plan is deep-frozen. Cordis's volatile
+        // schema parser normalizes nested dictionaries in place; hand Loader
+        // a working copy without changing the accepted plan or its rollback.
+        try { await entry.update({config: structuredClone(config)}) } finally { entry.options.name = declared }
       }
     },
     dispose() {
