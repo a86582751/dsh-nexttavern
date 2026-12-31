@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import {createRequire,registerHooks} from 'node:module'
+import {createRequire,registerHooks,syncBuiltinESMExports} from 'node:module'
 import {fileURLToPath, pathToFileURL} from 'node:url'
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import fs, { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { createTestDirectory, cleanupTestDirectory } from '../lib/operations/test-temp.mjs'
 import { stableJson as exportJson } from '../lib/core/card-export-projection.js'
 import { stableJson as recordJson, recordSha256 } from '../lib/core/roleplay-data.js'
@@ -223,6 +223,33 @@ try {
   const run = (name, args) => tools.get(`rp_card_export_${name}`).execute(args, {})
   const unfence = text => text.split('\n').slice(2, -1).join('\n')
   try {
+    // Android app UIDs can deny hard links despite successful file writes.
+    // Only Android EACCES selects the existing create-only fallback.
+    const unit = await backend.kv.open({name:'linktest', version:1, layout:'per-record', tables:['records']})
+    const originalLink = fs.promises.link
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+    try {
+      await unit.putRecord('records', 'source', {text:'retained'})
+      let code = 'EACCES'
+      fs.promises.link = async () => {throw Object.assign(new Error('injected link failure'), {code})}
+      syncBuiltinESMExports()
+      Object.defineProperty(process, 'platform', {...originalPlatform, value:'android'})
+      assert.equal(await unit.retainRecord('records','source','snapshot'), 'unavailable')
+      code = 'EIO'
+      await assert.rejects(unit.retainRecord('records','source','snapshot'), {code:'EIO'})
+      code = 'EACCES'
+      Object.defineProperty(process, 'platform', {...originalPlatform, value:'linux'})
+      await assert.rejects(unit.retainRecord('records','source','snapshot'), {code:'EACCES'})
+      Object.defineProperty(process, 'platform', originalPlatform)
+      assert.equal(await unit.putRecordIfAbsent('records','snapshot',{text:'retained'}),true)
+      assert.deepEqual(await unit.readRecord('records','source'), {text:'retained'})
+      assert.deepEqual(await unit.readRecord('records','snapshot'), {text:'retained'})
+    } finally {
+      fs.promises.link = originalLink
+      syncBuiltinESMExports()
+      Object.defineProperty(process,'platform',originalPlatform)
+      await unit.close()
+    }
     domain = await facility.open(spec); table = domain.table('branch'); mount()
     const begun = await run('begin', {}), id = begun.exportId, key = `${session.id}__export-${id}`
     assert.equal(begun.ok, true)

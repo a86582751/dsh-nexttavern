@@ -365,6 +365,10 @@ export class PerRecordJsonUnit {
             const code = error.code;
             if (code === 'EEXIST')
                 return 'occupied';
+            // Android app storage can deny hard links even within the same directory.
+            // Keep desktop EACCES visible; the existing copy path handles Android.
+            if (process.platform === 'android' && code === 'EACCES')
+                return 'unavailable';
             if (code && ['ENOENT', 'EXDEV', 'EMLINK', 'ENOSYS', 'ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes(code))
                 return 'unavailable';
             throw error;

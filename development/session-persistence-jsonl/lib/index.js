@@ -553,6 +553,10 @@ class JsonlSessionPersistence extends SessionPersistence {
                 try {
                     if (process.platform === 'win32')
                         await publishNewFileWin32(stage, marker);
+                    // Android denies link() by policy; its existing no-replace primitive
+                    // consumes only the disposable stage and never replaces a marker.
+                    else if (process.platform === 'android')
+                        await publishNoReplace(stage, marker);
                     else
                         await link(stage, marker);
                 }
