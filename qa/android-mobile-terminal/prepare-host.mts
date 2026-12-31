@@ -164,7 +164,7 @@ export function apply(ctx) {
   productionApply(ctx);
   const id = 'nexttavern-fixture', ref = 'NEXTTAVERN_FIXTURE_API_KEY';
   const phase = standardServiceFixture ? 'standard' : 'create';
-  const route = standardServiceFixture ? 'http://127.0.0.1:18766' : 'http://10.0.2.2:18765';
+  const route = 'http://127.0.0.1:18766';
   let stage = 'launch';
   const note = async (ok) => {
     await fetch('http://127.0.0.1:18766/qa-stage/' + phase + '/' + stage + '/' + (ok ? 'ok' : 'failed'),
@@ -236,6 +236,52 @@ export function apply(ctx) {
       process.stderr.write('NEXTTAVERN_X86_QA_STANDARD_REAL_SESSION_ACCEPTED\\n');
     } else {
       process.stderr.write('NEXTTAVERN_X86_QA_ROLEPLAY_REAL_SESSION_READY\\n');
+      stage = 'opening-auth';
+      const origin = ctx.webServer.getOrigin();
+      if (!/^http:\\/\\/127[.]0[.]0[.]1:[1-9][0-9]*$/.test(origin)) throw Error('Unexpected QA origin');
+      const entries = [];
+      ctx.emit(ctx.webServer, 'webserver/entry-url', origin, entries);
+      const browser = entries.filter(entry=>entry.open && entry.label==='dsh web');
+      if(browser.length!==1) throw Error('Synthetic QA browser entry missing');
+      const login = new URL(browser[0].url), token = login.searchParams.get('token');
+      if(login.origin!==origin || login.pathname!=='/' || !token) throw Error('Unexpected QA browser entry');
+      const connect = new URL('/connect', origin);
+      connect.searchParams.set('token',token);
+      const cookie = (await fetch(connect,{redirect:'manual',signal:AbortSignal.timeout(4000)}))
+        .headers.get('set-cookie')?.split(';')[0];
+      if(!cookie) throw Error('Synthetic browser authentication unavailable');
+      await note(true);
+      stage = 'opening-catalog';
+      const openings = new URL('/api/roleplay/openings', origin);
+      openings.searchParams.set('sessionId',sessionId);
+      const deadline=Date.now()+180000;
+      let exact, catalog;
+      while(Date.now()<deadline) {
+        const get=await fetch(openings,{headers:{cookie},signal:AbortSignal.timeout(4000)});
+        if(get.ok) {
+          catalog=await get.json();
+          const candidates=catalog.candidates?.filter(item=>item.index===0 &&
+            item.text?.includes('旅人把蓝色书签放在桌上'));
+          if(catalog.available && candidates?.length===1) {exact=candidates[0];break;}
+        }
+        await new Promise(resolve=>setTimeout(resolve,1250));
+      }
+      if(!exact || !catalog?.source) throw Error('Imported synthetic original unavailable');
+      await note(true);
+      stage = 'opening-commit';
+      const changed=await fetch(openings,{method:'POST',signal:AbortSignal.timeout(20000),
+        headers:{cookie,'content-type':'application/json'},body:JSON.stringify({sessionId,action:'select',
+          index:exact.index,expectedRenderedSha256:exact.renderedSha256,expectedSource:catalog.source,
+          operationId:globalThis.crypto.randomUUID()})});
+      if(!changed.ok || (await changed.json()).selection?.status!=='completed')
+        throw Error('Synthetic Android opening was not committed');
+      await note(true);
+      stage = 'prompt';
+      const ack=await host.prompt({sessionId,requestId:'qa-'+globalThis.crypto.randomUUID(),mode:'queue',
+        content:[{type:'text',text:'Traveler keep the blue bookmark local protocol test.'}]},
+        new AbortController().signal);
+      if(!ack.accepted) throw Error('Synthetic roleplay prompt was not accepted');
+      await note(true);
     }
   }).catch(async () => {
     await note(false);
