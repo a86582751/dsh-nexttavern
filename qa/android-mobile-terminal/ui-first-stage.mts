@@ -658,16 +658,23 @@ async function configureFixtureProvider():Promise<void> {
     label+' 1',label+' 1 '+placeholder,
   ]);
   const contextHints=capacityHints(contextLabel,'1M'),outputHints=capacityHints(outputLabel,'128K');
-  await readySnapshot();
-  const modelOptions=['模型选项 1','Model options 1'];
-  const options=current.filter(node=>node.package===pkg&&named(node,modelOptions)
-    &&button(node)&&node.enabled!=='false'&&inWebView(node));
-  requireUi(options.length===1,'CUSTOM_MODEL_OPTIONS_NOT_UNIQUE');
-  // Confirm the newly mounted fields, not tap coordinates or AX click success.
-  // This panel may extend below the fold; replace still requires the actual
-  // unique edit target and verifies the text readback before submitting.
-  showControl(options[0]);controlAction(options[0],'click-control');
-  await until(()=>has(contextLabel)&&has(outputLabel),20,'CUSTOM_MODEL_CAPACITY_PANEL_NOT_EXPOSED');
+  if(upgradeApk) {
+    // This setup runs before replacement, on the exact historical RC2 Host.
+    // RC2 displays ID independently of the optional capacity disclosure.
+    await readySnapshot();
+    const modelOptions=['模型选项 1','Model options 1'];
+    const options=current.filter(node=>node.package===pkg&&named(node,modelOptions)
+      &&button(node)&&node.enabled!=='false'&&inWebView(node));
+    requireUi(options.length===1,'RC2_CUSTOM_MODEL_OPTIONS_NOT_UNIQUE');
+    showControl(options[0]);controlAction(options[0],'click-control');
+    await until(()=>has(contextLabel)&&has(outputLabel),20,'RC2_CUSTOM_MODEL_CAPACITY_PANEL_NOT_EXPOSED');
+  }
+  // RC3 ModelRow renders editable ID/name and capacity fields ONLY when the
+  // same row is expanded. Add model already expanded it: the successful exact
+  // model ID readback above proves the branch. Another Model options 1 click
+  // would collapse it; the stock DeepSeek model also has that button label.
+  // Reveal still requires an actual unique indexed textbox and readback for
+  // each capacity, including the exact empty-field placeholder.
   await replace(contextHints,'65536',contextLabel);
   await replace(outputHints,'2048',outputLabel);
   await press(['创建提供商','Create provider']);

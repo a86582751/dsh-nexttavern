@@ -108,7 +108,7 @@ GRADLE
     -storepass android -keypass android -alias preview -keyalg RSA -keysize 2048 -validity 30 \
     -dname 'CN=Ephemeral Android CI Preview,O=QA only,C=ZZ' >> "$work/build.log" 2>&1
   tools="$sdk/build-tools/36.0.0"
-  "$tools/apksigner" sign --ks "$work/preview.p12" --ks-pass pass:android --key-pass pass:android \
+  "$tools/apksigner" sign --min-sdk-version 24 --v2-signing-enabled true --v3-signing-enabled true --ks "$work/preview.p12" --ks-pass pass:android --key-pass pass:android \
     --out "$apk" "$work/gradle-build/mobile/outputs/apk/x86Diagnostic/release/mobile-x86Diagnostic-release-unsigned.apk" >> "$work/build.log" 2>&1
   "$tools/apksigner" verify "$apk" >> "$work/build.log" 2>&1
   printf 'NONDEBUG_X64_PREVIEW_APK_BUILT_NOT_ARM64_QUALIFICATION\n'
@@ -148,7 +148,7 @@ PYBASE
       PATH="$baseline_node:$PATH" MOBILE_QA_WORK="$baseline_work" MOBILE_QA_SDK="$baseline_sdk" \
       bash "$baseline_src/qa/android-mobile-terminal/run-mobile.sh" prepare
     baseline_unsigned="$baseline_work/mobile/gradle-build/mobile/outputs/apk/x86Diagnostic/release/mobile-x86Diagnostic-release-unsigned.apk"
-    "$tools/apksigner" sign --ks "$work/preview.p12" --ks-pass pass:android --key-pass pass:android \
+    "$tools/apksigner" sign --min-sdk-version 24 --v2-signing-enabled true --v3-signing-enabled true --ks "$work/preview.p12" --ks-pass pass:android --key-pass pass:android \
       --out "$upgrade_from_apk" "$baseline_unsigned" >> "$work/build.log" 2>&1
     "$tools/apksigner" verify "$upgrade_from_apk" >> "$work/build.log" 2>&1
     # Check both rebuilt Host provenance receipts, rather than trusting
@@ -160,12 +160,26 @@ if(old.hostVersion!=='0.2.2-rc.5'||old.productVersion!=='0.3.0-rc.2'||old.abi!==
   ||next.hostVersion!=='0.4.0-rc.2'||next.productVersion!=='0.3.0-rc.3'||next.abi!=='x64')throw Error('Historical upgrade Host receipts differ');
 console.log('X64_HISTORICAL_RC2_HOST_AND_PRODUCT_RECEIPTS_VERIFIED');
 NODE
+    phase=X64_HISTORICAL_RC2_SIGNATURE_CHECK
+    # Min SDK 30 verification can select only v3 and report v2 false even
+    # when v2 is present. Verify explicitly at 24 as well; do not infer
+    # install compatibility from a text flag or accept an empty signer.
     for package in "$upgrade_from_apk" "$apk"; do
-      "$tools/apksigner" verify --verbose --print-certs "$package" > "$package.cert.txt"
-      grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$package.cert.txt"
+      "$tools/apksigner" verify "$package"
+      "$tools/apksigner" verify --min-sdk-version 24 --verbose --print-certs "$package" > "$package.cert.txt"
+      grep -Fxq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$package.cert.txt"
     done
-    cmp <(grep -F 'Signer #1 certificate SHA-256 digest:' "$upgrade_from_apk.cert.txt") \
-      <(grep -F 'Signer #1 certificate SHA-256 digest:' "$apk.cert.txt")
+    signer_digest() {
+      local digest
+      digest="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$1")"
+      [[ "$digest" =~ ^[0-9a-fA-F]{64}$ ]] || return 1
+      printf '%s' "${digest,,}"
+    }
+    old_signer="$(signer_digest "$upgrade_from_apk.cert.txt")"
+    next_signer="$(signer_digest "$apk.cert.txt")"
+    [[ "$old_signer" == "$next_signer" ]]
+    printf 'X64_HISTORICAL_RC2_SAME_SIGNER_AND_V2_VERIFIED\n'
+    phase=X64_HISTORICAL_RC2_MANIFEST_CHECK
     base_badging="$("$tools/aapt2" dump badging "$upgrade_from_apk")"
     next_badging="$("$tools/aapt2" dump badging "$apk")"
     base_header="${base_badging%%$'\n'*}"; next_header="${next_badging%%$'\n'*}"
@@ -173,6 +187,8 @@ NODE
     [[ "$base_header" == "$prefix$upgrade_from_code'"* && "$next_header" == "$prefix"* ]]
     next_code="${next_header#"$prefix"}"; next_code="${next_code%%\'*}"
     [[ "$next_code" == 5 ]]
+    printf 'X64_HISTORICAL_RC2_ID_AND_VERSION_TRANSITION_VERIFIED\n'
+    phase=X64_HISTORICAL_RC2_DISTINCT_HOST_SLOT_CHECK
     base_version="$(unzip -p "$upgrade_from_apk" assets/host-version.txt)"
     next_version="$(unzip -p "$apk" assets/host-version.txt)"
     [[ "$base_version" =~ ^[a-f0-9]{64}$ && "$next_version" =~ ^[a-f0-9]{64}$ && "$base_version" != "$next_version" ]]
