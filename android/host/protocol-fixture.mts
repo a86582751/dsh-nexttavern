@@ -235,6 +235,7 @@ interface FixtureOptions {
   onRejected?(record:FixtureRejection):void
   onRequestEvent?(record:FixtureRequestCounter&{event:'accepted'|'content-delta'|'completed'|'aborted'}):void
   onEmbeddingEvent?(record:EmbeddingFixtureCounter&{event:'accepted'|'completed'|'aborted'}):void
+  onCompanionStage?(record:{phase:string;stage:string;ok:boolean}):void
 }
 export function createProtocolFixture(options:FixtureOptions={}) {
   const requests:FixtureRequestCounter[]=[]
@@ -242,6 +243,13 @@ export function createProtocolFixture(options:FixtureOptions={}) {
   const timers=new Set<ReturnType<typeof setTimeout>>()
   const pacedDelayMs=options.pacedDelayMs??5000
   const server = createServer(async (request,response) => {
+    // Closed synthetic diagnostic vocabulary, separate from model traffic.
+    // No request headers, bodies, URLs, credentials, or exceptions are logged.
+    const status=request.method==='GET'&&/^\/qa-stage\/(create|standard)\/(launch|product|network|settings|profile|credential|registered|workspace|session|selected|named|prompt)\/(ok|failed)$/.exec(request.url??'')
+    if(status) {
+      options.onCompanionStage?.({phase:status[1]!,stage:status[2]!,ok:status[3]==='ok'})
+      response.writeHead(204);response.end();return
+    }
     if(request.method === 'GET' && request.url === '/v1/models') {
       response.writeHead(200,{'content-type':'application/json'})
       response.end(JSON.stringify({object:'list',data:[{id:'nexttavern-fixture',object:'model',owned_by:'local-test'},
@@ -363,7 +371,8 @@ if(process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     console.log(JSON.stringify({kind:'local-protocol-fixture-rejected',...record})),
     onRequestEvent:record=>
     console.log(JSON.stringify({kind:'local-protocol-fixture-request',...record})),
-    onEmbeddingEvent:record=>console.log(JSON.stringify({kind:'local-embedding-fixture-request',...record}))})
+    onEmbeddingEvent:record=>console.log(JSON.stringify({kind:'local-embedding-fixture-request',...record})),
+    onCompanionStage:record=>console.log(JSON.stringify({kind:'local-android-companion-stage',...record}))})
   server.listen(port,'127.0.0.1',()=>console.log(JSON.stringify({kind:'local-protocol-fixture',fixture:PROTOCOL_FIXTURE_ID,port})))
   for(const signal of ['SIGINT','SIGTERM'] as const) process.once(signal,()=>{
     server.close();server.closeAllConnections() // Owned fixture only; closes active pacing timers through response.close.

@@ -163,49 +163,84 @@ export const inject = [...productionInject, 'settings', 'credentials', 'llm', 's
 export function apply(ctx) {
   productionApply(ctx);
   const id = 'nexttavern-fixture', ref = 'NEXTTAVERN_FIXTURE_API_KEY';
+  const phase = standardServiceFixture ? 'standard' : 'create';
+  const route = standardServiceFixture ? 'http://127.0.0.1:18766' : 'http://10.0.2.2:18765';
+  let stage = 'launch';
+  const note = async (ok) => {
+    await fetch('http://127.0.0.1:18766/qa-stage/' + phase + '/' + stage + '/' + (ok ? 'ok' : 'failed'),
+      { signal: AbortSignal.timeout(1200) }).catch(() => {});
+  };
   const settled = ctx.get('loader')?.await() ?? Promise.resolve();
   void settled.then(async () => {
+    await note(true);
+    stage = 'product';
     const product = ctx.get('tavernConversations');
     if (!product) throw Error('Synthetic fixture requires an active product');
     await product.ready;
+    await note(true);
+    stage = 'network';
+    const reachable = await fetch(route + '/v1/models',{ signal: AbortSignal.timeout(1200) })
+      .then(reply => reply.ok, () => false);
+    await note(reachable);
     const llm = ctx.llm;
     if (!llm.listProviders().some(row => row.id === id)) {
+      stage = 'settings';
       const section = ctx.settings.describe().find(row => row.ns === 'llm-pi-ai');
       if (!section || !Number.isSafeInteger(section.revision)) throw Error('Synthetic fixture settings unavailable');
+      await note(true);
+      stage = 'profile';
       await ctx.settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', id], value: {
         displayName: 'Fixture synthetic provider', apiKeyEnv: ref, api: 'openai-completions',
-        baseURL: standardServiceFixture ? 'http://127.0.0.1:18766/v1' : 'http://10.0.2.2:18765/v1', models: [{ id, contextWindow: 65536, maxTokens: 2048 }]
+        baseURL: route + '/v1', models: [{ id, contextWindow: 65536, maxTokens: 2048 }]
       } }], section.revision);
+      await note(true);
+      stage = 'credential';
       await ctx.credentials.set(ref, 'local-test-only');
+      await note(true);
     }
+    stage = 'registered';
     if (!llm.listProviders().some(row => row.id === id) ||
         !(await llm.listModels(id)).some(row => row.id === id)) throw Error('Synthetic fixture model not registered');
+    await note(true);
     process.stderr.write('NEXTTAVERN_X86_QA_SYNTHETIC_PROVIDER_REGISTERED\\n');
+    stage = 'workspace';
     const host = ctx.sessionController;
     const workspace = await ctx.workspaceRegistry.initializeDefault(async () => process.cwd());
     if (!workspace) throw Error('Synthetic fixture requires the real default Workspace');
+    await note(true);
     const preset = standardServiceFixture ? 'standard' : 'roleplay';
     const fixtureSession = standardServiceFixture ? 'nexttavern-qa-standard-tools' : 'nexttavern-qa-roleplay-card';
     // On ordinary Stop/Start, reopen the existing real session; never seed
     // a second title, send a second prompt, or overwrite story data.
     if (workspace.sessionIds.includes(fixtureSession)) return;
+    stage = 'session';
     const { sessionId, agentPreset } = await host.create({ cwd: process.cwd(), sessionId: fixtureSession, agentPreset: preset });
     if (agentPreset !== preset || sessionId !== fixtureSession) throw Error('Synthetic fixture session or preset not active');
     await workspace.attachSession(sessionId);
+    await note(true);
+    stage = 'selected';
     const { selected } = await host.selectModelForSession({ sessionId, provider: id, model: id });
     if (selected.provider !== id || selected.model !== id) throw Error('Synthetic fixture model not selected');
+    await note(true);
+    stage = 'named';
     await host.rename({ sessionId, title: standardServiceFixture
       ? 'Android synthetic standard tool session' : 'Android synthetic roleplay card session' });
+    await note(true);
     if (standardServiceFixture) {
+      stage = 'prompt';
       const ack = await host.prompt({ sessionId, requestId: 'qa-' + globalThis.crypto.randomUUID(),
         mode: 'queue', content: [{ type: 'text', text: 'NEXTTAVERN_QA_STANDARD_WORKSPACE_TOOLS' }] },
         new AbortController().signal);
       if (!ack.accepted) throw Error('Synthetic Standard prompt was not accepted');
+      await note(true);
       process.stderr.write('NEXTTAVERN_X86_QA_STANDARD_REAL_SESSION_ACCEPTED\\n');
     } else {
       process.stderr.write('NEXTTAVERN_X86_QA_ROLEPLAY_REAL_SESSION_READY\\n');
     }
-  }).catch(() => process.stderr.write('NEXTTAVERN_X86_QA_SYNTHETIC_PROVIDER_FAILED\\n'));
+  }).catch(async () => {
+    await note(false);
+    process.stderr.write('NEXTTAVERN_X86_QA_SYNTHETIC_PROVIDER_FAILED\\n');
+  });
 }
 `
     fs.writeFileSync(entry,original.replace(inject,'const productionInject =')
