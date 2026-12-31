@@ -60,7 +60,7 @@ val verifyBundledNode by tasks.registering {
         check(ca.isFile) { "BLOCKED: prepare the existing locked Termux CA input with prepare-runtime.mts" }
         val digest = MessageDigest.getInstance("SHA-256").digest(ca.readBytes())
             .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        check(digest == "796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe") {
+        check(digest == "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12") {
             "BLOCKED: probe CA differs from the locked certificate set used by mobile"
         }
     }
