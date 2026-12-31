@@ -851,15 +851,18 @@ async function showSidebar():Promise<void> {
   const opened=()=>visibleNamed(collapse).length===1;
   const opener=()=>visibleNamed(names,node=>button(node)&&inWebView(node));
   await readySnapshot();
-  if(opened())return;
-  await until(()=>opened()||opener().length===1,30,'SIDEBAR_OPEN_CONTROL_NOT_UNIQUE');
+  // A freshly configured RC3 profile can mount Preview Notice after the
+  // first visible home snapshot. Wait for its real scoped controls (including
+  // the existing bounded scroll/dismissal) before accessing the sidebar.
+  if(opened()&&!onboarding())return;
+  await until(()=>!onboarding()&&(opened()||opener().length===1),120,'SIDEBAR_OPEN_CONTROL_NOT_UNIQUE');
   if(opened())return;
   // The workspace chooser may close on a different React render than the
   // underlying button reappears. Use an exact, unique semantic AX click,
   // not pre-transition coordinates. A second action is allowed only after
   // observing the sidebar still closed and the same explicit action exposed.
   controlAction(opener()[0],'click-control');
-  try {await until(opened,30,'SIDEBAR_DID_NOT_OPEN')}
+  try {await until(()=>!onboarding()&&opened(),60,'SIDEBAR_DID_NOT_OPEN')}
   catch(error) {
     if(!(error instanceof UiFailure)||error.code!=='SIDEBAR_DID_NOT_OPEN')throw error;
     await readySnapshot();
@@ -870,7 +873,7 @@ async function showSidebar():Promise<void> {
         &&inWebView(node)&&visibleBounds(node)), 'SIDEBAR_RETRY_NOT_SAFE');
     emit('observed',{interaction:'sidebar-open-retry',stillClosed:true,uniqueExplicitAction:true});
     controlAction(open[0],'click-control');
-    await until(opened,30,'SIDEBAR_DID_NOT_OPEN_AFTER_RETRY');
+    await until(()=>!onboarding()&&opened(),60,'SIDEBAR_DID_NOT_OPEN_AFTER_RETRY');
   }
 }
 async function hideSidebar():Promise<void> {
@@ -1655,8 +1658,45 @@ async function pickStandardFixtureModel():Promise<void> {
   const fixtureRows=()=>menuRowsMatching(name=>name===fixtureId);
   const searchLabels=['搜索模型…','Search models…'];
   const drillRows=()=>menuRowsMatching(name=>/^(?:模型|Model)(?:\s|$)/.test(name));
-  await until(()=>fixtureRows().length>0||has(searchLabels)||drillRows().length===1,60,'STANDARD_MODEL_PICKER_MISSING');
-  if(fixtureRows().length===0&&!has(searchLabels))tapNode(drillRows()[0]);
+  const menuNames=['模型与思考等级','Model and reasoning effort'];
+  const popup=()=>current.filter(node=>node.package===pkg&&inWebView(node)&&named(node,menuNames));
+  const popupFixture=()=>{
+    const owners=popup();requireUi(owners.length<=1,'STANDARD_MODEL_MENU_AMBIGUOUS');
+    return owners.length===1?current.filter(node=>node.package===pkg&&node.enabled!=='false'
+      &&named(node,[fixtureId])&&ancestors(node).includes(owners[0])):[];
+  };
+  const keyboardFixture=()=>popupFixture().some(node=>[node,...ancestors(node)]
+    .some(item=>item!==popup()[0]&&item.focused==='true'&&ancestors(item).includes(popup()[0])));
+  // RC3's portaled menu can be below the WebView's visible viewport while its
+  // exact AX rows remain exposed. ModelSelect.show() focuses the trigger;
+  // ArrowDown moves to the next actual menu item, and Enter activates it.
+  // Require an observed focused item containing the exact fixture ID before
+  // Enter, and require the final trigger readback, never focus alone.
+  await until(()=>fixtureRows().length>0||has(searchLabels)||drillRows().length===1
+    ||popupFixture().length===1,60,'STANDARD_MODEL_PICKER_MISSING');
+  if(fixtureRows().length===0&&!has(searchLabels)&&drillRows().length===0
+    &&popupFixture().length===1) {
+    emit('observed',{interaction:'standard-model-keyboard-clipped-menu',exactFixtureExposed:true});
+    for(let activation=0;activation<2;activation++) {
+      if(!keyboardFixture()) {
+        for(let step=0;step<5&&!keyboardFixture();step++) {
+          requireUi(popupFixture().length===1,'STANDARD_KEYBOARD_FIXTURE_NOT_UNIQUE');
+          command('shell','input','keyevent','KEYCODE_DPAD_DOWN');await readySnapshot();
+        }
+      }
+      requireUi(keyboardFixture(),'STANDARD_KEYBOARD_FIXTURE_FOCUS_NOT_OBSERVED');
+      command('shell','input','keyevent','KEYCODE_ENTER');
+      await until(()=>hasFixture()||popupFixture().length===1||has(searchLabels),
+        45,'STANDARD_KEYBOARD_SELECTION_NOT_SETTLED');
+      if(hasFixture())break;
+      if(has(searchLabels))break;
+      // Root-pane Enter may drill to the list; only a fresh exact focused
+      // witness can authorize the second Enter there.
+    }
+    if(hasFixture()) {emit('observed',{interaction:'standard-model-keyboard-selection',exactTriggerReadback:true});return}
+  }
+
+  if(fixtureRows().length===0&&!has(searchLabels)) {requireUi(drillRows().length===1,'STANDARD_MODEL_DRILL_NOT_VISIBLE');tapNode(drillRows()[0]);}
   await until(()=>fixtureRows().length>0||has(searchLabels),60,'STANDARD_MODEL_OPTIONS_MISSING');
   if(fixtureRows().length===0)await replace(searchLabels,fixtureId);
   await until(()=>{const rows=fixtureRows();requireUi(rows.length<=1,'STANDARD_FIXTURE_MODEL_AMBIGUOUS');return rows.length===1},
