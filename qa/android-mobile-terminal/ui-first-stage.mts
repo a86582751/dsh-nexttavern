@@ -627,6 +627,44 @@ async function dismissIme():Promise<void> {
   }
 }
 
+// RC3 renders both a stock DeepSeek model editor and the custom provider
+// card in the same Settings scroll body. The custom card's fixed source order
+// is Provider ID → ModelListEditor(Add model) → Create provider. Use that
+// unique exact interval even when Chromium flattens the card's containers.
+async function pressCustomAddModel():Promise<void> {
+  const names=['添加模型','Add model'];
+  for(let attempt=0;attempt<5;attempt++) {
+    await dismissIme();await readySnapshot();
+    if(imeWindow.visible)continue;
+    const dialogs=current.filter(node=>node.package===pkg&&node.class==='android.app.Dialog'
+      &&named(node,['设置','Settings'])&&inWebView(node)&&visibleBounds(node));
+    requireUi(dialogs.length===1,'CUSTOM_PROVIDER_SETTINGS_DIALOG_NOT_UNIQUE');
+    const owner=dialogs[0],inside=(node:Node)=>node.package===pkg&&ancestors(node).includes(owner);
+    const route=current.filter(node=>inside(node)&&node.class==='android.widget.TextView'&&named(node,['Provider ID']));
+    const create=current.filter(node=>inside(node)&&button(node)&&named(node,['创建提供商','Create provider']));
+    requireUi(route.length<=1&&create.length<=1,'CUSTOM_PROVIDER_CARD_BOUNDARY_AMBIGUOUS');
+    const choices=current.filter(node=>inside(node)&&button(node)&&node.enabled!=='false'&&named(node,names));
+    const custom=route.length===1&&create.length===1?choices.filter(node=>
+      current.indexOf(node)>current.indexOf(route[0])&&current.indexOf(node)<current.indexOf(create[0])):[];
+    requireUi(custom.length<=1,'CUSTOM_PROVIDER_ADD_MODEL_AMBIGUOUS');
+    if(custom.length===1&&visibleBounds(custom[0])) {
+      emit('observed',{interaction:'custom-provider-add-model',exactFormBoundaries:true,
+        matchedCustomRows:1,totalAddModelRows:choices.length});
+      tapNode(custom[0]);return;
+    }
+    // Scroll only the actual Settings body. Offscreen stock and custom
+    // actions share semantic labels, so a global show-control is unsafe.
+    requireUi(route.length===1&&create.length===1,'CUSTOM_PROVIDER_CARD_BOUNDARY_NOT_FOUND');
+    const box=visibleBounds(owner)!,raw=custom[0]?.bounds?.match(/-?\d+/g)?.map(Number);
+    const reverse=raw?.length===4&&raw[3]<=box[1];
+    const top=box[1]+Math.round((box[3]-box[1])*.37),bottom=box[3]-24;
+    requireUi(bottom-top>=75,'CUSTOM_PROVIDER_SETTINGS_SCROLL_REGION_TOO_SMALL');
+    const x=Math.round((box[0]+box[2])/2);
+    command('shell','input','swipe',String(x),String(reverse?top:bottom),String(x),String(reverse?bottom:top),'460');
+  }
+  throw new UiFailure('CUSTOM_PROVIDER_ADD_MODEL_NOT_VISIBLE');
+}
+
 /** Entry condition: the preceding actual first-stage has exposed Add provider.
  * Fresh synthetic installation only: no overwrite of a previously saved route. */
 async function configureFixtureProvider():Promise<void> {
@@ -651,7 +689,8 @@ async function configureFixtureProvider():Promise<void> {
   await press(['OpenAI Chat Completions'],protocolOption);
   providerKeyInputStarted=true;
   await replace(['API 密钥','API key','API 密钥 输入 API 密钥','API key Enter your API key'],'local-test-only',['API 密钥','API key']);
-  await press(['添加模型','Add model']);
+  if(upgradeApk)await press(['添加模型','Add model']);
+  else await pressCustomAddModel();
   await replace([...fixtureModelNames,'模型 ID 1 模型 ID','Model ID 1 Model ID'],fixtureId);
   const contextLabel=['上下文窗口','Context window'], outputLabel=['最大输出 token 数','Max output tokens'];
   // The pinned rc.5 custom ModelListEditor uses numeric 1M / 128K
