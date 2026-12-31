@@ -141,9 +141,58 @@ mark('STOPPED_HOST_EXACT_FORK_AUDIT_COMPLETE')
 run(process.execPath,[cli,'activate','--request',requestFile,'--audit',audit])
 mark('STOPPED_HOST_EXACT_FORK_ACTIVATION_COMPLETE')
 const ca=path.join(repo,'android/artifacts/runtime-inputs'+(abi==='x64'?'-x64':'')+'/extracted/ca-certificates/data/data/com.termux/files/usr/etc/tls/cert.pem')
-const {packHost}=await import(pathToFileURL(path.join(repo,'android/tools/pack-host.mjs')).href)
+const {packHost,prepareHostTree,archiveHostTree}=await import(pathToFileURL(path.join(repo,'android/tools/pack-host.mjs')).href)
 const output=path.join(work,'packed-host')
-await packHost({harnessRoot:harness,productRoot:product,out:output,abi,caBundle:ca})
+const packOptions={harnessRoot:harness,productRoot:product,out:output,abi,caBundle:ca} as const
+const fixtureSeed=abi==='x64'&&process.env.NEXTTAVERN_UI_PHASE==='create'
+  &&!process.env.NEXTTAVERN_UPGRADE_FROM_VERSION_CODE
+if(fixtureSeed) {
+  const stage=fs.mkdtempSync(path.join(work,'create-qa-host-'))
+  try {
+    const receipt=await prepareHostTree(packOptions,stage)
+    const entry=path.join(stage,'android-host.mjs')
+    const original=fs.readFileSync(entry,'utf8')
+    const inject='export const inject =', apply='export function apply(ctx) {'
+    if(original.split(inject).length!==2||original.split(apply).length!==2)
+      throw Error('Unexpected pinned Android Host entry for synthetic QA')
+    const wrapper=`
+export const inject = [...productionInject, 'settings', 'credentials', 'llm'];
+export function apply(ctx) {
+  productionApply(ctx);
+  const id = 'nexttavern-fixture', ref = 'NEXTTAVERN_FIXTURE_API_KEY';
+  const settled = ctx.get('loader')?.await() ?? Promise.resolve();
+  void settled.then(async () => {
+    const product = ctx.get('tavernConversations');
+    if (!product) throw Error('Synthetic fixture requires an active product');
+    await product.ready;
+    const llm = ctx.llm;
+    if (!llm.listProviders().some(row => row.id === id)) {
+      const section = ctx.settings.describe().find(row => row.ns === 'llm-pi-ai');
+      if (!section || !Number.isSafeInteger(section.revision)) throw Error('Synthetic fixture settings unavailable');
+      await ctx.settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', id], value: {
+        displayName: 'Fixture synthetic provider', apiKeyEnv: ref, api: 'openai-completions',
+        baseURL: 'http://10.0.2.2:18765/v1', models: [{ id, contextWindow: 65536, maxTokens: 2048 }]
+      } }], section.revision);
+      await ctx.credentials.set(ref, 'local-test-only');
+    }
+    if (!llm.listProviders().some(row => row.id === id) ||
+        !(await llm.listModels(id)).some(row => row.id === id)) throw Error('Synthetic fixture model not registered');
+    process.stderr.write('NEXTTAVERN_X86_CREATE_QA_SYNTHETIC_PROVIDER_REGISTERED\\n');
+  }).catch(() => process.stderr.write('NEXTTAVERN_X86_CREATE_QA_SYNTHETIC_PROVIDER_FAILED\\n'));
+}
+`
+    fs.writeFileSync(entry,original.replace(inject,'const productionInject =')
+      .replace(apply,'function productionApply(ctx) {')+wrapper)
+    await archiveHostTree(stage,output,receipt)
+    mark('KVM_CREATE_QA_SYNTHETIC_PROVIDER_COMPANION_PRESENT_NOT_FOR_RELEASE')
+  } finally {fs.rmSync(stage,{recursive:true,force:true})}
+} else {
+  await packHost(packOptions)
+  const launch=execFileSync('unzip',['-p',path.join(output,'host.zip'),'android-host.mjs'],{encoding:'utf8'})
+  if(launch.includes('NEXTTAVERN_X86_CREATE_QA_SYNTHETIC_PROVIDER_'))
+    throw Error('Unexpected synthetic QA provider companion in a standard Android build')
+  mark('SYNTHETIC_PROVIDER_COMPANION_ABSENT')
+}
 const assets=path.join(repo,'android/mobile/src/main/assets')
 fs.mkdirSync(assets,{recursive:true})
 // Serialize asset publication with packaging. Missing version blocks Gradle if

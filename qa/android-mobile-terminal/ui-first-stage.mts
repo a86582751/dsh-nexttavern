@@ -24,7 +24,7 @@ const emit=(status:string,extra:Record<string,unknown>={})=>console.log(JSON.str
 function requireUi(value:unknown,code:string):asserts value {if(!value)throw new UiFailure(code)}
 requireUi(adb && /^emulator-\d+$/.test(serial ?? '') && /^app\.nexttavern\.android(?:\.x86diagnostic)?(?:\.debug)?$/.test(pkg ?? ''),'EMULATOR_APP_ARGUMENTS_REQUIRED');
 requireUi(Object.keys(args).every(key=>['--adb','--serial','--package','--phase','--work-dir','--fixture-events',
-  '--upgrade-apk','--upgrade-from-version-code','--verify-standard-tools'].includes(key)),'UNKNOWN_ARGUMENT');
+  '--upgrade-apk','--upgrade-from-version-code','--verify-standard-tools','--qa-create-provider-seed'].includes(key)),'UNKNOWN_ARGUMENT');
 // Independent fresh UI scenarios share setup, not each other's pass/fail gates.
 const memoryOnly=args['--phase']==='memory', standardOnly=args['--phase']==='standard';
 if(!memoryOnly&&!standardOnly&&args['--phase']!=='create') {emit('blocked',{code:'UNKNOWN_UI_PHASE',noDeviceActions:true});process.exit(2)}
@@ -33,6 +33,10 @@ const upgradeApk=args['--upgrade-apk'], upgradeFrom=args['--upgrade-from-version
 requireUi((upgradeApk===undefined&&upgradeFrom===undefined)
   ||(memoryOnly&&pkg==='app.nexttavern.android.x86diagnostic'&&upgradeApk?.startsWith('/')
     &&/^[1-9][0-9]{0,8}$/.test(upgradeFrom??'')), 'X86_MEMORY_UPGRADE_FIXTURE_ARGUMENTS_REQUIRED');
+const seededCreate=args['--qa-create-provider-seed']==='true';
+requireUi(args['--qa-create-provider-seed']===undefined
+  ||(seededCreate&&args['--phase']==='create'&&pkg==='app.nexttavern.android.x86diagnostic'&&!upgradeApk),
+  'SYNTHETIC_PROVIDER_COMPANION_SCOPE_REQUIRED');
 const verifyStandardTools=args['--verify-standard-tools']==='true';
 requireUi((!standardOnly||pkg==='app.nexttavern.android.x86diagnostic')
   &&(args['--verify-standard-tools']===undefined
@@ -912,9 +916,9 @@ function newSessionTarget():Node {
 /** Entry: saved provider directory in Host Settings. Fresh profile's ordinary
  * default Workspace and roleplay preset must be supplied by the actual product.
  * There is no Coding Tools preference or QA-only session creation workaround. */
-async function prepareRoleplaySessionAndCardPage(openCardPage=true):Promise<void> {
+async function prepareRoleplaySessionAndCardPage(openCardPage=true,settingsOpen=true):Promise<void> {
   stage='ordinary-default-workspace-session';
-  await closeWebDialog();
+  if(settingsOpen)await closeWebDialog();
   await showSidebar();
   await readySnapshot();tapNode(newSessionTarget());
   await hideSidebar();
@@ -1101,8 +1105,10 @@ async function backgroundStopStartAndRecover():Promise<void> {
     fixtureCorePlayable:true,liveModel:false,fullG0:false,arm64Qualified:false});
 }
 async function runContiguousCreate(workDir:string):Promise<void> {
-  await configureFixtureProvider();
-  await prepareRoleplaySessionAndCardPage();
+  if(!seededCreate)await configureFixtureProvider();
+  // Companion mode skips only QA provider typing. The actual UI still
+  // selects the exact registered provider/model before every business gate.
+  await prepareRoleplaySessionAndCardPage(true,!seededCreate);
   await selectSyntheticCard(workDir);
   await submitSelectedCard();
   await chooseOpeningAndChat();
@@ -1725,6 +1731,7 @@ try {
   await until(()=>{if(onboarding())return false;return has(webChrome)},180,'WEBVIEW_APP_CONTROLS_NOT_EXPOSED');
   emit('passed');labels();
   if(!upgradeApk)captureApprovedScreenshot('native-status');
+  if(!seededCreate) {
   stage='open-host-settings';
   let sidebarRequested=false,accountRequested=false,settingsRequested=false,modelsRequested=false;
   const settingsDialog=(node:Node)=>node.package===pkg&&node.class==='android.app.Dialog'
@@ -1796,6 +1803,10 @@ try {
   emit('passed',{scope:'models-add-provider-visible',scrolled:modelsScrolled});
   stage='host-models-page';
   labels();
+  } else {
+    stage='x86-create-synthetic-provider-companion';
+    emit('observed',{officialSettingsService:true,actualPickerStillRequired:true,productionPackage:false});
+  }
   if(standardOnly) {
     await configureFixtureProvider();
     await closeWebDialog();

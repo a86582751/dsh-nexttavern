@@ -9,6 +9,7 @@ mkdir -p "$work"
 phase=INITIALIZE
 fixture_pid=
 mode="${1:-}"
+export NEXTTAVERN_UI_PHASE="${NEXTTAVERN_UI_PHASE:-create}"
 cleanup() {
   local result=$?
   trap - EXIT
@@ -234,6 +235,10 @@ ui_phase="${NEXTTAVERN_UI_PHASE:-create}"
 [[ "$ui_phase" == create || "$ui_phase" == memory || "$ui_phase" == standard ]] || { echo 'UNKNOWN_UI_PHASE'; exit 2; }
 first_apk="$apk"
 upgrade_args=()
+if [[ "$ui_phase" == create ]]; then
+  [[ -z "$upgrade_from_code" ]]
+  upgrade_args+=(--qa-create-provider-seed true)
+fi
 if [[ -n "$upgrade_from_code" ]]; then
   [[ "$ui_phase" == memory && -f "$upgrade_from_apk" ]]
   first_apk="$upgrade_from_apk"
