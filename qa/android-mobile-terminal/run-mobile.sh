@@ -235,9 +235,9 @@ ui_phase="${NEXTTAVERN_UI_PHASE:-create}"
 [[ "$ui_phase" == create || "$ui_phase" == memory || "$ui_phase" == standard ]] || { echo 'UNKNOWN_UI_PHASE'; exit 2; }
 first_apk="$apk"
 upgrade_args=()
-if [[ "$ui_phase" == create ]]; then
+if [[ "$ui_phase" == create || "$ui_phase" == standard ]]; then
   [[ -z "$upgrade_from_code" ]]
-  upgrade_args+=(--qa-create-provider-seed true)
+  upgrade_args+=(--qa-provider-seed true)
 fi
 if [[ -n "$upgrade_from_code" ]]; then
   [[ "$ui_phase" == memory && -f "$upgrade_from_apk" ]]
@@ -262,12 +262,17 @@ if "$adb" -s "$serial" install --no-incremental "$first_apk" > "$work/install.lo
       await new Promise(resolve=>setTimeout(resolve,250));
     }
     process.exit(1)' &&
-    "$adb" -s "$serial" shell '{ printf "GET /v1/models HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n"; sleep 1; } | toybox nc -w 5 10.0.2.2 18765 | head -n 1' > "$work/fixture-alias-status.log" &&
-    grep -q '^HTTP/1.1 200' "$work/fixture-alias-status.log" &&
+    { [[ "$ui_phase" == standard ]] ||
+      { "$adb" -s "$serial" shell '{ printf "GET /v1/models HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n"; sleep 1; } | toybox nc -w 5 10.0.2.2 18765 | head -n 1' > "$work/fixture-alias-status.log" &&
+        grep -q '^HTTP/1.1 200' "$work/fixture-alias-status.log"; }; } &&
     "$adb" -s "$serial" reverse tcp:18766 tcp:18765 &&
     "$adb" -s "$serial" shell '{ printf "GET /v1/models HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n"; sleep 1; } | toybox nc -w 5 127.0.0.1 18766 | head -n 1' > "$work/fixture-memory-loopback-status.log" &&
     grep -q '^HTTP/1.1 200' "$work/fixture-memory-loopback-status.log"; then
-    printf 'EMULATOR_HOST_ALIAS_AND_MEMORY_LOOPBACK_FIXTURE_HTTP_200_NOT_APP_UID_EVIDENCE\n'
+    if [[ "$ui_phase" == standard ]]; then
+      printf 'EMULATOR_STANDARD_LOOPBACK_FIXTURE_HTTP_200_NOT_APP_UID_EVIDENCE\n'
+    else
+      printf 'EMULATOR_HOST_ALIAS_AND_MEMORY_LOOPBACK_FIXTURE_HTTP_200_NOT_APP_UID_EVIDENCE\n'
+    fi
     phase=REAL_MAIN_ACTIVITY_SYNTHETIC_FLOW
     node "$repo/qa/android-mobile-terminal/ui-first-stage.mts" --adb "$adb" --serial "$serial" \
       --package app.nexttavern.android.x86diagnostic --phase "$ui_phase" --work-dir "$work/ui" --fixture-events "$work/protocol-fixture.log" \

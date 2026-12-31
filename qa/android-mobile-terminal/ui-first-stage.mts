@@ -24,7 +24,7 @@ const emit=(status:string,extra:Record<string,unknown>={})=>console.log(JSON.str
 function requireUi(value:unknown,code:string):asserts value {if(!value)throw new UiFailure(code)}
 requireUi(adb && /^emulator-\d+$/.test(serial ?? '') && /^app\.nexttavern\.android(?:\.x86diagnostic)?(?:\.debug)?$/.test(pkg ?? ''),'EMULATOR_APP_ARGUMENTS_REQUIRED');
 requireUi(Object.keys(args).every(key=>['--adb','--serial','--package','--phase','--work-dir','--fixture-events',
-  '--upgrade-apk','--upgrade-from-version-code','--verify-standard-tools','--qa-create-provider-seed'].includes(key)),'UNKNOWN_ARGUMENT');
+  '--upgrade-apk','--upgrade-from-version-code','--verify-standard-tools','--qa-provider-seed'].includes(key)),'UNKNOWN_ARGUMENT');
 // Independent fresh UI scenarios share setup, not each other's pass/fail gates.
 const memoryOnly=args['--phase']==='memory', standardOnly=args['--phase']==='standard';
 if(!memoryOnly&&!standardOnly&&args['--phase']!=='create') {emit('blocked',{code:'UNKNOWN_UI_PHASE',noDeviceActions:true});process.exit(2)}
@@ -33,9 +33,10 @@ const upgradeApk=args['--upgrade-apk'], upgradeFrom=args['--upgrade-from-version
 requireUi((upgradeApk===undefined&&upgradeFrom===undefined)
   ||(memoryOnly&&pkg==='app.nexttavern.android.x86diagnostic'&&upgradeApk?.startsWith('/')
     &&/^[1-9][0-9]{0,8}$/.test(upgradeFrom??'')), 'X86_MEMORY_UPGRADE_FIXTURE_ARGUMENTS_REQUIRED');
-const seededCreate=args['--qa-create-provider-seed']==='true';
-requireUi(args['--qa-create-provider-seed']===undefined
-  ||(seededCreate&&args['--phase']==='create'&&pkg==='app.nexttavern.android.x86diagnostic'&&!upgradeApk),
+const seededProvider=args['--qa-provider-seed']==='true';
+const seededCreate=seededProvider&&args['--phase']==='create', seededStandard=seededProvider&&standardOnly;
+requireUi(args['--qa-provider-seed']===undefined
+  ||((seededCreate||seededStandard)&&pkg==='app.nexttavern.android.x86diagnostic'&&!upgradeApk),
   'SYNTHETIC_PROVIDER_COMPANION_SCOPE_REQUIRED');
 const verifyStandardTools=args['--verify-standard-tools']==='true';
 requireUi((!standardOnly||pkg==='app.nexttavern.android.x86diagnostic')
@@ -1730,6 +1731,40 @@ function useTallFixtureViewport():void {
   emit('observed',{interaction:'qa-tall-phone-viewport',width:480,height:1067,standardCompactLayoutVerified:false});
 }
 
+function hasStandardFixtureReceipts(baseline:number):boolean {
+  const modes=['workspace-write','workspace-search','workspace-complete'];
+  const calls=[1,1,0];
+  const text=readFileSync(fixtureEvents,'utf8');
+  const rows=text.slice(0,text.lastIndexOf('\n')+1).split('\n').flatMap(line=>{
+    if(!line.startsWith('{'))return [];
+    const row=JSON.parse(line);
+    return row.kind==='local-protocol-fixture-request'&&row.fixture===PROTOCOL_FIXTURE_ID
+      &&row.event==='completed'&&Number.isSafeInteger(row.request)
+      &&row.request>baseline&&modes.includes(row.mode)?[row]:[];
+  }).sort((a,b)=>a.request-b.request);
+  return rows.length===modes.length&&rows.every((row,index)=>row.mode===modes[index]
+    &&row.completed===true&&row.aborted===false&&row.toolcallCount===calls[index]);
+}
+function checkStandardToolReceipts(baseline:number):boolean {
+  requireUi(!current.some(node=>node.package===pkg&&node.text?.startsWith('This turn failed')),
+    'STANDARD_TOOL_FIXTURE_TURN_FAILED');
+  return leafTexts(WORKSPACE_TOOLS_REPLY).length===1&&visibleNamed(['停止生成','Stop generating']).length===0
+    &&hasStandardFixtureReceipts(baseline);
+}
+/** Seeded x86 diagnostic uses the same actual Session controller and model
+ * fixture, then reads its durable real conversation through ordinary WebView. */
+async function verifySeededStandardService():Promise<void> {
+  stage='standard-tools-official-service-fixture';
+  await until(()=>hasStandardFixtureReceipts(0),150,'STANDARD_SERVICE_REAL_TOOL_RECEIPTS_NOT_OBSERVED');
+  stableTitle='Android synthetic standard tool session';
+  await reopenNamedConversation();
+  await until(()=>leafTexts(WORKSPACE_TOOLS_PROMPT).length===1&&checkStandardToolReceipts(0),
+    120,'STANDARD_SERVICE_PERSISTED_TOOL_FLOW_NOT_OBSERVED_IN_WEBVIEW');
+  emit('passed',{scope:'standard-x86-official-session-service-and-real-webview-readback',standardPreset:true,
+    writeResultVerified:true,workspaceSearchResultVerified:true,replyRendered:true,
+    setup:'x86-official-services',liveModel:false,arm64Qualified:false});
+}
+
 /** Run alone or after the memory and install gates. The fixture's final reply
  * requires actual tool result receipts, not merely advertised tool schemas. */
 async function runStandardToolsFixture():Promise<void> {
@@ -1761,23 +1796,8 @@ async function runStandardToolsFixture():Promise<void> {
   requireUi(leafTexts(prompt).length===0&&leafTexts(reply).length===0,'STANDARD_TOOL_FIXTURE_NOT_FRESH');
   const baseline=maxFixtureRequest(fixtureEvents);
   await sendOnePacedPrompt(prompt);
-  const workspaceModes=['workspace-write','workspace-search','workspace-complete'];
-  const expectedCalls=[1,1,0];
-  await until(()=>{
-    requireUi(!current.some(node=>node.package===pkg&&node.text?.startsWith('This turn failed')),
-      'STANDARD_TOOL_FIXTURE_TURN_FAILED');
-    if(leafTexts(reply).length!==1||visibleNamed(['停止生成','Stop generating']).length!==0)return false;
-    const text=readFileSync(fixtureEvents,'utf8');
-    const records=text.slice(0,text.lastIndexOf('\n')+1).split('\n').flatMap(line=>{
-      if(!line.startsWith('{'))return [];
-      const row=JSON.parse(line);
-      return row.kind==='local-protocol-fixture-request'&&row.fixture===PROTOCOL_FIXTURE_ID
-        &&row.event==='completed'&&Number.isSafeInteger(row.request)
-        &&row.request>baseline&&workspaceModes.includes(row.mode)?[row]:[];
-    }).sort((a,b)=>a.request-b.request);
-    return records.length===workspaceModes.length&&records.every((row,index)=>row.mode===workspaceModes[index]
-      &&row.completed===true&&row.aborted===false&&row.toolcallCount===expectedCalls[index]);
-  },165,'STANDARD_TOOL_DISPATCH_RECEIPTS_OR_UI_REPLY_NOT_OBSERVED');
+  await until(()=>checkStandardToolReceipts(baseline),
+    165,'STANDARD_TOOL_DISPATCH_RECEIPTS_OR_UI_REPLY_NOT_OBSERVED');
   emit('passed',{scope:'standard-workspace-tool-dispatch-synthetic-x86',standardPreset:true,
     writeResultVerified:true,workspaceSearchResultVerified:true,replyRendered:true,liveModel:false,arm64Qualified:false});
 }
@@ -1799,7 +1819,7 @@ try {
   await until(()=>{if(onboarding())return false;return has(webChrome)},180,'WEBVIEW_APP_CONTROLS_NOT_EXPOSED');
   emit('passed');labels();
   if(!upgradeApk)captureApprovedScreenshot('native-status');
-  if(!seededCreate) {
+  if(!seededProvider) {
   stage='open-host-settings';
   let sidebarRequested=false,accountRequested=false,settingsRequested=false,modelsRequested=false;
   const settingsDialog=(node:Node)=>node.package===pkg&&node.class==='android.app.Dialog'
@@ -1872,13 +1892,16 @@ try {
   stage='host-models-page';
   labels();
   } else {
-    stage='x86-create-synthetic-provider-companion';
-    emit('observed',{officialSettingsService:true,actualPickerStillRequired:true,productionPackage:false});
+    stage='x86-synthetic-provider-companion';
+    emit('observed',{officialSettingsService:true,actualPickerStillRequired:seededCreate,productionPackage:false});
   }
   if(standardOnly) {
-    await configureFixtureProvider();
-    await closeWebDialog();
-    await runStandardToolsFixture();
+    if(seededStandard)await verifySeededStandardService();
+    else {
+      await configureFixtureProvider();
+      await closeWebDialog();
+      await runStandardToolsFixture();
+    }
   } else if(memoryOnly) {
     await runIndependentMemory();
     emit('passed',{scope:'independent-online-memory-ui',memoryQualified:true,liveModel:false,

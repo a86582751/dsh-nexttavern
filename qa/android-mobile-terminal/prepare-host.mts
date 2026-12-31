@@ -144,8 +144,10 @@ const ca=path.join(repo,'android/artifacts/runtime-inputs'+(abi==='x64'?'-x64':'
 const {packHost,prepareHostTree,archiveHostTree}=await import(pathToFileURL(path.join(repo,'android/tools/pack-host.mjs')).href)
 const output=path.join(work,'packed-host')
 const packOptions={harnessRoot:harness,productRoot:product,out:output,abi,caBundle:ca} as const
-const fixtureSeed=abi==='x64'&&process.env.NEXTTAVERN_UI_PHASE==='create'
+const fixturePhase=process.env.NEXTTAVERN_UI_PHASE
+const fixtureSeed=abi==='x64'&&(fixturePhase==='create'||fixturePhase==='standard')
   &&!process.env.NEXTTAVERN_UPGRADE_FROM_VERSION_CODE
+const standardServiceFixture=fixturePhase==='standard'
 if(fixtureSeed) {
   const stage=fs.mkdtempSync(path.join(work,'create-qa-host-'))
   try {
@@ -156,7 +158,9 @@ if(fixtureSeed) {
     if(original.split(inject).length!==2||original.split(apply).length!==2)
       throw Error('Unexpected pinned Android Host entry for synthetic QA')
     const wrapper=`
-export const inject = [...productionInject, 'settings', 'credentials', 'llm'];
+const standardServiceFixture = ${JSON.stringify(standardServiceFixture)};
+export const inject = [...productionInject, 'settings', 'credentials', 'llm',
+  ...(standardServiceFixture ? ['sessionController', 'workspaceRegistry'] : [])];
 export function apply(ctx) {
   productionApply(ctx);
   const id = 'nexttavern-fixture', ref = 'NEXTTAVERN_FIXTURE_API_KEY';
@@ -171,25 +175,40 @@ export function apply(ctx) {
       if (!section || !Number.isSafeInteger(section.revision)) throw Error('Synthetic fixture settings unavailable');
       await ctx.settings.mutate('llm-pi-ai', [{ op: 'set', path: ['providers', id], value: {
         displayName: 'Fixture synthetic provider', apiKeyEnv: ref, api: 'openai-completions',
-        baseURL: 'http://10.0.2.2:18765/v1', models: [{ id, contextWindow: 65536, maxTokens: 2048 }]
+        baseURL: standardServiceFixture ? 'http://127.0.0.1:18766/v1' : 'http://10.0.2.2:18765/v1', models: [{ id, contextWindow: 65536, maxTokens: 2048 }]
       } }], section.revision);
       await ctx.credentials.set(ref, 'local-test-only');
     }
     if (!llm.listProviders().some(row => row.id === id) ||
         !(await llm.listModels(id)).some(row => row.id === id)) throw Error('Synthetic fixture model not registered');
-    process.stderr.write('NEXTTAVERN_X86_CREATE_QA_SYNTHETIC_PROVIDER_REGISTERED\\n');
-  }).catch(() => process.stderr.write('NEXTTAVERN_X86_CREATE_QA_SYNTHETIC_PROVIDER_FAILED\\n'));
+    process.stderr.write('NEXTTAVERN_X86_QA_SYNTHETIC_PROVIDER_REGISTERED\\n');
+    if (standardServiceFixture) {
+      const host = ctx.sessionController;
+      const workspace = await ctx.workspaceRegistry.initializeDefault(async () => process.cwd());
+      if (!workspace) throw Error('Synthetic Standard fixture requires the real default Workspace');
+      const { sessionId, agentPreset } = await host.create({ workspaceId: workspace.id, agentPreset: 'standard' });
+      if (agentPreset !== 'standard') throw Error('Synthetic Standard preset not active');
+      const { selected } = await host.selectModelForSession({ sessionId, provider: id, model: id });
+      if (selected.provider !== id || selected.model !== id) throw Error('Synthetic Standard model not selected');
+      await host.rename({ sessionId, title: 'Android synthetic standard tool session' });
+      const ack = await host.prompt({ sessionId, requestId: 'qa-' + globalThis.crypto.randomUUID(),
+        mode: 'queue', content: [{ type: 'text', text: 'NEXTTAVERN_QA_STANDARD_WORKSPACE_TOOLS' }] },
+        new AbortController().signal);
+      if (!ack.accepted) throw Error('Synthetic Standard prompt was not accepted');
+      process.stderr.write('NEXTTAVERN_X86_QA_STANDARD_REAL_SESSION_ACCEPTED\\n');
+    }
+  }).catch(() => process.stderr.write('NEXTTAVERN_X86_QA_SYNTHETIC_PROVIDER_FAILED\\n'));
 }
 `
     fs.writeFileSync(entry,original.replace(inject,'const productionInject =')
       .replace(apply,'function productionApply(ctx) {')+wrapper)
     await archiveHostTree(stage,output,receipt)
-    mark('KVM_CREATE_QA_SYNTHETIC_PROVIDER_COMPANION_PRESENT_NOT_FOR_RELEASE')
+    mark('KVM_FRESH_QA_SYNTHETIC_PROVIDER_COMPANION_PRESENT_NOT_FOR_RELEASE')
   } finally {fs.rmSync(stage,{recursive:true,force:true})}
 } else {
   await packHost(packOptions)
   const launch=execFileSync('unzip',['-p',path.join(output,'host.zip'),'android-host.mjs'],{encoding:'utf8'})
-  if(launch.includes('NEXTTAVERN_X86_CREATE_QA_SYNTHETIC_PROVIDER_'))
+  if(/NEXTTAVERN_X86(?:_CREATE)?_QA_/.test(launch))
     throw Error('Unexpected synthetic QA provider companion in a standard Android build')
   mark('SYNTHETIC_PROVIDER_COMPANION_ABSENT')
 }
