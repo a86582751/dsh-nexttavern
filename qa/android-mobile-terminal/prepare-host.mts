@@ -254,11 +254,13 @@ export function apply(ctx) {
       stage = 'opening-catalog';
       const openings = new URL('/api/roleplay/openings', origin);
       openings.searchParams.set('sessionId',sessionId);
-      const deadline=Date.now()+180000;
+      // This starts before native onboarding and SAF. Those independently
+      // bounded operations may take several minutes on a cold emulator.
+      const deadline=Date.now()+600000;
       let exact, catalog;
       while(Date.now()<deadline) {
-        const get=await fetch(openings,{headers:{cookie},signal:AbortSignal.timeout(4000)});
-        if(get.ok) {
+        const get=await fetch(openings,{headers:{cookie},signal:AbortSignal.timeout(4000)}).catch(()=>null);
+        if(get?.ok) {
           catalog=await get.json();
           const candidates=catalog.candidates?.filter(item=>item.index===0 &&
             item.text?.includes('旅人把蓝色书签放在桌上'));
