@@ -70,11 +70,11 @@ Choose the [Linux setup script from the RC3 Release](https://github.com/a8658275
 
 ### Android
 
-The RC2 Android preview is for **ARM64 phones running Android 11 or newer** (`arm64-v8a`). [Download APK](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk) · [SHA-256 checksum](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk.sha256) · [Source for this APK](https://github.com/a86582751/dsh-nexttavern/tree/92149cb7fd450104effe1fa171fa664552b63225).
+The RC3 Android preview is for **ARM64 phones running Android 11 or newer** (`arm64-v8a`). [Download APK](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/NextTavern-0.3.0-rc.3-android-arm64.apk) · [SHA-256 checksum](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/NextTavern-0.3.0-rc.3-android-arm64.apk.sha256) · [Source for this APK](https://github.com/a86582751/dsh-nexttavern/tree/40f07130ad7203f40bfafebe3cbb8452877c5580).
 
-On official RC1, install RC2 over the existing app without uninstalling. A differently signed test build cannot update in place; export or back up your data first. Allow about 2 GB of free space. Android background limits may interrupt the app.
+On official RC2, install RC3 over the existing app without uninstalling; back up your data first. A differently signed test build cannot update in place; export or back up your data first. Allow about 2 GB of free space. Android background limits may interrupt the app.
 
-The screenshot shows RC1 on a **Redmi K90 Pro Max (Android 16)**, where installation and a live model call with official DeepSeek sign-in both succeeded. See the [RC2 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2) for test coverage.
+The screenshot shows RC1 on a **Redmi K90 Pro Max (Android 16)**, where installation and a live model call with official DeepSeek sign-in both succeeded. See the [RC3 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) for current test coverage.
 
 Android is maintained on the independent [`android/mobile-terminal` branch](https://github.com/a86582751/dsh-nexttavern/tree/android/mobile-terminal).
 
@@ -410,7 +410,7 @@ flowchart TD
 
 - [Main package dsh-nexttavern.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz) — unified plugin, prebuilt UI, preset, reference cards and runtime dependencies.
 - [`dsh-nexttavern@0.3.0-rc.3` on npm](https://www.npmjs.com/package/dsh-nexttavern/v/0.3.0-rc.3) has the same SHA-256 digest as the GitHub download.
-- Android remains a separate [RC2 preview package](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk), unchanged in this release.
+- Android is available as a separate [RC3 preview package](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/NextTavern-0.3.0-rc.3-android-arm64.apk).
 
 Other release assets, installers, checksums and the public source archive are listed on the [RC3 Release page](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3).
 

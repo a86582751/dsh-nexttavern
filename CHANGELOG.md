@@ -22,7 +22,7 @@
 - 侧聊和自诊断可以查看请求、失败原因和用量。感谢 SachaHu 在 [#29](https://github.com/a86582751/dsh-nexttavern/pull/29) 中贡献的作者通知和首次点击决策交互方案。
 - 更新内置参考卡、作者面板和数值结算。Web 抽测覆盖六张社区卡、五份预设、30 次续写、12 次重生成和分支切换。[测试详情](DEVELOPMENT-0.3.md)
 - 在 Windows x64 官方桌面验证了插件激活、旧档交互和重启后状态栏恢复，在便携版验证了全新安装和启动。
-- Android 继续使用单独发布的 [RC2 预览版](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2#android)。
+- Android 已另行发布 [RC3 预览版](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3)。
 
 ### v0.3.0-rc.3 release notes
 
@@ -40,7 +40,7 @@
 - Side chat and diagnostics can inspect requests, failures and usage. Thanks to SachaHu for the scoped notification and first-click decision work in [#29](https://github.com/a86582751/dsh-nexttavern/pull/29).
 - Updated the two reference cards, author panels and state handling. We tested six community cards and five presets on Web with 30 story turns, 12 regenerations and branch switching. [Test coverage](DEVELOPMENT-0.3.md)
 - Verified activation, prior saves and status recovery after restart on Windows x64 Desktop, plus a clean install and launch of the portable build.
-- Android remains a separate [RC2 preview](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2#android).
+- Android is now available as a separate [RC3 preview](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3).
 
 ## 2026-12-30
 

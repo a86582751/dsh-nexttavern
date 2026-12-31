@@ -70,13 +70,13 @@ Windows ARM64 原生 Node.js 环境没有 AnyDoc 0.2.5 原生绑定。需要使�
 
 ### Android
 
-RC2 Android 预览包面向 **Android 11 及以上的 ARM64 手机**（`arm64-v8a`）。[下载 APK](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk) · [SHA-256 校验](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk.sha256) · [本包源码](https://github.com/a86582751/dsh-nexttavern/tree/92149cb7fd450104effe1fa171fa664552b63225)。
+RC3 Android 预览包面向 **Android 11 及以上的 ARM64 手机**（`arm64-v8a`）。[下载 APK](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/NextTavern-0.3.0-rc.3-android-arm64.apk) · [SHA-256 校验](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/NextTavern-0.3.0-rc.3-android-arm64.apk.sha256) · [本包源码](https://github.com/a86582751/dsh-nexttavern/tree/40f07130ad7203f40bfafebe3cbb8452877c5580)。
 
 无需 root、Termux、Ubuntu 或常开的电脑。应用内置 Harness 运行时，故事数据保存在手机上；生成故事仍需在应用里配置自己的在线模型服务和 API Key。
 
-已装官方 RC1 可直接覆盖安装 RC2，不用卸载。不同签名的测试包不能覆盖，卸载前请先导出或备份数据。建议预留约 2 GB 空间。Android 后台限制仍可能中断运行。
+已装官方 RC2 可直接覆盖安装 RC3，不用卸载；升级前建议备份。不同签名的测试包不能覆盖，卸载前请先导出或备份数据。建议预留约 2 GB 空间。Android 后台限制仍可能中断运行。
 
-下图为 RC1 在 **红米 K90 Pro Max（Android 16）** 上的实机画面，该设备已通过安装和 DeepSeek 官方账号真实模型调用测试。RC2 的验收范围见 [RC2 发行页](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)。
+下图为 RC1 在 **红米 K90 Pro Max（Android 16）** 上的实机画面，该设备已通过安装和 DeepSeek 官方账号真实模型调用测试。RC3 的验收范围见 [RC3 发行页](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3)。
 
 Android 源码在 [`android/mobile-terminal` 分支](https://github.com/a86582751/dsh-nexttavern/tree/android/mobile-terminal)独立维护。[Android 开发说明](https://github.com/a86582751/dsh-nexttavern/blob/android/mobile-terminal/DEVELOPMENT-ANDROID.md)
 
@@ -471,7 +471,7 @@ flowchart TD
 
 - [主包 dsh-nexttavern.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz)，含统一插件、预构建 UI、preset、参考卡与运行依赖。
 - [npm 固定版本 `dsh-nexttavern@0.3.0-rc.3`](https://www.npmjs.com/package/dsh-nexttavern/v/0.3.0-rc.3)，与 GitHub 主包的 SHA-256 一致。
-- Android 仍是单独的 [RC2 预览包](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk)，不随 RC3 更新。
+- Android 单独提供 [RC3 预览包](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/NextTavern-0.3.0-rc.3-android-arm64.apk)。
 
 ## 安装
 
