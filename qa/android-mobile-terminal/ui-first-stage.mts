@@ -455,6 +455,7 @@ function captureApprovedScreenshot(name:'empty-provider'|'model-routing'|'model-
   return png;
 }
 const fixtureId='nexttavern-fixture';
+const fixtureProviderDisplay='Fixture synthetic provider';
 const fixtureModelNames=['模型 ID 1','Model ID 1'];
 const named=(node:Node,names:string[])=>names.some(name=>node.text===name||node['content-desc']===name||node.hint===name);
 const button=(node:Node)=>node.clickable==='true'||node.class==='android.widget.Button';
@@ -639,6 +640,8 @@ async function configureFixtureProvider():Promise<void> {
   // Chromium 124 GetHint joins accessible name, placeholder and description with spaces.
   // Exact pinned hints avoid guessing unnamed fields or matching prefix collisions.
   await replace(['Provider ID','Provider ID acme-gateway'],fixtureId,['Provider ID']);
+  if(!upgradeApk)await replace(['显示名称','Display name','显示名称 '+fixtureId,'Display name '+fixtureId],
+    fixtureProviderDisplay,['显示名称','Display name']);
   await replace(['API 地址','Base URL','API 地址 https://gateway.example/v1','Base URL https://gateway.example/v1'],'http://10.0.2.2:18765/v1',['API 地址','Base URL']);
   // Never assume the schema's first protocol is the intended one.
   tapNode(await reveal(['API 协议','API protocol'],node=>node.class==='android.widget.Spinner'||button(node),
@@ -677,9 +680,25 @@ async function configureFixtureProvider():Promise<void> {
   // each capacity, including the exact empty-field placeholder.
   await replace(contextHints,'65536',contextLabel);
   await replace(outputHints,'2048',outputLabel);
-  await press(['创建提供商','Create provider']);
-  await until(()=>has(['编辑 '+fixtureId,'Edit '+fixtureId])&&!has(['创建提供商','Create provider']),60,'FIXTURE_PROVIDER_SAVE_NOT_OBSERVED');
-  emit('passed',{scope:'custom-provider-form-saved',syntheticProvider:true,liveModel:false});
+  const createLabels=['创建提供商','Create provider'];
+  await press(createLabels);
+  if(upgradeApk) {
+    await until(()=>has(['编辑 '+fixtureId,'Edit '+fixtureId])&&!has(createLabels),60,'RC2_FIXTURE_PROVIDER_SAVE_NOT_OBSERVED');
+    emit('passed',{scope:'custom-provider-form-saved',syntheticProvider:true,liveModel:false});
+  } else {
+    // RC3 custom create closes only after the profile and synthetic credential
+    // writes both succeed; directory refresh is separate and can be clipped.
+    // Do not qualify a save by mere closure: the next actual route picker
+    // and reload/content gates must prove this exact fixture was admitted.
+    await until(()=>!has(createLabels),60,'FIXTURE_PROVIDER_CREATE_NOT_SETTLED');
+    const providerIdentity=fixtureProviderDisplay+' ('+fixtureId+')';
+    const editLabels=['编辑 '+providerIdentity,'Edit '+providerIdentity];
+    const saved=()=>current.filter(node=>node.package===pkg&&button(node)&&inWebView(node)&&named(node,editLabels));
+    await readySnapshot();
+    requireUi(saved().length<=1,'FIXTURE_CONFIGURED_PROVIDER_AMBIGUOUS');
+    emit('observed',{scope:'custom-provider-create-returned',syntheticProvider:true,
+      exactConfiguredRowObserved:saved().length===1,persistedRouteProof:'required-in-following-picker',liveModel:false});
+  }
 }
 
 const fileButton=['选择角色卡文件'];
