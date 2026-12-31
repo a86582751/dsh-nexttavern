@@ -1238,18 +1238,34 @@ async function ordinaryNativeStop():Promise<void> {
 async function reopenNamedConversation(expectCurrentHistoricalSession=false):Promise<void> {
   // Native READY precedes the new authenticated origin's asynchronous page load.
   await until(()=>!onboarding()&&has(webChrome),180,'RESTART_WEBVIEW_APP_CONTROLS_NOT_EXPOSED');
-  await showSidebar();
-  // The real treeitem aggregates its title and relative timestamp. One fresh
-  // test conversation is required; never choose an arbitrary row or hidden ID.
+  // A fresh RC3 Host may restore this exact session in the foreground
+  // without a second sidebar click. The WebView's document title is distinct
+  // from a sidebar row or historical transcript text.
   requireUi(stableTitle,'PERSISTED_SYNTHETIC_SESSION_TITLE_REQUIRED');
-  let rows:Node[]=[];
-  await until(()=>{
-    rows=current.filter(node=>node.package===pkg&&node.class==='android.view.View'
-      &&[node.text,node['content-desc']].some(value=>value===stableTitle||value?.startsWith(stableTitle+' ')));
-    requireUi(rows.length<=1,'PERSISTED_SYNTHETIC_SESSION_ROW_NOT_UNIQUE');
-    return rows.length===1;
-  },60,'PERSISTED_SYNTHETIC_SESSION_ROW_NOT_EXPOSED');
-  showControl(rows[0]);controlAction(rows[0],'click-control');
+  const active=()=>current.some(node=>node.package===pkg&&node.class==='android.webkit.WebView'
+    &&[node.text,node['content-desc']].includes(stableTitle+' — DeepSeek Harness'));
+  if(!active()) {
+    await showSidebar();
+    let rows:Node[]=[];
+    await until(()=>{
+      if(active())return true;
+      // RC3 can prefix its aggregate treeitem with a separate Unread flag.
+      // Bind the exact title leaf to the closest labelled Navigation row.
+      const oldRows=current.filter(node=>node.package===pkg&&node.class==='android.view.View'
+        &&[node.text,node['content-desc']].some(value=>value===stableTitle||value?.startsWith(stableTitle+' ')));
+      const titleRows=leafTexts(stableTitle).flatMap(title=>{
+        if(!ancestors(title).some(node=>node.class==='android.app.Dialog'
+          &&named(node,['导航','Navigation'])))return [];
+        const row=ancestors(title).find(node=>node.package===pkg&&node.class==='android.view.View'
+          &&[node.text,node['content-desc']].some(value=>value?.includes(stableTitle)));
+        return row?[row]:[];
+      });
+      rows=[...new Set([...oldRows,...titleRows])];
+      requireUi(rows.length<=1,'PERSISTED_SYNTHETIC_SESSION_ROW_NOT_UNIQUE');
+      return rows.length===1;
+    },60,'PERSISTED_SYNTHETIC_SESSION_ROW_NOT_EXPOSED');
+    if(!active()){showControl(rows[0]);controlAction(rows[0],'click-control');}
+  }
   if(expectCurrentHistoricalSession) {
     // Both pinned NextTavern native Session providers write v4. An actual
     // RC2→RC3 overlay upgrade must reopen this current-format history without
@@ -1767,6 +1783,9 @@ function checkStandardToolReceipts(baseline:number):boolean {
 async function verifySeededStandardService():Promise<void> {
   stage='standard-tools-official-service-fixture';
   await until(()=>hasStandardFixtureReceipts(0),150,'STANDARD_SERVICE_REAL_TOOL_RECEIPTS_NOT_OBSERVED');
+  emit('passed',{scope:'standard-x86-official-session-service-tool-dispatch',standardPreset:true,
+    writeResultVerified:true,workspaceSearchResultVerified:true,expectedModelProtocolSequence:true,
+    ordinaryWebViewReadbackPending:true,liveModel:false,arm64Qualified:false});
   stableTitle='Android synthetic standard tool session';
   await reopenNamedConversation();
   await until(()=>leafTexts(WORKSPACE_TOOLS_PROMPT).length===1&&checkStandardToolReceipts(0),
