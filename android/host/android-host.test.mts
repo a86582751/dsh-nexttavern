@@ -67,8 +67,14 @@ async function fixture(run: (f: {
     tools: { register(definition) { assert.equal(definition.name, 'workspace_command') } },
     workingDirectory: { async ensure() { return process.cwd() } },
     [Context.root]: root,
-    webServer: { port: 41327 },
-    connection: { authenticatedUrl(baseUrl) { authCalls++; return `${baseUrl}/?token=private-test-token` } },
+    webServer: { getOrigin: () => 'http://127.0.0.1:41327' },
+    emit(source, name, baseUrl, entries) {
+      assert.equal(source, ctx.webServer)
+      assert.equal(name, 'webserver/entry-url')
+      assert.equal(baseUrl, 'http://127.0.0.1:41327')
+      authCalls++
+      entries.push({ label: 'dsh web', url: `${baseUrl}/?token=private-test-token`, open: true })
+    },
     get(name: 'loader' | 'tavernConversations') {
       return name === 'loader' ? { await: () => loader.promise } : { ready: product.promise, stopOwnedWork: async () => {} }
     },
@@ -104,6 +110,26 @@ test('activation is nonblocking; READY waits for actual product readiness and us
     event: 'READY', url: 'http://127.0.0.1:41327/?token=private-test-token', hostVersion: '0.4.0-rc.2' }])
   assert.equal(f.consoleLines.length, 0)
 }))
+
+test('official auth entry must be unique and same-origin to pass into the private pipe', async () => {
+  for (const urls of [[], ['http://127.0.0.1:41328/?token=foreign'],
+    ['http://127.0.0.1:41327/'], ['http://127.0.0.1:41327/?token=one&token=two'],
+    ['http://127.0.0.1:41327/?token=one', 'http://127.0.0.1:41327/?token=two']]) {
+    await fixture(async f => {
+      f.ctx.emit = (_server, _name, _origin, entries) => {
+        for (const url of urls) entries.push({ label: 'dsh web', open: true, url })
+      }
+      apply(f.ctx)
+      f.loader.resolve()
+      f.product.resolve()
+      await tick()
+      assert.equal(f.records.length, 1)
+      assert.equal(f.records[0]!.event, 'ERROR')
+      assert.equal(f.records[0]!.code, 'HOST_STARTUP_FAILED')
+      assert.equal('url' in f.records[0]!, false)
+    })
+  }
+})
 
 test('product readiness rejection emits only safe startup failure, never READY or token-bearing logs', async () => fixture(async f => {
   apply(f.ctx)

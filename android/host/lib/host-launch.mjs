@@ -334,7 +334,6 @@ await writeFile(overlay, [
     '    openBrowser: false',
     '    printUrl: false',
     '    surfaceContext: true',
-    '    trustedHosts: !!js ctx.webStartup.trustedHosts',
     '- id: workspace-controller',
     '  config:',
     '    documentsDirectory: ' + JSON.stringify(workspace),

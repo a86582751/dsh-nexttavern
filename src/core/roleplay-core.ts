@@ -1,3 +1,4 @@
+import {Context} from '@deepseek-ai/cordis'
 import type {
   CoreContext,
   CoreState,
@@ -654,7 +655,7 @@ export async function apply(ctx: CoreContext, config: Partial<typeof DEFAULT_CON
   }
   ctx.effect(() => async () => {await backgroundWork.close();await domain.close()}, 'roleplay: close domain')
   ctx.effect(()=>{
-    const release=registerRoleplayOwnedWork((ctx as CoreContext & {root:object}).root,backgroundWork)
+    const release=registerRoleplayOwnedWork((ctx as CoreContext & {[Context.root]:object})[Context.root],backgroundWork)
     return async()=>{await backgroundWork.close();release()}
   },'roleplay: standing completion owners')
   const inputState=createRoleplayInputStateOwner({domainName:DOMAIN_NAME,

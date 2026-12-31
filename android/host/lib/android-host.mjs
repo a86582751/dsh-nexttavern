@@ -116,7 +116,20 @@ export function apply(ctx) {
         await product.ready;
         if (disposed || stopping)
             return;
-        const url = ctx.connection.authenticatedUrl(`http://127.0.0.1:${ctx.webServer.port}`);
+        const origin = ctx.webServer.getOrigin();
+        if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]*$/.test(origin))
+            throw new Error('Unexpected Android host origin');
+        const entries = [];
+        ctx.emit(ctx.webServer, 'webserver/entry-url', origin, entries);
+        const browser = entries.filter(entry => entry.open && entry.label === 'dsh web');
+        if (browser.length !== 1)
+            throw new Error('Official Android browser entry is unavailable');
+        const url = browser[0].url;
+        const login = new URL(url);
+        const tokens = login.searchParams.getAll('token');
+        if (login.origin !== origin || login.pathname !== '/' || login.username || login.password
+            || login.hash || tokens.length !== 1 || !tokens[0])
+            throw new Error('Official browser entry violates Android origin policy');
         emit({ event: 'READY', url, hostVersion: getDshRuntimeVersion() });
     }).catch(() => {
         // Startup errors may carry URLs or other private configuration. The Host

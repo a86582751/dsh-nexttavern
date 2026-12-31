@@ -1,3 +1,4 @@
+import {Context} from '@deepseek-ai/cordis'
 import type {ConnectionFetchRoute} from '@deepseek-ai/dsh-client-connection'
 // Host-wide routes exist before any roleplay Agent has been mounted.
 // Userinfo shares the preset's roleplay-userinfo.json storage.
@@ -44,7 +45,7 @@ type SkinManager = {
   setPluginEnabled: (entryId: string, enabled: boolean) => Promise<SkinChange>
 }
 type HostContext = {
-  root: object
+  [Context.root]: object
   connection: { fetch: { register: (route: Route) => unknown } }
   sessionController: { resolveAgent: (id: string) => Promise<ResolvedAgent | null | undefined>;
     closeForArchivedPurge?:(id:string)=>Promise<void>;publishArchivedPurgeRemoval?:(id:string)=>void }
@@ -394,8 +395,8 @@ export function apply(ctx: HostContext): void {
   // Retain rejection for request-time 503 without an unhandled startup error.
   void ready.catch(() => ctx.logger?.warn?.('roleplay: worldline catalog migration failed; original records retained'))
   ctx.provide?.('tavernConversations', { ...catalog, ready,
-    pendingOwnedWork:()=>pendingRoleplayOwnedWork(ctx.root),
-    stopOwnedWork:()=>stopRoleplayOwnedWork(ctx.root) })
+    pendingOwnedWork:()=>pendingRoleplayOwnedWork(ctx[Context.root]),
+    stopOwnedWork:()=>stopRoleplayOwnedWork(ctx[Context.root]) })
   registerArchivedConversationPurge(ctx,catalog,ready,sideChatSessionIds)
   ctx.effect(() => ctx.connection.fetch.register({requestBody: 'buffered', path: '/api/roleplay/conversations', methods: ['GET'], fetch: async () => {
     try { await ready; return jsonResponse(200, { ok: true, ...catalog.snapshot(), sideChatSessionIds: [...sideChatSessionIds] }) }
