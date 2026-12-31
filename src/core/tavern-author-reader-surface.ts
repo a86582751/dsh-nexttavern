@@ -146,7 +146,9 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     if(!layout||layout.revision!==renderRevision){
       if(sourceScene){
         sourceScene.height(sceneHeight)
-        applyHeight(sceneHeight+lastRailHeight)
+        // The 1px bootstrap size cannot restore a story after a scene swap.
+        // Wait for the new renderer's row positions before releasing the bookmark.
+        outer.style.height=sceneHeight+lastRailHeight+'px'
       }
       return
     }

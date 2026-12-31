@@ -479,7 +479,9 @@ React,
         const contentRef = React.useRef<HTMLDivElement>(null);
         const feedbackRef = React.useRef<HTMLDivElement>(null);
         const followingTail = React.useRef(false);
-        const tailOffset = React.useRef<number | null>(null);
+        // The target belongs to Main. Exit from a full-screen page can yield
+        // several provisional heights before the saved offset is reachable.
+        const requestedOffset = React.useRef<number | null>(null);
         const [readerViewportHeight, setReaderViewportHeight] = React.useState<number | null>(null);
 
         React.useLayoutEffect(() => {
@@ -498,7 +500,7 @@ React,
                 // Each frame approaches the current tail. Stream chunks can
                 // update it without restarting a browser smooth-scroll animation.
                 scroller.scrollTop += reducedMotion.matches || distance <= 1 ? distance : Math.max(1, distance * .4);
-                tailOffset.current = scroller.scrollTop;
+                requestedOffset.current = scroller.scrollTop;
                 if (!reducedMotion.matches && distance > 1) frame = view.requestAnimationFrame(follow);
             };
             // Only the host's available content box drives document viewports.
@@ -506,7 +508,13 @@ React,
             const observer = new view.ResizeObserver(entries => {
                 const viewport = entries.find(entry => entry.target === scroller);
                 if (viewport && viewport.contentRect.height > 0) setReaderViewportHeight(viewport.contentRect.height);
+                if (scroller.hasAttribute('data-author-page')) return;
                 if (!followingTail.current) {
+                    const offset = requestedOffset.current;
+                    if (offset !== null) {
+                        if (scroller.scrollTop < offset) scroller.scrollTop = offset;
+                        if (scroller.scrollTop >= offset) requestedOffset.current = null;
+                    }
                     setAwayFromTail(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop >= 32);
                 } else if (frame === undefined) frame = view.requestAnimationFrame(follow);
             });
@@ -517,7 +525,7 @@ React,
                 observer.disconnect();
                 if (frame !== undefined) view.cancelAnimationFrame(frame);
                 followingTail.current = false;
-                tailOffset.current = null;
+                requestedOffset.current = null;
             };
         }, [sessionId, state?.sessionId, state?.preset]);
         const followTail = () => {
@@ -526,7 +534,7 @@ React,
             historyAnchorRef.current = null;
             followingTail.current = true;
             scroller.scrollTop = scroller.scrollHeight;
-            tailOffset.current = scroller.scrollTop;
+            requestedOffset.current = scroller.scrollTop;
             setAwayFromTail(false);
         };
         React.useLayoutEffect(() => {
@@ -1030,19 +1038,20 @@ React,
                     },
                     suspendStory: () => {
                         const scroller=scrollRef.current!;
-                        const offset=scroller.scrollTop,wasFollowing=followingTail.current;
+                        const offset=requestedOffset.current??scroller.scrollTop,wasFollowing=followingTail.current;
                         // A page may appear before React has mounted the story toolbars.
                         // Keep them measurable but out of the author's pointer targets.
                         scroller.setAttribute('data-author-page','');
                         followingTail.current=false;
-                        tailOffset.current=null;
+                        requestedOffset.current=null;
                         scroller.scrollTop=0;
                         return () => {
                             scroller.removeAttribute('data-author-page');
                             if(!active)return;
                             followingTail.current=wasFollowing;
                             scroller.scrollTop=wasFollowing?scroller.scrollHeight:offset;
-                            tailOffset.current=wasFollowing?scroller.scrollTop:null;
+                            requestedOffset.current=wasFollowing?scroller.scrollTop:offset;
+                            if(wasFollowing)setAwayFromTail(false);
                         };
                     },
                     current: () => active && readerSessionRef.current === sessionId && readerSurfaceRef.current === created,
@@ -1211,6 +1220,7 @@ React,
         const holdHistoryAnchor = (resetIfMissing = false, layoutChanged = false) => {
             const scroller = scrollRef.current;
             followingTail.current = false;
+            requestedOffset.current = null;
             const viewportTop = scroller?.getBoundingClientRect().top ?? 0;
             const anchor = scroller
                 && Array.from(scroller.querySelectorAll('[data-reader-key]'))
@@ -1278,6 +1288,7 @@ React,
             if (position === 'tail') return followTail();
             historyAnchorRef.current = null;
             followingTail.current = false;
+            requestedOffset.current = null;
             if (scrollRef.current) scrollRef.current.scrollTop = 0;
         };
         // Scope the two sheets independently, then append author CSS last so the
@@ -1463,23 +1474,25 @@ React,
 
                 onScroll: (event) => {
                     const viewport = event.currentTarget;
+                    if (viewport.hasAttribute('data-author-page')) return;
                     const bottom = viewport.scrollHeight - viewport.clientHeight;
                     // Our previous write can emit its event after the next
                     // chunk has changed the tail distance or clamped the offset.
-                    if (followingTail.current && tailOffset.current !== null
-                        && viewport.scrollTop === Math.min(tailOffset.current, bottom)) return;
-                    tailOffset.current = null;
+                    if (requestedOffset.current !== null
+                        && viewport.scrollTop === Math.min(requestedOffset.current, bottom)) return;
+                    requestedOffset.current = null;
                     const away = bottom - viewport.scrollTop >= 32;
                     followingTail.current = readerStart === null && !historyAnchorRef.current && !away;
                     if (away !== awayFromTail) setAwayFromTail(away);
                 },
 
                 onWheel: (event) => {
+                    if (event.currentTarget.hasAttribute('data-author-page')) return;
+                    requestedOffset.current = null;
                     if (event.deltaY < 0) followingTail.current = false;
                     // Saves, layout and latest navigation also scroll this view.
                     // Only an explicit upward gesture requests an earlier page.
-                    if (event.deltaY < 0 && event.currentTarget.scrollTop < 140 && !historyError
-                        && !event.currentTarget.hasAttribute('data-author-page')) void requestOlder();
+                    if (event.deltaY < 0 && event.currentTarget.scrollTop < 140 && !historyError) void requestOlder();
                 },
             },
 

@@ -91,6 +91,14 @@ function encodeBrowserReply(reply:Extract<AuthorBrowserReply,{ok:true}>,input:Au
     reply={...rest,...encodeCharacterLibrary(characterLibrary,offer)}
   }
   if(!offer)return reply
+  // The attachment owner already checked lifetime, Source and current facts.
+  // A matching chat revision alone cannot stand for a button or model change.
+  if(reply.kind==='attached'&&input.action==='attach'&&input.binding&&offer.mountedV1){
+    const {snapshot,program:_program,...current}=reply.attachment
+    if(sameBinding(current.binding,input.binding)&&snapshot.readRevision===offer.mountedV1.readRevision
+      &&snapshot.presentationRevision===offer.mountedV1.presentationRevision)
+      return {...reply,attachment:{...encodePresetDelivery(current,offer),retainedMountV1:true}}
+  }
   if(reply.kind==='worldbook-read'&&offer.worldbookCatalog)return {...reply,book:sdkWorldbookRead(reply.book)}
   const projected=mapBrowserSnapshot(reply,original=>{
     const retained=original.worldbook&&original.worldbook.dataSha256===offer.worldbookDataSha256

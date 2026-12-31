@@ -81,6 +81,7 @@ export interface AuthorBrowserStatus {
     characterLibraries?:AuthorBrowserCharacterLibraryPendingV1[];
 }
 interface RetainedAuthorBrowserData extends SnapshotAvatarOffer,PresetLibraryOffer {
+    readonly mounted?:Pick<AuthorBrowserAttachment,'program'|'snapshot'>;
     readonly library?:AuthorCharacterLibraryPacketV1;
     readonly worldbook?:AuthorBrowserSnapshot['worldbook'];
     readonly worldbookCatalog?:true;
@@ -122,7 +123,9 @@ export const authorBrowserTransport:AuthorBrowserTransport=async(request,signal,
     const presetRefsV1:BrowserSnapshotOfferV1['presetRefsV1']=retained?.retainPresets
         ?retained.presets?.epochs??{}:undefined;
     if(presetRefsV1||worldbookCatalog||request.action==='attach'||request.action==='generation-wait'){
+        const mounted=request.action==='attach'&&request.binding?retained?.mounted?.snapshot:undefined;
         const offer:BrowserSnapshotOfferV1={worldbookCatalog,worldbookDataSha256:worldbook?.dataSha256,
+            mountedV1:mounted&&{readRevision:mounted.readRevision,presentationRevision:mounted.presentationRevision},
             characterAvatarSha256:characterAvatar?.sha256,presetRefsV1,
             characterRuleRefsV1:true,characterEntriesEpoch:retained?.library?.entriesEpoch,
             scriptVariablesV1:request.action==='attach'&&!request.binding&&retained?.retainScriptVariables
@@ -141,9 +144,15 @@ export const authorBrowserTransport:AuthorBrowserTransport=async(request,signal,
     type Wire=(AuthorBrowserSnapshot|AuthorBrowserSnapshotWithRefsV1)&{readonly retainedWorldbook?:true};
     const library=decodeCharacterLibrary(reply.kind==='attached'?reply.attachment:reply,retained?.library);
     if(reply.kind==='attached'){
-        const {indexedCharacterLibraryV1,characterLibraryCatalog,retainedCharacterEpoch,...delivered}=reply.attachment;
-        reply.attachment=decodeAttachScriptVariables(decodePresetDelivery(delivered,retained),retained);
-        if(library)reply.attachment.characterLibrary=library;
+        const {indexedCharacterLibraryV1,characterLibraryCatalog,retainedCharacterEpoch,retainedMountV1,...delivered}=reply.attachment;
+        const attachment=decodePresetDelivery(delivered,retained);
+        if(library)attachment.characterLibrary=library;
+        if(retainedMountV1){
+            // The offer belongs to this request even if a write finished during fetch.
+            const {program,snapshot}=retained!.mounted!;
+            return {...reply,attachment:{...attachment,program,snapshot}};
+        }
+        reply.attachment=decodeAttachScriptVariables(attachment,retained);
     }else if(library&&!reply.characterLibrary){
         const {indexedCharacterLibraryV1,characterLibraryCatalog,retainedCharacterEpoch,...data}=reply;
         reply={...data,characterLibrary:library};
@@ -1370,12 +1379,14 @@ export function createAuthorBrowserSession(options:{
             ...requestedOpeningIndex!==undefined?{openingIndex:requestedOpeningIndex}:{},...oldBinding?{binding:oldBinding,
             ...hasFrame()&&characterLibrary?{characterEpoch:characterLibrary.epoch}:{},
             ...hasFrame()&&presetLibrary?{presetRevision:presetLibrary.revision}:{}}:{}};
-        const reply=await transport(request).catch(error=>{
+        const retained=oldBinding&&hasFrame()&&buttonProgram&&captured
+            ?{mounted:{program:buttonProgram,snapshot:captured},worldbook:captured.worldbook}:undefined;
+        const reply=await transport(request,undefined,retained).catch(error=>{
             // A publication superseded an in-flight read before the Host could attach it.
             // Recapture this same view once while its session and binding are still current.
             if(error?.message!=='SCHEMA_BROWSER_FACTS_CHANGED'||!current()||owner!==beforeOwner
                 ||binding!==oldBinding||openingIndex!==requestedOpeningIndex)throw error;
-            return transport(request);
+            return transport(request,undefined,retained);
         });
         if(!current()){if(reply.kind==='attached')release(reply.attachment.binding);return;}
         if(owner!==beforeOwner||binding!==oldBinding||openingIndex!==requestedOpeningIndex){
@@ -1451,7 +1462,8 @@ export function createAuthorBrowserSession(options:{
         if(sameBinding(binding,attachment.binding)&&hasFrame()){
             const previous=presetLibrary;
             publishPresetLibrary(attachment.presetLibrary);publishCharacterLibrary(attachment.characterLibrary);
-            publish(attachment.snapshot);announcePublishedSelection(previous);notify({kind:ready?'ready':'starting'});
+            if(attachment.snapshot!==captured||!currentSnapshotScope)publish(attachment.snapshot);
+            announcePublishedSelection(previous);notify({kind:ready?'ready':'starting'});
             if(owner)startGenerationLoop(owner,attachment.binding);
             return;
         }
