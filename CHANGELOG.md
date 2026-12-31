@@ -12,7 +12,7 @@
 - 打开支持迁移的 V3 会话时，可以先取消并保留原文件。确认后，系统另存 V4，仍保留 V3 原件。
 - 导入角色卡时，失效的上传回执不再锁住文件选择框。已确认失败的导入可以点击「结束这次导入」后重选文件。[#26](https://github.com/a86582751/dsh-nexttavern/issues/26)
 - 酒馆普通正文中的对话另起一行时，上一行旁白按自然宽度左对齐。作者页面和编辑器继续使用各自样式。[#27](https://github.com/a86582751/dsh-nexttavern/issues/27)
-- 全屏作者页按应用窗口高度展开。长档的底栏和角色资料不再隔着几千像素，关闭后回到原阅读位置。重开分支时，同一段继承历史的输入队列只需回放一次。
+- 全屏作者页按应用窗口高度展开。页面内的聊天区能滚到最新回复，嵌入的交互控件随正文移动。关闭后回到原阅读位置。重开分支时，同一段继承历史的输入队列只需回放一次。
 - 开着作者页面时，酒馆会检查内容是否变化。页面、剧情和状态都没变，就复用已收到的内容，避免反复下载同一份脚本和数据。
 - 社区预设可按会话选择，切换故事时复用未变的预设内容。可在请求详情中查看上下文和缓存用量。世界线恢复后，可直接在界面切换到已准备好的分支。
 - 交互式写卡可以在游玩中另存新卡，原故事仍能继续。修复了长对话保存新回复后阅读器打不开的问题，实测原会话从第 56 轮恢复并续写到第 69 轮。
@@ -25,7 +25,7 @@
 - Opening a supported V3 session prompts for confirmation. Cancelling leaves the file untouched. Confirming creates a separate V4 file and keeps the original.
 - An expired upload receipt no longer locks the card picker. After a confirmed failure, end the import and choose another file. [#26](https://github.com/a86582751/dsh-nexttavern/issues/26)
 - Starting dialogue on a new line no longer stretches the preceding narration in the Tavern Reader. Author pages and the editor keep their own styles. [#27](https://github.com/a86582751/dsh-nexttavern/issues/27)
-- Full-screen author pages now use the app window height. This keeps the bottom controls and character details close together in long stories and restores your reading position on exit. Reopening a branch replays the input queues once for the same inherited history.
+- Full-screen author pages use the app window height. Scroll to the latest reply inside a chat panel and use its embedded controls without losing your place when you close it. Reopening a branch replays each inherited input queue once for the same history.
 - While an author page is open, the Reader checks for changes and reuses unchanged scripts and data. Preset and character library updates continue to arrive independently.
 - Select community presets per conversation, inspect context and cache usage, and switch to a prepared worldline from the recovery panel. The Reader reuses unchanged preset content across conversations.
 - Save a new card during play without replacing your story. A fix for long sessions restored access to a saved reply at turn 56 and let us continue to turn 69.
