@@ -7151,10 +7151,7 @@
     },
     {
       "id": "tavern-author-host-provider-generated",
-      "source": "lib/core/tavern-author-host-provider.mjs",
-      "aliases": [
-        "preset/lib/core/tavern-author-host-provider.mjs"
-      ]
+      "source": "lib/core/tavern-author-host-provider.mjs"
     },
     {
       "id": "tavern-author-host-provider-typescript",
@@ -7992,7 +7989,10 @@
     },
     {
       "id": "tavern-template-ejs-host-types-generated",
-      "source": "lib/core/tavern-template-ejs-host-types.mjs"
+      "source": "lib/core/tavern-template-ejs-host-types.mjs",
+      "aliases": [
+        "preset/lib/core/tavern-template-ejs-host-types.mjs"
+      ]
     },
     {
       "id": "tavern-template-ejs-host-typescript",
@@ -8194,10 +8194,7 @@
     },
     {
       "id": "runtime-asset-source-scope-generated",
-      "source": "lib/operations/runtime-asset-source-scope.mjs",
-      "aliases": [
-        "preset/lib/operations/runtime-asset-source-scope.mjs"
-      ]
+      "source": "lib/operations/runtime-asset-source-scope.mjs"
     },
     {
       "id": "runtime-asset-source-scope-typescript",
@@ -9471,10 +9468,7 @@
     },
     {
       "id": "tavern-author-combined-compiler-v8-generated",
-      "source": "lib/core/tavern-author-combined-compiler-v8.mjs",
-      "aliases": [
-        "preset/lib/core/tavern-author-combined-compiler-v8.mjs"
-      ]
+      "source": "lib/core/tavern-author-combined-compiler-v8.mjs"
     },
     {
       "id": "roleplay-depth-prompt-generated",

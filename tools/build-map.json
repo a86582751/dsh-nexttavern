@@ -5916,8 +5916,7 @@
       "banner": "runtime/alpha3/src/core/tavern-author-host-provider.mts",
       "primaryOutput": "lib/core/tavern-author-host-provider.mjs",
       "outputs": [
-        "lib/core/tavern-author-host-provider.mjs",
-        "preset/lib/core/tavern-author-host-provider.mjs"
+        "lib/core/tavern-author-host-provider.mjs"
       ]
     },
     {
@@ -6595,7 +6594,8 @@
       "banner": "runtime/alpha3/src/core/tavern-template-ejs-host-types.mts",
       "primaryOutput": "lib/core/tavern-template-ejs-host-types.mjs",
       "outputs": [
-        "lib/core/tavern-template-ejs-host-types.mjs"
+        "lib/core/tavern-template-ejs-host-types.mjs",
+        "preset/lib/core/tavern-template-ejs-host-types.mjs"
       ]
     },
     {
@@ -6724,8 +6724,7 @@
       "banner": "runtime/alpha3/src/operations/runtime-asset-source-scope.mts",
       "primaryOutput": "lib/operations/runtime-asset-source-scope.mjs",
       "outputs": [
-        "lib/operations/runtime-asset-source-scope.mjs",
-        "preset/lib/operations/runtime-asset-source-scope.mjs"
+        "lib/operations/runtime-asset-source-scope.mjs"
       ]
     },
     {
@@ -7718,8 +7717,7 @@
       "banner": "runtime/alpha3/src/core/tavern-author-combined-compiler-v8.mts",
       "primaryOutput": "lib/core/tavern-author-combined-compiler-v8.mjs",
       "outputs": [
-        "lib/core/tavern-author-combined-compiler-v8.mjs",
-        "preset/lib/core/tavern-author-combined-compiler-v8.mjs"
+        "lib/core/tavern-author-combined-compiler-v8.mjs"
       ]
     },
     {
@@ -21967,7 +21965,7 @@
       "status": "candidate",
       "repository": "a86582751/dsh-nexttavern",
       "packageName": "dsh-nexttavern",
-      "candidateVersion": "0.3.0-rc.2.dev.2",
+      "candidateVersion": "0.3.0-rc.3",
       "portableHarness": {
         "packageArtifact": "public-harness-package",
         "lockArtifact": "public-harness-lock"
@@ -38263,7 +38261,7 @@
         "mime-types": "3.0.2",
         "openai": "7.59.0",
         "partial-json": "0.1.7",
-        "eventsource-parser": "4.1.4",
+        "eventsource-parser": "4.1.5",
         "zod": "4.6.6",
         "typescript": "5.9.3",
         "quickjs-emscripten-core": "0.32.0",
