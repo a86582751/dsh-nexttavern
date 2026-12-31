@@ -806,6 +806,14 @@ async function selectSyntheticCard(workDir:string):Promise<void> {
   emit('passed',{scope:'real-system-saf-cancel-reopen-selection',syntheticCard:true,import:'not-submitted'});
 }
 
+function roleplayCompanionDone(check:'opening-commit'|'roleplay-receipts'):boolean {
+  if(!fixtureEvents)return false;
+  return readFileSync(fixtureEvents,'utf8').split('\n').some(line=>{
+    try {const row=JSON.parse(line);return row.kind==='local-android-companion-stage'
+      &&row.phase==='create'&&row.stage===check&&row.ok===true}catch{return false}
+  });
+}
+
 /** Normal upload, and at most one explicit confirmation of the retained ORIGINAL
  * import. UI does not expose request/job IDs: this cannot assert exact ID equality.
  * It never reselects/reuploads the card or clears the browser recovery journal. */
@@ -825,7 +833,8 @@ async function submitSelectedCard():Promise<void> {
   await until(()=>{
     if(current.some(node=>node.package===pkg&&node.enabled!=='false'&&button(node)
       &&named(node,['使用此开场','用这个开场开始'])))return true;
-    if(seededCreate&&(has(['开场已写入当前会话，可在酒馆中查看。'])||leafTexts(fixtureOpening).length===1))return true;
+    if(seededCreate&&(roleplayCompanionDone('opening-commit')
+      ||has(['开场已写入当前会话，可在酒馆中查看。'])||leafTexts(fixtureOpening).length===1))return true;
     if(!recovered) {
       const recovery=current.filter(node=>node.package===pkg&&button(node)&&node.enabled!=='false'
         &&named(node,['确认原导入任务'])&&visibleBounds(node));
@@ -1177,7 +1186,8 @@ async function runContiguousCreate(workDir:string):Promise<void> {
     if(visibleNamed(['关闭','Close'],node=>dialogButton(node)&&inWebView(node)).length===1)await closeWebDialog();
     await hideSidebar();
     await until(()=>leafTexts(fixtureOpening).length===1,90,'OFFICIAL_ORIGINAL_OPENING_NOT_READ_BACK');
-    await until(()=>leafTexts(fixturePrompt).length===1&&leafTexts(fixtureReply).length===1,
+    await until(()=>roleplayCompanionDone('roleplay-receipts')
+      &&leafTexts(fixturePrompt).length===1&&leafTexts(fixtureReply).length===1,
       180,'OFFICIAL_ROLEPLAY_REPLY_NOT_READ_BACK');
     emit('passed',{scope:'real-android-opening-route-and-story-read-back-in-webview',liveModel:false});
   } else await chooseOpeningAndChat();
@@ -1987,7 +1997,7 @@ try {
           &&row.fixture===PROTOCOL_FIXTURE_ID&&row.completed&&!row.aborted?[row.mode]:[]}catch{return []}
       }));
       fixtureFailureEvidence(fixtureEvents);
-      requireUi(completedModes.has('story')&&completedModes.has('maintenance-complete'),
+      requireUi(completedModes.has('story')&&completedModes.has('maintenance')&&roleplayCompanionDone('roleplay-receipts'),
         'ANDROID_REAL_ROLEPLAY_TOOL_RECEIPT_NOT_OBSERVED');
       emit('passed',{scope:'real-android-opening-story-tool-receipt-and-process-restart',liveModel:false});
     } else {

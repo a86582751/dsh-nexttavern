@@ -284,6 +284,36 @@ export function apply(ctx) {
         new AbortController().signal);
       if(!ack.accepted) throw Error('Synthetic roleplay prompt was not accepted');
       await note(true);
+      stage = 'roleplay-receipts';
+      const doneBy=Date.now()+90000;
+      let proved=false;
+      while(Date.now()<doneBy) {
+        const page=await host.events({address:{kind:'session',sessionId},turnWindow:4},AbortSignal.timeout(5000));
+        const events=page.records.map(record=>record.event);
+        const msgText=event=>(event.data?.message?.content??[]).filter(block=>block.type==='text')
+          .map(block=>block.text).join('');
+        const prompt=events.find(event=>event.type==='user/message'
+          && msgText(event)==='Traveler keep the blue bookmark local protocol test.');
+        const turn=prompt&&(prompt.data.turn??events.findLast(event=>event.type==='turn/start'&&event.seq<prompt.seq)?.data.turn);
+        const story=events.find(event=>event.type==='assistant/message'&&event.data.turn===turn
+          &&msgText(event)==='【本地协议测试，不是真实模型】酒馆的灯亮着。欢迎回来，我们的对话已经继续。');
+        const end=events.find(event=>event.type==='turn/end'&&event.data.turn===turn);
+        if(end){
+          const calls=events.filter(event=>event.type==='tool/call'&&event.data.turn===turn
+            &&event.data.name==='rp_task_submit'&&/^call_local_maintenance_[0-9]+_[0-9]+$/.test(event.data.callId));
+          const receipts=calls.filter(call=>events.some(event=>event.type==='tool/result'
+            &&event.data.turn===turn&&event.seq>call.seq&&event.seq<end.seq
+            &&event.data.message?.toolCallId===call.data.callId&&!event.data.message?.isError
+            &&(()=>{try {const receipt=JSON.parse(msgText(event));return receipt.ok===true
+              &&receipt.status==='completed'&&receipt.resultStored===true}catch{return false}})()));
+          if(!story||end.data.reason.kind!=='completed'||calls.length<1||receipts.length!==calls.length)
+            throw Error('Synthetic Android story and paired completed maintenance receipts missing');
+          proved=true;break;
+        }
+        await new Promise(resolve=>setTimeout(resolve,1000));
+      }
+      if(!proved)throw Error('Synthetic Android roleplay did not complete');
+      await note(true);
     }
   }).catch(async () => {
     await note(false);

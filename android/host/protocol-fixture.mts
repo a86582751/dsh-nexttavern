@@ -257,7 +257,7 @@ export function createProtocolFixture(options:FixtureOptions={}) {
   const server = createServer(async (request,response) => {
     // Closed synthetic diagnostic vocabulary, separate from model traffic.
     // No request headers, bodies, URLs, credentials, or exceptions are logged.
-    const status=request.method==='GET'&&/^\/qa-stage\/(create|standard)\/(launch|product|network|settings|profile|credential|registered|workspace|session|selected|named|opening-auth|opening-catalog|opening-commit|prompt)\/(ok|failed)$/.exec(request.url??'')
+    const status=request.method==='GET'&&/^\/qa-stage\/(create|standard)\/(launch|product|network|settings|profile|credential|registered|workspace|session|selected|named|opening-auth|opening-catalog|opening-commit|prompt|roleplay-receipts)\/(ok|failed)$/.exec(request.url??'')
     if(status) {
       options.onCompanionStage?.({phase:status[1]!,stage:status[2]!,ok:status[3]==='ok'})
       response.writeHead(204);response.end();return
