@@ -1,4 +1,4 @@
-import { taskFailureDetails, FAILURE_LABELS } from './tavern-tasks.js'
+import { taskFailureDetails, FAILURE_LABELS, type TaskFailure } from './tavern-task-support.js'
 import type { PricingCall } from './tavern-pricing.js'
 import type { TimeRangeQuery } from './tavern-telemetry-time-range.js'
 
@@ -53,7 +53,7 @@ export interface TelemetryCallRecord {
   provider: string | null
   model: string | null
   kind: string
-  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'truncated' | 'unknown'
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'truncated' | 'unknown' | 'interrupted'
   startedAt: number
   completedAt: number | null
   durationMs: number | null
@@ -66,6 +66,10 @@ export interface TelemetryCallRecord {
 export const nonNegativeFinite = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 export const normalizeUsage = (value: unknown): TelemetryUsage | null => value && typeof value === 'object' ? Object.fromEntries([...TELEMETRY_USAGE_FIELDS, 'totalTokens'].map(key => [key, nonNegativeFinite((value as Record<string, unknown>)[key])])) as TelemetryUsage : null
 export const safeTelemetryId = (value: unknown): string | null => typeof value === 'string' ? value.replace(/[\x00-\x1f]/g, '').slice(0, 300) : null
-export const failureText = (reason: unknown): string => { const failure = taskFailureDetails(reason); return [failure.category !== 'unknown' ? failure.label : null, failure.code, failure.status ? `HTTP ${failure.status}` : null].filter(Boolean).join(' · ') || '原因未提供' }
+export function formatTaskFailure(failure: TaskFailure): string {
+  return [failure.category !== 'unknown' ? failure.label : null, failure.code,
+    failure.status ? `HTTP ${failure.status}` : null].filter(Boolean).join(' · ') || FAILURE_LABELS.unknown
+}
+export const failureText = (reason: unknown): string => formatTaskFailure(taskFailureDetails(reason))
 export const publicTelemetryError = (value: unknown): string | null => value ? String(value).split(' · ').filter(part => (Object.values(FAILURE_LABELS) as readonly unknown[]).includes(part) || /^HTTP [1-5]\d{2}$/.test(part) || /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(part)).join(' · ') || '原因未提供' : null
 export const telemetryOutcome = (reason: { kind?: unknown } | null | undefined): TelemetryCallRecord['status'] => reason?.kind === 'error' ? 'failed' : reason?.kind === 'aborted' ? 'cancelled' : reason?.kind === 'max-tokens' ? 'truncated' : 'completed'

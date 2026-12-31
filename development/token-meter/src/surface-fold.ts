@@ -1,8 +1,7 @@
 /**
- * Positional pricing shared by measurement and the context-breakdown fold:
- * measurement retains attachment details for route pricing; breakdown keeps
- * only retained node identities, heuristic prices, and system classification.
- * The occupancy projection uses the scalar shadow-price protocol instead.
+ * Positional pricing shared by measurement and the pressure/breakdown folds.
+ * Measurement retains attachment details for route pricing; both projections
+ * keep only retained prices, edit identities, and system classification.
  *
  * The fold is a plan/commit pair: {@link planSurfaceTokens} runs every
  * fallible step read-only and {@link commitSurfaceTokens} mutates in place,
@@ -19,7 +18,7 @@ import type { SessionEvent, SurfaceEvent } from 'dsh-nexttavern-native-session'
 import type { ContentBlock, ImageBlock, Message } from 'dsh-nexttavern-native-llm'
 import { z } from 'zod'
 import { assertMessageEdit, isMessageEdit } from 'dsh-nexttavern-session-format/projection'
-import { estimateContent, estimateMessage, estimateStructuralBlock } from './estimate.js'
+import { estimateContent, estimateMessage, estimateStructuralBlock } from 'dsh-nexttavern-native-llm/output-cap'
 
 type FileAttachmentRef = Extract<ContentBlock, { type: 'file' }>['attachment']
 
@@ -154,13 +153,22 @@ export function planRetainedSurface(
 ): SurfaceTokenPlan<RetainedPrice> | undefined {
   if (isMessageEdit(event)) return planMessageEdit(nodes, event)
   if (!isSurfaceEvent(event)) return undefined
-  const plan = planSurfaceTokens(nodes, event)
-  return {...plan, node: {
+  const message = deriveEventMessage(event)
+  const edit = message && editablePrice(message)
+  return placePrice<RetainedPrice>(nodes, event, {
     seq: event.seq,
-    heuristicTokens: plan.tokens,
+    heuristicTokens: message ? estimateMessage(message) : 0,
     system: event.type === 'system/message',
-    ...(plan.node.edit === undefined ? {} : {edit: plan.node.edit}),
-  }}
+    ...(edit ? { edit } : {}),
+  })
+}
+
+/** A pure projection keeps its previous checkpoint intact. Allocate the final
+ * length directly, without growing or splicing a freshly copied array. */
+export function nextRetainedPrices(nodes: readonly RetainedPrice[], {target, node}: SurfaceTokenPlan<RetainedPrice>) {
+  return target === 'append'
+    ? nodes.toSpliced(nodes.length, 0, node)
+    : nodes.toSpliced(target.startIdx, target.endIdx - target.startIdx + 1, node)
 }
 
 /**
@@ -176,7 +184,14 @@ export function planSurfaceTokens(
   nodes: readonly Pick<MeterSurfaceNode, 'seq' | 'heuristicTokens'>[],
   event: SurfaceEvent,
 ): SurfaceTokenPlan {
-  const node = analyzeNode(event.seq, deriveEventMessage(event))
+  return placePrice(nodes, event, analyzeNode(event.seq, deriveEventMessage(event)))
+}
+
+function placePrice<Node extends Pick<MeterSurfaceNode, 'seq' | 'heuristicTokens'>>(
+  nodes: readonly Pick<MeterSurfaceNode, 'seq' | 'heuristicTokens'>[],
+  event: SurfaceEvent,
+  node: Node,
+): SurfaceTokenPlan<Node> {
   const tokens = node.heuristicTokens
   const op = event.surfaceOp
   if (op === 'append') {
@@ -189,9 +204,8 @@ export function planSurfaceTokens(
       `token surface: replace at seq ${event.seq} has invalid current range ${op.startSeq}-${op.endSeq}`,
     )
   }
-  const removed = nodes
-    .slice(startIdx, endIdx + 1)
-    .reduce((total, candidate) => total + candidate.heuristicTokens, 0)
+  let removed = 0
+  for (let index = startIdx; index <= endIdx; index++) removed += nodes[index]!.heuristicTokens
   return { tokens, deltaTokens: tokens - removed, node, target: { startIdx, endIdx } }
 }
 

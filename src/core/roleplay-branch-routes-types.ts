@@ -2,7 +2,7 @@ import type {ConnectionFetchRoute} from '@deepseek-ai/dsh-client-connection'
 import type { createRoleplayWorldlines } from './roleplay-worldlines.js'
 import type { BranchSession, ForkOperation, RegistrationResult } from './roleplay-worldline-types.js'
 import type { createConversationCatalog } from './tavern-conversations.js'
-import type {TavernSourceInheritanceOwnerV1,TavernSourceInheritancePreparationV1} from './roleplay-tavern-source-inheritance-types.js'
+import type {TavernSourceInheritancePreparationV1} from './roleplay-tavern-source-inheritance-types.js'
 import type {RoleplayInputRecoveryDiagnosticV1} from './roleplay-input-preparation.js'
 
 export interface CleanBranchModelSelection {
@@ -63,7 +63,6 @@ export interface StoredBranchOperation extends ForkOperation {
   abortedAt?: number
   failureReason?: string
   failure?: {schemaVersion: 1; code: string; message: string; at: number}
-  promptSha256?: string
   registration?: Partial<RegistrationResult> & {truncated?: boolean; childSessionId?: string}
   clean?:CleanBranchOperationV1
 }
@@ -92,7 +91,12 @@ export interface ForkReservation {
   childSessionId: string
   seedLength: number
 }
-export interface BranchRouteError {message?: unknown; code?: string}
+export interface BranchRouteError {
+  message?: unknown
+  code?: string
+  httpStatus?: number
+  sharedSaveProgress?:'unpublished'|'published'|'partial'
+}
 type Worldlines = ReturnType<typeof createRoleplayWorldlines>
 type Catalog = ReturnType<typeof createConversationCatalog> & {ready?: PromiseLike<unknown>}
 export interface BranchRoutesDependencies extends Pick<Worldlines,
@@ -103,12 +107,13 @@ export interface BranchRoutesDependencies extends Pick<Worldlines,
   'bootstrapChildBranch' | 'registerRecoveryFork' | 'registerNativeFork' | 'locateProgrammaticOpeningTarget' |
   'forkAnchorLockKey' | 'requestUserEvent' | 'forkPendingKey' | 'reconcileNativeFork' | 'failPendingNativeFork' |
   'replaceAssistantText' | 'replaceUserText' | 'recoverPlayerSave'> {
-  sourceInheritance?:TavernSourceInheritanceOwnerV1
   ctx: {
     effect(work: () => unknown, label: string): unknown
     connection: {fetch: {register(route: ConnectionFetchRoute): unknown}}
     sessions: {get(id: string): BranchRouteSession | null | undefined; flush(session: BranchRouteSession): PromiseLike<boolean>}
+    agents?:{get(id:string):{session:BranchRouteSession;inbox:{readonly hasPending:boolean;hasPromptRequest?(id:string):boolean}}|undefined}
     get(name: 'tavernConversations'): Catalog | null | undefined
+    get(name: 'tavernArchivePurge'): Pick<ReturnType<typeof import('./tavern-conversations.js').createArchivedConversationPurge>, 'withForkSource'> | undefined
     sessionController: {
       resolveAgent(id: string): PromiseLike<{agent?: {session?: BranchRouteSession; status?: string;
         generateProgrammaticAssistant?: (input: {operationId: string; messageId: string; instruction: string}) =>
@@ -131,7 +136,7 @@ export interface BranchRoutesDependencies extends Pick<Worldlines,
   cloneBranchRecord<T>(value: T): T
   /** Coordinate Source and numerical inheritance for the actual reservation.
    * Historical replay remains outside Source's FIFO and Native forkPrepared. */
-  prepareWorldlineInheritance?(operation: StoredBranchOperation, reservation: ForkReservation)
+  prepareWorldlineInheritance?(operation: StoredBranchOperation, reservation: ForkReservation, conversationRoot:string)
     :Promise<TavernSourceInheritancePreparationV1>
   /** Release the reservation's material when its operation fails or is aborted. */
   releaseWorldlineInheritance?(childSessionId:string):void
@@ -139,8 +144,10 @@ export interface BranchRoutesDependencies extends Pick<Worldlines,
   numericalForkBlockCode?(sessionId:string):string|undefined
   /** Clean recovery consumes these owners' DATA, never side-authored state or an execution lease. */
   readInputRecoveryDiagnostic?(sessionId:string):RoleplayInputRecoveryDiagnosticV1|null
+  readPreTurnRefusal?(session:BranchRouteSession,requestId:string):string|undefined
   readMainModelSelection?(session:BranchRouteSession):CleanBranchModelSelection
   captureCleanBranchSource?(session:BranchRouteSession):{revision:string;assertCurrent():void}
+  pendingOpeningClosing?(sessionId:string,operationId:string):(()=>Promise<string|undefined>)|undefined
   generateProgramOpening?(input:{sessionId:string;operation:StoredBranchOperation;messageId:string;instruction:string})
     :Promise<{kind:'committed'|'busy'|'unknown';turn?:number;reason?:string}|undefined>
 }

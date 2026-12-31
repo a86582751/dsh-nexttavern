@@ -1,7 +1,15 @@
 // Generated from runtime/alpha3/compat/agent-loop/src/input-admission.ts; edit the TypeScript source.
 /** Native inbox identity and conservative append-only ownership interpretation. */
 import { createHash } from 'node:crypto';
+import { isReplacementSurfaceEvent } from 'dsh-nexttavern-native-session/surface';
 import { createNativePublishedInputHistory } from './published-input.js';
+// The controller adds retry and user RPC sources to the open MessageSourceMap.
+// Persisted receipts must survive even when that producer is not loaded.
+function promptRequestId(source) {
+    if ((source.kind === 'user' || source.kind === 'retry') && 'rpcId' in source && typeof source.rpcId === 'string') {
+        return source.rpcId;
+    }
+}
 export const INPUT_ADMISSION_ABORT_REASON = 'native-input-admission-before-message';
 export const nativeInputCanonical = (value) => {
     if (Array.isArray(value))
@@ -127,9 +135,16 @@ const validRef = (ref) => ref != null && typeof ref.sessionId === 'string'
 export function inspectNativeInboxHistory(sessionId, events, inheritedBoundary = Number.NaN) {
     return createNativeInboxHistoryOwner(sessionId, events, inheritedBoundary).history;
 }
+/** Cold DATA only. Emit at each actual close, before later appends can
+ * change ownership. These historical receipts grant no latest-turn resume. */
+export function inspectNativeClosedInputReceipts(sessionId, events, inheritedBoundary) {
+    const receipts = new Map();
+    createNativeInboxHistoryOwner(sessionId, events, inheritedBoundary, receipts);
+    return receipts;
+}
 /** Inbox owns this fold over one actual Session's immutable append-only log.
  * The standalone inspector above still creates an independent cold view. */
-export function createNativeInboxHistoryOwner(sessionId, events, inheritedBoundary) {
+export function createNativeInboxHistoryOwner(sessionId, events, inheritedBoundary, closedReceipts) {
     const queues = { 'next-turn': [], 'next-step': [] };
     const entries = new Map(), turns = new Map();
     const entriesByMessageId = new Map();
@@ -202,7 +217,6 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
             openTurn = undefined;
         }
         else if (event.type === 'agent/inbox/spliced') {
-            revision = event.seq;
             const splice = event.data, queue = queues[splice.target], count = splice.removedCount ?? 0;
             if (!queue || !Number.isSafeInteger(splice.start) || splice.start < 0 || splice.start > queue.length
                 || !Number.isSafeInteger(count) || count < 0 || splice.start + count > queue.length) {
@@ -228,7 +242,8 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
                 }
             }
             const insertedDigests = splice.inserted.map(nativeInputSha256);
-            published.append(event, insertedDigests);
+            published.append(event, insertedDigests, verifyPublishedRetry);
+            revision = event.seq;
             const inserted = splice.inserted.map((message, index) => {
                 const ref = { sessionId, insertSeq: event.seq, messageId: message.id, messageSha256: insertedDigests[index] };
                 const entry = { ref, message, inherited: event.seq < inheritedBoundary };
@@ -243,13 +258,13 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
                     sameId.push(entry);
                 else
                     entriesByMessageId.set(ref.messageId, [entry]);
-                const source = message.source;
-                if (source.kind === 'user' && 'rpcId' in source && typeof source.rpcId === 'string') {
-                    const sameRequest = entriesByPromptRequest.get(source.rpcId);
+                const requestId = promptRequestId(message.source);
+                if (requestId !== undefined) {
+                    const sameRequest = entriesByPromptRequest.get(requestId);
                     if (sameRequest)
                         sameRequest.push(entry);
                     else
-                        entriesByPromptRequest.set(source.rpcId, [entry]);
+                        entriesByPromptRequest.set(requestId, [entry]);
                 }
                 return entry;
             });
@@ -259,10 +274,12 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
                 invalid = true;
         }
         else if (event.type === 'user/message') {
-            const source = event.data.source;
-            if (source.kind === 'user' && 'rpcId' in source && typeof source.rpcId === 'string')
-                visiblePromptRequests.add(source.rpcId);
-            if (openTurn !== undefined)
+            const requestId = promptRequestId(event.data.source);
+            if (requestId !== undefined)
+                visiblePromptRequests.add(requestId);
+            // A replacement retires or edits a prior surface entry. It cannot
+            // admit the pending player message during this turn's preparation.
+            if (openTurn !== undefined && !isReplacementSurfaceEvent(event))
                 turnsWithUsers.add(openTurn);
             const sameId = entriesByMessageId.get(event.data.id) ?? [];
             const fingerprint = nativeInputSha256(event.data);
@@ -287,9 +304,11 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
             }
         }
     };
-    for (const event of events)
-        append(event);
-    const sameRefs = (left, right) => nativeInputSha256(left) === nativeInputSha256(right);
+    const sameRefs = (left, right) => left.length === right.length && left.every((ref, index) => {
+        const other = right[index];
+        return ref.sessionId === other.sessionId && ref.messageId === other.messageId
+            && ref.insertSeq === other.insertSeq && ref.messageSha256 === other.messageSha256;
+    });
     const proofAt = (startSeq, requireStep = true) => {
         const linked = linkedTurns.get(startSeq), marker = linked?.marker;
         if (invalid || !linked || !marker)
@@ -331,7 +350,35 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
                 preparation: marker.preparation, refs: marker.refs, actualTurn: linked.turn, startSeq,
                 firstStepStartSeq, claimSpliceSeqs: [...new Set(original.map(entry => entry.claimSeq))] } };
     };
-    const durableWork = (selector) => {
+    function refusalAt(linked) {
+        const marker = linked.marker;
+        if (invalid || marker?.mode !== 'claim' || !linked.proposalMatches || linked.startSeq < inheritedBoundary
+            || linked.badStep || linked.firstStepStartSeq !== undefined || !linked.end || !turns.get(linked.turn)?.preAdmission)
+            return;
+        const claimed = (claimedEntriesByTurn.get(linked.turn) ?? []).filter(entry => entry.claimSeq !== undefined && entry.claimSeq > linked.startSeq && entry.claimSeq < linked.end.seq)
+            .sort((left, right) => left.claimSeq - right.claimSeq || left.claimIndex - right.claimIndex);
+        if (!sameRefs(claimed.map(entry => entry.ref), marker.refs) || claimed.some(entry => entry.inherited || entry.conflict
+            || entry.cancelledSeq !== undefined || entry.userSeq !== undefined && !published.association(entry.ref)))
+            return;
+        return { schemaVersion: 1, kind: 'refused-before-first-step', sessionId, workSha256: marker.workSha256,
+            preparation: marker.preparation, refs: marker.refs, actualTurn: linked.turn, startSeq: linked.startSeq, endSeq: linked.end.seq,
+            claimSpliceSeqs: [...new Set(claimed.map(entry => entry.claimSeq))] };
+    }
+    function retryPublishedUsers(startSeq) {
+        const linked = lastStartSeq === startSeq && linkedTurns.get(startSeq);
+        // A later insertion or removal changes the inbox basis, even if it is empty now.
+        if (!linked || !linked.end || revision >= linked.end.seq || openTurn !== undefined || queues['next-turn'].length
+            || queues['next-step'].length || published.hasPending() || published.hasIncomplete())
+            return;
+        const refusal = refusalAt(linked);
+        if (refusal)
+            return published.retryUsers(startSeq, refusal.refs);
+    }
+    function verifyPublishedRetry(startSeq, users) {
+        if (retryPublishedUsers(startSeq) !== users)
+            throw Error('PUBLISHED_TRIGGER_RETRY_UNPROVEN');
+    }
+    const durableWork = (selector, admittedStartSeq) => {
         let preparation, refs;
         try {
             preparation = nativePreparationReceipt(selector?.preparation);
@@ -343,27 +390,23 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
         const workSha256 = nativeInputWorkSha256(sessionId, preparation, refs);
         // Refused root claims remain terminal after later explicit inputs. Unlike
         // recoverable work below, these facts grant no latest-turn resume rights.
-        for (const linked of linkedTurns.values()) {
+        if (admittedStartSeq !== undefined && admittedStartSeq !== lastStartSeq)
+            return { status: 'unknown', code: 'INPUT_LINK_HISTORY_UNKNOWN' };
+        for (const linked of admittedStartSeq === undefined ? linkedTurns.values() : []) {
             const marker = linked.marker;
-            if (invalid || !marker || marker.mode !== 'claim' || !linked.proposalMatches
-                || linked.startSeq < inheritedBoundary || linked.badStep || linked.firstStepStartSeq !== undefined
-                || linked.end === undefined || !turns.get(linked.turn)?.preAdmission
-                || marker.workSha256 !== workSha256 || !sameRefs(marker.refs, refs))
+            if (marker?.workSha256 !== workSha256 || linked.firstStepStartSeq !== undefined || !sameRefs(marker.refs, refs))
                 continue;
-            const claimed = (claimedEntriesByTurn.get(linked.turn) ?? []).filter(entry => entry.claimSeq !== undefined && entry.claimSeq > linked.startSeq && entry.claimSeq < linked.end.seq)
-                .sort((left, right) => left.claimSeq - right.claimSeq || left.claimIndex - right.claimIndex);
-            if (!sameRefs(claimed.map(entry => entry.ref), refs) || claimed.some(entry => entry.inherited || entry.conflict
-                || entry.cancelledSeq !== undefined || entry.userSeq !== undefined && !published.association(entry.ref)))
-                continue;
-            return { status: 'refused-before-first-step', refusal: { schemaVersion: 1, kind: 'refused-before-first-step',
-                    sessionId, workSha256, preparation: marker.preparation, refs: marker.refs, actualTurn: linked.turn,
-                    startSeq: linked.startSeq, endSeq: linked.end.seq,
-                    claimSpliceSeqs: [...new Set(claimed.map(entry => entry.claimSeq))] } };
+            const refusal = refusalAt(linked);
+            if (refusal)
+                return { status: 'refused-before-first-step', refusal };
         }
         const proof = lastStartSeq === undefined ? undefined : proofAt(lastStartSeq);
         if (!proof || proof.receipt.workSha256 !== workSha256 || !sameRefs(proof.receipt.refs, refs)) {
             return { status: 'unknown', code: 'INPUT_LINK_HISTORY_UNKNOWN' };
         }
+        return closedWork(proof);
+    };
+    const closedWork = (proof) => {
         const closedReason = turns.get(proof.receipt.actualTurn);
         if (!closedReason || openTurn !== undefined)
             return { status: 'unknown', code: 'INPUT_LINK_OPEN_TURN' };
@@ -424,7 +467,7 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
         }
         return { status: 'unknown', ref, code: 'INPUT_CLOSED_WITHOUT_ADMISSION_PROOF', closedReason };
     };
-    const history = { get revision() { return revision; }, pending: queues, ownership, durableWork, published,
+    const history = { get revision() { return revision; }, pending: queues, ownership, durableWork, published, retryPublishedUsers,
         hasPromptRequest(requestId) {
             return visiblePromptRequests.has(requestId) || (entriesByPromptRequest.get(requestId) ?? [])
                 .some(entry => entry.cancelledSeq === undefined);
@@ -482,5 +525,19 @@ export function createNativeInboxHistoryOwner(sessionId, events, inheritedBounda
                 return undefined;
             return { turn, messages: original.map(entry => structuredClone(entry.message)) };
         } };
+    for (const event of events) {
+        append(event);
+        if (!closedReceipts || event.type !== 'turn/end' || lastStartSeq === undefined)
+            continue;
+        const proof = proofAt(lastStartSeq);
+        if (!proof || closedWork(proof).status === 'unknown')
+            continue;
+        if (proof.receipt.refs.some(ref => {
+            const { status } = ownership(ref);
+            return status === 'unknown' || status === 'pending';
+        }))
+            continue;
+        closedReceipts.set(event.data.turn, proof.receipt);
+    }
     return Object.freeze({ history, append });
 }

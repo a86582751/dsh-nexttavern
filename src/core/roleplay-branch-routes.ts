@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { keyOf, durableSeq, sha256, recordSha256, textOf } from './roleplay-data.js'
+import { keyOf, durableSeq, recordSha256, textOf } from './roleplay-data.js'
 import { eventsOf, surfaceEvents, isCompletedTurnEnd } from './roleplay-context.js'
 import { jsonResponse } from './roleplay-state.js'
 import { activeOpeningSource } from './roleplay-import.js'
+import type {ForkGroup,ForkMember} from './roleplay-worldline-types.js'
 import type { BranchRouteSession, StoredBranchOperation, BranchRouteBody, BranchRouteError, ForkReservation,
   BranchRoutesDependencies,CleanBranchInspection,CleanBranchRequest,CleanBranchPreparation,
   CleanBranchPreparationSummary } from './roleplay-branch-routes-types.js'
@@ -15,17 +16,118 @@ const cleanBranchBusinessFailures=new Set([
   'CLEAN_BRANCH_INPUT_CHANGED',
 ])
 
+function branchFailure(error:unknown):Response {
+  const failure = error as BranchRouteError | null
+  const message = String(failure?.message ?? error)
+  if (failure?.httpStatus) return jsonResponse(failure.httpStatus, {
+    ok: false, error: message, ...(failure.code ? {code: failure.code} : {}),
+  })
+  const cleanBusinessCode=cleanBranchBusinessFailures.has(message)?message:undefined
+  let status = cleanBusinessCode?409:(error as BranchRouteError | null)?.code === 'ROLEPLAY_NOT_STORY' ? 400 : 500
+  // These decisions cannot succeed by resending the same saved intent.
+  // Keep transport/unknown outcomes retryable through the existing client.
+  switch (message) {
+    case 'SCHEMA_TASK_EDIT_INVALID':
+    case 'SCHEMA_TASK_EDIT_TARGET_REQUIRED':
+    case 'SCHEMA_USER_EDIT_RECOVERY_INVALID':
+      status = 400
+      break
+    case 'SCHEMA_TASK_EDIT_ARTIFACT_CHANGED':
+    case 'SCHEMA_TASK_EDIT_OPERATION_CONFLICT':
+    case 'SCHEMA_TASK_EDIT_BASIS_CHANGED':
+    case 'SCHEMA_TASK_EDIT_NOT_APPLIED':
+    case 'SCHEMA_TASK_EDIT_PENDING':
+    case 'SCHEMA_MAINTENANCE_REVISION_REQUIRED':
+    case 'NUMERICAL_EDIT_BEFORE_BASIS':
+    case 'SCHEMA_SUFFIX_EDIT_REFUSED':
+    case 'SCHEMA_TASK_EDIT_FANOUT_BASIS_UNAVAILABLE':
+    case 'SCHEMA_TASK_EDIT_FANOUT_TARGET_UNPROVEN':
+    case 'SCHEMA_TASK_EDIT_FANOUT_PENDING':
+    case 'AUTHOR_HOST_HISTORY_UNAVAILABLE':
+    case 'SCHEMA_USER_EDIT_RECOVERY_SAVE_UNPROVEN':
+    case 'SCHEMA_USER_EDIT_RECOVERY_REQUEST_UNPROVEN':
+    case 'SCHEMA_USER_EDIT_RECOVERY_TARGET_UNPROVEN':
+    case 'SCHEMA_USER_EDIT_RECOVERY_OPERATION_CONFLICT':
+    case 'SCHEMA_USER_EDIT_RECOVERY_SAVE_CHANGED':
+    case 'SCHEMA_USER_EDIT_RECOVERY_UNAVAILABLE':
+    case 'SCHEMA_USER_EDIT_RECOVERY_FENCE_CHANGED':
+      status = 409
+      break
+  }
+  return jsonResponse(status, { ok: false, error: message,...cleanBusinessCode?{code:cleanBusinessCode}:{},
+    ...failure?.sharedSaveProgress?{sharedSaveProgress:failure.sharedSaveProgress}:{} })
+}
+
+// The request stays open until every target finishes. A client that opts in
+// can release the editor once its own Native edit and numerical state settle.
+function sharedPlayerSaveResponse(
+  save:(onCurrentSaved:(member:{sessionId:string;total:number})=>void)=>ReturnType<BranchRoutesDependencies['replaceUserText']>,
+):Promise<Response> {
+  return new Promise(resolve=>{
+    let sink:ReadableStreamDefaultController<Uint8Array>|undefined
+    const encoder=new TextEncoder()
+    function currentSaved({total}:{total:number}) {
+      if(total<2)return
+      const body=new ReadableStream<Uint8Array>({
+        start(controller){sink=controller;controller.enqueue(encoder.encode(' '))},
+        cancel(){sink=undefined},
+      })
+      resolve(new Response(body,{status:202,headers:{'content-type':'application/json',
+        'cache-control':'no-store, no-transform','x-nexttavern-save-targets':String(total)}}))
+    }
+    function finish(status:number,body:Record<string,unknown>) {
+      if(!sink){resolve(jsonResponse(status,body));return}
+      sink.enqueue(encoder.encode(JSON.stringify(body)))
+      sink.close()
+    }
+    void save(currentSaved).then(result=>finish(200,{ok:true,...result}),async error=>{
+      const failure=branchFailure(error)
+      if(!sink){resolve(failure);return}
+      finish(failure.status,{...await failure.json(),httpStatus:failure.status})
+    })
+  })
+}
+
 export function registerBranchRoutes(deps: BranchRoutesDependencies) {
   const {ctx, T, resolveRoleplaySession, cloneBranchRecord, assertStoryBranchActive, withForkMutationLock,
-    forkOperationKey, reconcileCanonicalPlayerVariants, buildForkLookupIndex, userForkContext, locatePlayerRecoveryTarget,
+    forkOperationKey, reconcileCanonicalPlayerVariants, userForkContext, locatePlayerRecoveryTarget,
     assistantMessageId, forkPointerFor, hydrateForkGroup, forkGroupKey, groupMemberForSession, locateForkTarget,
     locateProgrammaticOpeningTarget, bootstrapChildBranch, registerRecoveryFork, registerNativeFork, forkAnchorLockKey,
     requestUserEvent, forkPendingKey, reconcileNativeFork, failPendingNativeFork, replaceAssistantText, replaceUserText,
     recoverPlayerSave,
     prepareWorldlineInheritance,releaseWorldlineInheritance,numericalForkBlockCode} = deps
+  // Restoring a cold target can finish after a second click. Only the latest
+  // selection for this conversation should enter the catalog's write queue.
+  const loadingSelections=new Map<string,Request>()
   const readOperation=(key: string)=>cloneBranchRecord(T.branch.get(key)) as StoredBranchOperation | undefined
   const updateOperation=(key: string,work: (current: StoredBranchOperation | undefined) => object)=>T.branch.update(key,current=>work(current as StoredBranchOperation | undefined)) as PromiseLike<StoredBranchOperation>
   const routeError=(message:string,httpStatus=409,code?:string)=>Object.assign(Error(message),{httpStatus,...code?{code}:{}})
+  function registeredFork(operation:StoredBranchOperation,forWrite=false) {
+    const stored=T.branch.get(forkGroupKey(operation.groupId))
+    const group=forWrite?hydrateForkGroup(stored):stored as ForkGroup|undefined
+    const member=group?.members?.find(item=>item.sessionId===operation.childSessionId
+      &&Number(item.ordinal)===Number(operation.ordinal)&&item.operationId===operation.operationId)
+    if(!group||!member)throw routeError('分支成员索引缺失')
+    return {group,member}
+  }
+  function requestAccepted(operation:StoredBranchOperation,member:ForkMember,child:BranchRouteSession|null|undefined) {
+    if(member.assistantMessageId)return true
+    // A programmatic opening has no player message. Its own dispatcher
+    // records an explicit refusal as waiting-agent.
+    if(operation.kind==='opening-regenerate'&&operation.state==='generating')return true
+    // A failed turn can close without an assistant id. Its retained player
+    // message is still a recovery anchor, never a pending cancellation.
+    if(!member.pending)throw routeError('分支已结束，不能撤销。',409,'BRANCH_ALREADY_ENDED')
+    const unavailable=()=>routeError('暂时无法确认分支请求是否已接纳，原操作已保留。',503,'BRANCH_ADMISSION_UNKNOWN')
+    if(!child||!operation.requestId||member.requestId!==operation.requestId)throw unavailable()
+    const agent=ctx.agents?.get(child.id)
+    if(agent&&agent.session!==child)throw unavailable()
+    if(agent?.inbox.hasPromptRequest)return agent.inbox.hasPromptRequest(operation.requestId)
+    // Session publication precedes Agent setup. A matching Native event proves
+    // admission, but a missing event cannot exclude an input still in the inbox.
+    if(ctx.sessions.get(child.id)===child&&requestUserEvent(child,operation.requestId))return true
+    throw unavailable()
+  }
   // Both ordinary branch routes and clean recovery reserve through this one
   // Native/Source coordinator. Replays retain the exact reserved child and DATA.
   async function createWorldline(operationId:string,callerCurrent?:()=>void,beforeReserve?:()=>void,
@@ -73,18 +175,18 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
       reservedId=childSessionId
       const reservedOperation={...operation,anchor:{...operation.anchor,expectedSeedLength:seedLength}},
         reservation={sourceSessionId,childSessionId,seedLength}
-      const sourcePrepared=await prepareWorldlineInheritance?.(reservedOperation,reservation)
+      const conversationId=catalog.rootOf(sourceSessionId)
+      const sourcePrepared=await prepareWorldlineInheritance?.(reservedOperation,reservation,conversationId)
       if(operation.kind==='prepare-clean-branch'&&sourcePrepared?.kind!=='prepared-data')
         throw Error('CLEAN_BRANCH_FROZEN_SOURCE_UNAVAILABLE')
-      if(sourcePrepared?.kind==='prepared-data'&&sourcePrepared.disposition==='created')
-        deps.sourceInheritance!.assertPreparedParentCurrent(childSessionId)
       beforeReserve?.()
       await catalog.reserve({sourceSessionId,childSessionId,operationId:operation.operationId,
-        kind:operation.kind==='opening-regenerate'?'regenerate':operation.kind,
-        sourceHash:recordSha256(reservedOperation.anchor)},callerCurrent)
+        kind:operation.kind==='opening-regenerate'?'regenerate':operation.kind},callerCurrent)
       callerCurrent?.()
       await T.branch.put(operationKey,{...reservedOperation,reservedChildSessionId:childSessionId,
-        presentation:{schemaVersion:1,kind:'worldline',conversationId:catalog.rootOf(source.id),sourceSessionId,seedLength},reservedAt:Date.now()})
+        presentation:{schemaVersion:1,kind:'worldline',conversationId,sourceSessionId,seedLength},reservedAt:Date.now()})
+      if(sourcePrepared?.kind==='prepared-data'&&sourcePrepared.disposition==='created')
+        sourcePrepared.assertCanPublish()
       reservationCommitted=true
       callerCurrent?.()
     }
@@ -92,9 +194,15 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     try {
       if(operation.anchor.previousTurnEndSeq==null) {
         const childSessionId=`session-${randomUUID()}`
-        await reserve({sourceSessionId:source.id,childSessionId,seedLength:0})
-        created=await ctx.sessionController.create({sessionId:childSessionId,
-          ...(source.header?.cwd?{cwd:source.header.cwd}:{}),agentPreset:'roleplay'})
+        const createFresh=async()=>{
+          await reserve({sourceSessionId:source.id,childSessionId,seedLength:0})
+          return ctx.sessionController.create({sessionId:childSessionId,
+            ...(source.header?.cwd?{cwd:source.header.cwd}:{}),agentPreset:'roleplay'})
+        }
+        // Ordinary and prepared Native forks already hold this lease. A fresh
+        // first-turn worldline reserves family data before Native create.
+        const purge=ctx.get('tavernArchivePurge')
+        created=await (purge?.withForkSource?purge.withForkSource(source.id,createFresh):createFresh())
       }else {
         if(typeof ctx.sessionController.forkPrepared!=='function')throw Error('原生世界线创建支持尚未安装，请刷新或联系维护者')
         created=await ctx.sessionController.forkPrepared({sessionId:source.id,atSeq:operation.anchor.previousTurnEndSeq},reserve)
@@ -108,7 +216,14 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     }
     return {childSessionId:created.sessionId,...includeConversations?{conversations:catalog.snapshot()}:{}}
   }
-  async function captureCleanInspection(sessionId:string) {
+  type RecoveryDiagnostic=CleanBranchInspection['diagnostic']|null
+  function completedBeforeFailure(events:ReturnType<typeof eventsOf>,diagnostic:RecoveryDiagnostic) {
+    // A provider can stop before the Story has settled. A fork must exclude
+    // the failed turn itself, even if its Native turn/end says completed.
+    const before=diagnostic?.status==='unknown'?diagnostic.startSeq:undefined
+    return events.findLast(event=>isCompletedTurnEnd(event)&&(before===undefined||event.seq<before))
+  }
+  async function captureCleanInspection(sessionId:string,observeDiagnostic?:(diagnostic:RecoveryDiagnostic)=>void) {
     const source=await resolveRoleplaySession(sessionId),catalog=ctx.get('tavernConversations')
     if(!source||!catalog)throw Error('CLEAN_BRANCH_SOURCE_UNAVAILABLE')
     await catalog.ready
@@ -118,9 +233,11 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     if(!deps.readInputRecoveryDiagnostic||!deps.readMainModelSelection||!deps.captureCleanBranchSource)
       throw Error('CLEAN_BRANCH_OWNERS_UNAVAILABLE')
     const diagnostic=deps.readInputRecoveryDiagnostic(source.id)
-    if(!diagnostic||diagnostic.sourceKind!=='story'||!['unknown','stopped'].includes(diagnostic.status))
+    observeDiagnostic?.(diagnostic)
+    if(!diagnostic||diagnostic.sourceKind!=='story'||!['unknown','stopped'].includes(diagnostic.status)
+      ||diagnostic.stop?.code==='INPUT_PROVIDER_FAILED')
       throw Error('CLEAN_BRANCH_FAILED_INPUT_REQUIRED')
-    const events=eventsOf(source),completed=events.findLast(isCompletedTurnEnd)
+    const events=eventsOf(source),completed=completedBeforeFailure(events,diagnostic)
     if(!completed)throw Error('CLEAN_BRANCH_COMPLETED_BOUNDARY_MISSING')
     const sourceRead=deps.captureCleanBranchSource(source),model=cloneBranchRecord(deps.readMainModelSelection(source)),
       nativeThroughSeq=Number(events.at(-1)?.seq),completedTurnEndSha256=recordSha256(completed),
@@ -140,8 +257,8 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     return {source,sourceRead,model,diagnostic,completedBoundary,completedTurnEndSha256,nativeThroughSeq,
       selectionRevision:selection.revision,revision,assertBeforeReserve}
   }
-  async function inspectCleanBranch(sessionId:string):Promise<CleanBranchInspection> {
-    const observed=await captureCleanInspection(sessionId)
+  async function inspectCleanBranch(sessionId:string,observeDiagnostic?:(diagnostic:RecoveryDiagnostic)=>void):Promise<CleanBranchInspection> {
+    const observed=await captureCleanInspection(sessionId,observeDiagnostic)
     const existing=existingCleanOperation(sessionId,observed.diagnostic)
     if(existing?.clean)return {ok:true,branchId:sessionId,operationId:existing.operationId,
       revision:existing.clean.expectedRevision,selectionRevision:existing.clean.selectionRevision,
@@ -152,9 +269,25 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
       selectionRevision:observed.selectionRevision,diagnostic:observed.diagnostic,
       completedBoundary:observed.completedBoundary,model:observed.model}
   }
+  async function inspectMainRecovery(source:BranchRouteSession) {
+    let diagnostic:RecoveryDiagnostic|undefined
+    try {return {...await inspectCleanBranch(source.id,value=>{diagnostic=value}),canPrepare:true,reason:null}}
+    catch(error) {
+      const reason=error instanceof Error?error.message:''
+      if(!['CLEAN_BRANCH_SOURCE_UNAVAILABLE','CLEAN_BRANCH_MAIN_NOT_IDLE','CLEAN_BRANCH_OWNERS_UNAVAILABLE',
+        'CLEAN_BRANCH_FAILED_INPUT_REQUIRED','CLEAN_BRANCH_COMPLETED_BOUNDARY_MISSING'].includes(reason))throw error
+      assertStoryBranchActive(source)
+      if(diagnostic===undefined)diagnostic=deps.readInputRecoveryDiagnostic?.(source.id)??null
+      const completed=completedBeforeFailure(eventsOf(source),diagnostic)
+      return {ok:true,branchId:source.id,canPrepare:false,reason,operationId:null,revision:null,diagnostic,
+        completedBoundary:completed?{turn:completed.data?.turn??null,turnEndSeq:completed.seq}:null,
+        model:deps.readMainModelSelection?.(source)??null}
+    }
+  }
   const sameFailedInput=(saved:CleanBranchInspection['diagnostic']|undefined,
     current:CleanBranchInspection['diagnostic']|null|undefined)=>
     !!current&&current.sourceKind==='story'&&['unknown','stopped'].includes(current.status)
+    &&current.stop?.code!=='INPUT_PROVIDER_FAILED'
     &&saved?.preparationId===current.preparationId&&saved.attemptGeneration===current.attemptGeneration
 
   function existingCleanOperation(sessionId:string,diagnostic:CleanBranchInspection['diagnostic']) {
@@ -285,8 +418,7 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     if(!catalog)return null // Compatibility for non-web fixtures/older hosts.
     await catalog.ready
     await catalog.reserve({sourceSessionId:operation.anchor.sourceSessionId,childSessionId:child.id,
-      operationId:operation.operationId,kind:operation.kind === 'opening-regenerate' ? 'regenerate' : operation.kind,
-      sourceHash:recordSha256(operation.anchor)})
+      operationId:operation.operationId,kind:operation.kind === 'opening-regenerate' ? 'regenerate' : operation.kind})
     return catalog.markReady(child.id)
   }
   async function failWorldlineCatalog(operation: StoredBranchOperation) {
@@ -332,9 +464,21 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
     }
     await reconcileNativeFork(child)
     await settleOpeningFailure(operation, child)
-    const group = hydrateForkGroup(T.branch.get(forkGroupKey(operation.groupId)))
-    const member = group?.members.find(item => item.operationId === operation.operationId
-      && item.sessionId === child.id && Number(item.ordinal) === Number(operation.ordinal))
+    const readMember=()=>hydrateForkGroup(T.branch.get(forkGroupKey(operation.groupId!)))?.members.find(item =>
+      item.operationId===operation.operationId&&item.sessionId===child.id&&Number(item.ordinal)===Number(operation.ordinal))
+    let member=readMember()
+    if(operation.state==='generating'&&member?.pending&&!member.failed&&!member.assistantMessageId) {
+      const close=deps.pendingOpeningClosing?.(child.id,operation.operationId)
+      if(close) {
+        // The original route leaves an unacknowledged terminal result pending.
+        // A later reconciliation holds this operation lock and only closes it.
+        if(generationFailure!==undefined)return {ok:true,status:'pending',operationState:'generating',
+          operationId:operation.operationId,childSessionId:child.id,registered:true,requestAccepted:true,assistantMessageId:null}
+        generationFailure=await close()
+        await reconcileNativeFork(child)
+        member=readMember()
+      }
+    }
     if (member?.assistantMessageId) {
       // A prior request may have committed its reply and lost the markReady
       // acknowledgement. Reconcile the catalog only after exact durable proof.
@@ -392,11 +536,21 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
               if(code)return jsonResponse(409,{ok:false,code,error:'该角色卡的数值世界线尚不能复制'})
             }
             if(action==='select-worldline') {
-              const session=await resolveRoleplaySession(body.sessionId),catalog=ctx.get('tavernConversations')
-              if(!session||!catalog)return jsonResponse(404,{ok:false,error:'酒馆会话尚未就绪'})
-              assertStoryBranchActive(session)
+              const target=String(body.sessionId??'').trim(),catalog=ctx.get('tavernConversations')
+              if(!catalog||!target)return jsonResponse(404,{ok:false,error:'酒馆会话尚未就绪'})
               await catalog.ready
-              return jsonResponse(200,{ok:true,conversations:await catalog.activate(session.id),executionSessionId:session.id})
+              const root=catalog.rootOf(target)
+              loadingSelections.set(root,request)
+              try{
+                const session=await resolveRoleplaySession(target)
+                if(loadingSelections.get(root)!==request)
+                  return jsonResponse(409,{ok:false,error:'已选择其他世界线，先前的切换已取消'})
+                if(!session)return jsonResponse(404,{ok:false,error:'酒馆会话尚未就绪'})
+                assertStoryBranchActive(session)
+                return jsonResponse(200,{ok:true,conversations:await catalog.activate(session.id),executionSessionId:session.id})
+              }finally{
+                if(loadingSelections.get(root)===request)loadingSelections.delete(root)
+              }
             }
             if(action==='create-worldline')return await withForkMutationLock(`operation:${body.operationId}`,async()=>{
               try {return jsonResponse(200,{ok:true,...await createWorldline(String(body.operationId??''))})}
@@ -419,7 +573,7 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                 return jsonResponse(200, {ok: true, operationId, kind: 'opening-regenerate',
                   previousTurnEndSeq: null, sourceTurn: 1, requiresPrompt: false})
               }
-              await reconcileCanonicalPlayerVariants(source, buildForkLookupIndex(source))
+              await reconcileCanonicalPlayerVariants(source)
               const kind = body?.kind === 'player-edit' || body?.kind === 'edit'
                 ? 'player-edit'
                 : body?.kind === 'delete-user'
@@ -446,7 +600,7 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                 if (requestedUserSeq === null) {
                   return jsonResponse(400, { ok: false, error: '缺少玩家消息 seq，无法恢复失败轮次' })
                 }
-                const playerContext = userForkContext(source, requestedUserSeq)
+                const playerContext = userForkContext(source, requestedUserSeq, false)
                 const recovery = (kind !== 'delete-user' || !playerContext.followingAssistant)
                   ? locatePlayerRecoveryTarget(source, requestedUserSeq, playerContext)
                   : null
@@ -629,7 +783,6 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
               if (initial.kind === 'regenerate' && promptText !== initial.anchor.promptText) {
                 return jsonResponse(409, { ok: false, error: '重新生成必须复用原玩家消息；需要修改请使用编辑按钮' })
               }
-              const promptSha256 = sha256(promptText)
               let operation
               try {
                 operation = await updateOperation(operationKey, (current) => {
@@ -641,7 +794,7 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                   const sameIdentity =
                     String(record.childSessionId ?? '') === child.id &&
                     String(record.requestId ?? '') === requestId &&
-                    String(record.promptSha256 ?? sha256(String(record.promptText ?? ''))) === promptSha256
+                    (record.promptText ?? '') === promptText
                   if (state === 'registering' || state === 'registered') {
                     if (!sameIdentity) throw new Error('同一分支操作已由不同的会话或请求占用')
                     return record
@@ -656,7 +809,6 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                     childSessionId: child.id,
                     requestId,
                     promptText,
-                    promptSha256,
                     registeringAt: Date.now(),
                   }
                 })
@@ -749,28 +901,23 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                 if (operation.abortedAt) return { ok: true, alreadyAborted: true,conversations:await failCatalog() }
                 if (operation.groupId && operation.childSessionId) {
                   const childSessionId = operation.childSessionId
-                  let requestAlreadyAccepted = false
-                  const initialGroup = hydrateForkGroup(T.branch.get(forkGroupKey(operation.groupId)))
-                  const abortLockKey = initialGroup?.anchor
-                    ? forkAnchorLockKey(initialGroup.anchor)
-                    : forkAnchorLockKey(operation.anchor)
-                  await withForkMutationLock(abortLockKey, async () => {
-                    const group = hydrateForkGroup(T.branch.get(forkGroupKey(operation.groupId)))
-                    const member = group?.members?.find((item) =>
-                      item.sessionId === operation.childSessionId && Number(item.ordinal) === Number(operation.ordinal))
-                    const child = ctx.sessions.get(childSessionId)
-                    requestAlreadyAccepted = Boolean(child && operation.requestId && requestUserEvent(child, String(operation.requestId)))
-                    if (requestAlreadyAccepted) return
-                    if (group && member && member.pending) {
-                      member.deleted = true
-                      member.pending = false
-                      member.failed = true
-                      member.failureReason = '客户端放弃等待'
-                      member.deletedAt = Date.now()
-                      group.updatedAt = Date.now()
-                      await T.branch.put(forkGroupKey(group.groupId), group)
-                    }
+                  // Resume outside the anchor lock: reconciliation and player
+                  // saves use this same lock. Re-read the receipt under it.
+                  const initial=registeredFork(operation)
+                  const child=initial.member.pending&&!initial.member.assistantMessageId
+                    ?await resolveRoleplaySession(childSessionId):null
+                  const requestAlreadyAccepted=await withForkMutationLock(forkAnchorLockKey(initial.group.anchor), async () => {
+                    const {group,member}=registeredFork(operation,true)
+                    if(requestAccepted(operation,member,child))return true
+                    member.deleted = true
+                    member.pending = false
+                    member.failed = true
+                    member.failureReason = '客户端放弃等待'
+                    member.deletedAt = Date.now()
+                    group.updatedAt = Date.now()
+                    await T.branch.put(forkGroupKey(group.groupId), group)
                     await T.branch.delete(forkPendingKey(childSessionId, operation.groupId))
+                    return false
                   })
                   if (requestAlreadyAccepted) {
                     return {
@@ -830,12 +977,13 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                   requestAccepted: false,
                 })
               }
-              const child = await resolveRoleplaySession(operation.childSessionId)
-              if (child) await reconcileNativeFork(child)
-              const group = hydrateForkGroup(T.branch.get(forkGroupKey(operation.groupId)))
-              const member = group?.members?.find((item) =>
-                item.sessionId === operation.childSessionId && Number(item.ordinal) === Number(operation.ordinal))
-              if (!member) return jsonResponse(409, { ok: false, error: '分支成员索引缺失' })
+              let {member}=registeredFork(operation)
+              let child:BranchRouteSession|null|undefined
+              if(member.pending||T.branch.get(forkPendingKey(operation.childSessionId,operation.groupId))) {
+                child=await resolveRoleplaySession(operation.childSessionId)
+                if(child)await reconcileNativeFork(child)
+                member=registeredFork(operation).member
+              }
               const status = member.failed || (member.deleted && !member.assistantMessageId)
                 ? 'failed'
                 : member.pending
@@ -843,12 +991,16 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                   : member.assistantMessageId
                     ? 'completed'
                     : 'pending'
+              const accepted=status==='failed'?undefined:requestAccepted(operation,member,child)
+              const preTurnRefusal=status==='pending'&&accepted&&child&&operation.requestId
+                ?deps.readPreTurnRefusal?.(child,operation.requestId):undefined
               return jsonResponse(200, {
                 ok: true,
                 status,
                 operationState: operation.state ?? 'registered',
                 registered: true,
-                requestAccepted: child ? Boolean(requestUserEvent(child, String(operation.requestId ?? ''))) : false,
+                ...(accepted===undefined?{}:{requestAccepted:accepted}),
+                ...(preTurnRefusal?{preTurnRefusal}:{}),
                 childSessionId: operation.childSessionId,
                 assistantMessageId: member.assistantMessageId ?? null,
                 error: status === 'failed' ? String(member.failureReason ?? '分支生成失败') : undefined,
@@ -866,6 +1018,9 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
                 const group = hydrateForkGroup(T.branch.get(forkGroupKey(initialGroup.groupId)))
                 if (!group) return jsonResponse(404, { ok: false, error: '分支组已被移除，请刷新后重试' })
                 const exactMember = groupMemberForSession(group, session, messageId, { includeDeleted: true })
+                if (exactMember && exactMember.sessionId !== session.id) {
+                  return jsonResponse(409, {ok:false,error:'该回复继承自上级世界线，请切换到所属世界线再删除。'})
+                }
                 if (exactMember?.deleted && exactMember.deleteResult) {
                   const activeNow = group.members.filter((member) => !member.deleted && !!member.assistantMessageId)
                   const preferred = activeNow.find((member) => member.sessionId === exactMember.deleteResult!.nextSessionId)
@@ -938,6 +1093,10 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
               if (body?.role === 'user') {
                 const seq = Number(body?.seq)
                 if (!Number.isSafeInteger(seq) || seq < 0) return jsonResponse(400, { ok: false, error: '玩家消息 seq 无效' })
+                if(body.schemaTaskEdit&&request.headers.get('x-nexttavern-save-progress')==='current') {
+                  return sharedPlayerSaveResponse(onCurrentSaved=>
+                    replaceUserText(session,seq,text,body.schemaTaskEdit,0,undefined,onCurrentSaved))
+                }
                 const result = await replaceUserText(session, seq, text,body.schemaTaskEdit)
                 return jsonResponse(200, { ok: true, ...result })
               }
@@ -946,42 +1105,11 @@ export function registerBranchRoutes(deps: BranchRoutesDependencies) {
 
             return jsonResponse(400, { ok: false, error: `未知 branch action: ${action}` })
           } catch (error) {
-            const message = String((error as BranchRouteError | null)?.message ?? error)
-            const cleanBusinessCode=cleanBranchBusinessFailures.has(message)?message:undefined
-            let status = cleanBusinessCode?409:(error as BranchRouteError | null)?.code === 'ROLEPLAY_NOT_STORY' ? 400 : 500
-            // These decisions cannot succeed by resending the same saved intent.
-            // Keep transport/unknown outcomes retryable through the existing client.
-            switch (message) {
-              case 'SCHEMA_TASK_EDIT_INVALID':
-              case 'SCHEMA_TASK_EDIT_TARGET_REQUIRED':
-              case 'SCHEMA_USER_EDIT_RECOVERY_INVALID':
-                status = 400
-                break
-              case 'SCHEMA_TASK_EDIT_ARTIFACT_CHANGED':
-              case 'SCHEMA_TASK_EDIT_OPERATION_CONFLICT':
-              case 'SCHEMA_TASK_EDIT_BASIS_CHANGED':
-              case 'SCHEMA_TASK_EDIT_NOT_APPLIED':
-              case 'SCHEMA_TASK_EDIT_PENDING':
-              case 'SCHEMA_MAINTENANCE_REVISION_REQUIRED':
-              case 'SCHEMA_SUFFIX_EDIT_REFUSED':
-              case 'SCHEMA_TASK_EDIT_FANOUT_BASIS_UNAVAILABLE':
-              case 'SCHEMA_TASK_EDIT_FANOUT_TARGET_UNPROVEN':
-              case 'SCHEMA_TASK_EDIT_FANOUT_PENDING':
-              case 'SCHEMA_USER_EDIT_RECOVERY_SAVE_UNPROVEN':
-              case 'SCHEMA_USER_EDIT_RECOVERY_REQUEST_UNPROVEN':
-              case 'SCHEMA_USER_EDIT_RECOVERY_TARGET_UNPROVEN':
-              case 'SCHEMA_USER_EDIT_RECOVERY_OPERATION_CONFLICT':
-              case 'SCHEMA_USER_EDIT_RECOVERY_SAVE_CHANGED':
-              case 'SCHEMA_USER_EDIT_RECOVERY_UNAVAILABLE':
-              case 'SCHEMA_USER_EDIT_RECOVERY_FENCE_CHANGED':
-                status = 409
-                break
-            }
-            return jsonResponse(status, { ok: false, error: message,...cleanBusinessCode?{code:cleanBusinessCode}:{} })
+            return branchFailure(error)
           }
         },
       }),
     'roleplay: route native branch'
   )
-  return {inspectCleanBranch,prepareCleanBranch,cleanBranchStatus}
+  return {inspectCleanBranch,inspectMainRecovery,prepareCleanBranch,cleanBranchStatus}
 }

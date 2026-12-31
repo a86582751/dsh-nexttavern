@@ -41,7 +41,7 @@ function applySplice(previous, splice, seq) {
             pending: { kind: 'snapshot', ids: pending },
             currentClaimed: new Set(removed.map(message => message.id)),
             claimSeq: seq,
-            claimedHuman: removed.some(message => message.source.kind === 'user'),
+            firstClaimedHuman: removed.find(message => message.source.kind === 'user')?.id,
         };
     }
     const currentClaimed = withoutInserted(previous?.state.currentClaimed ?? EMPTY_CURRENT_CLAIMED, inserted);
@@ -55,7 +55,7 @@ function applySplice(previous, splice, seq) {
         },
         currentClaimed,
         claimSeq: previous?.state.claimSeq ?? -1,
-        claimedHuman: previous?.state.claimedHuman ?? false,
+        firstClaimedHuman: previous?.state.firstClaimedHuman,
     };
 }
 function inboxDefinition(target) {

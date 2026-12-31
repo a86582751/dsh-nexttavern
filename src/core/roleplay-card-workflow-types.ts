@@ -12,7 +12,7 @@ export interface CardWorkflowRecord extends ResourceRecord {
   workflowId?: string
   workflowGeneration?: string
 }
-export interface CardWorkflowResult extends Record<string, unknown> { resourceId?: unknown }
+export interface CardWorkflowResult extends Record<string, unknown> { importId?: string; resourceId?: unknown }
 export interface NativeCardAuthoringOriginV1 {schemaVersion:1;kind:'native-authoring'}
 export type CardWorkflowResourceSourceV1=ReturnType<typeof resolveImportSource>
 export interface CardWorkflowExportStartSourceV1 {
@@ -37,6 +37,7 @@ export interface CardWorkflowJob extends Record<string, unknown> {
   source: {sourceFile: string | null; sha256: string;fileSha256?:string}
   clientRequestId?: string
   toolCallIds?: string[]
+  result?: CardWorkflowResult
   openingRequested?: boolean
   mode?: 'original'|'organized'
   exportDocument?: NextTavernCardExportDocument
@@ -82,6 +83,8 @@ export interface CardWorkflowDependencies {
   libraryFor(session: CardWorkflowSession): ReturnType<typeof createTavernLibrary>
   resourceName(name: unknown, extension?: string): string
   tavernTasks: {
+    activeCardWorkflowRows?(sessionId:string):Iterable<[string,unknown]>
+    cardWorkflowRows?(sessionId:string):Iterable<[string,unknown]>
     pending(session: CardWorkflowSession): Pick<StoredTask, 'id' | 'generation' | 'source'>[]
     submit(options: {session: CardWorkflowSession; id: string; generation: string; value: {finished: boolean}}): Promise<unknown>
   }

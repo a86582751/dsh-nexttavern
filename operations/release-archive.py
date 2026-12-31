@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+from operator import itemgetter
 from pathlib import Path, PurePosixPath
 import os
 import shutil
@@ -162,6 +163,32 @@ def extract_components(job):
                 shutil.rmtree(selection['stage'])
 
 
+class ReleaseMember(tarfile.TarInfo):
+    """Use USTAR's prefix field before paying for a separate PAX path record."""
+
+    def tobuf(self, format, encoding, errors):
+        if self.name.isascii():
+            try:
+                return super().tobuf(tarfile.USTAR_FORMAT, encoding, errors)
+            except ValueError:
+                # A long path without a fitting slash still needs a PAX record.
+                pass
+        return super().tobuf(format, encoding, errors)
+
+    def _proc_member(self, archive):
+        # tarfile's public iterator hides metadata. This hook sees each decoded
+        # header once, before a PAX record is folded into its following file.
+        archive.raw_entries = getattr(archive, 'raw_entries', 0) + 1
+        return super()._proc_member(archive)
+
+
+def module_order(entry):
+    # Keep copies of a module within gzip's sliding window. Reuse the manifest
+    # digest and use the full path to break ties independently of input order.
+    directory, _, filename = entry['name'].rpartition('/')
+    return directory.rpartition('/')[2], filename, entry['sha256'], entry['name']
+
+
 def run(job):
     if job['action'] == 'inspect':
         return inspect_archive(job)
@@ -175,13 +202,17 @@ def run(job):
     target = Path(job['archive'])
     if job['action'] == 'create':
         with target.open('xb') as out, gzip.GzipFile(filename='', mode='wb', fileobj=out, mtime=0) as zipped, tarfile.open(fileobj=zipped, mode='w', format=tarfile.PAX_FORMAT) as archive:
-            for entry in sorted(entries, key=lambda entry: entry['name']):
+            order = module_order if job.get('groupModules') else itemgetter('name')
+            for entry in sorted(entries, key=order):
                 data = Path(entry['source']).read_bytes()
                 if hashlib.sha256(data).hexdigest() != entry['sha256']: raise ValueError('archive input drift')
-                info = tarfile.TarInfo(entry['name'])
+                info = ReleaseMember(entry['name'])
                 info.size, info.mode, info.mtime = len(data), 0o644, 0
                 archive.addfile(info, io.BytesIO(data))
-    with tarfile.open(target, 'r:gz') as archive:
+    # Hash the compressed bytes during the same forward pass that verifies
+    # the payloads. Reading gzip through EOF includes the trailer and padding.
+    with target.open('rb') as source, tarfile.open(
+            fileobj=(reader := HashingReader(source)), mode='r:gz', tarinfo=ReleaseMember) as archive:
         expected = {entry['name']: entry for entry in entries}
         # Check payloads while the gzip reader is beside each header. Listing
         # all members first would scan the payload and then rewind to read it.
@@ -191,7 +222,13 @@ def run(job):
             if not member.isfile() or member.size != entry['bytes']: raise ValueError('archive type/size mismatch')
             if hashlib.sha256(archive.extractfile(member).read()).hexdigest() != entry['sha256']: raise ValueError('archive payload drift')
         if expected: raise ValueError('archive entry mismatch')
-    return {'entries': len(entries), 'sha256': hashlib.sha256(target.read_bytes()).hexdigest()}
+        # The index counts end blocks and record padding in its decoded byte budget.
+        while archive.fileobj.read(1024 * 1024):
+            pass
+        unpacked = archive.fileobj.tell()
+        raw_entries = getattr(archive, 'raw_entries', 0)
+    return {'entries': len(entries), 'rawEntries': raw_entries, 'unpackedBytes': unpacked,
+            'downloadBytes': reader.bytes, 'sha256': reader.digest.hexdigest()}
 
 
 if __name__ == '__main__':

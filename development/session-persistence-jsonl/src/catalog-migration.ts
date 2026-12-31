@@ -18,7 +18,7 @@ interface PreparedCatalogFacts {
   readonly facts: readonly SessionFormatJsonObject[]
   readonly failures: readonly { readonly path: string; readonly error: unknown }[]
   /** @returns resolves while every inspected child still has the captured physical revision. */
-  validate(): Promise<void>
+  validate(signal?: AbortSignal): Promise<void>
 }
 
 /**
@@ -81,8 +81,9 @@ export async function prepareCatalogFacts(
   return {
     facts,
     failures,
-    async validate() {
+    async validate(checkSignal) {
       for (const witness of witnesses) {
+        checkSignal?.throwIfAborted()
         const current = await stat(witness.path, { bigint: true })
         if (current.dev !== witness.identity.dev || current.ino !== witness.identity.ino
           || current.size !== witness.identity.size || current.mtimeNs !== witness.identity.mtimeNs

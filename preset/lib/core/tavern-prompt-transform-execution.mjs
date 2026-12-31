@@ -19,7 +19,9 @@ const textKernel = createTavernPromptTextKernelV1({ recordSha256, stringifyYaml,
     cardOrder: TAVERN_PROMPT_CARD_ORDER_V1, postOrder: TAVERN_PROMPT_POST_ORDER_V1,
     instructOrder: TAVERN_PROMPT_INSTRUCT_ORDER_V1 });
 export const hasTavernPromptMacroSyntaxV1 = textKernel.hasMacroSyntax;
+export const projectLegacyTavernIdentityV1 = textKernel.projectLegacyIdentity;
 export const tavernPromptRegexAppliesToChannelV1 = textKernel.appliesToChannel;
+export const tavernPromptRegexSkipReasonV1 = textKernel.regexSkipReason;
 export const createTavernPromptMacroProjectorV1 = textKernel.createMacroProjector;
 export const formatTavernPromptTextV1 = textKernel.format;
 export const compileTavernPromptRegexV1 = textKernel.compileRegex;
@@ -40,7 +42,7 @@ export function countInputChars(input) {
         return 0;
     return Object.entries(input).reduce((sum, [key, value]) => sum + key.length + countInputChars(value), 0);
 }
-function run(data) {
+function run(data, displayLiterals) {
     const { input } = data, macro = input.macros;
     let entry = null, rule = null;
     let jobs = 0, matches = 0, workChars = 0, outputChars = 0, compiledRules = 0, receiptCount = 0, receiptChars = 0;
@@ -263,13 +265,33 @@ function run(data) {
             let replacement;
             const replacementSpans = [];
             const original = result, prior = displayReplacements, next = [];
+            // A prior display replacement can expand the message into a document.
+            // Each match must start at or before one of its branch's required literals.
+            let lastStart = Infinity;
+            if (displayLiterals && entry.channel === 'display' && original.length > entry.inputText.length) {
+                const literals = c.displayLiterals ??= displayLiterals(c.regex);
+                if (literals.length)
+                    lastStart = literals.reduce((last, literal) => Math.max(last, original.lastIndexOf(literal)), -1);
+            }
             const trim = current.trimStrings.length ? (capture) => filter(capture, current) : undefined;
-            let cursor = 0, outputCursor = 0;
+            let cursor = 0, outputCursor = 0, priorIndex = 0;
+            let interrupted;
             const unchanged = (end) => {
-                if (prior)
-                    for (const item of prior)
-                        if (item.start >= cursor && item.end <= end)
-                            next.push({ ...item, start: item.start + outputCursor - cursor, end: item.end + outputCursor - cursor });
+                // Matches and earlier replacements are ordered. Carry each earlier
+                // span once, even when a global rule matches thousands of times.
+                while (prior && priorIndex < prior.length && prior[priorIndex].end <= end) {
+                    const item = prior[priorIndex++];
+                    if (interrupted) {
+                        const { start, end, erasures, priorCut } = interrupted;
+                        const earlier = item.erasures ?? [];
+                        for (let i = priorCut; i < earlier.length; i++)
+                            erasures.push(earlier[i]);
+                        next.push({ ...item, start, end, erasures });
+                    }
+                    else if (item.start >= cursor)
+                        next.push({ ...item, start: item.start + outputCursor - cursor, end: item.end + outputCursor - cursor });
+                    interrupted = undefined;
+                }
                 outputCursor += end - cursor;
             };
             result = replace(original, c.regex, m => {
@@ -327,14 +349,39 @@ function run(data) {
                 const value = macros(substituted, null, undefined, prior ? { sourceText: current.replaceString, parts: initialParts,
                     complete: value => { parts = value; } } : undefined);
                 if (prior) {
-                    next.push({ ruleId: current.id,
-                        sourcePointer: current.sourcePointer, sourceSnapshotSha256: current.sourceSnapshotSha256,
-                        start: outputCursor, end: outputCursor + value.length, parts });
+                    const owner = prior[priorIndex], length = m[0].length;
+                    if (!value && length && owner && (interrupted || owner.start >= cursor)
+                        && m.index > owner.start && m.index + length < owner.end) {
+                        // Keep canonical regex output untouched. A cleanup rule can
+                        // also see examples embedded in an earlier script literal.
+                        const cut = interrupted ??= { start: outputCursor - (m.index - owner.start), end: 0, erasures: [], priorCut: 0, removed: 0 };
+                        cut.end = outputCursor + owner.end - m.index - length;
+                        // Match offsets refer to the input of *this* rule. Merge earlier
+                        // deletions once in source order to recover original coordinates.
+                        let start = m.index - owner.start + cut.removed, end = start + length;
+                        const earlier = owner.erasures ?? [];
+                        while (cut.priorCut < earlier.length && earlier[cut.priorCut].start < end) {
+                            const old = earlier[cut.priorCut++], size = old.end - old.start;
+                            if (old.start <= start) {
+                                cut.erasures.push(old);
+                                start += size;
+                            }
+                            end += size;
+                            cut.removed += size;
+                        }
+                        cut.erasures.push({ start, end });
+                    }
+                    else {
+                        interrupted = undefined;
+                        next.push({ ruleId: current.id,
+                            sourcePointer: current.sourcePointer, sourceSnapshotSha256: current.sourceSnapshotSha256,
+                            start: outputCursor, end: outputCursor + value.length, parts });
+                    }
                     outputCursor += value.length;
-                    cursor = m.index + m[0].length;
+                    cursor = m.index + length;
                 }
                 return value;
-            }, true);
+            }, true, lastStart);
             if (prior) {
                 unchanged(original.length);
                 displayReplacements = next;
@@ -410,9 +457,9 @@ function run(data) {
     }, canonicalEntries);
     return result.kind === 'transformed' && data.displayProvenance ? { ...result, displayProvenance } : result;
 }
-export function executeTavernPromptTransformsV1(data) {
+export function executeTavernPromptTransformsV1(data, displayLiterals) {
     try {
-        return run(data);
+        return run(data, displayLiterals);
     }
     catch (error) {
         const diagnostic = error instanceof Refusal ? error.diagnostic : { schemaVersion: 1,

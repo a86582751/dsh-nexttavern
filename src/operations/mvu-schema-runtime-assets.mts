@@ -5,8 +5,7 @@ import path from 'node:path'
 import {createRequire} from 'node:module'
 import {createHash} from 'node:crypto'
 import type {SchemaRuntimeRole,SchemaRuntimeGuest} from 'dsh-nexttavern-mvu-schema-runtime-v4-update-batch-v1/descriptor'
-import {createRuntimeAssetSourceScopeV1,createCanonicalRuntimeSourceFiles} from './runtime-asset-source-scope.mjs'
-import type {HistoricalRuntimeAssetRebuildV1,RuntimeAssetSourceArtifactV1} from './runtime-asset-source-scope.mjs'
+import {createCanonicalRuntimeSourceFiles,type RuntimeAssetSourceArtifactV1} from './runtime-asset-source-scope.mjs'
 import {TYPESCRIPT_SHARED_DEPENDENCY} from '../core/tavern-typescript-runtime-descriptor.mjs'
 
 // Contract checks intentionally do not import a source-tree runtime helper:
@@ -27,7 +26,7 @@ interface MvuSchemaRuntimeGuestOutputs {
 }
 export type MvuSchemaRuntimeGuestRecipe=MvuSchemaRuntimeGuestOutputs & (
   |{kind:'zod'|'lodash';packageAlias:string}
-  |{kind:'mvu-196';packageName:string;entryArtifact:string;licenseArtifacts:readonly string[]})
+  |{kind:'mvu-201';packageName:string;entryArtifact:string;licenseArtifacts:readonly string[]})
 
 export interface MvuSchemaRuntimeAssetRecipe {
   schemaVersion:1
@@ -43,8 +42,7 @@ export interface MvuSchemaRuntimeAssetRecipe {
 }
 export interface MvuSchemaRuntimeAssetPlan {
   artifacts:readonly RuntimeAssetSourceArtifactV1[]
-  product:{mvuSchemaRuntimes?:readonly MvuSchemaRuntimeAssetRecipe[];
-    historicalRuntimeRebuilds?:readonly HistoricalRuntimeAssetRebuildV1[]}
+  product:{mvuSchemaRuntimes?:readonly MvuSchemaRuntimeAssetRecipe[]}
 }
 interface SchemaRuntimeDescriptor {
   schemaVersion:2;name:string;version:string;modules:Record<SchemaRuntimeRole,string>
@@ -67,7 +65,7 @@ const inside=(root:string,relative:string)=>{
 export async function buildMvuSchemaRuntimeAssets(options:{
   repo:string;plan:MvuSchemaRuntimeAssetPlan;packageRoot:string;libraryRoot:string;write?:boolean
   recipe?:MvuSchemaRuntimeAssetRecipe
-  historicalRebuild?:HistoricalRuntimeAssetRebuildV1
+  writeOutput?:(target:string,bytes:Buffer)=>void
 }) {
   const repo=fs.realpathSync(options.repo),recipes=mvuSchemaRuntimeRecipes(options.plan.product)
   const recipe=options.recipe??(recipes.length===1?recipes[0]:undefined)
@@ -75,16 +73,8 @@ export async function buildMvuSchemaRuntimeAssets(options:{
   if(!recipe||recipe.schemaVersion!==1||recipe.descriptorOutput!==SCHEMA_RUNTIME_DESCRIPTOR
     ||!recipes.includes(recipe)||recipe.executorVersion!==4
     ||!same(recipe.dependencies,dependencies))throw Error('SCHEMA_ASSET_RECIPE_INVALID')
-  const historical=options.historicalRebuild
-  if(historical&&(!options.plan.product.historicalRuntimeRebuilds?.includes(historical)
-    ||historical.producer!=='schema-runtime'||historical.packageArtifact!==recipe.packageArtifact)) {
-    throw Error('SCHEMA_ASSET_HISTORICAL_REBUILD_INVALID')
-  }
-  // Ordinary builds cannot mutate an immutable generation. Only the plan-owned
-  // historical recipe can produce separate bytes for the assembly's comparison.
-  if(recipe.immutableGeneration&&!historical)throw Error('SCHEMA_ASSET_IMMUTABLE_GENERATION')
-  const scope=historical?createRuntimeAssetSourceScopeV1({repo,artifacts:options.plan.artifacts,
-    sourceBindings:historical.sourceBindings}):undefined
+  // Released generations come from their registered archive, never this producer.
+  if(recipe.immutableGeneration)throw Error('SCHEMA_ASSET_IMMUTABLE_GENERATION')
   const artifact=(id:string)=>{
     const rows=options.plan.artifacts.filter(row=>row.id===id)
     if(rows.length!==1)throw Error('SCHEMA_ASSET_ARTIFACT_UNKNOWN')
@@ -130,18 +120,17 @@ export async function buildMvuSchemaRuntimeAssets(options:{
   for(const row of recipe.modules) {
     if(!row.output.startsWith('dist/')||!row.output.endsWith('.mjs'))throw Error('SCHEMA_ASSET_MODULE_OUTPUT_INVALID')
     if(row.role==='provider'&&row.output!=='dist/index.mjs')throw Error('SCHEMA_ASSET_PROVIDER_OUTPUT_INVALID')
-    const entry=scope?.entry(row.artifact)??artifact(row.artifact)
+    const entry=artifact(row.artifact)
     if(!/\.(ts|mts)$/.test(entry))throw Error('SCHEMA_ASSET_SOURCE_INVALID')
     const result=await esbuild.build({absWorkingDir:repo,entryPoints:[entry],bundle:true,platform:'node',format:'esm',
       // Public projection relocates registered source paths. Omit esbuild's
       // path comments so both layouts rebuild the same executable bytes.
       target:'es2023',write:false,metafile:true,minifyWhitespace:true,tsconfigRaw:{compilerOptions:{}},
       external:[...Object.keys(dependencies),TYPESCRIPT_SHARED_DEPENDENCY.name],
-      legalComments:'none',...(scope?{plugins:[scope.plugin]}:{})})
+      legalComments:'none'})
     const inputs=Object.keys(result.metafile!.inputs).map(file=>path.resolve(repo,file))
     for(const file of inputs) {
-      if(scope)scope.input(file)
-      else if(!registered.has(fs.realpathSync(file)))throw Error('SCHEMA_ASSET_SOURCE_UNREGISTERED')
+      if(!registered.has(fs.realpathSync(file)))throw Error('SCHEMA_ASSET_SOURCE_UNREGISTERED')
     }
     graphs[row.role]=inputs.map(file=>path.relative(repo,file).replaceAll('\\','/')).sort()
     add(row.output,result.outputFiles[0]!.contents)
@@ -150,11 +139,11 @@ export async function buildMvuSchemaRuntimeAssets(options:{
   if(recipe.guests.length!==3||new Set(recipe.guests.map(row=>row.kind)).size!==3)throw Error('SCHEMA_ASSET_GUESTS_INVALID')
   const guests:SchemaRuntimeGuest[]=[]
   for(const row of recipe.guests) {
-    if(row.kind==='mvu-196') {
-      if(row.packageName!=='nexttavern-mvu-196-core'||row.version!=='0.196.0-d03b7dc8'
-        ||row.globalName!=='NextTavernMvu196'||row.output!=='assets/mvu-196.js'
-        ||row.licenseOutput!=='assets/LICENSE.mvu-196'||!row.licenseArtifacts.length)throw Error('SCHEMA_ASSET_GUEST_INVALID')
-      for(const [name,version] of Object.entries({json5:'2.2.3',jsonrepair:'3.13.2',klona:'2.0.6',mathjs:'12.4.1',yaml:'2.8.1'})) {
+    if(row.kind==='mvu-201') {
+      if(row.packageName!=='nexttavern-mvu-201-core'||row.version!=='0.201.0-008f1551'
+        ||row.globalName!=='NextTavernMvu201'||row.output!=='assets/mvu.js'
+        ||row.licenseOutput!=='assets/LICENSE.mvu'||!row.licenseArtifacts.length)throw Error('SCHEMA_ASSET_GUEST_INVALID')
+      for(const [name,version] of Object.entries({json5:'2.2.3',jsonrepair:'3.13.2',klona:'2.0.6',mathjs:'12.4.1',yaml:'2.9.1'})) {
         const metadata=JSON.parse(fs.readFileSync(inside(libraryRoot,name+'/package.json'),'utf8'))
         if(metadata.name!==name||metadata.version!==version||lock.packages?.['node_modules/'+name]?.version!==version)
           throw Error('SCHEMA_ASSET_GUEST_VERSION_INVALID')
@@ -162,12 +151,12 @@ export async function buildMvuSchemaRuntimeAssets(options:{
       const lockArtifact=options.plan.artifacts.find(item=>inside(repo,item.source)===realLockPath)!
       const canonical=createCanonicalRuntimeSourceFiles({repo,artifacts:options.plan.artifacts,libraryRoot,
         lockArtifact:lockArtifact.id})
-      const entry=scope?.entry(row.entryArtifact)??artifact(row.entryArtifact)
+      const entry=artifact(row.entryArtifact)
       if(!/\.(ts|mts)$/.test(entry))throw Error('SCHEMA_ASSET_SOURCE_INVALID')
       const result=await esbuild.build({absWorkingDir:repo,entryPoints:[entry],bundle:true,platform:'browser',format:'iife',
         globalName:row.globalName,target:'es2020',write:false,metafile:true,minify:true,
         nodePaths:[libraryRoot],legalComments:'none',tsconfigRaw:{compilerOptions:{}},
-        plugins:scope?[scope.plugin]:[canonical.plugin]})
+        plugins:[canonical.plugin]})
       // Browser-excluded Node modules are esbuild's virtual empty modules,
       // with no source file or vendored dependency bytes to register.
       const inputs=Object.keys(result.metafile!.inputs).filter(file=>!file.startsWith('(disabled):')).map(file=>{
@@ -176,15 +165,17 @@ export async function buildMvuSchemaRuntimeAssets(options:{
       })
       for(const file of inputs) {
         if(file.startsWith(libraryRoot+path.sep))continue
-        if(scope)scope.input(file)
-        else if(!registered.has(fs.realpathSync(file)))throw Error('SCHEMA_ASSET_SOURCE_UNREGISTERED')
+        if(!registered.has(fs.realpathSync(file)))throw Error('SCHEMA_ASSET_SOURCE_UNREGISTERED')
       }
       graphs[row.kind]=inputs.map(file=>path.relative(repo,file).replaceAll('\\','/')).sort()
       const code=result.outputFiles[0]!.contents
       // The manifest supplies the actual upstream and transitive declarations,
       // including Apache/ISC notices. Artifact IDs keep projected bytes stable.
-      const license=row.licenseArtifacts.map(id=>
-        `===== ${id} =====\n${fs.readFileSync(scope?.entry(id)??artifact(id),'utf8').trimEnd()}\n`).join('\n')
+      // A vendor notice may still have CRLF before Git normalizes its source.
+      const license=row.licenseArtifacts.map(id=>{
+        const notice=fs.readFileSync(artifact(id),'utf8').replaceAll('\r\n','\n').trimEnd()
+        return `===== ${id} =====\n${notice}\n`
+      }).join('\n')
       add(row.output,code);add(row.licenseOutput,license)
       guests.push({kind:row.kind,packageName:row.packageName,version:row.version,globalName:row.globalName,
         path:row.output,sha256:schemaAssetSha(code),licensePath:row.licenseOutput})
@@ -214,13 +205,13 @@ export async function buildMvuSchemaRuntimeAssets(options:{
     modules,guests,dependencies:{...dependencies},sharedCompiler:TYPESCRIPT_SHARED_DEPENDENCY,
     ...recipe.scopeInputProtocols?{scopeInputProtocols:recipe.scopeInputProtocols}:{}}
   add(recipe.descriptorOutput,JSON.stringify(descriptor,null,2)+'\n')
-  if(!historical) {
-    const root=path.resolve(options.packageRoot)
-    for(const [output,bytes] of outputs) {
-      const target=inside(root,output)
-      if(options.write) {fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,bytes)}
-      else if(!fs.existsSync(target)||!fs.readFileSync(target).equals(bytes))throw Error('SCHEMA_ASSET_GENERATED_STALE')
-    }
+  const root=path.resolve(options.packageRoot),writeOutput=options.writeOutput??fs.writeFileSync
+  for(const [output,bytes] of outputs) {
+    const target=inside(root,output)
+    if(fs.existsSync(target)&&fs.readFileSync(target).equals(bytes))continue
+    if(!options.write)throw Error('SCHEMA_ASSET_GENERATED_STALE')
+    fs.mkdirSync(path.dirname(target),{recursive:true})
+    writeOutput(target,bytes)
   }
   return {name:packageName,version:packageVersion,graphs,outputs,
     files:[...outputs].map(([output,bytes])=>({path:output,sha256:schemaAssetSha(bytes)}))

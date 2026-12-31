@@ -11,8 +11,8 @@ import { assertNever, deepFreeze } from '@deepseek-ai/dsh-util-values';
 import { brandString } from '@deepseek-ai/dsh-brand';
 import { inspectProgrammaticCommit, programmaticTurnIdentity } from './programmatic-commit.js';
 import { createScope } from '@deepseek-ai/dsh-scope';
-import { canonicalHeader, headerEquals, SessionLogOffset } from 'dsh-nexttavern-native-session';
-import { joinContextSections, renderContextSections, renderPrompt } from '@deepseek-ai/dsh-system-prompt';
+import { SessionLogOffset } from 'dsh-nexttavern-native-session';
+import { renderContextSections } from '@deepseek-ai/dsh-system-prompt';
 import { ReactLoopInbox } from './inbox.js';
 import { appendNativePublishedUserInput, nativePublishedTriggerReceipt } from './published-input.js';
 import { randomUUID } from 'node:crypto';
@@ -20,15 +20,16 @@ import { INPUT_ADMISSION_ABORT_REASON, nativeInputLink, nativeInputSha256, nativ
 import { nativeCompletedInputAcknowledgement } from './input-completion.js';
 import { RuntimeContextProjection } from './runtime-context.js';
 import { AssistantStreamAttempt } from './assistant-stream.js';
-import { SystemPromptProjection, renderAttributedSystemPrompt } from './runtime-context.js';
+import { SystemPromptProjection, attributeSystemUpdate, renderAttributedSystemPrompt } from './runtime-context.js';
 import { executeToolCalls } from './tool-calls.js';
-import { nativeRequestMaterialDecisionV1, nativeRequestMaterialOwnerRegistrationV1, nativeRequestMaterialOwnerCheckV1, nativeRequestMaterialPrepareDecisionV1, applyNativeOwnedSectionsV1, captureNativeMaterialAssemblyV1, nativeMaterialTextDraftV1, resolveNativeOwnedMaterialAnchorsV1, nativeOpeningMaterialOwnerRegistrationV1, nativeOpeningClosingAcknowledgementV1 } from './request-material-owner.js';
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline';
+import { nativeRequestMaterialDecisionV1, nativeRequestMaterialOwnerRegistrationV1, nativeRequestMaterialOwnerCheckV1, nativeRequestMaterialPrepareDecisionV1, applyNativeOwnedSectionsV1, captureNativeMaterialAssemblyV1, nativeMaterialAssemblySha256, nativeMaterialTextDraftV1, resolveNativeOwnedMaterialAnchorsV1, nativeOpeningMaterialOwnerRegistrationV1, nativeOpeningClosingAcknowledgementV1 } from './request-material-owner.js';
 import { sealNativeOpeningRecordV1, nativeOpeningInstructionSha256V1, validateNativeOpeningInvocationV1, validateNativeOpeningRequestAttemptV1, validateNativeOpeningClosingAckV1 } from './opening-record-hashes.js';
 import { inspectNativeOpeningGenerationV1, openingEventRefV1, hasUnclosedNativeOpeningV1 } from './opening-generation.js';
 import { planNativeRequestEnvelope } from './request-envelope.js';
 import { prepareNativeMaterialTextV1 } from './request-material.js';
 import { bindNativeRequestMaterial } from './request-material-sidecar.js';
-import { nativeStoryTransportToolsV1, nativeStorySamplingConfigV1, materializeNativeStoryResponse, materializeNativeStoryResponseV1, createNativeStoryStreamProjectionV1, nativeStorySamplingBaseV1, restoreNativeStorySamplingV1 } from './story-request.js';
+import { nativeStoryTransportToolsV1, nativeStorySamplingConfigV1, materializeNativeStoryResponse, materializeNativeStoryResponseV1, createNativeStoryStreamProjectionV1, nativeStorySamplingBaseV1, prepareCommunitySamplingV1, restoreNativeStorySamplingV1 } from './story-request.js';
 const nativeAdmissionAgents = new WeakSet();
 const openingSelectionAppendTypes = new Set(['step/start', 'system/message', 'developer/message',
     'request/header', 'request/context', 'request/material', 'assistant/attempt', 'opening/request-attempt']);
@@ -66,6 +67,12 @@ export function nativeProgrammaticOpeningCapability(agent) {
 export function nativeIsolatedInputCapability(agent) {
     return agent instanceof ReactLoopAgent && nativeAdmissionAgents.has(agent) ? agent : undefined;
 }
+/** The bound adapter alone can assert that off produces a non-thinking wire request. */
+function canSelectNamedTool(call) {
+    return call?.requestSampling?.namedToolWhenOff === true && call.config.reasoningEffort === 'off'
+        && call.config.toolChoice === undefined && call.config.responseFormat === undefined
+        && call.withRequestLocalSampling !== undefined;
+}
 /** Remove adapter-derived values before plugins propose the next request config. */
 function requestProposal(header) {
     if (header.adapterDefaults === undefined)
@@ -102,12 +109,20 @@ function abortedCancelCause(signal) {
             return assertNever(cause);
     }
 }
+const STORY_REASONING_ONLY = 'STORY_REASONING_ONLY';
+/** The live assembler also defaults a missing finish to stop. Only an actual
+ * terminal chunk can close an unpublished player attempt. */
+function recordedAttemptFinish(stream) {
+    const last = stream.at(-1);
+    return last?.type === 'chunk' && last.chunk.type === 'finish' ? last.chunk.reason : undefined;
+}
 /** Drives one session through turn and step boundaries. */
 export class ReactLoopAgent {
     loopCtx;
     id;
     options;
     session;
+    lifetimeSignal;
     model;
     authorGeneration;
     requestBudget = new NativeRequestBudget();
@@ -147,6 +162,9 @@ export class ReactLoopAgent {
     #materialSelection;
     existingInputWork;
     inputAdmissionBlocked;
+    // Never reconstruct this authority from history. Only an explicit call by
+    // the current owner can wake an unclaimed, durable retry after remount.
+    publishedRetry;
     inputWakeStopped = false;
     inputDisposed = false;
     inputOnlyWakeLatched = false;
@@ -166,11 +184,12 @@ export class ReactLoopAgent {
     get inputCompletionBlocked() {
         return this.inputCompletion !== undefined && this.inputCompletion.result.status !== 'settled';
     }
-    constructor(loopCtx, id, options, session, projections) {
+    constructor(loopCtx, id, options, session, projections, lifetimeSignal) {
         this.loopCtx = loopCtx;
         this.id = id;
         this.options = options;
         this.session = session;
+        this.lifetimeSignal = lifetimeSignal;
         this.model = new AgentModel(projections.modelSelection, session, options);
         this.requestSurfaceGeneration = session.surface.contentGeneration;
         this.dispatch = agentEvents(loopCtx, this);
@@ -200,10 +219,20 @@ export class ReactLoopAgent {
         if (hasUnclosedNativeOpeningV1(session, this.ctx.sessions.messageProjections))
             this.openingDomainCompletion = { status: 'unknown', code: 'OPENING_COLD_RECOVERY_REQUIRED' };
     }
+    /** Precise Native claims retain their original references and failure anchors.
+     * Only ordinary inbox work can be returned under a new insertion identity. */
+    restoreInterrupted() {
+        if (!this.inputAdmission)
+            this.inbox.restoreInterrupted();
+    }
     get nativeInputAdmissionVersion() { return 2; }
     get nativePublishedInputVersion() { return 1; }
     readPublishedUserInput(operationId) {
         return this.inbox.publishedHistory().batch(operationId)?.users.map(user => user.message);
+    }
+    readPendingPublishedNumericalSeed(triggerOperationId) {
+        const facts = this.inbox.publishedHistory();
+        return facts.trigger(triggerOperationId) ? undefined : facts.pendingNumericalSeed();
     }
     async appendPublishedUserInput(input) {
         if (this.phase.kind !== 'idle' || this.inputDisposed || this.isolatedInput || this.programmaticTurnPoisoned
@@ -217,30 +246,84 @@ export class ReactLoopAgent {
         return this.runMaintenance(signal => appendNativePublishedUserInput({ session: this.session, input, signal,
             history: () => this.inbox.publishedHistory(), hash: nativeInputSha256, flush: () => this.ctx.sessions.flush(this.session) }));
     }
+    publishedUsersSelected(users) {
+        // Native publications are appended in order, normally at the surface tail.
+        // Look back from the last match instead of allocating a full surface set.
+        const nodes = this.session.surface.nodes;
+        let end = nodes.length;
+        for (let i = users.length - 1; i >= 0; i--) {
+            const seq = users[i].ref.userSeq;
+            if (!end || (end = nodes.lastIndexOf(seq, end - 1)) < 0)
+                return false;
+            const event = this.session.eventAt(seq);
+            if (event?.type !== 'user/message' || this.session.deriveEventMessage(event) !== event.data
+                || event.data.authorMetadata?.is_hidden === true)
+                return false;
+        }
+        return true;
+    }
+    ownsPublishedRetry(trigger) {
+        const history = this.inbox.publishedHistory();
+        return !history.hasPending() && !history.hasIncomplete() && this.inbox.onlyPendingRetry() === trigger
+            && this.publishedUsersSelected(trigger.users);
+    }
+    canRetryPublishedInput(operationId, turnStartSeq) {
+        if (this.inputDisposed || this.inputStop || this.inputWakeStopped || this.inputAdmission?.hook.schemaVersion !== 2
+            || this.programmaticTurnPoisoned || this.inputCompletionBlocked || this.openingCompletionBlocked)
+            return false;
+        const trigger = this.inbox.publishedHistory().trigger(operationId);
+        if (trigger)
+            return trigger.retryTurnStartSeq === turnStartSeq && this.ownsPublishedRetry(trigger);
+        const users = this.inbox.retryPublishedUsers(turnStartSeq);
+        return !!users && this.publishedUsersSelected(users);
+    }
+    isExplicitPublishedRetry(proposal) {
+        const retry = this.publishedRetry;
+        return !!retry && retry.registration === this.inputAdmission && retry.proposal === proposal;
+    }
     async triggerPublishedInput(input) {
-        const { operationId, assertCurrent } = input;
+        const { operationId, numericalSeed, retryTurnStartSeq, assertCurrent } = input;
         if (this.phase.kind !== 'idle' || this.inputDisposed || this.isolatedInput || this.programmaticTurnPoisoned
             || this.inputCompletionBlocked || this.openingCompletionBlocked)
             return { kind: 'blocked', code: 'PUBLISHED_INPUT_BUSY' };
         if (!operationId)
             return { kind: 'blocked', code: 'PUBLISHED_TRIGGER_OPERATION_REQUIRED' };
+        const retry = retryTurnStartSeq !== undefined;
+        if (retry && this.inputAdmission?.hook.schemaVersion !== 2)
+            return { kind: 'blocked', code: 'PUBLISHED_TRIGGER_RETRY_UNPROVEN' };
         const result = await this.runMaintenance(async (signal) => {
             try {
                 signal.throwIfAborted();
                 assertCurrent();
                 const facts = this.inbox.publishedHistory(), existing = facts.trigger(operationId);
+                if (existing && existing.retryTurnStartSeq !== retryTurnStartSeq)
+                    return { kind: 'blocked', code: 'PUBLISHED_TRIGGER_OPERATION_CONFLICT' };
                 if (!existing) {
-                    if (this.inputStop || this.inputWakeStopped || this.inbox.hasPending)
+                    const pending = this.inbox.hasPending;
+                    const superseded = pending && !retry && facts.hasPending() ? this.inbox.onlyPendingRetry() : undefined;
+                    if (this.inputStop || this.inputWakeStopped || pending && !superseded)
                         return { kind: 'blocked', code: 'PUBLISHED_TRIGGER_STOPPED_OR_BUSY' };
                     if (facts.hasIncomplete())
                         return { kind: 'blocked', code: 'PUBLISHED_TRIGGER_BATCH_INCOMPLETE' };
-                    const users = facts.pending();
+                    const users = retry ? this.inbox.retryPublishedUsers(retryTurnStartSeq) : facts.pending();
+                    if (!users || retry && !this.publishedUsersSelected(users))
+                        return { kind: 'blocked', code: 'PUBLISHED_TRIGGER_RETRY_UNPROVEN' };
+                    if (!retry) {
+                        const pendingSeed = facts.pendingNumericalSeed(users)?.ref;
+                        if (pendingSeed?.userSeq !== numericalSeed?.userSeq || pendingSeed?.messageId !== numericalSeed?.messageId
+                            || pendingSeed?.messageSha256 !== numericalSeed?.messageSha256)
+                            return { kind: 'blocked', code: 'PUBLISHED_TRIGGER_NUMERICAL_SEED_CHANGED' };
+                    }
                     if (!users.length)
                         return { kind: 'empty', code: 'PUBLISHED_TRIGGER_EMPTY' };
                     assertCurrent();
                     signal.throwIfAborted();
+                    // A later /send supersedes the old retry. Retire only that pending
+                    // claim, after the fresh /trigger has a complete and current batch.
+                    if (superseded)
+                        this.inbox.splice('next-step', 0, superseded.refs.length, []);
                     this.inbox.insertPublished(users.map(user => user.message), { schemaVersion: 1, encoding: 'native-published-trigger-v1',
-                        operationId, users: users.map(user => user.ref) });
+                        operationId, users: users.map(user => user.ref), ...retry ? { retryTurnStartSeq } : {} });
                 }
                 if (!await this.ctx.sessions.flush(this.session))
                     return { kind: 'unknown', code: 'PUBLISHED_TRIGGER_FLUSH_UNCONFIRMED' };
@@ -256,16 +339,61 @@ export class ReactLoopAgent {
         });
         if (result.kind !== 'triggered')
             return result;
-        // Flush and maintenance release precede normal admission. A replay may
-        // wake its exact still-pending insertion, never consumed or stopped work.
+        // The normal /trigger keeps its wake-only contract. The explicit retry
+        // button must distinguish a real turn start from a pre-admission refusal.
         let wake = { kind: 'blocked' };
         try {
             assertCurrent();
+            if (retry) {
+                const trigger = this.inbox.publishedHistory().trigger(operationId);
+                const registration = this.inputAdmission;
+                if (!registration || registration.hook.schemaVersion !== 2 || this.phase.kind !== 'idle'
+                    || !this.ownsPublishedRetry(trigger))
+                    return { ...result, wake };
+                return await this.startPublishedRetry(result, trigger, registration);
+            }
             if (result.receipt.refs.every(ref => this.inbox.lookupOwnership(ref).status === 'pending'))
                 wake = this.wakePending();
         }
         catch { /* Canonical publication survives later Source revocation. */ }
         return { ...result, wake };
+    }
+    async startPublishedRetry(result, trigger, registration) {
+        const prior = this.activityDone;
+        const request = { trigger, registration, start: Promise.withResolvers() };
+        this.publishedRetry = request;
+        try {
+            const wake = this.wakePending();
+            if (wake.kind === 'started' && this.activityDone !== prior
+                && await Promise.race([request.start.promise, this.activityDone.then(() => false)]))
+                return { ...result, wake };
+            return { ...result, wake: { kind: 'blocked' }, code: request.failure ?? 'PUBLISHED_TRIGGER_NOT_STARTED' };
+        }
+        finally {
+            if (this.publishedRetry === request)
+                this.publishedRetry = undefined;
+        }
+    }
+    proposeInput(target) {
+        const proposal = this.inbox.propose(target);
+        const retry = this.inbox.publishedHistory().pendingRetry(proposal.refs);
+        if (!retry)
+            return proposal;
+        if (this.ownsPublishedRetry(retry)) {
+            const grant = this.publishedRetry;
+            if (!grant || grant.trigger !== retry || grant.registration !== this.inputAdmission || target !== 'next-turn')
+                throw Error('PUBLISHED_TRIGGER_NEEDS_EXPLICIT_RETRY');
+            grant.proposal = proposal;
+            return proposal;
+        }
+        // A new input can arrive while the retry is flushing. Discard only the
+        // outstanding retry, so that a different player turn cannot consume it.
+        for (const ref of retry.refs) {
+            const owner = this.inbox.lookupOwnership(ref);
+            if (owner.status === 'pending')
+                this.inbox.splice(owner.target, owner.index, 1, []);
+        }
+        return this.inbox.propose(target);
     }
     completeInputWithoutRequest(identity, position) {
         const phase = this.phase;
@@ -366,6 +494,10 @@ export class ReactLoopAgent {
     }
     inject(input) {
         this.send(input, 'next-step', false);
+    }
+    wake() {
+        if (this.inbox.hasPending)
+            this.wakeDriver(this.phase.kind !== 'idle' && this.phase.abort.signal.aborted);
     }
     cancel(cause, options = {}) {
         if (this.phase.kind === 'running' && this.phase.programmatic?.opening) {
@@ -532,6 +664,7 @@ export class ReactLoopAgent {
         const requestMaterial = hook.schemaVersion === 2 && hook.requestMaterial !== undefined
             ? nativeRequestMaterialOwnerRegistrationV1(hook.requestMaterial) : undefined;
         const registration = { hook, active: true,
+            ...(hook.schemaVersion === 2 && hook.isolatedRequest ? { isolatedRequest: true } : {}),
             ...(requestMaterial ? { requestMaterial } : {}), ...(stopOwner ? { stopOwner: stopOwner.bind(hook) } : {}),
             ...(ownsContinuations ? { nominations: new Map(), usedTokens: new WeakSet() } : {}) };
         this.inputAdmission = registration;
@@ -598,6 +731,29 @@ export class ReactLoopAgent {
     lookupDurableInputWork(selector) {
         return this.inbox.lookupDurableWork(selector);
     }
+    lookupProviderFailedInputWork(checkpoint) {
+        if (!this.inbox.matchesLatestProviderFailure(checkpoint))
+            return undefined;
+        const events = this.session.snapshotEvents(SessionLogOffset(checkpoint.firstStepStartSeq + 1));
+        let failureCode;
+        for (const event of events) {
+            if (event.type === 'assistant/message' || event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'step/start')
+                return undefined;
+            if (event.type === 'assistant/attempt') {
+                const finish = event.data.turn === checkpoint.actualTurn && event.data.step === 1
+                    ? recordedAttemptFinish(event.data.stream) : undefined;
+                // A real stop pairs only with the local, post-recovery Story error below.
+                failureCode = finish?.kind === 'error' ? finish.failure.code : finish?.kind === 'stop' ? STORY_REASONING_ONLY : undefined;
+            }
+            if (event.type === 'turn/end') {
+                const reason = event.data.reason;
+                if (event.data.turn !== checkpoint.actualTurn || reason.kind !== 'error' || failureCode !== reason.error.code)
+                    return undefined;
+                return Object.freeze({ schemaVersion: 1, checkpoint, turnEndSeq: Number(event.seq), turnEndSha256: nativeInputSha256(event) });
+            }
+        }
+        return undefined;
+    }
     /** Wake only work already owned by this inbox, never send or insert a message. */
     wakePending() {
         if (this.inputDisposed)
@@ -649,6 +805,8 @@ export class ReactLoopAgent {
     }
     blockInput(registration, code, stage, proposal, partialClaim, refs = partialClaim?.refs ?? proposal.refs) {
         const thinCode = typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'INPUT_ADMISSION_BLOCKED';
+        if (this.publishedRetry?.proposal === proposal)
+            this.publishedRetry.failure = thinCode;
         this.inputAdmissionBlocked = { registration, notice: { code: thinCode, stage, refs,
                 ...(partialClaim ? { partialClaim: { turn: partialClaim.turn, refs: partialClaim.refs,
                         spliceSeqs: partialClaim.spliceSeqs, resumed: partialClaim.resumed } } : {}) } };
@@ -661,9 +819,11 @@ export class ReactLoopAgent {
         const existing = this.existingInputWork;
         let proposal;
         try {
-            proposal = this.inbox.propose(target);
+            proposal = this.proposeInput(target);
         }
         catch {
+            if (this.publishedRetry)
+                this.publishedRetry.failure = 'INPUT_OWNERSHIP_UNKNOWN';
             this.inputAdmissionBlocked = { registration, notice: { code: 'INPUT_OWNERSHIP_UNKNOWN', stage: 'proposal', refs: existing?.refs ?? [] } };
             return { kind: 'blocked' };
         }
@@ -1390,7 +1550,7 @@ export class ReactLoopAgent {
      *   the inbox insertion so a reentrant cancel cannot reclassify it.
      */
     wakeDriver(wakeAfterAbort = false) {
-        if (this.isolatedInput?.entered)
+        if (this.lifetimeSignal.aborted || this.isolatedInput?.entered)
             return;
         if (this.programmaticTurnPoisoned || this.inputDisposed || this.inputStop || this.openingCompletionBlocked
             || this.inputCompletionBlocked || this.inputAdmission?.stopOwner && this.inputWakeStopped)
@@ -1428,7 +1588,7 @@ export class ReactLoopAgent {
     async runIsolatedInput(input) {
         if (this.phase.kind !== 'idle' || this.isolatedInput || this.inputAdmission || this.inputDisposed)
             throw Error('ISOLATED_INPUT_AGENT_BUSY');
-        this.isolatedInput = { message: freezeMessage(input.message), entered: false, onEnter: input.onEnter };
+        this.isolatedInput = { ...input, message: freezeMessage(input.message), entered: false };
         this.wakeDriver();
         await this.whenIdle();
     }
@@ -1453,14 +1613,17 @@ export class ReactLoopAgent {
             if (this.phase.kind === 'running') {
                 const { turn, wakeRequested } = this.phase;
                 const blocked = this.inputAdmissionBlocked;
-                // Only a blocked owner work needs its association after driver release.
-                // A completed work must not be included in an unrelated idle stop.
-                if (!blocked && !this.inputCompletionBlocked)
+                // A failed publisher still blocks admission. Once Native has proved
+                // completion, a later idle stop must not tombstone that finished turn.
+                // Keep the original association for a stop already in progress.
+                const unresolved = this.inputCompletionBlocked;
+                const completed = unresolved && this.inputCompletion?.result.receipt && !this.inputStop;
+                if ((!blocked && !unresolved) || completed)
                     this.inputStopWork = undefined;
                 this.inputAdmissionBlocked = undefined;
                 this.existingInputWork = undefined;
                 this.inputOnlyWakeLatched = false;
-                if (!this.inputCompletionBlocked)
+                if (!unresolved || completed)
                     this.inputAdmission?.nominations?.clear();
                 this.setPhase({ kind: 'idle', lastTurn: turn });
                 if (blocked) {
@@ -1487,10 +1650,9 @@ export class ReactLoopAgent {
                 owned.onEnter();
                 owned.entered = true;
             }
-            const assembled = await this.assembleStep(this.phase.abort.signal);
-            // Registered tools still belong to the child preset. Their Native result
-            // messages remain in history, while preset pre-step/inbox additions have
-            // no input authority over this one-shot private conversation.
+            // An empty binding set still exposes the PTC transport. An explicitly
+            // tool-free task must suppress that root for every step of its run.
+            const assembled = await this.assembleStep(this.phase.abort.signal, owned.allowTools);
             return { kind: 'enter', messages: position.step === 1 ? [owned.message] : [], ...assembled };
         }
         const activeOpening = this.phase.programmatic?.opening;
@@ -1596,94 +1758,101 @@ export class ReactLoopAgent {
                 throw Error('OPENING_PLAYER_CONTINUATION_REFUSED');
             claimed = this.inbox.claim(target, position.turn);
         }
-        const { assembly: assembled, selection, toolSet } = await this.assembleStep(signal);
+        const opening = this.phase.programmatic?.opening;
+        const generation = position.step === 1 ? this.phase.programmatic : undefined;
+        const { assembly: assembled, selection, toolStep } = await this.assembleStep(signal, !generation && !admission?.registration.isolatedRequest);
+        const assembly = generation ? { ...assembled,
+            // Owned openings carry the invocation in request/material, outside the
+            // persisted player history and separate from the provider's system slot.
+            sections: opening ? assembled.sections : [...assembled.sections,
+                { name: 'programmatic:opening-regenerate', order: Number.MAX_SAFE_INTEGER, text: generation.instruction, interpolate: false }] } : assembled;
+        signal.throwIfAborted();
+        const sections = renderContextSections(assembly);
+        const context = this.runtimeContext.project(sections);
+        const phase = this.phase;
+        const inputStep = admission ? { admission, ...position, completedWithoutRequest: false } : undefined;
+        if (inputStep)
+            phase.inputStep = inputStep;
+        let decision;
         try {
-            const opening = this.phase.programmatic?.opening;
-            const generation = position.step === 1 ? this.phase.programmatic : undefined;
-            const assembly = generation ? { ...assembled, tools: [],
-                // Owned openings carry the invocation in request/material, outside the
-                // persisted player history and separate from the provider's system slot.
-                sections: opening ? assembled.sections : [...assembled.sections,
-                    { name: 'programmatic:opening-regenerate', text: generation.instruction, interpolate: false }] } : assembled;
-            signal.throwIfAborted();
-            const sections = renderContextSections(assembly);
-            const context = this.runtimeContext.project(joinContextSections(sections), sections);
-            const phase = this.phase;
-            const inputStep = admission ? { admission, ...position, completedWithoutRequest: false } : undefined;
-            if (inputStep)
-                phase.inputStep = inputStep;
-            let decision;
-            try {
-                decision = await this.dispatch.waterfall('agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection }, () => Promise.resolve({
-                    kind: 'enter',
-                    messages: context === undefined ? claimed : [...claimed, context],
-                }));
-            }
-            finally {
-                delete phase.inputStep;
-            }
-            signal.throwIfAborted();
-            if (inputStep?.completedWithoutRequest) {
-                this.checkInput(inputStep.admission, []);
-                return { kind: 'enter', messages: [], assembly, selection, toolSet, admission: inputStep.admission, completedWithoutRequest: true };
-            }
-            if (decision.kind === 'reject') {
-                toolSet.dispose();
-                return decision;
-            }
-            if (!generation && !opening)
-                return { ...decision, assembly, selection, toolSet, ...admission ? { admission } : {}, completedWithoutRequest: false };
-            if (decision.messages.some(message => message.source.kind === 'user')) {
-                throw new Error('programmatic generation cannot admit a player message');
-            }
-            if (opening && decision.messages.some(message => message.content.some(block => block.type !== 'text')))
-                throw Error('OPENING_NON_TEXT_CONTEXT_UNSUPPORTED');
-            const systemSections = decision.systemSections ?? [];
-            const contextSections = decision.messages.map(message => message.content
-                .filter(block => block.type === 'text').map(block => block.text).join('')).filter(Boolean);
-            const effectiveAssembly = { ...assembly, sections: [...assembly.sections,
-                    ...[...systemSections, ...contextSections].map((content, index) => ({
-                        name: `programmatic:context:${index}`, text: content, interpolate: false,
-                    }))] };
-            return { ...decision, messages: [], assembly: effectiveAssembly, selection, toolSet, completedWithoutRequest: false };
+            decision = await this.dispatch.waterfall('agent/pre-step', { messages: claimed, ...position, signal, modelSelection: selection }, () => Promise.resolve({
+                kind: 'enter',
+                messages: context === undefined ? claimed : [...claimed, context],
+            }));
         }
-        catch (error) {
-            toolSet.dispose();
-            throw error;
+        finally {
+            delete phase.inputStep;
         }
+        signal.throwIfAborted();
+        if (inputStep?.completedWithoutRequest) {
+            this.checkInput(inputStep.admission, []);
+            return { kind: 'enter', messages: [], assembly, selection, toolStep, admission: inputStep.admission, completedWithoutRequest: true };
+        }
+        if (decision.kind === 'reject') {
+            // A preparation owner may explicitly decline a claimed first input.
+            // Close it through the same Native receipt as a material refusal. A
+            // generic rejection or a throw carries no such disposition.
+            if (position.step === 1 && admission?.preparation && 'inputRefusal' in decision
+                && typeof decision.inputRefusal === 'string') {
+                this.abortInput(admission, decision.inputRefusal, 'final', admission.claim);
+            }
+            return decision;
+        }
+        if (!generation && !opening)
+            return { ...decision, assembly, selection, toolStep, ...admission ? { admission } : {}, completedWithoutRequest: false };
+        if (decision.messages.some(message => message.source.kind === 'user')) {
+            throw new Error('programmatic generation cannot admit a player message');
+        }
+        if (opening && decision.messages.some(message => message.content.some(block => block.type !== 'text')))
+            throw Error('OPENING_NON_TEXT_CONTEXT_UNSUPPORTED');
+        const systemSections = decision.systemSections ?? [];
+        const contextSections = decision.messages.map(message => message.content
+            .filter(block => block.type === 'text').map(block => block.text).join('')).filter(Boolean);
+        const effectiveAssembly = { ...assembly, sections: [...assembly.sections,
+                ...[...systemSections, ...contextSections].map((content, index) => ({
+                    name: `programmatic:context:${index}`, order: Number.MAX_SAFE_INTEGER, text: content, interpolate: false,
+                }))] };
+        return { ...decision, messages: [], assembly: effectiveAssembly, selection, toolStep, completedWithoutRequest: false };
     }
-    async assembleStep(signal) {
+    async assembleStep(signal, allowTools = true) {
         const selection = this.model.current();
         if (!selection)
             throw new Error(`agent "${this.id}" has no provider/model selection`);
-        const admitted = await this.loopCtx.tools.resolve({ agent: this, modelSelection: selection, signal });
-        try {
-            const initial = admitted.view(this);
-            const selected = this.ctx.waterfall('nexttavern/project-step-tools', this, initial, () => initial);
-            const toolSet = selected === initial ? admitted : {
-                dispose: () => admitted.dispose(),
-                view: scope => {
-                    const current = admitted.view(scope);
-                    return new Map([...selected].filter(([name]) => current.has(name)));
-                },
-            };
-            const assembly = await this.loopCtx.systemPrompt.assemble({
-                ...assembleContextFor(this, signal), modelSelection: selection, toolSet,
-            });
-            signal.throwIfAborted();
-            return { assembly, selection, toolSet };
-        }
-        catch (error) {
-            admitted.dispose();
-            throw error;
-        }
+        // An opening generation with no declared tools must also reject a
+        // provider's unsolicited tool call before any execution can start.
+        const toolStep = ToolStep.capture(allowTools ? this.loopCtx.tools : { getAll: () => [] }, this);
+        const assembly = await this.loopCtx.systemPrompt.assemble({
+            ...assembleContextFor(this, signal), modelSelection: selection, toolStep,
+        });
+        signal.throwIfAborted();
+        return { assembly, selection, toolStep };
     }
-    /** Whether the assembled tool schemas differ from the logged request header's. */
-    toolsChanged(tools) {
-        const baseline = this.session.requestHeader();
-        if (baseline === undefined)
-            return false;
-        return !headerEquals(baseline, canonicalHeader({ ...baseline, tools: [...tools] }));
+    /** Admission may follow asynchronous model preparation. Refresh just the
+     * accepted runtime facts before freezing the candidate. Retries can append
+     * a changed reminder but cannot readmit the original player messages. */
+    refreshRuntimeContext(decision, signal, retry) {
+        if (this.isolatedInput || decision.admission?.registration.isolatedRequest || this.phase.kind !== 'running' || this.phase.programmatic)
+            return;
+        const assembly = this.loopCtx.systemPrompt.refreshContext(decision.assembly, {
+            ...assembleContextFor(this, signal), modelSelection: decision.selection, toolStep: decision.toolStep,
+        });
+        const context = this.runtimeContext.project(renderContextSections(assembly));
+        if (retry) {
+            if (context)
+                decision.retryContext = context;
+            else
+                delete decision.retryContext;
+            return;
+        }
+        decision.assembly = assembly;
+        const previous = decision.messages.findIndex(message => message.source.kind === 'runtime-context');
+        if (previous === -1) {
+            if (context)
+                decision.messages = [...decision.messages, context];
+        }
+        else {
+            decision.messages = decision.messages.toSpliced(previous, 1, ...context ? [context] : []);
+        }
     }
     /** Await the actual flush and publisher, including a cancelled in-flight
      * write. Racing abort here would release the driver before Source settles. */
@@ -1753,6 +1922,34 @@ export class ReactLoopAgent {
             return fail(signal.aborted ? 'INPUT_COMPLETION_REVOKED' : 'INPUT_COMPLETION_OPERATION_FAILED');
         }
     }
+    async retireProviderFailedWork(admission, end, signal) {
+        const hook = admission.registration.hook, checkpoint = admission.receipt;
+        if (hook.schemaVersion !== 2 || !hook.providerFailedWork || !checkpoint || admission.supplement)
+            return false;
+        const ownsFailure = () => !this.inputDisposed && admission.registration.active && this.inputAdmission === admission.registration;
+        try {
+            if (!ownsFailure())
+                return false;
+            const receipt = this.lookupProviderFailedInputWork(checkpoint);
+            if (!receipt || receipt.turnEndSeq !== end.seq)
+                return false;
+            if (!await this.ctx.sessions.flush(this.session) || !ownsFailure())
+                return false;
+            if (!await hook.providerFailedWork(receipt))
+                return false;
+            if (this.inputCompletion?.result.checkpoint === checkpoint) {
+                this.inputCompletion = undefined;
+                this.inputStopWork = undefined;
+            }
+            // A concurrent Stop owns future wake permission after the historical ACK.
+            if (ownsFailure() && !signal.aborted && !this.inputStop && this.phase.kind === 'running' && this.inbox.hasPending)
+                this.phase.wakeRequested = true;
+            return true;
+        }
+        catch {
+            return false;
+        }
+    }
     materialRequestOwner(decision) {
         const admission = decision.admission;
         if (admission?.registration.requestMaterial)
@@ -1773,7 +1970,7 @@ export class ReactLoopAgent {
         this.assertMaterialRequestOwner(owner, decision.messages);
         const selected = this.#captureSelection(undefined, decision.messages), checked = nativeRequestMaterialOwnerCheckV1(owner.owner.check({
             owner: this.openingOwnerIdentity(owner.opening), phase: 'prepared-precheckpoint', selected,
-            assemblySha256: nativeInputSha256(decision.assembly)
+            assemblySha256: nativeMaterialAssemblySha256(decision.assembly)
         }));
         if (checked.kind !== 'allow')
             this.abortMaterialRequestOwner(owner, checked.code);
@@ -1806,7 +2003,7 @@ export class ReactLoopAgent {
         owner.opening.attempts.set(position.step, attempt);
         const record = validateNativeOpeningRequestAttemptV1(sealNativeOpeningRecordV1({ schemaVersion: 1,
             encoding: 'native-programmatic-opening-request-attempt-v1', invocationRef: openingEventRefV1(owner.opening.invocation),
-            ...position, attempt, assemblySha256: nativeInputSha256(decision.assembly), selectedSha256: selected.sha256 }, 'attemptSha256'));
+            ...position, attempt, assemblySha256: nativeMaterialAssemblySha256(decision.assembly), selectedSha256: selected.sha256 }, 'attemptSha256'));
         this.#recordSelectionAppend(() => this.session.append('opening/request-attempt', record));
     }
     abortMaterialRequestOwner(owner, code) {
@@ -2074,7 +2271,13 @@ export class ReactLoopAgent {
         const targets = new Map(cut.targets?.map(target => [target.seq, new Set(target.imageIndexes)]));
         for (const [index, row] of before.boundary.messageNodes.entries()) {
             const actual = after.boundary.messageNodes[index];
+            if (!actual || actual.seq !== row.seq)
+                this.#failSelection(lineage, 'REQUEST_MATERIAL_IMAGE_OFFLOAD_MESSAGE_CHANGED');
             const indexes = targets.get(Number(row.seq));
+            // Both cuts own frozen messages. Only targets need a synthetic expected
+            // value, and selection already priced every real message by identity.
+            if (!indexes && actual.message === row.message)
+                continue;
             let imageIndex = 0;
             const expected = indexes ? { ...row.message, content: row.message.content.map(block => {
                     if (block.type !== 'image')
@@ -2082,7 +2285,8 @@ export class ReactLoopAgent {
                     const selected = indexes.has(imageIndex++);
                     return selected ? { ...block, offloaded: true } : block;
                 }) } : row.message;
-            if (!actual || actual.seq !== row.seq || nativeInputSha256(actual.message) !== nativeInputSha256(expected)) {
+            const digest = indexes ? nativeInputSha256(expected) : this.#ownedMaterialMessageSha256(row.message);
+            if (this.#ownedMaterialMessageSha256(actual.message) !== digest) {
                 this.#failSelection(lineage, 'REQUEST_MATERIAL_IMAGE_OFFLOAD_MESSAGE_CHANGED');
             }
         }
@@ -2118,6 +2322,9 @@ export class ReactLoopAgent {
         let selectedContentSha256 = this.#selectionCut().sha256;
         const { assembly: finalAssembly, sha256: assemblySha256 } = captureNativeMaterialAssemblyV1(decision.assembly);
         const common = { schemaVersion: 1, ...position, signal, finalAssembly, assemblySha256, selected,
+            boundModel: Object.freeze({ provider: prepared.config.provider, model: prepared.config.model,
+                systemAtDepth: prepared.preparedCall?.requestMaterialText?.systemAtDepth === 'role-and-position',
+                ...canSelectNamedTool(prepared.preparedCall) ? { namedToolChoice: true } : {} }),
             selectedCaptureV2: this.#captureSelected(selected) };
         let candidate, candidateMessages;
         let active = true, previews = 0;
@@ -2163,7 +2370,7 @@ export class ReactLoopAgent {
             if (!this.#preparedMaterialSelectionCurrent(basis, candidateContentSha256, pending)
                 || structure && 'expectedSelectedBaseSha256' in structure && (structure.expectedSelectedBaseSha256 !== basis.sha256
                     || structure.expectedAssemblySha256 !== assemblySha256)
-                || nativeInputSha256(decision.assembly) !== assemblySha256)
+                || nativeMaterialAssemblySha256(decision.assembly) !== assemblySha256)
                 throw Error('REQUEST_MATERIAL_CANDIDATE_CHANGED');
             const proposed = { ...decision, messages: pending };
             const planning = { ...prepared, ...position, signal, firstAttempt: true };
@@ -2174,7 +2381,7 @@ export class ReactLoopAgent {
                 signal.throwIfAborted();
                 this.assertMaterialRequestOwner(requestOwner, pending);
                 if (!this.#preparedMaterialSelectionCurrent(basis, candidateContentSha256, pending)
-                    || nativeInputSha256(decision.assembly) !== assemblySha256)
+                    || nativeMaterialAssemblySha256(decision.assembly) !== assemblySha256)
                     throw Error('REQUEST_MATERIAL_CANDIDATE_CHANGED');
                 transform = nativeRequestMaterialDecisionV1({ ...draft.structure, kind: 'transform',
                     snapshot: finalized.snapshot, plan: finalized.plan, captureSha256: finalized.captureSha256,
@@ -2193,9 +2400,9 @@ export class ReactLoopAgent {
             if (candidate.kind === 'material')
                 for (const message of candidate.result.messages) {
                     const originals = 'requestProjection' in message ? message.requestProjection?.originalMessages : undefined;
-                    if (originals?.length !== 1)
+                    if (originals?.length !== 1 && message.source.kind !== 'request-material-projection')
                         continue;
-                    const original = originals[0], target = original.source.kind === 'request-material-projection'
+                    const original = originals?.[0] ?? message, target = original.source.kind === 'request-material-projection'
                         ? original.source.target.id : String(original.id), tokens = prices.get(String(message.id));
                     if (tokens !== undefined)
                         prices.set(target, tokens);
@@ -2272,7 +2479,7 @@ export class ReactLoopAgent {
         if (!this.#preparedMaterialSelectionCurrent(selected, selectedContentSha256, decision.messages)) {
             this.abortMaterialRequestOwner(requestOwner, 'REQUEST_MATERIAL_PREPARATION_BASE_CHANGED');
         }
-        if (nativeInputSha256(decision.assembly) !== assemblySha256) {
+        if (nativeMaterialAssemblySha256(decision.assembly) !== assemblySha256) {
             this.abortMaterialRequestOwner(requestOwner, 'REQUEST_MATERIAL_PREPARATION_ASSEMBLY_CHANGED');
         }
         if (result.kind !== 'prepared') {
@@ -2325,6 +2532,10 @@ export class ReactLoopAgent {
                 ...(initialAdmission?.marker ? { nativeInputLink: initialAdmission.marker } : {}) });
             if (initialAdmission?.marker)
                 initialAdmission.startSeq = start.seq;
+            // A synchronous status listener can submit a different turn before
+            // admission. The retry must not wait for that other model response.
+            if (this.publishedRetry)
+                this.publishedRetry.start.resolve(!!initialAdmission && this.publishedRetry.proposal === initialAdmission.proposal);
         }
         catch (error) {
             this.throwError(error);
@@ -2334,7 +2545,6 @@ export class ReactLoopAgent {
         let target = 'next-turn';
         let currentAdmission = initialAdmission;
         let capturedEnd;
-        let activeToolSet;
         try {
             while (true) {
                 signal.throwIfAborted();
@@ -2344,7 +2554,6 @@ export class ReactLoopAgent {
                     turnEnds = { kind: 'blocked' };
                     return false;
                 }
-                activeToolSet = decision.toolSet;
                 currentAdmission = decision.admission;
                 if (decision.completedWithoutRequest) {
                     turnEnds = { kind: 'completed' };
@@ -2362,6 +2571,7 @@ export class ReactLoopAgent {
                 // Empty/no-request exits above spend no material work or records. The
                 // existing Core step and final decision are retained; hooks do not rerun.
                 const prepared = await this.prepareRequest(turn, step, signal, decision.selection);
+                this.refreshRuntimeContext(decision, signal, false);
                 if (!phase.programmatic || phase.programmatic.opening)
                     await this.#prepareRequestMaterial(decision, { turn, step }, signal, prepared);
                 signal.throwIfAborted();
@@ -2380,8 +2590,6 @@ export class ReactLoopAgent {
                     if (phase.programmatic?.opening)
                         await this.checkpointOpening(decision, stepStart, signal);
                     this.#assertSelectionCurrent();
-                    if (hotCandidate && this.session.seq !== SessionLogOffset(hotCandidate.planned.preview.baseLogLength + 1))
-                        this.replanMaterialCandidate(decision, { turn, step, signal }, false);
                     if (this.#materialSelection && decision.admission?.receipt) {
                         this.#materialSelection.checkpointSha256 = nativeInputSha256(decision.admission.receipt);
                     }
@@ -2394,8 +2602,6 @@ export class ReactLoopAgent {
                         turnEnds = stepEnd;
                 }
                 finally {
-                    activeToolSet.dispose();
-                    activeToolSet = undefined;
                     this.#retireSelection();
                     this.session.append('step/end', { turn, step });
                 }
@@ -2414,20 +2620,25 @@ export class ReactLoopAgent {
                 this.checkInput(currentAdmission, []);
         }
         catch (error) {
-            // A cause is present exactly while the signal is aborted.
             const cause = abortedCancelCause(signal);
-            if (cause !== undefined) {
-                turnEnds = { kind: 'aborted', reason: cause };
-                throw error;
-            }
-            // Every failure is structured: an `LlmError` keeps its facts, anything
-            // else flattens to `errorChain` text under the `UNKNOWN` code.
-            turnEnds = {
+            turnEnds = cause !== undefined ? { kind: 'aborted', reason: cause } : {
                 kind: 'error',
                 error: error instanceof LlmError
                     ? error.failure
                     : { message: errorChain(error), code: 'UNKNOWN' },
             };
+            // Preserve the original turn outcome even if writing the queue fails.
+            // Private claims retain their own recovery anchor, never a new splice.
+            if (!this.inputAdmission && !currentAdmission && !phase.programmatic) {
+                try {
+                    this.inbox.returnClaims();
+                }
+                catch (returnError) {
+                    this.throwError(returnError);
+                }
+            }
+            if (turnEnds.kind === 'aborted')
+                throw error;
             // A request that reached the server can be a normal admission rather
             // than completion-gated work. Its owner still needs a recovery anchor.
             if (turnEnds.error.code === REQUEST_MATERIAL_ROLE_POSITION_REJECTED && currentAdmission) {
@@ -2436,7 +2647,6 @@ export class ReactLoopAgent {
             this.throwError(error);
         }
         finally {
-            activeToolSet?.dispose();
             this.#retireSelection();
             if (phase.programmatic?.opening && turnEnds?.kind !== 'completed')
                 this.openingDomainCompletion = {
@@ -2448,10 +2658,6 @@ export class ReactLoopAgent {
                     result: Object.freeze({ status: turnEnds?.kind === 'completed' ? 'pending' : 'blocked',
                         checkpoint: currentAdmission.receipt,
                         ...(turnEnds?.kind === 'completed' ? {} : { code: 'INPUT_COMPLETION_TURN_NOT_COMPLETED' }) }) };
-                // Preserve the actual admission refusal for the owner's failure anchor.
-                // This terminal code only explains exits without a more specific notice.
-                if (turnEnds?.kind !== 'completed' && !this.inputAdmissionBlocked)
-                    this.blockInput(currentAdmission.registration, 'INPUT_COMPLETION_TURN_NOT_COMPLETED', 'final', currentAdmission.proposal, currentAdmission.claim);
             }
             else {
                 currentAdmission?.registration.nominations?.clear();
@@ -2477,6 +2683,14 @@ export class ReactLoopAgent {
                 if (requiresCompletion && currentAdmission)
                     this.blockInput(currentAdmission.registration, 'INPUT_COMPLETION_END_UNKNOWN', 'final', currentAdmission.proposal, currentAdmission.claim);
                 this.throwError(error);
+            }
+            if (requiresCompletion && currentAdmission?.receipt && turnEnds?.kind !== 'completed' && !this.inputAdmissionBlocked) {
+                // Only the failed work owner can retire a closed, unpublished attempt.
+                // Other noncompleted turns remain gated with their original refs.
+                const retired = turnEnds?.kind === 'error' && capturedEnd
+                    && await this.retireProviderFailedWork(currentAdmission, capturedEnd, signal);
+                if (!retired)
+                    this.blockInput(currentAdmission.registration, 'INPUT_COMPLETION_TURN_NOT_COMPLETED', 'final', currentAdmission.proposal, currentAdmission.claim);
             }
             if (requiresCompletion && currentAdmission && !currentAdmission.receipt) {
                 let refused = false;
@@ -2545,12 +2759,16 @@ export class ReactLoopAgent {
         let firstAttempt = true;
         while (true) {
             this.recordOpeningRequestAttempt(decision, { turn, step }, firstAttempt);
-            if (firstAttempt && this.pendingMaterialCandidate && this.pendingMaterialCandidate.planned.preview.baseLogLength !== Number(this.session.seq)) {
-                // The real opening attempt is an allowed owned append after pricing.
-                // Reuse sealed text while assigning its final physical Native cut.
+            // The preview already contains the committed step/start. Only a later
+            // append (checkpoint metadata or opening attempt) moves its physical cut.
+            const preview = firstAttempt ? this.pendingMaterialCandidate?.planned.preview : undefined;
+            if (preview && SessionLogOffset(preview.baseLogLength + 1) !== this.session.seq) {
                 this.replanMaterialCandidate(decision, { turn, step, signal }, false);
             }
-            const { config, preparedCall } = firstAttempt ? initialPrepared : await this.prepareRequest(turn, step, signal, decision.selection);
+            const prepared = firstAttempt ? initialPrepared : await this.prepareRequest(turn, step, signal, decision.selection);
+            const { config, preparedCall } = prepared;
+            if (!firstAttempt)
+                this.refreshRuntimeContext(decision, signal, true);
             // Adapter preparation can await arbitrary work. Recheck before every
             // system/user/header commit and provider stream, including retries.
             const admission = decision.admission;
@@ -2559,16 +2777,12 @@ export class ReactLoopAgent {
             const startsRequestSeries = firstAttempt && decision.startsRequestSeries === true;
             const candidate = firstAttempt && this.pendingMaterialCandidate?.decision === decision ? this.pendingMaterialCandidate.planned : undefined;
             this.pendingMaterialCandidate = undefined;
-            let request = this.authorGeneration ? await this.buildAuthorGenerationRequest(decision, { config, preparedCall, turn, step, firstAttempt, signal }) : candidate ? (candidate.kind === 'material' ? this.commitMaterialRequest(decision, candidate)
-                : this.commitRequest(candidate)) : this.materialRequestOwner(decision)
-                ? this.buildMaterialRequest(decision, { config, preparedCall, turn, step, firstAttempt, signal }) : undefined;
-            if (request === undefined) {
-                request = this.buildRequest(decision, { config, preparedCall, turn, step, firstAttempt, signal }, startsRequestSeries);
-                firstAttempt = false;
-            }
-            else {
-                firstAttempt = false;
-            }
+            let request = this.authorGeneration ? await this.buildAuthorGenerationRequest(decision, { ...prepared, turn, step, firstAttempt, signal })
+                : candidate ? (candidate.kind === 'material' ? this.commitMaterialRequest(decision, candidate)
+                    : this.commitRequest(candidate)) : this.materialRequestOwner(decision)
+                    ? this.buildMaterialRequest(decision, { config, preparedCall, turn, step, firstAttempt, signal }) : undefined;
+            request ??= this.buildRequest(decision, { config, preparedCall, turn, step, firstAttempt, signal }, startsRequestSeries);
+            firstAttempt = false;
             if (this.#materialSelection) {
                 this.#assertSelectionCurrent();
                 if (this.#materialSelection.pendingCursor !== this.#materialSelection.pending.length) {
@@ -2582,28 +2796,17 @@ export class ReactLoopAgent {
                 this.checkInput(admission, decision.messages);
             const story = this.storyRequests.get(request);
             const projectStream = story ? createNativeStoryStreamProjectionV1(story) : undefined;
-            let visibleStreamIndex = 0;
-            const live = new AssistantStreamAttempt(this.session.id, ++this.assistantAttemptCounter, () => ++this.assistantStreamRevision, turn, step, (frame) => {
-                if (!projectStream) {
-                    this.dispatch.emit('agent/assistant-stream', { frame });
-                    return;
-                }
-                if (frame.type !== 'chunk') {
-                    this.dispatch.emit('agent/assistant-stream', { frame: frame.type === 'end' ? { ...frame, index: visibleStreamIndex } : frame });
-                    return;
-                }
-                for (const chunk of projectStream(frame.chunk))
-                    this.dispatch.emit('agent/assistant-stream', {
-                        frame: { ...frame, index: visibleStreamIndex++, revision: ++this.assistantStreamRevision, chunk }
-                    });
-            });
+            const live = new AssistantStreamAttempt(this.session.id, ++this.assistantAttemptCounter, () => ++this.assistantStreamRevision, turn, step, frame => this.dispatch.emit('agent/assistant-stream', { frame }), projectStream);
             let started = false;
+            const servingCall = this.storyPreparedCalls.get(request) ?? preparedCall;
+            const startTime = Date.now();
+            let endTime;
             const observation = { request, turn, step, signal, started: performance.now(), firstOutputMs: null };
             this.requestObservation = observation;
             try {
                 if (admission)
                     signal.throwIfAborted();
-                const stream = (this.storyPreparedCalls.get(request) ?? preparedCall)?.stream(request) ?? this.loopCtx.llm.stream(request);
+                const stream = servingCall?.stream(request) ?? this.loopCtx.llm.stream(request);
                 signal.throwIfAborted();
                 live.start();
                 started = true;
@@ -2625,46 +2828,13 @@ export class ReactLoopAgent {
                     }
                     live.push(chunk);
                 }
+                endTime = Math.max(startTime, Date.now());
                 signal.throwIfAborted();
             }
             catch (error) {
                 if (!started)
                     throw error;
-                // Thrown/aborted streams have no recovery reentry. Retire proof before
-                // the established interrupted/attempt settlement, including aborted signals.
-                this.#retireSelection();
-                try {
-                    if (signal.aborted) {
-                        const content = live.interruptedBlocks();
-                        if (content.length > 0) {
-                            live.settle('assistant/message', () => this.session.append('assistant/message', {
-                                turn,
-                                step,
-                                message: createAssistantMessage({
-                                    content,
-                                    source: {
-                                        provider: request.provider,
-                                        model: request.model,
-                                        ...live.replayState === undefined ? {} : { replayState: live.replayState },
-                                    },
-                                }),
-                                interrupted: true,
-                                ...live.usage === undefined ? {} : { usage: live.usage },
-                                stream: live.stream,
-                            }, { surfaceOp: 'append' }).seq);
-                        }
-                        else {
-                            live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq);
-                        }
-                    }
-                    else {
-                        live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq);
-                    }
-                }
-                catch (settlementError) {
-                    throw new AggregateError([error, settlementError], 'Assistant stream failed and its durable settlement was rejected', { cause: error });
-                }
-                throw error;
+                this.#settleStreamFailure(live, request, signal, error);
             }
             finally {
                 const observed = this.requestObservation;
@@ -2678,33 +2848,47 @@ export class ReactLoopAgent {
             }
             try {
                 const finish = live.finish;
-                if (finish.kind === 'error' || finish.kind === 'aborted') {
-                    const failure = new LlmError(finish.failure.message, finish.failure.code, finish.failure);
-                    let recovery;
+                const failure = finish.kind === 'error' || finish.kind === 'aborted' ? finish.failure : undefined;
+                const settleAttempt = () => live.settle('assistant/attempt', () => this.#recordSelectionAppend(() => this.session.append('assistant/attempt', {
+                    turn, step, stream: live.stream,
+                })).seq);
+                let recovery;
+                if (failure) {
                     try {
-                        live.settle('assistant/attempt', () => this.#recordSelectionAppend(() => this.session.append('assistant/attempt', { turn, step, stream: live.stream })).seq);
-                        recovery = this.#recoveryCut(finish.failure);
+                        settleAttempt();
+                        recovery = this.#recoveryCut(failure);
                     }
                     catch (settlementError) {
-                        throw new AggregateError([failure, settlementError], 'Assistant provider failed and its durable settlement was rejected', { cause: failure });
+                        const cause = LlmError.fromFailure(failure);
+                        throw new AggregateError([cause, settlementError], 'Assistant provider failed and its durable settlement was rejected', { cause });
                     }
-                    if (this.authorGeneration)
-                        throw failure;
-                    const action = await this.dispatch.waterfall('agent/request-error', {
-                        turn,
-                        step,
-                        provider: request.provider,
-                        failure: finish.failure,
-                        retryPolicy: preparedCall?.retryPolicy,
-                        signal,
+                }
+                // A one-shot author callback owns its own result and must never trigger a
+                // second transport. Other callers delegate the decision to the host once.
+                const authorCall = this.authorGeneration !== undefined;
+                let action;
+                try {
+                    action = await this.dispatch.waterfall('agent/request-finish', {
+                        turn, step, attemptId: live.attemptId, config: servingCall?.config ?? config, reason: finish,
+                        ...live.usage === undefined ? {} : { usage: live.usage },
+                        startTime, endTime, retryPolicy: authorCall ? undefined : servingCall?.retryPolicy, signal,
                     }, () => Promise.resolve(undefined));
                     signal.throwIfAborted();
-                    if (action?.kind !== 'retry') {
-                        throw failure;
-                    }
+                }
+                catch (error) {
+                    this.#settleStreamFailure(live, request, signal, error);
+                }
+                if (!authorCall && action?.kind === 'retry') {
+                    if (!live.ended)
+                        settleAttempt();
+                    signal.throwIfAborted();
+                    await action.beforeResend?.();
+                    signal.throwIfAborted();
                     this.#acceptRecovery(recovery);
                     continue;
                 }
+                if (failure)
+                    throw LlmError.fromFailure(failure);
                 this.#assertSelectionCurrent();
                 // A successful model message closes this request lineage. Tool output
                 // and the next step are admitted under their own fresh preparation.
@@ -2717,8 +2901,22 @@ export class ReactLoopAgent {
                 signal.throwIfAborted();
                 this.#assertSelectionCurrent();
                 this.#retireSelection();
+                const content = response?.content ?? rawBlocks, stream = live.stream;
+                if (step === 1 && admission?.ownedContinuations && finish.kind === 'stop'
+                    && content.length && content.every(block => block.type === 'reasoning')) {
+                    // The player admission can start with a cast request instead of prose.
+                    // Phase A places its current phase first, independently of preset use.
+                    const phase = decision.messages[0]?.source;
+                    if (phase?.kind === 'roleplay-tasks' && phase.form === 'phase' && phase.stage === 'story'
+                        && recordedAttemptFinish(stream)?.kind === 'stop') {
+                        // Preserve the billed response verbatim. This local failure must
+                        // not enter the provider retry waterfall or publish a blank turn.
+                        live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream }).seq);
+                        throw new LlmError('模型只返回了推理内容，没有生成剧情正文。请从本轮玩家输入重新生成。', STORY_REASONING_ONLY);
+                    }
+                }
                 const createdMessage = createAssistantMessage({
-                    content: response?.content ?? rawBlocks,
+                    content,
                     source: {
                         provider: request.provider,
                         model: request.model,
@@ -2734,7 +2932,7 @@ export class ReactLoopAgent {
                     step,
                     message,
                     ...live.usage === undefined ? {} : { usage: live.usage },
-                    stream: live.stream,
+                    stream,
                 }, { surfaceOp: 'append' }).seq);
                 if (finish.kind === 'max-tokens')
                     return { kind: 'max-tokens' };
@@ -2743,7 +2941,7 @@ export class ReactLoopAgent {
                 const toolCalls = message.content.filter(block => block.type === 'tool-call');
                 if (toolCalls.length === 0)
                     return { kind: 'completed' };
-                const { concluded } = await executeToolCalls(this.loopCtx, this, turn, step, toolCalls, signal, decision.toolSet, context => { if (!this.isolatedInput)
+                const { concluded } = await executeToolCalls(this.loopCtx, this, turn, step, toolCalls, signal, decision.toolStep, context => { if (!this.isolatedInput)
                     this.inbox.splice('next-step', this.inbox.nextStep.length, 0, [context]); });
                 return concluded ? { kind: 'completed' } : null;
             }
@@ -2754,16 +2952,56 @@ export class ReactLoopAgent {
             }
         }
     }
+    /** A finish hook can still cancel or fail after a provider has returned.
+     * In both cases settle the billed stream once, before response transforms.
+     * A failed provider attempt has already been recorded for retry listeners. */
+    #settleStreamFailure(live, request, signal, error) {
+        if (live.ended)
+            throw error;
+        const { turn, step } = live;
+        // Thrown/aborted streams have no recovery reentry. Retire proof before
+        // the established interrupted/attempt settlement, including aborted signals.
+        this.#retireSelection();
+        try {
+            if (signal.aborted) {
+                const content = live.interruptedBlocks();
+                if (content.length > 0) {
+                    live.settle('assistant/message', () => this.session.append('assistant/message', {
+                        turn,
+                        step,
+                        message: createAssistantMessage({
+                            content,
+                            source: {
+                                provider: request.provider,
+                                model: request.model,
+                                ...live.replayState === undefined ? {} : { replayState: live.replayState },
+                            },
+                        }),
+                        interrupted: true,
+                        ...live.usage === undefined ? {} : { usage: live.usage },
+                        stream: live.stream,
+                    }, { surfaceOp: 'append' }).seq);
+                }
+                else {
+                    live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq);
+                }
+            }
+            else {
+                live.settle('assistant/attempt', () => this.session.append('assistant/attempt', { turn, step, stream: live.stream }).seq);
+            }
+        }
+        catch (settlementError) {
+            throw new AggregateError([error, settlementError], 'Assistant stream failed and its durable settlement was rejected', { cause: error });
+        }
+        throw error;
+    }
     /** Resolve request config and bind its adapter before admitting model-visible input. */
     async prepareRequest(turn, step, signal, selection) {
         const { session } = this;
         // A loop instance starts from its declared route, restoring only an explicit
         // effort owned by that exact model. Later steps re-resolve marked defaults.
-        const persistedHeader = session.requestHeader();
-        const headerBoundary = session.requestHeaderBoundary();
-        const lastMaterial = headerBoundary ? session.snapshotEvents().findLast(event => event.type === 'request/material'
-            && event.seq > headerBoundary.seq && event.data.header.seq === headerBoundary.seq) : undefined;
-        const baseSampling = lastMaterial?.type === 'request/material' ? lastMaterial.data.delta.requestLocalSampling : undefined;
+        const persistedHeader = this.requestHeaderLogged ? session.requestHeader() : undefined;
+        const baseSampling = persistedHeader ? session.requestLocalSampling() : undefined;
         const persistedProposal = persistedHeader ? requestProposal(persistedHeader) : undefined;
         const baseProposal = persistedProposal && baseSampling ? restoreNativeStorySamplingV1(persistedProposal, baseSampling) : persistedProposal;
         const { provider: _provider, model: _model, reasoningEffort: _effort, ...previousControls } = baseProposal ?? {};
@@ -2778,9 +3016,16 @@ export class ReactLoopAgent {
         let config;
         let preparedCall;
         try {
-            const { tools: authorTools, stop: authorStop, ...authorCall } = this.authorGeneration?.plan.call ?? {};
-            preparedCall = await this.loopCtx.llm.prepareCall(this.authorGeneration ? { ...proposedConfig, ...authorCall,
-                ...authorStop ? { stop: [...authorStop] } : {} } : proposedConfig, signal);
+            const { tools: authorTools, samplingSource, modelPolicy, ...authorCall } = this.authorGeneration?.plan.call ?? {};
+            if (samplingSource === 'community-preset') {
+                const base = await this.loopCtx.llm.prepareCall(proposedConfig, signal);
+                signal.throwIfAborted();
+                const derived = prepareCommunitySamplingV1(base, authorCall, modelPolicy);
+                return { config: derived.preparedCall.config, preparedCall: derived.preparedCall, authorSampling: derived.requestLocalSampling };
+            }
+            const { stop, ...controls } = authorCall;
+            preparedCall = await this.loopCtx.llm.prepareCall(this.authorGeneration ? { ...proposedConfig, ...controls,
+                ...stop ? { stop: [...stop] } : {} } : proposedConfig, signal);
             config = preparedCall.config;
         }
         catch (error) {
@@ -2913,7 +3158,7 @@ export class ReactLoopAgent {
         }
         // transform is an external synchronous callback and may change its mutable
         // assembly source. The captured plan remains immutable, but must still match.
-        if (nativeInputSha256(decision.assembly) !== assemblySha256) {
+        if (nativeMaterialAssemblySha256(decision.assembly) !== assemblySha256) {
             this.abortMaterialRequestOwner(requestOwner, 'REQUEST_MATERIAL_SECTION_SUPPRESSED_OR_CHANGED');
         }
         return this.commitMaterialRequest(decision, this.planMaterialRequest(decision, input, plan, selected, false, finalAssembly));
@@ -2953,7 +3198,7 @@ export class ReactLoopAgent {
         }
         if (plan.story)
             assembly = { ...assembly, tools: nativeStoryTransportToolsV1(assembly.tools, plan.story) };
-        const rendered = renderAttributedSystemPrompt(assembly);
+        const rendered = renderAttributedSystemPrompt({ ...decision.assembly, ...assembly });
         const systemCommits = this.systemPrompt.project(rendered.text, {
             inHistory: preparedCall?.systemPromptUpdate === 'in-history', startsSeries: true, attribution: rendered.attribution
         });
@@ -2965,11 +3210,32 @@ export class ReactLoopAgent {
             for (const message of this.#unpublishedDecisionMessages(decision.messages)) {
                 appends.push({ type: 'user/message', data: message, intent: { surfaceOp: 'append' } });
             }
-        let effectiveConfig = plan.story ? nativeStorySamplingConfigV1(config, plan.story) : config;
-        if (plan.story?.sampling && preparedCall) {
-            if (!preparedCall.withRequestLocalSampling)
-                this.abortMaterialRequestOwner(requestOwner, 'STORY_SAMPLING_UNSUPPORTED');
-            preparedCall = preparedCall.withRequestLocalSampling(plan.story.sampling);
+        if (!firstAttempt && decision.retryContext)
+            appends.push({ type: 'user/message', data: decision.retryContext, intent: { surfaceOp: 'append' } });
+        let effectiveConfig = config, requestLocalSampling;
+        if (plan.story?.sampling || plan.story?.modelPolicy) {
+            if (preparedCall && plan.story.samplingSource === 'community-preset') {
+                const derived = prepareCommunitySamplingV1(preparedCall, plan.story.sampling ?? {}, plan.story.modelPolicy);
+                preparedCall = derived.preparedCall;
+                requestLocalSampling = derived.requestLocalSampling;
+            }
+            else {
+                requestLocalSampling = nativeStorySamplingBaseV1(config);
+                if (preparedCall) {
+                    if (!preparedCall.withRequestLocalSampling)
+                        this.abortMaterialRequestOwner(requestOwner, 'STORY_SAMPLING_UNSUPPORTED');
+                    preparedCall = preparedCall.withRequestLocalSampling(plan.story.sampling ?? {});
+                }
+            }
+            effectiveConfig = preparedCall?.config ?? nativeStorySamplingConfigV1(config, plan.story);
+        }
+        else if (plan.requestTool && !plan.story && firstAttempt && requestOwner.kind === 'player-input'
+            && requestOwner.admission.supplement?.step === step && canSelectNamedTool(preparedCall)
+            && assembly.tools.some(tool => tool.name === plan.requestTool)) {
+            // A retry keeps its original route, not this one dispatch's requested call.
+            // The recorded base also restores the next proposal after cold reattachment.
+            requestLocalSampling = nativeStorySamplingBaseV1(config, undefined, preparedCall.adapterDefaults);
+            preparedCall = preparedCall.withRequestLocalSampling({ toolChoice: { type: 'function', function: { name: plan.requestTool } } });
             effectiveConfig = preparedCall.config;
         }
         const envelope = planNativeRequestEnvelope({ config: effectiveConfig, ...preparedCall ? { preparedCall } : {}, tools: assembly.tools,
@@ -3006,7 +3272,7 @@ export class ReactLoopAgent {
                 messageSha256: this.#ownedMaterialMessageSha256(message) })), protectedPrefixLength, insertions: anchored.insertions,
             ...plan.schemaVersion === 2 ? { messageTextProjections: plan.messageTextProjections } : {},
             ...plan.messageProjection ? { messageProjection: plan.messageProjection } : {},
-            ...plan.story?.sampling ? { requestLocalSampling: nativeStorySamplingBaseV1(config) } : {} });
+            ...requestLocalSampling ? { requestLocalSampling } : {} }, new Set(plan.insertions.map(item => item.contributionRef)));
         return { surface: resolved.surface, seal: (plan) => {
                 const result = resolved.seal({ snapshot: plan.snapshot, plan: plan.plan }, plan.finalTextProjection);
                 for (const expected of anchored.resolutions) {
@@ -3026,7 +3292,7 @@ export class ReactLoopAgent {
                 const measurement = projection && meter?.measureRequest ? this.requestBudget.measure(projection, meter) : undefined;
                 if (measurement)
                     retainNativeRequestMeasurement(request, measurement);
-                if (plan.story?.sampling && preparedCall)
+                if (requestLocalSampling && preparedCall)
                     this.storyPreparedCalls.set(request, preparedCall);
                 return { kind: 'material', firstAttempt, plan, selected, preview, envelope, result, request,
                     ...projection ? { projection } : {}, ...measurement ? { measurement } : {} };
@@ -3042,21 +3308,21 @@ export class ReactLoopAgent {
             this.abortMaterialRequestOwner(requestOwner, 'REQUEST_MATERIAL_SELECTED_BASE_CHANGED');
         }
         let firstAppend = true;
-        for (const planned of preview.events) {
+        for (const expected of preview.events) {
             // The hot candidate's first event was already committed before the
             // original input checkpoint. The remaining preview is unchanged.
-            if (planned.type === 'step/start')
+            if (expected.type === 'step/start')
                 continue;
             if (!firstAppend)
                 this.checkMaterialOwner(requestOwner, decision.messages, plan, 'planned-precommit');
             firstAppend = false;
             const event = this.#recordSelectionAppend(() => {
                 const committed = this.session.appendRequestPreviewEvent(preview);
-                if (committed !== planned)
+                if (committed !== expected)
                     throw Error('REQUEST_MATERIAL_COMMIT_CHANGED');
                 return committed;
-            }, planned.type === 'user/message' ? planned.data : undefined);
-            if (event !== planned)
+            }, planned.firstAttempt && expected.type === 'user/message' ? expected.data : undefined);
+            if (event !== expected)
                 throw Error('REQUEST_MATERIAL_COMMIT_CHANGED');
             if (event.type === 'request/header')
                 this.requestHeaderLogged = true;
@@ -3112,7 +3378,8 @@ export class ReactLoopAgent {
             snapshot: plan.material.snapshot, plan: plan.material.plan,
             base: { boundarySeq: Number(this.session.seq) - 1, contentGeneration: selected.contentGeneration, surfaceNodes: selected.surfaceNodes,
                 messages: selected.messages.map(row => ({ seq: row.eventSeq, id: row.id, role: row.role, messageSha256: row.messageSha256 })),
-                sha256: nativeInputSha256(baseMessages) }, delta: { insertions: [], protectedPrefixLength: 0 }, placements: [],
+                sha256: nativeInputSha256(baseMessages) }, delta: { insertions: [], protectedPrefixLength: 0,
+                ...input.authorSampling ? { requestLocalSampling: input.authorSampling } : {} }, placements: [],
             outputSha256: nativeInputSha256(messages) }, event = this.session.append('request/material', record);
         if (!await this.ctx.sessions.flush(this.session))
             throw Error('AUTHOR_GENERATION_MATERIAL_FLUSH_UNKNOWN');
@@ -3131,19 +3398,25 @@ export class ReactLoopAgent {
     buildRequest(decision, input, startsRequestSeries) {
         return this.commitRequest(this.planRequest(decision, input, startsRequestSeries));
     }
+    programmaticSystemUpdates(assembly) {
+        const rendered = renderAttributedSystemPrompt(assembly);
+        return this.systemPrompt.project(rendered.text, { inHistory: false, startsSeries: true, attribution: rendered.attribution });
+    }
     planRequest(decision, input, startsRequestSeries, includeStepStart = false) {
         const { config, preparedCall, turn, step, firstAttempt, signal } = input;
         const startsSeries = startsRequestSeries || this.requestSurfaceGeneration !== this.session.surface.contentGeneration;
-        const rendered = renderAttributedSystemPrompt(decision.assembly);
-        const commits = this.systemPrompt.project(rendered.text, {
-            inHistory: preparedCall?.systemPromptUpdate === 'in-history', startsSeries: startsSeries
-                || preparedCall?.toolUpdate === undefined && this.toolsChanged(decision.assembly.tools), attribution: rendered.attribution
-        });
+        // The host owns unmodified sections and their retirement/rebuild state.
+        // Programmatic generations add private sections after host assembly.
+        const commits = this.phase.kind === 'running' && this.phase.programmatic
+            ? this.programmaticSystemUpdates(decision.assembly)
+            : decision.assembly.systemUpdates(!firstAttempt);
         const appends = [...includeStepStart ? [{ type: 'step/start', data: { turn, step } }] : [],
-            ...commits.map(({ message, intent }) => ({ type: 'system/message', data: { turn, step, message }, intent }))];
+            ...commits.map(({ message, intent }) => ({ type: 'system/message', data: { turn, step, message: attributeSystemUpdate(message) }, intent }))];
         if (firstAttempt)
             for (const message of this.#unpublishedDecisionMessages(decision.messages))
                 appends.push({ type: 'user/message', data: message, intent: { surfaceOp: 'append' } });
+        if (!firstAttempt && decision.retryContext)
+            appends.push({ type: 'user/message', data: decision.retryContext, intent: { surfaceOp: 'append' } });
         const envelope = planNativeRequestEnvelope({ config, ...preparedCall ? { preparedCall } : {}, tools: decision.assembly.tools,
             position: { turn, step }, startsSeries, requestHeaderLogged: this.requestHeaderLogged,
             nextSeq: Number(this.session.seq) + appends.length, baseline: this.session.requestHeaderBoundary(),
@@ -3165,10 +3438,12 @@ export class ReactLoopAgent {
     commitRequest(planned) {
         const { request, preview, measurement } = planned;
         this.assertRequestCapacity(measurement);
-        for (const planned of preview.events) {
-            if (planned.type === 'step/start')
+        for (const expected of preview.events) {
+            if (expected.type === 'step/start')
                 continue;
-            this.#recordSelectionAppend(() => this.session.appendRequestPreviewEvent(preview), planned.type === 'user/message' ? planned.data : undefined);
+            // Only the original attempt admits pending inputs. Retry reminders
+            // still advance the checked Native cut as ordinary owned appends.
+            this.#recordSelectionAppend(() => this.session.appendRequestPreviewEvent(preview), planned.firstAttempt && expected.type === 'user/message' ? expected.data : undefined);
         }
         this.session.assertRequestPreviewCommitted(preview);
         this.requestHeaderLogged = true;

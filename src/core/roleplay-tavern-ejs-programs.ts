@@ -6,6 +6,11 @@ import type {TavernEjsRuntime,TavernEjsRuntimeInput,TavernEjsRuntimeProgram,
   TavernEjsRuntimeAction,TavernEjsRuntimeInvocation} from './tavern-template-ejs-runtime-types.mjs'
 import type {TavernEjsPhaseCapture,TavernEjsCapturedReadOwnerV1} from './tavern-template-ejs-host-types.mjs'
 
+const ownedCreationCaptures=new WeakSet<object>()
+export function isOwnedTavernEjsCreationCapture(value:object):boolean {
+  return ownedCreationCaptures.has(value)
+}
+
 export interface TavernEjsJournalCut {
   readonly head:string
   readonly length:number
@@ -72,6 +77,16 @@ export function createRoleplayTavernEjsPrograms(deps:{
     // Worker teardown, which never executes author callbacks or effects.
     void entry.program.dispose().catch(()=>{})
   }
+  function ownCreationCapture(input:TavernEjsRuntimeInput['capture']):TavernEjsRuntimeInput['capture'] {
+    const capture=structuredClone(input)
+    const seal=(object:object)=>{
+      for(const child of Object.values(object))if(child&&typeof child==='object'&&!Object.isFrozen(child))seal(child)
+      Object.freeze(object)
+    }
+    seal(capture)
+    ownedCreationCaptures.add(capture)
+    return capture
+  }
   async function prepare(programInstanceId:string,input:TavernEjsRuntimeInput,generationId:string,signal:AbortSignal,
     readCaptured?:TavernEjsCapturedReadOwnerV1) {
     const prior=entries.get(programInstanceId)
@@ -81,10 +96,17 @@ export function createRoleplayTavernEjsPrograms(deps:{
     const program=await runtime.prepare(input,signal,readCaptured)
     const engine=structuredClone(runtime.identity)
     const creation:TavernEjsReplayRecord={schemaVersion:1,encoding:'ejs-host-full-replay-v1',engine,
-      capture:structuredClone(input.capture),resource:structuredClone(input.resource),creation:program.creation,
+      capture:ownedCreationCaptures.has(input.capture)?input.capture:structuredClone(input.capture),
+      resource:structuredClone(input.resource),creation:program.creation,
       ...program.creationReads?.length?{creationReads:program.creationReads}:{},phases:[]}
-    const entry:Entry={program,creation,generationId,head:tavernEjsCreationHead(creation),cut:null,operations:new Map()}
-    entries.set(programInstanceId,entry)
+    // Only declarations with later prompt or regex actions need a live journal.
+    const result=creation.creation
+    if(result.kind==='rendered'&&(result.output.injections.length||result.output.regexEffects?.length)) {
+      entries.set(programInstanceId,{program,creation,generationId,head:tavernEjsCreationHead(creation),
+        cut:null,operations:new Map()})
+    }else {
+      void program.dispose().catch(()=>{})
+    }
     return {program,creation}
   }
   async function invoke(input:TavernEjsProgramInvocation):Promise<{invocations:readonly TavernEjsRuntimeInvocation[]}> {
@@ -128,7 +150,7 @@ export function createRoleplayTavernEjsPrograms(deps:{
     if(operation)operation.before=input.head
     return {invocations}
   }
-  return {prepare,invoke,retire,checkpoint:(programInstanceId:string)=>{
+  return {ownCreationCapture,prepare,invoke,retire,checkpoint:(programInstanceId:string)=>{
     const entry=entries.get(programInstanceId)
     if(!entry)throw Error('INPUT_MATERIAL_INJECTION_PROGRAM_MISSING')
     return structuredClone(materializeTavernEjsJournal(entry.creation,entry.cut))

@@ -1,6 +1,15 @@
 // Generated from runtime/alpha3/src/core/roleplay-reader-narrative-display.ts; edit the TypeScript source.
-import { scanUpdateMarkup, findUpdateMarkupBlocks } from './tavern-mvu-196/structured-update.js';
+import { scanUpdateMarkup, findUpdateMarkupBlocks } from './tavern-mvu/structured-update.js';
+import { isMvuStructuredProtocol } from './roleplay-mvu-display-facts.js';
 export const MVU196_STATUS_PLACEHOLDER = '<StatusPlaceHolderImpl/>';
+/** Some Chinese opening prose uses a bare "user" between narrative words.
+ * The compatibility alias is confined to plain authored openings. */
+export function projectReaderOpeningPlayerName(text, player) {
+    if (!player || !text.includes('user') || /(?:`|^\s{0,3}~~~|<(?![\w-]+\s*\/>)[!/?\w])/m.test(text))
+        return text;
+    const han = /\p{Script=Han}/u;
+    return text.replace(/(?<![\w./:<{'’\-])user(?![\w./:>}'’\-])/g, (token, index) => han.test(text[index - 1] ?? '') || han.test(text[index + token.length] ?? '') ? player : token);
+}
 const MVU_DISPLAY_TEXT_LIMIT = 1_048_576;
 const MVU_DISPLAY_BLOCK_LIMIT = 65_536;
 const MVU_DISPLAY_MARKERS = new Set(['updatevariable', 'jsonpatch', 'json_patch', 'analyze', 'analysis']);
@@ -188,7 +197,7 @@ function unquotedMvuStarts(text, targets) {
     }
     return unquoted;
 }
-function mvu196DisplayRanges(text, mode = 'accepted') {
+function structuredDisplayRanges(text, protocol, mode = 'accepted') {
     if (text.length > MVU_DISPLAY_TEXT_LIMIT)
         return [];
     const placeholders = mode === 'complete' ? Array.from(text.matchAll(/<StatusPlaceHolderImpl\s*\/>/gi), match => ({ start: match.index, end: match.index + match[0].length })) : [];
@@ -198,7 +207,7 @@ function mvu196DisplayRanges(text, mode = 'accepted') {
         const unquoted = unquotedMvuStarts(text, placeholders.map(block => block.start));
         return placeholders.filter(block => unquoted.has(block.start));
     }
-    const scanned = scanUpdateMarkup(text);
+    const scanned = scanUpdateMarkup(text, protocol);
     const blocks = [
         ...findUpdateMarkupBlocks(text, 'update', scanned)
             .filter(block => mode !== 'stream' ? block.closed
@@ -240,10 +249,10 @@ function mvu196DisplayRanges(text, mode = 'accepted') {
 export function createReaderMvuDisplayScope(canonicalText, protocol, displayText = canonicalText) {
     if (displayText.length > MVU_DISPLAY_TEXT_LIMIT)
         return;
-    if (protocol === 'mvu-196-d03') {
+    if (isMvuStructuredProtocol(protocol)) {
         if (canonicalText.length > MVU_DISPLAY_TEXT_LIMIT)
             return;
-        const canonicalRanges = mvu196DisplayRanges(canonicalText);
+        const canonicalRanges = structuredDisplayRanges(canonicalText, protocol);
         let acceptedRanges = canonicalRanges;
         if (displayText !== canonicalText) {
             const remaining = new Map();
@@ -251,7 +260,7 @@ export function createReaderMvuDisplayScope(canonicalText, protocol, displayText
                 const block = canonicalText.slice(range.start, range.end);
                 remaining.set(block, (remaining.get(block) ?? 0) + 1);
             }
-            acceptedRanges = mvu196DisplayRanges(displayText).filter(range => {
+            acceptedRanges = structuredDisplayRanges(displayText, protocol).filter(range => {
                 const block = displayText.slice(range.start, range.end), count = remaining.get(block) ?? 0;
                 if (!count)
                     return false;
@@ -275,27 +284,34 @@ export function createReaderMvuDisplayScope(canonicalText, protocol, displayText
 }
 /** During the schema Story handoff the Reader can separate recognizable
  * transport before the outcome arrives. Native retains the complete body. */
-export function projectPendingReaderUpdates(text) {
-    const acceptedRanges = mvu196DisplayRanges(text, 'stream');
+export function projectPendingReaderUpdates(text, protocol) {
+    if (!protocol)
+        return text;
+    const acceptedRanges = structuredDisplayRanges(text, protocol, 'stream');
     if (!acceptedRanges.length)
         return text;
-    return projectReaderNarrativeDisplay(text, { role: 'assistant', protocol: 'mvu-196-d03', acceptedRanges });
+    return projectReaderNarrativeDisplay(text, { role: 'assistant', protocol, acceptedRanges });
 }
 /** Complete transport and UI placeholders, with offsets in the source prose. */
-export function storyProseOmissions(text) {
-    return mvu196DisplayRanges(text, 'complete');
+export function storyProseOmissions(text, protocol = 'mvu-196-d03') {
+    return structuredDisplayRanges(text, protocol, 'complete');
 }
 /** An unresolved terminal exposes its authored update as inspectable text.
  * Structural markup locates the payload without accepting or executing it. */
-export function projectUnsettledReaderUpdates(text, code) {
-    const ranges = mvu196DisplayRanges(text, 'stream');
+export function projectUnsettledReaderUpdates(text, code, status = 'unsettled', protocol) {
+    if (!protocol)
+        return { narrative: text, details: '' };
+    const ranges = structuredDisplayRanges(text, protocol, 'stream');
+    if (!ranges.length)
+        return { narrative: text, details: '' };
+    const label = status === 'unavailable' ? '数值状态暂不可用' : '数值更新未结算';
     const escape = (value) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
         .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
     const narrative = [], details = [];
     let cursor = 0;
     for (const range of ranges) {
         narrative.push(text.slice(cursor, range.start));
-        details.push('<details><summary>数值更新未结算 · <code>' + escape(code) + '</code></summary><pre>'
+        details.push('<details><summary>' + label + ' · <code>' + escape(code) + '</code></summary><pre>'
             + escape(text.slice(range.start, range.end)) + '</pre></details>');
         cursor = range.end;
     }
@@ -310,8 +326,8 @@ export function projectReaderNarrativeDisplay(raw, scope) {
     if (!scope || scope.role !== 'assistant'
         || typeof raw !== 'string' || text.length > MVU_DISPLAY_TEXT_LIMIT)
         return text;
-    if (scope.protocol === 'mvu-196-d03') {
-        if (!Array.isArray(scope.acceptedRanges))
+    if ('acceptedRanges' in scope) {
+        if (!isMvuStructuredProtocol(scope.protocol) || !Array.isArray(scope.acceptedRanges))
             return text;
         const parts = [];
         let cursor = 0;

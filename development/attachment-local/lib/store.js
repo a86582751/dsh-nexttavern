@@ -4,8 +4,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { chmod, link, mkdir, open, readFile, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+import { AttachmentError } from '@deepseek-ai/dsh-attachment';
+import { brandString } from '@deepseek-ai/dsh-brand';
 import { publishNoReplace } from '@deepseek-ai/node-addon-system/atomic';
-import { AttachmentError, AttachmentId, } from '@deepseek-ai/dsh-attachment';
 import { normalizeImage } from './normalization.js';
 import { detectImage, probeImage } from './image.js';
 const ID_PATTERN = /^sha256:([a-f0-9]{64})$/;
@@ -97,7 +98,7 @@ export async function prepareImageFile(input, limits, policy) {
     return {
         data: normalized.data,
         ref: {
-            attachmentId: AttachmentId(`sha256:${sha256}`),
+            attachmentId: brandString(`sha256:${sha256}`),
             mediaType: normalized.mediaType,
             width: normalized.width,
             height: normalized.height,
@@ -394,7 +395,7 @@ export async function saveImageFile(root, input, limits, policy) {
 /**
  * Read and verify one content-addressed image.
  * @param root - absolute `DSH_HOME/attachments/v1` root.
- * @param ref - supplied image reference; display fields are returned unchanged.
+ * @param ref - Image reference whose optional `name`, `originalDimensions`, and `coordinateSpace` are returned unchanged.
  * @param signal - optional cancellation for filesystem and verification work.
  * @returns verified bytes and reference.
  * @throws the signal reason when aborted, or an AttachmentError when verification fails.

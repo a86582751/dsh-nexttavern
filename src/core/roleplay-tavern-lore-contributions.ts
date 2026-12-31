@@ -2,12 +2,13 @@
  * own consistency; Root must still obtain actual rows/pointer and Native owner.
  * No table reads/writes, activation, evaluator, cache or capability lives here. */
 import {recordSha256, sha256} from './roleplay-data.js'
+import {capturedImportFacts} from './roleplay-tavern-lore-source.js'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
 import type {DecodedTavernCard} from './tavern-card.js'
 import {assertImportRecordIntegrity, assertAssignmentBudget, assertReferenceBudget,
   assertReviewProof, importCoverage, normalizeSourceSpans, projectStructuredImport,
-  sourceDescriptor, spanText, validateAssignmentIdentities,hasIndependentAuthorCoreV1,readStructuredImportDataV1} from './roleplay-import-record.js'
-import type {ImportRecord, ImportAssignment, ImportPointer, SourceSpan, SourceDescriptor}
+  sourceDescriptor, spanText, validateAssignmentIdentities,hasIndependentAuthorCoreV1} from './roleplay-import-record.js'
+import type {ImportRecord, ImportSourceFields, ImportAssignment, ImportPointer, SourceSpan, SourceDescriptor}
   from './roleplay-import-types.js'
 import type {TavernLoreContributionInputV1} from './roleplay-tavern-lore-source-types.js'
 
@@ -39,12 +40,14 @@ export interface LegacyRawEntryDataRefV1 {
   readonly entryOrdinal: number
   readonly entrySha256: string
 }
-export interface LegacyContributionDataRequestV1 {
+type CapturedContributionRequest=LegacyContributionDataRequestV1<ImportSourceFields>
+
+export interface LegacyContributionDataRequestV1<Fields extends ImportSourceFields=ImportRecord> {
   readonly sessionId: string
   readonly sourceRecordSessionId: string
   readonly normalizer: 'tavern-fields-v1' | 'tavern-fields-v2' | 'nexttavern-fields-v1'
   readonly rawDecoded: DecodedTavernCard
-  readonly activeImport: ImportRecord
+  readonly activeImport: Fields
   readonly importRecordRef: LegacyRowRefDataV1
   readonly activePointer: ImportPointer
   readonly activePointerRef: LegacyRowRefDataV1
@@ -143,7 +146,7 @@ interface IndexedAssignment {assignment:ImportAssignment; ordinal:number; descri
 interface Fragment extends LegacySourceFragmentDataV1 {text:string; partIndex:number}
 interface EntryBinding {ref:LegacyRawEntryDataRefV1; projectedId:string; constant:boolean;
   enabled:boolean; span:SourceSpan | null}
-function sortedAssignments(record:ImportRecord):IndexedAssignment[] {
+function sortedAssignments(record:ImportSourceFields):IndexedAssignment[] {
   return record.assignments.map((assignment,ordinal) => ({assignment,ordinal,descriptor:sourceDescriptor(record,assignment)}))
     .sort((left,right) => {
       const first = left.assignment.sourceSpans[0], second = right.assignment.sourceSpans[0]
@@ -151,7 +154,7 @@ function sortedAssignments(record:ImportRecord):IndexedAssignment[] {
       return first.startLine - second.startLine || Number(left.assignment.order) - Number(right.assignment.order)
     })
 }
-function fragmentsFor(record:ImportRecord, assignments:readonly IndexedAssignment[]):Fragment[] {
+function fragmentsFor(record:ImportSourceFields, assignments:readonly IndexedAssignment[]):Fragment[] {
   return assignments.flatMap((item,partIndex) => item.assignment.sourceSpans.map((span,fragmentOrdinal) => {
     const text = spanText(record,[span])
     return {assignmentOrdinal:item.ordinal, fragmentOrdinal, span, partIndex,
@@ -163,7 +166,8 @@ const fragmentData = ({text:_text,...fragment}:Fragment):LegacySourceFragmentDat
   assignmentOrdinal:fragment.assignmentOrdinal, fragmentOrdinal:fragment.fragmentOrdinal, span:fragment.span,
   sourceDescriptorSha256:fragment.sourceDescriptorSha256, textSha256:fragment.textSha256,
 })
-function validateSource(input:LegacyContributionDataRequestV1):DecodedTavernCard {
+type Projection=ReturnType<typeof projectStructuredImport>
+function validateSource(input:LegacyContributionDataRequestV1) {
   const record = input.activeImport
   if (!object(record) || record.status !== 'active' || !['replace',undefined].includes(record.mode)
     || !['tavern-fields-v1','tavern-fields-v2','nexttavern-fields-v1'].includes(record.normalizer)) {
@@ -176,7 +180,9 @@ function validateSource(input:LegacyContributionDataRequestV1):DecodedTavernCard
     || input.importRecordRef.exists !== true || input.importRecordRef.sha256 !== recordSha256(record)) {
     fail('IMPORT_RECORD_REF_CHANGED','/importRecordRef')
   }
-  try {assertImportRecordIntegrity(record)} catch {fail('IMPORT_RECORD_INVALID','/activeImport')}
+  let decoded!:DecodedTavernCard,projection!:Projection
+  try {assertImportRecordIntegrity(record,(value,_data,verified)=>{decoded=value!;projection=verified!})}
+  catch {fail('IMPORT_RECORD_INVALID','/activeImport')}
   if (!record.sourceEnvelope || !record.activation || !hash(record.rawSha256)) {
     fail('IMPORT_RECORD_INVALID','/activeImport/activation')
   }
@@ -215,14 +221,13 @@ function validateSource(input:LegacyContributionDataRequestV1):DecodedTavernCard
   if (coverage.coverage !== 1 || coverage.uncovered.length || coverage.overlaps.length
     || pointer.coverageSha256 !== recordSha256(coverage)
     || record.coverage === undefined || !same(record.coverage,coverage)) fail('COVERAGE_UNPROVEN','/activeImport/coverage')
-  const decoded = readStructuredImportDataV1(record).decoded
-  if (!same(input.rawDecoded,decoded)) fail('RAW_DECODED_CHANGED','/rawDecoded')
+  if (!decoded||!same(input.rawDecoded,decoded)) fail('RAW_DECODED_CHANGED','/rawDecoded')
   // Use this fresh decoder result: the bounded data clone detaches aliases, but the
   // original projector uses document.data === data to distinguish its root.
-  return decoded
+  return {decoded,projection}
 }
-function entryBindings(input:LegacyContributionDataRequestV1, decoded:DecodedTavernCard,
-  projection:ReturnType<typeof projectStructuredImport>):EntryBinding[] {
+function entryBindings(input:CapturedContributionRequest, decoded:DecodedTavernCard,
+  projection:Projection,facts:ReturnType<typeof capturedImportFacts>):EntryBinding[] {
   const native=decoded.format==='json-nexttavern-v1'
   const record = input.activeImport
   const book = decoded.data.character_book
@@ -234,26 +239,23 @@ function entryBindings(input:LegacyContributionDataRequestV1, decoded:DecodedTav
   const entries = book.entries ?? []
   if (!object(entries) && !Array.isArray(entries)) fail('RAW_ENTRY_PROJECTION_UNPROVEN','/rawDecoded/data/character_book/entries')
   const root = decoded.document.data === decoded.data ? '/data' : '', bookPointer = `${root}/character_book`
-  // Replay the same legacy projector on an inert prefix view. Only the entry
-  // list is absent from data; the original document/card id/archive stays exact.
-  // Count structural assignments, never locate entry content by text search.
-  const prefixDecoded:DecodedTavernCard = {...decoded,data:{...decoded.data,character_book:{...book,entries:[]}}}
-  const prefix = projectStructuredImport(record,prefixDecoded)
-  // Schema 6 omits the transport archive from its execution projection. Old
-  // native/schema 4 spans retain their final full-document/archive assignment.
-  const trailingArchive=native?record.schemaVersion!==6:record.normalizer==='tavern-fields-v1'
-  let projectionOrdinal = prefix.assignments.length - (trailingArchive ? 1 : 0)
-  // Every entry refers to this same captured book; its digest is shared.
-  const bookSha256=recordSha256(book)
+  // Both projectors append one assignment per nonempty book entry, then
+  // the optional transport archive. Count backwards without reprojecting a
+  // second document or conflating entries that happen to have identical text.
+  const trailingArchive=native?record.schemaVersion!==6&&decoded.document.archive!==undefined:record.normalizer==='tavern-fields-v1'
+  const rows=Object.entries(entries)
+  let projectionOrdinal=projection.assignments.length-(trailingArchive?1:0)
+  const bookSha256=facts?.bookSha256??recordSha256(book)
   const bindings:EntryBinding[] = []
-  for (const [entryOrdinal,[entryKey,raw]] of Object.entries(entries).entries()) {
+  for(let entryOrdinal=rows.length-1;entryOrdinal>=0;entryOrdinal--) {
+    const [entryKey,raw]=rows[entryOrdinal]!
     const projected = projection.worldbook[entryOrdinal]
     if (!object(raw) || typeof raw.content !== 'string' || !projected || projected.sourceIndex !== entryOrdinal) {
       fail('RAW_ENTRY_PROJECTION_UNPROVEN',`${bookPointer}/entries/${pointerPart(entryKey)}`)
     }
     let span:SourceSpan | null = null
     if (raw.content !== '') {
-      const assignment = projection.assignments[projectionOrdinal++]
+      const assignment = projection.assignments[--projectionOrdinal]
       const first = assignment?.sourceSpans[0]
       if (!assignment || assignment.sourceSpans.length !== 1 || !first
         || assignment.target !== (native?'archive-only':projected.constant && projected.enabled ? 'core-setting' : 'worldbook')
@@ -262,19 +264,17 @@ function entryBindings(input:LegacyContributionDataRequestV1, decoded:DecodedTav
       }
       span = first
     }
-    bindings.push({projectedId:projected.id,constant:projected.constant,enabled:projected.enabled,span,
+    bindings[entryOrdinal]={projectedId:projected.id,constant:projected.constant,enabled:projected.enabled,span,
       ref:{sessionId:input.sessionId,sourceRecordSessionId:input.sourceRecordSessionId,importId:record.importId,
         activePointerSha256:input.activePointerRef.sha256,importRecordSha256:input.importRecordRef.sha256,
         rawSha256:record.rawSha256,normalizedSha256:record.normalizedSha256,coverageSha256:input.activePointer.coverageSha256!,
         transactionId:record.activation!.transactionId,normalizer:input.normalizer,bookPointer,bookSha256,
-        entryPointer:`${bookPointer}/entries/${pointerPart(entryKey)}`,entryOrdinal,entrySha256:recordSha256(raw)}})
+        entryPointer:`${bookPointer}/entries/${pointerPart(entryKey)}`,entryOrdinal,entrySha256:facts?.entries[entryOrdinal]?.entrySha256??recordSha256(raw)}}
   }
-  const expectedEnd = projection.assignments.length - (trailingArchive ? 1 : 0)
-  if (projectionOrdinal !== expectedEnd) fail('RAW_ENTRY_PROJECTION_UNPROVEN',bookPointer)
   return bindings
 }
 const overlaps = (left:SourceSpan,right:SourceSpan) => left.startLine <= right.endLine && right.startLine <= left.endLine
-function suppressedEntry(record:ImportRecord, binding:EntryBinding, fragments:readonly Fragment[]):LegacySuppressedEntryDataV1 {
+function suppressedEntry(record:ImportSourceFields, binding:EntryBinding, fragments:readonly Fragment[]):LegacySuppressedEntryDataV1 {
   const span = binding.span
   if (!binding.constant || !binding.enabled || !span) fail('SUPPRESSION_TARGET_UNPROVEN',binding.ref.entryPointer)
   const relevant = fragments.filter(fragment => overlaps(fragment.span,span))
@@ -288,7 +288,7 @@ function suppressedEntry(record:ImportRecord, binding:EntryBinding, fragments:re
   return {rawEntry:binding.ref,wholeEntrySpan:span,wholeEntryTextSha256:sha256(spanText(record,[span])),
     fragments:relevant.map(fragmentData)}
 }
-function residualFragments(record:ImportRecord, fragments:readonly Fragment[], suppressed:readonly LegacySuppressedEntryDataV1[]):Fragment[] {
+function residualFragments(record:ImportSourceFields, fragments:readonly Fragment[], suppressed:readonly LegacySuppressedEntryDataV1[]):Fragment[] {
   const result:Fragment[] = []
   for (const fragment of fragments) {
     let next = fragment.span.startLine
@@ -308,7 +308,7 @@ function residualFragments(record:ImportRecord, fragments:readonly Fragment[], s
   }
   return result
 }
-function overlays(input:LegacyContributionDataRequestV1, bindings:readonly EntryBinding[], assignments:readonly IndexedAssignment[]):LegacyEntryOverlayDataV1[] {
+function overlays(input:CapturedContributionRequest, bindings:readonly EntryBinding[], assignments:readonly IndexedAssignment[]):LegacyEntryOverlayDataV1[] {
   return bindings.map<LegacyEntryOverlayDataV1>(binding => {
     if(input.rawDecoded.format==='json-nexttavern-v1')return {kind:'owned-structured-entry',rawEntry:binding.ref}
     if (!binding.span) return {kind:'empty-original-entry',rawEntry:binding.ref}
@@ -350,7 +350,7 @@ function refusal(error:unknown):Extract<LegacyContributionDataResolutionV1,{kind
 export function resolveLegacyContributionDataV1(request:LegacyContributionDataRequestV1):LegacyContributionDataResolutionV1 {
   try {
     const input = cloneRoleplayTavernLoreDataV1(request,LEGACY_CONTRIBUTION_DATA_BOUNDS.bytes,LEGACY_CONTRIBUTION_DATA_BOUNDS)
-    const decoded = validateSource(input)
+    const {decoded,projection}=validateSource(input)
     if (!rowMatches(input.currentRules,'rules',`${input.sessionId}__spec`)) fail('CURRENT_RULES_REF_CHANGED','/currentRules/ref')
     const keys = new Set<string>()
     for (const row of input.currentWorldbook) {
@@ -363,7 +363,7 @@ export function resolveLegacyContributionDataV1(request:LegacyContributionDataRe
     if (recordSha256(membership) !== input.currentWorldbookMembershipSha256) {
       fail('CURRENT_WORLDBOOK_MEMBERSHIP_CHANGED','/currentWorldbookMembershipSha256')
     }
-    return computeLegacyContributionData(input,decoded)
+    return computeLegacyContributionData(input,decoded,projection)
   } catch (error) {return refusal(error)}
 }
 /** Source owns the captured import, decoder and actual-row admission. Only
@@ -375,7 +375,7 @@ export function resolveCapturedLegacyContributionDataV1(input:TavernLoreContribu
   try {return computeLegacyContributionData({...input,...selection},input.rawDecoded)}
   catch(error) {return refusal(error)}
 }
-function computeLegacyContributionData(input:LegacyContributionDataRequestV1,decoded:DecodedTavernCard)
+function computeLegacyContributionData(input:CapturedContributionRequest,decoded:DecodedTavernCard,verified?:Projection)
   :Extract<LegacyContributionDataResolutionV1,{kind:'proven-consumer-data'}> {
     const record=input.activeImport
     const rules = input.currentRules.value
@@ -390,7 +390,9 @@ function computeLegacyContributionData(input:LegacyContributionDataRequestV1,dec
     const before = fragmentsFor(record,core), originalCore = before.map(fragment => fragment.text).join('')
     const independent=decoded.format==='json-nexttavern-v1'||hasIndependentAuthorCoreV1(rules)
     const coreKind=independent?'independent-author':rules.core===originalCore?'legacy-projection':'legacy-edited-unsplit'
-    const projection=projectStructuredImport(record,decoded),bindings = entryBindings(input,decoded,projection),
+    const facts=capturedImportFacts(record,decoded)
+    const projection=verified??facts?.projection??projectStructuredImport(record,decoded)
+    const bindings=entryBindings(input,decoded,projection,facts),
       selected = new Set<string>(), suppressed:LegacySuppressedEntryDataV1[] = []
     // Only a still-identical legacy mixture has source spans in the live core.
     // Independent author text and historical unsplit edits are never cut using
@@ -414,7 +416,7 @@ function computeLegacyContributionData(input:LegacyContributionDataRequestV1,dec
     if(['json-v2','json-v3','png-v2','png-v3','json-nexttavern-v1'].includes(decoded.format)
       &&decoded.document.data===decoded.data&&!Object.hasOwn(decoded.data,'character_book')) {
       const absence={binding:'proven-absence' as const,bookPointer:'/data/character_book' as const,
-        documentSha256:recordSha256(decoded.document),dataSha256:recordSha256(decoded.data),
+        documentSha256:facts?.documentSha256??recordSha256(decoded.document),dataSha256:facts?.dataSha256??recordSha256(decoded.data),
         activePointerRef:input.activePointerRef,importRecordRef:input.importRecordRef,
         activationSha256:recordSha256(record.activation)}
       primaryBookAbsence={...absence,absenceDataSha256:recordSha256(absence)}
@@ -424,6 +426,6 @@ function computeLegacyContributionData(input:LegacyContributionDataRequestV1,dec
       coreData:{kind:coreKind,text:residualCore},
       orderedBefore,orderedAfter,orderedBeforeSha256:recordSha256(orderedBefore),orderedAfterSha256:recordSha256(orderedAfter),
       suppressed,directAlwaysOn,overlays:overlays(input,bindings,assignments),worldbookMembershipSha256:input.currentWorldbookMembershipSha256,
-      projectionSha256:recordSha256(projection),
+      projectionSha256:facts?.projectionSha256??recordSha256(projection),
       ...(primaryBookAbsence?{primaryBookAbsence}:{}),authority:'consumer-data-only' as const})
 }

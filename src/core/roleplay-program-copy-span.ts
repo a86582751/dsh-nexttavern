@@ -2,6 +2,7 @@
  * seed/input/intent and owns lookup/flush/current permission. No Native runtime
  * import enters the old legacy reader's pure dependency closure. */
 import {recordSha256,sha256} from './roleplay-data.js'
+import {createSelectedHistoryReader} from '../memory/memory-history.js'
 import type {MvuNativeOpeningReceipt} from './roleplay-mvu-initialization.js'
 import type {StoryEvent,WorldlineMessageEdits} from './roleplay-worldline-types.js'
 
@@ -20,6 +21,7 @@ export interface ProgramCardCopyNativeObservationV1 {
   readonly seq?:number
   readonly events:readonly StoryEvent[]
   readonly surfaceNodes?:readonly number[]
+  readonly archivedMessage?:(seq:number)=>boolean|undefined
   /** Lazy actual legacy fold preserves old short-circuit/read order. New Root
    * suppliers may pass their actual immutable deletion cut directly. */
   readonly deletedMessageIds:readonly string[]|(()=>readonly string[])
@@ -168,9 +170,11 @@ function verifyCopySpanFromOriginV1(input:ProgramCardCopyNativeReadInputV1|Progr
       const current=input as ProgramCardCopyNativeReadInputV1|ProgramInheritedCardCopyPublicationReadInputV1,
         observation=current.observation,
         currentObservation=observation as ProgramCardCopyNativeObservationV1
-      // Model-window checkpoints archive original messages without changing
-      // their publication. Edits and navigation tombstones own revocation.
-      if(current.messageEdits.latest(events,assistant.seq)!==null
+      // A closed checkpoint retains the opening. A plain replacement must
+      // revoke the current copy without altering the original publication.
+      const selected=createSelectedHistoryReader(events,observation.surfaceNodes??[],
+        mode==='current-visible'?currentObservation.archivedMessage:undefined)
+      if(!selected(assistant.seq)||current.messageEdits.latest(events,assistant.seq)!==null
         ||mode==='current-visible'&&(typeof currentObservation.deletedMessageIds==='function'
           ?currentObservation.deletedMessageIds():currentObservation.deletedMessageIds).includes(identity.requestedMessageId)
         ||observation.deriveEventMessage&&!same(observation.deriveEventMessage(assistant),message)) {

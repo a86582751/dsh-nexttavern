@@ -1,11 +1,14 @@
 // Generated from runtime/alpha3/src/core/roleplay-mvu-display-facts.ts; edit the TypeScript source.
+export const mvuStructuredProtocol = (kind) => kind === 'mvu-201' ? 'mvu-201-008f' : 'mvu-196-d03';
+export const isMvuStructuredProtocol = (value) => value === 'mvu-201-008f' || value === 'mvu-196-d03';
+export const isMvuDisplayProtocol = (value) => value === 'native-jsonpatch-v1' || value === 'native-mvu-update-v2' || isMvuStructuredProtocol(value);
 const identifier = (value) => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
 const hash = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 export function acceptedMvuDisplayUpdate(ownerSessionId, canonical, protocol) {
     if (!identifier(ownerSessionId) || !identifier(canonical.messageId)
         || !Number.isSafeInteger(canonical.seq) || canonical.seq < 0
         || !hash(canonical.versionSha256) || !hash(canonical.narrativeSha256)
-        || !['native-jsonpatch-v1', 'native-mvu-update-v2', 'mvu-196-d03'].includes(protocol))
+        || !isMvuDisplayProtocol(protocol))
         return undefined;
     return Object.freeze({ schemaVersion: 1, encoding: 'native-mvu-accepted-display-update-v1',
         ownerSessionId, canonical: Object.freeze({ seq: canonical.seq, messageId: canonical.messageId,

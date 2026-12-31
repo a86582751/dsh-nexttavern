@@ -121,12 +121,12 @@ export function registerCardAuthoring({ctx, T, svc, RULE_TEXT_FIELDS, sessionOf,
     ctx.tools.register(
       simpleTool<AuthoringInput, TaskToolExecution, Promise<unknown>>(
         'rp_commit_card',
-        '写卡与小说改编的共同定稿入口。完成原生 JSON 草稿检查且玩家授权应用后，传 native_document 完整 NextTavern 卡：程序沿现有导入事务保存并激活，不重新分类、不插入剧情或重复开场。native_document 不与旧栏目参数混用。旧结构化栏目参数继续兼容局部编辑。',
+        '写卡与小说改编的共同定稿入口。完成原生 JSON 草稿检查且玩家授权应用后，传 native_document 完整 NextTavern 卡：未开局时保存并激活，已有开场或剧情时只另存到资源库。以成功回执结束本轮，开场由玩家选择。native_document 不与旧栏目参数混用。旧结构化栏目参数继续兼容局部编辑。',
         {
           type: 'object',
           properties: {
             native_document: {
-              type:'object',description:'完整 NextTavern 1.2 原生角色卡。新创作的人物带稳定 characterId；data.cards/rules 保存唯一作者正文，worldbook/character_book、opening、status、extensions 按实际功能填写，archive 保存原始资料。新创作无需 classification。转换卡的顶层 classification 仅保存原文坐标，禁止用高级派生视图替换作者正文。',
+              type:'object',description:'完整 NextTavern 1.2 原生角色卡。新创作的人物带稳定 characterId；data.cards/rules 保存唯一作者正文，worldbook/character_book、opening.text、status.text、extensions 按实际功能填写，archive 保存原始资料。新创作无需 classification。转换卡的顶层 classification 仅保存原文坐标，禁止用高级派生视图替换作者正文。',
               properties:{spec:{type:'string',enum:['nexttavern_card']},spec_version:{type:'string',enum:['1.2']},
                 data:{type:'object',additionalProperties:true},archive:{type:'object',additionalProperties:true},
                 classification:{type:'object',additionalProperties:true}},
@@ -195,7 +195,11 @@ export function registerCardAuthoring({ctx, T, svc, RULE_TEXT_FIELDS, sessionOf,
             if(!commitNativeDocument)throw Error('当前原生写卡定稿入口尚未就绪')
             // Core's shared import transaction owns activation and rollback.
             // Entering it under writeSource would reacquire its own lock.
-            return commitNativeDocument(session,document,lastSeq(session),exec)
+            const result=await commitNativeDocument(session,document,lastSeq(session),exec)
+            // Core has either activated a new Source or saved a portable card.
+            // Both receipts are terminal. No extra model step or story follows.
+            exec.concludeTurn?.()
+            return result
           }
           const data = {
             cards: args.cards ?? [],
@@ -238,19 +242,25 @@ export function registerDraftCheck({ctx, sessionOf,beforeWrite}: DraftDependenci
     {type:'object',properties:{source_path:{type:'string'},review:{type:'array',maxItems:12,items:{type:'object',properties:{id:{type:'string'},section:{type:'string',description:'原生 JSON 使用实际字段的 JSON pointer，如 /data/cards；明确省略的 status/beauty/regex 使用 not-needed 且 basis=default。旧 Markdown 使用完整章节标题，不含 #。'},basis:{type:'string',enum:['confirmed','default']}},required:['id','section','basis'],additionalProperties:false}}},additionalProperties:false},
     async(args,exec)=>{
       const session=await sessionOf(exec)
-      const checklist=Object.entries({overview:'角色卡整体概述',world:'世界观：背景、核心矛盾/剧情驱动力、特殊种族、与现实的核心区别',factions:'势力设定',locations:'重要地点场景描述',characters:'多角色：基本信息、小传、外貌、性格、萌点、特质、语言风格、喜好、行为逻辑',plot:'剧情发展指引',style:'文风特化示例',opening:'开场剧情',status:'状态栏',rules:'叙事与回复规则',beauty:'HTML/CSS美化',regex:'正则表达式'}).map(([id,label])=>({id,label}))
+      const checklist=Object.entries({overview:'角色卡整体概述',world:'世界观：背景、核心矛盾/剧情驱动力、特殊种族、与现实的核心区别',factions:'势力设定',locations:'重要地点场景描述',characters:'多角色：基本信息、小传、外貌、性格、萌点、特质、语言风格、喜好、行为逻辑',plot:'剧情发展指引',style:'文风特化示例',opening:'开场剧情 /data/opening/text',status:'状态栏 /data/status/text',rules:'叙事与回复规则',beauty:'HTML/CSS美化',regex:'正则表达式'}).map(([id,label])=>({id,label}))
       if(!args.source_path)return {ok:true,mode:'authoring',checklist,next:'先通过原生 ask_user_question / questions 分批交流偏好，每批3–4个有具体选项的问题，保留自由描述，根据上一批回答调整下一批。用户说你来决定即可跳过剩余问题，但仍需检查全部12项。大纲明确后可并行细化独立模块。不要向玩家解释内部管理标记。'}
       await beforeWrite?.(exec)
       const source=readCardSource(session.header.cwd,args.source_path)
       if(!['.json','.md','.markdown'].includes(source.extension)||source.bytes.length>1_000_000)
         throw new Error('请提供当前工作区内 1MB 以内的 NextTavern JSON 或兼容 Markdown 草稿')
       if(source.extension==='.json') {
-        const errors:string[]=[],review=Array.isArray(args.review)?args.review:[]
-        let document:NextTavernCardDocument|undefined
+        const draft={schemaVersion:1,format:'json-nexttavern-v1',sourcePath:source.sourcePath,
+          bytes:source.sourceBytes,sha256:sha256(source.bytes),checklist}
+        let document:NextTavernCardDocument
         try {document=readAuthoredNativeCardDocumentV1(JSON.parse(source.bytes.toString('utf8')))}
-        catch(error) {errors.push(`原生 JSON 草稿无效：${error instanceof Error?error.message:String(error)}`)}
+        catch(error) {
+          // Review pointers and regex samples only have meaning in a parsed document.
+          return {...draft,ok:false,regexRules:0,statusRendering:null,
+            errors:[`原生 JSON 草稿无效：${error instanceof Error?error.message:String(error)}`]}
+        }
+        const errors:string[]=[],review=Array.isArray(args.review)?args.review:[]
         const pointerExists=(pointer:string)=>{
-          if(!document||!pointer.startsWith('/'))return false
+          if(!pointer.startsWith('/'))return false
           let value:unknown=document
           for(const key of pointer.slice(1).split('/').map(part=>part.replace(/~1/g,'/').replace(/~0/g,'~'))) {
             if(!value||typeof value!=='object'||!Object.hasOwn(value,key))return false
@@ -267,16 +277,16 @@ export function registerDraftCheck({ctx, sessionOf,beforeWrite}: DraftDependenci
           }
         }
         if(review.some(record=>!checklist.some(item=>item.id===record.id)))errors.push('审阅记录包含未知清单项')
-        const statusRendering=statusTemplateDiagnostics(document?.data.status?.text??'')
+        const statusRendering=statusTemplateDiagnostics(document.data.status?.text??'')
         errors.push(...statusRendering.errors)
-        const configured=document?.data.rules.beauty?.regexRules??[],rules:DraftRegex[]=[]
+        const configured=document.data.rules.beauty?.regexRules??[],rules:DraftRegex[]=[]
         if(!Array.isArray(configured))errors.push('beauty.regexRules 必须为数组')
         else for(const rule of configured) {
           if(!rule||typeof rule!=='object'||typeof (rule as DraftRegex).match!=='string'
             ||typeof (rule as DraftRegex).replace!=='string')errors.push('正则条目需要 match/replace 字符串')
           else rules.push(rule as DraftRegex)
         }
-        if(rules.length&&document) {
+        if(rules.length) {
           const data=document.data,samples=[...data.cards.map(row=>row.content),...data.worldbook.map(row=>row.content),
             ...Object.values(data.rules).filter((value):value is string=>typeof value==='string'),
             data.status?.text??'',data.opening?.text??''].join('\n')
@@ -285,8 +295,7 @@ export function registerDraftCheck({ctx, sessionOf,beforeWrite}: DraftDependenci
           if(!regex.ok)errors.push(`正则检查未完成：${regex.reason}`)
           else regex.matches.forEach((matched,index)=>{if(!matched)errors.push(`第 ${index+1} 条正则无有效匹配示例或表达式无效`)})
         }
-        return {ok:errors.length===0,schemaVersion:1,format:'json-nexttavern-v1',sourcePath:source.sourcePath,
-          bytes:source.sourceBytes,sha256:sha256(source.bytes),regexRules:rules.length,errors,checklist,statusRendering,
+        return {...draft,ok:errors.length===0,regexRules:rules.length,errors,statusRendering,
           limitations:'程序仅检查原生字段结构、人物身份、审阅记录与实际配置的美化规则；创作质量和视觉效果仍由创作者核对。没有激活卡片。'}
       }
       const text=source.bytes.toString('utf8'),errors: string[]=[],rules: DraftRegex[]=[]

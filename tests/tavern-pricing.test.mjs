@@ -96,12 +96,13 @@ const ledger=[
   {id:'c',ownerSessionId:'current',sessionId:'current',provider:'p',model:'different',kind:'status',status:'failed',startedAt:300,usage:null,source:{}},
   {id:'hidden',ownerSessionId:null,sessionId:null,provider:'p',model:'m',kind:'narrative',status:'completed',startedAt:150,usage:{inputTokens:1},source:{}},
 ]
+const scopedLedger=owner=>owner===null?ledger:ledger.filter(row=>row.ownerSessionId===owner)
 registerTelemetryRoutes({
   ctx:{effect:fn=>fn(),connection:{fetch:{register:route=>routes.set(route.path,route)}}},
   resolveRoleplaySession:async id=>id==='current'?{id}:null,
   priceCatalog:{state:()=>({entries:[]}),status:()=>({count:0}),refresh:()=>events.push('catalog-refresh'),sync:async force=>{events.push(['catalog-sync',force])}},
   exchangeRates:{state:()=>({rates:{USD:1,CNY:7}}),status:()=>({rateAt:100}),refresh:()=>events.push('fx-refresh'),sync:async force=>{events.push(['fx-sync',force])}},
-  telemetry:{prices:()=>({currency:'USD',rates:[],autoSync}),refresh:()=>({}),calls:()=>ledger,logs:()=>ledger,sessionList:()=>[]},
+  telemetry:{prices:()=>({currency:'USD',rates:[],autoSync}),refresh:()=>({}),calls:scopedLedger,logs:scopedLedger,sessionList:()=>[]},
 })
 async function route(path,query='',body){
   const request=new Request(`https://fixture.test/api/roleplay/${path}?sessionId=current&${query}`,body===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})

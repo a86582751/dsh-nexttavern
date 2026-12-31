@@ -4,7 +4,8 @@ import {recordSha256,sha256} from './roleplay-data.js'
 import {prepareMvuUpdate} from './roleplay-mvu-update.js'
 import {prepareMvuUpdateV2} from './roleplay-mvu-update-v2.js'
 import {inputSnapshotReferenceCurrent} from './roleplay-preparation.js'
-import type {InputCompletionProcessor,InputCompletionScope,InputCompletionPlan} from './roleplay-input-completion.js'
+import {managementReply,matchesManagementReply,type InputCompletionProcessor,type InputCompletionScope,type InputCompletionPlan}
+  from './roleplay-input-completion.js'
 import type {MvuNumericalSnapshot,MvuStateTerminalIntent,MvuStateUpdatePreparation,
   createRoleplayMvuState} from './roleplay-mvu-state.js'
 import type {createRoleplayMvuSchemaStoryCore} from './roleplay-mvu-schema-story-core.js'
@@ -27,6 +28,7 @@ export interface MvuStoryCompletionDependencies {
    * appended afterwards revokes current publication, not the historical ACK. */
   readConsumedCanonical?(sessionId:string,seq:number,turn:number,throughSeq:number):CompletedStoryBody|undefined
   verifyNative(scope:InputCompletionScope):boolean
+  isManagementOnly(scope:InputCompletionScope):boolean
   sourceCurrent(sessionId:string,sha256:string):boolean
   awaitOwnedCompletion(sessionId:string,turn:number):Promise<void>
   prepareManagement(scope:InputCompletionScope):Record<string,unknown>
@@ -35,6 +37,8 @@ export interface MvuStoryCompletionDependencies {
 }
 const same=(a:unknown,b:unknown)=>recordSha256(a)===recordSha256(b)
 export function createRoleplayMvuStoryCompletion(deps:MvuStoryCompletionDependencies):InputCompletionProcessor {
+  const verifyReply=(scope:InputCompletionScope,descriptor:Record<string,unknown>,settlement:unknown)=>
+    deps.isManagementOnly(scope)&&matchesManagementReply(scope,descriptor,settlement)
   function snapshot(scope:InputCompletionScope):MvuNumericalSnapshot|undefined {
     const {currency,receipt}=scope,sid=receipt.checkpoint.sessionId
     if(currency.source.kind!=='story'||!currency.source.headRef||!currency.snapshot
@@ -82,13 +86,19 @@ export function createRoleplayMvuStoryCompletion(deps:MvuStoryCompletionDependen
   async function prepare(scope:InputCompletionScope,closing?:object):Promise<InputCompletionPlan> {
     if(!deps.verifyNative(scope))throw new Error('INPUT_TERMINAL_NATIVE_UNPROVEN')
     if(scope.transition)return {kind:'management-transition',descriptor:deps.prepareManagement(scope)}
+    const sid=scope.receipt.checkpoint.sessionId,turn=scope.receipt.checkpoint.actualTurn
     if(scope.currency.source.kind==='story'&&scope.currency.source.headRef?.kind==='schema-head') {
       if(!deps.schema)throw Error('SCHEMA_STORY_NOT_ENABLED')
-      return {kind:'schema-numerical',plan:await deps.schema.prepareCompletion(scope,closing)}
+      if(!deps.isManagementOnly(scope))return {kind:'schema-numerical',plan:await deps.schema.prepareCompletion(scope,closing)}
+      await deps.awaitOwnedCompletion(sid,turn)
+      return {kind:'management-transition',descriptor:managementReply(scope)}
     }
-    const sid=scope.receipt.checkpoint.sessionId,turn=scope.receipt.checkpoint.actualTurn
     await deps.awaitOwnedCompletion(sid,turn)
-    const base=snapshot(scope),body=deps.readCanonical(sid,turn)
+    const body=deps.readCanonical(sid,turn)
+    // A saved author document has a management receipt, no new state and no
+    // story text. Plain story turns already have a canonical body.
+    if(!body&&deps.isManagementOnly(scope))return {kind:'management-transition',descriptor:managementReply(scope)}
+    const base=snapshot(scope)
     if(!base||!body||!deps.sourceCurrent(sid,scope.currency.source.sourceSha256)) {
       throw new Error('INPUT_TERMINAL_STORY_BASIS_CHANGED')
     }
@@ -130,21 +140,26 @@ export function createRoleplayMvuStoryCompletion(deps:MvuStoryCompletionDependen
         :{kind:'blocked',code:'SCHEMA_STORY_NOT_ENABLED'}
       if(plan.kind==='numerical')return token?deps.state.publish({token,intent:plan.intent,base:plan.base,proposal:plan.proposal})
         :{kind:'blocked',code:'INPUT_TERMINAL_TOKEN_MISSING'}
+      if(!scope.transition)return {kind:'acknowledged',settlement:plan.descriptor}
       return deps.withSourceLock(scope.receipt.checkpoint.sessionId,async()=>deps.verifyManagement(scope,plan.descriptor)
         ?{kind:'acknowledged',settlement:structuredClone(plan.descriptor)}
         :{kind:'unknown',code:'INPUT_MANAGEMENT_ACTIVATION_UNPROVEN'})
     },
     verifySettlement(scope,plan,settlement) {
       if(plan.kind==='schema-numerical')return deps.schema?.verifySettlement(scope,plan.plan,settlement)===true
-      if(plan.kind==='management-transition')return same(settlement,plan.descriptor)&&deps.verifyManagement(scope,plan.descriptor)
+      if(plan.kind==='management-transition')return scope.transition
+        ?same(settlement,plan.descriptor)&&deps.verifyManagement(scope,plan.descriptor)
+        :verifyReply(scope,plan.descriptor,settlement)
       const facts=deps.state.reconcileFacts(plan.intent)
       return facts.kind==='committed'&&same(facts.settlement,settlement)
     },
     verifyConsumed(scope,plan,settlement) {
+      if(plan.kind==='schema-reference')return deps.schema?.verifyConsumed(scope,plan,settlement)===true
       if(plan.kind==='schema-numerical')return deps.schema?.verifyConsumed(scope,plan.plan,settlement)===true
-      if(!verifyStored(scope,plan.kind==='numerical'?plan.intent:undefined,true))return false
-      if(plan.kind==='management-transition')return same(settlement,plan.descriptor)
-        &&same(plan.descriptor,deps.prepareManagement(scope))
+      if(plan.kind==='management-transition')return deps.verifyNative(scope)&&(scope.transition
+        ?same(settlement,plan.descriptor)&&same(plan.descriptor,deps.prepareManagement(scope))
+        :verifyReply(scope,plan.descriptor,settlement))
+      if(!verifyStored(scope,plan.intent,true))return false
       return deps.state.verifyConsumedSettlementFacts({intent:plan.intent,base:plan.base,proposal:plan.proposal,settlement})
     },
   }

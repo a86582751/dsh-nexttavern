@@ -10,19 +10,25 @@ import type { ContextFormed, ContextSnapshotSection, Message } from 'dsh-nexttav
 import type { Session, SessionEvent, SessionSeq, SurfaceIntent, SystemMessage, UserMessage } from 'dsh-nexttavern-native-session'
 import { isReplacementSurfaceEvent } from 'dsh-nexttavern-native-session'
 import type { Context } from '@deepseek-ai/cordis'
+import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 import {renderPrompt} from '@deepseek-ai/dsh-system-prompt'
 import type {PromptAssembly} from '@deepseek-ai/dsh-system-prompt'
-declare module 'dsh-nexttavern-native-llm' {
+declare module 'dsh-nexttavern-native-llm/types' {
   interface MessageSourceMap {
     'runtime-context': { kind: 'runtime-context' } & ContextFormed
   }
 }
 
 const SOURCE = 'runtime-context'
-const CLEARED = 'Current runtime context: none. Earlier runtime-context snapshots no longer apply.'
+const CLEARED = '<system-reminder>\nCurrent runtime context: none. Earlier runtime-context snapshots no longer apply.\n</system-reminder>'
 
 function isOwned(message: UserMessage): boolean {
   return message.source.kind === SOURCE
+}
+
+/** Older runtime-context messages may omit the structured snapshot contributions. */
+function sectionsOf(message: UserMessage): readonly ContextSnapshotSection[] | undefined {
+  return message.source.kind === SOURCE && message.source.form === 'snapshot' ? message.source.sections : undefined
 }
 
 function textOf(message: Message): string | undefined {
@@ -51,8 +57,23 @@ export interface SystemPromptDecisionInput {
   startsSeries: boolean
 }
 
-const AUTHOR_SECTIONS=new Set(['roleplay:cards','roleplay:rules','roleplay:examples',
+const AUTHOR_SECTIONS=new Set(['roleplay:cards','roleplay:rules','roleplay:examples','roleplay:community-preset',
   'roleplay:lore-before-character','roleplay:lore-after-character','roleplay:lore-before-examples','roleplay:lore-after-examples'])
+
+/** RC5 already rendered each active section into its own block. Retirements,
+ * supersession notices and other blocks stay with the fixed system cost. */
+export function attributeSystemUpdate(message:SystemMessage):SystemMessage {
+  let parts:{category:string;characters:number}[]|undefined
+  for(const section of message.source.sections??[]) {
+    if(section.state!=='active'||!AUTHOR_SECTIONS.has(section.name))continue
+    const block=message.content[section.contentIndex]
+    if(block?.type!=='text'||!block.text)continue
+    parts??=message.content.map(row=>({category:'systemFixed',characters:row.type==='text'?row.text.length:0}))
+    parts[section.contentIndex]!.category='authorEffective'
+  }
+  return parts?{...message,source:{...message.source,requestAttribution:{schemaVersion:1,parts}}} as SystemMessage:message
+}
+
 /** Render each real section once with the host renderer. Persist only part
  * character counts alongside the already-owned system message, never a
  * duplicate body. The host still owns interpolation and blank-line joining. */
@@ -85,7 +106,7 @@ export class SystemPromptProjection {
   /** The surviving `system/message` nodes in surface order. */
   private systemNodes(): { seq: SessionSeq; text: string | undefined }[] {
     const nodes: { seq: SessionSeq; text: string | undefined }[] = []
-    for (const seq of this.session.surface.nodes) {
+    for (const {seq} of this.session.surface.systemNodes) {
       // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
       const event = this.session.eventAt(seq)
       if (event?.type !== 'system/message') continue
@@ -144,7 +165,7 @@ export class SystemPromptProjection {
 /** Tracks the last retained runtime-context snapshot without owning its commit. */
 export class RuntimeContextProjection {
   /** `undefined` means no snapshot ever existed; `null` means none is retained. */
-  private retained: { seq: SessionSeq; text: string | undefined } | null | undefined
+  private retained: { seq: SessionSeq; sections: readonly ContextSnapshotSection[] | undefined } | null | undefined
 
   /**
    * Restore projection state once, then follow authoritative session events.
@@ -157,7 +178,7 @@ export class RuntimeContextProjection {
       if (event.type !== 'user/message' || !isOwned(event.data)) continue
       this.retained ??= null
       if (surface.has(event.seq)) {
-        this.retained = { seq: event.seq, text: textOf(event.data) }
+        this.retained = { seq: event.seq, sections: sectionsOf(event.data) }
         break
       }
     }
@@ -165,7 +186,7 @@ export class RuntimeContextProjection {
     ctx.on('session/event', (subject, event) => {
       if (subject !== session) return
       if (event.type === 'user/message' && isOwned(event.data)) {
-        this.retained = { seq: event.seq, text: textOf(event.data) }
+        this.retained = { seq: event.seq, sections: sectionsOf(event.data) }
       } else if (this.retained
         && isReplacementSurfaceEvent(event)
         && event.sourceEventSeqs?.includes(this.retained.seq) === true) {
@@ -175,21 +196,27 @@ export class RuntimeContextProjection {
   }
 
   /**
-   * Create an uncommitted snapshot only when the retained value differs.
-   * @param current - fully rendered dynamic context.
+   * Create an uncommitted reminder only when the retained value differs.
+   * The first snapshot omits supersession; later snapshots also override facts
+   * retained in compaction summaries. Proposals do not advance committed state.
    * @param sections - named contributions that formed the current snapshot.
    * @returns a candidate user message, or `undefined` when no update is needed.
    */
-  project(current: string, sections: readonly ContextSnapshotSection[]): UserMessage | undefined {
-    if (this.retained === undefined && current.length === 0) return
-    const snapshot = current.length === 0 ? CLEARED : current
-    if (this.retained?.text === snapshot) return
+  project(sections: readonly ContextSnapshotSection[]): UserMessage | undefined {
+    const previous = this.retained?.sections
+    if (this.retained === undefined && sections.length === 0) return
+    if (previous !== undefined && deepEqualJson(previous, sections)) return
+    const intro = this.retained === undefined
+      ? 'The following information describes your current session:'
+      : 'The following information describes your current session. It replaces earlier versions of this context, including any retained in conversation summaries.'
+    const body = sections.map(section => section.text).join('\n\n')
+      .replace(/<\/system-reminder\s*>/gi, tag => `<\\${tag.slice(1)}`)
+    const snapshot = sections.length === 0
+      ? CLEARED
+      : `<system-reminder>\n${intro}\n\n${body}\n</system-reminder>`
     return createUserMessage({
       content: [{ type: 'text', text: snapshot }],
-      // The cleared marker has no contributions left to attribute.
-      source: sections.length === 0
-        ? { kind: SOURCE }
-        : { kind: SOURCE, form: 'snapshot', sections },
+      source: { kind: SOURCE, form: 'snapshot', sections },
     })
   }
 }

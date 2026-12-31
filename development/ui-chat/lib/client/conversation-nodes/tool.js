@@ -3,6 +3,9 @@ import { isAppendSurfaceEvent } from 'dsh-nexttavern-native-session/surface';
 import { PartialArguments } from '@deepseek-ai/dsh-util-values';
 import { CHAT_SYNTHETIC_SEQ_OFFSETS, chatNode, contextLocation } from "./common.js";
 const MAX_DEPTH = 256;
+function emptyDispatchTree() {
+    return { children: new Map(), parents: new Map() };
+}
 const projectedBlocks = new WeakMap();
 function jsonArguments(value) {
     return JSON.stringify(value);
@@ -129,7 +132,7 @@ function locationStep(match) {
     return match.location.kind === 'step' ? match.location.step.step : 0;
 }
 function acceptsEdge(state, parent, child) {
-    if (parent === child || state.parents.has(child))
+    if (parent === child || state.calls.parents.has(child))
         return false;
     let cursor = parent;
     let parentDepth = 0;
@@ -139,7 +142,7 @@ function acceptsEdge(state, parent, child) {
             return false;
         ancestors.add(cursor);
         parentDepth++;
-        cursor = state.parents.get(cursor);
+        cursor = state.calls.parents.get(cursor);
     }
     const pending = [{ callId: child, depth: 1 }];
     const descendants = new Set();
@@ -149,7 +152,7 @@ function acceptsEdge(state, parent, child) {
             return false;
         descendants.add(candidate.callId);
         subtreeDepth = Math.max(subtreeDepth, candidate.depth);
-        for (const nested of state.children.get(candidate.callId) ?? []) {
+        for (const nested of state.calls.children.get(candidate.callId)?.values() ?? []) {
             pending.push({ callId: nested.callId, depth: candidate.depth + 1 });
         }
     }
@@ -162,29 +165,27 @@ function updateDispatch(state, match) {
     const data = event.data;
     const parentCallId = String(data.parentCallId);
     const subCallId = String(data.subCallId);
-    const siblings = state.children.get(parentCallId) ?? [];
-    const index = siblings.findIndex(candidate => candidate.callId === subCallId);
+    const previous = state.calls.children.get(parentCallId)?.get(subCallId);
     if (event.type === 'tool/ptc-dispatch-start') {
-        if (index >= 0 || !acceptsEdge(state, parentCallId, subCallId))
+        if (previous !== undefined || !acceptsEdge(state, parentCallId, subCallId))
             return state;
-        const children = new Map(state.children);
-        children.set(parentCallId, [...siblings, childCall(match, data)]);
-        const parents = new Map(state.parents);
-        parents.set(subCallId, parentCallId);
-        return { ...state, children, parents };
-    }
-    if (index < 0 && !acceptsEdge(state, parentCallId, subCallId))
+        attachChild(state.calls, parentCallId, childCall(match, data));
         return state;
-    const previous = index < 0 ? undefined : siblings[index];
-    const settled = childResult(match, data, previous);
-    const children = new Map(state.children);
-    children.set(parentCallId, index < 0
-        ? [...siblings, settled]
-        : siblings.map((child, at) => at === index ? settled : child));
-    const parents = new Map(state.parents);
-    if (index < 0)
-        parents.set(subCallId, parentCallId);
-    return { ...state, children, parents };
+    }
+    if (previous === undefined && !acceptsEdge(state, parentCallId, subCallId))
+        return state;
+    attachChild(state.calls, parentCallId, childResult(match, data, previous));
+    return state;
+}
+/** Record one child under its parent, keeping first-attachment order on replacement. */
+function attachChild(calls, parentCallId, child) {
+    let siblings = calls.children.get(parentCallId);
+    if (siblings === undefined) {
+        siblings = new Map();
+        calls.children.set(parentCallId, siblings);
+    }
+    siblings.set(child.callId, child);
+    calls.parents.set(child.callId, parentCallId);
 }
 function projectBlock(block, state, interruptedAt, visited = new Set(), depth = 1) {
     if (!('kind' in block) && block.phase === 'preparing')
@@ -193,7 +194,8 @@ function projectBlock(block, state, interruptedAt, visited = new Set(), depth = 
         return { ...block, subCalls: [] };
     const nextVisited = new Set(visited);
     nextVisited.add(block.callId);
-    const children = (state.children.get(block.callId) ?? block.subCalls)
+    const attached = state.calls.children.get(block.callId);
+    const children = (attached === undefined ? block.subCalls : [...attached.values()])
         .map(child => projectBlock(child, state, interruptedAt, nextVisited, depth + 1));
     const interruptionSeq = 'kind' in block ? undefined : interruptedAt?.seq;
     const interruptionTime = 'kind' in block ? undefined : interruptedAt?.time;
@@ -241,7 +243,7 @@ function fallbackState(context) {
     const root = match === undefined ? undefined : rootResult(match);
     if (root === undefined)
         return undefined;
-    let state = { root, children: new Map(), parents: new Map() };
+    let state = { root, calls: emptyDispatchTree() };
     for (const candidate of context.matches)
         state = updateDispatch(state, candidate);
     return state;
@@ -273,7 +275,7 @@ export const toolDefinition = {
         return null;
     },
     start: (_context, match) => {
-        const state = { root: undefined, children: new Map(), parents: new Map() };
+        const state = { root: undefined, calls: emptyDispatchTree() };
         return match.event.type === 'tool/call' ? { ...state, root: rootCall(match) } : applyDelta(state, match);
     },
     update: (context, match) => {

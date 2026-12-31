@@ -1,6 +1,8 @@
 /** Reader-only selected-message DATA. Source/Native capture owners have already
  * authenticated these facts; this adapter neither prepares Main nor owns effects. */
 import {recordSha256,sha256} from './roleplay-data.js'
+import {createTemplateLoreHashesV1} from './tavern-template-data.mjs'
+import {tavernSourceLoreIncludesV1} from './tavern-template-ejs-host-types.mjs'
 import {applyAuthorChatOverlayV3} from './roleplay-author-chat-state-types.js'
 import type {ReaderRegexDocumentReadFactsV1,ReaderRegexDocumentMessageV1} from './reader-regex-document-types.mjs'
 import type {ReaderWorldbookRenderTargetV1} from './tavern-reader-worldbook-render-types.mjs'
@@ -25,8 +27,6 @@ export interface ReaderWorldbookTargetCaptureInputV1 {
   readonly clockEpochMs:number
   readonly lore:readonly TavernTemplateLoreBindingV1[]
   readonly worldInfo?:TavernTemplateFrozenSnapshotV1['worldInfo']
-  /** The read owner can reuse the hash of its unchanged catalogue projection. */
-  readonly loreSha256?:string
   readonly macros:TavernPromptMacroSnapshotV1
   readonly presetCatalog?:TavernEjsHostCapture['presetCatalog']
   readonly worldInfoSettings?:TavernEjsHostCapture['worldInfoSettings']
@@ -64,23 +64,34 @@ export function createReaderWorldbookSharedCaptureV1(input:Pick<ReaderWorldbookT
       name:item.name??(item.role==='user'?macros.names.user.value!:macros.names.char.value!),
       nameSource:item.name!==undefined?'message' as const:item.role==='user'?'user' as const:'character' as const,
       isUser:item.role==='user',isSystem:systemFacts.get(identity(item))??false,text:item.message}))}:undefined
-  return {names,helperMessages,
-    resources:lore.map(entry=>({id:entry.key,sourcePointer:entry.sourcePointer,
-      sourceSnapshotSha256:entry.sourceSnapshotSha256,contentSha256:entry.contentSha256,
-      text:entry.content,loreKey:entry.key})),
+  // Prompt Template initializes a new swipe from the preceding message.
+  // Keep just the MVU carrier for the default display cache. The explicit
+  // message scope, ordinary namespaces and write targets retain their owners.
+  type Message=typeof snapshot.messages[number]
+  const inherited=new Map<Message,Message>()
+  let carrier:Message|undefined
+  const ordinaryMessages=snapshot.messages.map(item=>{
+    const {variables}=item
+    if(variables.kind==='unavailable')carrier=undefined
+    else if(Object.hasOwn(variables.variables,'stat_data'))carrier=item
+    else if(variables.provenance.kind==='initialized-empty'||variables.provenance.kind==='author-floor-seed'){
+      if(carrier)inherited.set(item,carrier)
+    }else carrier=undefined
+    return {index:item.index,messageId:item.messageId,ownerSessionId:item.ownerSessionId,nativeSeq:item.nativeSeq,
+      messageVersionSha256:item.messageVersionSha256,role:item.role,variables,...item.ordinary?{ordinary:item.ordinary}:{},
+      ...item.variants?.swipes_data?{variantVariables:item.variants.swipes_data}:{}}
+  })
+  return {names,helperMessages,ordinaryMessages,inherited,lore,...createTemplateLoreHashesV1(lore),
+    resources:tavernSourceLoreIncludesV1(lore),
     contextMessages:snapshot.messages.map(item=>({messageId:item.messageId,role:item.role,
       content:item.message,mes:item.message,is_user:item.role==='user',
-      name:item.name??(item.role==='user'?names.user:names.char),is_hidden:item.is_hidden??false,extra:item.extra??{}})),
-    ordinaryMessages:snapshot.messages.map(item=>({index:item.index,messageId:item.messageId,
-      ownerSessionId:item.ownerSessionId,nativeSeq:item.nativeSeq,messageVersionSha256:item.messageVersionSha256,
-      role:item.role,variables:item.variables,...item.ordinary?{ordinary:item.ordinary}:{},
-      ...item.variants?.swipes_data?{variantVariables:item.variants.swipes_data}:{}}))}
+      name:item.name??(item.role==='user'?names.user:names.char),is_hidden:item.is_hidden??false,extra:item.extra??{}}))}
 }
 type ReaderWorldbookSharedCaptureV1=ReturnType<typeof createReaderWorldbookSharedCaptureV1>
 
 export function createReaderWorldbookTargetCaptureV1(input:ReaderWorldbookTargetCaptureInputV1)
   :ReaderWorldbookTargetCaptureV1 {
-  const {source,snapshot,row,lore,macros,clockEpochMs}=input,policy=READER_SELECTED_MESSAGE_CACHE_POLICY_V1
+  const {source,snapshot,row,macros,clockEpochMs}=input,policy=READER_SELECTED_MESSAGE_CACHE_POLICY_V1
   if(!Number.isSafeInteger(clockEpochMs)||Math.abs(clockEpochMs)>8640000000000000)
     return {kind:'unsupported',code:'READER_WORLDBOOK_CLOCK_UNAVAILABLE'}
   const matches=snapshot.messages.filter(message=>message.nativeSeq===row.seq&&message.messageId===row.messageId
@@ -94,6 +105,7 @@ export function createReaderWorldbookTargetCaptureV1(input:ReaderWorldbookTarget
     sessionId:source.sessionId,messageId:message.messageId,messageVersionSha256:message.messageVersionSha256,
     seq:row.seq,index:message.index,swipeId:message.variants?.swipe_id??0,
     role:selected.isSystem?'system':message.role,depth:row.depth,isLast:last===message}
+  const shared=input.shared??createReaderWorldbookSharedCaptureV1(input)
   const raw=snapshot.scopeFrame.scopes,ordinary=snapshot.ordinaryChat,
     global=scopeBinding('global',raw.global),card=scopeBinding('card',raw.character),
     baseChat=scopeBinding('chat',raw.chat),messageScope=scopeBinding('message',selected.variables),
@@ -112,19 +124,27 @@ export function createReaderWorldbookTargetCaptureV1(input:ReaderWorldbookTarget
     const manual=target.isLast&&raw.chat.kind==='available'&&raw.chat.provenance.kind==='published-state'
       &&raw.chat.provenance.state.kind==='manual'
       &&(snapshot.numerical.kind==='ready'||snapshot.numerical.kind==='schema-ready')
-      &&raw.chat.provenance.state.revision===snapshot.numerical.expected.revision
+      // Forks restart revision numbers and keep the parent's last chat edit.
+      // Only overlay it while it still supplies the current numerical values.
+      &&raw.chat.provenance.state.valuesSha256===snapshot.numerical.expected.valuesSha256
       &&Object.hasOwn(raw.chat.variables,'stat_data')?raw.chat:null
-    // This deliberately omits initial/trace. The final overlay applies once
-    // after all Native layers so a tombstone cannot revive an older value.
-    const values=applyAuthorChatOverlayV3({...global.values,...baseChat.values,...messageScope.values,
+    // A manual current edit takes precedence. Never use a later Story's
+    // snapshot to fill earlier rows, including in an inherited worldline.
+    const previous=manual?undefined:shared.inherited.get(message)
+    const carried=previous?.variables.kind==='available'?previous.variables:undefined
+    const values=applyAuthorChatOverlayV3({...global.values,...baseChat.values,
+      ...carried?{stat_data:carried.variables.stat_data}: {},...messageScope.values,
       ...manual?{stat_data:manual.variables.stat_data}:{}},ordinary)
     scopes.push({scope:'cache',ownerId:`${source.sessionId}:${policy}:${message.ownerSessionId}:${message.messageId}`,
       versionSha256:recordSha256({policy,global:global.versionSha256,chat:baseChat.versionSha256,
         selected:{owner:message.ownerSessionId,seq:message.nativeSeq,id:message.messageId,
           version:message.messageVersionSha256,variables:messageScope.versionSha256},
+        ...previous&&carried?{previous:{owner:previous.ownerSessionId,seq:previous.nativeSeq,id:previous.messageId,
+          version:previous.messageVersionSha256,variables:carried.variablesSha256,provenance:carried.provenance}}:{},
         manual:manual?.provenance??null,ordinaryRoot:ordinary.root}),values,valuesSha256:recordSha256(values)})
   }
-  const turnId=`reader:${message.ownerSessionId}:${row.seq}:${message.messageId}`,
+  const {names,lore,loreSha256}=shared,
+    turnId=`reader:${message.ownerSessionId}:${row.seq}:${message.messageId}`,
     randomSeed=`${source.sourceSha256}:${message.messageVersionSha256}`,
     body={schemaVersion:1 as const,encoding:'owned-template-frozen-snapshot-v1' as const,
       authority:'consumer-data-only' as const,sessionId:source.sessionId,branchId:source.sessionId,
@@ -133,13 +153,12 @@ export function createReaderWorldbookTargetCaptureV1(input:ReaderWorldbookTarget
       turnId,attemptId:`${turnId}:cut:${snapshot.basis.nativeCut}:${message.messageVersionSha256}`,
       packageSha256:source.original.documentSha256,sourceSnapshotSha256:source.sourceSha256,
       stateSnapshotSha256:snapshot.basis.numericalSnapshotSha256,defaultVariableScope:'cache' as const,
-      scopes,scopesSha256:recordSha256(scopes),lore,loreSha256:input.loreSha256??recordSha256(lore),
+      scopes,scopesSha256:recordSha256(scopes),lore,loreSha256,
       ...input.worldInfo?{worldInfo:input.worldInfo}:{},
       clockEpochMs,randomSeed,randomSeedSha256:sha256(randomSeed)}
   // These fields come from the authenticated Source/Native owners above. The
   // protected runtime validates its incoming DATA at its execution boundary.
-  const frozen:TavernTemplateFrozenSnapshotV1={...body,snapshotSha256:recordSha256(body)},
-    shared=input.shared??createReaderWorldbookSharedCaptureV1(input),{names}=shared
+  const frozen:TavernTemplateFrozenSnapshotV1={...body,snapshotSha256:shared.snapshotSha256(body)}
   const targetMacros={...macros,variableScopes:{...macros.variableScopes,message:messageScope??null}}
   return {kind:'captured',policy,target,capture:{snapshot:frozen,macros:targetMacros,
     ...input.currentCharacterReference?{currentCharacterReference:input.currentCharacterReference}:{},

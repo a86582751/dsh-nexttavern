@@ -45,11 +45,21 @@ export interface TavernPromptMacroProjectorDependenciesV1 {
 export function createTavernPromptTextKernelV1(services:TavernPromptTextKernelServicesV1) {
   const legacyAliases=[['<USER>','user'],['<BOT>','char'],['<CHAR>','char'],
     ['<CHARIFNOTGROUP>','group'],['<GROUP>','group']] as const
-  /** Negative syntax test shares the literal alias grammar with execution. */
+  // Match the tags used by projection below without making a lowercase
+  // copy of a large HTML entry for each Reader target.
+  const aliasSyntax=new RegExp(legacyAliases.map(([pattern])=>pattern).join('|'),'i')
   function hasTavernPromptMacroSyntaxV1(text:string):boolean {
-    if(text.includes('{{'))return true
-    const lower=text.toLowerCase()
-    return legacyAliases.some(([pattern])=>lower.includes(pattern.toLowerCase()))
+    return text.includes('{{')||aliasSyntax.test(text)
+  }
+
+  function projectLegacyIdentityV1(text:string,names:TavernPromptNamesV1):string {
+    if(!text.includes('<'))return text
+    let result=text
+    for(const [pattern,key] of legacyAliases){
+      const name=names[key].value
+      if(name!==null)result=result.replace(new RegExp(pattern,'gi'),()=>name)
+    }
+    return result
   }
 
   /** Channel applicability is independent of the current text and rule order. */
@@ -128,7 +138,7 @@ export function createTavernPromptTextKernelV1(services:TavernPromptTextKernelSe
     }
     /** Own every exec and output chunk. No native replace constructs an unbounded
      * result before its cap; empty global matches advance by actual UTF-16 width. */
-    const replace=(text:string,regex:RegExp,callback:(m:RegExpExecArray)=>string,untrusted=false):string=>{
+    const replace=(text:string,regex:RegExp,callback:(m:RegExpExecArray)=>string,untrusted=false,lastStart=Infinity):string=>{
       work(text.length);regex.lastIndex=0
       let cursor=0,size=0
       const parts:string[]=[]
@@ -136,7 +146,10 @@ export function createTavernPromptTextKernelV1(services:TavernPromptTextKernelSe
         size+=part.length;budget.output(size);work(part.length);parts.push(part)
       }
       for(;;) {
-        const m=regex.exec(text)
+        // Preserve the final failed global/sticky exec, including its reset.
+        let m:RegExpExecArray|null
+        if(regex.lastIndex>lastStart){regex.lastIndex=0;m=null}
+        else m=regex.exec(text)
         if(!m){
           // A zero-match scan already owns its input work. Reuse the exact
           // string instead of rebuilding and charging an unchanged output.
@@ -474,6 +487,7 @@ export function createTavernPromptTextKernelV1(services:TavernPromptTextKernelSe
     return project(result,options.finalNames==='default'?null:override)
   }
   return {createMacroProjector:createTavernPromptMacroProjectorV1,hasMacroSyntax:hasTavernPromptMacroSyntaxV1,
+    projectLegacyIdentity:projectLegacyIdentityV1,
     appliesToChannel:tavernPromptRegexAppliesToChannelV1,sanitizeRegexMacro,compileRegex,regexSkipReason,
     trimCapture,captureValue,format,recordSha256:services.recordSha256}
 }

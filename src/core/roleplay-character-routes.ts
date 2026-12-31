@@ -48,8 +48,8 @@ export function registerRoleplayCharacterRoutes(deps:{
         const offset=Number(url.searchParams.get('offset')??0)
         if(!Number.isSafeInteger(offset)||offset<0)throw Error('角色记忆分页位置无效')
         if(url.searchParams.get('section')==='offscreen') {
-          const status=owner.offscreenStatus(session.id),history=owner.offscreenHistory(session.id,offset,20),
-            names=new Map((await owner.list(session.id)).characters.map(character=>[character.id,character.name])),
+          const names=new Map((await owner.list(session.id)).characters.map(character=>[character.id,character.name])),
+            status=owner.offscreenStatus(session.id),history=owner.offscreenHistory(session.id,offset,20),
             batches=[...(offset===0&&status.batch?[status.batch]:[]),...history.batches]
           return jsonResponse(200,{ok:true,runs:batches.flatMap(batch=>batch.members.map(member=>({
             id:`${batch.id}:${member.characterId}`,characterId:member.characterId,

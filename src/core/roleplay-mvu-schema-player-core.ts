@@ -356,7 +356,7 @@ export function createRoleplayMvuSchemaPlayerCore(deps:Dependencies) {
       Object.defineProperty(owner.scope,'captureJournal',{value:readJournal})
       const replay=await engine(owner.basis)
       owner.driver=replay
-      const result=await replay.execute(selector)
+      const result=await scopeBindings!.replay(ready.inheritedScope,()=>replay.execute(selector))
       if(result.kind==='completed') {
         owner.compiledProgram=result.compiledProgram
         result.capturedInput=capturedInput
@@ -413,6 +413,10 @@ export function createRoleplayMvuSchemaPlayerCore(deps:Dependencies) {
       payloadSha256:recordSha256(request),outcome,replayed,...(refusalCode?{refusalCode}:{})},...(code?{code,error:code}:{})}
   }
   const outcomeFor=(event:MvuSchemaPlayerEventV1)=>event.outcome==='accepted'?'updated' as const:event.outcome
+  function readSavedRequest(sid:string,operationId:string):MvuPlayerEditRequest|undefined {
+    const old=deps.branch.get(mvuSchemaPlayerOperationKey(sid,operationId))
+    return old===undefined?undefined:validateMvuSchemaPlayerOperation(old as MvuSchemaPlayerOperationV1).request
+  }
   async function confirmStored(request:MvuPlayerEditRequest,session:Session,old:unknown):Promise<MvuPlayerEditResponse> {
     const sid=request.sessionId,operation=validateMvuSchemaPlayerOperation(old as MvuSchemaPlayerOperationV1)
     if(!same(operation.request,request))return response(request,'unknown',false,'MVU_PLAYER_OPERATION_CONFLICT')
@@ -442,7 +446,7 @@ export function createRoleplayMvuSchemaPlayerCore(deps:Dependencies) {
       return response(request,'unknown',true,code)
     }
   }
-  async function submit(input:unknown,attachmentCurrent?:()=>boolean):Promise<MvuPlayerEditResponse> {
+  async function submit(input:unknown,attachmentCurrent?:false|(()=>boolean)):Promise<MvuPlayerEditResponse> {
     let request:MvuPlayerEditRequest
     try {request=readMvuSchemaPlayerRequest(input)}catch(error){
       const original=codeOf(error),code=original==='SCHEMA_PLAYER_RECORD_INVALID'?'MVU_PLAYER_DATA_INVALID':original
@@ -458,6 +462,9 @@ export function createRoleplayMvuSchemaPlayerCore(deps:Dependencies) {
       }
       const block=busy(sid)
       if(block)return response(request,block==='MVU_PLAYER_BUSY'?'refused':'unknown',false,block)
+      // A caller with expired DATA can still recover an existing receipt.
+      // It cannot admit a new edit, so no write preflight is needed.
+      if(attachmentCurrent===false)return response(request,'refused',false,'SCHEMA_PLAYER_PERMISSION_REVOKED')
       await deps.story.preflight(sid)
       // Read-only verification can await the worker. Recheck before the
       // synchronous reservation so two HTTP callers cannot replace a lease.
@@ -483,6 +490,13 @@ export function createRoleplayMvuSchemaPlayerCore(deps:Dependencies) {
                 fail('SCHEMA_PLAYER_PERMISSION_REVOKED')
               }
               const basis=deps.story.captureManualBasis(sid)
+              // Cold Native lookup no longer has the original terminal receipt.
+              // Its last published snapshot remains readable, never editable
+              // over a newer Story whose publication is still unresolved.
+              if(basis.storyTextBlockCode) {
+                refusedBeforeAdmission=true
+                fail(basis.storyTextBlockCode)
+              }
               const expected=request.expected,base=basis.base
               if(request.target&&!schemaScopeMessageTargetEqual(request.target,basis.currentMessageCarrier)) {
                 refusedBeforeAdmission=true
@@ -611,7 +625,7 @@ export function createRoleplayMvuSchemaPlayerCore(deps:Dependencies) {
     reservation?.abort.abort()
     if(reservation?.owner)reservation.owner.driver?.invalidateOwner(reservation.owner.token)
   }
-  return {submit,confirm,pendingCode,captureLedger,editBlockCode:busy,awaitMutationBarrier,
+  return {submit,confirm,readSavedRequest,pendingCode,captureLedger,editBlockCode:busy,awaitMutationBarrier,
     mutationBlockCode:(session:{id:string})=>reservations.has(session.id)?'MVU_PLAYER_BUSY':undefined,
     invalidateSession,invalidateAgent:(agent:object)=>{
       for(const [sid,reservation] of reservations)if(reservation.agent===agent)invalidateSession(sid)

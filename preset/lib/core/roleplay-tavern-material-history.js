@@ -2,9 +2,14 @@
 /** Read the exact Core records bound by real Native material events once.
  * These historical facts grant no new step, claim, Source or dispatch rights. */
 import { nativeInputSha256, verifyNativeRequestMaterialHistoryV1, verifyNativeSessionRequestMaterialHistoryV1, validateNativeOpeningInvocationV1, validateNativeOpeningRequestAttemptV1 } from 'dsh-nexttavern-native-agent-loop';
+import { publishedRecordSha256 } from './roleplay-input-state.js';
+import { readRoleplayStorySnapshotBodyV1, restoreRoleplayStorySnapshotV1, roleplayStorySnapshotBodyRefV1, roleplayMaterialPreparationJournalOwnerV1 } from './roleplay-input-material.js';
+import { sessionNativeInputPrefixSha256 } from './session-history.js';
 import { createHash } from 'node:crypto';
 import { recordSha256, stableJson } from './roleplay-data.js';
 import { cloneRoleplayTavernLoreDataV1 } from './roleplay-tavern-lore-data.js';
+import { MAINTENANCE_WORLDBOOK } from './roleplay-tavern-layout.js';
+import { MAINTENANCE_BOOK_MIN_CHARS, sameMaintenanceBookPlacement } from './tavern-task-worldbook.js';
 import { roleplayOpeningMaterialKeysV1 } from './roleplay-opening-material.js';
 import { programOpeningInputKeyV1, validateProgramOpeningSeedV1, validateProgramOpeningInputV1 } from './roleplay-program-opening-records.js';
 import { assertAuthorGenerationEffects } from 'dsh-nexttavern-session-format';
@@ -40,7 +45,8 @@ export function tavernMaterialProjectionIdentityV1(projections) {
 export function tavernMaterialNativePrefixSha256V1(deps, events, cut = events.length) {
     // Only the accepted Native owner can reuse its exact input canonical stream.
     // Detached/loaded views keep the original Native encoder, including undefined.
-    return deps.nativeCut?.nativeInputPrefixSha256(cut) ?? nativeInputSha256(cut === events.length ? events : events.slice(0, cut));
+    return deps.nativeCut?.nativeInputPrefixSha256(cut) ?? sessionNativeInputPrefixSha256(events, cut)
+        ?? nativeInputSha256(cut === events.length ? events : events.slice(0, cut));
 }
 const materialEventArray = (events) => 'materialize' in events ? events.materialize() : events;
 function verifyMaterials(deps, events, projections, materials) {
@@ -77,9 +83,12 @@ function charge(budget, value) {
         fail('INPUT_MATERIAL_HISTORY_CORE_BUDGET');
     return bytes;
 }
+function materialRowDigest(table, key, value) {
+    return publishedRecordSha256(value, table.versionOf?.(key, value));
+}
 function readOpeningInput(deps, ref, budget) {
     const raw = deps.table.get(ref.key);
-    if (recordSha256(raw) !== ref.sha256)
+    if (materialRowDigest(deps.table, ref.key, raw) !== ref.sha256)
         fail('INPUT_MATERIAL_HISTORY_OPENING_INPUT_CHANGED');
     const previous = budget.inputs.get(ref.key);
     if (previous) {
@@ -108,7 +117,7 @@ function assertOpeningInputsCurrent(deps, budget) {
     // Timed producers define coreRefs as snapshot/plan refs. Preserve that
     // catalog, while separately guarding all exact immutable seed/input rows.
     for (const [key, ref] of budget.inputs)
-        if (recordSha256(deps.table.get(key)) !== ref.sha256)
+        if (materialRowDigest(deps.table, key, deps.table.get(key)) !== ref.sha256)
             fail('INPUT_MATERIAL_HISTORY_OPENING_INPUT_CHANGED');
 }
 function decodeOpeningInvocation(deps, event) {
@@ -213,7 +222,7 @@ function readPublication(deps, origin, ownerSessionId, references, budget, event
         if (!ref.key.startsWith(prefix))
             fail('INPUT_MATERIAL_HISTORY_CORE_OWNER_UNPROVEN');
         const raw = deps.table.get(ref.key);
-        if (recordSha256(raw) !== ref.sha256)
+        if (materialRowDigest(deps.table, ref.key, raw) !== ref.sha256)
             fail('INPUT_MATERIAL_HISTORY_CORE_ROW_CHANGED');
         // Native binds this published derived record by its full digest. Source
         // budgets belong to its producer, not to the repeated explanatory layout.
@@ -266,18 +275,21 @@ const ownsCoreKey = (key, sid) => key.startsWith(`${sid}__tavern-prompt-v1-`)
     || key.startsWith(`${sid}__program-opening-material-`)
     || key.startsWith(`${sid}__author-generation-`);
 const materialEventIndexes = new WeakMap();
-function materialEvents(deps, events) {
-    const cut = deps.nativeCut;
+function indexMaterials(cut, events) {
     const native = cut?.source === 'native';
     let index = native ? materialEventIndexes.get(cut.owner) : undefined;
     if (!index) {
-        index = { length: 0, openings: [], publications: [], accepted: new Map() };
+        index = { length: 0, openings: [], publications: [], maintenanceBooks: [], accepted: new Map() };
         if (native)
             materialEventIndexes.set(cut.owner, index);
     }
     const append = (event) => {
         if (event.type === 'request/material') {
             index.publications.push({ event, material: event.data });
+            // The maintenance layout emits one anchored document. Retain a pointer
+            // to its Native publication, never a second copy of the rendered text.
+            if (event.data.placements[0]?.contributionRef === MAINTENANCE_WORLDBOOK)
+                index.maintenanceBooks.push(event);
         }
         else if (event.type === 'opening/invocation')
             index.openings.push(event);
@@ -312,44 +324,133 @@ function materialEvents(deps, events) {
             append(event);
         index.length = events.length;
     }
+    return index;
+}
+function prefixLength(rows, seq, length) {
+    let start = 0, end = rows.length;
+    while (start < end) {
+        const middle = (start + end) >>> 1;
+        if (seq(rows[middle]) < length)
+            start = middle + 1;
+        else
+            end = middle;
+    }
+    return start;
+}
+export function latestMaintenanceWorldbook(history) {
+    if (!history || history.source !== 'native')
+        return;
+    const books = indexMaterials(history, history).maintenanceBooks;
+    return books[prefixLength(books, row => row.seq, history.length) - 1]?.data;
+}
+export function previousMaintenanceWorldbookTarget(history, text) {
+    const last = latestMaintenanceWorldbook(history);
+    if (!last || !sameMaintenanceBookPlacement(last.delta.insertions[0].renderedText, text))
+        return;
+    return last.base.messages[last.placements[0].baseIndex - 1];
+}
+function materialEvents(deps, events) {
+    const index = indexMaterials(deps.nativeCut, events);
     function prefix(rows, seq) {
-        let start = 0, end = rows.length;
-        while (start < end) {
-            const middle = (start + end) >>> 1;
-            if (seq(rows[middle]) < events.length)
-                start = middle + 1;
-            else
-                end = middle;
-        }
+        const start = prefixLength(rows, seq, events.length);
         return start === rows.length ? rows : rows.slice(0, start);
     }
     return { openings: prefix(index.openings, row => row.seq),
         publications: prefix(index.publications, row => row.event.seq) };
 }
-function capturePublication(deps, origin, owner, references, budget, events, projections, reads) {
+const fullMaterialView = { kind: 'full', project: publication => publication,
+    fromFacts: fullMaterialPublication,
+    rows(catalog, deps) {
+        const cached = catalog.fullPublications?.deref();
+        if (cached?.length === catalog.publications.length && cached.every(fullSnapshotCurrent))
+            return cached;
+        const rows = Object.freeze(catalog.publications.map(publication => fullMaterialPublication(deps, publication)));
+        catalog.fullPublications = new WeakRef(rows);
+        return rows;
+    } };
+const registryMaterialView = { kind: 'registry',
+    rows: catalog => catalog.publications,
+    fromFacts: (_deps, publication) => publication,
+    project({ event, material, auxiliary, snapshot, plan }) {
+        const promptPlan = plan.payload.promptPlan;
+        return Object.freeze({ event, material, ...auxiliary ? { auxiliary } : {},
+            snapshot: Object.freeze({ sessionId: snapshot.sessionId, payload: Object.freeze({ injections: snapshot.payload.injections }) }),
+            plan: Object.freeze({ payload: Object.freeze({ promptPlan: Object.freeze({
+                        injectionTransactionSha256: promptPlan?.injectionTransactionSha256,
+                    }) }) }),
+        });
+    } };
+const fullMaterialSources = new WeakMap();
+const fullSnapshotReads = new WeakMap();
+const fullSnapshotCurrent = (publication) => fullSnapshotReads.get(publication)?.current() !== false;
+function restorePublication(deps, publication) {
+    const { snapshot, material } = publication, key = material.snapshot.key, ref = roleplayStorySnapshotBodyRefV1(key, snapshot);
+    if (!ref)
+        return publication;
+    const restore = () => restoreRoleplayStorySnapshotV1(deps.table, key, snapshot);
+    let restored;
+    const read = deps.inputState?.captureClosedHistoricalFacts(deps.sessionId, `tavern-material-full:${ref.key}:${ref.sha256}`, () => {
+        restored = restore();
+        // The dependency owns currentness. The full consumer owns the bytes.
+        return null;
+    }), full = Object.freeze({ ...publication, snapshot: restored ?? restore() });
+    if (read)
+        fullSnapshotReads.set(full, read);
+    else {
+        const assertCurrent = () => {
+            readRoleplayStorySnapshotBodyV1(deps.table, ref.key, roleplayMaterialPreparationJournalOwnerV1(snapshot), ref.sha256);
+        };
+        fullSnapshotReads.set(full, { assertCurrent, current() { try {
+                assertCurrent();
+                return true;
+            }
+            catch {
+                return false;
+            } } });
+    }
+    return full;
+}
+function fullMaterialPublication(deps, publication) {
+    let source = fullMaterialSources.get(publication)?.deref();
+    if (source && !fullSnapshotCurrent(source))
+        source = undefined;
+    if (!source) {
+        // The checked publication owns these addresses even after its weak rows expire.
+        const { event, material, auxiliary } = publication, snapshot = deps.table.get(material.snapshot.key), plan = deps.table.get(material.plan.key);
+        if (!snapshot || !plan)
+            fail('INPUT_MATERIAL_HISTORY_CORE_ROW_CHANGED');
+        source = Object.freeze({ event, material, ...auxiliary ? { auxiliary } : {}, snapshot, plan });
+    }
+    else if (!source.snapshot.snapshotBody)
+        return source;
+    const full = restorePublication(deps, source);
+    fullMaterialSources.set(publication, new WeakRef(full));
+    return full;
+}
+function openingInvocationSeq({ snapshot }) {
+    if (snapshot.encoding === 'core-program-opening-material-record-v1')
+        return snapshot.nativeOwner.invocationRef.seq;
+}
+function capturePublication(deps, origin, owner, references, budget, events, projections, reads, view) {
     const { event } = origin;
-    if (!deps.inputState)
-        return readPublication(deps, origin, owner, references, budget, events);
+    if (!deps.inputState) {
+        const full = readPublication(deps, origin, owner, references, budget, events);
+        if (view.kind === 'registry')
+            budget.rows.clear();
+        return { publication: view.project(view.kind === 'full' ? restorePublication(deps, full) : full), openingSeq: openingInvocationSeq(full) };
+    }
     const read = deps.inputState.captureClosedHistoricalFacts(deps.sessionId, `tavern-material-publication:${tavernMaterialProjectionIdentityV1(projections)}:${owner}:${event.seq}`, () => {
         if (event.type === 'request/material')
             verifyMaterials(deps, events, projections, [event]);
-        // Publication facts retain only their used inputs, while pure decoding
-        // stays shared across the same complete catalog as before segmentation.
-        const local = budgetV1(budget), refs = new Map(), publication = readPublication(deps, origin, owner, refs, local, events);
-        return Object.freeze({ publication: Object.freeze(publication), references: Object.freeze([...refs]),
-            rows: Object.freeze([...local.rows].map(([key, row]) => Object.freeze({ key, value: row }))),
+        const local = budgetV1(budget), refs = new Map(), full = Object.freeze(readPublication(deps, origin, owner, refs, local, events)), publication = registryMaterialView.project(full);
+        fullMaterialSources.set(publication, new WeakRef(full));
+        return Object.freeze({ publication, openingSeq: openingInvocationSeq(full), references: Object.freeze([...refs]),
             inputs: Object.freeze([...local.inputs].map(([key, input]) => Object.freeze({ key, ...input }))) });
     });
     reads.push(read);
     const facts = read.data;
     for (const [key, sha256] of facts.references)
         rememberReference(references, { key, sha256 });
-    // Published derived rows already passed their producer's input limits.
-    // Historical captures reuse them without charging growing metadata as new input.
-    for (const row of facts.rows)
-        if (!budget.rows.has(row.key)) {
-            budget.rows.set(row.key, row.value);
-        }
     for (const input of facts.inputs) {
         const previous = budget.inputs.get(input.key);
         if (previous && previous.sha256 !== input.sha256)
@@ -361,7 +462,7 @@ function capturePublication(deps, origin, owner, references, budget, events, pro
     }
     if (budget.bytes > 67_108_864)
         fail('INPUT_MATERIAL_HISTORY_CORE_BUDGET');
-    return facts.publication;
+    return { publication: view.fromFacts(deps, facts.publication), openingSeq: facts.openingSeq };
 }
 /** One exact published request, selected by its actual Native event. A Story
  * maintenance consumer does not need a catalog of every historical request. */
@@ -378,7 +479,7 @@ export function captureRoleplayTavernMaterialPublicationV1(deps, ref) {
         fail('INPUT_MATERIAL_HISTORY_CORE_REF_CONFLICT');
     }
     const reads = [], references = new Map();
-    const publication = capturePublication(deps, origin, ref.ownerSessionId, references, budgetV1(), events, [...deps.projections()], reads);
+    const { publication } = capturePublication(deps, origin, ref.ownerSessionId, references, budgetV1(), events, [...deps.projections()], reads, fullMaterialView);
     deps.assertOwnerCurrent();
     return publication;
 }
@@ -398,38 +499,134 @@ export function collectRoleplayTavernPublishedAuthorMaterialV1(publication, deps
     if (!transform?.sections || !prompt?.finalLore)
         fail('SCHEMA_MAINTENANCE_MATERIAL_UNSUPPORTED');
     const sections = new Set(['roleplay:cards', 'roleplay:rules', 'roleplay:examples', 'roleplay:community-preset']), authorGroups = transform.sections.filter(section => sections.has(section.name))
-        .map(section => ({ id: section.name, text: section.replacementText })), authoredRefs = new Set(), loreMarkers = new Set(['worldInfoBefore', 'worldInfoAfter']);
+        .map(section => ({ id: section.name, text: section.replacementText })), authoredRefs = new Map(), loreMarkers = new Set(['worldInfoBefore', 'worldInfoAfter']);
     // The producer's prompt catalog omits chatHistory and generated Advice or
     // history wrappers. An arbitrary community-* insertion is not enough.
     for (const row of prompt.community?.prompts ?? []) {
         // Import identifies these two marker names exactly; their pure lore is
         // already supplied by finalLore. Card/example markers remain authored DATA.
-        if (row.role !== 'system' && !loreMarkers.has(row.identifier))
-            authoredRefs.add('community-' + row.identifier);
+        if (row.role !== 'system' && !loreMarkers.has(row.identifier)) {
+            authoredRefs.set('community-' + row.identifier, row.fixedSlot ? row.sha256 : null);
+        }
     }
     for (const cut of audit?.consumers ?? [])
         if (cut.consumer === 'chat') {
             for (const row of cut.results)
                 if (row.accepted)
-                    authoredRefs.add('inject-' + row.registrationSha256);
+                    authoredRefs.set('inject-' + row.registrationSha256, null);
         }
+    const literalPrompts = [];
     for (const row of [...transform.insertions, ...(transform.anchoredInsertions ?? [])]) {
-        if (authoredRefs.has(row.contributionRef))
-            authorGroups.push({ id: row.contributionRef, text: row.renderedText });
+        const original = authoredRefs.get(row.contributionRef);
+        if (original === undefined)
+            continue;
+        // A merged insertion can still match its Native source digest. Require
+        // the single unconditioned prompt's own rendering as well.
+        if (original === row.renderedSha256 && row.sourceSha256 === row.renderedSha256) {
+            literalPrompts.push(authorGroups.length);
+        }
+        authorGroups.push({ id: row.contributionRef, text: row.renderedText });
     }
-    return { authorGroups, cardProse: prompt.cardProse, finalLore: prompt.finalLore };
+    const author = { authorGroups, cardProse: prompt.cardProse, finalLore: prompt.finalLore,
+        ...literalPrompts.length ? { literalPrompts } : {},
+        ...prompt.recurringLore ? { recurringLore: prompt.recurringLore } : {},
+        ...prompt.recurringKeywordStart !== undefined ? { recurringKeywordStart: prompt.recurringKeywordStart } : {},
+        ...prompt.recurringCommunity ? { recurringCommunity: true } : {} }, evaluation = publication.snapshot.payload.tavernEvaluationInput;
+    if (evaluation?.snapshot.mvuAnalysis?.channel !== 'narrative')
+        return author;
+    const source = publication.snapshot.payload.source, edits = publication.snapshot.payload.edits, original = publication.snapshot.payload.originalAuthor, analysis = publication.snapshot.payload.mvuAnalysisBasis;
+    if (!source || !edits || !original || !analysis)
+        fail('MVU_ANALYSIS_MATERIAL_UNAVAILABLE');
+    return { ...author, analysisSource: { sourceSha256: source.sourceSha256, editsSha256: edits.dataSha256,
+            lorePlanSha256: evaluation.snapshot.compilerPlanSha256, originalAuthorSha256: original.dataSha256,
+            communityFingerprint: analysis.communityFingerprint } };
 }
 /** Native-only text projections belong to the common publication history, but
  * they did not execute author programs, evaluate lore or advance its timing. */
 export function isTavernHistoryTextOnlyMaterialV1(publication) {
     return publication.snapshot.payload.encoding === 'native-settled-story-text-capture-v1';
 }
-function assertOpeningCatalog(deps, publications, events) {
-    const openings = publications.filter(({ snapshot }) => snapshot.encoding === 'core-program-opening-material-record-v1');
+/** Compare at most two distinct Story turns. One unchanged transition
+ * can follow a refused numerical edit of a live template. */
+function recentStoryLore(sequence, sessionId, turn) {
+    const plans = [];
+    for (let i = sequence.length - 1; plans.length < 2; i--) {
+        // Only exhausting the cut without an earlier Story permits a parent seed.
+        // An opening or a missing plan is a boundary even when no plan was read.
+        if (i < 0)
+            return plans;
+        const row = sequence.at(i);
+        // Source effects from generateRaw share the journal, not the Story sequence.
+        if (row.auxiliary || isTavernHistoryTextOnlyMaterialV1(row))
+            continue;
+        if (row.snapshot.encoding !== 'core-input-material-record-v1')
+            break;
+        // Local entry IDs are owner-specific. An inherited catalog is already
+        // limited to the selected Native prefix. Each plan there resolves its own
+        // IDs by source ordinal and original digest before comparing outputs.
+        if (sessionId !== undefined && row.snapshot.sessionId !== sessionId)
+            break;
+        if (row.snapshot.turn === turn)
+            continue;
+        const plan = row.plan.payload.promptPlan;
+        if (!plan?.finalLore?.length)
+            return;
+        const transform = row.plan.payload.nativeTransform;
+        plans.push({ plan, sections: transform?.sections });
+        turn = row.snapshot.turn;
+    }
+    if (plans.length)
+        return plans;
+}
+export function recentPublishedLoreV1(sequence, sessionId, turn, inherited) {
+    const own = recentStoryLore(sequence, sessionId, turn);
+    if (!own)
+        return;
+    const plans = own.length ? own : inherited && recentStoryLore(inherited);
+    if (!plans?.length || (!own.length && plans.length !== 2))
+        return;
+    // A newly activated item can shift every following position. Resolve
+    // output by its published ID, never by the current final lore index.
+    const history = plans.map(({ plan }) => {
+        const outputs = new Map(), large = [];
+        for (const row of plan.finalLore) {
+            outputs.set(row.entryId, row.outputSha256);
+            if (row.text.length >= MAINTENANCE_BOOK_MIN_CHARS)
+                large.push(row.entryId);
+        }
+        return { outputs, large, decisions: plan.tavernEvaluationPlan?.decisions };
+    });
+    const sameLargeCount = (count) => history.every(prior => prior.large.length === count);
+    const matches = (row, source, largeSlot) => {
+        for (const prior of history) {
+            let id = row.entryId;
+            if (!own.length) {
+                // A fork rebuilds IDs. The inherited plan's decision connects the
+                // same source ordinal and original bytes to its own rendered output.
+                const decision = prior.decisions?.[source.ordinal];
+                if (!decision || decision.rawEntrySha256 !== source.rawEntrySha256)
+                    return false;
+                id = decision.entryId;
+            }
+            if (largeSlot !== undefined && prior.large[largeSlot] !== id)
+                return false;
+            if (prior.outputs.get(id) !== row.outputSha256)
+                return false;
+        }
+        return true;
+    };
+    // A system marker can embed lore together with macros and separators.
+    // Compare that entire delivered section, never just its matching ranges.
+    const sameCommunity = (text) => {
+        return plans.every(({ sections }) => sections?.find(row => row.name === 'roleplay:community-preset')?.replacementText === text);
+    };
+    return { matches, sameCommunity, sameLargeCount };
+}
+function assertOpeningCatalog(deps, openings, index) {
     if (!openings.length)
         return;
     const invocations = new Map(), operations = new Map(), messages = new Map();
-    for (const event of materialEvents(deps, events).openings) {
+    for (const event of index.openings) {
         const invocation = decodeOpeningInvocation(deps, event);
         invocations.set(Number(event.seq), invocation);
         const { operationId, messageId } = invocation.identity;
@@ -438,8 +635,8 @@ function assertOpeningCatalog(deps, publications, events) {
     }
     // A later invocation may make an old publication ambiguous. That is a new
     // catalog fact, so a cached old publication never silences this comparison.
-    for (const { snapshot } of openings) {
-        const row = snapshot, invocation = invocations.get(row.nativeOwner.invocationRef.seq);
+    for (const seq of openings) {
+        const invocation = invocations.get(seq);
         if (!invocation || operations.get(invocation.identity.operationId) !== 1 || messages.get(invocation.identity.messageId) !== 1)
             fail('INPUT_MATERIAL_HISTORY_OPENING_INVOCATION_AMBIGUOUS');
     }
@@ -477,7 +674,7 @@ function publicationSequence(owner, rows, length, assertCurrent) {
 }
 const nativeMaterialCatalogs = new WeakMap();
 let nextMaterialCatalog = 0;
-function captureNativeMaterialHistory(deps, completePrefix, cut, projections) {
+function captureNativeMaterialHistory(deps, completePrefix, cut, projections, view) {
     const inputState = deps.inputState, projectionIdentity = tavernMaterialProjectionIdentityV1(projections);
     let inputs = nativeMaterialCatalogs.get(cut.owner);
     if (!inputs) {
@@ -489,23 +686,21 @@ function captureNativeMaterialHistory(deps, completePrefix, cut, projections) {
         tables = new WeakMap();
         inputs.set(inputState, tables);
     }
-    let catalogs = tables.get(deps.table);
-    if (!catalogs) {
-        catalogs = new Map();
-        tables.set(deps.table, catalogs);
+    let scopes = tables.get(deps.table);
+    if (!scopes) {
+        scopes = new Map();
+        tables.set(deps.table, scopes);
     }
     const key = `${deps.sessionId}:${completePrefix ? 'all' : 'own'}:${projectionIdentity}`;
-    let catalog = catalogs.get(key);
-    // Domain invalidation propagates into the aggregate closed read eagerly.
-    // Its current() consumes that result in O(1), without replaying old children.
-    if (catalog && (catalog.nativeLength > cut.length || !catalog.read?.current()))
-        catalog = undefined;
-    if (!catalog) {
+    let catalog = scopes.get(key);
+    // The checked compact catalog is the sole owner for both views. A Registry
+    // handle never shares the full consumer's array or keeps its rows live.
+    if (!catalog || catalog.nativeLength > cut.length || !catalog.read?.current()) {
         catalog = { owner: Object.freeze({}), purpose: `tavern-material-catalog:${++nextMaterialCatalog}`,
             publications: [], references: new Map(), referenceRows: [], referenceDigest: createHash('sha256').update('['),
             budget: budgetV1(), operations: new Map(), messages: new Map(),
             publishedOperations: new Set(), publishedMessages: new Set(), publicationsRead: 0, openings: 0, nativeLength: 0 };
-        catalogs.set(key, catalog);
+        scopes.set(key, catalog);
     }
     const actual = catalog, index = materialEvents(deps, cut), previous = actual.read, changed = !previous || index.publications.length !== actual.publicationsRead || index.openings.length !== actual.openings;
     if (changed)
@@ -539,7 +734,7 @@ function captureNativeMaterialHistory(deps, completePrefix, cut, projections) {
                         continue;
                     if (actual.publications.length >= 4096)
                         fail('INPUT_MATERIAL_HISTORY_LIMIT');
-                    const references = new Map(), reads = [], publication = capturePublication(deps, origin, owner, references, actual.budget, cut, projections, reads);
+                    const references = new Map(), reads = [], { publication, openingSeq } = capturePublication(deps, origin, owner, references, actual.budget, cut, projections, reads, registryMaterialView);
                     for (const [refKey, sha256] of references) {
                         if (!actual.references.has(refKey)) {
                             const ref = { key: refKey, sha256 };
@@ -550,9 +745,9 @@ function captureNativeMaterialHistory(deps, completePrefix, cut, projections) {
                         }
                         rememberReference(actual.references, { key: refKey, sha256 });
                     }
-                    if (publication.snapshot.encoding === 'core-program-opening-material-record-v1') {
-                        const row = publication.snapshot, invocation = actual.budget.invocations.get(row.nativeOwner.invocationRef.seq)
-                            ?? decodeOpeningInvocation(deps, cut.at(row.nativeOwner.invocationRef.seq)), { operationId, messageId } = invocation.identity;
+                    if (openingSeq !== undefined) {
+                        const invocation = actual.budget.invocations.get(openingSeq)
+                            ?? decodeOpeningInvocation(deps, cut.at(openingSeq)), { operationId, messageId } = invocation.identity;
                         if (actual.operations.get(operationId) !== 1 || actual.messages.get(messageId) !== 1)
                             fail('INPUT_MATERIAL_HISTORY_OPENING_INVOCATION_AMBIGUOUS');
                         actual.publishedOperations.add(operationId);
@@ -566,11 +761,13 @@ function captureNativeMaterialHistory(deps, completePrefix, cut, projections) {
             actual.openings = index.openings.length;
         }
         catch (error) {
-            catalogs.delete(key);
+            scopes.delete(key);
             throw error;
         }
     actual.nativeLength = cut.length;
-    const read = actual.read, length = actual.publications.length, referenceCount = actual.referenceRows.length, prefixSha256 = cut.nativeInputPrefixSha256() ?? nativeInputSha256(cut.materialize()), assertCurrent = () => {
+    const read = actual.read;
+    read.assertCurrent();
+    const rows = view.rows(actual, deps), length = rows.length, referenceCount = actual.referenceRows.length, prefixSha256 = cut.nativeInputPrefixSha256() ?? nativeInputSha256(cut.materialize()), assertCurrent = () => {
         deps.assertOwnerCurrent();
         const current = deps.inputState.nativeHistory?.cut?.(deps.session), definitions = deps.projections();
         if (current && (current.owner !== cut.owner || current.length < cut.length)
@@ -580,27 +777,30 @@ function captureNativeMaterialHistory(deps, completePrefix, cut, projections) {
             || definitions.some((definition, position) => definition !== projections[position]))
             fail('INPUT_MATERIAL_HISTORY_CHANGED');
         read.assertCurrent();
-    }, sequence = publicationSequence(actual.owner, actual.publications, length, assertCurrent);
+        if (view.kind === 'full')
+            for (const row of rows)
+                fullSnapshotReads.get(row)?.assertCurrent();
+    }, sequence = publicationSequence(actual.owner, rows, length, assertCurrent);
     let publications, coreRefs;
     const evidence = Object.freeze({ schemaVersion: 1, encoding: 'native-bound-Core-material-history-v1',
         authority: 'consumer-data-only', sessionId: deps.sessionId, prefixLength: cut.length, prefixSha256,
         get coreRefs() { return coreRefs ??= freeze(actual.referenceRows.slice(0, referenceCount).map(ref => ({ ...ref }))); } });
-    read.assertCurrent();
     const evidenceSummary = Object.freeze({ schemaVersion: 1, encoding: evidence.encoding, authority: evidence.authority,
         sessionId: deps.sessionId, prefixLength: cut.length, prefixSha256, coreRefsCount: referenceCount,
         coreRefsSha256: actual.referenceDigest.copy().update(']').digest('hex') });
     return { get events() { return cut.materialize(); }, nativeCut: cut, publicationSequence: sequence, evidenceSummary,
-        get publications() { return publications ??= Object.freeze(actual.publications.slice(0, length)); }, assertCurrent, evidence };
+        get publications() { return publications ??= Object.freeze(rows.slice(0, length)); }, assertCurrent, evidence };
 }
-function captureMaterialHistory(deps, completePrefix) {
+function captureMaterialHistory(deps, completePrefix, view) {
     deps.assertOwnerCurrent();
     const nativeCut = deps.nativeCut ?? (deps.session ? deps.inputState?.nativeHistory?.cut?.(deps.session) : undefined);
     if (nativeCut)
         deps = { ...deps, nativeCut };
     if (nativeCut?.source === 'native' && deps.inputState && deps.session)
-        return captureNativeMaterialHistory(deps, completePrefix, nativeCut, [...deps.projections()]);
-    const events = deps.events(), prefixLength = events.length, prefixSha256 = tavernMaterialNativePrefixSha256V1(deps, events), projections = [...deps.projections()], references = new Map(), budget = budgetV1(), publications = [], selected = [], reads = [];
-    for (const origin of materialEvents(deps, events).publications) {
+        return captureNativeMaterialHistory(deps, completePrefix, nativeCut, [...deps.projections()], view);
+    const events = deps.events(), prefixLength = events.length, prefixSha256 = tavernMaterialNativePrefixSha256V1(deps, events), projections = [...deps.projections()], references = new Map(), budget = budgetV1(), publications = [], openings = [], selected = [], reads = [];
+    const index = materialEvents(deps, events);
+    for (const origin of index.publications) {
         const owner = completePrefix ? coreOwner(origin.material.snapshot.key) : deps.sessionId, planOwner = completePrefix ? coreOwner(origin.material.plan.key) : deps.sessionId, ownsSnapshot = completePrefix ? !!owner : ownsCoreKey(origin.material.snapshot.key, deps.sessionId), ownsPlan = completePrefix ? !!planOwner : ownsCoreKey(origin.material.plan.key, deps.sessionId);
         if (ownsSnapshot !== ownsPlan)
             fail('INPUT_MATERIAL_HISTORY_CORE_OWNER_UNPROVEN');
@@ -614,9 +814,13 @@ function captureMaterialHistory(deps, completePrefix) {
     }
     if (!deps.inputState)
         verifyMaterials(deps, events, projections, selected.flatMap(({ origin }) => origin.event.type === 'request/material' ? [origin.event] : []));
-    for (const { origin, owner } of selected)
-        publications.push(capturePublication(deps, origin, owner, references, budget, events, projections, reads));
-    assertOpeningCatalog(deps, publications, events);
+    for (const { origin, owner } of selected) {
+        const { publication, openingSeq } = capturePublication(deps, origin, owner, references, budget, events, projections, reads, view);
+        publications.push(publication);
+        if (openingSeq !== undefined)
+            openings.push(openingSeq);
+    }
+    assertOpeningCatalog(deps, openings, index);
     const assertCurrent = () => {
         deps.assertOwnerCurrent();
         const actualProjections = deps.projections();
@@ -630,10 +834,13 @@ function captureMaterialHistory(deps, completePrefix) {
                 read.assertCurrent();
         else {
             for (const [key, sha256] of references)
-                if (recordSha256(deps.table.get(key)) !== sha256)
+                if (materialRowDigest(deps.table, key, deps.table.get(key)) !== sha256)
                     fail('INPUT_MATERIAL_HISTORY_CORE_ROW_CHANGED');
             assertOpeningInputsCurrent(deps, budget);
         }
+        if (view.kind === 'full')
+            for (const row of publications)
+                fullSnapshotReads.get(row)?.assertCurrent();
     };
     const coreRefs = [...references].map(([key, sha256]) => ({ key, sha256 }));
     return { events: nativeCut ? events : deps.inputState && deps.session ? Object.freeze([...events]) : freeze([...events]),
@@ -645,12 +852,23 @@ function captureMaterialHistory(deps, completePrefix) {
             encoding: 'native-bound-Core-material-history-v1', authority: 'consumer-data-only', sessionId: deps.sessionId,
             prefixLength, prefixSha256, coreRefs }) };
 }
-export const captureRoleplayTavernMaterialHistoryV1 = (deps) => captureMaterialHistory(deps, false);
-/** Complete factual catalog at a real cut. This is used by Source freeze;
- * current request injection consumers always use the separate own catalog. */
-export const captureRoleplayTavernMaterialPrefixV1 = (deps) => captureMaterialHistory(deps, true);
-/** Data rows at a Native cut, still over the actual Session's retained bytes.
- * Child inheritance does not restore a parent's live injection registry. */
+export const captureRoleplayTavernMaterialHistoryV1 = (deps) => captureMaterialHistory(deps, false, fullMaterialView);
+/** Registry folds committed effects and Reader regex without owning request bodies. */
+export const captureRoleplayTavernRegistryHistoryV1 = (deps) => captureMaterialHistory(deps, false, registryMaterialView);
+/** Maintenance needs the previous publication only. The checked Registry
+ * already owns its order, references and lifetime. Expand just that row. */
+export function captureLatestTavernMaterialV1(deps) {
+    const catalog = captureRoleplayTavernRegistryHistoryV1(deps), sequence = catalog.publicationSequence, last = sequence.at(sequence.length - 1), previous = last ? fullMaterialPublication(deps, last) : undefined, snapshot = previous && fullSnapshotReads.get(previous);
+    return { previous, assertCurrent() { catalog.assertCurrent(); snapshot?.assertCurrent(); } };
+}
+/** Full factual history at one Native cut, including selected parent rows. */
+export const captureRoleplayTavernMaterialPrefixV1 = (deps) => captureMaterialHistory(deps, true, fullMaterialView);
+/** Forks and private memory need the original owner and references at this
+ * exact cut. Keep parent publications out of the live injection registry.
+ * Archive retention and timing still read the payloads they consume. */
+export function captureTavernMaterialPrefixRefsV1(deps) {
+    return tavernMaterialPublicationRefsV1(captureMaterialHistory(deps, true, registryMaterialView));
+}
 export function tavernMaterialPublicationRefsV1(history) {
     return freeze(history.publications.map(tavernMaterialPublicationRefV1));
 }
@@ -690,15 +908,14 @@ function publicationFromReference(ref, event, events) {
     }
     return sameNative(origin.material.snapshot, ref.snapshotRef) && sameNative(origin.material.plan, ref.planRef) ? origin : undefined;
 }
-function captureInheritedMaterialHistory(deps) {
-    deps.assertOwnerCurrent();
-    const nativeCut = deps.nativeCut ?? (deps.session ? deps.inputState?.nativeHistory?.cut?.(deps.session) : undefined);
-    if (nativeCut)
-        deps = { ...deps, nativeCut };
-    const actualEvents = deps.events(), cut = deps.inheritedEventCount, projections = [...deps.projections()], references = new Map(), budget = budgetV1(), publications = [], seen = new Set(), selected = [], reads = [];
+function inheritedMaterialCut(deps) {
+    const actualEvents = deps.events(), cut = deps.inheritedEventCount;
     if (!Number.isSafeInteger(cut) || cut < 0 || cut > actualEvents.length || deps.publications.length > 4096)
         fail('INPUT_MATERIAL_HISTORY_INHERITED_CUT_INVALID');
-    const events = actualEvents.slice(0, cut), prefixSha256 = tavernMaterialNativePrefixSha256V1(deps, actualEvents, cut);
+    return { deps, actualEvents, cut, events: actualEvents.slice(0, cut), projections: [...deps.projections()] };
+}
+function readInheritedCatalog({ deps, events, cut, projections }, view) {
+    const references = new Map(), budget = budgetV1(), publications = [], openings = [], seen = new Set(), selected = [], reads = [];
     let previousNativeSeq = -1;
     for (const original of deps.publications) {
         const ref = cloneRoleplayTavernLoreDataV1(original, 8192);
@@ -715,14 +932,25 @@ function captureInheritedMaterialHistory(deps) {
     }
     if (!deps.inputState)
         verifyMaterials(deps, events, projections, selected.flatMap(({ origin }) => origin.event.type === 'request/material' ? [origin.event] : []));
-    for (const { origin, owner } of selected)
-        publications.push(capturePublication(deps, origin, owner, references, budget, events, projections, reads));
-    assertOpeningCatalog(deps, publications, events);
-    for (const origin of materialEvents(deps, events).publications) {
+    for (const { origin, owner } of selected) {
+        const { publication, openingSeq } = capturePublication(deps, origin, owner, references, budget, events, projections, reads, view);
+        publications.push(publication);
+        if (openingSeq !== undefined)
+            openings.push(openingSeq);
+    }
+    const index = materialEvents(deps, events);
+    assertOpeningCatalog(deps, openings, index);
+    for (const origin of index.publications) {
         const sourceOwner = coreOwner(origin.material.snapshot.key), planOwner = coreOwner(origin.material.plan.key);
         if (!!sourceOwner !== !!planOwner || sourceOwner !== planOwner || sourceOwner && !seen.has(Number(origin.event.seq)))
             fail('INPUT_MATERIAL_HISTORY_INHERITED_CATALOG_INCOMPLETE');
     }
+    return { publications, references, budget, reads };
+}
+function captureInheritedMaterialHistory(deps, view) {
+    const scope = inheritedMaterialCut(deps), { events, cut, projections } = scope;
+    const prefixSha256 = tavernMaterialNativePrefixSha256V1(deps, scope.actualEvents, cut);
+    const { publications, references, budget, reads } = readInheritedCatalog(scope, view);
     const assertCurrent = () => {
         deps.assertOwnerCurrent();
         const currentProjections = deps.projections();
@@ -734,10 +962,13 @@ function captureInheritedMaterialHistory(deps) {
                 read.assertCurrent();
         else {
             for (const [key, sha256] of references)
-                if (recordSha256(deps.table.get(key)) !== sha256)
+                if (materialRowDigest(deps.table, key, deps.table.get(key)) !== sha256)
                     fail('INPUT_MATERIAL_HISTORY_CORE_ROW_CHANGED');
             assertOpeningInputsCurrent(deps, budget);
         }
+        if (view.kind === 'full')
+            for (const row of publications)
+                fullSnapshotReads.get(row)?.assertCurrent();
     };
     return { events: deps.inputState && deps.session ? Object.freeze(events) : freeze(events),
         publications: Object.freeze(publications.map(row => Object.freeze(row))),
@@ -759,11 +990,11 @@ function immutableInheritedCatalog(refs) {
     immutableInheritedCatalogs.add(refs);
     return true;
 }
-export function captureRoleplayTavernInheritedMaterialHistoryV1(deps) {
+function inheritedMaterialHistory(deps, view) {
     deps.assertOwnerCurrent();
     const cut = deps.nativeCut ?? (deps.session ? deps.inputState?.nativeHistory?.cut?.(deps.session) : undefined);
     if (!deps.inputState || !deps.session || cut?.source !== 'native' || !immutableInheritedCatalog(deps.publications))
-        return captureInheritedMaterialHistory(deps);
+        return captureInheritedMaterialHistory(cut ? { ...deps, nativeCut: cut } : deps, view);
     const inputState = deps.inputState, projections = [...deps.projections()], key = `${deps.sessionId}:${deps.inheritedEventCount}:${tavernMaterialProjectionIdentityV1(projections)}`;
     let catalogs = inheritedCatalogReads.get(inputState);
     if (!catalogs) {
@@ -772,11 +1003,13 @@ export function captureRoleplayTavernInheritedMaterialHistoryV1(deps) {
     }
     let retained = catalogs.get(deps.publications);
     if (!retained || retained.nativeOwner !== cut.owner || retained.table !== deps.table || retained.key !== key || !retained.read.current()) {
-        const purpose = `tavern-inherited-material-catalog:${++nextMaterialCatalog}`, read = inputState.captureClosedHistoricalFacts(deps.sessionId, purpose, () => captureInheritedMaterialHistory({ ...deps, nativeCut: cut }));
-        retained = { nativeOwner: cut.owner, table: deps.table, key, purpose, read };
+        const purpose = `tavern-inherited-material-catalog:${++nextMaterialCatalog}`, read = inputState.captureClosedHistoricalFacts(deps.sessionId, purpose, () => captureInheritedMaterialHistory({ ...deps, nativeCut: cut }, registryMaterialView));
+        retained = { nativeOwner: cut.owner, table: deps.table, key, purpose, read, publications: read.data.publications };
         catalogs.set(deps.publications, retained);
     }
-    const read = retained.read, history = read.data, assertCurrent = () => {
+    const read = retained.read, history = read.data;
+    read.assertCurrent();
+    const publications = view.rows(retained, deps), assertCurrent = () => {
         deps.assertOwnerCurrent();
         const current = inputState.nativeHistory?.cut?.(deps.session), definitions = deps.projections();
         if (current && (current.owner !== cut.owner || current.length < deps.inheritedEventCount)
@@ -785,8 +1018,23 @@ export function captureRoleplayTavernInheritedMaterialHistoryV1(deps) {
             || definitions.length !== projections.length || definitions.some((definition, index) => definition !== projections[index]))
             fail('INPUT_MATERIAL_HISTORY_INHERITED_CHANGED');
         read.assertCurrent();
+        if (view.kind === 'full')
+            for (const row of publications)
+                fullSnapshotReads.get(row)?.assertCurrent();
     };
-    read.assertCurrent();
-    return { events: history.events, publications: history.publications, evidence: history.evidence, assertCurrent,
-        publicationSequence: publicationSequence(history.publicationSequence.owner, history.publications, history.publications.length, assertCurrent) };
+    return { events: history.events, publications, evidence: history.evidence, assertCurrent,
+        publicationSequence: publicationSequence(history.publicationSequence.owner, publications, publications.length, assertCurrent) };
 }
+/** Source closure needs the committed references and their Native catalog.
+ * Only the consumer of historical timing expands each split snapshot body. */
+export function assertTavernInheritedPublicationsV1(deps) {
+    if (!deps.session) {
+        // A detached ancestor supplies a closed cut. Its caller only consumes the
+        // assertion, never a reusable live read or a second prefix receipt.
+        deps.assertOwnerCurrent();
+        readInheritedCatalog(inheritedMaterialCut(deps), registryMaterialView);
+        return;
+    }
+    inheritedMaterialHistory(deps, registryMaterialView);
+}
+export const captureRoleplayTavernInheritedMaterialHistoryV1 = (deps) => inheritedMaterialHistory(deps, fullMaterialView);

@@ -1,19 +1,27 @@
 import {posix} from 'node:path'
-import type {QuickJSHandle,QuickJSWASMModule} from 'quickjs-emscripten-core'
-import type {CommunityProfileModuleInputV1,CommunityProfileEvaluatorV1} from './community-preset-profiles.js'
+import type {QuickJSContext,QuickJSHandle,QuickJSWASMModule} from 'quickjs-emscripten-core'
+import type {CommunityProfileModuleInputV1,CommunityProfileEvaluatorV1,
+  CommunityPresetConditionsInputV1,CommunityPresetConditionsResultV1} from './community-preset-profiles.js'
 import {TEMPLATE_LIMITS_V1 as limits} from './tavern-template-data.mjs'
 
-/** Configuration modules share the owned QuickJS actor, with an isolated realm
- * for each explicit import or control action. Only supplied module bytes load. */
-export function evaluateCommunityProfileModuleV1(quickjs:QuickJSWASMModule,input:CommunityProfileModuleInputV1)
-  :Awaited<ReturnType<CommunityProfileEvaluatorV1>> {
+interface ProfileRealm {
+  context:QuickJSContext
+  checked(result:{value?:QuickJSHandle;error?:QuickJSHandle}):QuickJSHandle
+  settle(handle:QuickJSHandle):boolean|undefined
+}
+
+/** One fresh realm and one budget per command. Only explicit configuration
+ * modules have a loader. A condition can read its detached chat via a getter. */
+function withProfileRealm<T>(quickjs:QuickJSWASMModule,
+  input:Pick<CommunityProfileModuleInputV1,'clockEpochMs'|'randomSeed'>,
+  evaluate:(realm:ProfileRealm)=>T,modules?:CommunityProfileModuleInputV1['modules']):T {
   const runtime=quickjs.newRuntime()
   runtime.setMemoryLimit(limits.vmMemoryBytes)
   runtime.setMaxStackSize(limits.vmStackBytes)
   const deadline=performance.now()+limits.vmDeadlineMs
   runtime.setInterruptHandler(()=>performance.now()>=deadline)
-  runtime.setModuleLoader(name=>{
-    const source=Object.hasOwn(input.modules,name)?input.modules[name]:undefined
+  if(modules)runtime.setModuleLoader(name=>{
+    const source=Object.hasOwn(modules,name)?modules[name]:undefined
     if(source===undefined)throw Error('COMMUNITY_PROFILE_IMPORT_UNAVAILABLE')
     return source
   },(base,name)=>name.startsWith('.')?posix.normalize(posix.join(posix.dirname(base),name)):name)
@@ -26,14 +34,15 @@ export function evaluateCommunityProfileModuleV1(quickjs:QuickJSWASMModule,input
     }
     return result.value!
   }
+  let jobs=0
   const settle=(handle:QuickJSHandle)=>{
-    let jobs=0
     while(runtime.hasPendingJob()){
       if(++jobs>limits.promiseJobs)throw Error('COMMUNITY_PROFILE_MODULE_JOB_LIMIT')
       const job=runtime.executePendingJobs(1)
       if(job.error){job.dispose();throw Error('COMMUNITY_PROFILE_MODULE_FAILED')}
       job.dispose()
     }
+    if(performance.now()>=deadline)throw Error('TEMPLATE_VM_TIMEOUT')
     const state=context.getPromiseState(handle)
     if(state.type==='pending')throw Error('COMMUNITY_PROFILE_MODULE_UNSETTLED')
     if(state.type==='rejected'){
@@ -41,7 +50,10 @@ export function evaluateCommunityProfileModuleV1(quickjs:QuickJSWASMModule,input
       state.error.dispose()
       throw Error('COMMUNITY_PROFILE_MODULE_FAILED',{cause:error})
     }
-    if(!state.notAPromise)state.value.dispose()
+    try {
+      if(context.eq(state.value,context.true))return true
+      if(context.eq(state.value,context.false))return false
+    }finally{if(!state.notAPromise)state.value.dispose()}
   }
   try {
     const setup=checked(context.evalCode(`(() => {
@@ -60,6 +72,13 @@ export function evaluateCommunityProfileModuleV1(quickjs:QuickJSWASMModule,input
       Math.random=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296;};
     })();`,'profile-basis.js'))
     setup.dispose()
+    return evaluate({context,checked,settle})
+  }finally{context.dispose();runtime.dispose()}
+}
+
+export function evaluateCommunityProfileModuleV1(quickjs:QuickJSWASMModule,input:CommunityProfileModuleInputV1)
+  :Awaited<ReturnType<CommunityProfileEvaluatorV1>> {
+  return withProfileRealm(quickjs,input,({context,checked,settle})=>{
     const execution=checked(context.evalCode(`import configuration from ${JSON.stringify(input.entry)};
       const predicates=[];
       const answers=JSON.parse(${JSON.stringify(JSON.stringify(input.answers??null))});
@@ -97,5 +116,56 @@ export function evaluateCommunityProfileModuleV1(quickjs:QuickJSWASMModule,input
     try {settle(execution)}finally{execution.dispose()}
     const result=context.getProp(context.global,'__profileResult')
     try {return JSON.parse(context.getString(result))}finally{result.dispose()}
-  }finally{context.dispose();runtime.dispose()}
+  },input.modules)
+}
+
+// The compiler and context factory below exist only inside QuickJS. Keep
+// history as one wire value until a condition actually asks for its own copy.
+const conditionRunner=String.raw`(() => {
+  const parse=JSON.parse, compile=Function, silent=()=>{};
+  let chatText,chatError;
+  function loadChat(readChat) {
+    // A failed capture belongs to this immutable history cut too.
+    if(chatError)throw chatError;
+    try {return parse(chatText??=readChat());}
+    catch(error) {chatError=error;throw error;}
+  }
+  return async (wire,providerText,readChat,type)=>{
+    const entry=parse(wire),provider=parse(providerText);
+    let messages;
+    try {
+      const source=String(entry.spreset_condition_script??'').trim().replace(/;+\s*$/,'');
+      const test=compile('console','"use strict"; return (\n'+source+'\n);')({
+        log:silent,debug:silent,info:silent,warn:silent,error:silent
+      });
+      return await test({model:provider.model,source:provider.source,provider,type,entry,
+        get chat(){return messages??=loadChat(readChat);}});
+    } catch {return null;}
+  };
+})()`
+
+export function evaluateCommunityPresetConditionsV1(quickjs:QuickJSWASMModule,
+  input:Omit<CommunityPresetConditionsInputV1,'chat'>,readChat:()=>string)
+  :CommunityPresetConditionsResultV1 {
+  return withProfileRealm(quickjs,input,({context,checked,settle})=>{
+    const decisions:Record<string,boolean>=Object.create(null),errors:string[]=[]
+    const run=checked(context.evalCode(conditionRunner,'preset-conditions.js'))
+    const provider=context.newString(JSON.stringify(input.provider))
+    const chat=context.newFunction('readPresetChat',()=>context.newString(readChat()))
+    const type=context.newString(input.type||'normal')
+    try {
+      for(const entry of input.entries) {
+        const id=String(entry.identifier),wire=context.newString(JSON.stringify(entry))
+        try {
+          const promise=checked(context.callFunction(run,context.undefined,wire,provider,chat,type))
+          try {
+            const decision=settle(promise)
+            if(decision===undefined)errors.push(id)
+            decisions[id]=decision===true
+          }finally{promise.dispose()}
+        }finally{wire.dispose()}
+      }
+      return {decisions,errors}
+    }finally{type.dispose();chat.dispose();provider.dispose();run.dispose()}
+  })
 }

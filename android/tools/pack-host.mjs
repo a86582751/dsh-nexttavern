@@ -18,7 +18,7 @@ const slash = (value) => value.replaceAll('\\', '/');
 const inside = (base, file) => file === base || file.startsWith(base + path.sep);
 const prefix = (name) => 'node_modules/' + name;
 const PROFILE_FILES = ['package.json', 'cordis.yml', 'cordis.patch.yml', 'pnpm-workspace.yaml'];
-const CA_SHA256 = '796f1389bfea13c0ed78f663b765baaff54a508e5483786bd6ece73c5e3e3cbe';
+const CA_SHA256 = 'e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12';
 function admitTaskProfileTemplate(filename, bytes, clientClaims) {
     const text = bytes.split('\n').filter(line => !line.trim().startsWith('#')).join('\n').trim();
     if ((text === '' || text === '[]') && (filename !== 'cordis.patch.yml' || clientClaims.length === 0))
@@ -165,8 +165,8 @@ function plan(options) {
             reserve(name, installed(profile, name, boundaries));
     }
     const cli = installed(harness, '@deepseek-ai/dsh', boundaries);
-    if (json(path.join(cli, 'package.json')).version !== '0.2.2-rc.5')
-        throw new Error('Host version differs from pinned 0.2.2-rc.5');
+    if (json(path.join(cli, 'package.json')).version !== '0.4.0-rc.2')
+        throw new Error('Host version differs from pinned 0.4.0-rc.2');
     reserve('@deepseek-ai/dsh', cli);
     // Stock sharp 0.35.5 requires this raw WASM fallback by name, but does not
     // declare it as an optional edge. This is the one explicit pinned fallback.
@@ -176,7 +176,7 @@ function plan(options) {
     reserve('@img/sharp-wasm32', wasm);
     const bridgeName = `node-addon-require-builtin-android-${options.abi}`;
     placements.set(prefix(bridgeName), { relative: prefix(bridgeName), generated: true, metadata: {
-            name: bridgeName, version: '0.1.9', main: 'index.cjs', type: 'commonjs', os: ['android'], cpu: [options.abi],
+            name: bridgeName, version: '0.1.10', main: 'index.cjs', type: 'commonjs', os: ['android'], cpu: [options.abi],
         } });
     const visited = new Set();
     const sourceRow = (owner, name) => {
@@ -241,14 +241,14 @@ function plan(options) {
                 continue;
             }
             const range = optional[name] ?? owner.metadata.dependencies?.[name] ?? peers[name];
-            // rc.5 pins a pre-Android Koffi; the Android Harness lock deliberately
+            // The pinned Host declares a pre-Android Koffi; the Android Harness lock deliberately
             // overrides that exact upstream dependency to the reviewed ABI-bearing
             // release. The exception is limited to this pin and its target companion.
             const companion = '@koromix/koffi-android-' + options.abi;
-            const androidKoffiOverride = name === 'koffi' && range === '3.1.1' && pkg.version === '3.3.1'
-                && pin?.version === '3.3.1' && !!pin.integrity
-                && pkg.optionalDependencies?.[companion] === '3.3.1'
-                && lock.packages['node_modules/' + companion]?.version === '3.3.1'
+            const androidKoffiOverride = name === 'koffi' && range === '3.1.1' && pkg.version === '3.6.0'
+                && pin?.version === '3.6.0' && !!pin.integrity
+                && pkg.optionalDependencies?.[companion] === '3.6.0'
+                && lock.packages['node_modules/' + companion]?.version === '3.6.0'
                 && !!lock.packages['node_modules/' + companion]?.integrity;
             if (!androidKoffiOverride && semver.validRange(range) && !semver.satisfies(pkg.version, range, { includePrerelease: true })) {
                 throw new Error(`Installed runtime version differs: ${owner.metadata.name} needs ${name}@${range}, got ${pkg.version}`);
@@ -260,7 +260,7 @@ function plan(options) {
         visit(placement);
     return { harness, product, installedProduct, profile, metadata, inventoried, aliases,
         placements: [...placements.values()].sort((a, b) => a.relative.localeCompare(b.relative)),
-        inventorySha256: digest(inventory), harnessLockSha256: digest(lockBytes), excluded, hostVersion: '0.2.2-rc.5' };
+        inventorySha256: digest(inventory), harnessLockSha256: digest(lockBytes), excluded, hostVersion: '0.4.0-rc.2' };
 }
 /** Read-only graph admission, useful while the emulator owns the heavy budget. */
 export function inspectHostGraph(options) {
@@ -323,17 +323,28 @@ async function opaqueFiles(directory, relative = '', ancestors = new Set()) {
 // The pinned desktop Web App registers shell/rg inside each agent scope.
 // Adapt only exact built-in Android copies, before recording packed file hashes.
 const desktopToolPresets = {
-    'presets/standard.patch.yml': 'e40bb192ed3b835312c2acd2ccd64d3bc4b85f80a7bc95b132cb18fbee190b5d',
-    'presets/cordis.patch.yml': '6be896c3d4885f395bf1856753f454cf725709ffdddcc57f1e6b8d8c07181f34',
-    'presets/ptc.patch.yml': '838665e063dc8bcab4caf24e41ec848373c434df4262feb981306944e1cec7fd',
+    'presets/minimal.patch.yml': 'fe16a3f788cda556b6c03029e4310a01e666ba749a26eca657911a1e3a71afc2',
+    'presets/standard.patch.yml': '9319099c4137596bee93ce923f8b87ccb5144d99ebdd8c72748cd8b70c834358',
+    'presets/cordis.patch.yml': 'd55232524b2c635732be53bae96ec1a7d5d8e63df6518e2324d35359ab4398e0',
+    'presets/ptc.patch.yml': 'ad708c3b4e9734f90539e2b789838a3d2f049b3e079f89fab0341becde2f945a',
 };
 export function androidWebAppPreset(relative, version, bytes) {
     if (!Object.hasOwn(desktopToolPresets, relative))
         return bytes;
     const expected = desktopToolPresets[relative];
-    if (version !== '0.2.2-rc.5' || createHash('sha256').update(bytes).digest('hex') !== expected)
+    if (version !== '0.4.0-rc.2' || createHash('sha256').update(bytes).digest('hex') !== expected)
         throw new Error('Android scoped tool adaptation must be reviewed for ' + relative);
     let text = bytes.toString('utf8');
+    if (relative === 'presets/minimal.patch.yml') {
+        // Minimal uses persistent terminal execution rather than the direct bash tool.
+        for (const [id, name] of [['terminal-bash', 'terminal-bash'], ['persistent-bash', 'tool-bash-persistent']]) {
+            const row = new RegExp("(^ +- id: " + id + "\\n +name: '@deepseek-ai/dsh-" + name + "'\\n +disabled: )[^\\n]+$", 'gm');
+            if ([...text.matchAll(row)].length !== 1)
+                throw new Error('Missing or ambiguous desktop tool row in ' + relative + ': ' + id);
+            text = text.replace(row, '$1true');
+        }
+        return Buffer.from(text);
+    }
     const bash = /(^ +name: '@deepseek-ai\/dsh-tool-bash'\n +disabled: )[^\n]+$/gm;
     const rg = /^( +)(name: '@deepseek-ai\/dsh-tool-fs-search')$/gm;
     if ([...text.matchAll(bash)].length !== 1 || [...text.matchAll(rg)].length !== 1)
@@ -422,7 +433,7 @@ export async function prepareHostTree(options, directory) {
         const licensePath = 'certs/ca-certificates-LICENSE';
         await write(path.join(directory, licensePath), await fs.readFile(path.join(root, 'android/app/src/main/assets/runtime-notices/ca-certificates-LICENSE')));
         caBundle = { path: 'certs/ca-certificates.pem', sha256: certificate.sha256, sourcePackage: 'ca-certificates',
-            sourcePackageVersion: '1:2026.10.20-1', licensePath };
+            sourcePackageVersion: '1:2026.12.03', licensePath };
     }
     return { schemaVersion: 1, purpose: 'android-host-assets', abi: options.abi, hostVersion: planned.hostVersion,
         productVersion: planned.metadata.version, productInventorySha256: planned.inventorySha256, harnessLockSha256: planned.harnessLockSha256,

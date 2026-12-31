@@ -5,14 +5,17 @@ import path from 'node:path'
 import {createRequire} from 'node:module'
 import {createHash,randomUUID} from 'node:crypto'
 import {pathToFileURL} from 'node:url'
-import {materializeBundledLibraries,type BundledLibraryAssemblyContext} from './bundled-library-assembly.mjs'
+import {finishRuntimeAssets,type RuntimeBuildOrigin} from './runtime-asset-source-scope.mjs'
+import {materializeBundledLibraries,type BundledLibraryAssemblyContext,type BundledLibraryRuntimeFiles}
+  from './bundled-library-assembly.mjs'
 import {EJS_RUNTIME_PACKAGE,EJS_RUNTIME_VERSION} from '../core/tavern-template-ejs-runtime-types.mjs'
+import {TAVERN_EJS_COMPILER_PROFILE} from '../core/tavern-template-ejs-compiler.mjs'
 import type {EJS_RUNTIME_POLICY} from '../core/tavern-template-ejs-runtime-types.mjs'
 import {recordSha256} from '../core/roleplay-data.js'
 
 const MODULES=Object.freeze({provider:'dist/index.mjs',worker:'dist/tavern-template-ejs-runtime-worker.mjs'})
-const PINS=Object.freeze({ejs:'3.1.10','quickjs-emscripten-core':'0.32.0',
-  '@jitl/quickjs-wasmfile-release-sync':'0.32.0','@jitl/quickjs-ffi-types':'0.32.0',yaml:'2.8.1',
+const PINS=Object.freeze({ejs:TAVERN_EJS_COMPILER_PROFILE.version,'quickjs-emscripten-core':'0.32.0',
+  '@jitl/quickjs-wasmfile-release-sync':'0.32.0','@jitl/quickjs-ffi-types':'0.32.0',yaml:'2.9.1',
   'nexttavern-mvu-lodash':'4.18.1'})
 const PACKAGE_DEPENDENCIES={...PINS,'nexttavern-mvu-lodash':'npm:lodash@'+PINS['nexttavern-mvu-lodash']}
 type Role=keyof typeof MODULES
@@ -28,6 +31,7 @@ export interface TavernTemplateEjsRuntimeAssetRecipeV1 {
   sourceInputOutput:'assets/source-inputs.json'
   policyArtifact:string
   lockArtifact:string
+  originalBuild?:RuntimeBuildOrigin
   dependencies:Record<string,string>
   builder:{esbuildVersion:'0.24.2';target:'es2023';bundle:true;write:false;legalComments:'none'}
   sourceGraph:'esbuild-metafile-input-sha256'
@@ -36,7 +40,7 @@ export interface TavernTemplateEjsRuntimeAssetRecipeV1 {
 export interface TavernTemplateEjsRuntimeAssetPlanV1 {
   artifacts:readonly Artifact[]
   product:{templateEjsRuntime?:TavernTemplateEjsRuntimeAssetRecipeV1;
-    packages:readonly {packageArtifact:string;resources?:readonly Resource[]}[]}
+    packages:readonly {packageArtifact:string;resources?:readonly Resource[];vendorRuntimeFiles?:BundledLibraryRuntimeFiles}[]}
 }
 const sha=(bytes:string|Uint8Array)=>createHash('sha256').update(bytes).digest('hex')
 const samePins=(value:Record<string,string>,expected:Record<string,string>=PINS)=>JSON.stringify(Object.entries(value).sort())
@@ -120,10 +124,10 @@ export async function buildTavernTemplateEjsRuntimeAssetsV1(options:{repo:string
   const descriptor={schemaVersion:1,name:EJS_RUNTIME_PACKAGE,version:EJS_RUNTIME_VERSION,modules:MODULES,
     dependencies:PINS,policySha256:recordSha256(policy.EJS_RUNTIME_POLICY)}
   outputs.set(recipe.descriptorOutput,Buffer.from(JSON.stringify(descriptor,null,2)+'\n'))
-  outputs.set(recipe.sourceInputOutput,Buffer.from(JSON.stringify({schemaVersion:1,
+  const build=finishRuntimeAssets(recipe,outputs,lock,lockBytes,sourceLock=>Buffer.from(JSON.stringify({schemaVersion:1,
     encoding:'owned-template-ejs-runtime-source-inputs-v1',name:EJS_RUNTIME_PACKAGE,version:EJS_RUNTIME_VERSION,
     package:{artifact:recipe.packageArtifact,sha256:sha(metadata)},
-    builder:{esbuildVersion:esbuild.version,lock:{artifact:recipe.lockArtifact,sha256:sha(lockBytes)}},graphs},null,2)+'\n'))
+    builder:{esbuildVersion:esbuild.version,lock:sourceLock},graphs},null,2)+'\n'))
   const root=path.resolve(options.packageRoot)
   for(const [output,bytes] of outputs) {
     const file=inside(root,output)
@@ -139,8 +143,7 @@ export async function buildTavernTemplateEjsRuntimeAssetsV1(options:{repo:string
       fs.rmSync(temporary,{force:true})
     }
   }
-  return {name:EJS_RUNTIME_PACKAGE,version:EJS_RUNTIME_VERSION,graphs,
-    files:[...outputs].map(([output,bytes])=>({path:output,sha256:sha(bytes)}))}
+  return {name:EJS_RUNTIME_PACKAGE,version:EJS_RUNTIME_VERSION,graphs,...build}
 }
 /** The existing lock-aware copier supplies all EJS, QuickJS, WASM/FFI and
  * license files. Dependency closure is evaluated only by that owner. */
@@ -148,7 +151,8 @@ export function materializeTavernTemplateEjsRuntimeDependenciesV1(options:{repo:
   packageRoot:string;libraryRoot:string;admit:(file:string,bytes:Buffer)=>boolean;context?:BundledLibraryAssemblyContext}) {
   const repo=fs.realpathSync(options.repo),recipe=templateEjsRuntimeRecipeV1(options.plan)
   if(!recipe)throw Error('TEMPLATE_EJS_ASSET_RECIPE_MISSING')
-  return materializeBundledLibraries({libraryRoot:options.libraryRoot,
+  const row=options.plan.product.packages.find(item=>item.packageArtifact===recipe.packageArtifact)
+  return materializeBundledLibraries({libraryRoot:options.libraryRoot,runtimeFiles:row?.vendorRuntimeFiles,
     moduleRoot:inside(path.resolve(options.packageRoot),'node_modules'),
     lockFile:inside(repo,artifact(options.plan,recipe.lockArtifact).source),libraries:recipe.dependencies,
     admit:options.admit,context:options.context})

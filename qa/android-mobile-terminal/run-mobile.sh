@@ -38,7 +38,7 @@ if [[ "${1:-}" == prepare || "${1:-}" == prepare-arm64 ]]; then
   if [[ "$1" == prepare-arm64 ]]; then abi=arm64; runtime_cache=runtime-inputs; fi
   phase=PINNED_BUILD_TOOLS
   node --version
-  [[ "$(node --version)" == v24.22.1 ]]
+  [[ "$(node --version)" == v24.24.0 ]]
   curl -fsSL --connect-timeout 30 --max-time 300 \
     https://dl.google.com/android/repository/android-ndk-r28c-linux.zip -o "$work/ndk.zip" > "$work/build.log" 2>&1
   printf '%s  %s\n' a7b54a5de87fecd125a17d54f73c446199e72a64 "$work/ndk.zip" | sha1sum -c - >> "$work/build.log"
@@ -91,17 +91,7 @@ NODE
   cat > "$work/runner-build.gradle" <<'GRADLE'
 gradle.beforeProject { project ->
     project.layout.buildDirectory.set(new File(System.getenv('MOBILE_QA_WORK'), 'mobile/gradle-build/' + project.name))
-    def predecessorCode = System.getenv('NEXTTAVERN_QA_PREDECESSOR_CODE')
-    if (project.path == ':mobile' && predecessorCode) {
-        def predecessorAssets = System.getenv('NEXTTAVERN_QA_PREDECESSOR_ASSETS')
-        project.pluginManager.withPlugin('com.android.application') {
-            project.extensions.getByName('androidComponents').finalizeDsl { android ->
-                android.defaultConfig.versionCode = Integer.parseInt(predecessorCode)
-                android.sourceSets.getByName('main').assets.setSrcDirs([predecessorAssets,
-                    project.file('../app/src/main/assets/runtime-notices')])
-            }
-        }
-    }
+
 }
 GRADLE
   if [[ "$abi" == arm64 ]]; then
@@ -123,37 +113,71 @@ GRADLE
   "$tools/apksigner" verify "$apk" >> "$work/build.log" 2>&1
   printf 'NONDEBUG_X64_PREVIEW_APK_BUILT_NOT_ARM64_QUALIFICATION\n'
   if [[ -n "$upgrade_from_code" ]]; then
-    phase=X64_UPGRADE_FIXTURE_BUILD
-    # Same revision and extracted Host contents, but a distinct code-slot hash
-    # forces Host republishing/relinking after replacement. Not the RC1 APK.
-    predecessor_assets="$work/predecessor-assets"
-    mkdir -p "$predecessor_assets"
-    cp --reflink=auto -- "android/mobile/src/main/assets/host.zip" "$predecessor_assets/host.zip"
-    python3 - "$predecessor_assets/host.zip" <<'PY'
-import sys
-import zipfile
-with zipfile.ZipFile(sys.argv[1], 'a') as z:
-    z.comment = b'NextTavern x86 QA predecessor archive identity'
-PY
-    predecessor_host_sha="$(sha256sum "$predecessor_assets/host.zip")"
-    printf '%s\n' "${predecessor_host_sha%% *}" > "$predecessor_assets/host-version.txt"
-    (cd android && NEXTTAVERN_QA_PREDECESSOR_CODE="$upgrade_from_code" \
-      NEXTTAVERN_QA_PREDECESSOR_ASSETS="$predecessor_assets" ./gradlew --no-daemon \
-      --init-script "$work/runner-build.gradle" :mobile:assembleX86DiagnosticRelease) >> "$work/build.log" 2>&1
+    phase=X64_HISTORICAL_RC2_BUILD
+    baseline_commit=92149cb7fd450104effe1fa171fa664552b63225
+    baseline_src="${NEXTTAVERN_RC2_SOURCE_DIR:?}"
+    baseline_node="${NEXTTAVERN_RC2_NODE_BIN:?}"
+    [[ "$upgrade_from_code" == 4 && "$(git -C "$baseline_src" rev-parse HEAD)" == "$baseline_commit" ]]
+    [[ "$("$baseline_node/node" --version)" == v24.22.1 ]]
+    # The immutable RC2 checkout runs its own locked build and NDK. Share
+    # only previously verified SDK platform/build-tools, not its code payload.
+    baseline_work="$work/rc2-build"
+    baseline_sdk="$baseline_work/sdk"
+    mkdir -p "$baseline_sdk"
+    ln -s "$sdk/platforms" "$baseline_sdk/platforms"
+    ln -s "$sdk/build-tools" "$baseline_sdk/build-tools"
+    # Rolling package repositories removed the original OpenSSL and
+    # resolv-conf URLs. The archival mirror supplies the exact locked bytes;
+    # preseed only these files, with full SHA-256 (old launcher rechecks).
+    python3 - "$baseline_src" <<'PYBASE'
+import hashlib, json, pathlib, subprocess, sys
+from urllib.parse import urlparse
+base = pathlib.Path(sys.argv[1]) / "android"
+cache = base / "artifacts/runtime-inputs-x64"
+cache.mkdir(parents=True, exist_ok=True)
+for row in json.loads((base / "runtime-inputs.x64.lock.json").read_text()):
+    if row["name"] not in ("openssl", "resolv-conf"):
+        continue
+    url = "https://mirror.nyist.edu.cn/termux/apt/termux-main" + row["url"].split("termux-main", 1)[1]
+    target = cache / pathlib.PurePosixPath(urlparse(row["url"]).path).name
+    subprocess.run(["curl", "-fsSL", "--retry", "2", "--connect-timeout", "20", "--max-time", "180", url, "-o", str(target)], check=True)
+    if hashlib.sha256(target.read_bytes()).hexdigest() != row["sha256"]:
+        raise RuntimeError("Historical RC2 runtime digest differs: " + row["name"])
+PYBASE
+    env -u NEXTTAVERN_UPGRADE_FROM_VERSION_CODE -u NEXTTAVERN_STANDARD_TOOL_QA \
+      PATH="$baseline_node:$PATH" MOBILE_QA_WORK="$baseline_work" MOBILE_QA_SDK="$baseline_sdk" \
+      bash "$baseline_src/qa/android-mobile-terminal/run-mobile.sh" prepare
+    baseline_unsigned="$baseline_work/mobile/gradle-build/mobile/outputs/apk/x86Diagnostic/release/mobile-x86Diagnostic-release-unsigned.apk"
     "$tools/apksigner" sign --ks "$work/preview.p12" --ks-pass pass:android --key-pass pass:android \
-      --out "$upgrade_from_apk" "$work/gradle-build/mobile/outputs/apk/x86Diagnostic/release/mobile-x86Diagnostic-release-unsigned.apk" >> "$work/build.log" 2>&1
+      --out "$upgrade_from_apk" "$baseline_unsigned" >> "$work/build.log" 2>&1
     "$tools/apksigner" verify "$upgrade_from_apk" >> "$work/build.log" 2>&1
+    # Check both rebuilt Host provenance receipts, rather than trusting
+    # version labels alone. Both package signatures must cover APK v2.
+    node --input-type=module - "$baseline_work/mobile/packed-host/host-pack.json" "$work/packed-host/host-pack.json" <<'NODE'
+import {readFileSync} from 'node:fs';
+const [old,next]=process.argv.slice(2).map(path=>JSON.parse(readFileSync(path,'utf8')));
+if(old.hostVersion!=='0.2.2-rc.5'||old.productVersion!=='0.3.0-rc.2'||old.abi!=='x64'
+  ||next.hostVersion!=='0.4.0-rc.2'||next.productVersion!=='0.3.0-rc.3'||next.abi!=='x64')throw Error('Historical upgrade Host receipts differ');
+console.log('X64_HISTORICAL_RC2_HOST_AND_PRODUCT_RECEIPTS_VERIFIED');
+NODE
+    for package in "$upgrade_from_apk" "$apk"; do
+      "$tools/apksigner" verify --verbose --print-certs "$package" > "$package.cert.txt"
+      grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$package.cert.txt"
+    done
+    cmp <(grep -F 'Signer #1 certificate SHA-256 digest:' "$upgrade_from_apk.cert.txt") \
+      <(grep -F 'Signer #1 certificate SHA-256 digest:' "$apk.cert.txt")
     base_badging="$("$tools/aapt2" dump badging "$upgrade_from_apk")"
     next_badging="$("$tools/aapt2" dump badging "$apk")"
     base_header="${base_badging%%$'\n'*}"; next_header="${next_badging%%$'\n'*}"
     prefix="package: name='app.nexttavern.android.x86diagnostic' versionCode='"
     [[ "$base_header" == "$prefix$upgrade_from_code'"* && "$next_header" == "$prefix"* ]]
     next_code="${next_header#"$prefix"}"; next_code="${next_code%%\'*}"
-    [[ "$next_code" =~ ^[1-9][0-9]{0,8}$ && "$next_code" -gt "$upgrade_from_code" ]]
+    [[ "$next_code" == 5 ]]
     base_version="$(unzip -p "$upgrade_from_apk" assets/host-version.txt)"
     next_version="$(unzip -p "$apk" assets/host-version.txt)"
-    [[ "$base_version" == "${predecessor_host_sha%% *}" && "$next_version" =~ ^[a-f0-9]{64}$ && "$base_version" != "$next_version" ]]
-    printf 'X64_SAME_SOURCE_UPGRADE_FIXTURE_BUILT FROM=%s TO=%s DISTINCT_HOST_SLOT=true\n' "$upgrade_from_code" "$next_code"
+    [[ "$base_version" =~ ^[a-f0-9]{64}$ && "$next_version" =~ ^[a-f0-9]{64}$ && "$base_version" != "$next_version" ]]
+    printf 'X64_HISTORICAL_RC2_UPGRADE_FIXTURE_BUILT FROM=%s TO=%s DISTINCT_HOST_SLOT=true SOURCE=%s\n' "$upgrade_from_code" "$next_code" "$baseline_commit"
+    rm -rf -- "$baseline_work"
   fi
   phase=SEPARATE_NONDEBUG_X64_KVM_PROBE_BUILD
   # Reuse the already prepared JNI/locked CA and preview key. This is a new

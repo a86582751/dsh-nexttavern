@@ -1,6 +1,7 @@
 // Generated from runtime/alpha3/compat/llm-deepseek/src/translate.ts; edit the TypeScript source.
 /** Translate Messages events while preserving block order and cumulative usage. */
-import { LlmError, ToolCallId } from 'dsh-nexttavern-native-llm';
+import { brandString } from '@deepseek-ai/dsh-brand';
+import { LlmError } from 'dsh-nexttavern-native-llm';
 import { object, replayState } from './replay.js';
 /** Decode a required string from provider JSON.
  * @param value - provider field.
@@ -45,7 +46,7 @@ function startBlock(event, index) {
             replay = { type: 'reasoning', ...native.signature === undefined ? {} : { signature: string(native.signature) } };
             break;
         case 'tool_use':
-            content = { type: 'tool-call', id: ToolCallId(string(native.id)), name: string(native.name), arguments: JSON.stringify(object(native.input)) };
+            content = { type: 'tool-call', id: brandString(string(native.id)), name: string(native.name), arguments: JSON.stringify(object(native.input)) };
             if (!content.id || !content.name)
                 return malformed('empty tool identity');
             replay = { type: 'tool-call' };
@@ -78,6 +79,27 @@ function deltaChunk(block, raw) {
     }
     return malformed(`unsupported delta ${String(delta.type)} for ${content.type}`);
 }
+/** Reject completed model-generated tool arguments that are not one JSON object.
+ * @param call - a closed tool-call block.
+ * @throws LlmError `INVALID_TOOL_ARGUMENTS` naming the tool, why the arguments were rejected, and the received text.
+ */
+function checkToolArguments(call) {
+    let problem = 'Tool arguments must be a JSON object';
+    try {
+        const parsed = JSON.parse(call.arguments);
+        if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed))
+            return;
+    }
+    catch (error) {
+        problem = error.message;
+    }
+    throw new LlmError(`Tool call "${call.name}": ${problem}\n\nReceived arguments:\n${call.arguments}`, 'INVALID_TOOL_ARGUMENTS');
+}
+/** Build the failure for a `refusal` stop, keeping the provider's explanation such as blocked images. */
+function refusal(details) {
+    const explanation = typeof details === 'object' && details !== null && 'explanation' in details ? details.explanation : undefined;
+    return new LlmError(`DeepSeek refused to answer under its content safety review${typeof explanation === 'string' && explanation ? `: ${explanation}` : ''}`, 'CONTENT_REFUSED');
+}
 function stopReason(raw) {
     switch (raw) {
         case 'end_turn':
@@ -90,18 +112,21 @@ function stopReason(raw) {
 /** Translate decoded SSE data into the Harness stream protocol.
  * @param events - framed, decoded provider events in arrival order.
  * @param model - requested model id stored in durable replay state.
- * @returns blocks, one final usage value, and exactly one terminal finish.
+ * @param identity - identifiers of the completed HTTP response.
+ * @returns blocks, then final usage and a finish chunk on completion. A refusal yields final usage before throwing `CONTENT_REFUSED`;
+ *   empty replies and malformed tool calls retain the provider's final input and output counts when both are available.
  */
-export async function* translate(events, model) {
+export async function* translate(events, model, identity) {
     const blocks = new Map();
-    const usage = { inputTokens: 0, outputTokens: 0 };
+    const reported = {};
     let started = false;
     let reason;
+    let refused;
     for await (const event of events) {
         if (event.type === 'message_start') {
             if (started)
                 return malformed('duplicate message_start');
-            updateUsage(usage, object(event.message).usage);
+            updateUsage(reported, object(event.message).usage);
             started = true;
             continue;
         }
@@ -144,34 +169,39 @@ export async function* translate(events, model) {
         }
         else if (event.type === 'message_delta') {
             const delta = object(event.delta);
-            if (delta.stop_reason != null)
+            if (delta.stop_reason === 'refusal')
+                refused = refusal(delta.stop_details);
+            else if (delta.stop_reason != null)
                 reason = stopReason(delta.stop_reason);
             if (event.usage !== undefined)
-                updateUsage(usage, event.usage);
+                updateUsage(reported, event.usage);
         }
         else {
+            const { inputTokens, outputTokens } = reported;
+            const usage = inputTokens === undefined || outputTokens === undefined ? undefined : {
+                ...reported, inputTokens, outputTokens,
+                totalTokens: inputTokens + outputTokens + (reported.cacheReadTokens ?? 0) + (reported.cacheWriteTokens ?? 0),
+            };
+            if (refused !== undefined) {
+                if (usage)
+                    yield { type: 'usage', usage };
+                throw refused;
+            }
             if (reason === undefined || [...blocks.values()].some(block => !block.closed))
                 return malformed('message_stop without settled blocks and stop reason');
+            // The provider settled this attempt even when the content cannot be used.
+            if (usage)
+                yield { type: 'usage', usage };
             if (blocks.size === 0 && reason.kind === 'stop')
                 throw new LlmError('DeepSeek Messages returned no content', 'EMPTY_RESPONSE');
             // Truncated tool JSON is retained in the stream, then pruned by the shared assembler.
             if (reason.kind !== 'max-tokens') {
                 for (const { content } of blocks.values()) {
-                    if (content.type !== 'tool-call')
-                        continue;
-                    let parsed;
-                    try {
-                        parsed = JSON.parse(content.arguments);
-                    }
-                    catch (_invalidProviderToolJson) {
-                        return malformed('tool input is invalid JSON');
-                    }
-                    object(parsed);
+                    if (content.type === 'tool-call')
+                        checkToolArguments(content);
                 }
             }
-            usage.totalTokens = usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
-            yield { type: 'usage', usage };
-            yield { type: 'finish', reason, replayState: replayState(model, [...blocks.values()].map(block => block.replay)) };
+            yield { type: 'finish', reason, replayState: replayState(model, [...blocks.values()].map(block => block.replay)), ...identity };
             return;
         }
     }

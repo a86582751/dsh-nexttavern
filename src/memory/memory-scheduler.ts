@@ -12,6 +12,7 @@ export interface MemorySchedulerOptions<S extends ScheduledSession, A extends Sc
   config: { autoNotes?: unknown; autoRetryBaseMs?: unknown; autoRetryMaxMs?: unknown }
   isRoleplaySession: (session: S) => boolean
   notesDue: (session: S) => boolean
+  pendingPublication?: (session: S) => Promise<void> | undefined
   notesBusy: ReadonlySet<string>
   busy: ReadonlySet<string>
   requestNotes: (session: S, agent: A, signal: AbortSignal) => Promise<N>
@@ -51,7 +52,17 @@ export function createMemoryScheduler<S extends ScheduledSession, A extends Sche
   async function organizeAutomatically(agent?: A | null, { checkpoint = false } = {}): Promise<N | null> {
     const session = agent?.session
     if (disposed || (!checkpoint && config.autoNotes === false) || !agent || !session || !isRoleplaySession(session)) return null
-    if (!checkpoint && !notesDue(session)) return null
+    if (!checkpoint) {
+      // A retry may wake during a manual edit. Maintenance stays idle, so
+      // there need not be another Agent status event to schedule this check.
+      const publication = options.pendingPublication?.(session)
+      if (publication) {
+        await publication
+        scheduleNotes(agent)
+        return null
+      }
+      if (!notesDue(session)) return null
+    }
     const state = notesState(session.id)
     state.agent = agent
     if (state.promise) {
@@ -93,7 +104,7 @@ export function createMemoryScheduler<S extends ScheduledSession, A extends Sche
   }
   function scheduleNotes(agent?: A | null): void {
     const session = agent?.session
-    if (!agent || !session || !isRoleplaySession(session) || disposed) return
+    if (disposed || !agent || !session || !isRoleplaySession(session)) return
     const state = notesState(session.id)
     state.agent = agent
     if (state.promise) { state.rerun = true; return }

@@ -1,6 +1,7 @@
 // Generated from runtime/alpha3/src/core/roleplay-session-actions.ts; edit the TypeScript source.
 import { randomInt } from 'node:crypto';
 import { keyOf, rollLogEntries, rollLogRecord } from './roleplay-data.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 import { lastSeq } from './roleplay-context.js';
 import { renderWorldbookEntry } from './roleplay-author-context.js';
 export function registerSessionTools({ ctx, T, simpleTool, sessionOf }) {
@@ -113,8 +114,8 @@ export function registerSessionCommands({ ctx, T, isRoleplaySession, startExport
             const prefix = `${session.id}__`;
             const q = (invocation.rawInput ?? '').trim().toLowerCase();
             const out = [];
-            for (const [k, v] of T.worldbook.entries()) {
-                if (!k.startsWith(prefix) || !v)
+            for (const [, v] of recordsAtPrefix(T.worldbook, prefix)) {
+                if (!v)
                     continue;
                 if (q && !`${v.id} ${v.name} ${(v.keywords ?? []).join(' ')}`.toLowerCase().includes(q))
                     continue;

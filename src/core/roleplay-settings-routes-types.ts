@@ -3,6 +3,7 @@ import type { HostSession, HostAgent } from './roleplay-task-host-types.js'
 import type { createRoleplayTaskHost } from './roleplay-task-host.js'
 import type { createRoleplayPreparation } from './roleplay-preparation.js'
 import type {RequestMaterialTextCapabilityV1} from 'dsh-nexttavern-native-llm'
+import type {TavernWorldbookBudgetStats} from './roleplay-tavern-content.js'
 
 export interface ReasoningInfo {
   efforts?: {id: string; name?: string; description?: string}[]
@@ -35,11 +36,13 @@ export interface SettingsRoutesDependencies {
       selectModelForSession(request:{sessionId:string;provider:string;model:string;reasoningEffort?:string}):PromiseLike<unknown>
     }
   }
-  T: {branch: {put(key: string, value: unknown): unknown | PromiseLike<unknown>}}
+  T: {branch: {get(key: string): unknown; put(key: string, value: unknown): unknown | PromiseLike<unknown>}}
   resolveRoleplaySession(id: string | null | undefined): Promise<HostSession | null | undefined>
+  worldbookBudgetStats?(session:HostSession):TavernWorldbookBudgetStats
   /** Core guards the captured Session while holding its existing Source lock. */
   mutateSource?<Result>(session: HostSession, work: () => Promise<Result>,signal?:AbortSignal): Promise<Result>
   modelPolicy: TaskHost['modelPolicy']
+  mvuAnalysis?:ReturnType<typeof import('./roleplay-mvu-analysis.js').createRoleplayMvuAnalysis>
   ensureBranch(session: HostSession): Promise<unknown>
   taskAgents: Map<string, HostAgent>
   characterCluster: TaskHost['characterCluster']

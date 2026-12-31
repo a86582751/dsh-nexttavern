@@ -21,7 +21,7 @@ export interface StatusControlFactsReadV1 {
   assertCurrent():void
 }
 export interface StatusControlFactsDependenciesV1 {
-  readonly table:Pick<StatusTable,'get'|'entries'>
+  readonly table:Pick<StatusTable,'get'|'entries'|'entriesPrefix'>
   readonly sessionForRowFacts:((id:string)=>StatusSession|null|undefined)|undefined
   /** Owner disposal/dependency identity only; never a Source/live scope check. */
   readonly assertOwnerAvailable:()=>void
@@ -188,14 +188,15 @@ function obligation(raw:unknown,sid:string):Data {
   return raw
 }
 export function createRoleplayStatusControlFactsV1(deps:StatusControlFactsDependenciesV1) {
-  const table=deps.table,get=table.get,entries=table.entries,lookup=deps.sessionForRowFacts,
+  const table=deps.table,get=table.get,entries=table.entries,entriesPrefix=table.entriesPrefix,lookup=deps.sessionForRowFacts,
     assertOwnerAvailable=deps.assertOwnerAvailable
   function readOwnedStatusControlFacts(session:StatusSession):StatusControlFactsReadV1 {
     if(!lookup)fail('STATUS_CONTROL_ACTUAL_READERS_REQUIRED')
     const sid=session.id
     const assertIdentity=()=>{
       assertOwnerAvailable()
-      if(deps.table!==table||table.get!==get||table.entries!==entries||deps.sessionForRowFacts!==lookup
+      if(deps.table!==table||table.get!==get||table.entries!==entries||table.entriesPrefix!==entriesPrefix
+        ||deps.sessionForRowFacts!==lookup
         ||deps.assertOwnerAvailable!==assertOwnerAvailable||lookup(sid)!==session||session.id!==sid||!id(sid)) {
         fail('STATUS_CONTROL_OWNER_CHANGED')
       }
@@ -203,11 +204,11 @@ export function createRoleplayStatusControlFactsV1(deps:StatusControlFactsDepend
     assertIdentity()
     function namespace():Map<string,{value:unknown;sha256:string}> {
       const rows=new Map<string,{value:unknown;sha256:string}>(),budget={bytes:0,nodes:0}
-      for(const [key,raw] of entries.call(table)) {
+      for(const [key,raw] of entriesPrefix?.call(table,sid+'__')??entries.call(table)) {
         if(typeof key!=='string'||!key.startsWith(sid+'__'))continue
         if(rows.size>=16_384||rows.has(key))fail('STATUS_CONTROL_NAMESPACE_LIMIT_OR_DUPLICATE')
         const value=strictData(raw,budget),actual=get.call(table,key)
-        if(!sameData(actual,value)||recordSha256(actual)!==recordSha256(value))fail('STATUS_CONTROL_NAMESPACE_CHANGED')
+        if(!sameData(actual,value))fail('STATUS_CONTROL_NAMESPACE_CHANGED')
         rows.set(key,{value,sha256:recordSha256(value)})
       }
       return rows
@@ -255,11 +256,20 @@ export function createRoleplayStatusControlFactsV1(deps:StatusControlFactsDepend
     }
     const assertCurrent=()=>{
       assertIdentity()
-      const current=namespace()
-      if(current.size!==rows.size||[...rows].some(([key,row])=>{
-        const actual=current.get(key)
-        return !actual||actual.sha256!==row.sha256||!sameData(actual.value,row.value)
-      }))fail('STATUS_CONTROL_NAMESPACE_CHANGED')
+      const seen=new Set<string>()
+      for(const [key,raw] of entriesPrefix?.call(table,sid+'__')??entries.call(table)) {
+        if(typeof key!=='string'||!key.startsWith(sid+'__'))continue
+        const expected=rows.get(key)
+        if(seen.has(key))fail('STATUS_CONTROL_NAMESPACE_LIMIT_OR_DUPLICATE')
+        seen.add(key)
+        // Preserve the original malformed-row and budget errors only on
+        // mismatch. Complete descriptor equality already covers the digest.
+        if(!expected||!sameData(raw,expected.value)||!sameData(get.call(table,key),expected.value)) {
+          namespace()
+          fail('STATUS_CONTROL_NAMESPACE_CHANGED')
+        }
+      }
+      if(seen.size!==rows.size)fail('STATUS_CONTROL_NAMESPACE_CHANGED')
       assertIdentity()
     }
     assertCurrent()

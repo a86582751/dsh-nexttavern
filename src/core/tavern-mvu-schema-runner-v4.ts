@@ -9,7 +9,7 @@ import {validateMvuExecutableProgramV4,deriveOwnedStateLoaderIdentityV4,schemaPh
   from './tavern-mvu-schema-program-v4.js'
 import type {MvuSchemaExecutionProgramV4} from './tavern-mvu-schema-program-v4.js'
 import type {MvuExecutableProgramV4} from './tavern-mvu-owned-state-types-v1.mjs'
-import {createSchemaMaterialBudgetV4,schemaMaterialBudgetDeltaV4} from './tavern-mvu-schema-data.js'
+import {createSchemaMaterialBudgetV4,schemaMaterialBudgetDeltaV4,schemaRecordSha256} from './tavern-mvu-schema-data.js'
 import type {SchemaMaterialEnvelopeV4,SchemaMaterialBudgetV4,SchemaMaterialBudgetDeltaV4} from './tavern-mvu-schema-data.js'
 import {MVU_SCHEMA_BOUNDS,MVU_SCHEMA_LIBRARY_PINS} from './tavern-mvu-schema-types.js'
 import {validateMvuScopeReadFrameV1} from './tavern-mvu-scope-read.js'
@@ -92,9 +92,12 @@ const cancelled=(cause?:RunnerFailure):RunnerFailure=>({kind:'cancelled',diagnos
   ...cause?.diagnostics.filter(item=>item.code!=='SCHEMA_CANCELLED')??[]]})
 const evaluationBytes=MVU_SCHEMA_BOUNDS.inputBytes+MVU_SCHEMA_BOUNDS.outputBytes+4096
 const phaseRecordBytes=MVU_SCHEMA_BOUNDS.inputBytes+MVU_SCHEMA_BOUNDS.outputBytes+4096
-// Recovery is one bounded historical operation, separate from each original
-// phase's VM/parent budgets and from the lifetime of a parked Story realm.
+// One deadline covers parsing, replay and the first live phase. A long
+// branch can contain hundreds of independent closure changes. Allow 100 ms
+// per historical record, at most 45 s extra, without renewing on each ACK.
+// Guest CPU, job, parent phase and cancellation budgets are independent.
 const coldReplayDeadlineMs=15000
+const coldHistoryAllowanceMs=(steps:number)=>Math.min(45000,steps*100)
 const evaluationBounds={nodes:MVU_SCHEMA_BOUNDS.evaluationNodes,depth:MVU_SCHEMA_BOUNDS.evaluationDepth}
 const hash=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
 const identifier=(value:unknown)=>typeof value==='string'&&value.length>0&&value.length<=256
@@ -102,7 +105,7 @@ function traceRecord(step:MvuSchemaTraceRequestedStepV4,ordinal:number,previous:
   output:MvuSchemaGuestOutputV4):MvuSchemaTraceEvaluationStepV4 {
   const body={ordinal,eventId:step.eventId,frame:step.frame,previousStepSha256:previous,output}
   return {ordinal,eventId:step.eventId,previousStepSha256:previous,output,
-    frameSha256:recordSha256(step.frame),stepSha256:recordSha256(body)}
+    frameSha256:schemaRecordSha256(step.frame),stepSha256:schemaRecordSha256(body)}
 }
 function exact(value:object,keys:readonly string[]):void {
   if(!same(Object.keys(value).sort(),[...keys].sort()))throw Error('SCHEMA_DATA_INVALID')
@@ -345,7 +348,7 @@ function requestedStepData(program:MvuExecutableProgramV4,step:MvuSchemaTraceReq
   traceFrameData(program,step.frame)
 }
 function traceInputData(program:MvuExecutableProgramV4,input:unknown,deadline?:number,ownedParts?:TracePartsV4,
-  budget?:SchemaMaterialBudgetV4):{input:MvuSchemaTraceInputV4;loadAnchorSha256:string;budget?:SchemaMaterialBudgetV4} {
+  budget?:SchemaMaterialBudgetV4):{input:MvuSchemaTraceInputV4;loadAnchorSha256:string;budget?:SchemaMaterialBudgetV4;deadline:number} {
   // History is a sequence of independently bounded phase records. It is not
   // one new guest input, and must not consume a single phase's DATA budget.
   const parts=ownedParts??splitSchemaEnvelopeV4(input,['loadFrame','prefix','requestedStep'],4096)
@@ -374,10 +377,12 @@ function traceInputData(program:MvuExecutableProgramV4,input:unknown,deadline?:n
     if(initial.scopeReadRef.sourceNativeCutSha256!==load.sourceNativeCutSha256)throw Error('SCHEMA_SCOPE_BINDING_MISMATCH')
   }
   const ids=new Set<string>()
-  const loadAnchorSha256=recordSha256({programSha256:program.programSha256,realmEpoch:value.realmEpoch,loadFrame:load})
+  const loadAnchorSha256=schemaRecordSha256({programSha256:program.programSha256,realmEpoch:value.realmEpoch,loadFrame:load})
   let previous=loadAnchorSha256
   const prefix:MvuSchemaTraceStepRecordV4[]=[]
-  for(const [index,raw] of schemaSequenceItemsV4(parts.fields.prefix).entries()) {
+  const history=schemaSequenceItemsV4(parts.fields.prefix)
+  if(deadline!==undefined)deadline+=coldHistoryAllowanceMs(history.length)
+  for(const [index,raw] of history.entries()) {
     if(deadline!==undefined&&performance.now()>=deadline)throw Error('SCHEMA_COLD_REPLAY_TIMEOUT')
     const row=splitSchemaEnvelopeV4(raw,['frame','output'],4096)
     const step={...row.header,frame:cloneFrame(row.fields.frame,MVU_SCHEMA_BOUNDS.inputBytes),
@@ -389,7 +394,7 @@ function traceInputData(program:MvuExecutableProgramV4,input:unknown,deadline?:n
     if(!references&&step.frame.input.encoding==='native-mvu-author-schema-phase-input-v4-scope-ref-v2')throw Error('SCHEMA_TRACE_INPUT_INVALID')
     step.output=validateSchemaGuestOutputForParsedProgramV4(step.output,program,step.frame.input)
     const {stepSha256,...body}=step
-    if(recordSha256(body)!==stepSha256)throw Error('SCHEMA_TRACE_PREFIX_INVALID')
+    if(schemaRecordSha256(body)!==stepSha256)throw Error('SCHEMA_TRACE_PREFIX_INVALID')
     previous=stepSha256
     prefix.push(step)
   }
@@ -398,7 +403,7 @@ function traceInputData(program:MvuExecutableProgramV4,input:unknown,deadline?:n
   if(!references&&value.requestedStep.frame.input.encoding==='native-mvu-author-schema-phase-input-v4-scope-ref-v2') {
     throw Error('SCHEMA_TRACE_INPUT_INVALID')
   }
-  return {input:value,loadAnchorSha256,budget}
+  return {input:value,loadAnchorSha256,budget,deadline:deadline??Infinity}
 }
 export function validateSchemaTraceInputV4(program:MvuExecutableProgramV4,input:unknown):MvuSchemaTraceInputV4 {
   return traceInputData(program,input).input
@@ -450,7 +455,7 @@ export function createMvuSchemaRunnerV4(deps:MvuSchemaRunnerDepsV4):MvuSchemaRun
     for(const library of libraries) {
       exact(library,['kind','packageName','version','bundleSha256','globalName','code'])
       const pin=MVU_SCHEMA_LIBRARY_PINS[library.kind]
-      if(!pin||library.packageName!==pin.packageName||library.version!==pin.version||library.globalName!==pin.globalName
+      if(!pin||library.kind==='mvu-196'||library.packageName!==pin.packageName||library.version!==pin.version||library.globalName!==pin.globalName
         ||schemaTextSha256(library.code)!==library.bundleSha256)throw Error('SCHEMA_LIBRARY_UNAVAILABLE')
       const {code:_code,...libraryIdentity}=library
       libraryIdentities.push(libraryIdentity)
@@ -594,12 +599,12 @@ export function createMvuSchemaRunnerV4(deps:MvuSchemaRunnerDepsV4):MvuSchemaRun
       if(disposed)return unavailable('SCHEMA_RUNNER_DISPOSED')
       // Every historical output was just checked in the actual realm. Reuse
       // those owned records rather than returning and reparsing all guest JSON.
-      const records=frozenInput.prefix.map(({frame,...record})=>({...record,frameSha256:recordSha256(frame)}))
+      const records=frozenInput.prefix.map(({frame,...record})=>({...record,frameSha256:schemaRecordSha256(frame)}))
       records.push(result.record)
       const body={schemaVersion:4 as const,encoding:'native-mvu-author-schema-trace-evaluation-v4' as const,
-        programSha256:frozenProgram.programSha256,runner:identity,input:frozenInput,inputSha256:recordSha256(frozenInput),records}
-      const evaluation={...body,evaluationSha256:recordSha256(body)}
-      if(performance.now()>=deadline)return unavailable('SCHEMA_COLD_REPLAY_TIMEOUT')
+        programSha256:frozenProgram.programSha256,runner:identity,input:frozenInput,inputSha256:schemaRecordSha256(frozenInput),records}
+      const evaluation={...body,evaluationSha256:schemaRecordSha256(body)}
+      if(performance.now()>=parsed.deadline)return unavailable('SCHEMA_COLD_REPLAY_TIMEOUT')
       return {kind:'evaluated-trace',evaluation}
     } catch(error) {return unavailable(safeCode(error instanceof Error?error.message:undefined,'SCHEMA_TRACE_OUTPUT_INVALID'))}
   }
@@ -717,7 +722,7 @@ export function createMvuSchemaRunnerV4(deps:MvuSchemaRunnerDepsV4):MvuSchemaRun
       return unavailable(safeCode(error instanceof Error?error.message:undefined,'SCHEMA_TRACE_INPUT_INVALID'))
     }
     return startLiveRun(program,{realmEpoch:parsed.input.realmEpoch,loadFrame:parsed.input.loadFrame,prefix:parsed.input.prefix,
-      requestedStep:parsed.input.requestedStep,loadAnchorSha256:parsed.loadAnchorSha256},signal,hot,deadline,closeAfterFirst,scopeBinding)
+      requestedStep:parsed.input.requestedStep,loadAnchorSha256:parsed.loadAnchorSha256},signal,hot,parsed.deadline,closeAfterFirst,scopeBinding)
   }
   async function openTrial(program:MvuExecutableProgramV4|null,input:MvuSchemaTrialInputV4,
     signal?:AbortSignal,scopeBinding?:ScopeBindingV2):Promise<MvuSchemaOpenTrialResultV4> {
@@ -1045,7 +1050,7 @@ export function createMvuSchemaRunnerV4(deps:MvuSchemaRunnerDepsV4):MvuSchemaRun
         const parts=splitSchemaEnvelopeV4(evaluation,['input','records'],4096)
         const parsed=traceInputData(program,parts.fields.input,deadline),input=parsed.input
         const records=schemaSequenceItemsV4(parts.fields.records).map(record=>{
-          if(performance.now()>=deadline)throw Error('SCHEMA_COLD_REPLAY_TIMEOUT')
+          if(performance.now()>=parsed.deadline)throw Error('SCHEMA_COLD_REPLAY_TIMEOUT')
           const row=splitSchemaEnvelopeV4(record,['output'],4096)
           return {...row.header,output:validateSchemaGuestOutputForParsedProgramV4(row.fields.output,program)}
         }) as MvuSchemaTraceEvaluationStepV4[]
@@ -1054,10 +1059,10 @@ export function createMvuSchemaRunnerV4(deps:MvuSchemaRunnerDepsV4):MvuSchemaRun
         const {evaluationSha256,...body}=stored
         if(stored.schemaVersion!==4||stored.encoding!=='native-mvu-author-schema-trace-evaluation-v4'
           ||stored.programSha256!==program.programSha256||!same(stored.runner,identity)
-          ||stored.inputSha256!==recordSha256(stored.input)||evaluationSha256!==recordSha256(body))return false
+          ||stored.inputSha256!==schemaRecordSha256(stored.input)||evaluationSha256!==schemaRecordSha256(body))return false
         const steps=[...input.prefix,input.requestedStep]
         if(!Array.isArray(stored.records)||stored.records.length!==steps.length)return false
-        let previous=recordSha256({programSha256:program.programSha256,realmEpoch:input.realmEpoch,loadFrame:input.loadFrame})
+        let previous=schemaRecordSha256({programSha256:program.programSha256,realmEpoch:input.realmEpoch,loadFrame:input.loadFrame})
         for(const [index,step] of steps.entries()) {
           const row=stored.records[index]!
           exact(row,['ordinal','eventId','previousStepSha256','output','frameSha256','stepSha256'])

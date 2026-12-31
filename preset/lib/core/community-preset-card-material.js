@@ -2,8 +2,50 @@
 /** Field ownership before rendering. Captured Source owns import/current-row
  * validity; this producer only partitions current author material for ST slots. */
 import { recordSha256, sha256 } from './roleplay-data.js';
-import { projectStructuredImport, sourceDescriptor, spanText } from './roleplay-import-record.js';
-import { renderCards, renderCoreContributionV1 } from './roleplay-author-contributions.js';
+import { readTavernProjection } from './roleplay-tavern-lore-source.js';
+import { sourceDescriptor, spanText } from './roleplay-import-record.js';
+import { importedStRuleSourceV1, renderCards, renderCoreContributionV1 } from './roleplay-author-contributions.js';
+/** Legacy top-level ST cards have no /data projection. A text import and an
+ * unrelated Native row can share the same outside-domain outcome. */
+export function legacyStRuleFieldsV1(key, row, active) {
+    if (!active || active.importId !== row.importId)
+        return;
+    const fields = ['narrative', 'reply'].filter(field => {
+        const source = importedStRuleSourceV1(row, field);
+        return source?.normalizedSourceSha256 === active.normalizedSha256
+            && (source.format === 'json-v1' || source.format === 'png-v1');
+    });
+    if (fields.length)
+        return { key, fields };
+}
+/** ST slots own only the imported character's system and post-history fields.
+ * Native rules and card styles with no corresponding slot remain independent. */
+export function partitionCommunityRuleSlots(captured, parts, slots) {
+    const inputs = [];
+    if (!captured || !slots || (!slots.main && !slots.jailbreak))
+        return { parts, inputs };
+    const legacy = 'fields' in captured;
+    if (!legacy && (!captured.residual.includeCardStyle || captured.decoded.format === 'json-nexttavern-v1'))
+        return { parts, inputs };
+    const key = legacy ? captured.key : captured.source.sessionId + '__spec';
+    const rules = legacy ? undefined : captured.source.current.rows.find(row => row.ref.table === 'rules' && row.ref.key === key)?.value;
+    const remaining = parts.filter(part => {
+        if ((part.kind !== 'narrative' && part.kind !== 'reply') || part.row?.key !== key)
+            return true;
+        if (legacy && !captured.fields.includes(part.kind))
+            return true;
+        const slot = part.kind === 'narrative' ? 'main' : 'jailbreak';
+        if (!slots[slot])
+            return true;
+        if (slots[slot] === 'override') {
+            const text = legacy ? part.originalText : projectCapturedStRuleTextV1(captured.record, captured.decoded.data, rules, part.kind);
+            if (text)
+                inputs.push({ pointer: '/native/current-author/' + part.kind, text, slot });
+        }
+        return false;
+    });
+    return { parts: remaining, inputs };
+}
 /** Restore physical ST bytes only while the actual imported author row is unchanged. */
 export function projectCapturedStRuleTextV1(record, data, row, rule) {
     const fields = { style: ['mes_example', 'rule-style'], narrative: ['system_prompt', 'rule-narrative'],
@@ -33,7 +75,7 @@ const offsets = (record, span) => ({ start: record.lineStarts[span.startLine - 1
 function sourceRegions(captured) {
     if (captured.decoded.format === 'json-nexttavern-v1')
         return [];
-    const projection = projectStructuredImport(captured.record, captured.decoded), regions = [];
+    const projection = readTavernProjection(captured.record, captured.decoded), regions = [];
     for (const field of ['description', 'personality', 'scenario']) {
         const raw = captured.decoded.data[field];
         if (raw === undefined || raw === null || raw === '')
@@ -144,7 +186,11 @@ function residualCore(part, content) {
     return { ...part, text, textSha256: sha256(text) };
 }
 export function produceCommunityPresetCardMaterialV1(input) {
-    const { captured } = input, { record, source, residual, contributions } = captured, regions = sourceRegions(captured);
+    const { captured } = input, { record, source, residual, contributions } = captured;
+    // A Native document has no implicit ST split between NPC text, personality
+    // and scenario. With no preset or saved mapping, leave those slots absent.
+    const standalone = input.standalone && !input.override && captured.decoded.format === 'json-nexttavern-v1';
+    const regions = standalone ? [] : sourceRegions(captured);
     const output = {
         charDescription: [], charPersonality: [], scenario: [], personaDescription: []
     };
@@ -163,6 +209,13 @@ export function produceCommunityPresetCardMaterialV1(input) {
             hasUserCard = true;
             output.personaDescription.push({ key: `community-persona-${sha256(part.identity).slice(0, 16)}`,
                 pointer: `/native/current-author/${escape(part.identity)}/persona`, text: part.text });
+            continue;
+        }
+        if (standalone) {
+            if (part.kind === 'card')
+                residualCards.push(part);
+            else
+                residualRules.push(part);
             continue;
         }
         if (part.kind === 'card') {

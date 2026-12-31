@@ -25,7 +25,9 @@ export function prepareProduct(options:PrepareProductOptions) {
   const map=JSON.parse(fs.readFileSync(path.join(repo,'tools/build-map.json'),'utf8')) as {compilerPlan:ProductAssemblyPlan}
   const plan=structuredClone(map.compilerPlan)
   plan.product.bundleTarget={platform:'android',arch:options.abi}
-  plan.product.bundlePlatforms=['android-'+options.abi]
+  // Keep the RC3 per-library platform contract: Android does not ship Windows-only companions.
+  plan.product.bundlePlatforms=Object.fromEntries(Object.entries(plan.product.bundlePlatforms??{})
+    .map(([name,targets])=>[name,targets.filter(target=>target==='android-'+options.abi)]))
   const metadata=JSON.parse(fs.readFileSync(path.join(repo,'package.json'),'utf8')) as {files:string[]}
   // The caller supplies an empty candidate, never an installed user profile.
   fs.mkdirSync(path.dirname(output),{recursive:true})

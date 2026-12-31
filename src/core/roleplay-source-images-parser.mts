@@ -52,8 +52,8 @@ function codeRanges(source:string):{common:Range[];markdown:Range[]} {
   }
   if(fence)ranges.push([fence.start,source.length])
   const outside=mask(source,ranges)
-  for(let index=0;index<outside.length;index++) {
-    if(outside[index]!=='`'||escaped(outside,index))continue
+  for(let index=outside.indexOf('`');index>=0;index=outside.indexOf('`',index+1)) {
+    if(escaped(outside,index))continue
     let end=index+1
     while(outside[end]==='`')end++
     const delimiter=outside.slice(index,end)
@@ -129,8 +129,8 @@ function markdownImages(source:string,position:string):ParsedSourceImagesV1 {
     }
     start=end
   }
-  for(let index=0;index<source.length;index++) {
-    if(source[index]!=='!'||source[index+1]!=='['||escaped(source,index))continue
+  for(let index=source.indexOf('![');index>=0;index=source.indexOf('![',index+1)) {
+    if(escaped(source,index))continue
     const alt=bracket(source,index+1)
     if(!alt)continue
     if(source[alt.end]==='(') {
@@ -280,9 +280,13 @@ export function sourceImageScriptLiteralsV1(source:string,position:string):Parse
 }
 
 export function sourceImageTextLiteralsV1(source:string,position:string):ParsedSourceImagesV1 {
+  const hasMarkdown=source.includes('!['),hasMarkup=source.includes('<')
+  // HTML tag and attribute names are literal (src also covers srcset).
+  // Even unrelated HTML can hide Markdown inside a code block or comment.
+  if(!hasMarkdown&&(!hasMarkup||!/src|script|style/i.test(source)))return empty()
   const result=empty(),markdownExcluded:Range[]=[],rawBodies:Range[]=[]
   const elements:DefaultTreeAdapterTypes.Element[]=[]
-  if(source.includes('<')) {
+  if(hasMarkup) {
     const fragment=parseFragment(source,{sourceCodeLocationInfo:true})
     const stack:DefaultTreeAdapterTypes.Node[]=[fragment]
     while(stack.length) {
@@ -292,13 +296,9 @@ export function sourceImageTextLiteralsV1(source:string,position:string):ParsedS
         markdownExcluded.push(range);rawBodies.push(range)
       }
       if(defaultTreeAdapter.isElementNode(node)) {
-        elements.push(node)
+        if(node.attrs.length||node.tagName==='script'||node.tagName==='style')elements.push(node)
         const location=node.sourceCodeLocation
-        if(['pre','code','textarea'].includes(node.tagName)&&location) {
-          markdownExcluded.push([location.startOffset,location.endOffset])
-          rawBodies.push([location.startTag?.endOffset??location.startOffset,location.endTag?.startOffset??location.endOffset])
-        }
-        if((node.tagName==='script'||node.tagName==='style')&&location) {
+        if(location&&['pre','code','textarea','script','style'].includes(node.tagName)) {
           markdownExcluded.push([location.startOffset,location.endOffset])
           rawBodies.push([location.startTag?.endOffset??location.startOffset,location.endTag?.startOffset??location.endOffset])
         }
@@ -307,6 +307,7 @@ export function sourceImageTextLiteralsV1(source:string,position:string):ParsedS
       if('childNodes'in node)for(let index=node.childNodes.length-1;index>=0;index--)stack.push(node.childNodes[index]!)
     }
   }
+  if(!hasMarkdown&&!elements.length)return result
   // Markdown delimiters inside raw script/style bodies belong to those
   // grammars. Keep their original strings for the dedicated static parsers.
   const code=codeRanges(mask(source,rawBodies))
@@ -336,7 +337,10 @@ export function sourceImageTextLiteralsV1(source:string,position:string):ParsedS
       result.literals.push(...nested.literals);result.diagnostics.push(...nested.diagnostics)
     }
   }
-  const markdown=markdownImages(mask(source,[...code.markdown,...markdownExcluded]),position)
-  result.literals.push(...markdown.literals);result.diagnostics.push(...markdown.diagnostics)
+  if(hasMarkdown) {
+    const markdown=markdownImages(mask(source,[...code.markdown,...markdownExcluded]),position)
+    result.literals.push(...markdown.literals)
+    result.diagnostics.push(...markdown.diagnostics)
+  }
   return result
 }

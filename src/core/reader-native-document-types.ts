@@ -113,6 +113,9 @@ export interface ReaderNativeDocumentFrameControllerV1 {
   readonly started:Promise<void>
   readonly disposed:Promise<void>
   readonly lifecycle:ReaderNativeFrameLifecycleV1
+  readonly awaitingReceipt:boolean
+  readonly pendingGeneration?:Promise<void>
+  revokeSource():void
   publishSnapshot(snapshot:ReaderRegexDocumentSnapshotV1):void
   render(value:ReaderRegexDocumentRenderV1):void
   waitForReceiptObservation():Promise<ReaderNativeReceiptObservationV1>

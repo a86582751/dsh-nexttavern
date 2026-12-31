@@ -22,7 +22,16 @@ export interface EmbeddingProvider {
   inputProfile?:'worldbook-entry-v1'
 }
 export interface VectorSource {
-  id: string; sessionId: string; seq: number; role: string; text: string; hash: string
+  id: string; sessionId: string; seq: number; role: string; text: string; hash?: string
+}
+/** IPC only. A plan identifies content, never grants access or proves that
+ * a vector was saved. The caller supplies the selected rows on every read. */
+export type StoryChunks = readonly (readonly [offset: number, key: string])[]
+export type VectorReadRow = Pick<VectorSource,'id'|'role'|'text'> | {id: string; chunks: StoryChunks}
+export interface StoryReadReply<T> {
+  result: T
+  /** One item per newly supplied text. A tokenizer may not have a plan yet. */
+  learned: (StoryChunks | null)[]
 }
 export interface EmbeddingCall {
   schemaVersion: 1; id: string; ownerSessionId: string | null; workspaceId: string; provider: string; model: string
@@ -36,11 +45,24 @@ export interface LocalModel {
   documentPrefix?: string; dtype?: 'q8' | 'fp32'; runtime?: 'transformers' | 'onnx'; onnxFile?: string; x64QuantPrecision?: boolean
   estimatedMiB: number; languages: string; description: string; files: {name: string; sha256: string; bytes: number}[]
 }
+/** One-way controls are ordered with requests on the same IPC channel. */
+export type WorkerControl =
+  | {cancelId: number}
+  | {sourceCheckId: number; allowed: boolean}
+  | {withdrawStory: string; workspace: string}
+  | {storyHolds: string[]} // '*' for all stories, a conversation workspace hash or a provider id
 export interface WorkerRequest {
   action: string; workspace?: string; provider?: EmbeddingProvider; sources?: VectorSource[]; query?: string
+  storyRows?: VectorReadRow[]
+  /** A story index must reconcile its selected sources before dispatch. */
+  storyIndex?: true
+  /** Return computed chunk addresses only when the owner still has live rows. */
+  learnChunks?: boolean
   sessionId?: string; modelId?: string; enabled?: boolean; limit?: number; generation?: string
   groupBySource?: boolean
   includeProgress?: boolean
+  /** First load reconciles the whole branch. Edits remove only displaced rows. */
+  replaceStoryRows?: 'all' | readonly string[]
   guardOwner?: string
   expectedFingerprint?: string
   legacyWorkspace?: string
@@ -50,4 +72,5 @@ export interface WorkerRequest {
   worldbookSources?:readonly WorldbookVectorSourceV1[]
   callId?:string
   threshold?:number
+  archive?:{sessionIds:readonly string[];bookIds:readonly string[];storyWorkspace?:string}
 }

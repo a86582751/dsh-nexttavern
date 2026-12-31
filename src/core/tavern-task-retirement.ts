@@ -6,7 +6,7 @@ import type {AdaptationProgress} from './card-adaptation-context.js'
 import { taskValidationFailure, taskFailureDetails, FAILURE_LABELS } from './tavern-task-support.js';
 import type { TaskContextSession, TaskEvent, TaskBlock, TaskMessage, InlineContextJob } from './tavern-task-context.js';
 import type {createTaskHistoryClassification} from './tavern-task-context.js'
-import {createRetirementHistory} from './tavern-task-retirement-history.js'
+import {createRetirementHistory,isInlinePhase,isStoryRead} from './tavern-task-retirement-history.js'
 import type {RetirementHistoryOptions,RetirementTurn,RetirementHistoryAccess} from './tavern-task-retirement-history.js'
 interface TurnGroup {
     turn?: number;
@@ -18,6 +18,31 @@ export const taskContextRecord = (value: unknown): Record<string,
      unknown> | undefined => value !== null
     && typeof value === 'object' ? value as Record<string,
      unknown> : undefined;
+
+// The live guard and the recorded result classifier share the after-story
+// actions. A repair hands work to the background and cannot be treated as a read.
+export function maintenanceSettingAccess(value:unknown) {
+    const action=String(value);
+    if (action === 'repair') return 'may-write';
+    if (action === 'list' || action === 'read' || action === 'jobs') return 'read';
+}
+
+/** The same recorded calls determine which completed phases can retire and
+ * whether a retry can refer to the visible input. Only reads qualify for both. */
+export function maintenanceCallAccess(block: TaskBlock) {
+    if (block.name === 'rp_task_read') return 'read';
+    if (block.name === 'rp_task_submit' || block.name === 'run_code') return 'may-write';
+    if (block.name !== 'rp_setting') return;
+    try {
+        const args = taskContextRecord(typeof block.arguments === 'string' ? JSON.parse(block.arguments) : block.arguments);
+        return maintenanceSettingAccess(args?.action);
+    } catch { return; }
+}
+
+export function taskToolResultFailed(message:TaskMessage|undefined) {
+    return message?.isError || message?.content?.some(block=>block.type==='tool-result'&&block.isError);
+}
+
 /** Only a completed, exact begin/result pair from the active structured import may
  * classify earlier prose in that turn as management rather than an opening. */
 export function provenImportPreludeAssistants(session: TaskContextSession, activeImport: {
@@ -97,8 +122,8 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
 }) {
     const readHistory:RetirementHistoryAccess=createClassification
         ?createRetirementHistory({createClassification,...projections?{projections}:{}}):()=>undefined
-    /** Keep one successful receipt per projection kind. Empty owned user nodes
-     * retain replay anchors before the next step opens, without wire messages. */
+    /** The most recent read still explains its story. Settled maintenance
+     * is already represented by accepted state and notes, including on replay. */
     function retireSuccessfulReceipts(session: TaskContextSession, form: string) {
         const native=readHistory(session),lookup=native?.lookup??new Map(sessionEvents(session).map(event => [event.seq, event]));
         const successful = (native?native.selected(form as 'maintenance-receipt'|'read-evidence-receipt')
@@ -116,11 +141,11 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
             return Array.isArray(event!.sourceEventSeqs) && event!.sourceEventSeqs.length > 0
                 && event!.sourceEventSeqs.every((seq: number) => {
                     const result = lookup.get(seq);
-                    return !!result && (result.type !== 'tool/result' || !result.data?.message?.isError
-                        && !(result.data?.message?.content ?? []).some(block => block.type === 'tool-result' && block.isError));
+                    return !!result && (result.type !== 'tool/result' || !taskToolResultFailed(result.data?.message));
                 });
         });
-        for (const seq of successful.slice(0, -1)) {
+        const expired = form === 'maintenance-receipt' ? successful : successful.slice(0, -1);
+        for (const seq of expired) {
             session.append!('user/message', {
                 id: randomUUID(),
                 role: 'user',
@@ -131,17 +156,9 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                 content: []
             }, {surfaceOp: {op: 'replace', startSeq: seq, endSeq: seq}, sourceEventSeqs: [seq]});
         }
-        return Math.max(0, successful.length - 1);
+        return expired.length;
     }
 
-    function allowedMaintenanceCall(block: TaskBlock) {
-        if (['rp_task_read', 'rp_task_submit', 'run_code'].includes(block.name ?? '')) return true;
-        if (block.name !== 'rp_setting') return false;
-        try {
-            const args = taskContextRecord(typeof block.arguments === 'string' ? JSON.parse(block.arguments) : block.arguments);
-            return ['list', 'read', 'repair', 'jobs'].includes(String(args?.action));
-        } catch { return false; }
-    }
     function completedImportSpan(nodes: number[], lookup: Pick<ReadonlyMap<number,TaskEvent>,'get'>) {
         const callsOf = (e: TaskEvent | undefined) => e?.type === 'assistant/message' ? (e.data?.message?.content
             ?? []).filter(b => b.type === 'tool-call') : [];
@@ -349,7 +366,8 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
     /** Program-selected prompt retention. Terminal task attempts become receipts;
      * durable source data, validation results and every raw event stay recoverable. */
     function retireSettledInlineContexts(session: TaskContextSession, currentTurn: number,
-        jobs: readonly InlineContextJob[]|((id:string)=>InlineContextJob|undefined)) {
+        jobs: readonly InlineContextJob[]|((id:string,ownerId:string)=>InlineContextJob|undefined),
+        inheritedOwnerForSeq?: (seq:number)=>string|undefined) {
         if (!session.append)
             return 0;
         const native=readHistory(session),events=native?undefined:sessionEvents(session),
@@ -368,50 +386,68 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                 turn = undefined;
             }
         }
-        const internal = native?.internal??internalTaskSeqs(session), visible = native?[]:[...(session.surface?.nodes ?? [])],
-            groups: number[][] = native?.inlineGroups(currentTurn)??[];
+        const internal = native?.internal??internalTaskSeqs(session), phases=native?.selected('phase')??[];
         const rawResults = new Map<string, number[]>(),visibleResults=native?.visibleResults??rawResults;
-        let group: number[] = [];
-        const flush = () => {
-            if (group.length)
-                groups.push(group);
-            group = [];
-        };
-        for (const seq of visible) {
-            const e = lookup.get(seq)!, source = e.type === 'user/message' ? e.data?.source : undefined, owner = owners.get(seq);
-            const callId = e.type === 'tool/result' ? e.data?.message?.source?.callId : undefined;
+        const following=native?undefined:new Map<number,number>();
+        let previous:number|undefined;
+        if(following)for(const seq of session.surface?.nodes??[]) {
+            const event=lookup.get(seq)!;
+            if(previous!==undefined)following.set(previous,seq);
+            previous=seq;
+            if(isInlinePhase(event))phases.push(seq);
+            const callId = event.type === 'tool/result' ? event.data?.message?.source?.callId : undefined;
             if (typeof callId === 'string') {
                 const results = rawResults.get(callId);
                 if (results) results.push(seq);
                 else rawResults.set(callId, [seq]);
             }
-            if (owner === undefined || owner >= currentTurn || !ended.has(owner)
-                || group.length && owners.get(group[0]!) !== owner) {
-                flush();
-                if (owner === undefined || owner >= currentTurn || !ended.has(owner))
-                    continue;
-            }
-            if (e.type === 'user/message') {
-                if (source?.kind === 'roleplay-tasks' && source.form === 'phase'
-                    && ['after-story', 'prepare', 'management'].includes(source.stage ?? '')) {
-                    flush();
-                    group.push(seq);
-                    continue;
-                }
-                flush();
-                continue;
-            }
-            if (group.length && ((e.type === 'assistant/message' && internal.has(seq)) || e.type === 'tool/result'))
-                group.push(seq);
-            else
-                flush();
         }
-        flush();
+        const next=(seq:number)=>native?native.next(seq):following!.get(seq);
         const jobById = typeof jobs==='function'?undefined:new Map(jobs.map(j => [j.id, j])),
             readJob=typeof jobs==='function'?jobs:(id:string)=>jobById!.get(id),
             terminal = new Set(['completed', 'failed', 'cancelled', 'stale']);
         let retired = 0;
-        for (const selected of groups) {
+        for(const start of phases) {
+            const owner=owners.get(start);
+            if(owner===undefined||owner>=currentTurn||!ended.has(owner))continue;
+            const instruction=lookup.get(start)?.data,phase=instruction?.source
+            // Only the leading phase can be a user node in an inline span.
+            // A plain management instruction (including public rc.2) lasts
+            // one turn. Keep the player's exchange and every workflow wake.
+            let tasks:unknown
+            try {
+                const text=(instruction?.content as readonly TaskBlock[] | undefined ?? [])
+                    .filter(block=>block.type==='text').map(block=>block.text??'').join('\n')
+                tasks=inlineTaskEnvelope(text)
+            } catch {continue}
+            if (tasks===null) {
+                if (phase?.stage!=='management'||phase.jobId||phase.jobKind||phase.instructionHash)continue
+                session.append('user/message', {
+                    id: randomUUID(), role: 'user', content: [],
+                    source: {kind: 'roleplay-tasks', form: 'maintenance-receipt', schemaVersion: 1,
+                        sessionId: session.id, sourceTurn: owner, sourcePhaseSeq: start},
+                }, {surfaceOp: {op: 'replace', startSeq: start, endSeq: start}, sourceEventSeqs: [start]})
+                retired++
+                continue
+            }
+            // A new tool step can publish host metadata between the dispatch
+            // and the response. Keep it on the surface, outside replaced spans.
+            const spans:number[][]=[[start]];
+            let tail:number[]|undefined=spans[0];
+            for(let seq=next(start);seq!==undefined&&owners.get(seq)===owner;seq=next(seq)) {
+                const event=lookup.get(seq)!;
+                const source=event.data?.source;
+                if(event.type==='developer/message'&&event.data?.message?.source?.kind==='tool-registry'
+                    || event.type==='user/message'&&(source?.kind==='skill-catalog'&&source.form==='catalog'
+                        ||source?.kind==='runtime-context'&&source.form==='snapshot')) {
+                    tail=undefined;
+                    continue;
+                }
+                if(event.type!=='tool/result'&&(event.type!=='assistant/message'||!internal.has(seq)))break;
+                if(!tail)spans.push(tail=[]);
+                tail.push(seq);
+            }
+            const selected=spans.length===1?spans[0]!:spans.flat();
             const attempts = new Map<string, {
                 id: string;
                 generation: string;
@@ -425,6 +461,13 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                 const e = lookup.get(seq)!;
                 if (e.type === 'user/message') {
                     const source = e.data?.source;
+                    // A fork can inherit the work but omit the next turn's retirement receipt.
+                    // Only a closed Story in the seed can supply a successful ancestor attempt.
+                    const inherited = seq < (session.inheritedEventCount ?? 0);
+                    if (inherited && (source?.stage !== 'after-story' || !native?.group(seq)?.completed)) {
+                        valid = false;
+                        break;
+                    }
                     if (source?.storySeq !== undefined) {
                         const story = lookup.get(Number(source.storySeq));
                         if (!story || !Number.isSafeInteger(source.storySeq) || source.turn !== owners.get(seq)
@@ -436,24 +479,15 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                             break;
                         }
                     }
-                    const text = (e.data?.content as readonly TaskBlock[] | undefined ?? []).filter(b => b.type === 'text').map(b => b.text ?? '').join('\n');
-                    let tasks: unknown;
-                    try {
-                        tasks = inlineTaskEnvelope(text);
-                    }
-                    catch {
-                        valid = false;
-                        break;
-                    }
-                    if (tasks === null)
-                        continue;
-                    if (!Array.isArray(tasks) || !tasks.length) {
+                    const ownerId = inherited ? inheritedOwnerForSeq?.(seq) : session.id;
+                    if (!ownerId || !Array.isArray(tasks) || !tasks.length) {
                         valid = false;
                         break;
                     }
                     for (const raw of tasks) {
-                        const task = taskContextRecord(raw), job = typeof task?.id === 'string' ? readJob(task.id) : undefined;
-                        if (!task || !job || job.sessionId !== session.id || job.execution !== 'inline'
+                        const task = taskContextRecord(raw);
+                        const job: InlineContextJob|undefined = typeof task?.id === 'string' ? readJob(task.id,ownerId) : undefined;
+                        if (!task || !job || job.sessionId !== ownerId || job.execution !== 'inline'
                             || !['status', 'decision', 'memory', 'schema-maintenance'].includes(job.kind)
                             || job.kind !== task.kind
                             || typeof task.generation !== 'string'
@@ -465,9 +499,9 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                             break;
                         }
                         const same = job.generation === task.generation;
-                        // Explicit retry changes generation. The old attempt is retired even
-                        // while the new one runs; the new attempt's context is preserved.
-                        if (same && !terminal.has(job.status)) {
+                        // A local retry supersedes its prior attempt. A later retry on
+                        // another branch cannot establish how this inherited attempt ended.
+                        if (inherited ? !same || job.status !== 'completed' : same && !terminal.has(job.status)) {
                             valid = false;
                             break;
                         }
@@ -500,7 +534,7 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                     for (const b of e.data?.message?.content ?? [])
                         if (b.type === 'tool-call') {
                             if (typeof b.id !== 'string' || calls.has(b.id)
-                                || !allowedMaintenanceCall(b)) {
+                                || !maintenanceCallAccess(b)) {
                                 valid = false;
                                 break;
                             }
@@ -525,22 +559,32 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
             const selectedSet = new Set(selected);
             if ([...calls].some(callId => [...(visibleResults.get(callId)??[])].some(seq => !selectedSet.has(seq))))
                 continue;
-            const details = [...attempts.values()],
-                 recover = details.filter(a => a.state === 'failed'),
-                 stale = details.some(a => a.state === 'stale'),
-                 sourceTurn = owners.get(selected[0]!)!;
-            const text = `先前维护尝试已结束或被新尝试替代，完整参数、输出与错误记录保留在历史 seq ${selected[0]}–${selected.at(-1)}。成功结果采用最新状态及笔记；失败、取消或过期不是剧情事实。任务概况：${JSON.stringify(details.slice(0,
-                 8).map(({ id,
-                 kind,
-                 state,
-                 failure }) => ({
-                id,
-                kind,
-                state,
-                ...(failure ? {
-                    failure
-                } : {})
-            })))}${details.length > 8 ? `；其余 ${details.length - 8} 项见酒馆管理日志。` : ''}${recover.length ? '尚未解决的失败可在酒馆管理日志中重试；需要完整来源时用 rp_task_read(id)，不要依据旧尝试继续提交。' : ''}${stale ? '过期任务须由酒馆管理按当前来源重新发起，不能重交旧快照；详情可用 rp_task_read(id) 查阅。' : ''}`;
+            const details = [...attempts.values()], sourceTurn = owners.get(selected[0]!)!;
+            // Preserve generations and source evidence on the same replacement.
+            // Do not add a transient success summary to the next story prefix.
+            const completed = details.every(attempt => attempt.state === 'completed');
+            const content: TaskBlock[] = [];
+            if (!completed) {
+                const hasFailures = details.some(a => a.state === 'failed'),
+                    stale = details.some(a => a.state === 'stale');
+                const summary = details.slice(0, 8).map(({id,kind,state,failure}) => ({
+                    id, kind, state, ...(failure ? {failure} : {})
+                }));
+                const text = `先前维护尝试已结束或被新尝试替代，完整参数、输出与错误记录保留在历史 seq ${selected[0]}–${selected.at(-1)}。成功结果采用最新状态及笔记；失败、取消或过期不是剧情事实。任务概况：${JSON.stringify(summary)}`
+                    + (details.length > 8 ? `；其余 ${details.length - 8} 项见酒馆管理日志。` : '')
+                    + (hasFailures ? '失败后请按原操作的提示恢复，只有提供重试入口时才可直接重试。需要完整来源时用 rp_task_read(id)，不要依据旧尝试继续提交。' : '')
+                    + (stale ? '过期任务须由酒馆管理按当前来源重新发起，不能重交旧快照；详情可用 rp_task_read(id) 查阅。' : '');
+                content.push({type:'text', text});
+            }
+            // Retire complete response spans first. A write failure leaves
+            // the task input in place so the owner can finish on recovery.
+            for(let index=spans.length-1;index>0;index--) {
+                const span=spans[index]!;
+                session.append('user/message',{id:randomUUID(), role:'user',content:[],
+                    source:{kind:'roleplay-tasks',form:'maintenance-receipt',schemaVersion:1,
+                        sessionId:session.id,sourceTurn,sourcePhaseSeq:start}
+                },{surfaceOp:{op:'replace',startSeq:span[0]!,endSeq:span.at(-1)!},sourceEventSeqs:span});
+            }
             session.append('user/message', {
                 id: randomUUID(),
                 role: 'user',
@@ -550,15 +594,14 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                     schemaVersion: 1,
                     sessionId: session.id,
                     sourceTurn,
+                    ...(completed ? {sourcePhaseSeq:start} : {}),
                     attempts: details,
                     sourceSha256: taskHash(selected.map(seq => lookup.get(seq)))
                 },
-                content: [{
-                        type: 'text', text
-                    }]
+                content
             }, {
                 surfaceOp: {
-                    op: 'replace', startSeq: selected[0]!, endSeq: selected.at(-1)!
+                    op: 'replace', startSeq: start, endSeq: spans[0]!.at(-1)!
                 },
                 sourceEventSeqs: selected
             });
@@ -567,7 +610,7 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
         return retired + retireSuccessfulReceipts(session, 'maintenance-receipt');
     }
     /** Read evidence survives the request that needs it. At a later player turn,
-     * retire pure read groups only after a committed body and completed turn. */
+     * the final story or a diagnostic answer supplies the earlier read boundary. */
     function retireUsedStoryReads(session: TaskContextSession, currentTurn: number) {
         if (!session.append)
             return 0;
@@ -601,44 +644,43 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                 turn = undefined;
             }
         }
-        const allowed = new Set(['rp_history', 'rp_worldbook_list', 'rp_worldbook_search']), internal = native?.internal??internalTaskSeqs(session);
-        let retired = 0;
-        for (let i = 0; i < nodes.length; i++) {
-            const e = lookup.get(nodes[i]!)!, owner = owners.get(e.seq), body = owner === undefined ? undefined : bodies.get(owner);
-            if (e.type !== 'assistant/message' || owner === undefined || owner >= currentTurn || !completed.has(owner)
-                || body === undefined
-                || body <= e.seq
-                || internal.has(body))
-                continue;
-            const blocks = (e.data?.message?.content ?? []).filter(b => b.type !== 'reasoning' && !(b.type === 'text' && !String(b.text ?? '').trim()));
-            if (!blocks.length || blocks.some(b => b.type !== 'tool-call' || !b.id || !allowed.has(b.name ?? '')))
-                continue;
-            const calls = new Set(blocks.map(b => b.id!));
-            if (calls.size !== blocks.length)
-                continue;
-            const selected = [e.seq], pending = new Set(calls);
+        const internal=native?.internal??internalTaskSeqs(session)
+        let retired=0
+        function retireReads(seqs:readonly number[],purpose:'story'|'diagnosis') {
+          const diagnosis=purpose==='diagnosis'
+          for(const seq of seqs) {
+            const e=lookup.get(seq)!,owner=owners.get(seq)
+            if(e.type!=='assistant/message'||owner===undefined||owner>=currentTurn||!completed.has(owner))continue
+            const body=diagnosis?native?.group(seq)?.managementReply:bodies.get(owner)
+            if(body===undefined||body<=seq)continue
+            if(diagnosis ? !native?.visible(body) : internal.has(body))continue
+            const blocks=(e.data?.message?.content??[]).filter(b=>b.type!=='reasoning'
+                &&!(b.type==='text'&&!String(b.text??'').trim()))
+            // Native classifies whole groups on selection. Non-Native fixtures
+            // expose only raw story rows, so they still need the tool filter.
+            if(!blocks.length||blocks.some(b=>b.type!=='tool-call'||!b.id||!native&&!isStoryRead(b)))continue
+            const selected=[seq],pending=new Set(blocks.map(b=>b.id!)),failedCalls:string[]=[]
+            if(pending.size!==blocks.length)continue
             let following=next(e.seq);
             while(following!==undefined&&pending.size) {
                 const result = lookup.get(following)!, id = result.data?.message?.source?.callId;
                 if (result.type !== 'tool/result' || owners.get(result.seq) !== owner || result.seq >= body || !id
                     || !pending.has(id))
                     break;
-                pending.delete(id);
-                selected.push(result.seq);
-                following=next(following);
+                if(taskToolResultFailed(result.data?.message))failedCalls.push(id)
+                pending.delete(id)
+                selected.push(result.seq)
+                following=next(following)
             }
-            if (pending.size)
-                continue;
-            const start = selected[0]!, end = selected.at(-1)!, tools = [...new Set(blocks.map(b => b.name!))];
-            const failedCalls = selected.slice(1).flatMap(seq => {
-                const message = lookup.get(seq)!.data?.message;
-                return message?.isError || (message?.content ?? []).some(block => block.type === 'tool-result' && block.isError)
-                    ? [String(message?.source?.callId)] : [];
-            });
-            session.append('user/message', {
+            if(pending.size||diagnosis&&failedCalls.length)continue
+            const start=seq,end=selected.at(-1)!,tools=diagnosis?[]:[...new Set(blocks.map(b=>b.name!))]
+            session.append!('user/message', {
                 id: randomUUID(),
                 role: 'user',
-                source: {
+                source: diagnosis ? {
+                    kind: 'roleplay-context', form: 'retired', schemaVersion: 1, retiredForm: 'diagnosis-read',
+                    retiredAtTurn: currentTurn, branchId: session.id, sourceSeq: start,
+                } : {
                     kind: 'roleplay-tasks',
                     form: 'read-evidence-receipt',
                     schemaVersion: 1,
@@ -649,7 +691,9 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                     ...(failedCalls.length ? {failedCalls} : {}),
                     sourceSha256: taskHash(selected.map(seq => lookup.get(seq)))
                 },
-                content: [
+                // The question and answer remain useful. Native omits the
+                // retired context entirely, unlike a blank read receipt.
+                content: diagnosis ? [] : [
                     {
                         type: 'text',
                         text: `先前 ${tools.join(' / ')} 读取已完成本轮使用；原始调用与结果保留于历史 seq ${start}–${end}。需要旧事实或世界知识时重新按当前世界线查阅，读取记录本身不是已发生剧情；失败结果不作事实依据。${failedCalls.length ? `读取失败调用：${failedCalls.slice(0, 8).join(' / ')}${failedCalls.length > 8 ? '；其余见原始历史' : ''}。需要该证据时按当前世界线重新调用原工具。` : ''}`
@@ -662,11 +706,15 @@ export function createTaskRetirement({ internalTaskSeqs, inlineTaskEnvelope,proj
                 sourceEventSeqs: selected
             });
             retired += selected.length;
+          }
         }
+        retireReads(nodes,'story')
+        if(native)retireReads(native.selected('diagnosis-read'),'diagnosis')
         return retired + retireSuccessfulReceipts(session, 'read-evidence-receipt');
     }
     return {
         retireCompletedTaskContexts, retireSettledInlineContexts, retireUsedStoryReads,
+        workflows:(session:TaskContextSession)=>readHistory(session)?.workflows,
         internal:(session:TaskContextSession)=>readHistory(session)?.internal??internalTaskSeqs(session),
         retireDeliveredDraft:(session:TaskContextSession,turn:number)=>retireDeliveredDraft(session,turn,readHistory),
         retireCoarseResearchReads:(session:TaskContextSession,owner:string)=>retireCoarseResearchReads(session,owner,readHistory),

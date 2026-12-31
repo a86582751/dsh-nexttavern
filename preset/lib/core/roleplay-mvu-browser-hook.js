@@ -3,10 +3,14 @@
  * owners. The producer retains its Source lease, payload and write authority. */
 import { recordSha256 } from './roleplay-data.js';
 import { freezeSchemaJournalData, isAuthorHostJournalReadyV5, isSchemaBrowserFacts, schemaEpochAuthorIdentity, schemaJournalHostFrontierSha256, schemaJournalServerTailSha256, sealSchemaJournalRecord } from './roleplay-mvu-schema-journal.js';
+/** Openings and already published v1 Story facts use the original wire shape. */
+export function mvuBrowserHookFactV1({ journal, frontier }) {
+    return Object.freeze({ schemaVersion: 1, request: journal.dispatch.request, result: journal.completion.result, journal, frontier });
+}
 function fail(code) { throw Error(code); }
 export async function executeRoleplayMvuBrowserHook(request, deps) {
     deps.check();
-    const { session, signal } = deps, prepared = await deps.prepareHook(request, signal);
+    const { session, signal } = deps, prepared = await deps.prepareHook(request, signal, deps.nativeProgramSha256);
     if (!prepared)
         return;
     let dispatch, dispatchRef, dispatchMarker;
@@ -72,7 +76,7 @@ export async function executeRoleplayMvuBrowserHook(request, deps) {
             if (!pair || !isSchemaBrowserFacts(pair) || pair.dispatch.recordSha256 !== dispatch.recordSha256
                 || pair.completion.recordSha256 !== completion.recordSha256)
                 fail('SCHEMA_BROWSER_COMPLETION_UNPROVEN');
-            return freezeSchemaJournalData({ schemaVersion: 1, request, result: pair.completion.result, journal: pair,
+            return freezeSchemaJournalData({ schemaVersion: 2, journal: pair,
                 frontier: { nativeCut: pair.completionMarker.seq + 1, tailSha256: schemaJournalServerTailSha256(ready),
                     frontierSha256: schemaJournalHostFrontierSha256(ready) } });
         });

@@ -40,7 +40,12 @@ export interface ProtectedPackageInput {
  * so a stale or different inventory cannot be paired with a verified tree: any
  * other record falls back to verifying here, inside the same writer lock.
  */
-export interface VerifiedProtectedSource {source: string; generation: string}
+export interface VerifiedProtectedSource {
+  source: string
+  generation: string
+  /** Root leaf bytes admitted by this round, keyed by their verified digest. */
+  sharedBytes?: ReadonlyMap<string, Buffer>
+}
 export interface ProtectedPackageRecord {
   name: string
   version: string
@@ -70,40 +75,61 @@ interface ProtectedReceipt {
   clientClaims: string[]
 }
 
-/**
- * The profile patch layer's own vocabulary for the claim, kept as the single
- * place that spells it: a person reading the layer later has to be able to see
- * which rows this installer owns, and a manager scanning the layer has to
- * recognise the ids.
- */
+// The released installer used this exact header. It identifies the rows the
+// product owns among the user's patch entries, including older id-only rows.
+const clientClaimHeader = [
+  '# NextTavern owns the Loader rows of its client-only packages: its own bundle',
+  '# layer mounts each browser half together with its host half, so a manager that',
+  '# mounts installed client-only packages by itself (dshmarket\'s client-only',
+  '# shim) has to skip a name claimed here. These rows are inert labels for that',
+  '# claim: `disabled` keeps them out of every composition, and the ids are what',
+  '# such a manager scans for. Removing them brings the second Loader source back',
+  '# and breaks this profile the next time the product itself is switched off.',
+  '- insert:',
+]
+
 function clientClaimBlock(names: readonly string[]): string {
-  const comment = [
-    '# NextTavern owns the Loader rows of its client-only packages: its own bundle',
-    '# layer mounts each browser half together with its host half, so a manager that',
-    '# mounts installed client-only packages by itself (dshmarket\'s client-only',
-    '# shim) has to skip a name claimed here. These rows are inert labels for that',
-    '# claim: `disabled` keeps them out of every composition, and the ids are what',
-    '# such a manager scans for. Removing them brings the second Loader source back',
-    '# and breaks this profile the next time the product itself is switched off.',
-  ].join('\n')
-  return `${comment}\n- insert:\n` + names.map(name => `    - id: ${name}\n      disabled: true\n`).join('')
+  return clientClaimHeader.join('\n') + '\n'
+    + names.map(name => `    - id: ${name}\n      name: ${name}\n      disabled: true\n`).join('')
 }
 
 /**
- * Whether one patch layer names `id` anywhere: the same line-wise read a
- * manager performs before it decides that a name is not its own to mount. An
- * exact id or package name is enough, so a person may rewrite the claim by
- * hand into any shape their loader accepts. Deliberately not a YAML parse:
- * the read-only path runs on whatever the profile happens to hold.
+ * Match the IDs and names the market sees. The released installer appended
+ * only missing rows, sometimes in separate blocks. Add the required name
+ * only to its own unchanged rows. A hand-written id override stays intact.
  */
-function patchLayerMentions(text: string, id: string): boolean {
-  const rowId = id.replace(/^@/, '').replace(/[^a-z0-9-]/gi, '-').toLowerCase()
-  for (const line of text.split(/\r?\n/)) {
-    const declared = /^\s*-?\s*id:\s*['"]?([A-Za-z0-9._/@-]+)/.exec(line)?.[1]
-    if (declared === id || declared === rowId) return true
-    if (/^\s*name:\s*['"]?([^'"\s]+)/.exec(line)?.[1] === id) return true
+function clientClaimEdits(text: string, names: readonly string[]) {
+  const ids = new Set<string>()
+  const modules = new Set<string>()
+  const lines = text.split('\n')
+  let inClaimBlock = false
+  let upgraded = false
+  for (const [i, line] of lines.entries()) {
+    // Only a top-level insert with the installer's marker owns these rows.
+    // A user edit to one row does not change who owns the remaining rows.
+    if (line.startsWith('-')) {
+      const start = i + 1 - clientClaimHeader.length
+      inClaimBlock = line.trimEnd() === '- insert:'
+        && clientClaimHeader.every((part, j) => lines[start + j]?.trimEnd() === part)
+    }
+    const id = /^\s*-?\s*id:\s*['"]?([A-Za-z0-9._/@-]+)/.exec(line)?.[1]
+    if (!id) {
+      const name = /^\s*name:\s*['"]?([^'"\s]+)/.exec(line)?.[1]
+      if (name) modules.add(name)
+      continue
+    }
+    ids.add(id)
+    if (!inClaimBlock || !names.includes(id)) continue
+    const cr = line.endsWith('\r') ? '\r' : ''
+    if (line !== `    - id: ${id}${cr}` || lines[i + 1] !== '      disabled: true' + cr) continue
+    if (lines[i + 2]?.startsWith('      ')) continue
+    lines[i] = line + `\n      name: ${id}${cr}`
+    upgraded = true
   }
-  return false
+  const missing = names.filter(name => !modules.has(name) && !ids.has(name)
+    && !ids.has(name.replace(/^@/, '').replace(/[^a-z0-9-]/gi, '-').toLowerCase()))
+  const refusal = missing.length ? clientClaimRefusal(text) : null
+  return {missing, text: upgraded ? lines.join('\n') : text, refusal}
 }
 
 /**
@@ -135,27 +161,20 @@ function clientClaimBytes(text: string, names: readonly string[]): Buffer {
   return Buffer.from((body === '' || body.endsWith('\n') ? body : `${body}\n`) + clientClaimBlock(names))
 }
 
-/**
- * The claim rows this profile's patch layer still has to take, and the write
- * that would add them.
- *
- * The layer is append-only for this installer: a name already named there is
- * left exactly as the person wrote it, and nothing this product ever wrote is
- * edited or removed. `update` is null both when every name is already claimed
- * and when the layer cannot take an appended block at all.
- */
+/** Append missing claims or upgrade the released block in the same profile transaction. */
 function planClientClaim(home: string, profile: string, names: readonly string[]) {
   const relative = `profiles/${profile}/${patchLayerName}`
   const file = contained(home, relative)
   const current = fs.existsSync(file) ? fs.readFileSync(file) : null
   const text = current?.toString('utf8') ?? ''
-  const missing = names.filter(name => !patchLayerMentions(text, name))
-  if (!missing.length) return {missing, update: null, detail: undefined as string | undefined}
-  const refusal = clientClaimRefusal(text)
-  if (refusal !== null) return {missing, update: null, detail: refusal}
-  return {missing, update: {path: relative, before: current === null ? null : digest(current),
-    bytes: clientClaimBytes(text, missing)}, detail: undefined as string | undefined}
+  const edits = clientClaimEdits(text, names)
+  const append = edits.missing.length && !edits.refusal
+  const detail = edits.refusal ?? undefined
+  if (!append && edits.text === text) return {update: null, detail}
+  const bytes = append ? clientClaimBytes(edits.text, edits.missing) : Buffer.from(edits.text)
+  return {update: {path: relative, before: current === null ? null : digest(current), bytes}, detail}
 }
+
 interface ProfileManifest {
   dependencies?: Record<string, string>
   devDependencies?: Record<string, string>
@@ -164,17 +183,22 @@ interface ProfileManifest {
   [key: string]: unknown
 }
 
-function inventory(root: string, prefix = ''): string[] {
-  return fs.readdirSync(root).flatMap(name => {
-    const relative = prefix + name
-    // Android shared storage can report DT_LNK for pnpm hardlinked regular
-    // files. lstat owns the type decision for both ordinary files and links.
-    const entry = fs.lstatSync(path.join(root, name))
-    if (entry.isSymbolicLink()) throw Error('Protected package contains a link: ' + relative)
-    if (entry.isDirectory()) return inventory(path.join(root, name), relative + '/')
-    if (!entry.isFile()) throw Error('Protected package contains a special file: ' + relative)
-    return [relative]
-  }).sort()
+function inventory(root: string): string[] {
+  const paths: string[] = []
+  function visit(directory: string, prefix: string) {
+    for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
+      const relative = prefix + entry.name
+      // Android shared storage can label a regular pnpm hard link DT_LNK.
+      // Only that ambiguous result needs a separate, non-following stat.
+      const kind = entry.isSymbolicLink() ? fs.lstatSync(path.join(directory, entry.name)) : entry
+      if (kind.isFile()) paths.push(relative)
+      else if (kind.isDirectory()) visit(path.join(directory, entry.name), relative + '/')
+      else if (kind.isSymbolicLink()) throw Error('Protected package contains a link: ' + relative)
+      else throw Error('Protected package contains a special file: ' + relative)
+    }
+  }
+  visit(root, '')
+  return paths.sort()
 }
 
 function normalizedFiles(files: ProtectedFile[]): ProtectedFile[] {
@@ -209,7 +233,7 @@ const generationOf = (input: Pick<ProtectedPackageInput, 'name' | 'version'>, fi
   digest(JSON.stringify({name: input.name, version: input.version, files}))
 
 function recordFor(home: string, profile: string,
-  input: Pick<ProtectedPackageInput, 'name' | 'version' | 'files' | 'bundle'>, source?: string): ProtectedPackageRecord {
+  input: Pick<ProtectedPackageInput, 'name' | 'version' | 'files' | 'bundle'>, source?: string) {
   if (!/^dsh-nexttavern-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(input.name)) throw Error('Only independently named NextTavern child packages may be protected')
   if (typeof input.version !== 'string' || !input.version) throw Error('Protected package version is required')
   const files = normalizedFiles(input.files)
@@ -218,9 +242,10 @@ function recordFor(home: string, profile: string,
   const generation = generationOf(input, files)
   const directory = `maintenance/fixed-packages/${input.name}/${generation}`
   const reference = 'file:' + path.relative(path.join(home, 'profiles', profile), path.join(home, directory)).replaceAll('\\', '/')
-  return input.bundle === true
+  const record: ProtectedPackageRecord = input.bundle === true
     ? {name: input.name, version: input.version, files, directory, reference, bundle: true}
     : {name: input.name, version: input.version, files, directory, reference}
+  return {record, generation}
 }
 
 /**
@@ -271,17 +296,72 @@ function setProfileBundles(manifest: ProfileManifest, bundles: string[]): void {
   manifest.dsh = dsh
 }
 
-/** The same inventory gate protects a runtime bundle and its later durable copy. */
-export function verifyProtectedPackage(root: string, record: Pick<ProtectedPackageRecord, 'name' | 'version' | 'files'>): void {
-  normalizedFiles(record.files)
+type PackageIdentity = Pick<ProtectedPackageRecord, 'name' | 'version' | 'files'>
+interface MemberRead {file: ProtectedFile; root: string; name: string}
+function checkMember(member: MemberRead, bytes: Buffer) {
+  if (digest(bytes) !== member.file.sha256) throw Error('Protected package hash differs: ' + member.name + '/' + member.file.path)
+}
+
+/** Both readers admit exactly the same paths. Use the actual verified manifest
+ * for peer and activation checks, without opening it again by name. */
+function readPackageManifest(root: string, record: PackageIdentity, visit: (member: MemberRead) => void,
+  capture?: Map<string, Buffer>) {
+  const expected = normalizedFiles(record.files)
   const actual = inventory(root)
-  const expected = record.files.map(file => file.path).sort()
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) throw Error('Protected package file inventory differs: ' + record.name)
-  for (const file of record.files) {
-    if (digest(fs.readFileSync(contained(root, file.path))) !== file.sha256) throw Error('Protected package hash differs: ' + record.name + '/' + file.path)
+  if (actual.length !== expected.length || expected.some((file, i) => file.path !== actual[i])) {
+    throw Error('Protected package file inventory differs: ' + record.name)
   }
-  const metadata = JSON.parse(fs.readFileSync(contained(root, 'package.json'), 'utf8'))
+  let metadataBytes: Buffer | undefined
+  for (const file of expected) {
+    const member = {root, file, name: record.name}
+    if (file.path !== 'package.json') {
+      visit(member)
+      continue
+    }
+    metadataBytes = fs.readFileSync(path.join(root, file.path))
+    checkMember(member, metadataBytes)
+    capture?.set(file.sha256, metadataBytes)
+  }
+  if (!metadataBytes) throw Error('Protected inventory must include package.json')
+  const metadata = JSON.parse(metadataBytes.toString('utf8')) as {name: string; version: string}
   if (metadata.name !== record.name || metadata.version !== record.version) throw Error('Protected package identity differs from receipt')
+  return metadata
+}
+
+/** Transactions verify and capture the bytes synchronously under their writer lock. */
+export function verifyProtectedPackage(root: string, record: PackageIdentity, capture?: Map<string, Buffer>) {
+  return readPackageManifest(root, record, member => {
+    const bytes = fs.readFileSync(path.join(root, member.file.path))
+    checkMember(member, bytes)
+    capture?.set(member.file.sha256, bytes)
+  }, capture)
+}
+
+/** Loader inspection resolves metadata only. Do not return the bundle to its
+ * caller until all member reads have settled and every digest has matched. */
+export async function verifyProtectedActivation<T>(signal: AbortSignal,
+  inspect: (verify: (root: string, record: PackageIdentity) => {name: string; version: string}) => T): Promise<T> {
+  const members: MemberRead[] = []
+  const result = inspect((root, record) => readPackageManifest(root, record, member => members.push(member)))
+  let next = 0
+  async function readMembers() {
+    // No work survives a failed or cancelled activation. Drain the small
+    // window of already submitted reads without scheduling the remaining tree.
+    try {
+      while (next < members.length && !signal.aborted) {
+        const member = members[next++]!
+        const bytes = await fs.promises.readFile(path.join(member.root, member.file.path))
+        checkMember(member, bytes)
+      }
+    } catch (error) {
+      next = members.length
+      throw error
+    }
+  }
+  const reads = await Promise.allSettled(Array.from({length: Math.min(12, members.length)}, readMembers))
+  signal.throwIfAborted()
+  for (const read of reads) if (read.status === 'rejected') throw read.reason
+  return result
 }
 
 /**
@@ -332,9 +412,9 @@ export function readPreparedProfile(home: string, profile: string): PreparedProf
       || receipt.clientClaims.some(name => typeof name !== 'string')) return null
     const recorded = new Map<string, PreparedReference>()
     for (const item of receipt.packages) {
-      const record = recordFor(root, profile, item)
+      const {record, generation} = recordFor(root, profile, item)
       if (recorded.has(record.name)) return null
-      recorded.set(record.name, {...record, generation: generationOf(record, record.files)})
+      recorded.set(record.name, {...record, generation})
     }
     return {references: recorded, clientClaims: [...receipt.clientClaims]}
   } catch {
@@ -390,11 +470,8 @@ export function readDurableReferenceState(home: string, profile: string,
       if (clientClaims.length) {
         const layer = contained(root, `profiles/${profile}/${patchLayerName}`)
         const text = fs.existsSync(layer) ? fs.readFileSync(layer, 'utf8') : ''
-        // A layer that cannot take the block has nothing left for the round to
-        // do; every other layer still has to name every claimed row, because the
-        // next manager startup is what composes a second Loader source without.
-        if (clientClaimRefusal(text) === null
-          && clientClaims.some(name => !patchLayerMentions(text, name))) return false
+        const edits = clientClaimEdits(text, clientClaims)
+        if (edits.text !== text || (edits.missing.length && !edits.refusal)) return false
       }
       return true
     })
@@ -447,7 +524,7 @@ export function planProtectedPackages(options: {home: string; profile: string; p
   // A caller that admitted these exact generations against these exact trees
   // while holding the same writer lock has already paid for the read; asking
   // for it twice per preparation is what a product-sized bundle cannot afford.
-  const admitted = new Map((options.verifiedSources ?? []).map(entry => [entry.generation, entry.source]))
+  const admitted = new Map((options.verifiedSources ?? []).map(entry => [entry.generation, entry]))
   const manifestPath = `profiles/${profile}/package.json`
   const receiptPath = `profiles/${profile}/${receiptName}`
   const manifestBytes = fs.readFileSync(contained(home, manifestPath))
@@ -466,7 +543,7 @@ export function planProtectedPackages(options: {home: string; profile: string; p
     }
     const seen = new Set<string>()
     previous = prior.packages.map(item => {
-      const canonical = recordFor(home, profile, item)
+      const {record: canonical} = recordFor(home, profile, item)
       if (seen.has(item.name) || canonical.directory !== item.directory || canonical.reference !== item.reference) {
         throw Error('Invalid protected package ownership receipt')
       }
@@ -488,7 +565,7 @@ export function planProtectedPackages(options: {home: string; profile: string; p
   const unownedGenerations: ProtectedPackageRecord[] = []
   const emptyGenerations: string[] = []
   const next = options.packages.map(input => {
-    const record = recordFor(home, profile, input, input.source)
+    const {record, generation} = recordFor(home, profile, input, input.source)
     if (nextNames.has(record.name)) throw Error('Duplicate protected package: ' + record.name)
     nextNames.add(record.name)
     if (otherDependencies.some(map => Object.hasOwn(map, record.name))
@@ -496,7 +573,9 @@ export function planProtectedPackages(options: {home: string; profile: string; p
       throw Error('Existing profile dependency is not owned by this installer: ' + record.name)
     }
     const source = fs.realpathSync(input.source)
-    if (admitted.get(generationOf(record, record.files)) !== source) verifyProtectedPackage(source, record)
+    const verified = admitted.get(generation)
+    const sharedBytes = verified?.source === source ? verified.sharedBytes : undefined
+    if (verified?.source !== source) verifyProtectedPackage(source, record)
     // The matching profile reference and canonical receipt admit these bytes.
     // An earlier creating transaction can still roll back this shared directory;
     // its package metadata is the existence anchor, without reopening members.
@@ -513,10 +592,13 @@ export function planProtectedPackages(options: {home: string; profile: string; p
         // File-level rollback deliberately retains directories. An empty failed
         // generation can be retried; any nonempty unknown generation must verify.
         for (const file of record.files) {
-          const bytes = fs.readFileSync(contained(source, file.path))
-          // The input can change between audit and capture. Only the exact
-          // release bytes may enter the transactional write set.
-          if (digest(bytes) !== file.sha256) throw Error('Protected source changed during planning')
+          let bytes = sharedBytes?.get(file.sha256)
+          if (!bytes) {
+            // Reads from disk can race the audit. Captured shared bytes already
+            // belong to this locked transaction and need no second disk read.
+            bytes = fs.readFileSync(contained(source, file.path))
+            if (digest(bytes) !== file.sha256) throw Error('Protected source changed during planning')
+          }
           changes.push({path: record.directory + '/' + file.path, before: null, bytes})
         }
       }
@@ -537,9 +619,8 @@ export function planProtectedPackages(options: {home: string; profile: string; p
   if (JSON.stringify(merged) !== JSON.stringify(roster)) setProfileBundles(manifest, merged)
   // The product's own Loader rows for its client-only packages are part of the
   // profile's durable state, so the same round that pins the bytes also claims
-  // them in the profile's patch layer. Nothing here edits or removes what the
-  // layer already holds, and a layer that cannot take the block is reported
-  // instead of being rewritten.
+  // them in the profile's patch layer. Keep user overrides byte-for-byte and
+  // report a layer that cannot take an owned block.
   const clientClaims = options.packages.filter(input => input.client === true)
     .map(input => input.name).sort()
   const claim = clientClaims.length ? planClientClaim(home, profile, clientClaims) : null
@@ -575,11 +656,10 @@ export function planProtectedPackages(options: {home: string; profile: string; p
     }
   }
   const claimState: ClientClaimState = {names: clientClaims, state: 'none'}
-  if (claim?.update) claimState.state = 'declared'
-  else if (claim?.detail !== undefined) {
+  if (claim?.detail !== undefined) {
     claimState.state = 'refused'
     claimState.detail = claim.detail
-  } else if (claim) claimState.state = 'current'
+  } else if (claim) claimState.state = claim.update ? 'declared' : 'current'
   return {home, profile, changes, receipt, assertUnchanged, requiresRelink: true as const, clientClaims: claimState}
 }
 

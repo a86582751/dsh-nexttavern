@@ -4,9 +4,7 @@
 import { nativeInputSha256 } from 'dsh-nexttavern-native-agent-loop';
 import { recordSha256 } from './roleplay-data.js';
 import { captureRoleplayTavernMaterialHistoryV1, isTavernHistoryTextOnlyMaterialV1 } from './roleplay-tavern-material-history.js';
-import { validateTavernLoreCompilationV1, tavernLoreConsumerSourceV1 } from './tavern-lore-compiler.mjs';
-import { composeTavernLoreEvaluationV1, validateTavernLoreDerivedSnapshotV1, applyTavernLoreOrdinaryPreparationV1 } from './tavern-lore-derived.mjs';
-import { validateTavernLoreOrdinaryPreparationV1 } from './tavern-lore-ordinary-preparation.mjs';
+import { tavernLoreConsumerSourceV1 } from './tavern-lore-compiler.mjs';
 export const TAVERN_NATIVE_TIMED_PUBLICATION_POLICY_V1 = Object.freeze({ schemaVersion: 1,
     encoding: 'native-material-lore-timing-publication-policy-v1',
     publication: 'first-actual-required-Native-material-event-for-one-bound-Core-plan',
@@ -26,37 +24,72 @@ function freeze(value) {
     }
     return value;
 }
-const identity = (reference) => {
-    const source = tavernLoreConsumerSourceV1(reference);
-    return { sessionId: source.ownerSessionId, sourceRecordSessionId: source.sourceRecordSessionId, importId: source.importId,
-        rawSha256: source.rawSourceSha256, documentSha256: source.documentSha256,
-        bookPointer: source.bookPointer, bookSha256: source.bookValueSha256 };
-};
-/** Shared historical verification preserves the original owner/address and
- * producer algorithm. Inheritance maps only the already verified result. */
+const identity = (source) => ({
+    sessionId: source.ownerSessionId, sourceRecordSessionId: source.sourceRecordSessionId, importId: source.importId,
+    rawSha256: source.rawSourceSha256, documentSha256: source.documentSha256,
+    bookPointer: source.bookPointer, bookSha256: source.bookValueSha256
+});
+export function summarizeTavernPublishedSourceV1(source, currentIdentitySha256) {
+    const { encoding: _encoding, original, current, ...facts } = source, { primary, ...originalFacts } = original, { rows, ...currentFacts } = current;
+    return { ...facts, encoding: 'native-tavern-published-source-summary-v1', currentIdentitySha256,
+        original: { ...originalFacts, primary: primary.binding === 'proven-absence' ? primary : {
+                binding: primary.binding, bookPointer: primary.bookPointer, bookSha256: primary.bookSha256, entryCount: primary.entries.length
+            } },
+        current: { ...currentFacts, rowCount: rows.length } };
+}
+export function summarizeTavernPublishedLoreV1(input, plan, lookupEntry, overflowRequested) {
+    const { encoding: _encoding, compilation, ...data } = input, { ownerSessionId, sourceRecordSessionId, importId, rawSourceSha256, importRecordSha256, sourceSnapshotSha256, documentSha256, bookPointer, bookValueSha256 } = tavernLoreConsumerSourceV1(compilation.plan.source), boundBooks = compilation.plan.boundBooks?.flatMap(({ plan }) => plan.source.encoding === 'author-worldbook-source-reference-v1' ? [plan.source] : []), timedIds = new Set(plan.timedProposal.actions.flatMap(action => action.after ? [action.entryId] : [])), timedEntries = [...timedIds].flatMap(id => {
+        const entry = lookupEntry(id);
+        if (!entry)
+            return [];
+        const { entryId, sourcePointer, sourceKey, rawEntrySha256, upstreamUid, bookId, currentNativeMember } = entry;
+        return [{
+                entryId, sourcePointer, sourceKey, rawEntrySha256, upstreamUid,
+                ...bookId && currentNativeMember ? { bookId, currentNativeMember: { identity: currentNativeMember.identity } } : {}
+            }];
+    });
+    return { ...data, encoding: 'native-tavern-published-lore-input-v1',
+        compilation: { planSha256: compilation.plan.planSha256, sourceReferenceSha256: compilation.plan.sourceReferenceSha256,
+            source: { ownerSessionId, sourceRecordSessionId, importId, rawSourceSha256, importRecordSha256, sourceSnapshotSha256,
+                documentSha256, bookPointer, bookValueSha256 }, entryCount: compilation.plan.entries.length,
+            ...boundBooks ? { boundBooks } : {}, timedEntries },
+        ...overflowRequested ? { overflowRequested } : {} };
+}
+/** Read timing data from the original Native-bound Core publication. */
 export function readTavernTimedPublicationV1(publication, ownerSessionId) {
-    const { event, snapshot: snapshotRow, plan: planRow } = publication, snapshotPayload = snapshotRow.payload, planPayload = planRow.payload;
+    const { event, snapshot: { payload: snapshotPayload }, plan: { payload: planPayload } } = publication;
     if (event.type !== 'request/material')
         fail('INPUT_MATERIAL_TIMED_TAVERN_RECORD_UNAVAILABLE');
     if (!object(planPayload.promptPlan) || !object(snapshotPayload.tavernEvaluationInput))
         fail('INPUT_MATERIAL_TIMED_TAVERN_RECORD_UNAVAILABLE');
-    const input = snapshotPayload.tavernEvaluationInput, tavernPlan = planPayload.promptPlan.tavernEvaluationPlan;
-    if (!object(tavernPlan) || tavernPlan.schemaVersion !== 1 || tavernPlan.encoding !== 'owned-st-lore-evaluation-plan-v1'
-        || tavernPlan.authority !== 'consumer-data-only')
+    const input = snapshotPayload.tavernEvaluationInput, plan = planPayload.promptPlan.tavernEvaluationPlan;
+    if (!object(plan) || plan.schemaVersion !== 1 || plan.encoding !== 'owned-st-lore-evaluation-plan-v1'
+        || plan.authority !== 'consumer-data-only')
         fail('INPUT_MATERIAL_TIMED_TAVERN_RECORD_UNAVAILABLE');
-    // Material capture has bound this exact Core row to the Native event.
-    // Reuse its snapshot, including full history, while checking plan bindings.
-    const plan = tavernPlan, compilation = validateTavernLoreCompilationV1(input.compilation), snapshot = input.snapshot, base = composeTavernLoreEvaluationV1(compilation.plan, input.derivedSnapshot
-        ? validateTavernLoreDerivedSnapshotV1(input.derivedSnapshot) : undefined), ordinary = input.ordinaryPreparation ? validateTavernLoreOrdinaryPreparationV1(input.ordinaryPreparation, compilation.plan) : undefined, composition = ordinary ? applyTavernLoreOrdinaryPreparationV1(base, ordinary) : base, { planSha256, ...planBody } = plan;
-    if (input.schemaVersion !== 1 || input.encoding !== 'owned-st-lore-evaluator-input-v1'
-        || recordSha256(planBody) !== planSha256 || plan.sessionId !== ownerSessionId || plan.branchId !== ownerSessionId
-        || plan.snapshotSha256 !== snapshot.snapshotSha256 || plan.compilerPlanSha256 !== compilation.plan.planSha256
-        || plan.sourceReferenceSha256 !== compilation.plan.sourceReferenceSha256
-        || snapshot.sessionId !== ownerSessionId || snapshot.attemptId !== plan.attemptId
-        || snapshotRow.currency && planRow.currency && !same(snapshotRow.currency, planRow.currency)
-        || !same(plan.composition ?? null, composition.ref ?? null))
+    // Material history verifies both exact rows, their Native owner and their
+    // bindings. The evaluator published the compilation and actions together.
+    const snapshot = input.snapshot;
+    if (input.schemaVersion !== 1 || plan.sessionId !== ownerSessionId || plan.branchId !== ownerSessionId
+        || plan.snapshotSha256 !== snapshot.snapshotSha256
+        || snapshot.sessionId !== ownerSessionId || snapshot.attemptId !== plan.attemptId)
         fail('INPUT_MATERIAL_TIMED_PLAN_BINDING_INVALID');
-    return { publication, input, compilation, composition, snapshot, plan, sourceIdentity: identity(compilation.plan.source),
+    let source, entries;
+    if (input.encoding === 'native-tavern-published-lore-input-v1') {
+        const compilation = input.compilation;
+        if (plan.compilerPlanSha256 !== compilation.planSha256 || plan.sourceReferenceSha256 !== compilation.sourceReferenceSha256)
+            fail('INPUT_MATERIAL_TIMED_PLAN_BINDING_INVALID');
+        source = compilation.source;
+        entries = compilation.timedEntries;
+    }
+    else {
+        const compilation = input.compilation;
+        if (input.encoding !== 'owned-st-lore-evaluator-input-v1' || compilation?.kind !== 'compiled'
+            || plan.compilerPlanSha256 !== compilation.plan.planSha256 || plan.sourceReferenceSha256 !== compilation.plan.sourceReferenceSha256)
+            fail('INPUT_MATERIAL_TIMED_PLAN_BINDING_INVALID');
+        source = tavernLoreConsumerSourceV1(compilation.plan.source);
+        entries = compilation.plan.entries;
+    }
+    return { publication, source, entries, snapshot, plan, sourceIdentity: identity(source),
         planKey: `${publication.material.plan.key}:${publication.material.plan.sha256}`,
         attemptKey: `${ownerSessionId}:${plan.attemptId}:${publication.material.step}` };
 }

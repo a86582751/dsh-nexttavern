@@ -19,26 +19,40 @@ export function createReaderDocumentLayoutRealm(document:Document,initial:Reader
   writeHeight:(height:number)=>Promise<void>,authorSized=false) {
   const view=document.defaultView!,html=document.documentElement
   let config=initial,active=true,blocked=false,authorOwned=authorSized,busy=false,dirty=false
-  let task:number|undefined,epoch=0,body:HTMLElement|null=null,lastWidth=0,lastExtent=0
+  let finishFrame:(()=>void)|undefined,epoch=0,body:HTMLElement|null=null,lastWidth=0,lastExtent=0
   const original={transform:html.style.transform,origin:html.style.transformOrigin}
-  let transformed=false
+  let transformed=false,lastHeight=0
   function restore(){
     if(!transformed)return
     html.style.transform=original.transform;html.style.transformOrigin=original.origin;transformed=false
   }
-  function extent(){
+  function bodyHeight(){
     const node=document.body;if(!node)return 0
     const css=view.getComputedStyle(node)
-    return Math.ceil(node.getBoundingClientRect().height+parseFloat(css.marginTop||'0')+parseFloat(css.marginBottom||'0'))
+    return node.getBoundingClientRect().height+parseFloat(css.marginTop||'0')+parseFloat(css.marginBottom||'0')
   }
-  const nextFrame=()=>new Promise<void>(resolve=>view.requestAnimationFrame(()=>resolve()))
+  const extent=()=>Math.ceil(bodyHeight())
+  // Chromium may suspend paints for a child outside the Reader viewport.
+  // Measurement and its post-ACK wait are serial, so they share one wakeup.
+  function onFrame(resume:()=>void) {
+    const finish=()=>{
+      view.cancelAnimationFrame(frame)
+      view.clearTimeout(timer)
+      finishFrame=undefined
+      resume()
+    }
+    const frame=view.requestAnimationFrame(finish),timer=view.setTimeout(finish,100)
+    finishFrame=finish
+  }
+  // A late ACK after pause or disposal must not arm a new timer.
+  const nextFrame=()=>active&&!authorOwned?new Promise<void>(onFrame):undefined
   async function measure(){
-    task=undefined
     if(!active||authorOwned||busy)return
     const run=epoch,current=()=>active&&!authorOwned&&epoch===run
     busy=true;dirty=false
     try {
       restore()
+      let settledExtent:number|undefined
       if(config.mode==='fit') {
         await writeHeight(config.viewportHeight);await nextFrame()
         if(!current())return
@@ -49,26 +63,58 @@ export function createReaderDocumentLayoutRealm(document:Document,initial:Reader
         // Our own viewport's body RO never unlocks sticky feedback fallback.
         return
       }else {
-        const candidate=Math.max(1,extent())
-        if(Math.abs(candidate-view.innerHeight)>=1) {
+        const initialWidth=html.clientWidth
+        let candidate=Math.max(1,extent()),width=initialWidth,corrected=false
+        // Keep a settled scrollbar pair through unrelated DOM mutations.
+        if(view.innerHeight===lastHeight&&candidate===lastExtent&&width===lastWidth)return
+        while(Math.abs(candidate-view.innerHeight)>=1) {
           await writeHeight(candidate);await nextFrame()
           if(!current())return
-          if(Math.abs(extent()-candidate)>1){blocked=true;await writeHeight(config.viewportHeight);await nextFrame()}
+          const sample=bodyHeight(),measured=Math.max(1,Math.ceil(sample))
+          if(measured===candidate){settledExtent=measured;break}
+          if(html.clientWidth===width||Math.abs(measured-candidate)===1){
+            // Nested scrollbars can alternate widths even for 100vh + 1px.
+            // Observe one paint without writing. An unfolding body moves on
+            // its own. A viewport-dependent body moves only after our write.
+            // Apply one settled correction, even for a one-pixel difference.
+            await nextFrame()
+            if(!current())return
+            if(bodyHeight()!==sample){dirty=true;return}
+            if(!corrected){corrected=true;candidate=measured;continue}
+            blocked=true
+            await writeHeight(config.viewportHeight);await nextFrame()
+            break
+          }
+          // A scene width change or a disappearing scrollbar can rewrap prose.
+          // Correct once. If the scrollbar toggles back, keep the taller fit.
+          if(width!==initialWidth){
+            if(measured>candidate){
+              await writeHeight(measured);await nextFrame()
+              if(!current())return
+            }
+            // An outside resize during either correction needs its own pass.
+            if(html.clientWidth!==width&&html.clientWidth!==initialWidth){dirty=true;return}
+            break
+          }
+          candidate=measured; width=html.clientWidth
         }
       }
-      if(current()){lastExtent=extent();lastWidth=html.clientWidth}
+      if(current()&&!blocked){lastExtent=settledExtent??extent();lastWidth=html.clientWidth;lastHeight=view.innerHeight}
     }catch {if(current())authorOwned=true}
     finally {busy=false;if(dirty)schedule()}
   }
   function schedule(){
     if(!active||authorOwned)return
     if(busy){dirty=true;return}
-    if(task===undefined)task=view.requestAnimationFrame(()=>{void measure()})
+    if(!finishFrame)onFrame(measure)
   }
-  const bodyResize=new view.ResizeObserver(()=>{
+  // The ACK samples the applied viewport. A resize from that same write
+  // must not start another pass over a settled pair of scrollbar widths.
+  const resized=()=>{
     if(busy)return
-    if(html.clientWidth!==lastWidth||Math.abs(extent()-lastExtent)>1)schedule()
-  })
+    if(html.clientWidth!==lastWidth||view.innerHeight!==lastHeight||extent()!==lastExtent)schedule()
+  }
+  const bodyResize=new view.ResizeObserver(resized)
   function observeBody(){
     if(body===document.body)return
     if(body)bodyResize.unobserve(body)
@@ -84,24 +130,27 @@ export function createReaderDocumentLayoutRealm(document:Document,initial:Reader
   })
   mutation.observe(document,{childList:true,subtree:true,characterData:true,attributes:true,
     attributeFilter:['class','style','src','width','height']})
-  const loaded=()=>schedule()
-  document.addEventListener('load',loaded,true);view.addEventListener('resize',loaded)
+  // A late image or font can invalidate an ACK.
+  const loaded=()=>{epoch++;schedule()}
+  document.addEventListener('load',loaded,true);view.addEventListener('resize',resized)
   void document.fonts?.ready.then(()=>{if(active)schedule()})
   document.fonts?.addEventListener('loadingdone',loaded)
   observeBody();schedule()
   return {
     update(next:ReaderDocumentLayoutConfig,explicit=false){
       const previous=config;config=next;epoch++
+      if(explicit||previous.mode!==next.mode)lastHeight=0
       if(explicit){blocked=false;authorOwned=false}
       if(blocked&&!authorOwned&&previous.viewportHeight!==next.viewportHeight)
         void writeHeight(next.viewportHeight).catch(()=>{})
       schedule()
     },
-    pause(){authorOwned=true;epoch++;restore()},
+    pause(){authorOwned=true;epoch++;finishFrame?.();restore()},
     dispose(){
-      active=false;epoch++;if(task!==undefined)view.cancelAnimationFrame(task)
+      // Release a suspended measure only after revoking its right to write.
+      active=false;epoch++;finishFrame?.()
       mutation.disconnect();bodyResize.disconnect()
-      document.removeEventListener('load',loaded,true);view.removeEventListener('resize',loaded)
+      document.removeEventListener('load',loaded,true);view.removeEventListener('resize',resized)
       document.fonts?.removeEventListener('loadingdone',loaded);restore()
     },
   }

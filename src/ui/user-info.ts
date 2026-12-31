@@ -58,7 +58,7 @@ const skinOperationMessage = (data: SkinReply): string => {
   switch (data.result?.application) {
     case 'applied': return '皮肤设置已应用；如页面外观尚未更新，请刷新页面。'
     case 'restart-required': return '设置已保存，需要重启当前 profile 后生效。'
-    case 'overridden': return '设置已保存，但被更高优先级配置覆盖，当前皮肤状态未按本次选择改变。'
+    case 'overridden': return '设置已保存，皮肤尚未切换。请先重启当前宿主。如果仍未生效，请检查是否有更高优先级配置覆盖了此设置。'
     case 'cancelled': return '皮肤切换已取消。'
     case 'failed': return '皮肤切换失败：' + (data.result.error?.diagnostic ?? data.result.error?.code ?? '宿主未应用设置')
     default: return data.error ?? data.skin?.reason ?? '无法读取皮肤状态'

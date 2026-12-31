@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import { resolve, dirname, basename, relative } from 'node:path'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 const require = createRequire(new URL('../../build-tools/package.json', import.meta.url))
@@ -9,7 +9,11 @@ const { transform } = require('lightningcss') as typeof import('../../build-tool
 
 const [entry, outfile, requestedModuleId, flag, recipeId] = process.argv.slice(2)
 if (!entry || !outfile) throw new Error('usage: node build-client.mjs <entry> <outfile>')
-const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
+const builderFile = fileURLToPath(import.meta.url)
+const { writeBuildOutput } = builderFile.endsWith('.mts')
+  ? await import(new URL('../operations/build-typescript.mts', import.meta.url).href) as typeof import('../operations/build-typescript.mjs')
+  : await import('../operations/build-typescript.mjs')
+const packageRoot = resolve(dirname(builderFile), '../..')
 const publicMapping = resolve(packageRoot, 'tools/check-map.json')
 const root = existsSync(publicMapping) ? packageRoot : resolve(packageRoot, '../..')
 const mappingFile = existsSync(publicMapping) ? publicMapping : resolve(root, 'release/source-manifest.json')
@@ -59,6 +63,7 @@ const result = await build({
   external,
   nodePaths,
   jsx: 'automatic',
+  loader: {'.png': 'dataurl'},
   minifyWhitespace: recipe?.browser?.minifyWhitespace ?? false,
   plugins: [{
     name: 'owned-client-assets',
@@ -86,7 +91,16 @@ const result = await build({
         const stylesheet = relative(dirname(resolve(entry)), args.path).replaceAll('\\', '/')
         const modules = args.path.endsWith('.module.css')
         const css = transform({filename: stylesheet, code: readFileSync(args.path), minify: true,
-          cssModules: modules ? {pattern: '[hash]_[local]'} : false})
+          cssModules: modules ? {pattern: '[hash]_[local]'} : false, analyzeDependencies: true})
+        // Injected style tags resolve URLs against the page. Route local
+        // assets through esbuild so the browser recipe owns their bytes.
+        let styleText = JSON.stringify(css.code.toString())
+        for (const dep of css.dependencies ?? []) {
+          if (dep.type === 'url') {
+            const value = dep.url.startsWith('.') ? 'require(' + JSON.stringify(dep.url) + ')' : JSON.stringify(dep.url)
+            styleText = styleText.replaceAll(dep.placeholder, () => '" + ' + value + ' + "')
+          }
+        }
         const classes: Record<string, string> = {}
         // lightningcss exports come from a native hash map: sort names so
         // repeated builds produce identical bytes across processes.
@@ -102,7 +116,7 @@ const result = await build({
           if (![...document.querySelectorAll('style[data-plugin-css]')].some(tag => tag.dataset.pluginCss === key)) {
             const style = document.createElement('style');
             style.dataset.plugin = owner; style.dataset.pluginCss = key;
-            style.textContent = ${JSON.stringify(css.code.toString())}; document.head.appendChild(style);
+            style.textContent = ${styleText}; document.head.appendChild(style);
           }
           export default ${JSON.stringify(classes)};
         `}
@@ -137,6 +151,7 @@ if (recipe?.browser) {
     throw Error('Browser shared-module contract differs: ' + actual.join(', '))
   }
 }
-mkdirSync(dirname(resolve(outfile)), {recursive: true})
-writeFileSync(resolve(outfile), result.outputFiles![0]!.contents)
-writeFileSync(resolve(outfile) + '.meta.json', JSON.stringify(result.metafile, null, 2) + '\n')
+const output = resolve(outfile)
+mkdirSync(dirname(output), {recursive: true})
+writeBuildOutput(output, result.outputFiles![0]!.contents)
+writeBuildOutput(output + '.meta.json', JSON.stringify(result.metafile, null, 2) + '\n')

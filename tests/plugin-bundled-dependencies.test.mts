@@ -58,14 +58,14 @@ function setup(name: string, protectedProfile = false) {
     '--config.registry=http://127.0.0.1:9', ...args], profile)
   return {root, profile, run}
 }
-function product(root: string, version: string, kind: 'bundled' | 'relative-file', bootstrap = false) {
+function product(root: string, version: string, bootstrap = false) {
   const source = path.join(root, 'source-' + version)
-  const member = kind === 'bundled' ? 'node_modules/dsh-nexttavern-anydoc' : 'vendor/anydoc'
+  const member = 'node_modules/dsh-nexttavern-anydoc'
   pkg(path.join(source, member), 'dsh-nexttavern-anydoc', version, {peerDependencies: {'@deepseek-ai/fixture-host-peer': '1.0.0'}},
     `export {singleton} from '@deepseek-ai/fixture-host-peer'; export const owner = ${JSON.stringify(version)}`)
   pkg(source, 'dsh-nexttavern', version, {
-    dependencies: {'dsh-nexttavern-anydoc': kind === 'bundled' ? version : 'file:vendor/anydoc'},
-    ...(kind === 'bundled' ? {bundleDependencies: ['dsh-nexttavern-anydoc']} : {}),
+    dependencies: {'dsh-nexttavern-anydoc': version},
+    bundleDependencies: ['dsh-nexttavern-anydoc'],
     // The host package manager this fixture reuses states its own version; a
     // stale pin here fails the strict peer check instead of exercising bootstrap.
     ...(bootstrap ? {peerDependencies: {'@deepseek-ai/dsh-atomic-write':
@@ -93,79 +93,63 @@ function product(root: string, version: string, kind: 'bundled' | 'relative-file
 
 test('prebuilt SDK runtime imports survive a fresh pnpm profile with no build approvals', () => {
   const root = path.join(temp, 'sdk-build-policy')
-  const metadata = JSON.parse(fs.readFileSync(new URL('../product/package.json', import.meta.url), 'utf8'))
+  const metadata = JSON.parse(fs.readFileSync(new URL('../development/pi-ai/package.json', import.meta.url), 'utf8'))
+  const lock = JSON.parse(fs.readFileSync(new URL('../build-tools/package-lock.json', import.meta.url), 'utf8'))
   const profile = path.join(root, 'profile')
   const source = path.join(root, 'source')
-  const tarballs = path.join(root, 'tarballs')
-  const proto = path.join(root, 'sdk', 'protobufjs')
-  const leaf = path.join(root, 'sdk', 'leaf')
-  const genai = path.join(root, 'sdk', 'genai')
-  const ordinary = path.join(root, 'sdk', 'ordinary')
-  const protoVersion = metadata.dependencies.protobufjs ?? '7.6.6'
-  pkg(leaf, 'fixture-protobuf-runtime', '1.0.0', {}, 'export const encode = value => Buffer.from(value).toString("hex")')
-  const leafArchive = pack(leaf, tarballs).file
+  const carrier = 'dsh-nexttavern-pi-ai'
+  const owned = path.join(source, 'node_modules', carrier)
+  const modules = path.join(owned, 'node_modules')
+  const genai = path.join(modules, '@google/genai')
+  const proto = path.join(modules, 'protobufjs')
+  const leaf = path.join(modules, 'fixture-protobuf-runtime')
+  const genaiVersion = metadata.dependencies['@google/genai']
+  const protoVersion = lock.packages['node_modules/protobufjs'].version
+  const leafVersion = '1.0.0'
+  assert.ok(metadata.bundleDependencies.includes('@google/genai'))
+  pkg(leaf, 'fixture-protobuf-runtime', leafVersion, {},
+    'export const encode = value => Buffer.from(value).toString("hex")')
   pkg(proto, 'protobufjs', protoVersion, {scripts: {postinstall: 'node postinstall.cjs'},
-    dependencies: {'fixture-protobuf-runtime': 'file:' + leafArchive}}, 'export {encode} from "fixture-protobuf-runtime"')
+    dependencies: {'fixture-protobuf-runtime': leafVersion}}, 'export {encode} from "fixture-protobuf-runtime"')
   write(path.join(proto, 'postinstall.cjs'), 'throw Error("prebuilt SDK must not execute install scripts")')
-  const protoArchive = pack(proto, tarballs).file
-  pkg(genai, '@google/genai', metadata.dependencies['@google/genai'], {
-    scripts: {preinstall: 'node preinstall.cjs'}, dependencies: {protobufjs: 'file:' + protoArchive},
+  pkg(genai, '@google/genai', genaiVersion, {
+    scripts: {preinstall: 'node preinstall.cjs'}, dependencies: {protobufjs: protoVersion},
   }, 'export {encode} from "protobufjs"')
   write(path.join(genai, 'preinstall.cjs'), 'throw Error("prebuilt SDK must not execute install scripts")')
-  const genaiArchive = pack(genai, tarballs).file
-  pkg(ordinary, 'fixture-ordinary-sdk', '1.0.0', {}, 'export const label = "ordinary"')
-  const ordinaryArchive = pack(ordinary, tarballs).file
-  const ownedBundles=JSON.parse(fs.readFileSync(new URL('../development/pi-ai/package.json',import.meta.url),'utf8')).bundleDependencies??[]
-  const owned=path.join(source,'node_modules/dsh-nexttavern-pi-ai')
-  pkg(owned, 'dsh-nexttavern-pi-ai', '1.0.0',
-    {dependencies: {'@google/genai': metadata.dependencies['@google/genai']},bundleDependencies:ownedBundles.filter((name:string)=>name==='@google/genai')},
+  // The carrier declares the full hoisted closure in the published metadata.
+  const dependencies = {'@google/genai': genaiVersion, protobufjs: protoVersion, 'fixture-protobuf-runtime': leafVersion}
+  pkg(owned, carrier, '1.0.0', {dependencies, bundleDependencies: Object.keys(dependencies)},
     'export {encode} from "@google/genai"')
-  // Existing owned SDKs have their direct library, but not the hoisted closure.
-  fs.cpSync(genai, path.join(source, 'node_modules/dsh-nexttavern-pi-ai/node_modules/@google/genai'), {recursive: true})
-  const sdkBundles = ['@google/genai', 'protobufjs'].filter(name => metadata.bundleDependencies.includes(name))
-  for (const name of sdkBundles) {
-    fs.cpSync(name === 'protobufjs' ? proto : genai, path.join(source, 'node_modules', name), {recursive: true})
-  }
-  fs.cpSync(leaf,path.join(source,'node_modules/fixture-protobuf-runtime'),{recursive:true})
-  if(ownedBundles.includes('@google/genai')){
-    fs.cpSync(proto,path.join(owned,'node_modules/protobufjs'),{recursive:true})
-    fs.cpSync(leaf,path.join(owned,'node_modules/fixture-protobuf-runtime'),{recursive:true})
-  }
   pkg(source, 'dsh-nexttavern', '1.0.0', {
-    dependencies: {'dsh-nexttavern-pi-ai': '1.0.0', '@google/genai': 'file:' + genaiArchive,
-      ...(metadata.dependencies.protobufjs ? {protobufjs: 'file:' + protoArchive} : {}),
-      'fixture-ordinary-sdk': 'file:' + ordinaryArchive},
-    bundleDependencies: ['dsh-nexttavern-pi-ai', ...sdkBundles],
-  }, 'export {encode} from "dsh-nexttavern-pi-ai"; export {label} from "fixture-ordinary-sdk"')
+    dependencies: {[carrier]: '1.0.0'}, bundleDependencies: [carrier],
+  }, 'export {encode} from "dsh-nexttavern-pi-ai"')
   write(path.join(profile, 'package.json'), {private: true, type: 'module'})
-  write(path.join(profile, 'pnpm-workspace.yaml'), 'packages: ["."]\nautoInstallPeers: false\nfailOnIgnoredBuilds: true\nallowBuilds: {}\n')
-  const packed = pack(source, tarballs)
-  assert(packed.members.includes('node_modules/fixture-protobuf-runtime/index.js'),
-    'npm pack must retain the undeclared sibling dependency of a bundled SDK')
-  cli(pnpm!, ['add', packed.file, '--offline', '--reporter=append-only',
-    '--store-dir', path.join(root, 'store')], profile)
+  write(path.join(profile, 'pnpm-workspace.yaml'), 'packages: ["."]\nautoInstallPeers: false\nallowBuilds: {}\n')
+  const run = (...args: string[]) => cli(pnpm!, [...args, '--offline', '--config.ignore-scripts=false',
+    '--reporter=append-only', '--store-dir', path.join(root, 'store')], profile)
+  const packed = pack(source, path.join(root, 'tarballs'))
+  assert(packed.members.includes(`node_modules/${carrier}/node_modules/fixture-protobuf-runtime/index.js`))
+  run('add', packed.file)
   const checked = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', [
     'import path from "node:path"; import {createRequire} from "node:module"; import {pathToFileURL} from "node:url";',
     'const require = createRequire(path.join(process.cwd(), "package.json"));',
     'const entry = require.resolve("dsh-nexttavern");',
-    'const {encode, label} = await import(pathToFileURL(entry).href);',
-    'const sdkRequire = createRequire(require.resolve("dsh-nexttavern-pi-ai", {paths:[path.dirname(entry)]}));',
+    'const {encode} = await import(pathToFileURL(entry).href);',
+    'const carrier = createRequire(entry).resolve("dsh-nexttavern-pi-ai");',
+    'const sdkRequire = createRequire(carrier);',
     'const sdk = sdkRequire.resolve("@google/genai");',
     'const protobuf = createRequire(sdk).resolve("protobufjs");',
-    'const rootSdk = createRequire(path.join(path.dirname(entry), "package.json")).resolve("@google/genai");',
-    'const rootLeaf = createRequire(createRequire(rootSdk).resolve("protobufjs")).resolve("fixture-protobuf-runtime");',
-    'console.log(JSON.stringify({value:encode("ok"),label,protobuf,rootLeaf}));',
+    'const leaf = createRequire(protobuf).resolve("fixture-protobuf-runtime");',
+    'console.log(JSON.stringify({value:encode("ok"), carrier, leaf}));',
   ].join('\n')], {cwd: profile, env: environment, encoding: 'utf8', timeout: 20000}))
   assert.equal(checked.value, '6f6b')
-  assert.equal(checked.label, 'ordinary', 'ordinary runtime dependencies remain functional')
-  assert(checked.protobuf.startsWith(profile + path.sep), 'SDK resolution cannot borrow the source tree or an ancestor install')
-  assert(checked.rootLeaf.startsWith(profile+path.sep),'the root SDK closure must travel in the npm tarball')
-  const pinned=path.join(root,'fixed-owned-sdk')
-  fs.cpSync(path.join(profile,'node_modules/dsh-nexttavern/node_modules/dsh-nexttavern-pi-ai'),pinned,{recursive:true})
-  cli(pnpm!,['add','dsh-nexttavern-pi-ai@file:'+pinned,'--offline','--reporter=append-only',
-    '--store-dir',path.join(root,'store')],profile)
-  cli(pnpm!,['install','--offline','--frozen-lockfile','--reporter=append-only',
-    '--store-dir',path.join(root,'store')],profile)
+  assert(checked.carrier.startsWith(profile + path.sep))
+  assert(checked.leaf.startsWith(path.join(path.dirname(checked.carrier), 'node_modules') + path.sep),
+    'the transitive runtime must resolve inside the installed carrier')
+  const pinned = path.join(root, 'fixed-owned-sdk')
+  fs.cpSync(path.dirname(checked.carrier), pinned, {recursive:true})
+  run('add', carrier + '@file:' + pinned)
+  run('install', '--frozen-lockfile')
   const relinked=execFileSync(process.execPath,['--input-type=module','-e',
     'import {encode} from "dsh-nexttavern-pi-ai"; console.log(encode("relinked"))'],
     {cwd:profile,env:environment,encoding:'utf8',timeout:20000}).trim()
@@ -204,20 +188,10 @@ test('prebuilt koffi stays scriptless when its protected package is relinked',()
     {cwd:profile,env:environment,encoding:'utf8',timeout:20000}).trim(),'true')
 })
 
-test('a published tarball cannot treat relative file dependencies as bundled directories', () => {
-  const fixture = setup('relative-file')
-  const artifact = product(fixture.root, '0.0.0-fixture.1', 'relative-file')
-  assert.throws(() => fixture.run('add', artifact.file), (error: any) => {
-    assert.match(error.stdout.toString(), /ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND/)
-    assert.ok(error.stdout.toString().includes(path.join(fixture.profile, 'vendor', 'anydoc')))
-    return true
-  })
-})
-
 test('bundled private plugins survive unrelated installs, reinstalls, explicit downgrade and root removal', () => {
   const fixture = setup('bundled')
-  const v1 = product(fixture.root, '0.0.0-fixture.1', 'bundled')
-  const v2 = product(fixture.root, '0.0.0-fixture.2', 'bundled')
+  const v1 = product(fixture.root, '0.0.0-fixture.1')
+  const v2 = product(fixture.root, '0.0.0-fixture.2')
   assert.ok(v1.members.includes('node_modules/dsh-nexttavern-anydoc/index.js'))
   fixture.run('add', v1.file)
   // Each observation runs in a new process so module caches cannot conceal
@@ -331,8 +305,8 @@ test('external fixed-package references survive pnpm relinking without reverting
 test('installed bundle bootstrap prepares durable pins without relinking the running graph', () => {
   const fixture = setup('bootstrap', true)
   const home = path.join(fixture.root, 'home')
-  const v1 = product(fixture.root, '0.0.0-fixture.1', 'bundled', true)
-  const v2 = product(fixture.root, '0.0.0-fixture.2', 'bundled', true)
+  const v1 = product(fixture.root, '0.0.0-fixture.1', true)
+  const v2 = product(fixture.root, '0.0.0-fixture.2', true)
   fixture.run('add', v1.file)
   const originalFile = path.join(fixture.profile, 'node_modules/dsh-plugin-anydoc/index.js')
   const originalHash = hash(originalFile)

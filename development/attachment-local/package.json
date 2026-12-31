@@ -1,7 +1,7 @@
 {
   "name": "@deepseek-ai/dsh-attachment-local",
   "description": "NextTavern maintained attachment storage with an Android installer-owned durability boundary; not an upstream release",
-  "version": "0.2.2-rc.5",
+  "version": "0.4.0-rc.2",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/deepseek-ai/deepseek-harness.git",
@@ -29,15 +29,16 @@
   ],
   "license": "MIT",
   "peerDependencies": {
-    "@deepseek-ai/dsh-attachment": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-home-paths": "0.2.2-rc.5",
-    "@deepseek-ai/cordis": "~4.1.0"
+    "@deepseek-ai/dsh-attachment": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-home-paths": "0.4.0-rc.2",
+    "@deepseek-ai/cordis": "~4.3.0"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-lazy-require": "0.2.2-rc.5",
-    "@deepseek-ai/schemastery": "~3.19.0",
+    "@deepseek-ai/dsh-lazy-require": "0.4.0-rc.2",
+    "@deepseek-ai/schemastery": "~3.21.0",
     "sharp": "0.35.5",
-    "@deepseek-ai/node-addon-system": "0.1.2"
+    "@deepseek-ai/node-addon-system": "0.1.2",
+    "@deepseek-ai/dsh-brand": "0.4.0-rc.2"
   },
   "private": true
 }

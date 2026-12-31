@@ -37,7 +37,7 @@ export function readFrozenMvuEffectiveBookV1(branch:Pick<TavernLoreEditsDepsV1['
   const bookSha256=recordSha256(book??null),documentSha256=recordSha256(decoded.document)
   if(documentSha256!==cut.originalDocumentSha256)fail('SOURCE_IDENTITY_INVALID')
   const normalizer=record.schemaVersion===6?'nexttavern-fields-v1':record.schemaVersion===5?'tavern-fields-v2':'tavern-fields-v1'
-  const importRecordRef={table:'branch' as const,key:`${owner}__import-${record.importId}`,exists:true,sha256:recordSha256(record)}
+  const importRecordRef={table:'branch' as const,key:`${owner}__import-${record.importId}`,exists:true,sha256:input.importRecordSha256}
   const activePointerRef={table:'branch' as const,key:`${sessionId}__import-active`,exists:true,sha256:recordSha256(pointer)}
   const primary={value:book??null,entries:Object.entries(book?.entries??{}).map(([entryKey,value])=>({entryKey,
     value:value as Record<string,unknown>,ref:{entryPointer:'/data/character_book/entries/'+entryKey.replace(/~/g,'~0').replace(/\//g,'~1'),
@@ -87,7 +87,7 @@ export function createRoleplayTavernLoreEditsV1(deps:TavernLoreEditsDepsV1) {
       if(result.kind!=='captured-data')fail('SOURCE_UNAVAILABLE',result.kind)
       const source=result.source
       if(source.sessionId!==sid)fail('SOURCE_IDENTITY_INVALID')
-      identityOf(source)
+      identityOf(source,deps.source)
       if(!deps.source.current(source))fail('SOURCE_CHANGED')
       return result
     }catch(error){if(error instanceof LoreEditFailureV1)throw error;fail('SOURCE_UNAVAILABLE')}
@@ -353,7 +353,6 @@ export function createRoleplayTavernLoreEditsV1(deps:TavernLoreEditsDepsV1) {
         nextHeadRef:publication.headRef}
       checkpoint(source,journal,callerCurrent)
       const published=!existing?observePublication?.():undefined
-      if(event.schemaVersion===4)deps.authorMetadataChanging?.(source)
       if(!existing) {
         if(deps.branch.get(key)!==undefined)fail('HEAD_CHANGED')
         // First write is immutable intent; readers must refuse this intermediate
@@ -362,7 +361,8 @@ export function createRoleplayTavernLoreEditsV1(deps:TavernLoreEditsDepsV1) {
         checkpoint(source,prepared,callerCurrent)
       }
       recovery={...recovery,phase:'head-publication'}
-      checkpoint(source,prepared,callerCurrent)
+      // An existing orphan has not crossed the post-intent checkpoint above.
+      if(existing)checkpoint(source,prepared,callerCurrent)
       await put(publication.headRef.key,publication.head,source,recovery)
       recovery={...recovery,phase:'readback'}
       // Publication is already durable. Deliver its actual receipt even if the

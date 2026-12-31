@@ -1,4 +1,6 @@
-import type {AuthorNativeBindingV1} from '../core/author-native-helper-types.js';
+import type {AuthorNativeBindingV1,AuthorNativeSnapshotDataV1} from '../core/author-native-helper-types.js';
+import {createAuthorNativeMessageVariables} from '../core/author-native-message-variables.js';
+import type {MvuJsonObject} from '../core/tavern-mvu-initvar.js';
 import type {ReaderRegexDocumentBindingV1} from '../core/reader-regex-document-types.mjs';
 import type {OrdinaryAuthorChatBatchUpdateV3}
     from '../core/roleplay-author-chat-state-types.js';
@@ -50,6 +52,34 @@ export function sameOrdinaryAddress(a:OrdinaryAddress,b:OrdinaryAddress):boolean
     return aMessage.ownerSessionId===bMessage.ownerSessionId&&aMessage.nativeSeq===bMessage.nativeSeq
         &&aMessage.messageId===bMessage.messageId&&aMessage.variant.kind===bMessage.variant.kind
         &&(aMessage.variant.kind!=='opening-variant'||bMessage.variant.kind==='opening-variant'&&aMessage.variant.id===bMessage.variant.id);
+}
+
+/** One binding may mount several panels on a message with no ordinary
+ * container yet. Only simultaneous echoes of that exact capture can wait
+ * for its creation. All edits still enter the normal outbox. */
+export function createMessageInitializations<Reply>() {
+    type Pending={scope:string|number;original:MvuJsonObject;values:Readonly<MvuJsonObject>;pending:Promise<Reply>;unchanged?:boolean};
+    const creating=new Map<number,Pending>();
+    return (snapshot:AuthorNativeSnapshotDataV1,scope:string|number,
+        selector:{type:'message';message_id?:number|'latest'},values:Readonly<MvuJsonObject>)=>{
+        const view=createAuthorNativeMessageVariables(snapshot);
+        const selected=view.resolve(selector,true),capture=selected.capture!;
+        if(capture.exists)return {capture};
+        // Presentation updates can decode the same read again. A physical
+        // index still selects the same message and variant within this scope.
+        const index=selected.message!.index,first=creating.get(index);
+        // Port messages are already detached. Compare the first proposal
+        // only when another panel reaches this same address before its ACK.
+        if(first&&first.scope===scope&&(first.unchanged??=view.sameJson(first.original,first.values))
+            &&view.sameJson(selected.values,values))return {capture,waiting:first.pending};
+        return {capture,track(pending:Promise<Reply>){
+            const entry={scope,original:selected.values,values,pending};
+            creating.set(index,entry);
+            // A released edit can be refused after its successor was sent.
+            const clear=()=>{if(creating.get(index)===entry)creating.delete(index);};
+            void pending.then(clear,clear);
+        }};
+    };
 }
 
 /** The outbox owns dispatch DATA only. State2 owns receipts and every write. */

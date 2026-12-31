@@ -69,7 +69,7 @@ for (const input of noticesOnly ? [] : inputs) {
 }
 for (const input of inputs.filter(input => !['resolv-conf', 'termux-licenses'].includes(input.name))) {
   if (input.notice) {
-    // Termux libicu 78.3 ships a 404 response as LICENSE; use its exact upstream release notice.
+    // Use the runtime dependency’s pinned upstream release notice.
     const filename = join(cache, `${input.name}-${input.version}-LICENSE`);
     const bytes = await verifiedDownload(filename, input.notice, `${input.name} notice`);
     await writeFile(join(notices, `${input.name}-LICENSE`), bytes);
@@ -123,7 +123,7 @@ await mkdir(join(root, 'artifacts'), { recursive: true });
 await writeFile(inventoryPath, JSON.stringify({
   schemaVersion: 1, purpose: abi === 'arm64' ? 'g0-probe-only' : 'x86_64-emulator-diagnostic-only', architecture,
   diagnosticOnly: abi === 'x64',
-  nodeVersion: '24.22.1', patchelf: execFileSync(patchElf, ['--version'], { encoding: 'utf8' }).trim(),
+  nodeVersion: '24.24.0', patchelf: execFileSync(patchElf, ['--version'], { encoding: 'utf8' }).trim(),
   g0Passed: false, limitations: ['Not run on Android', 'flock addon not assembled by this tool', 'Product native dependencies not assembled'],
   inputs, files: inventory,
 }, null, 2) + '\n');

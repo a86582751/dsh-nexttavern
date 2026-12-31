@@ -1,24 +1,23 @@
 // Generated from runtime/alpha3/compat/ui-chat/src/client/chat/stat-dialog.ts; edit the TypeScript source.
 // One trigger-anchored stat dialog seat shared by the Turn-stat pills
-// (TurnUsagePanel) and the composer-dock session stats pills (StatsPills);
+// (TurnUsagePanel) and the composer-dock session stats pills (StatsPills.tsx);
 // the matching dialog surface skin lives in stat-dialog.module.css.
 import { useEffect, useId, useRef, useState } from 'react';
-import { useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives';
+import { useDismissOnOutsidePointer } from '@deepseek-ai/dsh-client-ui-primitives/client';
 /**
  * One trigger-anchored dialog seat: open state, CSS anchor placement, outside-close.
- * @param controlled - external open state; when given the seat reads and writes
- * it instead of owning its own, letting sibling dialogs share one exclusive slot.
  * @returns the seat; assign the anchor name to the trigger and the portaled panel.
  */
-export function useStatDialog(controlled) {
-    const [ownOpen, setOwnOpen] = useState(false);
-    const open = controlled?.open ?? ownOpen;
-    const setOpen = controlled?.setOpen ?? setOwnOpen;
+export function useStatDialog() {
+    const [open, setOpen] = useState(false);
     const rootRef = useRef(null);
     const panelRef = useRef(null);
-    const anchorName = `--dsh-stat-${useId().replaceAll(':', '')}`;
+    const anchorName = `--dsh-stat-${useId().replace(/[^\w-]/g, '')}`;
     // Outside pointerdown closes through the shared primitive; the portaled
-    // panel counts as inside. Escape close stays local, one listener while open.
+    // panel counts as inside. An outside click also closes, because keyboard
+    // activation of a sibling trigger fires click without pointerdown; the
+    // capture phase lets that click close this dialog before the sibling opens.
+    // Escape closes.
     useDismissOnOutsidePointer(rootRef, open, setOpen, panelRef);
     useEffect(() => {
         if (!open)
@@ -27,8 +26,19 @@ export function useStatDialog(controlled) {
             if (e.key === 'Escape')
                 setOpen(false);
         };
+        const onClick = (e) => {
+            if (e.target instanceof Node
+                && rootRef.current?.contains(e.target) !== true
+                && panelRef.current?.contains(e.target) !== true) {
+                setOpen(false);
+            }
+        };
         document.addEventListener('keydown', onKeyDown);
-        return () => { document.removeEventListener('keydown', onKeyDown); };
+        document.addEventListener('click', onClick, true);
+        return () => {
+            document.removeEventListener('keydown', onKeyDown);
+            document.removeEventListener('click', onClick, true);
+        };
     }, [open, setOpen]);
     return { open, setOpen, rootRef, panelRef, anchorName };
 }

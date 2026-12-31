@@ -49,11 +49,12 @@ export function createReaderCommunityCache(jsonFetch:<T>(url:string,init?:Reques
         const result=byId.get(`${task.seq}:${task.messageId}`)
         if(result?.sourceText===task.text)entries.set(key(task),{sourceText:task.text,text:result.text})
       }
-      const active=new Set(tasks.map(key))
-      while(entries.size>COMMUNITY_READER_WINDOW_MESSAGES){
-        const oldest=[...entries.keys()].find(key=>!active.has(key))
-        if(oldest===undefined)break
-        entries.delete(oldest)
+      if(entries.size>COMMUNITY_READER_WINDOW_MESSAGES){
+        const active=new Set(tasks.map(key))
+        for(const id of entries.keys()){
+          if(entries.size<=COMMUNITY_READER_WINDOW_MESSAGES)break
+          if(!active.has(id))entries.delete(id)
+        }
       }
       releaseDiagnostic?.();releaseDiagnostic=undefined
       failed=false;failureReason=undefined;changed()

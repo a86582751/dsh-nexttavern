@@ -1,10 +1,12 @@
 /** Today's complete namespace classification. Actual record owners supply
  * exact row facts; this reader does not enter Source/admission/current again. */
 import {recordSha256} from './roleplay-data.js'
+import {recordsAtPrefix} from './roleplay-storage.js'
 import {types} from 'node:util'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
 import {assertImportRecordIntegrity} from './roleplay-import-record.js'
 import type {ImportRecord} from './roleplay-import-types.js'
+import {isAuthorChatRowSuffixV3} from './roleplay-author-chat-state.js'
 
 export type ProgramAbsenceRowFamilyV1='source'|'source-control'|'program-opening'|'input'|'phase-a'
   |'native-material'|'status-control'|'branch-control'|'ordinary-chat'
@@ -26,18 +28,25 @@ export interface ProgramAbsenceInventoryV1 {
   }[]
   readonly inventorySha256:string
 }
+/** Already classified branch rows from the same live session. The material
+ * owner checks its Native prefix and committed versions before each use. */
+export type ClosedBranchRowsV1=ReadonlyMap<string,{readonly row:ProgramAbsenceInventoryV1['rows'][number]}>
 interface ActualSessionV1 {readonly id:string}
-interface TableV1 {get(key:string):unknown;entries():Iterable<[string,unknown]>}
+interface TableV1 {get(key:string):unknown;entries():Iterable<[string,unknown]>;keysPrefix?(prefix:string):Iterable<string>}
 export interface ProgramAbsenceInventoryDepsV1 {
   readonly tables:Record<'branch'|'status',TableV1>
   readonly session:(id:string)=>ActualSessionV1|undefined
   /** Original record owners already joined these facts to their actual rows.
    * InputState collects them synchronously, then watches their Domain changes.
    * In a Source callback, callers use its acquired frame without reentering it. */
-  readonly ownedRows:(session:ActualSessionV1)=>readonly ProgramAbsenceOwnedRowFactV1[]
+  readonly ownedRows:(session:ActualSessionV1,closed?:ClosedBranchRowsV1)=>readonly ProgramAbsenceOwnedRowFactV1[]
 }
 const object=(value:unknown):value is Record<string,unknown>=>value!==null&&typeof value==='object'&&!Array.isArray(value)
 const hash=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
+function* inventoryRows(table:TableV1,prefix:string):Iterable<[string,unknown]> {
+  if(table.keysPrefix)for(const key of table.keysPrefix(prefix))yield [key,undefined]
+  else yield* recordsAtPrefix(table,prefix)
+}
 function fail(code:string):never {throw Error(code)}
 function freeze<T>(value:T):T {
   if(value&&typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value)}
@@ -118,7 +127,7 @@ function assertFamily(table:'branch'|'status',suffix:string,family:ProgramAbsenc
       :family==='input'?/^native-input-v2-/.test(suffix)
         :family==='phase-a'?/^(?:task-(?:snapshot-|input-snapshot-|preparation$)|context-window$)/.test(suffix)
           :family==='native-material'?/^(?:tavern-prompt-v1-|program-opening-material-)/.test(suffix)
-            :family==='ordinary-chat'?/^author-chat-(?:root-v3|key-event-v3|publication-v3|fork-base-v3)-/.test(suffix)
+            :family==='ordinary-chat'?isAuthorChatRowSuffixV3(suffix)
             :family==='branch-control'?
               /^(?:(?:phaseb|task-steering|maintenance-timing)-[1-9][0-9]*|task-preparation|context-window)$/.test(suffix)
                 ||/^edit-applied-(?:assistant|user)-(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*))?$/.test(suffix)
@@ -134,11 +143,11 @@ function absencePhaseData(value:Readonly<Record<string,unknown>>):void {
 }
 export function createRoleplayProgramAbsenceInventoryV1(deps:ProgramAbsenceInventoryDepsV1) {
   function capture(session:ActualSessionV1,
-    suppliedFacts?:readonly ProgramAbsenceOwnedRowFactV1[]):ProgramAbsenceInventoryV1 {
+    suppliedFacts?:readonly ProgramAbsenceOwnedRowFactV1[],closed?:ClosedBranchRowsV1):ProgramAbsenceInventoryV1 {
     if(deps.session(session.id)!==session)fail('PROGRAM_ABSENCE_SESSION_CHANGED')
     const prefix=session.id+'__',facts=new Map<string,ProgramAbsenceOwnedRowFactV1>(),
       rows:ProgramAbsenceInventoryV1['rows'][number][]=[],seen=new Set<string>(),budget={bytes:0,nodes:0}
-    for(const fact of suppliedFacts??deps.ownedRows(session)) {
+    for(const fact of suppliedFacts??deps.ownedRows(session,closed)) {
       const address=fact.table+':'+fact.key
       if(!['branch','status'].includes(fact.table)||!fact.key.startsWith(prefix)||!hash(fact.sha256)
         ||!object(fact.value))fail('PROGRAM_ABSENCE_OWNER_ROW_INVALID')
@@ -149,8 +158,7 @@ export function createRoleplayProgramAbsenceInventoryV1(deps:ProgramAbsenceInven
       }
       facts.set(address,fact)
     }
-    for(const table of ['branch','status'] as const)for(const [key,raw] of deps.tables[table].entries()) {
-      if(typeof key!=='string'||!key.startsWith(prefix))continue
+    for(const table of ['branch','status'] as const)for(const [key,observed] of inventoryRows(deps.tables[table],prefix)) {
       const address=table+':'+key
       if(seen.has(address)||seen.size>=16_384)fail('PROGRAM_ABSENCE_INVENTORY_BUDGET_OR_DUPLICATE')
       seen.add(address)
@@ -167,6 +175,12 @@ export function createRoleplayProgramAbsenceInventoryV1(deps:ProgramAbsenceInven
         rows.push({table,key,sha256:fact.sha256,classification:fact.family})
         continue
       }
+      const prior=table==='branch'&&closed?.get(key)
+      if(prior) {
+        rows.push(prior.row)
+        continue
+      }
+      const raw=deps.tables[table].keysPrefix?deps.tables[table].get(key):observed
       const value=cloneRoleplayTavernLoreDataV1(raw,16_777_216,{nodes:131072,depth:66},budget)
       if(!object(value)||!sameRowData(raw,value))fail('PROGRAM_ABSENCE_ROW_INVALID')
       const sha256=recordSha256(value)

@@ -1,17 +1,18 @@
 import {parentPort,workerData,receiveMessageOnPort} from 'node:worker_threads'
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
-import {createReplayableTavernEjsHost,restoreReplayableTavernEjsHost} from './tavern-template-ejs-replay.mjs'
+import {startTavernEjsWorkerProgram} from './tavern-template-ejs-replay.mjs'
 import type {TavernEjsCompilerLibrary} from './tavern-template-ejs-compiler.mjs'
-import type {EjsWorkerStart,EjsWorkerCommand,EjsWorkerReply,EjsWorkerReadReply} from './tavern-template-ejs-runtime-types.mjs'
-import type {TavernEjsCapturedReadRequestV1} from './tavern-template-ejs-host-types.mjs'
+import type {EjsWorkerStart,EjsWorkerCommand,EjsWorkerReply,EjsWorkerCompletion,EjsWorkerReadReply} from './tavern-template-ejs-runtime-types.mjs'
+import type {TavernEjsCapturedReadRequestV1,TavernEjsCapturedReadResultV1} from './tavern-template-ejs-host-types.mjs'
 import type {QuickJSWASMModule} from 'quickjs-emscripten-core'
-import {evaluateCommunityProfileModuleV1} from './community-preset-profile-runtime.mjs'
+import {evaluateCommunityProfileModuleV1,evaluateCommunityPresetConditionsV1} from './community-preset-profile-runtime.mjs'
 
 // One module instance serves isolated runtimes/contexts. The actor processes
 // each command synchronously, preserving every resident's live closure cells.
 const root=new URL('../',import.meta.url),require=createRequire(new URL('package.json',root))
-const compiler=require('./node_modules/ejs/lib/ejs.js') as TavernEjsCompilerLibrary
+// Resolve the admitted package's CJS entry, without searching ancestor dependencies.
+const compiler=require('./node_modules/ejs') as TavernEjsCompilerLibrary
 const core=await import(new URL('node_modules/quickjs-emscripten-core/dist/index.mjs',root).href)
 const variant=await import(new URL('node_modules/@jitl/quickjs-wasmfile-release-sync/dist/index.mjs',root).href)
 const quickjs:QuickJSWASMModule=await core.newQuickJSWASMModuleFromVariant(variant.default)
@@ -25,12 +26,16 @@ const start=workerData as EjsWorkerStart,dependencies={quickjs,compiler,
   // Trusted dependency bytes are read once per actor; each isolated VM loads
   // them only when an executable preset helper needs its real merge semantics.
   lodashGuestSource:readFileSync(require.resolve('nexttavern-mvu-lodash/lodash.min.js'),'utf8')}
-const programs=new Map<number,ReturnType<typeof createReplayableTavernEjsHost>>()
-const post=(reply:EjsWorkerReply)=>parentPort!.postMessage(reply)
+const programs=new Map<number,ReturnType<typeof startTavernEjsWorkerProgram>>()
+const post=(reply:EjsWorkerReply)=>start.completionPort.postMessage({
+  completedAt:performance.now(),reply,
+} satisfies EjsWorkerCompletion)
 parentPort!.on('message',(command:EjsWorkerCommand)=>{
   let ordinal=0
   parkedMs=0
-  currentRead=request=>{
+  function read(request:TavernEjsCapturedReadRequestV1):TavernEjsCapturedReadResultV1
+  function read(request:{kind:'preset-chat'}):string
+  function read(request:TavernEjsCapturedReadRequestV1|{kind:'preset-chat'}) {
     const sequence=++ordinal,control=new Int32Array(command.readControl)
     command.readPort.postMessage({ordinal:sequence,request})
     const started=performance.now()
@@ -42,15 +47,17 @@ parentPort!.on('message',(command:EjsWorkerCommand)=>{
     if(response.kind==='failed')throw Error(response.code)
     return response.result
   }
+  currentRead=read
   let session=programs.get(command.programId)
   const response={id:command.id,programId:command.programId}
   try {
     if(command.kind==='profile-configuration') {
       post({...response,kind:'profile-configuration',output:evaluateCommunityProfileModuleV1(quickjs,command.input)})
+    }else if(command.kind==='preset-conditions') {
+      post({...response,kind:'preset-conditions',output:evaluateCommunityPresetConditionsV1(quickjs,command.input,
+        ()=>read({kind:'preset-chat'}))})
     }else if(command.kind==='prepare'||command.kind==='restore') {
-      session=command.kind==='prepare'
-        ?createReplayableTavernEjsHost(dependencies,start.identity,command.input.capture,command.input.resource,command.input.consumer)
-        :restoreReplayableTavernEjsHost(dependencies,start.identity,command.record)
+      session=startTavernEjsWorkerProgram(dependencies,start.identity,command)
       programs.set(command.programId,session)
       post({...response,kind:'created',creation:session.prepare(),creationReads:session.creationReads()})
     }else if(command.kind==='dispose') {

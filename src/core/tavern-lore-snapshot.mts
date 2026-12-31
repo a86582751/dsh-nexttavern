@@ -150,6 +150,7 @@ export function validateTavernLoreSnapshotV1(input:unknown):TavernLoreFrozenSnap
   const hasInjections=object(value)&&Object.hasOwn(value,'injectionFeedback')
   const hasScanHistory=object(value)&&Object.hasOwn(value,'scanHistory')
   const hasExclusions=object(value)&&Object.hasOwn(value,'standaloneExclusions')
+  const hasMvuAnalysis=object(value)&&Object.hasOwn(value,'mvuAnalysis')
   const hasVectors=object(value)&&Object.hasOwn(value,'vectorSelection')
   exact(value,['schemaVersion','encoding','authority','sessionId','branchId','revision','turnId','attemptId',
     'sourceSnapshotSha256','stateSnapshotSha256','sourceReferenceSha256','packageSha256','compilerPlanSha256',
@@ -158,6 +159,7 @@ export function validateTavernLoreSnapshotV1(input:unknown):TavernLoreFrozenSnap
     'renderedTextsSha256','snapshotSha256',
     ...(hasScanHistory?['scanHistory']:[]),
     ...(hasExclusions?['standaloneExclusions']:[]),
+    ...(hasMvuAnalysis?['mvuAnalysis']:[]),
     ...(hasVectors?['vectorSelection']:[]),
     ...(hasFeedback?['activationFeedback','activationFeedbackSha256']:[]),
     ...(hasInjections?['injectionFeedback','injectionFeedbackSha256']:[])])
@@ -229,6 +231,13 @@ export function validateTavernLoreSnapshotV1(input:unknown):TavernLoreFrozenSnap
     if(exclusions.schemaVersion!==1||exclusions.encoding!=='owned-lore-standalone-exclusions-v1'
       ||!Array.isArray(exclusions.entryIds)||exclusions.entryIds.length>4096
       ||exclusions.entryIds.some(entryId=>!isSha(entryId)))refuse('LORE_STANDALONE_EXCLUSIONS_INVALID')
+  }
+  if(hasMvuAnalysis) {
+    const analysis=value.mvuAnalysis
+    exact(analysis,['schemaVersion','channel','excludedEntryIds'])
+    if(analysis.schemaVersion!==1||!(analysis.channel==='narrative'||analysis.channel==='update')
+      ||!Array.isArray(analysis.excludedEntryIds)||analysis.excludedEntryIds.length>4096
+      ||analysis.excludedEntryIds.some(entryId=>!isSha(entryId)))refuse('LORE_MVU_ANALYSIS_CHANNEL_INVALID')
   }
   if(hasScanHistory) {
     const history=value.scanHistory

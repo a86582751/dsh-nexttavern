@@ -5,7 +5,7 @@ import { mkdir } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import type {
-  Agent, AgentOptions, AgentSetup, ModelSelection as AgentModelSelection,
+  Agent, AgentHandle, AgentOptions, AgentSetup, ModelSelection as AgentModelSelection,
 } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
@@ -14,6 +14,7 @@ import type { SessionInspection } from '@deepseek-ai/dsh-session-persistence'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import type {} from '@deepseek-ai/dsh-typert-registry'
+import type {TavernArchivePurgeService} from './types.js'
 
 /** Cold Session identity absent from persistence. */
 export {ApiSessionNotFound} from '@deepseek-ai/dsh-api-session-controller'
@@ -57,12 +58,27 @@ export class ApiSessionPresetConflict extends Error {
 }
 
 /** Failures produced while resolving one ordinary Session identity to its live Agent. */
-export type ApiSessionAgentError = RemoteError<'session/not-found' | 'session/agent-busy' | 'session/writer-held' | 'gateway/internal'>
+export type ApiSessionAgentError = RemoteError<
+  'session/not-found' | 'session/agent-busy' | 'session/writer-held' | 'session/migration-required' | 'gateway/internal'
+>
+
+/** Adoption and activation share the same storage write boundary. */
+export function sessionWriteRefusal(sessionId: SessionId, error: unknown): ApiSessionAgentError | undefined {
+  if (!(error instanceof Error)) return
+  if (error.name === 'SessionAlreadyOwnedError') return new RemoteError('session/writer-held', error.message, {sessionId})
+  if (error.name === 'SessionMigrationRequiredError') return new RemoteError('session/migration-required', error.message, {sessionId})
+}
 
 /** Result of resolving one ordinary Session identity to its live Agent. */
 export type ApiSessionAgentResult =
   | { readonly agent: Agent }
   | { readonly error: ApiSessionAgentError }
+
+interface BorrowedAgentScope {
+  users: number
+  retained: boolean
+  closing?: Promise<void>
+}
 
 /**
  * Test whether generic Session routing must leave an identity to subagent routing.
@@ -137,10 +153,15 @@ export async function inspectApiSession(
 export class ApiSessionAgentController {
   private readonly resumes = new Map<SessionId, Promise<Agent>>()
   private readonly creations = new Map<SessionId, Promise<Agent>>()
+  private readonly ownedAgents = new Map<SessionId, AgentHandle>()
+  private readonly borrowedAgents = new Map<SessionId, BorrowedAgentScope>()
   private readonly imageAdmissionChains = new WeakMap<Agent, Promise<void>>()
 
   /** @param ctx - Host context carrying Agent, model, persistence, and Typert services. */
   constructor(private readonly ctx: Context) {
+    ctx.on('agent/disposed', ({agent}) => {
+      if (this.ownedAgents.get(agent.session.id)?.agent === agent) this.ownedAgents.delete(agent.session.id)
+    }, {global: true})
     ctx.typert.lookups.configure('agent', async (sessionId: SessionId) => {
       const found = await this.resolveAgent(sessionId)
       if ('error' in found) throw found.error
@@ -158,13 +179,59 @@ export class ApiSessionAgentController {
     })
   }
 
+  retainOwnedHandle(handle: AgentHandle): Agent {
+    const id = handle.agent.session.id
+    if (this.ctx.agents.get(id) === handle.agent) this.ownedAgents.set(id, handle)
+    return handle.agent
+  }
+
+  assertAvailable(sessionId: SessionId): void {
+    const purge = this.ctx.get('tavernArchivePurge') as TavernArchivePurgeService | undefined
+    try {
+      purge?.assertAvailable(sessionId)
+    } catch {
+      throw this.unavailable(sessionId)
+    }
+  }
+
+  withForkSource<Result>(sessionId: SessionId, work: () => Promise<Result>): Promise<Result> {
+    const purge = this.ctx.get('tavernArchivePurge') as TavernArchivePurgeService | undefined
+    if (!purge?.withForkSource) {
+      this.assertAvailable(sessionId)
+      return work()
+    }
+    try {
+      return purge.withForkSource(sessionId, work)
+    } catch {
+      throw this.unavailable(sessionId)
+    }
+  }
+
+  private unavailable(sessionId: SessionId): RemoteError<'session/not-found'> {
+    return new RemoteError('session/not-found', 'This conversation is being permanently deleted or has been deleted.', {sessionId})
+  }
+
+  async closeForArchivedPurge(sessionId: SessionId): Promise<void> {
+    await Promise.allSettled([this.resumes.get(sessionId), this.creations.get(sessionId)])
+    const live = this.ctx.agents.get(sessionId)
+    if (!live) return
+    const owned = this.ownedAgents.get(sessionId)
+    if (owned?.agent !== live) {
+      throw new RemoteError('session/agent-busy', 'This conversation still has another active owner.', {reason: 'active-owner'})
+    }
+    await owned.dispose()
+    if (this.ctx.agents.get(sessionId)) {
+      throw new RemoteError('session/agent-busy', 'This conversation still has an active owner.', {reason: 'active-owner'})
+    }
+  }
+
   /**
    * Resolve or resume one ordinary Session, deduplicating concurrent resumes.
    * @param sessionId - ordinary Session identity.
    * @returns the live Agent or a stable Session-domain failure.
    */
   async resolveAgent(sessionId: SessionId): Promise<ApiSessionAgentResult> {
-    return this.resolve(sessionId)
+    return this.resolveRetained(sessionId)
   }
 
   /**
@@ -173,13 +240,66 @@ export class ApiSessionAgentController {
    * @returns the live Agent or a stable Session-domain failure.
    */
   async resolveObservedAgent(observation: SessionObservation): Promise<ApiSessionAgentResult> {
-    return this.resolve(observation.header.id, observation)
+    return this.resolveRetained(observation.header.id, observation)
+  }
+
+  private async resolveRetained(sessionId: SessionId, observation?: SessionObservation): Promise<ApiSessionAgentResult> {
+    for (let closing = this.retainBorrowedAgent(sessionId); closing; closing = this.retainBorrowedAgent(sessionId))
+      await closing
+    return this.resolve(sessionId, observation)
+  }
+
+  /** An ordinary caller may encounter an Agent already published by a scoped
+   * writer. Retain it before using it, or wait out teardown already underway. */
+  retainBorrowedAgent(sessionId: SessionId): Promise<void> | undefined {
+    const scope = this.borrowedAgents.get(sessionId)
+    if (!scope) return
+    if (scope.closing) return scope.closing.catch(() => {})
+    scope.retained = true
+  }
+
+  /** Resume with the ordinary writer and let its existing lifecycle release
+   * a cold Agent after the last scoped caller leaves. Existing owners stay live. */
+  async withBorrowedAgent<Result>(sessionId: SessionId,
+    work: (result: ApiSessionAgentResult) => Promise<Result>): Promise<Result> {
+    let scope = this.borrowedAgents.get(sessionId)
+    if (scope?.closing) {
+      await scope.closing.catch(() => {})
+      return this.withBorrowedAgent(sessionId, work)
+    }
+    if (!scope) {
+      if (this.ctx.agents.get(sessionId) || this.resumes.has(sessionId) || this.creations.has(sessionId))
+        return work(await this.resolve(sessionId))
+      scope = {users: 0, retained: false}
+      this.borrowedAgents.set(sessionId, scope)
+    }
+    scope.users++
+    try {
+      return await work(await this.resolve(sessionId))
+    } finally {
+      if (--scope.users === 0) {
+        const handle = this.ownedAgents.get(sessionId)
+        if (!scope.retained && handle && this.ctx.agents.get(sessionId) === handle.agent
+          && handle.agent.status !== 'running' && !handle.agent.inbox.nextStep.length && !handle.agent.inbox.nextTurn.length) {
+          scope.closing = Promise.resolve().then(() => handle.dispose())
+            .finally(() => { this.borrowedAgents.delete(sessionId) })
+          await scope.closing
+        } else {
+          this.borrowedAgents.delete(sessionId)
+        }
+      }
+    }
   }
 
   private async resolve(
     sessionId: SessionId,
     observation?: SessionObservation,
   ): Promise<ApiSessionAgentResult> {
+    try {
+      this.assertAvailable(sessionId)
+    } catch {
+      return {error: this.unavailable(sessionId)}
+    }
     const live = this.liveAgent(sessionId)
     if (live !== undefined) return live
     const attached = this.ctx.sessions.get(sessionId)
@@ -194,11 +314,15 @@ export class ApiSessionAgentController {
     }
     try {
       const agent = await resume
+      this.assertAvailable(sessionId)
       // A shared resume can publish an identity that subagent routing adopts
       // before every waiter observes it; apply the live ownership policy again.
       const published = this.liveAgent(sessionId)
       return published ?? { agent }
     } catch (error: unknown) {
+      if (error instanceof RemoteError && error.code === 'session/not-found') {
+        return {error: this.unavailable(sessionId)}
+      }
       if (error instanceof ApiSessionNotFound) {
         return { error: new RemoteError('session/not-found', error.message, { sessionId }) }
       }
@@ -211,9 +335,8 @@ export class ApiSessionAgentController {
       if (racedSession !== undefined && hasApiSessionSubagentOwner(this.ctx, racedSession, undefined)) {
         return { error: apiSessionSubagentOwnershipError(sessionId) }
       }
-      if (error instanceof Error && error.name === 'SessionAlreadyOwnedError') {
-        return { error: new RemoteError('session/writer-held', error.message, { sessionId }) }
-      }
+      const refusal = sessionWriteRefusal(sessionId, error)
+      if (refusal) return {error: refusal}
       return {
         error: new RemoteError(
           'gateway/internal',
@@ -222,6 +345,40 @@ export class ApiSessionAgentController {
         ),
       }
     }
+  }
+
+  /** A Workspace names a candidate from its last list, not a required identity.
+   * Never wake a known started conversation or retarget its bound preset. */
+  async reuseWorkspaceBlank(sessionId:SessionId,cwd:string,presetId:string|undefined,
+    member:()=>boolean):Promise<Agent|undefined> {
+    if(!member())return
+    const target=presetId??this.ctx.get('agentPresets')?.defaultId
+    let result:ApiSessionAgentResult
+    if(this.ctx.agents.get(sessionId)) {
+      result=await this.resolveAgent(sessionId)
+    } else {
+      this.assertAvailable(sessionId)
+      try {
+        using source=await this.ctx.sessionQuery.observeSession(sessionId)
+        if(source.header.cwd!==cwd||source.header.origin==='subagent'||source.header.origin==='side'
+          ||!source.projections?.values.sessionListMetadata?.blank||this.presetForObservation(source)!==target)return
+        result=await this.resolveObservedAgent(source)
+      } catch(error) {
+        if(error instanceof SessionQueryError&&error.code==='SESSION_QUERY_SESSION_NOT_FOUND')return
+        throw error
+      }
+    }
+    if('error' in result) {
+      // A list hint is optional. Never borrow another writer or migrate a
+      // previous generation just to start a fresh conversation.
+      if(result.error.code==='session/writer-held'||result.error.code==='session/migration-required')return
+      throw result.error
+    }
+    // The activation above may have joined a concurrent resume or first input.
+    const {agent}=result,session=agent.session
+    if(!member()||session.header.cwd!==cwd||session.header.origin==='side'
+      ||this.presetForSession(session)!==target||!this.ctx.sessionQuery.getListMetadata(session).blank)return
+    return agent
   }
 
   /**
@@ -238,10 +395,14 @@ export class ApiSessionAgentController {
     checkPersistedIdentity: boolean,
     presetId?: string,
   ): Promise<Agent> {
+    for (let closing = this.retainBorrowedAgent(sessionId); closing; closing = this.retainBorrowedAgent(sessionId))
+      await closing
+    this.assertAvailable(sessionId)
     let creation = this.creations.get(sessionId)
     if (creation === undefined) {
       creation = this.createOrAdopt(sessionId, cwd, checkPersistedIdentity, presetId)
         .catch((error: unknown) => {
+          this.assertAvailable(sessionId)
           const live = this.ctx.agents.get(sessionId)
           if (live !== undefined) {
             if (hasApiSessionSubagentOwner(this.ctx, live.session, live)) {
@@ -259,6 +420,7 @@ export class ApiSessionAgentController {
       this.creations.set(sessionId, creation)
     }
     const agent = await creation
+    this.assertAvailable(sessionId)
     if (hasApiSessionSubagentOwner(this.ctx, agent.session, agent)) {
       throw new ApiSessionSubagentOwnership(sessionId)
     }
@@ -358,11 +520,12 @@ export class ApiSessionAgentController {
     if (published !== undefined && hasApiSessionSubagentOwner(this.ctx, published, live)) {
       throw new ApiSessionSubagentOwnership(sessionId)
     }
-    return (await this.ctx.agents.resume({
+    this.assertAvailable(sessionId)
+    return this.retainOwnedHandle(await this.ctx.agents.resume({
       resumeSessionId: sessionId,
       agentOptions: this.agentOptions(),
       setup: composition.setup,
-    })).agent
+    }))
   }
 
   private async createOrAdopt(
@@ -390,11 +553,12 @@ export class ApiSessionAgentController {
         const storedPreset = this.presetForObservation(observation)
         this.assertPresetUnchanged(sessionId, presetId, storedPreset)
         const composition = await this.composeAgent(storedPreset)
-        return (await this.ctx.agents.resume({
+        this.assertAvailable(sessionId)
+        return this.retainOwnedHandle(await this.ctx.agents.resume({
           resumeSessionId: sessionId,
           agentOptions: this.agentOptions(),
           setup: composition.setup,
-        })).agent
+        }))
       } catch (error: unknown) {
         if (!(error instanceof SessionQueryError)
           || error.code !== 'SESSION_QUERY_SESSION_NOT_FOUND') throw error
@@ -407,7 +571,8 @@ export class ApiSessionAgentController {
       throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error })
     }
     const composition = await this.composeAgent(presetId)
-    return (await this.ctx.agents.create({
+    this.assertAvailable(sessionId)
+    return this.retainOwnedHandle(await this.ctx.agents.create({
       sessionId,
       agentOptions: this.agentOptions(),
       meta: {
@@ -415,7 +580,7 @@ export class ApiSessionAgentController {
         ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
       },
       setup: composition.setup,
-    })).agent
+    }))
   }
 
   /** Follow the host default until the Session has a durable choice or used route. */

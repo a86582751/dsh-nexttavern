@@ -14,6 +14,7 @@ import {createReaderVariablePrefix} from './roleplay-reader-variable-prefix.js'
 import type {AuthorMessageMetadataV1,AuthorMessageViewV1} from './roleplay-author-message-capture.js'
 import type {AuthorPromptOpeningFactsV1} from './roleplay-author-prompt-capture.js'
 import {recordSha256,sha256,textOf} from './roleplay-data.js'
+import {resolveTavernPromptSettingsV1,type TavernWorldbookBudgetRecord} from './roleplay-tavern-content.js'
 import {sourceLiteralReaderCss} from './roleplay-reader-style-parser.mjs'
 import {eventsOf,surfaceEntries} from './roleplay-context.js'
 import type {ContextMessage,ContextSession} from './roleplay-context.js'
@@ -24,12 +25,13 @@ import type {createRoleplayTavernLoreSourceV1} from './roleplay-tavern-lore-sour
 import type {TavernLoreSourceDataV1} from './roleplay-tavern-lore-source-types.js'
 import type {TavernTemplateScopeBindingV1} from './tavern-template-types.mjs'
 import type {MvuScopeSourceIdentityV1} from './tavern-mvu-scope-read-types.js'
-import {indexMvuDisplayUpdates,matchMvuDisplayUpdate,type MvuAcceptedDisplayUpdate} from './roleplay-mvu-display-facts.js'
+import {indexMvuDisplayUpdates,isMvuStructuredProtocol,matchMvuDisplayUpdate,type MvuAcceptedDisplayUpdate,type MvuStructuredProtocol} from './roleplay-mvu-display-facts.js'
 import {produceRoleplayTavernMacroSnapshotV1,captureRoleplayTavernScopedRegexV1,captureTavernPromptModelBindingV1}
   from './roleplay-tavern-prompt-macros.js'
-import {applyTavernPromptTransformsV1} from './tavern-prompt-transform.mjs'
+import {transformTavernRegexRowsV1} from './tavern-prompt-transform.mjs'
+import {projectLegacyTavernIdentityV1} from './tavern-prompt-transform-execution.mjs'
 import {projectReaderNarrativeDisplay,createReaderMvuDisplayScope,projectUnsettledReaderUpdates,
-  projectPendingReaderUpdates,MVU196_STATUS_PLACEHOLDER} from './roleplay-reader-narrative-display.js'
+  projectPendingReaderUpdates,projectReaderOpeningPlayerName,MVU196_STATUS_PLACEHOLDER} from './roleplay-reader-narrative-display.js'
 import type {TavernPromptTransformInputV1,TavernPromptDisplayPartV1,
   TavernPromptDisplayReplacementV1} from './tavern-prompt-transform-types.mjs'
 import type {ReaderRegexDocumentInputV1,ReaderRegexDocumentReadFactsV1} from './reader-regex-document-types.mjs'
@@ -42,7 +44,7 @@ import type {AuthorNativeCommandRequestV1,AuthorNativeCommandResultV1,AuthorNati
   from './roleplay-author-commands.js'
 import type {MvuPlayerEditRequest,MvuPlayerEditResponse} from './roleplay-mvu-player-types.js'
 import type {OpeningVariantMutationRequestV1} from './roleplay-opening-variant-types.js'
-import {readerRegexDocumentHtmlSpan} from './reader-source-document-data.mjs'
+import {ReaderSourceTemplatesV1,createReaderProseCaptureV1} from './reader-source-document-data.mjs'
 import type {AuthorNativeDiagnosticV1} from './author-native-helper-types.js'
 import {authorMessageBodyRequestValid} from './roleplay-author-message-edit-types.js'
 import type {AuthorMessageBodyRequestV1,AuthorMessageEditInputV1,AuthorMessageEditResultV1,ReaderMessageEditOriginV1}
@@ -66,45 +68,78 @@ import type {ReaderNativeDocumentExecutionV1,ReaderNativeDocumentProgramV1}
 import type {TavernEjsRuntime} from './tavern-template-ejs-runtime-types.mjs'
 import type {ReaderWorldbookDocumentOriginV1} from './reader-regex-document-types.mjs'
 import type {CaptureRoleplayStoryText} from './roleplay-story-text.js'
-import type {CanonicalChatMessageFacts} from '../memory/memory-history.js'
-import type {AuthorNamedWorldbookData} from './roleplay-author-worldbook-data.js'
+import type {CanonicalChatCut,CanonicalChatMessageFacts} from '../memory/memory-history.js'
+import type {AuthorNamedWorldbookViewV3} from './roleplay-author-worldbook-data.js'
 import type {AuthorWorldbookHelperCaptureV1} from './roleplay-author-worldbook-types.js'
 import type {ReaderWorldbookReadRequestV1} from './reader-regex-document-types.mjs'
 
-export type ReaderDisplayFragment={readonly kind:'text';readonly text:string}|{
+export type ReaderDisplayFragment<Part=TavernPromptDisplayPartV1>={readonly kind:'text';readonly text:string}|{
   readonly kind:'author-document'
   readonly origin:(Pick<TavernPromptDisplayReplacementV1,'ruleId'|'sourcePointer'|'sourceSnapshotSha256'>
     &{readonly displaySpan:{readonly start:number;readonly end:number}})|ReaderWorldbookDocumentOriginV1
-  readonly parts:readonly TavernPromptDisplayPartV1[]
+  readonly parts:readonly Part[]
   readonly documentPlanSha256?:string
   readonly documentDiagnostics?:readonly AuthorNativeDiagnosticV1[]
   readonly documentPending?:true
 }
-/** A document is selected from the applied Source template, never from the
- * mixed final text. Captures cannot join literal pieces into a document tag.
- * The DOM owner separately admits their ordinary text slots. */
-export function projectReaderDisplayFragments(text:string,replacements:readonly TavernPromptDisplayReplacementV1[],
-  sourceMarkup=new Map<string,boolean>())
-  :readonly ReaderDisplayFragment[]|undefined {
-  const fragments:ReaderDisplayFragment[]=[]
-  let cursor=0,documents=0
-  for(const replacement of replacements){
-    const template=replacement.parts.map(part=>part.kind==='literal'?part.text
-      :part.kind==='macro'?part.sourceText:'\ufffc').join('')
-    let hasMarkup=sourceMarkup.get(template)
-    if(hasMarkup===undefined) {
-      hasMarkup=readerRegexDocumentHtmlSpan(template)!==undefined
-      sourceMarkup.set(template,hasMarkup)
+/** Later display filters also match markup written as examples inside an
+ * author's script or CSS. Each deletion must lie in one literal raw-text
+ * body. Captures and macros remain DATA even between two valid edits. */
+function erasedSourceCode(replacement:TavernPromptDisplayReplacementV1,
+  bodies:readonly {start:number;end:number}[]):boolean {
+  const edits=replacement.erasures!
+  let offset=0,sourceOffset=0,editIndex=0,bodyIndex=0
+  for(const part of replacement.parts) {
+    const end=offset+part.text.length
+    while(edits[editIndex]!.start<end) {
+      const edit=edits[editIndex]!
+      if(part.kind!=='literal'||edit.end>end)return false
+      const delta=sourceOffset-offset
+      while(bodyIndex<bodies.length&&bodies[bodyIndex]!.end<=edit.start+delta)bodyIndex++
+      const body=bodies[bodyIndex]
+      if(!body||edit.start+delta<body.start||edit.end+delta>body.end)return false
+      if(++editIndex===edits.length)return true
     }
-    if(!hasMarkup)continue
-    if(replacement.start>cursor)fragments.push({kind:'text',text:text.slice(cursor,replacement.start)})
+    offset=end
+    sourceOffset+=part.kind==='literal'?part.text.length:1
+  }
+  return false
+}
+/** Choose the display owner from Source alone. Keep adjacent formatting in a
+ * single paragraph run, cutting it only where an independent page will mount. */
+export function projectReaderDisplayFragments(text:string,replacements:readonly TavernPromptDisplayReplacementV1[],
+  sourceTemplate=new ReaderSourceTemplatesV1([]).forDisplay(),literalStyle?:(text:string)=>void,
+  captureProse=createReaderProseCaptureV1())
+  :readonly ReaderDisplayFragment[]|undefined {
+  const fragments:ReaderDisplayFragment[]=[],prose:string[]=[]
+  let cursor=0
+  const flush=(end:number)=>{
+    if(end>cursor)prose.push(text.slice(cursor,end))
+    if(prose.length){fragments.push({kind:'text',text:prose.join('')});prose.length=0}
+  }
+  for(const replacement of replacements){
+    const template=replacement.parts.map(part=>part.kind==='literal'?part.text:'\ufffc').join('')
+    const source=sourceTemplate(template)
+    if(!source.htmlSpan){
+      if(literalStyle&&!replacement.erasures)for(const part of replacement.parts)
+        if(part.kind==='literal')literalStyle(part.text)
+      continue
+    }
+    if(replacement.erasures&&!erasedSourceCode(replacement,source.rawText))continue
+    const html=captureProse(source,replacement.parts)
+    if(html!==undefined){
+      if(replacement.start>cursor)prose.push(text.slice(cursor,replacement.start))
+      prose.push(html);cursor=replacement.end
+      continue
+    }
+    flush(replacement.start)
     const {ruleId,sourcePointer,sourceSnapshotSha256}=replacement
     fragments.push({kind:'author-document',origin:{ruleId,sourcePointer,sourceSnapshotSha256,
       displaySpan:{start:replacement.start,end:replacement.end}},parts:replacement.parts})
-    documents++;cursor=replacement.end
+    cursor=replacement.end
   }
-  if(!documents)return
-  if(cursor<text.length)fragments.push({kind:'text',text:text.slice(cursor)})
+  if(!fragments.length&&!prose.length)return
+  flush(text.length)
   return fragments
 }
 
@@ -113,14 +148,14 @@ export interface ReaderDisplayMessageRef {
   readonly messageId:string
 }
 export type ReaderDisplayExecution=ReaderNativeDocumentExecutionV1
-export interface ReaderDisplayRow extends ReaderDisplayMessageRef {
+export interface ReaderDisplayRow<Part=TavernPromptDisplayPartV1> extends ReaderDisplayMessageRef {
   readonly role?:'user'|'assistant'
   readonly rawText:string
   readonly messageVersionSha256:string
   readonly depth:number
   readonly isEdit:boolean
   readonly displayText:string
-  readonly fragments?:readonly ReaderDisplayFragment[]
+  readonly fragments?:readonly ReaderDisplayFragment<Part>[]
   /** Ephemeral CSS from matched Source literals, never mixed model text. */
   readonly css?:string
   /** Native/schema terminal status is independent of successful display rendering. */
@@ -132,6 +167,8 @@ export interface ReaderDisplayResponse {
   readonly sessionId:string
   readonly contextRevision:string
   readonly rows:readonly ReaderDisplayRow[]
+  /** Keep readable rows while a later capture can supply the dynamic display. */
+  readonly sourceOnly?:true
   readonly execution?:ReaderDisplayExecution
   readonly documentDiagnostics?:readonly AuthorNativeDiagnosticV1[]
   /** Compiler availability/transport errors are not authored document failures. */
@@ -160,9 +197,11 @@ export interface ReaderDisplayScopes {
   readonly source?:Pick<MvuScopeSourceIdentityV1,'sessionId'|'sourceRecordSessionId'|'importId'|'rawSha256'>
   readonly bindings:readonly TavernTemplateScopeBindingV1[]
   readonly versionSha256:string
+  readonly displayProtocol?:MvuStructuredProtocol
   readonly displayUpdates:readonly MvuAcceptedDisplayUpdate[]
 }
 interface Dependencies {
+  worldbookBudget?():TavernWorldbookBudgetRecord|undefined
   configuredMainRoute?(sid:string):{model:string;configSha256:string}
   mvuTrial?:ReturnType<typeof import('./roleplay-author-mvu-trial.js').createRoleplayAuthorMvuTrialsV1>['handle']
   releaseMvuTrials?(owner:object):void
@@ -170,8 +209,10 @@ interface Dependencies {
     document:ReaderNativeDocumentProgramV1['documents'][number],request:ReaderAuthorGenerationRequestV1,
     current:()=>boolean,signal:AbortSignal):Promise<ReaderAuthorGenerationReplyV1>
   releaseGeneration?(current:()=>boolean):void
-  beforeCapture?(sessionId:string,signal:AbortSignal):Promise<void>
-  readWorldbook?(sid:string,name:string,basis:AuthorNamedWorldbookData,current:()=>boolean,signal:AbortSignal):
+  /** A failed schema presentation can still show Source and inspectable updates. */
+  beforeCapture?(sessionId:string,signal:AbortSignal):Promise<string | void>
+  selectedDisplayProtocol?(sessionId:string):MvuStructuredProtocol|undefined
+  readWorldbook?(sid:string,name:string,basis:AuthorNamedWorldbookViewV3,current:()=>boolean,signal:AbortSignal,scope:object):
     Promise<AuthorWorldbookHelperCaptureV1>
   lifecycle?:AuthorNativeLifecyclePublisher
   captureStoryText?:CaptureRoleplayStoryText
@@ -188,13 +229,16 @@ interface Dependencies {
   templateRuntime?(signal:AbortSignal,engine?:TavernEjsReplayEngine):Promise<TavernEjsRuntime>
   readonly namedWorldInfo?:TavernEjsReadSupplierFactoryV1
   captureRegexInputs?(sid:string,source:TavernLoreSourceDataV1,signal:AbortSignal):ReaderRegexInputsV1|Promise<ReaderRegexInputsV1>
-  documentFacts?(id:string,read:ReaderDocumentSourceRead):Promise<ReaderRegexDocumentReadFactsV1|undefined>
+  documentFacts?(id:string,read:ReaderDocumentSourceRead,presentationSignal?:AbortSignal):Promise<ReaderRegexDocumentReadFactsV1|undefined>
+  captureCharacterLibrary?():Promise<{
+    packet:NonNullable<ReaderNativeDocumentExecutionV1['characterLibrary']>;current():boolean
+  }>
   nativeParentOrigins?(groups:readonly ('source-regex'|'none')[]):Promise<ReaderNativeDocumentExecutionV1['parentOrigins']>
   captureAuthorScene?(sessionId:string):Promise<import('./author-native-helper-types.js').AuthorNativeSceneV1|undefined>
   mutateOpeningVariants?(capture:ReaderOpeningVariantCaptureV1,request:OpeningVariantMutationRequestV1,
     signal:AbortSignal):Promise<ReaderOpeningVariantResultV1>
   confirmOpeningVariants?(sessionId:string,operationId:string,signal:AbortSignal):Promise<ReaderOpeningVariantResultV1>
-  replaceNumerical?(operation:MvuPlayerEditRequest,current:()=>boolean):Promise<MvuPlayerEditResponse>
+  replaceNumerical?(operation:MvuPlayerEditRequest,current:false|(()=>boolean)):Promise<MvuPlayerEditResponse>
   editMessageBody?(sid:string,input:AuthorMessageEditInputV1,current:()=>boolean,signal:AbortSignal):Promise<AuthorMessageEditResultV1>
   mutateNamespace?(sid:string,input:CapturedAuthorNamespaceMutationV1,current:()=>boolean,
     signal:AbortSignal):Promise<ReaderOrdinaryNamespaceReplyV1['reply']>
@@ -224,6 +268,7 @@ interface ReaderBinding {
   readonly program:ReaderNativeDocumentProgramV1
   readonly sourceRead:ReaderDocumentSourceRead
   readonly sourceCurrent:()=>boolean
+  readonly producerCurrent:()=>boolean
   generationCurrent?:()=>boolean
   readonly libraryReads:ReturnType<typeof createAuthorNativeLibraryReadsV1>
   facts:ReaderRegexDocumentReadFactsV1
@@ -237,29 +282,44 @@ export function capturePlainReaderDocumentFacts(read:ReaderDocumentSourceRead,
   numerical:Exclude<MvuNumericalObservation,{kind:'ready'}>,
   ordinary:{readonly data:ReaderRegexDocumentReadFactsV1['data']['ordinaryChat'];current():boolean;
     nativeOwnerForSeq(seq:number):string;
+    selectedHistory():CanonicalChatCut;
     messageView<T extends AuthorMessageMetadataV1>(messages:readonly T[],opening:AuthorPromptOpeningFactsV1,
       targetSetIdentity:string,current:()=>boolean):AuthorMessageViewV1<T>})
   :ReaderRegexDocumentReadFactsV1 {
   const {source,session,events,entries,cardData}=read,receipt=opening,
     start=entries.findIndex(entry=>entry.seq===receipt.assistantSeq&&entry.messageId===receipt.messageId)
-  if(start<0)fail('READER_DISPLAY_MESSAGE_UNAVAILABLE')
-  const originalOpening=events[receipt.assistantSeq]!.data!.message as ContextMessage,
-    originalOpeningVersion=read.selectedMessageFacts?.(originalOpening)?.messageVersionSha256??recordSha256(originalOpening),
-    variables={kind:'unavailable' as const,code:'MESSAGE_STATE_UNAVAILABLE' as const},
-    messages=entries.slice(start).map((entry,index)=>{
-      const event=events[entry.seq]!,message=(session.deriveEventMessage?.(event)
+  const originalOpening=events[receipt.assistantSeq]?.data?.message as ContextMessage|undefined
+  if(!originalOpening)fail('READER_DISPLAY_MESSAGE_UNAVAILABLE')
+  const originalOpeningVersion=read.selectedMessageFacts?.(originalOpening)?.messageVersionSha256??recordSha256(originalOpening),
+    variables={kind:'unavailable' as const,code:'MESSAGE_STATE_UNAVAILABLE' as const}
+  function capture(index:number,seq:number,messageId:string,role:'assistant'|'user',message:ContextMessage,
+    raw=read.selectedMessageFacts?.(message)) {
+    const ownerSessionId=ordinary.nativeOwnerForSeq(seq),metadata=message.authorMetadata as Message['authorMetadata'],
+      version=raw?.messageVersionSha256??recordSha256(message)
+    return {index,ownerSessionId,nativeSeq:seq,messageId,messageVersionSha256:version,role,
+      ...metadata?.name!==undefined?{name:metadata.name}:{},
+      ...metadata?.is_hidden!==undefined?{is_hidden:metadata.is_hidden}:{},
+      ...metadata?.extra?{extra:metadata.extra as AuthorMessageMetadataV1['extra']}:{},
+      message:raw?.text??textOf(message.content),variables,
+      variants:messageId===opening.messageId&&version===originalOpeningVersion?opening.copiedCandidates??null:null}
+  }
+  const messages:ReturnType<typeof capture>[]=[]
+  if(start>=0) {
+    for(let i=start;i<entries.length;i++){
+      const entry=entries[i]!,event=events[entry.seq]!,message=(session.deriveEventMessage?.(event)
         ??(entry.kind==='assistant'?event.data?.message:event.data)) as ContextMessage
-      const ownerSessionId=ordinary.nativeOwnerForSeq(entry.seq),metadata=message.authorMetadata as Message['authorMetadata'],
-        raw=read.selectedMessageFacts?.(message),version=raw?.messageVersionSha256??recordSha256(message)
-      return {index,ownerSessionId,nativeSeq:entry.seq,messageId:entry.messageId,
-        messageVersionSha256:version,role:entry.kind,
-        ...metadata?.name!==undefined?{name:metadata.name}:{},
-        ...metadata?.is_hidden!==undefined?{is_hidden:metadata.is_hidden}:{},
-        ...metadata?.extra?{extra:metadata.extra as AuthorMessageMetadataV1['extra']}:{},
-        message:raw?.text??textOf(message.content),variables,
-        variants:entry.messageId===opening.messageId&&version===originalOpeningVersion?opening.copiedCandidates??null:null}
-    }),
-    basis={sessionId:session.id,sourceSnapshotSha256:source.sourceSha256,materialSha256:source.current.materialSha256,
+      messages.push(capture(messages.length,entry.seq,entry.messageId,entry.kind,message))
+    }
+  }else{
+    // A checkpoint changes the Reader window but not the author's message
+    // addresses. Use the same selected chat and projected bytes as Main.
+    for(const {row,message,messageFacts} of ordinary.selectedHistory().range()){
+      if(!messages.length&&(row.seq!==receipt.assistantSeq||row.messageId!==receipt.messageId))continue
+      messages.push(capture(messages.length,row.seq,row.messageId as string,row.role,message as ContextMessage,messageFacts))
+    }
+    if(!messages.length)fail('READER_DISPLAY_MESSAGE_UNAVAILABLE')
+  }
+  const basis={sessionId:session.id,sourceSnapshotSha256:source.sourceSha256,materialSha256:source.current.materialSha256,
       // Reuse the owner's completed absence identity, never an MVU head.
       numericalSnapshotSha256:opening.absenceScopeSha256,
       nativeCut:events.length,nativePrefixSha256:read.nativePrefixSha256??recordSha256(events)},
@@ -320,11 +380,16 @@ function acceptedUpdate(row:Omit<ReaderDisplayRow,'displayText'>,
   return matchMvuDisplayUpdate(updates,{seq:row.seq,messageId:row.messageId,
     versionSha256:row.messageVersionSha256,get narrativeSha256(){return sha256(row.rawText)}})
 }
+// Bound the lifetime of a retained WI program when the page closes after
+// reader-display and never sends the HTML or a release. Rendering has its own
+// cancellation and execution budgets once the browser returns the HTML.
+const READER_HTML_HANDOFF_MS=60_000
+
 export function createRoleplayReaderDisplay(deps:Dependencies) {
   const bindings=new Map<string,ReaderBinding>()
   const lifecycleBindings=new Map<string,{binding:ReaderRegexDocumentBindingV1;
     current():boolean;subscription:AuthorNativeLifecycleSubscription}>()
-  const phases=new Map<string,{binding:ReaderRenderPhaseBindingV1;
+  const phases=new Map<string,{binding:ReaderRenderPhaseBindingV1;waitingForHtml:ReturnType<typeof setTimeout>|undefined;
     complete(request:ReaderRenderHtmlRequestV1,signal:AbortSignal):Promise<ReaderRenderHtmlReplyV1>;
     dispose():Promise<void>}>()
   let disposed=false
@@ -332,13 +397,20 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
   async function releasePhase(binding:ReaderRenderPhaseBindingV1):Promise<void> {
     const phase=phases.get(binding.phaseId)
     if(!phase||phase.binding.sessionId!==binding.sessionId||phase.binding.generation!==binding.generation)return
-    phases.delete(binding.phaseId);await phase.dispose()
+    phases.delete(binding.phaseId)
+    if(phase.waitingForHtml)clearTimeout(phase.waitingForHtml)
+    await phase.dispose()
   }
   async function renderHtml(request:ReaderRenderHtmlRequestV1,signal:AbortSignal):Promise<ReaderRenderHtmlReplyV1> {
     signal.throwIfAborted()
     const phase=phases.get(request.binding.phaseId)
     if(!phase||phase.binding.sessionId!==request.binding.sessionId||phase.binding.generation!==request.binding.generation
       ||phase.binding.contextRevision!==request.binding.contextRevision)fail('READER_REGEX_PHASE_CHANGED')
+    // Only the request that acquired completion can release it in finally.
+    // A duplicate may arrive while the first request awaits a WI callback.
+    if(!phase.waitingForHtml)fail('READER_REGEX_PHASE_BUSY')
+    clearTimeout(phase.waitingForHtml)
+    phase.waitingForHtml=undefined
     try{return await phase.complete(request,signal)}finally{await releasePhase(phase.binding)}
   }
   const sameBinding=(left:ReaderRegexDocumentBindingV1,right:ReaderRegexDocumentBindingV1)=>
@@ -382,15 +454,15 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     if(!receiver.current()){closeBinding(binding);fail('READER_BINDING_REVOKED')}
     return {ok:true as const,kind:'source-events' as const,packet}
   }
-  function bindingCurrent(value:ReaderBinding):boolean {
-    return !disposed&&bindings.get(value.binding.browserSessionId)===value&&value.sourceCurrent()&&value.facts.current()
+  function bindingCurrent(value:ReaderBinding,purpose?:'ordinary-message'):boolean {
+    return !disposed&&bindings.get(value.binding.browserSessionId)===value&&value.sourceCurrent()&&value.facts.current(purpose)
   }
   async function mutateNamespace(binding:ReaderRegexDocumentBindingV1,documentPlanSha256:string,
     request:ReaderOrdinaryNamespaceRequestV1|AuthorOrdinaryNamespaceOperationV1,signal:AbortSignal,
     retry=false):Promise<ReaderOrdinaryNamespaceReplyV1> {
     signal.throwIfAborted()
     const value=bindings.get(binding.browserSessionId)
-    if(!value||!sameBinding(value.binding,binding)||!bindingCurrent(value)) {
+    if(!value||!sameBinding(value.binding,binding)||!value.sourceCurrent()) {
       releaseBinding(binding);fail('READER_BINDING_REVOKED')
     }
     const document=value.program.documents.find(plan=>plan.documentPlanSha256===documentPlanSha256
@@ -398,16 +470,21 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     if(!document||document.origin.encoding!=='reader-regex-document-origin-v1')fail('READER_NAMESPACE_WRITE_UNAVAILABLE')
     const cause=readerNativeNamespaceCauseV1(document.origin),
       sourceCurrent=()=>!signal.aborted&&!disposed&&bindings.get(binding.browserSessionId)===value&&value.sourceCurrent()
-    let reply:ReaderOrdinaryNamespaceReplyV1['reply']
+    let reply:ReaderOrdinaryNamespaceReplyV1['reply'],purpose:'ordinary-message'|undefined
     if(retry) {
       if(!deps.retryNamespace)fail('READER_NAMESPACE_WRITE_UNAVAILABLE')
       const operation=request as AuthorOrdinaryNamespaceOperationV1
-      if(!isAuthorSharedScopeOperationV1(operation)&&operation.namespace.target?.kind==='script')fail('READER_VARIABLE_SCOPE_UNAVAILABLE')
+      const target=isAuthorSharedScopeOperationV1(operation)?undefined:operation.namespace.target
+      if(target?.kind==='message')purpose='ordinary-message'
+      if(!bindingCurrent(value,purpose))fail('READER_READ_BASIS_CHANGED')
+      if(target?.kind==='script')fail('READER_VARIABLE_SCOPE_UNAVAILABLE')
       reply=await deps.retryNamespace(binding.sessionId,operation,cause,sourceCurrent,signal)
     }else {
       if(!deps.mutateNamespace)fail('READER_NAMESPACE_WRITE_UNAVAILABLE')
       const mutation=request as ReaderOrdinaryNamespaceRequestV1
-      if(mutation.readRevision!==value.snapshot.readRevision)fail('READER_READ_BASIS_CHANGED')
+      if(mutation.selector?.type==='message')purpose='ordinary-message'
+      if(mutation.readRevision!==value.snapshot.readRevision||!bindingCurrent(value,purpose))
+        return {reply:{kind:'refused',code:'READER_READ_BASIS_CHANGED'}}
       const selector=mutation.selector,scope=value.snapshot.scopeFrame.scopes.chat
       const shared=selector&&selector.type!=='message'?authorSharedScopeCaptureV1(value.snapshot.sharedScopes,selector):undefined
       const selected=selector?.type==='message'?createAuthorNativeMessageVariables(value.snapshot).resolve(selector,true):undefined,
@@ -419,7 +496,7 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
         nextVariables:mutation.nextVariables,operationId:mutation.operationId,cause}
       reply=await deps.mutateNamespace(binding.sessionId,input,sourceCurrent,signal)
     }
-    if(reply.kind==='no-update')return {reply,...bindingCurrent(value)?{snapshot:value.snapshot}:{}}
+    if(reply.kind==='no-update')return {reply,...bindingCurrent(value,purpose)?{snapshot:value.snapshot}:{}}
     const snapshot=await adoptCommittedData(value)
     return {reply,...snapshot?{snapshot}:{}}
   }
@@ -475,18 +552,22 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     request:OpeningVariantMutationRequestV1,signal:AbortSignal):Promise<ReaderOpeningVariantReplyV1> {
     signal.throwIfAborted()
     const value=bindings.get(binding.browserSessionId)
-    if(!value||!sameBinding(value.binding,binding)||!bindingCurrent(value)) {
+    if(!value||!sameBinding(value.binding,binding)) {
       releaseBinding(binding);fail('READER_BINDING_REVOKED')
     }
     const document=value.program.documents.find(plan=>plan.documentPlanSha256===documentPlanSha256
       &&plan.writes==='source-regex')
     if(!document||!deps.mutateOpeningVariants)
       fail('READER_OPENING_VARIANTS_UNAVAILABLE')
-    if(request.readRevision!==value.snapshot.readRevision)fail('READER_READ_BASIS_CHANGED')
+    // Both refusals precede admission. Keep the known page until its receipt
+    // drains so another click on that same page is also a definite refusal.
+    if(request.readRevision!==value.snapshot.readRevision||!value.sourceCurrent())
+      return {result:{kind:'refused',operationId:request.operationId,code:'READER_READ_BASIS_CHANGED'}}
     const capture:ReaderOpeningVariantCaptureV1={binding:value.binding,program:value.program,document,snapshot:value.snapshot,
       openingMessage:document.origin.message,
       current:()=>bindingCurrent(value),sourceCurrent:()=>!disposed
-        &&bindings.get(value.binding.browserSessionId)===value&&value.sourceCurrent()}
+        &&bindings.get(value.binding.browserSessionId)===value&&value.sourceCurrent(),
+      bindingRetained:()=>!disposed&&bindings.get(value.binding.browserSessionId)===value&&value.producerCurrent()}
     const result=await deps.mutateOpeningVariants(capture,request,signal)
     if(result.kind!=='committed') {
       if(result.kind==='unknown')releaseBinding(binding)
@@ -540,20 +621,27 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     readRevision:number,operation:MvuPlayerEditRequest,signal:AbortSignal):Promise<ReaderNumericalReplyV1> {
     signal.throwIfAborted()
     const value=bindings.get(binding.browserSessionId)
-    if(!value||!sameBinding(value.binding,binding)||!bindingCurrent(value)) {
+    if(!value||!sameBinding(value.binding,binding)||!value.sourceCurrent()) {
       releaseBinding(binding);fail('READER_BINDING_REVOKED')
     }
     const document=value.program.documents.find(plan=>plan.documentPlanSha256===documentPlanSha256
       &&plan.writes==='source-regex'&&plan.origin.encoding==='reader-regex-document-origin-v1')
     if(!document||!deps.replaceNumerical)fail('READER_NUMERICAL_WRITE_UNAVAILABLE')
-    if(readRevision!==value.snapshot.readRevision)fail('READER_READ_BASIS_CHANGED')
     if(operation.sessionId!==binding.sessionId)fail('READER_NUMERICAL_REQUEST_INVALID')
     // Admission consumes current DATA. Publication holds the original Source
     // lifetime, because this write itself invalidates its old numerical facts.
     const sourceCurrent=()=>!signal.aborted&&!disposed&&bindings.get(binding.browserSessionId)===value&&value.sourceCurrent()
-    const result=await deps.replaceNumerical(operation,sourceCurrent)
+    // Let the numerical owner confirm a previously accepted operation before
+    // refusing a new write from an outdated read of this same binding.
+    const currentRead=readRevision===value.snapshot.readRevision&&bindingCurrent(value)
+    const result=await deps.replaceNumerical(operation,currentRead?sourceCurrent:false)
     if(result.operation?.outcome==='unknown'){releaseBinding(binding);return {result}}
     if(!result.operation)return {result}
+    if(!currentRead&&result.operation.outcome==='refused'&&!result.operation.replayed&&sourceCurrent()) {
+      const code='READER_READ_BASIS_CHANGED'
+      return {result:result.code==='SCHEMA_PLAYER_PERMISSION_REVOKED'?{...result,code,error:code}:result,
+        ...bindingCurrent(value)?{snapshot:value.snapshot}:{}}
+    }
     const snapshot=await adoptCommittedData(value)
     return {result,...snapshot?{snapshot}:{},
       ...result.operation.outcome==='updated'&&!result.operation.replayed
@@ -570,27 +658,34 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     if(!basis||value.snapshot.readRevision!==request.readRevision||basis.dataSha256!==request.expectedDataSha256)
       fail('READER_READ_BASIS_CHANGED')
     const current=()=>!signal.aborted&&!disposed&&bindings.get(binding.browserSessionId)===value&&value.sourceCurrent()
-    return deps.readWorldbook(binding.sessionId,request.name,basis,current,signal)
+    return deps.readWorldbook(binding.sessionId,request.name,basis,current,signal,value.snapshot)
   }
   async function executeCommands(binding:ReaderRegexDocumentBindingV1,documentPlanSha256:string,
     request:AuthorNativeCommandRequestV1,signal:AbortSignal):Promise<ReaderCommandReplyV1> {
     signal.throwIfAborted()
     const value=bindings.get(binding.browserSessionId)
-    if(!value||!sameBinding(value.binding,binding)||!bindingCurrent(value))fail('READER_BINDING_REVOKED')
+    const create=request.step?.kind==='create-user-message'?request.step:undefined
+    if(!value||!sameBinding(value.binding,binding)||!value.sourceCurrent()||!create&&!bindingCurrent(value))
+      fail('READER_BINDING_REVOKED')
     const document=value.program.documents.find(plan=>plan.documentPlanSha256===documentPlanSha256
       &&plan.writes==='source-regex'&&plan.origin.encoding==='reader-regex-document-origin-v1')
     if(!document||!deps.commands)fail('READER_NATIVE_COMMANDS_UNAVAILABLE')
     const sourceCurrent=()=>!signal.aborted&&!disposed&&bindings.get(binding.browserSessionId)===value&&value.sourceCurrent()
+    const {sourceRecordSessionId,importId,rawSha256}=value.snapshot.scopeFrame.source
     let publishedSnapshot:ReaderRegexDocumentSnapshotV1|undefined
     const result=await deps.commands(binding.sessionId,
       `reader:${value.program.programSha256}:${documentPlanSha256}`,request,sourceCurrent,signal,{
         writeCurrent:sourceCurrent,
+        ...(create?{createUserMessage:{source:{sourceRecordSessionId,importId,rawSha256},current:()=>
+          bindingCurrent(value)&&value.snapshot.readRevision===create.readRevision
+          &&(!Object.hasOwn(create.data,'stat_data')||value.snapshot.numerical.kind==='schema-ready')}}:{}),
         async published() {
           publishedSnapshot=await adoptCommittedData(value)
           if(!publishedSnapshot)fail('READER_BINDING_REVOKED')
         },
       })
-    const snapshot=result.refreshRequired?await adoptCommittedData(value):publishedSnapshot
+    const snapshot=result.refreshRequired||create&&result.kind==='refused'&&result.code==='READER_READ_BASIS_CHANGED'
+      ?await adoptCommittedData(value):publishedSnapshot
     return {result,...snapshot?{snapshot}:{}}
   }
   async function mvuTrial(binding:ReaderRegexDocumentBindingV1,documentPlanSha256:string,
@@ -614,18 +709,23 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     const document=value.program.documents.find(plan=>plan.documentPlanSha256===documentPlanSha256)
     if(!document||!deps.generation)fail('AUTHOR_GENERATION_UNAVAILABLE')
     value.generationCurrent??=()=>!disposed&&bindings.get(binding.browserSessionId)===value&&value.sourceCurrent()
-    return deps.generation(binding.sessionId,value.program,document,request,value.generationCurrent,signal)
+    const result=await deps.generation(binding.sessionId,value.program,document,request,value.generationCurrent,signal)
+    if(result.kind!=='generation-update'||!result.update.settled||bindingCurrent(value))return result
+    // The author dialogue may advance Native DATA while its Source remains
+    // live. Resume its caller with the successor read for the same document.
+    const snapshot=await adoptCommittedData(value)
+    return snapshot?{...result,snapshot}:result
   }
   async function confirmOperation(sessionId:string,operationId:string,signal:AbortSignal):Promise<ReaderOpeningVariantResultV1> {
     if(!deps.confirmOpeningVariants)fail('READER_OPENING_VARIANTS_RECOVERY_UNAVAILABLE')
     return deps.confirmOpeningVariants(sessionId,operationId,signal)
   }
-  async function capture(sid:string,messages:readonly ReaderDisplayMessageRef[],signal:AbortSignal,
-    schemaReadAvailable=true)
+  async function capture(sid:string,messages:readonly ReaderDisplayMessageRef[],signal:AbortSignal)
     :Promise<ReaderDisplayResponse> {
     signal.throwIfAborted()
     if(disposed)fail('READER_DISPLAY_DISPOSED')
-    await deps.beforeCapture?.(sid,signal)
+    const presentationFailure=await deps.beforeCapture?.(sid,signal)
+    const schemaReadAvailable=!presentationFailure
     signal.throwIfAborted()
     const session=deps.session(sid)
     if(!session)fail('READER_DISPLAY_SESSION_INACTIVE')
@@ -637,10 +737,10 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
       const captured=author?.kind==='author-data'?author.captured:deps.source.capture(sid)
       if(captured.kind!=='captured-data')fail(captured.kind==='refused'
         ?captured.diagnostics[0]?.code??'READER_DISPLAY_SOURCE_UNAVAILABLE':'READER_DISPLAY_SOURCE_UNAVAILABLE')
-      // Negative schema scope reads must expire when its owner publishes a
-      // recovered view. The existing observation slot propagates that change
-      // to this Source capture without rebuilding any prompt scope.
-      const scopes=deps.scopes(sid,captured.source),
+      // Ordinary chat variables also read the numerical history. A failed
+      // preflight permits only static Source display. Key this source read by
+      // mode so a recovered view cannot inherit the unbound snapshot.
+      const scopes=schemaReadAvailable?deps.scopes(sid,captured.source):undefined,
         identity=scopes?.source,source=captured.source
       if(identity&&(identity.sessionId!==sid||identity.sourceRecordSessionId!==source.sourceRecordSessionId
         ||identity.importId!==source.original.activePointer.importId||identity.rawSha256!==source.original.rawSha256))
@@ -648,8 +748,8 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
       const cardData='contributionInput' in captured?captured.contributionInput.rawDecoded.data:captured.cardData
       const scopedRules=captureRoleplayTavernScopedRegexV1(cardData,source.sourceSha256,true)
       const policy=deps.community?.policy(sid)
-      const variables=policy?deps.community!.variables(sid,policy.preset?.id??''):undefined
-      const sharedScopes=deps.captureSharedScopes?.(sid)
+      const variables=schemaReadAvailable&&policy?deps.community!.variables(sid,policy.preset?.id??''):undefined
+      const sharedScopes=schemaReadAvailable?deps.captureSharedScopes?.(sid):undefined
       const adapted=policy?{...policy,
         preset:policy.preset?{...policy.preset,regexes:policy.preset.regexes.map(nativeCommunityDisplayRule)}:null,
         regexes:policy.regexes.map(library=>({...library,rules:library.rules.map(nativeCommunityDisplayRule)}))}:undefined
@@ -690,10 +790,10 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
       }
       return {source,cardData,sourceIdentitySha256:captured.currentIdentitySha256,scopes,sharedScopes,macros,policy,variables,
         authorRead,sourceCatalog:author?.kind==='author-data'?author.sourceCatalog:undefined,
-        literalStyles:new Map<string,string>(),
+        literalStyles:new Map<string,string>(),templates:new ReaderSourceTemplatesV1(documentRules),
         helperRules:policy?communityRegexRules(policy,scopedRules):scopedRules,
         rules,documentRules}
-    })
+    },undefined,schemaReadAvailable?'bound':'source-only')
     const storyText=schemaReadAvailable?deps.captureStoryText?.(sid):undefined
     const current=()=>{
       signal.throwIfAborted()
@@ -720,6 +820,8 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
           rawText=raw?.text??textOf(message.content),messageVersionSha256=raw?.messageVersionSha256??recordSha256(message),
           storyMessage=message as Parameters<NonNullable<typeof storyText>['text']>[1]
         return {seq:ref.seq,messageId:ref.messageId,rawText,role,
+          cardOpening:message.source?.kind==='programmatic'&&message.source.producer==='dsh-nexttavern'
+            &&typeof message.source.origin==='string'&&message.source.origin.startsWith('card-opening:'),
           terminalCode:role==='assistant'?storyText?.diagnostic?.(ref.seq,storyMessage,
             messageVersionSha256):undefined,
           effectiveText:role==='assistant'?storyText?.text(ref.seq,storyMessage,rawText,
@@ -732,9 +834,11 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     const selected=select(),{source,scopes,rules,policy,variables}=read.data,
       macros=modelRoute?{...read.data.macros,names:{...read.data.macros.names,
         model:captureTavernPromptModelBindingV1(source,modelRoute)}}:read.data.macros
+    const firstAssistantSeq=selected.entries.find(entry=>entry.kind==='assistant')?.seq
     const regexInputs=await deps.captureRegexInputs?.(sid,source,signal)
     current()
-    const contextRevision=recordSha256({source:read.data.sourceIdentitySha256,
+    const worldInfoSettings=resolveTavernPromptSettingsV1(deps.worldbookBudget?.())
+    const contextRevision=recordSha256({source:read.data.sourceIdentitySha256,worldbookBudget:worldInfoSettings.budgetTokens,
       model:macros.names.model.read.versionSha256,
       avatars:read.data.macros.dynamic.filter(row=>row.key==='userAvatarPath'||row.key==='charAvatarPath')
         .map(row=>row.valueSha256),regex:regexInputs?.basisSha256??null,
@@ -758,7 +862,7 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
         nativePrefixSha256:nativeCut.prefixSha256(selected.events.length)}:{}}
     let documentRead:Promise<ReaderRegexDocumentReadFactsV1|undefined>|undefined
     const documentFacts=()=>documentRead??=(async()=>{
-      const facts=await deps.documentFacts?.(sid,sourceRead)
+      const facts=await deps.documentFacts?.(sid,sourceRead,signal)
       current()
       if(!facts)return
       if(!facts.current())fail('READER_REGEX_DOCUMENT_SCOPE_CHANGED')
@@ -771,20 +875,29 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     let worldbook:Awaited<ReturnType<typeof prepareReaderWorldbookV1>>
     try {
     const renderDiagnostics=new Map<number,readonly AuthorNativeDiagnosticV1[]>()
-    const unsettledUpdates=selected.rows.map(row=>row.terminalCode
-      ?projectUnsettledReaderUpdates(row.effectiveText,row.terminalCode):undefined)
+    const displayProtocol=presentationFailure?deps.selectedDisplayProtocol?.(sid):scopes?.displayProtocol
+    const protocolAt=storyText?.protocolAt??(()=>displayProtocol)
+    const updateDetails=selected.rows.map(row=>{
+      if(row.terminalCode)return projectUnsettledReaderUpdates(row.effectiveText,row.terminalCode,'unsettled',protocolAt(row.seq))
+      // A failed page read says nothing about settlement of an individual
+      // message. Keep the update inspectable without assigning a terminal.
+      if(presentationFailure&&row.role==='assistant')
+        return projectUnsettledReaderUpdates(row.effectiveText,presentationFailure,'unavailable',protocolAt(row.seq))
+    })
     const renderFailure=(error:unknown)=>{
       current()
       const code=error instanceof Error&&/^[A-Z][A-Z0-9_]+$/.test(error.message)
         ?error.message:'READER_WORLDBOOK_RENDER_UNAVAILABLE'
-      if(code.endsWith('_SCOPE_CHANGED'))fail(code)
+      // A revoked render basis must be recaptured by Reader before a row can
+      // report its actual rendering diagnostics.
+      if(code==='READER_REGEX_PHASE_CHANGED'||code.endsWith('_SCOPE_CHANGED'))fail(code)
       for(const [index] of selected.rows.entries())renderDiagnostics.set(index,[{code}])
     }
-    if(read.data.sourceCatalog&&deps.templateRuntime)try {
+    if(schemaReadAvailable&&read.data.sourceCatalog&&deps.templateRuntime)try {
       const author=read.data.authorRead?.data,
         currentCharacter=author?.kind==='author-data'?captureTavernEjsCurrentCharacterV1(
-          author.captured,author.authorFields.cardMaterial,author.authorFields.policyFingerprint):undefined
-      worldbook=await prepareReaderWorldbookV1({catalog:read.data.sourceCatalog,rows:selected.rows,macros,rules,
+          author.captured,()=>author.authorFields.cardMaterial,author.authorFields.policyFingerprint):undefined
+      worldbook=await prepareReaderWorldbookV1({catalog:read.data.sourceCatalog,rows:selected.rows,macros,rules,worldInfoSettings,
         ...modelRoute?{generationModel:{model:modelRoute.model,source:'configured-reader' as const}}:{},
         readCaptured:deps.namedWorldInfo?.({sessionId:sid,source,rules:read.data.helperRules,
           scriptOrder:policy?.regexOrder,currentCharacter,assertCurrent:current}),
@@ -799,16 +912,20 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
       authority:'consumer-data-only',sourceSnapshotSha256:source.sourceSha256,regexDisabled:false,macros,rules,
       ...policy?{scriptOrder:policy.regexOrder}:{},
       entries:selected.rows.map((row,index)=>{
-        const unsettled=unsettledUpdates[index],
-          update=row.role==='assistant'&&!unsettled?acceptedUpdate(row,updatesBySeq.get(row.seq)??[]):undefined,
+        const details=updateDetails[index],
+          update=row.role==='assistant'&&!details?acceptedUpdate(row,updatesBySeq.get(row.seq)??[]):undefined,
           scope=update?createReaderMvuDisplayScope(row.rawText,update.protocol,row.effectiveText):undefined,
-          pendingSchemaBody=(storyText||!schemaReadAvailable)&&row.role==='assistant'&&!scope
+          pendingSchemaBody=(storyText||!schemaReadAvailable)&&row.role==='assistant'&&!update
             &&row.effectiveText===row.rawText
-        let narrative=unsettled?.narrative??(pendingSchemaBody
-          ?projectPendingReaderUpdates(row.rawText):projectReaderNarrativeDisplay(row.effectiveText,scope))
-        // MVU d03 supplies this slot after processing a message with variables.
+        let narrative=details?.narrative??(pendingSchemaBody
+          ?projectPendingReaderUpdates(row.rawText,protocolAt(row.seq)):projectReaderNarrativeDisplay(row.effectiveText,scope))
+        // SillyTavern expands identity aliases on the first assistant message
+        // before display regexes and Markdown consume them as HTML tags.
+        if(row.seq===firstAssistantSeq||row.cardOpening)narrative=projectLegacyTavernIdentityV1(narrative,macros.names)
+        if(row.cardOpening)narrative=projectReaderOpeningPlayerName(narrative,macros.names.user.value)
+        // MVU supplies this slot after processing a message with variables.
         // Reuse the exact accepted floor and its finalized text in the display channel.
-        if(update?.protocol==='mvu-196-d03'&&rules.length&&row.rawText.length>=5
+        if(isMvuStructuredProtocol(update?.protocol)&&rules.length&&row.rawText.length>=5
           &&!narrative.includes(MVU196_STATUS_PLACEHOLDER)) {
           narrative+='\n\n'+MVU196_STATUS_PLACEHOLDER
           insertedStatusSlots.add(index)
@@ -816,7 +933,7 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
         return {key:`reader:${row.seq}:${row.messageId}:${row.messageVersionSha256}`,bookId:null,entryId:null,
           sourcePointer:`/native/messages/${row.seq}`,sourceSnapshotSha256:source.sourceSha256,
           rawText:row.rawText,storyText:narrative,inputText:narrative,pipeline:'regex-only',channel:'display',placement:row.role==='user'?1:2,
-          depth:row.depth,isEdit:row.isEdit,characterOverride:null,required:true}
+          depth:row.depth,isEdit:row.isEdit,characterOverride:null,required:schemaReadAvailable}
       })}
     if(worldbook?.dynamic) {
       const before=await worldbook.dynamic.before(input.entries.map(entry=>entry.inputText))
@@ -825,28 +942,41 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
         inputText:before[index]!,storyText:before[index]!}))}
     }
     const transformed=rules.length
-      ?await applyTavernPromptTransformsV1(input,{assertCurrent:current,signal,displayProvenance:true}):undefined
+      ?await transformTavernRegexRowsV1(input,{assertCurrent:current,signal,displayProvenance:true}):undefined
     current()
-    if(transformed&&transformed.kind!=='transformed')fail(transformed.diagnostics[0]?.code??'READER_DISPLAY_UNAVAILABLE')
-    const sourceMarkup=new Map<string,boolean>()
+    const sourceTemplate=read.data.templates.forDisplay(),captureProse=createReaderProseCaptureV1()
+    // Non-dynamic AFTER entries search the actual regex output, before any
+    // HTML encoding for the display transport. Dynamic entries receive HTML.
+    const afterRows=worldbook&&!worldbook.dynamic?[] as {displayText:string}[]:undefined
     let rows:ReaderDisplayRow[]=selected.rows.map((row,index)=>{
-      const output=transformed?.output.entries[index]!.outputText??input.entries[index]!.inputText
+      // Optional transforms can leave unresolved macros and partial markup.
+      // Fall back only this row, without attaching fragments from that output.
+      const projection=transformed?.entries[index]
+      const deferred=projection?.deferredDiagnostics.length
+      // A streaming row has no scope yet. Reporting a missing binding here
+      // would mark a healthy extension as failed before its first update.
+      if(deferred) {
+        const diagnostics=projection.deferredDiagnostics
+          .filter(({code})=>presentationFailure!=='SCHEMA_NATIVE_PAIR_PENDING'||code!=='PROMPT_TRANSFORM_BINDING_MISSING')
+          .map(({code})=>({code}))
+        if(diagnostics.length)renderDiagnostics.set(index,diagnostics)
+      }
+      const output=projection&&!deferred?projection.outputText:input.entries[index]!.inputText
       // A depth/placement rule can leave the display-only suffix unconsumed.
       const narrative=insertedStatusSlots.has(index)&&output.endsWith(MVU196_STATUS_PLACEHOLDER)
         ?output.slice(0,-MVU196_STATUS_PLACEHOLDER.length).replace(/\n{1,2}$/,''):output
-      const displayText=narrative+(unsettledUpdates[index]?.details??''),
-        replacements=transformed?.displayProvenance?.[index]?.replacements??[],
-        fragments=projectReaderDisplayFragments(displayText,replacements,sourceMarkup),styles=new Set<string>()
-      for(const replacement of replacements) {
-        if(fragments?.some(fragment=>fragment.kind==='author-document'
-          &&'displaySpan' in fragment.origin
-          &&fragment.origin.displaySpan.start===replacement.start&&fragment.origin.displaySpan.end===replacement.end))continue
-        for(const part of replacement.parts)if(part.kind==='literal') {
-          let css=read.data.literalStyles.get(part.text)
-          if(css===undefined){css=sourceLiteralReaderCss(part.text);if(css)read.data.literalStyles.set(part.text,css)}
-          if(css){styles.delete(css);styles.add(css)}
-        }
-      }
+      const outputText=narrative+(updateDetails[index]?.details??''),
+        replacements=deferred?[]:transformed?.displayProvenance?.[index]?.replacements??[],
+        styles=new Set<string>()
+      afterRows?.push({displayText:outputText})
+      const projected=projectReaderDisplayFragments(outputText,replacements,sourceTemplate,literal=>{
+        let css=read.data.literalStyles.get(literal)
+        if(css===undefined){css=sourceLiteralReaderCss(literal);if(css)read.data.literalStyles.set(literal,css)}
+        if(css){styles.delete(css);styles.add(css)}
+      },captureProse)
+      // Single prose rows use the same whole-row slot on both HTML passes.
+      const whole=projected?.length===1&&projected[0]?.kind==='text'?projected[0]:undefined,
+        displayText=whole?.text??outputText,fragments=whole?undefined:projected
       const css=Array.from(styles).join('\n')
       const {effectiveText:_effectiveText,terminalCode,...original}=row
       return {...original,displayText,...terminalCode?{terminalDiagnostic:{code:terminalCode}}:{},
@@ -854,13 +984,13 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     })
     let execution:ReaderDisplayExecution|undefined,documentDiagnostics:readonly AuthorNativeDiagnosticV1[]|undefined
     let worldbookProjections=worldbook?.before??[]
-    if(worldbook&&!worldbook.dynamic)try {worldbookProjections=[...worldbookProjections,...await worldbook.after(rows)]}
+    if(worldbook&&afterRows)try {worldbookProjections=[...worldbookProjections,...await worldbook.after(afterRows)]}
     catch(error){renderFailure(error)}
     for(const [index,diagnostics] of worldbook?.diagnostics??[])
       renderDiagnostics.set(index,[...renderDiagnostics.get(index)??[],...diagnostics])
     if(renderDiagnostics.size)rows=rows.map((row,index)=>renderDiagnostics.has(index)
       ?{...row,renderDiagnostics:renderDiagnostics.get(index)}:row)
-    async function finish(worldbookProjections:readonly ReaderWorldbookProjectionV1[]):Promise<ReaderDisplayResponse> {
+    async function finish(worldbookProjections:readonly ReaderWorldbookProjectionV1[],delivery:AbortSignal):Promise<ReaderDisplayResponse> {
     let writerFacts:ReaderRegexDocumentReadFactsV1|undefined,writerSourceRead:ReaderDocumentSourceRead|undefined
     let compilerDiagnostics:readonly AuthorNativeDiagnosticV1[]|undefined
     const documents:ReaderRegexDocumentInputV1['documents'][number][]=[],locations:{row:number;fragment:number}[]=[]
@@ -879,12 +1009,13 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
     const documentSource={sessionId:sid,sourceRecordSessionId:source.sourceRecordSessionId,
       importId:source.original.activePointer.importId,rawSha256:source.original.rawSha256,
       sourceSnapshotSha256:source.sourceSha256,materialSha256:source.current.materialSha256}
-    if(documents.length||worldbookProjections.length) {
-      const {compileReaderNativeDocumentsV1,createReaderNativeDocumentProgramV1}=
-        await import('./reader-native-document-compiler.mjs')
+    // A pending numerical cut can show static Source markup without a runtime.
+    if(schemaReadAvailable&&(documents.length||worldbookProjections.length)) {
       const facts=await documentFacts()
       if(!facts)compilerDiagnostics=[{code:'READER_REGEX_DOCUMENT_SCOPE_UNAVAILABLE'}]
       else {
+        const {compileReaderNativeDocumentsV1,createReaderNativeDocumentProgramV1}=
+          await import('./reader-native-document-compiler.mjs')
         current()
         // The current Source owns variables from its opening onward. Earlier
         // Native rows remain readable canonical text, without borrowing that
@@ -911,7 +1042,7 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
           availableWorldbook=worldbookProjections.filter(projection=>!unavailableRows.has(projection.row))
         if(availableDocuments.length||availableWorldbook.length) {
           const regex=compileReaderNativeDocumentsV1({schemaVersion:1,encoding:'reader-regex-document-input-v1',
-            source:documentSource,documents:availableDocuments})
+            source:documentSource,documents:availableDocuments},sourceTemplate)
           const worldbookProjection=projectReaderWorldbookDocumentsV1({source:documentSource,rows,
             projections:availableWorldbook})
           const worldbook=compileReaderNativeDocumentsV1(worldbookProjection.bound)
@@ -940,13 +1071,18 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
           const groups=[...new Set(program.documents.map(document=>document.writes))]
           const parentOrigins=await deps.nativeParentOrigins?.(groups)??{}
           const authorScene=groups.includes('source-regex')?await deps.captureAuthorScene?.(sid):undefined
+          // Native pages expose synchronous named-character helpers. EJS and
+          // current-card DATA reads use their own scoped suppliers.
+          const characterLibrary=program.documents.length?await deps.captureCharacterLibrary?.():undefined
           current()
+          if(characterLibrary&&(!characterLibrary.current()||!facts.current()))fail('READER_REGEX_DOCUMENT_SCOPE_CHANGED')
           execution={backend:'browser-native-v1',program,parentOrigins,
             ...authorScene?{authorScene}:{},
             ...facts.presetLibrary?{presetLibrary:facts.presetLibrary}:{},
-            ...facts.characterLibrary?{characterLibrary:facts.characterLibrary}:{},snapshot:{...facts.data,
+            ...characterLibrary?{characterLibrary:characterLibrary.packet}:{},snapshot:{...facts.data,
             readerVariables:documentVariables(facts,program),generation:program.programSha256,readRevision:++readRevision}}
-          writerFacts=facts;writerSourceRead=sourceRead
+          writerFacts=characterLibrary?{...facts,current:purpose=>facts.current(purpose)&&characterLibrary.current()}:facts
+          writerSourceRead=sourceRead
         }
       }
     }
@@ -970,10 +1106,15 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
       if(before.messageVersionSha256!==after.messageVersionSha256||before.depth!==after.depth)
         fail('READER_DISPLAY_MESSAGE_CHANGED')
     }
+    // Loading a document's libraries may outlive the accepted regex basis.
+    // Refuse a stale phase before granting a binding: a completed HTTP 409
+    // never aborts its delivery signal and cannot name the binding to close.
+    const dynamic=worldbook?.dynamic
+    if(dynamic)phaseCurrent()
     const writerGranted=execution?.program.documents.some(document=>document.writes==='source-regex')
     if(execution&&writerFacts?.sourceCurrent&&writerSourceRead
       &&((deps.mutateOpeningVariants||deps.editMessageBody||deps.mutateNamespace)&&writerGranted||deps.generation)) {
-      current()
+      if(!dynamic)current()
       if(!writerFacts.current()||!writerFacts.sourceCurrent())fail('READER_REGEX_DOCUMENT_SCOPE_CHANGED')
       const binding:ReaderRegexDocumentBindingV1={principal:'reader-regex-document',sessionId:sid,
         browserSessionId:randomUUID(),generation:randomUUID(),programSha256:execution.program.programSha256}
@@ -988,32 +1129,36 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
       if(execution.presetLibrary)libraryReads.deliverPreset(execution.presetLibrary)
       if(execution.characterLibrary)libraryReads.deliverCharacter(execution.characterLibrary)
       bindings.set(binding.browserSessionId,{binding,program:execution.program,sourceRead:writerSourceRead,
-        sourceCurrent:()=>!disposed&&sourceCurrent()&&producerCurrent(),facts:writerFacts,snapshot,libraryReads})
+        sourceCurrent:()=>!disposed&&sourceCurrent()&&producerCurrent(),producerCurrent,facts:writerFacts,snapshot,libraryReads})
+      // A disconnect during the response body leaves the page without an id
+      // to release. Watch only the delivering HTTP request. The render signal
+      // also ends on normal completion of a two-step display.
+      delivery.addEventListener('abort',releaseBinding.bind(null,binding),{once:true})
       execution={...execution,binding,snapshot}
     }
     return {ok:true,sessionId:sid,contextRevision,
-      rows,...execution?{execution}:{},...documentDiagnostics?{documentDiagnostics}:{},
+      rows,...presentationFailure?{sourceOnly:true as const}:{},
+      ...execution?{execution}:{},...documentDiagnostics?{documentDiagnostics}:{},
       ...compilerDiagnostics?{compilerDiagnostics}:{}}
     }
     if(!worldbook?.dynamic) {
-      try{return await finish(worldbookProjections)}finally{
+      try{return await finish(worldbookProjections,requestSignal)}finally{
         requestSignal.removeEventListener('abort',abortPhase);await worldbook?.dispose()
       }
     }
     const initialRows=rows,binding:ReaderRenderPhaseBindingV1={sessionId:sid,phaseId,
         generation:randomUUID(),contextRevision}
-    for(const previous of [...phases.values()])if(previous.binding.sessionId===sid)await releasePhase(previous.binding)
-    let completing=false
+    // Another view of this session can still be rendering its own Markdown.
+    // Only the captured phase owns its callbacks, counters and release.
+    const waitingForHtml=setTimeout(()=>void releasePhase(binding),READER_HTML_HANDOFF_MS).unref()
     const close=async()=>{
       phaseController.abort();requestSignal.removeEventListener('abort',abortPhase);await worldbook!.dispose()
     }
-    phases.set(phaseId,{binding,dispose:close,async complete(request,requestSignal){
-      if(completing)fail('READER_REGEX_PHASE_BUSY')
-      completing=true
-      const abort=()=>phaseController.abort(requestSignal.reason)
-      requestSignal.addEventListener('abort',abort,{once:true})
+    phases.set(phaseId,{binding,waitingForHtml,dispose:close,async complete(request,renderSignal){
+      const abort=()=>phaseController.abort(renderSignal.reason)
+      renderSignal.addEventListener('abort',abort,{once:true})
       try {
-        requestSignal.throwIfAborted();phaseCurrent()
+        renderSignal.throwIfAborted();phaseCurrent()
         if(request.rows.length!==initialRows.length)fail('READER_REGEX_TARGET_CHANGED')
         const slots:ReaderNarrativeHtmlV1[]=[]
         for(const [index,row] of initialRows.entries()) {
@@ -1029,13 +1174,13 @@ export function createRoleplayReaderDisplay(deps:Dependencies) {
         }
         const narrative=await worldbook!.dynamic!.html(slots)
         phaseCurrent()
-        const after=await worldbook!.after(rows.map((_row,index)=>({
-          displayText:narrative.filter(slot=>slot.row===index).map(slot=>slot.html).join('')})))
+        const displayByRow=rows.map(()=>({displayText:''}))
+        for(const slot of narrative)displayByRow[slot.row]!.displayText+=slot.html
+        const after=await worldbook!.after(displayByRow)
         phaseCurrent()
-        const display=await finish([...worldbookProjections,...after])
-        phaseCurrent()
+        const display=await finish([...worldbookProjections,...after],renderSignal)
         return {ok:true,binding,display,narrative}
-      }finally{requestSignal.removeEventListener('abort',abort)}
+      }finally{renderSignal.removeEventListener('abort',abort)}
     }})
     return {ok:true,sessionId:sid,contextRevision,rows,phase:binding}
     }catch(error){

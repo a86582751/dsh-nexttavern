@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { keyOf, durableSeq, provenanceSeq, rollLogEntries, rollLogRecord, recordSha256 } from './roleplay-data.js'
+import { recordsAtPrefix } from './roleplay-storage.js'
 import { eventsOf, surfaceEntries, visibleCompactionCheckpoint, canonicalAssistantForTurn } from './roleplay-context.js'
 import { importActiveKey } from './roleplay-import.js'
 import type { InheritanceDependencies, InheritanceDecision, InheritanceSession, InheritanceOptions, TruncationBoundaryCarry } from './roleplay-inheritance-types.js'
@@ -58,22 +59,23 @@ export function createRoleplayInheritance(deps: InheritanceDependencies) {
             // 创作配置：fork 后仍应保留同一角色卡、世界书和作者美化；这些
             // 不是剧情正史，不能因从较早轮次分叉而突然消失。
             if(!sourceBinding) {
-            for (const [k, v] of T.cards.entries()) {
-              if (k.startsWith(pPrefix) && v) await T.cards.put(cP + k.slice(pPrefix.length), cloneBranchRecord(v))
+            for (const [k, v] of recordsAtPrefix(T.cards,pPrefix)) {
+              if (v) await T.cards.put(cP + k.slice(pPrefix.length), cloneBranchRecord(v))
             }
-            for (const [k, v] of T.worldbook.entries()) {
-              if (k.startsWith(pPrefix) && v) await T.worldbook.put(cP + k.slice(pPrefix.length), cloneBranchRecord(v))
+            for (const [k, v] of recordsAtPrefix(T.worldbook,pPrefix)) {
+              if (v) await T.worldbook.put(cP + k.slice(pPrefix.length), cloneBranchRecord(v))
             }
             for (const table of [T.rules, T.opening]) {
-              for (const [k, v] of table.entries()) {
-                if (k.startsWith(pPrefix) && v) await table.put(cP + k.slice(pPrefix.length), cloneBranchRecord(v))
+              for (const [k, v] of recordsAtPrefix(table,pPrefix)) {
+                if (v) await table.put(cP + k.slice(pPrefix.length), cloneBranchRecord(v))
               }
             }
             const conversionSeed=deps.nativeCardAdvanced?.captureForkSeed(parent)
             if(conversionSeed)await deps.nativeCardAdvanced!.applyForkSeed(session.id,conversionSeed)
             }
             const parentSettings = T.branch.get(keyOf(parent, 'settings'))
-            for(const [k,v] of [...T.branch.entries()])if(k.startsWith(`${parent}__cluster-lore-`)&&Number(v.seq)<Number(seedLength)&&clusterLoreVisible(session,v,Number(seedLength)))
+            for(const [,v] of recordsAtPrefix(T.branch,`${parent}__cluster-lore-`))
+              if(Number(v.seq)<seedLength&&clusterLoreVisible(session,v,seedLength))
               await T.branch.put(keyOf(session.id,`cluster-lore-${v.seq}`),{...cloneBranchRecord(v),branchId:session.id})
             // A fresh native fork can receive explicit settings before its first story turn.
             // Inheritance fills missing fields without overwriting those saved choices.
@@ -86,10 +88,10 @@ export function createRoleplayInheritance(deps: InheritanceDependencies) {
               const inheritedWindow = cloneContextWindow(parentWindow)!
               const inheritedStart = Number(inheritedWindow.startSeq ?? -1)
               const seedBoundary = Number.isFinite(seedLength) ? seedLength : Number.POSITIVE_INFINITY
-              // A child may fork before the parent's current hard-window
-              // boundary. In that case the copied boundary would hide visible
-              // seed history, so restart the child at a conservative window 1.
-              if (inheritedStart >= seedBoundary) {
+              // The retained tail may start before a fork while the event
+              // replacing older messages is in the turn being regenerated.
+              // Without that event, measure the child's actual surface again.
+              if (inheritedStart >= seedBoundary || Number(inheritedWindow.checkpointSeq) >= seedBoundary) {
                 const window={
                   windowNumber: 1, windowId: randomUUID(), previousWindowId: null,
                   branchId: session.id, startSeq: -1, throughSeq: seedBoundary - 1,
@@ -120,6 +122,19 @@ export function createRoleplayInheritance(deps: InheritanceDependencies) {
             // legacy fields without a source seq are deliberately not copied.
             const parentMemory = T.memory.get(keyOf(parent, 'head'))
             if (parentMemory) {
+              // A player can lock a fact on an empty session. Its -1 is not
+              // an event. Carry that local lock across the confirmed fork
+              // without inventing an event or trusting other unsequenced data.
+              const lockedFacts:unknown[]=[]
+              for(const fact of Array.isArray(parentMemory.lockedFacts)?parentMemory.lockedFacts:[]) {
+                const seq=provenanceSeq(fact)
+                if(beforeSeed(seq))lockedFacts.push(fact)
+                else if(seq===null&&Number.isFinite(seedLength)&&seedLength>=0&&fact?.atSeq===-1
+                  &&fact.sessionId===parent&&fact.lockedBy==='user'&&typeof fact.text==='string'
+                  &&fact.ownerSessionId===undefined&&fact.branchId===undefined) {
+                  lockedFacts.push({...fact,sessionId:session.id})
+                }
+              }
               const checkpoint = visibleCompactionCheckpoint(session)
               // Carry only complete, verified prefixes within the native seed.
               // The memory reader still checks every seq + content hash against
@@ -159,7 +174,7 @@ export function createRoleplayInheritance(deps: InheritanceDependencies) {
                 archiveDigests: beforeSeedRecords(parentMemory.archiveDigests),
                 deltas: beforeSeedRecords(parentMemory.deltas),
                 pendingConfirmations: beforeSeedRecords(parentMemory.pendingConfirmations),
-                lockedFacts: beforeSeedRecords(parentMemory.lockedFacts),
+                lockedFacts,
                 styleNotes: beforeSeedRecords(parentMemory.styleNotes),
                 userPrefs: beforeSeedRecords(parentMemory.userPrefs),
                 directorCheckpoints:cloneBranchRecord(directorCheckpoints),
@@ -178,8 +193,8 @@ export function createRoleplayInheritance(deps: InheritanceDependencies) {
             }
             // 待选择决策属于父分支的下一步 UI，不继承到已经开始重生/编辑的
             // 子分支；子分支正文落定后 Phase B 会生成自己的决策卡。
-            for (const [k, v] of T.rolls.entries()) {
-              if (!k.startsWith(pPrefix) || !v) continue
+            for (const [k, v] of recordsAtPrefix(T.rolls,pPrefix)) {
+              if (!v) continue
               const filtered = rollLogEntries(v).filter((item) => {
                 const record = item as {atSeq?: unknown; seq?: unknown} | null | undefined
                 return beforeSeed(record?.atSeq ?? record?.seq)

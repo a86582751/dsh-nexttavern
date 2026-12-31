@@ -140,6 +140,19 @@
           ]
         },
         "assignedIds": {"$ref": "#/$defs/stringRecord"},
+        "profileResolution": {
+          "oneOf": [
+            {"type": "object", "additionalProperties": false, "required": ["kind", "clockEpochMs", "randomSeed"],
+              "properties": {"kind": {"const": "module"}, "clockEpochMs": {"type": "number"}, "randomSeed": {"type": "string"},
+                "controlAnswers": {"$ref": "#/$defs/jsonRecord"}}},
+            {"type": "object", "additionalProperties": false, "required": ["kind", "matches"],
+              "properties": {"kind": {"const": "ranges"}, "matches": {"type": "array", "items": {
+                "type": "object", "additionalProperties": false, "required": ["group", "option", "ids"],
+                "properties": {"group": {"type": "integer", "minimum": 0}, "option": {"type": "integer", "minimum": 0},
+                  "ids": {"type": "array", "items": {"type": "string"}}}
+              }}}}
+          ]
+        },
         "revision": {"type": "integer", "minimum": 0}
       }
     },

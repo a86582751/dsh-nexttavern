@@ -1,5 +1,5 @@
 import fs from 'node:fs'
-import {createHash} from 'node:crypto'
+import {createHash, randomUUID} from 'node:crypto'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath,pathToFileURL } from 'node:url'
@@ -8,7 +8,6 @@ import type * as CompilerAPI from '../../build-tools/node_modules/typescript/lib
 import type {MvuSchemaRuntimeAssetRecipe} from './mvu-schema-runtime-assets.mjs'
 import type {TavernTemplateEjsRuntimeAssetRecipeV1} from './tavern-template-ejs-runtime-assets.mjs'
 import type {AuthorHostRuntimeAssetRecipeV5} from './author-host-runtime-assets.mjs'
-import type {HistoricalRuntimeAssetRebuildV1} from './runtime-asset-source-scope.mjs'
 import type {ReaderNativeLibraryAssetRecipeV1} from './reader-native-library-assets.mjs'
 interface Recipe {
   id: string; kind: string; artifact: string; entry: string; inputs: string[]
@@ -25,7 +24,6 @@ export interface CompilePlan {
   product?:{mvuSchemaRuntimes?:readonly MvuSchemaRuntimeAssetRecipe[];
     templateEjsRuntime?:TavernTemplateEjsRuntimeAssetRecipeV1;
     authorHostRuntime?:AuthorHostRuntimeAssetRecipeV5;
-    historicalRuntimeRebuilds?:readonly HistoricalRuntimeAssetRebuildV1[];
     readerNativeLibraries?:ReaderNativeLibraryAssetRecipeV1;
     packages?:readonly {packageArtifact:string;resources?:readonly {artifact:string;path:string}[];immutableGeneration?:string}[]}
   typeScript: {
@@ -46,7 +44,8 @@ interface Compilation {
   declarationOutputs: Map<string, string>
   recipes: CompiledRecipe[]
   plan: CompilePlan
-  sources?: string[]
+  readonly sources: string[]
+  sourcesByContext: Map<string, readonly string[]>
   compiler: string
 }
 
@@ -108,7 +107,10 @@ export function compileTypeScript(repo = root, suppliedPlan?: CompilePlan, entri
     return {prefix:directory+'/',lock:readJson<PackageLock>(path.join(repo,directory,'package-lock.json'))}
   })
   if (ts.version !== lock.packages['node_modules/typescript']?.version) throw Error('TypeScript differs from lockfile')
-  if (!recipes.length) return { outputs: new Map<string, string>(), declarationOutputs: new Map<string, string>(), recipes: recipes as CompiledRecipe[], plan, compiler: ts.version }
+  const sourcesByContext = new Map<string, readonly string[]>()
+  if (!recipes.length) return {
+    outputs: new Map(), declarationOutputs: new Map(), recipes: [], plan, sources: [], sourcesByContext, compiler: ts.version,
+  }
   const configPath = inside(repo, plan.typeScript.config)
   const config = ts.readConfigFile(configPath, ts.sys.readFile)
   const converted = ts.convertCompilerOptionsFromJson((config.config as {compilerOptions?: Record<string, unknown>} | undefined)?.compilerOptions ?? {}, path.dirname(configPath))
@@ -132,7 +134,6 @@ export function compileTypeScript(repo = root, suppliedPlan?: CompilePlan, entri
     destinations.add(declaration)
     recipe.declarationOutputSource = declaration
   }
-  const sourceSet = new Set<string>()
   // Host and browser augment the same Cordis names with different services.
   // Keep strict programs separate, while inventory and output ownership remain
   // in this one manifest. Shared vocabulary may compile in both only identically.
@@ -237,8 +238,10 @@ export function compileTypeScript(repo = root, suppliedPlan?: CompilePlan, entri
     }
     const sources = program.getSourceFiles().filter(source => !program.isSourceFileDefaultLibrary(source) && !externalTypeInput(source))
       .map(source => path.relative(repo, source.fileName).replaceAll('\\', '/'))
+    // Each emit depends on its actual strict Program. Recording the union
+    // would attribute Host inputs to unrelated browser outputs and vice versa.
+    sourcesByContext.set(context, sources)
     for (const source of sources) {
-      sourceSet.add(source)
       inside(repo, source)
       if (!artifactSources.has(source) || !recipeSources.has(source)) throw Error('Unregistered TypeScript dependency: ' + source)
       if (/\.(tsx?|mts)$/.test(source) && !/\.d\.(ts|mts)$/.test(source) && !recipeEntries.has(source)) throw Error('TypeScript dependency has no output mapping: ' + source)
@@ -304,7 +307,11 @@ export function compileTypeScript(repo = root, suppliedPlan?: CompilePlan, entri
       recipe.declarationText = banner + declaration
     }
   }
-  return { outputs, declarationOutputs, recipes: requestedRecipes as CompiledRecipe[], plan, sources: [...sourceSet], compiler: ts.version }
+  return {
+    outputs, declarationOutputs, recipes: requestedRecipes as CompiledRecipe[], plan, sourcesByContext, compiler: ts.version,
+    // Inventory clients ask for the union. Per-module receipts use their own Program above.
+    get sources() { return [...new Set([...sourcesByContext.values()].flat())] },
+  }
 }
 
 // Reverse coverage is rooted at each package's src/lib pair, including nested
@@ -400,6 +407,32 @@ export function checkTypeScriptOwnership(repo = root, plan?: CompilePlan) {
   return { directories: directories.length, files }
 }
 
+export function writeBuildOutput(output: string, bytes: string | Uint8Array) {
+  try {
+    fs.writeFileSync(output, bytes)
+    return
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException
+    if (process.platform !== 'win32' || failure.code !== 'UNKNOWN' || failure.syscall !== 'open') throw error
+  }
+
+  // Windows can refuse to truncate a mapped file. A same-directory replacement
+  // lets the existing mapping keep reading the old file while publishing new bytes.
+  const temporary = path.join(path.dirname(output), `.nexttavern-build-${randomUUID()}.tmp`)
+  const fd = fs.openSync(temporary, 'wx')
+  try {
+    try {
+      fs.writeFileSync(fd, bytes)
+    } finally {
+      fs.closeSync(fd)
+    }
+    fs.renameSync(temporary, output)
+  } catch (error) {
+    fs.rmSync(temporary, {force: true})
+    throw error
+  }
+}
+
 export function checkTypeScript(repo = root, write = false, compilation = compileTypeScript(repo)) {
   const { recipes, compiler, plan } = compilation
   for (const recipe of recipes) {
@@ -410,11 +443,14 @@ export function checkTypeScript(repo = root, write = false, compilation = compil
     }
     for (const target of targets) {
       const output = inside(repo, target.source)
+      const stored = fs.existsSync(output) ? fs.readFileSync(output) : undefined
       if (write) {
-        fs.mkdirSync(path.dirname(output), {recursive: true})
-        fs.writeFileSync(output, target.text)
-      }
-      else if (!fs.existsSync(output) || normalize(fs.readFileSync(output, 'utf8')) !== target.text) {
+        // Leave unchanged modules in use. An explicit write still restores
+        // canonical LF bytes, even when the read-only check would accept CRLF.
+        if (stored?.equals(Buffer.from(target.text))) continue
+        if (!stored) fs.mkdirSync(path.dirname(output), {recursive: true})
+        writeBuildOutput(output, target.text)
+      } else if (!stored || normalize(stored.toString('utf8')) !== target.text) {
         throw Error('Stale TypeScript output: ' + target.source + '; run node runtime/alpha3/lib/operations/build-typescript.mjs --write')
       }
     }
@@ -423,24 +459,33 @@ export function checkTypeScript(repo = root, write = false, compilation = compil
   return { modules: recipes.length, compiler, mode: write ? 'write' : 'check', ownedDirectories: ownership.directories, ownedJavaScript: ownership.files }
 }
 
-export function writeTypeScriptBuild(compilation: Compilation, entry: string | undefined, output: string | undefined, repo = root) {
-  const { recipes, sources } = compilation
-  const recipe = recipes.find(recipe => path.resolve(repo, recipe.entry) === path.resolve(entry ?? ''))
+export function writeTypeScriptBuild(
+  compilation: Compilation, entry: string | undefined, output: string | undefined, repo = root,
+  inventory?: ReadonlyMap<string, {bytes: number}>,
+) {
+  const relativeEntry = path.relative(repo, path.resolve(entry ?? '')).replaceAll('\\', '/')
+  const recipe = compilation.recipes.find(candidate => candidate.entry === relativeEntry)
   if (!recipe || !output) throw Error('TypeScript build requires a registered entry and output')
   fs.mkdirSync(path.dirname(path.resolve(output)), { recursive: true })
-  fs.writeFileSync(output, recipe.text)
+  writeBuildOutput(output, recipe.text)
   let declaration: {artifact: string; path: string} | undefined
   if (recipe.declarationArtifact !== undefined) {
     if (!recipe.declarationOutputSource || recipe.declarationText === undefined) throw Error('Missing compiled declaration: ' + recipe.id)
     const extension = recipe.declarationOutputSource.endsWith('.d.mts') ? '.d.mts' : '.d.ts'
     const target = path.resolve(output).replace(/\.(?:mjs|cjs|js)$/, extension)
     if (target === path.resolve(output)) throw Error('TypeScript build output extension is invalid')
-    fs.writeFileSync(target, recipe.declarationText)
+    writeBuildOutput(target, recipe.declarationText)
     declaration = {artifact: recipe.declarationArtifact, path: target}
   }
-  const inputs = Object.fromEntries(sources!.map(source => [path.relative(path.dirname(path.join(repo, recipe.entry)), path.join(repo, source)).replaceAll('\\', '/'), { bytes: fs.statSync(path.join(repo, source)).size }]))
-  fs.writeFileSync(output + '.meta.json', JSON.stringify({ inputs }, null, 2) + '\n')
-  return {declaration}
+  const sources = compilation.sourcesByContext.get(recipe.typeContext ?? 'default')!
+  const base = path.dirname(path.join(repo, recipe.entry))
+  const inputs = Object.fromEntries(sources.map(source => {
+    const file = path.join(repo, source)
+    const bytes = inventory ? inventory.get(source)!.bytes : fs.statSync(file).size
+    return [path.relative(base, file).replaceAll('\\', '/'), {bytes}]
+  }))
+  writeBuildOutput(output + '.meta.json', JSON.stringify({ inputs }, null, 2) + '\n')
+  return {declaration, sources}
 }
 
 /** This recipe comes from the same source manifest/public compiler projection.
@@ -471,7 +516,8 @@ export async function checkMvuSchemaRuntimeBuild(repo:string,plan:CompilePlan,wr
       }
     }
     packages.push(await buildMvuSchemaRuntimeAssets({repo,plan:{artifacts:plan.artifacts,product:plan.product},recipe,
-      packageRoot:inside(repo,prefix),libraryRoot:inside(repo,path.posix.dirname(plan.typeScript.config)+'/node_modules'),write}))
+      packageRoot:inside(repo,prefix),libraryRoot:inside(repo,path.posix.dirname(plan.typeScript.config)+'/node_modules'),
+      write,writeOutput:writeBuildOutput}))
   }
   return {packages,files:packages.flatMap(pkg=>pkg.files.map(file=>({...file,packageName:pkg.name})))}
 }
@@ -495,7 +541,7 @@ export async function checkAuthorRuntimeBuild(repo:string,plan:CompilePlan,write
     const options={repo,plan:componentPlan,packageRoot:inside(repo,path.posix.dirname(metadata.source)),write}
     if(component==='authorHostRuntime') {
       const producer=await import(pathToFileURL(inside(repo,builder.source)).href) as typeof import('./author-host-runtime-assets.mjs')
-      packages.push(await producer.buildAuthorHostRuntimeAssetsV5(options))
+      packages.push(await producer.buildAuthorHostRuntimeAssetsV5({...options,writeOutput:writeBuildOutput}))
     }else {
       const producer=await import(pathToFileURL(inside(repo,builder.source)).href) as typeof import('./tavern-template-ejs-runtime-assets.mjs')
       packages.push(await producer.buildTavernTemplateEjsRuntimeAssetsV1(options))
@@ -510,7 +556,7 @@ export async function checkReaderNativeLibraryBuild(repo:string,plan:CompilePlan
   if(!plan.product?.readerNativeLibraries)return undefined
   const builder=plan.artifacts.find(artifact=>artifact.id==='reader-native-library-assets-generated')!
   const producer=await import(pathToFileURL(inside(repo,builder.source)).href) as typeof import('./reader-native-library-assets.mjs')
-  return producer.buildReaderNativeLibraryAssetsV1({repo,plan,write})
+  return producer.buildReaderNativeLibraryAssetsV1({repo,plan,write,writeOutput:writeBuildOutput})
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

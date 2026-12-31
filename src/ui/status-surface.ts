@@ -1,7 +1,7 @@
 import { createDecisionSeat, type SurfaceRoot } from './decision-seat.js';
 import {createChatOpeningCard} from './chat-opening-card.js'
 import type * as ReactAPI from 'react';
-import type { StateReply } from './state-store.js';
+import type { StateChangeListener, StateInvalidationScope, StatePollRead, StateReply } from './state-store.js';
 import type { ActivityComponents } from './activity-view.js';
 import { createRefreshScheduler } from './panel-state.js';
 import { normalizeDecision, normalizePanel, normalizeOption, normalizeField, renderUserVars, userValuesFromState } from './reader-model.js';
@@ -16,9 +16,13 @@ import type {PrepareOpeningSource} from './reader-submission-handoff.js';
 interface Position {left: number;top: number;}
 interface Size {w: number;h: number;}
 interface WindowPrefs extends Record<string, unknown> {pos?: Position | null;badgePos?: Position | null;size?: Size;}
+interface InterruptedBranchLink {sessionId:string;direction:'source'|'child';ordinal:number;pending?:boolean}
 export interface StatusSurfaceState extends StateReply {
+    interruptedBranchLinks?: readonly InterruptedBranchLink[];
+    programmaticOpeningActionAnchor?: {seq:number} | null;
+    assistantActionAnchorsByTurn?: Record<string,{seq:number}>;
     numericalState?: MvuStateObservation;
-    statusGeneration?: {kind?: string};
+    statusGeneration?: {kind?: string;state?: string;source?: {assistantSeq: number}};
     decision?: {seq?: unknown;};
     statusPanel?: {stale?: boolean;};
     statusSpec?: {regexRules?: {match: string;replace?: string;}[];};
@@ -28,26 +32,26 @@ interface SurfaceDependencies {
     React: typeof ReactAPI;
     createRoot(element: HTMLElement): SurfaceRoot;
     resolveActiveSessionId(): string | null;
-    isRoleplaySession(id: string): boolean;
+    openNativeBranch(target:{sessionId:string},assertCurrent:()=>void):Promise<void>;
     useTavernActivity: ActivityComponents['useTavernActivity'];
     BackgroundNotesBanner: ActivityComponents['BackgroundNotesBanner'];
     fetchState(id: string, force?: boolean): Promise<StatusSurfaceState>;
     stateVersion(id: string): number;
-    subscribeState(id: string, listener: () => void): () => void;
-    invalidateState(id: string): void;
+    subscribeState(id: string, listener: StateChangeListener, poll?: (read?: StatePollRead) => void): () => void;
+    invalidateState(id: string, scope?: StateInvalidationScope): void;
     applyImmersive(on: boolean): void;
     readImmersive(): boolean;
     runMaintenance(id: string, action: string): Promise<unknown>;
     toast(text: string): void;
     jsonFetch?<T>(url:string,init?:RequestInit):Promise<T>
-    onStateAccepted?(state: StatusSurfaceState): void;
+    onSourceAccepted?(state: StatusSurfaceState): void;
 }
 
 export function createStatusSurface({
 React,
      createRoot,
      resolveActiveSessionId,
-     isRoleplaySession,
+     openNativeBranch,
      useTavernActivity,
      BackgroundNotesBanner,
      fetchState,
@@ -60,7 +64,7 @@ React,
      toast,
      jsonFetch,
      prepareSource,
-     onStateAccepted
+     onSourceAccepted
 }: SurfaceDependencies) {
     const { DecisionCard, decisionSeat } = createDecisionSeat({ React, createRoot, resolveActiveSessionId, toast });
     const ChatOpeningCard = createChatOpeningCard({React,toast,invalidateState,prepareSource,
@@ -82,13 +86,70 @@ React,
             },()=>numericalOpened,()=>false)
         }
     }
+    // Both conversation views share the native composer. Its dock consumes
+    // the active overlay's accepted links without starting another state read.
+    type DockOwner={sessionId:string}
+    let branchDock:{owner:DockOwner;links:readonly InterruptedBranchLink[]}|null=null
+    const listeners=new Set<()=>void>()
+    const subscribeDock=(notify:()=>void)=>{listeners.add(notify);return ()=>{listeners.delete(notify)}}
+    const publishDock=(next:typeof branchDock)=>{branchDock=next;listeners.forEach(notify=>notify())}
+    const releaseDock=(owner:DockOwner)=>{if(branchDock?.owner===owner)publishDock(null)}
+    function InterruptedBranchNavigation({sessionId}:{sessionId:string}) {
+        const dock=React.useSyncExternalStore(subscribeDock,
+            ()=>branchDock?.owner.sessionId===sessionId?branchDock:null,()=>null)
+        const [switching,setSwitching]=React.useState<DockOwner|null>(null)
+        if(!dock)return null
+        const {owner,links}=dock
+        let source:InterruptedBranchLink|undefined,pending=0
+        const children:InterruptedBranchLink[]=[]
+        for(const link of links){
+            if(link.direction==='source')source=link
+            else {
+                children.push(link)
+                if(link.pending)pending++
+            }
+        }
+        const open=async(target:InterruptedBranchLink)=>{
+            const current=()=>branchDock?.owner===owner&&resolveActiveSessionId()===sessionId
+            if(!current())return
+            setSwitching(owner)
+            try {
+                await openNativeBranch({sessionId:target.sessionId},()=>{
+                    if(!current())throw Error('原世界线已切换')
+                })
+            }
+            catch {if(current())toast('世界线切换失败，请重试。')}
+            finally {setSwitching(current=>current===owner?null:current)}
+        }
+        const h=React.createElement
+        const button=(link:InterruptedBranchLink,label:string)=>h('button',{key:link.sessionId,type:'button',
+            className:'dsh-rp-btn',disabled:switching===owner,onClick:()=>void open(link)},label)
+        const row:ReactAPI.CSSProperties={display:'flex',alignItems:'center',flexWrap:'wrap',gap:6}
+        // Ordinals are local to a reply group. Two branches can both be version 2.
+        const interrupted=children.length-pending
+        const summary=pending&&interrupted?`待确认 ${pending} · 曾中断 ${interrupted}`
+            :`${pending?'待确认':'曾中断'}的分支（${children.length}）`
+        const buttons=children.map((link,i)=>{
+            const status=link.pending?'待确认':'曾中断'
+            if(children.length===1)return button(link,`查看${status}的第 ${link.ordinal} 版`)
+            return button(link,`查看分支 ${i+1}（第 ${link.ordinal} 版${pending?'，'+status:''}）`)
+        })
+        const branches=children.length>1?h('details',null,
+            h('summary',{className:'dsh-rp-btn'},summary),h('div',{style:row},buttons)):buttons
+        return h('nav',{key:sessionId,'aria-label':pending||source?.pending?'世界线分支':'中断请求的世界线',style:{...row,
+            alignSelf:'center',maxWidth:'var(--dsh-composer-card-max-width, 100%)',boxSizing:'border-box',
+            paddingInline:'var(--dsh-composer-side-clearance, 8px)',maxHeight:'22vh',overflowY:'auto'}},
+            source&&button(source,'返回原世界线'),branches,
+            h('span',{className:'dsh-rp-muted'},
+                source?.pending?'本分支的原请求结果尚未确定。返回原世界线不会取消请求。':null,
+                source&&!source.pending?'本分支的原请求未完整结束。可返回原世界线重新生成，手动续写会保留在本分支。':null,
+                interrupted?'分支里的原请求未完整结束。可查看已保留的内容，或从原回复重新生成。':null,
+                pending?'待确认分支的原请求结果尚未确定，请先打开查看。':null))
+    }
 
-
-
-    function StatusOverlay({ sessionId }: {sessionId?: string | null;}) {
+    function StatusOverlay({ sessionId: activeSessionId }: {sessionId: string}) {
         const numericalOpen = numericalSeat.useOpen()
         const [state, setState] = React.useState<StatusSurfaceState | null>(null);
-        const [loading, setLoading] = React.useState(Boolean(sessionId || resolveActiveSessionId()));
         const [refreshing, setRefreshing] = React.useState(false);
         const refreshPanelRef = React.useRef<((manual?: boolean) => Promise<void>) | null>(null);
         const [minimized, setMinimizedRaw] = React.useState(() => {
@@ -103,9 +164,7 @@ React,
             try {localStorage.setItem('dsh-roleplay-ui.statusCollapsed', next ? '1' : '0');} catch { }
         };
         const loadFailureRef = React.useRef({ at: 0, message: '' });
-        const activeSessionId = sessionId || resolveActiveSessionId();
-        const backgroundActivity = useTavernActivity(activeSessionId);
-        const initialSessionLoading = Boolean(activeSessionId && isRoleplaySession(activeSessionId) && state?.sessionId !== activeSessionId);
+        const backgroundActivity = useTavernActivity(activeSessionId, state?.activity);
         // 状态栏显示模式：float（悬浮窗，默认）⇄ side（左侧停靠面板）；持久化
         const [statusMode, setStatusModeRaw] = React.useState(() => {
             try {return localStorage.getItem('dsh-roleplay-ui.statusMode') === 'side' ? 'side' : 'float';} catch {return 'float';}
@@ -274,7 +333,15 @@ React,
         };
 
         // Dismiss only for this visit. Reload/session/view activation restores it.
-        const minimizeKey = `${activeSessionId}:${state?.decision?.seq ?? ''}`;
+        const decision = React.useMemo(() => {
+            if (!activeSessionId || state?.sessionId !== activeSessionId || state.preset !== 'roleplay') return null;
+            const current = normalizeDecision(state.decision);
+            if (!current || current.answered || current.superseded) return null;
+            // ask_user_decision_pr can end the turn with just a free-form question.
+            const freeInput = current.source === 'tool' && String(current.question ?? '').trim();
+            return current.options.length || freeInput ? current : null;
+        }, [activeSessionId, state?.sessionId, state?.preset, state?.decision]);
+        const minimizeKey = `${activeSessionId}:${decision?.seq ?? ''}`;
         const [dismissedSeq, setDismissedSeq] = React.useState(-1);
         const [decisionDisplay, setDecisionDisplay] = React.useState({ key: '', minimized: true });
         const decisionMinimized = decisionDisplay.key !== minimizeKey || decisionDisplay.minimized;
@@ -291,24 +358,28 @@ React,
         React.useEffect(
         () => {
             setDismissedSeq(-1);
-            const restore = () => { setDismissedSeq(-1); if (activeSessionId) invalidateState(activeSessionId); };
-            const toggle = () => setDismissedSeq(previous => previous >= 0 ? -1 : Number(state?.decision?.seq ?? -1));
+            // Changing views restores a dismissed card. Session changes already
+            // refresh the panel through its own subscription.
+            const restore = () => setDismissedSeq(-1);
             window.addEventListener('dsh-roleplay-view-activated', restore);
-            window.addEventListener('dsh-roleplay-decision-toggle', toggle);
-            return () => {
-                window.removeEventListener('dsh-roleplay-view-activated', restore);
-                window.removeEventListener('dsh-roleplay-decision-toggle', toggle);
-            };
+            return () => window.removeEventListener('dsh-roleplay-view-activated', restore);
         },
-            [activeSessionId, state?.decision?.seq]
+            [minimizeKey]
         );
+        const hidden = !!decision && Number(decision.seq) <= dismissedSeq;
+        React.useEffect(() => {
+            const toggle = () => {
+                if (!decision) return toast('当前没有可显示的决策选项');
+                if (!hidden && !decisionMinimized) return setDismissedSeq(Number(decision.seq));
+                setDismissedSeq(-1);
+                setDecisionDisplay({ key: minimizeKey, minimized: false });
+            };
+            window.addEventListener('dsh-roleplay-decision-toggle', toggle);
+            return () => window.removeEventListener('dsh-roleplay-decision-toggle', toggle);
+        }, [decision, hidden, decisionMinimized, minimizeKey]);
         React.useEffect(
         () => {
-            const decision = state?.sessionId === activeSessionId && state?.preset === 'roleplay'
-                ? normalizeDecision(state.decision) : null;
-            if (!activeSessionId || !decision?.options?.length || decision.answered === true || decision.superseded === true
-                ||
-                    Number(decision.seq) <= dismissedSeq) {
+            if (!decision || hidden) {
                 decisionSeat.update(null);
                 return;
             }
@@ -328,49 +399,39 @@ React,
                 },
             });
         },
-            [activeSessionId, state, dismissedSeq, decisionMinimized, minimizeKey]
+            [activeSessionId, state, decision, hidden, decisionMinimized, minimizeKey]
         );
         React.useEffect(() => () => decisionSeat.update(null), [activeSessionId]);
         React.useEffect(
         () => {
-            // A StatusOverlay instance can outlive the active conversation. Drop the
-            // previous session synchronously so its decision card cannot leak into
-            // the next conversation while the new state request is in flight.
-            setState(null);
-            setLoading(Boolean(activeSessionId));
-            if (!activeSessionId) return;
             let alive = true;
             const requestedSessionId = activeSessionId;
-            let scheduler: ReturnType<typeof createRefreshScheduler> | null = null;
-            const load = async (manual = false) => {
-                // fetchState also shares the REST request, while this guard prevents
-                // invalidation and the timer from creating duplicate UI work.
-                if (!alive) return;
+            let sourcePending = true;
+            const load = async (manual = false, read?: StatePollRead) => {
+                if (!alive || (!manual && typeof document !== 'undefined' && document.hidden)) return;
                 const requestEpoch = stateVersion(requestedSessionId);
-                if (!isRoleplaySession(requestedSessionId)) {
-                    if (alive) {setState(null);setLoading(false);}
-                    return;
-                }
-                if (!manual && typeof document !== 'undefined' && document.hidden) return;
+                // Invalidation already schedules the successor. Discard the
+                // previous version's failures as well as its obsolete data.
+                const current = () => alive && stateVersion(requestedSessionId) === requestEpoch;
                 if (manual) setRefreshing(true);
                 try {
-                    const d = await fetchState(requestedSessionId, true);
-                    if (!alive) return;
-                    if (stateVersion(requestedSessionId) !== requestEpoch) {
-                        scheduler?.request();
-                        return;
-                    }
+                    const d = await (read ? read() : fetchState(requestedSessionId, true));
+                    if (!d || !current()) return;
                     if (d?.sessionId !== requestedSessionId) {
                         setState(null);
                         return;
                     }
                     if (d?.preset === 'roleplay') applyImmersive(readImmersive());
-                    onStateAccepted?.(d);
+                    // A display change still updates numerical state. Only a
+                    // source refresh needs the image catalog and BGM selection.
+                    if (sourcePending || manual) {
+                        sourcePending = false;
+                        onSourceAccepted?.(d);
+                    }
                     loadFailureRef.current = { at: 0, message: '' };
-                    setLoading(false);
                     setState(d);
                 } catch (error) {
-                    if (!alive) return;
+                    if (!current()) return;
                     const message = String(error && typeof error === 'object' && 'message' in error ? error.message : error);
                     const now = Date.now();
                     const previous = loadFailureRef.current;
@@ -385,31 +446,43 @@ React,
                     if (alive && manual) setRefreshing(false);
                 }
             };
-            scheduler = createRefreshScheduler(() => load());
-            refreshPanelRef.current = async (manual = false) => { if (manual) await load(true); else scheduler?.request(); };
-            scheduler.request();
-            const unsubscribe = subscribeState(requestedSessionId, () => scheduler.request());
-            const onVisible = () => { if (!document.hidden) scheduler?.request(); };
-            document.addEventListener('visibilitychange', onVisible);
-            const timer = setInterval(() => scheduler.request(), 30000);
+            let queuedPoll: StatePollRead | undefined;
+            const scheduler = createRefreshScheduler(() => {
+                const read = queuedPoll;
+                queuedPoll = undefined;
+                return load(false, read);
+            });
+            const refresh = (scope?: StateInvalidationScope) => {
+                if (scope !== 'display') sourcePending = true;
+                queuedPoll = undefined;
+                scheduler.request();
+            };
+            refreshPanelRef.current = async (manual = false) => { if (manual) await load(true); else refresh(); };
+            refresh();
+            const unsubscribe = subscribeState(requestedSessionId, refresh, read => {
+                sourcePending = true;
+                queuedPoll = read;
+                scheduler.request();
+            });
             return () => {
                 alive = false;
                 refreshPanelRef.current = null;
                 unsubscribe();
                 scheduler.close();
-                clearInterval(timer);
-                document.removeEventListener('visibilitychange', onVisible);
             };
         },
             [activeSessionId]
         );
-        React.useEffect(
-        () => {
-            if (activeSessionId && backgroundActivity?.sessionId === activeSessionId) invalidateState(activeSessionId);
-        },
-            [activeSessionId, backgroundActivity?.storySeq, backgroundActivity?.stage, backgroundActivity?.running]
-        );
         const currentState = state?.sessionId === activeSessionId && state?.preset === 'roleplay' ? state : null;
+        const links=currentState?.interruptedBranchLinks
+        // A refreshed array updates the existing menu in place. Only the
+        // owning mount can withdraw it, including across an A → B → A switch.
+        const dockOwner=React.useMemo(()=>({sessionId:activeSessionId}),[activeSessionId])
+        React.useLayoutEffect(()=>()=>releaseDock(dockOwner),[dockOwner])
+        React.useLayoutEffect(()=>{
+            if(!links?.length)releaseDock(dockOwner)
+            else if(resolveActiveSessionId()===dockOwner.sessionId)publishDock({owner:dockOwner,links})
+        },[dockOwner,links])
         const userValues = userValuesFromState(currentState);
         const prepared = React.useMemo(() => {
             if (!currentState) return null;
@@ -449,13 +522,12 @@ React,
             // task cannot interrupt a Reader task that already owns the queue.
             return () => {alive = false; controller.abort();};
         }, [activeSessionId, packetKey]);
-        if (!activeSessionId || !isRoleplaySession(activeSessionId)) return null;
         const numericalWindow = numericalOpen ? React.createElement(ToolWindow,{
             id:'dsh-rp-values-panel',title:'状态机',subtitle:'当前世界线的游戏数值',icon:'values',
             initialSize:{w:460,h:640},onClose:()=>numericalSeat.open(false)
         },React.createElement(MvuStatePanel,{key:activeSessionId,sessionId:activeSessionId,
             observation:currentState?.numericalState,refresh:async()=>refreshPanelRef.current?.(true)})) : null;
-        if (!currentState && !loading && !initialSessionLoading) return numericalWindow;
+        if (!currentState && state?.sessionId === activeSessionId) return numericalWindow;
         const renderLoadingBody = () => React.createElement(
         'div',
             { className: 'dsh-rp-status-empty', role: 'status', 'aria-live': 'polite' },
@@ -528,35 +600,39 @@ React,
         const options = prepared!.options.map((option, i) => ({...option, label: texts[prepared!.optionStart + i]}));
         const html = prepared!.htmlIndex === null ? ''
             : sanitizeStatusHtml(statusFactsHtml(texts[prepared!.htmlIndex], options));
-        // 面板正文只显示状态；建议统一由独立决策卡展示。
+        const generation = currentState.statusGeneration;
+        const activity = backgroundActivity ?? currentState.activity;
+        // A failed turn can reach the overlay before its waiting obligation
+        // is reconciled. Only the selected story can make this panel outdated.
+        const missed = generation?.state === 'failed' || generation?.state === 'stale'
+            || generation?.state === 'waiting-main' && (activity?.ending === 'error' || activity?.ending === 'aborted')
+                && activity.storySeq === generation.source?.assistantSeq;
+        const renderRefresh = () => React.createElement(
+            'div', {className: panel ? 'dsh-rp-status-stale' : 'dsh-rp-status-empty', role: 'status'},
+            React.createElement('div', null, missed ? '本轮状态栏未更新' : '当前分支暂无状态栏内容'),
+            React.createElement('button', {
+                type: 'button', className: 'dsh-rp-status-option',
+                disabled: refreshing || activity?.running === true,
+                onClick: async () => {
+                    setRefreshing(true);
+                    try {
+                        await runMaintenance(activeSessionId, 'status-rebuild');
+                        await refreshPanelRef.current?.(true);
+                    } catch (error) {
+                        toast('状态栏生成失败：' + String(error instanceof Error ? error.message : error));
+                    } finally {
+                        setRefreshing(false);
+                    }
+                },
+            }, refreshing ? '刷新中…' : '刷新状态栏（会调用模型）')
+        );
         const renderNarrativePanelBody = () => !panel
-            ? React.createElement(
-            'div',
-                { className: 'dsh-rp-status-empty', role: 'status' },
-
-                React.createElement('span', null, '当前分支暂无状态栏内容'),
-
-                React.createElement(
-                'button',
-                    {
-                        type: 'button',
-                        className: 'dsh-rp-status-option',
-                        disabled: refreshing,
-
-                        onClick: async () => {
-                            setRefreshing(true);
-                            try {await runMaintenance(activeSessionId, 'status-rebuild');await refreshPanelRef.current?.(true);}
-                            catch (error) {toast('状态栏生成失败：' + String(error && typeof error === 'object' && 'message' in error ? error.message : error));}
-                            finally {setRefreshing(false);}
-                        },
-                    },
-                    refreshing ? '刷新中…' : '刷新状态栏'
-                )
-            )
+            ? renderRefresh()
             : React.createElement(
             React.Fragment,
                 null,
 
+                missed ? renderRefresh() : null,
                 panel.stale === true || currentState.statusPanel?.stale === true
                     ? React.createElement('div', { className: 'dsh-rp-status-stale', role: 'status' }, '剧情已修改，状态栏待更新')
                     : null,
@@ -666,7 +742,7 @@ React,
 
             );
         } else if (minimized) {
-            const badgeLabel = title.slice(0, 12);
+            const badgeLabel = missed ? '状态栏未更新' : title.slice(0, 12);
             main = React.createElement(
             'div',
                 {
@@ -739,18 +815,22 @@ React,
 
             );
         }
+        const completedOpening=currentState.programmaticOpeningActionAnchor
+        const storyAfterOpening=completedOpening&&Object.values(currentState.assistantActionAnchorsByTurn??{})
+            .some(message=>message.seq>completedOpening.seq)
         return React.createElement(
         React.Fragment,
             null,
             main,
             numericalWindow,
             React.createElement(ChatOpeningCard,{sessionId:activeSessionId,
-              cardImport:state?.sessionId === activeSessionId ? state.cardImport : null,
+              openingSource:storyAfterOpening || currentState.activity?.incompleteTurnRecovery || backgroundActivity?.incompleteTurnRecovery
+                ? null : currentState.openingSource??null,
               refreshToken:activeSessionId ? stateVersion(activeSessionId) : 0}),
             React.createElement(BackgroundNotesBanner, { activity: backgroundActivity, sessionId: activeSessionId })
         );
     }
 
 
-    return { DecisionCard, decisionSeat, StatusOverlay, numericalSeat };
+    return { DecisionCard, decisionSeat, StatusOverlay, numericalSeat, InterruptedBranchNavigation };
 }

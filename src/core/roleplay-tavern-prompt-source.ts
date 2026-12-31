@@ -24,17 +24,40 @@ import type {TavernEjsCurrentCharacterSupplierV1} from './tavern-template-ejs-ho
 interface SourceDependencies {
   readonly tables:AuthorTables&{status:AuthorTable}
   readonly source:{capture(sessionId:string):TavernLoreSourceCaptureV1;current(source:TavernLoreSourceDataV1):boolean;
+    ownsCapture?:ReturnType<typeof createRoleplayTavernLoreSourceV1>['ownsCapture']
     captureCurrent?:ReturnType<typeof createRoleplayTavernLoreSourceV1>['captureCurrent']}
   readonly edits:{observe(sessionId:string):TavernLoreEditObservationV1;current(data:TavernLoreEditsDataV1):boolean;
     observeCurrent?:ReturnType<typeof createRoleplayTavernLoreEditsV1>['observeCurrent']}
   readonly books?:Pick<import('./roleplay-author-source-context.js').RoleplayAuthorContextV1,'captureCompilation'|'capture'>
 }
 interface SourceDataDependencies {
-  readonly source:Pick<SourceDependencies['source'],'capture'>
+  readonly source:Pick<SourceDependencies['source'],'capture'|'ownsCapture'>
   readonly edits:Pick<ReturnType<typeof createRoleplayTavernLoreEditsV1>,'observeJournalDataWithLegacyData'>
   readonly books?:SourceDependencies['books']
 }
 function fail(code:string):never {throw Error(code)}
+function captureCurrentTavernAuthorData(source:SourceDataDependencies['source'],sessionId:string) {
+  const captured=source.capture(sessionId)
+  if(captured.kind==='outside-declared-domain')return {kind:'outside-declared-domain' as const,reason:captured.code}
+  if(captured.kind!=='captured-data')fail(captured.diagnostics[0]?.code??'INPUT_MATERIAL_SOURCE_UNAVAILABLE')
+  if(captured.source.sessionId!==sessionId)fail('INPUT_MATERIAL_SOURCE_CHANGED')
+  return captured
+}
+
+/** Browser presentation and scene identity use the published metadata from this Source cut. */
+export function captureTavernAuthorMetadataV1(deps:{
+  readonly source:SourceDataDependencies['source']
+  readonly edits:Pick<ReturnType<typeof createRoleplayTavernLoreEditsV1>,'observeAuthorMetadataData'>
+},sessionId:string) {
+  const captured=captureCurrentTavernAuthorData(deps.source,sessionId)
+  if(captured.kind==='outside-declared-domain')return captured
+  const edited=deps.edits.observeAuthorMetadataData(captured)
+  if(edited.kind!=='captured-data')fail(edited.diagnostics[0]?.code??'INPUT_MATERIAL_EDIT_UNAVAILABLE')
+  const original=captured.contributionInput.rawDecoded.data,edits=edited.data,
+    cardData=edits.extensions===original.extensions?original:Object.freeze({...original,extensions:edits.extensions})
+  return {kind:'author-data' as const,captured:{source:captured.source,currentIdentitySha256:captured.currentIdentitySha256,
+    edits,cardData,avatarPath:readCapturedTavernAvatarV1(captured)}}
+}
 const freeze=<T>(value:T):T=>{
   if(value&&typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value)}
   return value
@@ -61,8 +84,7 @@ function assemblePromptSourceData(captured:TavernLoreEditSourceDataCaptureV1,edi
   sessionId:string,includeCardStyle:boolean,tables:AuthorTables&{status:AuthorTable},
   legacy:ReturnType<typeof produceRoleplayTavernCurrentLegacyOverlayV1>,books?:SourceDependencies['books']) {
   const {source,currentIdentitySha256,contributionInput}=captured
-  const first=legacy.contributions,
-    linkedRows=new Set(legacy.linkedRowKeys),bookCapture=books?.captureCompilation(source)
+  const bookCapture=books?.captureCompilation(source)
   const compilation=bookCapture?.compilation??compileTavernLoreBookV1({schemaVersion:1,encoding:'st-character-book-compilation-input-v1',
     source:{schemaVersion:1,encoding:'st-character-book-source-reference-v1',ownerSessionId:sessionId,
       sourceRecordSessionId:source.sourceRecordSessionId,importId:source.original.activePointer.importId,
@@ -79,28 +101,36 @@ function assemblePromptSourceData(captured:TavernLoreEditSourceDataCaptureV1,edi
     currentNativeOverlay:composeRoleplayTavernCurrentOverlayV1(legacy.overlay,edited.overlay),
     ...(edited.currentNativeMembership?{currentNativeMembership:edited.currentNativeMembership}:{})})
   if(compilation.kind!=='compiled')fail(compilation.diagnostics[0]?.code??'INPUT_MATERIAL_LORE_COMPILATION_REFUSED')
-  const suppressRawEntryPointers=first.overlays.filter(item=>item.kind==='constant-current-overlay-missing')
-    .map(item=>item.rawEntry.entryPointer)
-  // A current linked row moved to always-on is replaced by the evaluator's
-  // exact constant control. Other explicitly authored rows keep their producer.
-  const suppressAlwaysOnRowKeys=contributionInput.currentWorldbook.filter(item=>linkedRows.has(item.ref.key)
-    &&item.value.enabled!==false&&item.value.alwaysOn===true).map(item=>item.ref.key)
-  const contributions=resolveCapturedLegacyContributionDataV1(contributionInput,{
-    suppressRawEntryPointers,suppressAlwaysOnRowKeys})
-  if(contributions.kind!=='proven-consumer-data')fail(contributions.code)
-  const original=produceAuthorContributionDataV1(tables,sessionId,includeCardStyle)
-  const residual=produceAuthorContributionDataV1(tables,sessionId,includeCardStyle,{schemaVersion:1,
-    authority:'consumer-data-only',rulesRowSha256:contributions.rulesRow.sha256,
-    beforeCoreSha256:contributions.beforeCoreSha256,residualCore:contributions.residualCore,
-    worldbookMembershipSha256:contributions.worldbookMembershipSha256,
-    suppressAlwaysOn:contributions.directAlwaysOn.map(item=>({key:item.ref.key,sha256:item.ref.sha256})),
-    splitExamples:true,nativeLoreReadPolicy:'automatic'})
+  function projectAuthorContributions() {
+    const first=legacy.contributions,linkedRows=new Set(legacy.linkedRowKeys),
+      suppressRawEntryPointers=first.coreData.kind==='legacy-projection'
+        ?first.overlays.filter(item=>item.kind==='constant-current-overlay-missing').map(item=>item.rawEntry.entryPointer):[],
+      // A current linked row moved to always-on is replaced by the evaluator's
+      // exact constant control. Other explicitly authored rows keep their producer.
+      suppressAlwaysOnRowKeys=contributionInput.currentWorldbook.filter(item=>linkedRows.has(item.ref.key)
+        &&item.value.enabled!==false&&item.value.alwaysOn===true).map(item=>item.ref.key)
+    const contributions=suppressRawEntryPointers.length||suppressAlwaysOnRowKeys.length
+      ?resolveCapturedLegacyContributionDataV1(contributionInput,{suppressRawEntryPointers,suppressAlwaysOnRowKeys})
+      :first
+    if(contributions.kind!=='proven-consumer-data')fail(contributions.code)
+    const residual=produceAuthorContributionDataV1(tables,sessionId,includeCardStyle,{schemaVersion:1,
+      authority:'consumer-data-only',rulesRowSha256:contributions.rulesRow.sha256,
+      beforeCoreSha256:contributions.beforeCoreSha256,residualCore:contributions.residualCore,
+      worldbookMembershipSha256:contributions.worldbookMembershipSha256,
+      suppressAlwaysOn:contributions.directAlwaysOn.map(item=>({key:item.ref.key,sha256:item.ref.sha256})),
+      splitExamples:true,nativeLoreReadPolicy:'automatic'})
+    return {contributions,residual}
+  }
+  let promptLayout:ReturnType<typeof projectAuthorContributions>|undefined,
+    original:ReturnType<typeof produceAuthorContributionDataV1>|undefined
   const originalCardData=freeze(contributionInput.rawDecoded.data),
     cardData:typeof originalCardData=edited.authorMetadataOverlay&&(edited.authorMetadataOverlay.extensions.length
       ||edited.authorMetadataOverlay.regexScripts!==undefined)?Object.freeze({...originalCardData,
       extensions:materializeAuthorMetadataExtensionsV1(originalCardData.extensions,edited.authorMetadataOverlay)}):originalCardData
   return {kind:'captured-data' as const,source,currentIdentitySha256,edits:edited,legacyOverlay:legacy.overlay,
-    compilation,contributions,original,residual,
+    compilation,get contributions(){return (promptLayout??=projectAuthorContributions()).contributions},
+    get original(){return original??=produceAuthorContributionDataV1(tables,sessionId,includeCardStyle)},
+    get residual(){return (promptLayout??=projectAuthorContributions()).residual},
     ...bookCapture?{bookContext:bookCapture.context}:{},
     record:contributionInput.activeImport,decoded:contributionInput.rawDecoded,
     cardData,avatarPath:readCapturedTavernAvatarV1(captured)}
@@ -110,7 +140,8 @@ type CapturedCharacterSource=Extract<ReturnType<typeof captureRoleplayTavernProm
 /** Identity reuses the actual immutable producers. Complete character DATA is
  * materialized only by a getter and retained by the existing read journal. */
 export function captureTavernEjsCurrentCharacterV1(captured:CapturedCharacterSource,
-  mapping:CommunityPresetCardMaterialV1|undefined,policyFingerprint:string|null):TavernEjsCurrentCharacterSupplierV1 {
+  mapping:CommunityPresetCardMaterialV1|undefined|(()=>CommunityPresetCardMaterialV1|undefined),
+  policyFingerprint:string|null):TavernEjsCurrentCharacterSupplierV1 {
   const primary=captured.bookContext?.primary
   let value:ReturnType<TavernEjsCurrentCharacterSupplierV1['read']>|undefined
   return {reference:{schemaVersion:1,encoding:'ejs-current-character-reference-v1',
@@ -119,7 +150,7 @@ export function captureTavernEjsCurrentCharacterV1(captured:CapturedCharacterSou
       ?{kind:'captured',address:primary.address,content:primary.content,metadata:primary.metadata}:{kind:'absent'}},
     read(){
       if(value)return value
-      const projected=projectCapturedTavernCharacterDataV1(captured,mapping)
+      const projected=projectCapturedTavernCharacterDataV1(captured,typeof mapping==='function'?mapping():mapping)
       value=projected.kind==='available'?{sourcePointer:'/data',
         sourceSnapshotSha256:projected.identity.sourceSnapshotSha256,data:projected.character}
         :{unavailable:projected.kind==='unavailable'?projected.code:'COMMUNITY_CARD_MAPPING_REQUIRED'}
@@ -166,17 +197,17 @@ export function projectCapturedTavernCharacterDataV1(captured:CapturedCharacterS
  * Currency belongs to that Owner; this return value creates no live callback. */
 export function captureRoleplayTavernPromptSourceDataV1(deps:SourceDataDependencies,sessionId:string,
   includeCardStyle:boolean) {
-  const captured=deps.source.capture(sessionId)
-  if(captured.kind==='outside-declared-domain')return {kind:'outside-declared-domain' as const,reason:captured.code}
-  if(captured.kind!=='captured-data')fail(captured.diagnostics[0]?.code??'INPUT_MATERIAL_SOURCE_UNAVAILABLE')
-  if(captured.source.sessionId!==sessionId)fail('INPUT_MATERIAL_SOURCE_CHANGED')
+  const captured=captureCurrentTavernAuthorData(deps.source,sessionId)
+  if(captured.kind==='outside-declared-domain')return captured
   // Prompt consumes published journal fields, not the editor's independently
   // compiled entry view. The journal retains this same captured Source.
   const {observed:edited,legacy}=deps.edits.observeJournalDataWithLegacyData(captured)
   if(edited.kind!=='captured-data')fail(edited.diagnostics[0]?.code??'INPUT_MATERIAL_EDIT_UNAVAILABLE')
   const assembled=assemblePromptSourceData(captured,edited.data,sessionId,includeCardStyle,
     sourceAuthorTables(captured.source),legacy!,deps.books)
-  return {...assembled,...(captured.sourceLineage?{sourceLineage:captured.sourceLineage}:{})}
+  // Layout and character projections read only the detached Source tables.
+  // Reader can borrow the shared Source without laying out a Main prompt.
+  return Object.assign(assembled,captured.sourceLineage?{sourceLineage:captured.sourceLineage}:{})
 }
 
 /** Other callers retain their actual after-await Source/editor/author checks. */
@@ -193,7 +224,8 @@ export function captureRoleplayTavernPromptSourceV1(deps:SourceDependencies,sess
   // owner-supplied identities without hashing their complete DATA again.
   if(source.sourceSha256!==edited.data.source.sourceSha256)fail('INPUT_MATERIAL_EDIT_SOURCE_CHANGED')
   const legacy=produceRoleplayTavernCurrentLegacyOverlayV1(captured.contributionInput),
-    data=assemblePromptSourceData(captured,edited.data,sessionId,includeCardStyle,deps.tables,legacy,deps.books),original=data.original
+    data={...assemblePromptSourceData(captured,edited.data,sessionId,includeCardStyle,deps.tables,legacy,deps.books)},
+    {original}=data
   const assertCurrent=()=>{
     assertOwnerCurrent()
     if(liveSource)liveSource.assertCurrent()

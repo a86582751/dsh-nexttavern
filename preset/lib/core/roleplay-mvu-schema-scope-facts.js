@@ -9,6 +9,7 @@ import { cloneSchemaData } from './tavern-mvu-schema-data.js';
 import { compileSchemaMvuInitData } from './tavern-mvu-initvar.js';
 import { createMvuScopeReadFrameV1, validateMvuScopeReadFrameV1 } from './tavern-mvu-scope-read.js';
 import { openingInitializationCut, openingFreshBasisSha256 } from './roleplay-mvu-schema-opening-types.js';
+import { readNativeAuthorPublicationV1 } from 'dsh-nexttavern-native-session/types';
 const scopePolicy = { schemaVersion: 1, id: 'native-mvu-published-scope-policy-v1',
     initializationChat: 'configured-book-baseline', storyChat: 'configured-message-publication', manualScope: 'chat-and-explicit-current-message',
     newMessage: 'empty-until-publication', otherScopes: 'session-source-owned-empty' };
@@ -183,12 +184,55 @@ export function schemaScopeReadFactsEqual(left, right) {
     return same(a, b);
 }
 export const schemaScopeMessageKey = (ownerSessionId, nativeSeq, messageId, versionSha256) => recordSha256({ ownerSessionId, nativeSeq, messageId, versionSha256 });
-function scopedMessage(source, position, seq, messageId, messageVersionSha256, nativeOwner, published) {
+const floorPublications = new WeakMap();
+const floorValuesDigests = new WeakMap();
+export function schemaScopeAuthorFloorPublication(source, messageSource) {
+    if (!object(messageSource) || !Object.hasOwn(messageSource, 'authorPublication'))
+        return;
+    let publication = floorPublications.get(messageSource);
+    if (!publication) {
+        publication = readNativeAuthorPublicationV1(messageSource);
+        if (publication && Object.isFrozen(messageSource))
+            floorPublications.set(messageSource, publication);
+    }
+    const data = publication?.messageData;
+    if (!publication || !data || data.source.sourceRecordSessionId !== source.sourceRecordSessionId
+        || data.source.importId !== source.importId || data.source.rawSha256 !== source.rawSha256)
+        return;
+    return { operationId: publication.operationId, values: data.values };
+}
+export function schemaScopeMessageVariables(source, seq, messageId, messageVersionSha256, nativeOwner, published, messageSource) {
     const key = schemaScopeMessageKey(nativeOwner, seq, messageId, messageVersionSha256), publication = published.get(key);
     // The Native origin still locates this message/version. A revised value
     // belongs to its actual child publication, while untouched inherited DATA
     // retains its ancestor scope and immutable state reference.
-    const ownerSessionId = publication?.kind === 'available' ? publication.provenance.owner.sessionId : nativeOwner, owner = schemaScopeOwner(source, 'message', messageId, ownerSessionId), variables = schemaScopeReowner(publication ?? schemaScopeEmpty(owner), owner);
+    const ownerSessionId = publication?.kind === 'available' ? publication.provenance.owner.sessionId : nativeOwner, owner = schemaScopeOwner(source, 'message', messageId, ownerSessionId), seed = schemaScopeAuthorFloorPublication(source, messageSource);
+    let variables;
+    if (publication) {
+        variables = schemaScopeReowner(publication, owner);
+        if (seed && variables.kind === 'available') {
+            // An accepted numerical publication can supersede the numerical values
+            // without losing this floor's ordinary creation data.
+            const effective = { ...seed.values, ...variables.variables };
+            variables = { ...variables, variables: effective, variablesSha256: recordSha256(effective) };
+        }
+    }
+    else if (seed) {
+        let digest = floorValuesDigests.get(seed.values);
+        if (!digest) {
+            digest = recordSha256(seed.values);
+            if (Object.isFrozen(seed.values))
+                floorValuesDigests.set(seed.values, digest);
+        }
+        variables = { kind: 'available', variables: seed.values, variablesSha256: digest,
+            provenance: { kind: 'author-floor-seed', owner, seed: { schemaVersion: 1, operationId: seed.operationId, nativeSeq: seq } } };
+    }
+    else
+        variables = schemaScopeEmpty(owner);
+    return { ownerSessionId, variables };
+}
+function scopedMessage(source, position, seq, messageId, messageVersionSha256, nativeOwner, published, messageSource) {
+    const { ownerSessionId, variables } = schemaScopeMessageVariables(source, seq, messageId, messageVersionSha256, nativeOwner, published, messageSource);
     return { position, ownerSessionId, nativeSeq: seq, messageId, messageVersionSha256,
         selectedVariant: messageVersionSha256, isSystem: false, variables };
 }
@@ -219,7 +263,7 @@ export function schemaScopeSelectedMessagePoints(matches, source, ownerForSeq, p
         const { seq, messageId } = entry.row, nativeOwner = ownerForSeq(seq);
         if (!nativeOwner || typeof messageId !== 'string')
             fail('SCHEMA_SCOPE_MESSAGE_UNPROVEN');
-        return scopedMessage(source, index, seq, messageId, entry.messageFacts?.messageVersionSha256 ?? recordSha256(entry.message), nativeOwner, published);
+        return scopedMessage(source, index, seq, messageId, entry.messageFacts?.messageVersionSha256 ?? recordSha256(entry.message), nativeOwner, published, object(entry.message) ? entry.message.source : undefined);
     };
 }
 function canonicalMessages(entries, source, ownerForSeq, published) {
@@ -229,7 +273,7 @@ function canonicalMessages(entries, source, ownerForSeq, published) {
         if (typeof messageId !== 'string' || !nativeOwner)
             fail('SCHEMA_SCOPE_MESSAGE_UNPROVEN');
         const version = entry.messageFacts?.messageVersionSha256 ?? recordSha256(entry.message);
-        messages.push(scopedMessage(source, messages.length, seq, messageId, version, nativeOwner, published));
+        messages.push(scopedMessage(source, messages.length, seq, messageId, version, nativeOwner, published, object(entry.message) ? entry.message.source : undefined));
     }
     return messages;
 }
@@ -250,6 +294,6 @@ export function schemaScopeVisibleMessages(events, projectPrefix, source, ownerF
         if (!message || message.id !== entry.messageId || !nativeOwner)
             fail('SCHEMA_SCOPE_MESSAGE_UNPROVEN');
         const messageId = message.id, messageVersionSha256 = recordSha256(message);
-        return scopedMessage(source, position, entry.seq, messageId, messageVersionSha256, nativeOwner, published);
+        return scopedMessage(source, position, entry.seq, messageId, messageVersionSha256, nativeOwner, published, event?.type === 'user/message' ? event.data.source : undefined);
     });
 }

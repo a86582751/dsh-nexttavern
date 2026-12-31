@@ -1,7 +1,7 @@
 import type { ContextEvent, ContextSession,ContextStoryEntryReader } from './roleplay-context.js'
 import type { createCharacterCluster } from './character-cluster.js'
 import type { TaskAgent, TaskOptions, TaskSpec,TaskSelection,StoredTask,TaskStatus } from './tavern-task-types.js'
-import type { StatusRecord } from './roleplay-status-types.js'
+import type { StatusRecord, StatusRunOptions } from './roleplay-status-types.js'
 import type { AuthorTables, AuthorDependency } from './roleplay-author-context-types.js'
 import type {InputPreparationCurrency} from './roleplay-input-preparation.js'
 import type {AuthorDialogChatAddress} from './roleplay-author-dialog.js'
@@ -16,8 +16,10 @@ export interface HostSession extends ContextSession {
 }
 export interface HostAgent extends TaskAgent {
   session?: HostSession
+  ctx?: {get?(name: 'compaction'): TaskHostCompaction | null | undefined}
   options?: NonNullable<TaskAgent['options']> & {tavernTaskId?: string; [key: string]: unknown}
   status?: string
+  whenIdle?(): Promise<void>
   steer?(message: ReturnType<typeof import('./tavern-tasks.js').taskPhaseMessage>): unknown
 }
 export interface HostRecord extends Record<string, unknown> {
@@ -33,7 +35,7 @@ export interface HostTable {
   entries(): Iterable<[string, HostRecord]>
   put(key: string, value: unknown): void | PromiseLike<unknown>
 }
-export interface HostTables {branch: HostTable; cards: HostTable}
+export interface HostTables {branch: HostTable; cards: HostTable; memory?: Pick<HostTable, 'get'>}
 export interface HostSource {
   characterBackground?:{sourceKey:string}
   schemaMaintenance?:{basisSha256:string}
@@ -128,6 +130,7 @@ export interface RubyAnalysisRequestV1 {
 export interface MaintenanceJob {
   kind: string
   state: string
+  result?: unknown
   atSeq?: number
   error?: string | null
   finishedAt?: number
@@ -138,6 +141,9 @@ export interface NativeTaskInput<Result = unknown> extends Omit<TaskSpec<HostSes
   system: string
   user: string
   source?: HostSource
+  sourceSeqs?: readonly number[]
+  statusFixedHash?: string
+  statusResultOnly?: boolean
   generationKey?: unknown
   taskStage?: string
 }
@@ -147,10 +153,13 @@ export interface TaskHostCompaction {
   resumeTask?(agent: HostAgent, signal: AbortSignal | undefined, stage?: string): PromiseLike<unknown>
 }
 export interface TaskHostDependencies {
+  parentPublication?(session:object):Promise<void>|undefined
   auxiliaryInstructions?:TaskOptions<HostSession,HostAgent>['auxiliaryInstructions']
   characterPrivate?:CharacterPrivateTaskHostV1
   storyEntryReader?:ContextStoryEntryReader
   observeRecords?:TaskOptions<HostSession,HostAgent>['observeRecords']
+  recoverTaskLocator?:TaskOptions<HostSession,HostAgent>['recoverTaskLocator']
+  taskTable?:(HostTables & AuthorTables)['branch']
   advancedCard?(session:HostSession):{state:string;characters:{id:string;name:unknown;content:string}[]}
   advancedCardReady?(session:HostSession):boolean
   assertCardWorkflow(session:import('./roleplay-import-types.js').ImportSession,
@@ -185,7 +194,8 @@ export interface TaskHostDependencies {
   taskDependenciesCurrent(tables: AuthorTables, id: string, dependencies?: readonly AuthorDependency[]): boolean
   taskInstruction(session: HostSession): string
   getMaintenanceJob(id: string): MaintenanceJob | undefined
-  runStatusObligation(session: HostSession, event: ContextEvent | undefined, reason: string, options: {agent: HostAgent}): PromiseLike<StatusRecord | null | undefined>
+  runStatusObligation(session: HostSession, event: ContextEvent | undefined, reason: string,
+    options: StatusRunOptions & {agent: HostAgent}): PromiseLike<StatusRecord | null | undefined>
   STATUS_SYSTEM: string
   DECISION_SYSTEM: string
   ORGANIZE_WORKER_SYSTEM: string

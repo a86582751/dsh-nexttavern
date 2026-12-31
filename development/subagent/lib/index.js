@@ -1,23 +1,21 @@
 // Generated from runtime/alpha3/compat/subagent/src/index.ts; edit the TypeScript source.
 import { scopeTarget } from '@deepseek-ai/dsh-scope';
-import SubagentHost, { SUBAGENT_DESCRIPTOR_VERSION, } from '@deepseek-ai/dsh-subagent';
+import SubagentHost, { SUBAGENT_DESCRIPTOR_VERSION, assertSubagentMaxDepth, SubagentError, } from '@deepseek-ai/dsh-subagent';
 import { TYPERT } from '@deepseek-ai/dsh-subagent/typert';
-import { assertObjectJsonSchema } from '@deepseek-ai/dsh-tools';
 import { establishCatalogChild } from "./catalog.js";
-import { assertSubagentMaxDepth } from "./depth.js";
-import { SubagentError } from "./error.js";
 import { createLifecycleEmitter, observeRun } from "./lifecycle.js";
 import { readOwnedAuthorDialogActivationV1 } from "./author-dialog-activation.js";
 import { readOwnedRubyTaskActivationV1 } from "./owned-ruby-task.js";
 export { readOwnedRubyTaskActivationV1 } from "./owned-ruby-task.js";
 export { composeOwnedAuthorDialogActivationV1, driveOwnedAuthorDialogActivationV1 } from "./author-dialog-activation.js";
 export * from "./out-of-process.js";
-export { AssistantOutputFold, finalAssistantOutput } from "./assistant-output.js";
+export { AssistantOutputFold, finalAssistantOutput } from '@deepseek-ai/dsh-subagent';
 export { SubagentRunId } from "./types.js";
-export { SubagentError } from "./error.js";
+export { SubagentError } from '@deepseek-ai/dsh-subagent';
 export { settleRun } from "./run-settlement.js";
-export { assertSubagentMaxDepth, delegationDepthOf } from "./depth.js";
-export { appendDelegatedPolicyOverrides, applyChildComposition, captureDelegatedPolicyOverrides, childSessionMeta, parentAgentOptionsForDelegation, resolveChildAgentOptions, resolveChildDepth, SubagentDepthError, } from "./child-agent.js";
+export { assertSubagentMaxDepth, delegationDepthOf } from '@deepseek-ai/dsh-subagent';
+export { appendDelegatedPolicyOverrides, captureDelegatedPolicyOverrides, childSessionMeta, resolveChildAgentOptions, resolveChildDepth, SubagentDepthError, } from '@deepseek-ai/dsh-subagent';
+export { applyChildComposition } from "./child-agent.js";
 /** Keep the host activation manager and its remotes. Native author and Ruby
  * work add a one-shot operation on the same provider registration. */
 export class SubagentRuntime extends SubagentHost {
@@ -39,9 +37,10 @@ export class SubagentRuntime extends SubagentHost {
      * the caller receives the catalog error even if disposal also fails.
      * @param name - the provider to use.
      * @param request - child label, prompt, parent, signal, and optional capabilities.
+     * @param parentPublication - current parent append boundary, if any.
      * @returns the published holder-owned run.
      */
-    async start(name, request) {
+    async start(name, request, parentPublication) {
         if (this.ctx.get('agents')?.get(request.parent.id) !== request.parent) {
             throw new SubagentError('The parent agent is no longer active', 'UNAUTHORIZED');
         }
@@ -52,8 +51,6 @@ export class SubagentRuntime extends SubagentHost {
         const ownedProvider = provider;
         this.assertOwnedCapabilities(ownedProvider, request);
         assertSubagentMaxDepth(request.maxDepth);
-        if (request.outputSchema !== undefined)
-            assertObjectJsonSchema(request.outputSchema);
         const activation = request.activation === undefined ? undefined : readOwnedAuthorDialogActivationV1(request.activation);
         if ((activation === undefined) !== (request.authorOwner === undefined))
             throw Error('author generation requires its separate live owner');
@@ -61,10 +58,10 @@ export class SubagentRuntime extends SubagentHost {
         if ((rubyActivation === undefined) !== (request.rubyOwner === undefined))
             throw Error('owned Ruby task requires separate activation and live owner');
         if (rubyActivation !== undefined && (activation !== undefined || request.prompt.length !== 0
-            || request.persona !== undefined || request.outputSchema !== undefined))
-            throw Error('owned Ruby task cannot add another activation, user input, persona or structured output');
-        if (activation !== undefined && (request.prompt.length !== 0 || request.persona !== undefined || request.outputSchema !== undefined))
-            throw Error('owned author dialogue activation cannot add user input, persona or structured output');
+            || request.persona !== undefined))
+            throw Error('owned Ruby task cannot add another activation, user input or persona');
+        if (activation !== undefined && (request.prompt.length !== 0 || request.persona !== undefined))
+            throw Error('owned author dialogue activation cannot add user input or persona');
         const descriptor = {
             version: SUBAGENT_DESCRIPTOR_VERSION,
             mode: 'one-shot',
@@ -76,6 +73,18 @@ export class SubagentRuntime extends SubagentHost {
         const child = run.localAgent?.session;
         if (child !== undefined) {
             try {
+                // Child creation is asynchronous. A parent publication may have begun
+                // meanwhile. Recheck next to the synchronous append, without holding up
+                // the parent or waiting for the child's model to finish.
+                let pending = parentPublication?.(request.parent.session);
+                if (pending) {
+                    // The run still belongs to us until it can be returned to the caller.
+                    void run.result.catch(() => undefined);
+                    do {
+                        await pending;
+                        pending = parentPublication(request.parent.session);
+                    } while (pending);
+                }
                 establishCatalogChild(request.parent.session, child.header, { mode: 'one-shot',
                     ...request.label === undefined ? {} : { label: request.label }, });
             }
@@ -113,7 +122,6 @@ export class SubagentRuntime extends SubagentHost {
     assertOwnedCapabilities(provider, request) {
         const needs = [
             { when: request.agentOptions !== undefined, cap: 'agentOptions' },
-            { when: request.outputSchema !== undefined, cap: 'outputSchema' },
             { when: request.maxDepth !== undefined, cap: 'depthLimit' },
             { when: request.toolFilter !== undefined, cap: 'toolFilter' },
             { when: request.persona !== undefined, cap: 'persona' },

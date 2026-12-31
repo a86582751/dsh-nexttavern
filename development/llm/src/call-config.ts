@@ -6,7 +6,7 @@
  * @module dsh-llm/call-config
  */
 
-import type { GenerateOptions,LlmGenerationOptions } from './types.js'
+import type { GenerateOptions, LlmGenerationOptions, LlmResolvedModelInfo } from './types.js'
 import type { ReasoningEffortId } from './brand.js'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 import { isAgentLoopRequest } from './host-abi.js'
@@ -16,22 +16,32 @@ export { isAgentLoopRequest, markAgentLoopRequest } from './host-abi.js'
  * identity. It never appears in configuration, messages, headers or JSON. */
 const AGENT_LOOP_REQUEST_GUARDS=new WeakMap<GenerateOptions,()=>void>()
 
-// TODO(call-config-shape): Revisit which fields are epoch-level for cache reuse
-// and where provider-specific request options belong.
-/**
- * Provider, model, reasoning effort, sampling and response controls of one conversation's
- * requests. Every field maps 1:1 onto the same-named `GenerateOptions` field;
- * the loop builds requests from the logged header rather than accepting these
- * per call.
- */
-export interface LlmCallConfig extends LlmGenerationOptions {
-  provider: string
-  model: string
+/** Request controls are separate from the captured provider and model. */
+export interface LlmCallControls extends LlmGenerationOptions {
   reasoningEffort?: ReasoningEffortId
   temperature?: number
   maxTokens?: number
   stop?: string[]
 }
+
+export interface LlmCallConfig extends LlmCallControls {
+  provider: string
+  model: string
+}
+
+/**
+ * Synchronous, pure configuration of one call before defaults and validation.
+ * Compose functions in the desired order; later writes replace earlier ones.
+ * The returned controls cannot change the captured route. Errors reject
+ * preparation before dispatch; only the resolved configuration is recordable.
+ * @param controls - detached, deeply frozen proposed controls, without defaults.
+ * @param model - detached, deeply frozen metadata from the captured adapter generation.
+ * @returns concrete controls; omitted fields receive the route's defaults.
+ */
+export type ConfigureCall = (
+  controls: Readonly<LlmCallControls>,
+  model: Readonly<LlmResolvedModelInfo>,
+) => LlmCallControls
 
 /**
  * Effective config fields supplied by exact-model adapter resolution rather

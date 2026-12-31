@@ -14,6 +14,7 @@ import type {MvuJsonObject} from './tavern-mvu-initvar.js'
 import type {AuthorNativeCommandRequestV1,AuthorNativeCommandResultV1} from './roleplay-author-commands.js'
 import type {AuthorMessageBodyRequestV1,AuthorMessageEditResultV1} from './roleplay-author-message-edit-types.js'
 import type {ReaderMessageEditOriginV1,ReaderRegexProducerV1} from 'dsh-nexttavern-session-format'
+import type {SdkWorldbookRead} from './roleplay-author-worldbook-data.js'
 import type {AuthorWorldbookHelperCaptureV1} from './roleplay-author-worldbook-types.js'
 
 export type ReaderMessageVariableTargetV1=Pick<MvuScopedMessageV1,
@@ -117,13 +118,13 @@ export interface ReaderRegexDocumentSnapshotV1 extends AuthorNativeSnapshotDataV
 }
 export interface ReaderRegexDocumentReadFactsV1 {
   readonly presetLibrary?:import('./community-preset-types.js').CommunityAuthorPresetCatalogV1
-  readonly characterLibrary?:import('./roleplay-author-character-library.js').AuthorCharacterLibraryPacketV1
   /** Only the EJS executor consumes this Source catalog, not the browser DTO. */
   readonly presetCatalog?:TavernEjsPresetCatalogV1
   readonly kind:'reader-regex-document-facts'
   readonly data:Omit<ReaderRegexDocumentSnapshotV1,'generation'|'readRevision'>
   readMessagePrefix?(target:Pick<ReaderRegexDocumentMessageV1,'seq'|'messageId'|'messageVersionSha256'>):ReaderMessageVariablesV1
-  current():boolean
+  /** Only ordinary message variables use the selected chat rather than the full Native cut. */
+  current(purpose?:'ordinary-message'):boolean
   /** Actual Session/Agent/Source identity, independent from a DATA revision. */
   sourceCurrent?():boolean
 }
@@ -168,6 +169,7 @@ export interface ReaderOrdinaryNamespaceRequestV1 {
 }
 export interface ReaderOrdinaryNamespaceReplyV1 {
   readonly reply:import('./roleplay-author-browser-types.js').AuthorNativeNamespaceReplyV1
+    |{readonly kind:'refused';readonly code:'READER_READ_BASIS_CHANGED'}
   readonly snapshot?:ReaderRegexDocumentSnapshotV1
 }
 export type ReaderRegexDocumentRequestV1=
@@ -201,10 +203,10 @@ export type ReaderRegexDocumentRequestV1=
     readonly documentPlanSha256:string;readonly readRevision:number;readonly operation:MvuPlayerEditRequest}
   |{readonly action:'confirm-reader-numerical';readonly operation:MvuPlayerEditRequest}
   |{readonly action:'retry-reader-numerical';readonly operation:MvuPlayerEditRequest}
-export type ReaderRegexDocumentReplyV1=
+export type ReaderRegexDocumentReplyV1<ReadBook=AuthorWorldbookHelperCaptureV1>=
   |{readonly ok:true;readonly kind:'reader-mvu-trial';readonly result:import('./roleplay-author-mvu-trial.js').AuthorMvuTrialReplyV1}
   |{readonly ok:true;readonly kind:'reader-generation';readonly result:ReaderAuthorGenerationReplyV1}
-  |{readonly ok:true;readonly kind:'reader-worldbook-read';readonly book:AuthorWorldbookHelperCaptureV1}
+  |{readonly ok:true;readonly kind:'reader-worldbook-read';readonly book:ReadBook}
   |{readonly ok:true;readonly kind:'source-events';readonly packet:AuthorNativeLifecyclePacketV1}
   |({readonly ok:true;readonly kind:'reader-namespace-mutated'}&ReaderOrdinaryNamespaceReplyV1)
   |{readonly ok:true;readonly kind:'reader-namespace-confirmed';
@@ -224,7 +226,7 @@ export interface ReaderRegexDocumentHostV1 {
   generation?(binding:ReaderRegexDocumentBindingV1,documentPlanSha256:string,
     request:ReaderAuthorGenerationRequestV1,signal:AbortSignal):Promise<ReaderAuthorGenerationReplyV1>
   readWorldbook?(binding:ReaderRegexDocumentBindingV1,documentPlanSha256:string,
-    request:ReaderWorldbookReadRequestV1,signal:AbortSignal):Promise<AuthorWorldbookHelperCaptureV1>
+    request:ReaderWorldbookReadRequestV1,signal:AbortSignal):Promise<SdkWorldbookRead>
   mutateNamespace?(binding:ReaderRegexDocumentBindingV1,documentPlanSha256:string,
     request:ReaderOrdinaryNamespaceRequestV1,signal:AbortSignal):Promise<ReaderOrdinaryNamespaceReplyV1>
   mutateMessageBody?(binding:ReaderRegexDocumentBindingV1,documentPlanSha256:string,
@@ -246,7 +248,8 @@ export type ReaderAuthorGenerationRequestV1=
     readonly libraryReads?:readonly import('./author-native-helper-types.js').AuthorNativeRealmLibraryReadV1[]}
 export type ReaderAuthorGenerationReplyV1=
   |{readonly kind:'generation-started';readonly operationId:string;readonly generationId:string}
-  |{readonly kind:'generation-update';readonly update:import('./roleplay-author-browser-types.js').AuthorNativeGenerationUpdateV1}
+  |{readonly kind:'generation-update';readonly update:import('./roleplay-author-browser-types.js').AuthorNativeGenerationUpdateV1;
+    readonly snapshot?:ReaderRegexDocumentSnapshotV1}
   |{readonly kind:'generation-stopped';readonly stopped:boolean}
   |{readonly kind:'generation-filter-acknowledged'}
 export type ReaderRegexDocumentRenderFragmentV1={readonly kind:'text';readonly html:string}
@@ -257,6 +260,8 @@ export type ReaderRegexDocumentRenderFragmentV1={readonly kind:'text';readonly h
 export interface ReaderRegexDocumentRenderV1 {
   readonly renderRevision:number
   readonly css:string
+  /** Position in the current Helper snapshot is independent of document identity. */
+  readonly addresses?:readonly (number|undefined)[]
   readonly parts:readonly ({readonly key:string;readonly kind:'user';readonly text:string}
     |{readonly key:string;readonly kind:'user'|'narrator';readonly html:string;
       readonly fragments?:readonly ReaderRegexDocumentRenderFragmentV1[]})[]

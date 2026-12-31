@@ -1,4 +1,11 @@
 // Generated from runtime/alpha3/src/core/roleplay-side-chat-bridge.ts; edit the TypeScript source.
+export const SIDE_CHAT_BINDING_PREFIX = 'side-chat-v1__';
+export const sideChatBindingKey = (conversationId) => `${SIDE_CHAT_BINDING_PREFIX}${conversationId}`;
+export function readSideChatBinding(value) {
+    const row = value;
+    return row?.schemaVersion === 1 && typeof row.conversationId === 'string' && typeof row.revision === 'number'
+        && typeof row.cwd === 'string' && typeof row.permissionPreset === 'string' ? row : undefined;
+}
 // Host UI and Roleplay Core are delivered in different packages. Their module
 // copies share one process realm, so the registration state must not live in a
 // package-local module instance.

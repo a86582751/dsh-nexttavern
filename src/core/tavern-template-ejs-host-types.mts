@@ -47,6 +47,13 @@ export interface TavernEjsResource {
    * Ordinary EJS partials retain their literal-source include contract. */
   readonly loreKey?:string
 }
+/** A loreKey include has no separate literal body. The v3 host binds the
+ * digest and source pointer to snapshot.lore and resolves the entry before
+ * macro projection. A projected render body has its own text and no loreKey. */
+export function tavernSourceLoreIncludesV1(lore:TavernTemplateFrozenSnapshotV1['lore']):TavernEjsResource[] {
+  return lore.map(({key,sourcePointer,sourceSnapshotSha256,contentSha256})=>({
+    id:key,loreKey:key,sourcePointer,sourceSnapshotSha256,contentSha256,text:''}))
+}
 export interface TavernEjsNamedWorldInfoCaptureV1 {
   readonly schemaVersion:1
   readonly encoding:'source-named-worldbook-projection-v1'

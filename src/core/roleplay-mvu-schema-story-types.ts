@@ -1,16 +1,19 @@
 /** Versioned schema story facts. These validators prove bounded integrity,
  * never Native history, Source currency or private execution permission. */
+import {isDeepStrictEqual} from 'node:util'
+import type {AuthorNativeMvuHookGraphV1} from './author-native-mvu-hook-graph.js'
 import {recordSha256,sha256} from './roleplay-data.js'
-import {cloneSchemaValues} from './tavern-mvu-schema-data.js'
-import {freezeImmutableSchemaDescriptorDataV4,createImmutableDescriptorValidator} from './roleplay-mvu-schema-descriptor-data.js'
+import {cloneSchemaValues,schemaRecordSha256} from './tavern-mvu-schema-data.js'
+import {freezeImmutableSchemaDescriptorDataV4,sealImmutableSchemaDescriptorV4,createImmutableDescriptorValidator}
+  from './roleplay-mvu-schema-descriptor-data.js'
 import {validateMvuSchemaOpeningHead} from './roleplay-mvu-schema-opening-types.js'
 
 import type {AuthorNativeMvuHookRequest,AuthorNativeMvuContextWritesV1,AuthorNativeMvuCommandInfo}
   from './author-native-mvu-hook-types.js'
 import {assertMvu196CommandsV1} from './tavern-mvu-update-protocol-v1.js'
 import type {Mvu196HookStage,Mvu196UpdateInputV1,Mvu196MacroProjectionV1} from './tavern-mvu-update-protocol-v1.js'
-import type {NumericalOrdinaryPublicationV1} from './roleplay-mvu-ordinary-scope-bases.js'
-import type {MvuBrowserHookFact} from './roleplay-mvu-browser-hook.js'
+import type {NumericalOrdinaryPublication} from './roleplay-mvu-ordinary-scope-bases.js'
+import type {MvuBrowserHookFact,MvuBrowserHookFactV2} from './roleplay-mvu-browser-hook.js'
 import {validateMvuSchemaMaintenanceCandidateSourceV1}
   from './roleplay-mvu-schema-maintenance-types.js'
 import type {MvuSchemaMaintenanceCandidateSourceV1} from './roleplay-mvu-schema-maintenance-types.js'
@@ -36,7 +39,8 @@ import type {SchemaGuestOutput,SchemaEvaluationInput} from './roleplay-mvu-schem
 import type {MvuScopeReadFrameV1} from './tavern-mvu-scope-read-types.js'
 import type {SchemaJournalRef} from './roleplay-mvu-schema-journal.js'
 import type {MvuSchemaPhaseErrorPolicyV4} from './tavern-mvu-schema-types-v4.js'
-import type {MvuSchemaHistoryBasisRef,MvuSchemaFrozenPrefixV1} from './roleplay-mvu-schema-derived-types.js'
+import type {MvuSchemaHistoryBasisRef,MvuSchemaFrozenPrefixV1,MvuSchemaStoredFrozenPrefix}
+  from './roleplay-mvu-schema-derived-types.js'
 import type {MvuSchemaPrefixInputClosure} from './roleplay-mvu-schema-frozen-prefix-input.js'
 
 export type MvuSchemaStoryPhase='update-core'
@@ -152,7 +156,7 @@ export interface MvuSchemaStoryPlanV13 {
   scope:InputCompletionScope
   canonical:MvuSchemaStoryCanonical
   base:MvuSchemaNumericalSnapshotV2
-  candidate:{schemaVersion:1;kind:'mvu-196'}
+  candidate:{schemaVersion:1;kind:'mvu-196'|'mvu-201'}
   currentFrame:SchemaStorySourceFrame
   realmEpoch:string
   programSha256:string
@@ -180,7 +184,7 @@ export interface MvuSchemaStoryRevisionPlanV14 extends Omit<MvuSchemaStoryPlanV1
   revision:{descriptor:SchemaJournalRef;index:number;publicationRevision:number}
   execution:{sessionId:string;sourceSha256:string;root:MvuSchemaStoryRoot}
   logicalNativeCut:number
-  ordinaryScopes?:NumericalOrdinaryPublicationV1
+  ordinaryScopes?:NumericalOrdinaryPublication
   taskEdit?:SchemaTaskRevisionSelectionV1
   /** Retain/clear selects saved DATA. Replace keeps this updater's parsed commands. */
   taskCommands?:readonly AuthorNativeMvuCommandInfo[]
@@ -204,6 +208,12 @@ export interface MvuSchemaStoryRevisionBasisV1 {
   closure:MvuSchemaPrefixInputClosure
   basisSha256:string
 }
+export interface MvuSchemaStoryRevisionBasisV2 extends Omit<MvuSchemaStoryRevisionBasisV1,'schemaVersion'|'encoding'|'prefix'> {
+  schemaVersion:2
+  encoding:'native-mvu-schema-revision-basis-v2'
+  prefix:MvuSchemaStoredFrozenPrefix
+}
+export type MvuSchemaStoryRevisionBasis=MvuSchemaStoryRevisionBasisV1|MvuSchemaStoryRevisionBasisV2
 export interface MvuSchemaStoryRevisionDescriptorV2 {
   schemaVersion:2
   encoding:'native-mvu-schema-story-revision-descriptor-v2'
@@ -279,11 +289,22 @@ export interface MvuSchemaStoryPhaseFact {
   association:SchemaExecutionAssociation
   output:SchemaGuestOutput
 }
-export type MvuSchemaStoryBrowserHookFact=MvuBrowserHookFact
+export type MvuSchemaStoryBrowserHookFact=MvuBrowserHookFact|MvuBrowserHookFactV2
 export interface MvuSchemaStoryBrowserExecutionV1 {
   schemaVersion:1
   hooks:readonly MvuSchemaStoryBrowserHookFact[]
   finalizedMessage:string
+}
+
+// In a V2 hook, yieldOrdinal already identifies a journal within this
+// event. Direction comes from the phase field (yield/output or resume/input).
+const journalGraph='native-mvu-schema-story-hook-graph-v1'
+type StoredUpdate<T>=T extends {readonly graph:AuthorNativeMvuHookGraphV1}
+  ?Omit<T,'graph'>&{readonly graph:AuthorNativeMvuHookGraphV1|typeof journalGraph}:T
+type StoredPhaseData<T>={[K in keyof T]:K extends 'update'?StoredUpdate<T[K]>:T[K]}
+interface StoredStoryPhase extends Omit<MvuSchemaStoryPhaseFact,'input'|'output'> {
+  input:StoredPhaseData<SchemaEvaluationInput>
+  output:StoredPhaseData<SchemaGuestOutput>
 }
 
 export interface MvuSchemaStoryEventV2 {
@@ -293,7 +314,7 @@ export interface MvuSchemaStoryEventV2 {
   sourceSha256:string
   eventId:string
   plan:MvuSchemaStoryPlanV13
-  phases:readonly MvuSchemaStoryPhaseFact[]
+  phases:readonly StoredStoryPhase[]
   outcome:'accepted'|'refused'|'no-update'
   refusal:'guest'|null
   values:MvuJsonObject
@@ -302,7 +323,7 @@ export interface MvuSchemaStoryEventV2 {
   frontier:MvuSchemaStoryFrontier
   eventSha256:string
   browser?:MvuSchemaStoryBrowserExecutionV1
-  ordinaryScopes?:NumericalOrdinaryPublicationV1
+  ordinaryScopes?:NumericalOrdinaryPublication
 }
 export interface MvuSchemaStoryRevisionEventV2 extends Omit<MvuSchemaStoryEventV2,'encoding'|'plan'> {
   encoding:'native-mvu-schema-story-revision-event-v2'
@@ -352,21 +373,31 @@ export interface MvuSchemaStoryDeps {
   existingExecution?(plan:MvuSchemaStoryPlanV13,closing:object):Mvu196StoryExecutionState|undefined
   withPublicationBoundary<T>(closing:object,lastLive:MvuSchemaStoryLive,action:()=>Promise<T>):Promise<T>
   captureOrdinaryPublication?(closing:object,plan:MvuSchemaStoryPlanV13,writes:AuthorNativeMvuContextWritesV1):
-    NumericalOrdinaryPublicationV1|undefined
-  /** Root checks the final hot evidence, all actual journal pins, every phase
-   * input/output under its real Source boundary. */
+    NumericalOrdinaryPublication|undefined
+  /** Follows closingCurrent synchronously under Source. The same sealed
+   * event starts at before-event. Bind its phases once to the actual journal,
+   * then recheck the live evidence and current frontier on every boundary. */
   checkPublication(closing:object,lastLive:MvuSchemaStoryLive,boundary:MvuSchemaStoryPublicationBoundary):boolean
 }
 export type MvuSchemaStoryPublication={kind:'acknowledged';settlement:MvuSchemaStorySettlementV2}
   |{kind:'blocked'|'unknown';code:string}
 
 export const MVU_SCHEMA_STORY_BOUNDS=Object.freeze({bytes:16777216,depth:66,nodes:131072,narrativeBytes:1048576})
+// Only a complete root sealed here has this exact budget and checksum.
+// Nested occurrences still pay their parent's budget. Shape, association and
+// current publication authority remain the responsibility of each caller.
+const storySeals=new WeakMap<object,string>()
 export function freezeMvuSchemaStoryData<T>(input:T):T {
+  if(input&&typeof input==='object'&&storySeals.has(input))return input
   return freezeImmutableSchemaDescriptorDataV4(input,MVU_SCHEMA_STORY_BOUNDS.bytes,
     {depth:MVU_SCHEMA_STORY_BOUNDS.depth,nodes:MVU_SCHEMA_STORY_BOUNDS.nodes})
 }
 // Journal inventory deliberately rejects non-journal rows in its namespace.
 // Numerical publication facts therefore stay under the state namespace.
+export function mvuSchemaStoryEventId(planSha256:string,revision=false):string {
+  return recordSha256({encoding:revision?'native-mvu-schema-story-revision-event-identity-v2':
+    'native-mvu-schema-story-event-identity-v2',planSha256})
+}
 export const mvuSchemaStoryEventKey=(sid:string,id:string)=>`${sid}__mvu-state-schema-story-event-${id}`
 export const mvuSchemaStorySettlementKey=(sid:string,id:string)=>`${sid}__mvu-state-schema-story-settlement-${id}`
 export const mvuSchemaStoryRevisionDescriptorKey=(sid:string,id:string)=>`${sid}__mvu-state-schema-revision-descriptor-${id}`
@@ -383,12 +414,57 @@ export const schemaStoryCode=(value:unknown):string=>typeof value==='string'&&/^
 export function mvuSchemaStoryVariables(values:MvuJsonObject,context:MvuJsonObject):MvuJsonObject {
   return {...context,stat_data:values}
 }
+/** Replay consumes the dispatched author coordinates. A later selection
+ * cannot substitute a different chat index for this callback. */
+export function storyHookCoordinates(kind:MvuSchemaStoryPlanV13['candidate']['kind'],
+  context:Extract<AuthorNativeMvuHookRequest,{stage:'before-message-update'}>['payload']['context']) {
+  if(kind==='mvu-196')return {}
+  if(!integer(context.message_id,1))fail()
+  return {message_id:context.message_id,swipe_id:0}
+}
 export function mvuSchemaStoryVariableParts(variables:MvuJsonObject) {
   const {stat_data,...context}=cloneSchemaValues(variables)
   if(!stat_data||typeof stat_data!=='object'||Array.isArray(stat_data))fail()
   return {values:cloneSchemaValues(stat_data),context}
 }
-export function mvuSchemaStoryExecutionPhases<T extends {phases:readonly {association:SchemaExecutionAssociation}[]}>(event:T):T['phases'] {
+// Keep the full ABI on the executor and Journal boundaries. Only the
+// persisted Story shares graphs, before applying its aggregate seal budget.
+// A phase may both resume one callback and yield to the next one.
+function storyPhaseGraphs(phases:readonly StoredStoryPhase[],browser:MvuSchemaStoryBrowserExecutionV1|undefined,
+  mode:'store'|'read'):readonly StoredStoryPhase[] {
+  if(!browser)return phases
+  let changed:StoredStoryPhase[]|undefined,hookIndex=0
+  for(let i=0;i+1<phases.length&&hookIndex<browser.hooks.length;i++){
+    const phase=(changed??phases)[i]!,{output}=phase
+    if(output.kind!=='accepted'||output.update?.kind!=='yield')continue
+    const hook=browser.hooks[hookIndex]!,{request}=hook.journal.dispatch
+    const yielded=output.update
+    if(request.yieldOrdinal!==yielded.yieldOrdinal)continue
+    hookIndex++
+    if(hook.schemaVersion!==2)continue
+    const next=phases[i+1]!,resume=next.input.update,{payload}=request,reply=hook.journal.completion.result.output
+    if(resume?.encoding!=='native-mvu-196-update-resume-v1'||resume.yieldOrdinal!==yielded.yieldOrdinal
+      ||!('graph' in payload)||!payload.graph||!('graph' in reply)||!reply.graph)fail()
+    if(mode==='store'){
+      // Never discard a differing execution in favour of the recorded callback.
+      if(!isDeepStrictEqual(yielded.graph,payload.graph)||!isDeepStrictEqual(resume.graph,reply.graph))fail()
+    }else if(yielded.graph!==journalGraph||resume.graph!==journalGraph)fail()
+    changed??=phases.slice()
+    changed[i]={...phase,output:{...output,update:{...yielded,graph:mode==='store'?journalGraph:payload.graph}}}
+    changed[i+1]={...next,input:{...next.input,update:{...resume,graph:mode==='store'?journalGraph:reply.graph}}}
+  }
+  return changed??phases
+}
+type StoryWithPhases=MvuSchemaStoryEventV2|MvuSchemaStoryRevisionEventV2
+type WithExecutionPhases={phases:readonly {association:SchemaExecutionAssociation}[]}
+export function mvuSchemaStoryExecutionPhases(event:StoryWithPhases):readonly MvuSchemaStoryPhaseFact[]
+export function mvuSchemaStoryExecutionPhases<T extends WithExecutionPhases>(event:T):T['phases']
+export function mvuSchemaStoryExecutionPhases(event:WithExecutionPhases) {
+  if('encoding' in event&&(event.encoding==='native-mvu-schema-story-event-v2'
+    ||event.encoding==='native-mvu-schema-story-revision-event-v2')){
+    const {phases,browser}=event as StoryWithPhases
+    return storyPhaseGraphs(phases,browser,'read')
+  }
   return event.phases
 }
 const same=(a:unknown,b:unknown)=>recordSha256(a)===recordSha256(b)
@@ -401,12 +477,14 @@ function exact(value:object,required:readonly string[],optional:readonly string[
   if(required.some(key=>!keys.includes(key))||keys.some(key=>!required.includes(key)&&!optional.includes(key)))fail()
 }
 export function sealMvuSchemaStoryFact<T extends object,K extends string>(body:T,field:K):T&Record<K,string> {
-  const value=freezeMvuSchemaStoryData(body)
-  return freezeMvuSchemaStoryData({...value,[field]:recordSha256(value)}) as T&Record<K,string>
+  const value=sealImmutableSchemaDescriptorV4(body,field,MVU_SCHEMA_STORY_BOUNDS)
+  storySeals.set(value,field)
+  return value
 }
 function fact(value:object,field:string) {
+  if(storySeals.get(value)===field)return
   const {[field]:checksum,...body}=value as Record<string,unknown>
-  if(!hash(checksum)||recordSha256(body)!==checksum)fail()
+  if(!hash(checksum)||schemaRecordSha256(body)!==checksum)fail()
 }
 export function validateMvuSchemaStoryRoot(input:MvuSchemaStoryRoot):MvuSchemaStoryRoot {
   const value=freezeMvuSchemaStoryData(input)
@@ -470,23 +548,23 @@ function validateNumericalSnapshotUncached(input:MvuSchemaNumericalSnapshotV2):M
   exact(value,['schemaVersion','encoding','sessionId','sourceSha256','root','currentHead','revision','headSha256',
     'values','valuesSha256','context','schemaFrontier','stateSnapshotSha256'])
   fact(value,'stateSnapshotSha256');root(value.root);frontier(value.schemaFrontier)
-  const head=validateMvuSchemaStoryHead(value.currentHead)
+  const head=validateMvuSchemaStoryHead(value.currentHead),headSha256=recordSha256(head)
   if(value.schemaVersion!==2||value.encoding!=='native-mvu-schema-state-snapshot-v2'||!id(value.sessionId,64)
     ||!hash(value.sourceSha256)||head.sessionId!==value.sessionId||head.revision!==value.revision
-    ||recordSha256(head)!==value.headSha256||head.valuesSha256!==value.valuesSha256
+    ||headSha256!==value.headSha256||head.valuesSha256!==value.valuesSha256
     ||recordSha256(cloneSchemaValues(value.values))!==value.valuesSha256)fail()
   cloneSchemaValues(value.context)
   if(head.encoding==='mvu-schema-opening-head-v3') {
     if(value.root.derived||head.eventId!==value.root.openingEventId||head.eventSha256!==value.root.openingEventSha256
-      ||recordSha256(head)!==value.root.openingHeadSha256||head.planSha256!==value.root.openingPlanSha256)fail()
+      ||headSha256!==value.root.openingHeadSha256||head.planSha256!==value.root.openingPlanSha256)fail()
   } else if(head.encoding==='native-opening-variant-activation-head-v1') {
     const activation=value.root.activation
     if(!activation||activation.eventId!==head.eventId||activation.eventSha256!==head.eventSha256
-      ||activation.headSha256!==recordSha256(head)||activation.packetSha256!==head.planSha256)fail()
+      ||activation.headSha256!==headSha256||activation.packetSha256!==head.planSha256)fail()
   } else if(head.encoding==='native-mvu-schema-derived-head-v1') {
     const derived=value.root.derived
     if(!derived||derived.eventId!==head.eventId||derived.eventSha256!==head.eventSha256
-      ||derived.headSha256!==recordSha256(head)||derived.basisSha256!==head.basisSha256)fail()
+      ||derived.headSha256!==headSha256||derived.basisSha256!==head.basisSha256)fail()
   } else if(!same(head.root,value.root))fail()
   return value
 }
@@ -540,26 +618,30 @@ export function mvuSchemaStoryUpdateInput(plan:MvuSchemaStoryPlanV13|MvuSchemaSt
       }
     }else {
       if(plan.schemaVersion!==13||!plan.maintenance||!plan.executionStart)fail()
-      const canonical=previous.update.commands,proposal=plan.maintenance.result.variableCandidate
-      commands=canonical.length?canonical:proposal?.kind==='commands'?proposal.commands:[]
+      const proposal=plan.maintenance.result.variableCandidate
+      commands=plan.maintenance.kind==='canonical'?previous.update.commands:proposal?.kind==='commands'?proposal.commands:[]
     }
     return {schemaVersion:1,encoding:'native-mvu-196-native-resume-v1',updateId,
       yieldOrdinal:previous.update.yieldOrdinal,commands,interests}
   }
-  const yielded=previous.update,lastHook=acceptedHook??browser?.hooks.at(-1),
-    hook=lastHook?.request.yieldOrdinal===yielded.yieldOrdinal?lastHook:undefined
-  if(hook&&(!('graph' in hook.result.output)||!hook.result.output.graph))fail()
+  const yielded=previous.update,journal=(acceptedHook??browser?.hooks.at(-1))?.journal
+  const result=journal?.dispatch.request.yieldOrdinal===yielded.yieldOrdinal?journal.completion.result:undefined
+  if(result&&(!('graph' in result.output)||!result.output.graph))fail()
   return {schemaVersion:1,encoding:'native-mvu-196-update-resume-v1',updateId,
-    yieldOrdinal:yielded.yieldOrdinal,graph:hook&&'graph' in hook.result.output?hook.result.output.graph!:yielded.graph,
-    ...hook?.result.contextWrites?{contextWrites:hook.result.contextWrites}:{},interests}
+    yieldOrdinal:yielded.yieldOrdinal,graph:result&&'graph' in result.output?result.output.graph!:yielded.graph,
+    ...result?.contextWrites?{contextWrites:result.contextWrites}:{},interests}
 }
 export function makeMvu196StoryRevisionPlan(input:Omit<MvuSchemaStoryRevisionPlanV14,
-  'schemaVersion'|'encoding'|'candidate'|'selectors'|'planSha256'|'randomSeed'>):MvuSchemaStoryRevisionPlanV14 {
+  'schemaVersion'|'encoding'|'selectors'|'planSha256'|'randomSeed'>):MvuSchemaStoryRevisionPlanV14 {
   return validateMvuSchemaStoryPlan(sealMvuSchemaStoryFact({...input,schemaVersion:14 as const,
-    encoding:'native-mvu-196-story-revision-plan-v1' as const,candidate:{schemaVersion:1 as const,kind:'mvu-196' as const},
+    encoding:'native-mvu-196-story-revision-plan-v1' as const,
     selectors:deriveMvuSchemaStoryRevisionSelectorsV2(input.scope,input.canonical,input.realmEpoch,
       input.revision.descriptor,input.revision.index,input.execution.sessionId),
     randomSeed:recordSha256({scope:input.scope,canonical:input.canonical,revision:input.revision.descriptor,index:input.revision.index})},'planSha256'))
+}
+function validStoryCandidate(candidate:MvuSchemaStoryPlanV13['candidate']) {
+  exact(candidate,['schemaVersion','kind'])
+  return candidate.schemaVersion===1&&(candidate.kind==='mvu-196'||candidate.kind==='mvu-201')
 }
 const validateStoryPlanDescriptor=createImmutableDescriptorValidator(validateStoryPlanUncached)
 export function validateMvuSchemaStoryPlan<T extends MvuSchemaStoryPlan>(input:T):T {
@@ -597,7 +679,7 @@ function validateStoryPlanUncached<T extends MvuSchemaStoryPlan>(input:T):T {
     ||sha256(canonical.narrative)!==canonical.narrativeSha256
     ||currency.source.sourceSha256!==value.base.sourceSha256||value.realmEpoch!==value.base.root.realmEpoch
     ||value.programSha256!==value.base.root.programSha256||!integer(value.clockEpochMs)
-    ||frame.sessionId!==value.base.sessionId||!same(value.candidate,{schemaVersion:1,kind:'mvu-196'}))fail()
+    ||frame.sessionId!==value.base.sessionId||!validStoryCandidate(value.candidate))fail()
   const first=value.selectors[0],ordinary=deriveMvuSchemaStorySelectors(scope,canonical,value.realmEpoch)
   validateSchemaSourceCut(value.initialCut)
   // Running cuts retain Native's Stop sequence. Completion currency carries
@@ -660,7 +742,7 @@ function validateStoryRevisionPlan(value:MvuSchemaStoryRevisionPlanV14):MvuSchem
     ||!integer(revision.index)||!integer(revision.publicationRevision,2)||!integer(value.logicalNativeCut)
     ||!integer(value.clockEpochMs)||!hash(value.serverProgramSha256)
     ||value.randomSeed!==recordSha256({scope,canonical,revision:revision.descriptor,index:revision.index})
-    ||frame.sessionId!==execution.sessionId||!same(value.candidate,{schemaVersion:1,kind:'mvu-196'}))fail()
+    ||frame.sessionId!==execution.sessionId||!validStoryCandidate(value.candidate))fail()
   validateSchemaSourceCut(value.initialCut)
   if(value.initialCut.sessionId!==execution.sessionId||value.initialCut.ownerSessionId!==execution.sessionId
     ||value.initialCut.nativeCut<receipt.turnEndSeq+1||value.initialCut.nativeCut<value.base.schemaFrontier.nativeCut
@@ -722,10 +804,11 @@ function association(value:SchemaExecutionAssociation,plan:MvuSchemaStoryPlan,in
   if(value.completionMarker.seq!==value.dispatchMarker.seq+1)fail()
 }
 function browserFinal(plan:MvuSchemaStoryPlan,phases:readonly MvuSchemaStoryPhaseFact[],browser?:MvuSchemaStoryBrowserExecutionV1) {
-  const last=mvuSchemaStoryExecutionPhases({phases,browser}).at(-1)!,
-    before=browser?.hooks.find(hook=>hook.result.stage==='before-message-update')
-  const parts=before?.result.stage==='before-message-update'
-    ?mvuSchemaStoryVariableParts(before.result.output.context.variables):undefined
+  const last=phases.at(-1)!,
+    before=browser?.hooks.find(hook=>hook.journal.completion.result.stage==='before-message-update'),
+    result=before?.journal.completion.result
+  const parts=result?.stage==='before-message-update'
+    ?mvuSchemaStoryVariableParts(result.output.context.variables):undefined
   return {values:parts?.values??(last.output.kind==='accepted'?last.output.values:plan.base.values),
     context:parts?.context??(last.output.kind==='accepted'?last.output.context:plan.base.context),
     frontier:before?.frontier??{nativeCut:last.association.completionMarker.seq+1,
@@ -734,20 +817,23 @@ function browserFinal(plan:MvuSchemaStoryPlan,phases:readonly MvuSchemaStoryPhas
 }
 function validateMvu196StoryExecution(plan:MvuSchemaStoryPlanV13|MvuSchemaStoryRevisionPlanV14,phases:readonly MvuSchemaStoryPhaseFact[],
   browser:MvuSchemaStoryBrowserExecutionV1|undefined):void {
-  if(browser){
-    exact(browser,['schemaVersion','hooks','finalizedMessage'])
-    if(browser.schemaVersion!==1||!Array.isArray(browser.hooks)||!browser.hooks.length)fail()
-  }
+
   let cut=plan.initialCut.nativeCut,hookIndex=0,yieldOrdinal=0,resumeHook:MvuSchemaStoryBrowserHookFact|undefined
   const consumeHook=(hook:MvuSchemaStoryBrowserHookFact)=>{
-    exact(hook,['schemaVersion','request','result','journal','frontier'])
-    const {request,result,journal}=hook
-    if(hook.schemaVersion!==1||request.sessionId!==(plan.schemaVersion===14?plan.execution.sessionId:plan.base.sessionId)||request.planSha256!==mvuSchemaStoryExecutionId(plan)
+    const {journal}=hook,{request}=journal.dispatch,{result}=journal.completion
+    if(hook.schemaVersion===1){
+      exact(hook,['schemaVersion','request','result','journal','frontier'])
+      if(!same(hook.request,request)||!same(hook.result,result))fail()
+    }else{
+      if(hook.schemaVersion!==2)fail()
+      exact(hook,['schemaVersion','journal','frontier'])
+    }
+    if(request.sessionId!==(plan.schemaVersion===14?plan.execution.sessionId:plan.base.sessionId)
+      ||request.planSha256!==mvuSchemaStoryExecutionId(plan)
       ||request.stage!==result.stage||!same(request.target,{kind:'message',ownerSessionId:plan.base.sessionId,
         nativeSeq:plan.canonical.seq,messageId:plan.canonical.messageId,messageVersionSha256:plan.canonical.versionSha256}))fail()
     validateSchemaJournalRecord(journal.dispatch);validateSchemaJournalRecord(journal.completion)
-    if(!same(request,journal.dispatch.request)||!same(result,journal.completion.result)
-      ||journal.dispatchRef.sha256!==journal.dispatch.recordSha256||journal.completionRef.sha256!==journal.completion.recordSha256
+    if(journal.dispatchRef.sha256!==journal.dispatch.recordSha256||journal.completionRef.sha256!==journal.completion.recordSha256
       ||!same(journal.completion.dispatch,journal.dispatchRef)||!same(journal.completion.dispatchMarker,journal.dispatchMarker)
       ||journal.dispatchMarker.seq<cut||journal.completionMarker.seq<=journal.dispatchMarker.seq
       ||journal.dispatch.sourceNativeCut.nativeCut!==journal.dispatchMarker.seq||journal.dispatch.realmEpoch!==plan.realmEpoch
@@ -773,10 +859,19 @@ function validateMvu196StoryExecution(plan:MvuSchemaStoryPlanV13|MvuSchemaStoryR
     association(phase.association,plan,index)
     if(phase.phase!=='update-core'||phase.association.dispatchMarker.seq<cut
       ||phase.association.outputSha256!==recordSha256(output)
-      ||!same(input,mvuSchemaStoryPhaseInput(plan,index,phases,input.scopeReadFrame,input.scopeReadRef,undefined,
+      ||!isDeepStrictEqual(input,mvuSchemaStoryPhaseInput(plan,index,phases,input.scopeReadFrame,input.scopeReadRef,undefined,
         input.update.interests,resumeHook,input.update.encoding==='native-mvu-196-update-start-v1'?input.update.macros:undefined)))fail()
-    if(index===0&&(phase.association.dispatchMarker.seq!==plan.initialCut.nativeCut
-      ||phase.association.sourceNativeCutSha256!==recordSha256(plan.initialCut)))fail()
+    if(index===0) {
+      const startsAtPlannedCut=phase.association.dispatchMarker.seq===plan.initialCut.nativeCut
+      // A stored revision can start after a cold Native end-seed. Its logical
+      // Scope facts still match the plan; the Journal joins the actual dispatch
+      // cut and Source to the association when the owner consumes the result.
+      if(!startsAtPlannedCut&&plan.schemaVersion===13)fail()
+      if(startsAtPlannedCut) {
+        const plannedSha256=plan.schemaVersion===13?plan.scopeReadRef.sourceNativeCutSha256:plan.scopeReadFrame.sourceNativeCutSha256
+        if(phase.association.sourceNativeCutSha256!==plannedSha256)fail()
+      }
+    }
     cut=phase.association.completionMarker.seq+1
     if(output.kind==='refused'){if(index!==phases.length-1)fail();break}
     if(!output.update||output.update.updateId!==mvuSchemaStoryExecutionId(plan))fail()
@@ -785,32 +880,37 @@ function validateMvu196StoryExecution(plan:MvuSchemaStoryPlanV13|MvuSchemaStoryR
     resumeHook=undefined
     if(output.update.kind==='native-commands-ready')continue
     const hook=browser?.hooks[hookIndex]
-    if(hook?.request.yieldOrdinal===output.update.yieldOrdinal){
-      const {readVariables:_readVariables,...payload}=hook.request.payload
-      if(hook.request.stage!==output.update.stage||!same(payload,{graph:output.update.graph})
-        ||!('graph' in hook.result.output)||!hook.result.output.graph)fail()
+    if(hook?.journal.dispatch.request.yieldOrdinal===output.update.yieldOrdinal){
+      const {request}=hook.journal.dispatch,{result}=hook.journal.completion
+      const {readVariables:_readVariables,...payload}=request.payload
+      exact(payload,['graph'])
+      if(request.stage!==output.update.stage||!('graph' in payload)
+        ||hook.schemaVersion===1&&!isDeepStrictEqual(payload.graph,output.update.graph)
+        ||!('graph' in result.output)||!result.output.graph)fail()
       consumeHook(hook);resumeHook=hook
     }
   }
   const before=browser?.hooks[hookIndex],last=phases.at(-1)!.output
   if(before){
-    const {readVariables:_readVariables,...payload}=before.request.payload
+    const {request}=before.journal.dispatch
+    const {readVariables:_readVariables,...payload}=request.payload
     if(last.kind!=='accepted'||!('update' in last)||last.update?.kind!=='complete'
-      ||before.request.stage!=='before-message-update'||before.request.yieldOrdinal!==undefined
+      ||request.stage!=='before-message-update'||request.yieldOrdinal!==undefined
       ||!same(payload,{context:{variables:mvuSchemaStoryVariables(last.values,last.context),
-        message_content:plan.canonical.narrative}}))fail()
+        message_content:plan.canonical.narrative,...storyHookCoordinates(plan.candidate.kind,request.payload.context)}}))fail()
     consumeHook(before)
   }
   if(hookIndex!==(browser?.hooks.length??0))fail()
-  if(browser&&browser.finalizedMessage!==(before?.result.stage==='before-message-update'
-    ?before.result.output.context.message_content:plan.canonical.narrative))fail()
+  const result=before?.journal.completion.result
+  if(browser&&browser.finalizedMessage!==(result?.stage==='before-message-update'
+    ?result.output.context.message_content:plan.canonical.narrative))fail()
 }
 
 export function mvuSchemaStoryContextWrites(phases:readonly MvuSchemaStoryPhaseFact[],
   browser?:MvuSchemaStoryBrowserExecutionV1):AuthorNativeMvuContextWritesV1 {
   const keys=new Set<string>(['stat_data'])
   const writes=[...phases.map(phase=>phase.output.kind==='accepted'?phase.output.contextWrites:undefined),
-    ...browser?.hooks.map(hook=>hook.result.contextWrites)??[]]
+    ...browser?.hooks.map(hook=>hook.journal.completion.result.contextWrites)??[]]
   for(const write of writes) {
     if(write?.kind==='replace')return {schemaVersion:1,kind:'replace'}
     for(const key of write?.keys??[])keys.add(key)
@@ -818,18 +918,18 @@ export function mvuSchemaStoryContextWrites(phases:readonly MvuSchemaStoryPhaseF
   return {schemaVersion:1,kind:'keys',keys:[...keys]}
 }
 export function mvuSchemaStoryEvent(plan:MvuSchemaStoryPlanV13,phases:readonly MvuSchemaStoryPhaseFact[],
-  browser?:MvuSchemaStoryBrowserExecutionV1,ordinaryScopes?:NumericalOrdinaryPublicationV1):MvuSchemaStoryEventV2 {
+  browser?:MvuSchemaStoryBrowserExecutionV1,ordinaryScopes?:NumericalOrdinaryPublication):MvuSchemaStoryEventV2 {
   return storyEvent(plan,phases,browser,ordinaryScopes) as MvuSchemaStoryEventV2
 }
 export function mvuSchemaStoryRevisionEvent(plan:MvuSchemaStoryRevisionPlanV14,phases:readonly MvuSchemaStoryPhaseFact[],
-  browser?:MvuSchemaStoryBrowserExecutionV1,ordinaryScopes?:NumericalOrdinaryPublicationV1):MvuSchemaStoryRevisionEventV2 {
+  browser?:MvuSchemaStoryBrowserExecutionV1,ordinaryScopes?:NumericalOrdinaryPublication):MvuSchemaStoryRevisionEventV2 {
   const writes=mvuSchemaStoryContextWrites(phases,browser),basis=plan.ordinaryScopes,
-    publication=ordinaryScopes??(basis?{schemaVersion:1 as const,scopes:basis.scopes.map(scope=>({...scope,
+    publication=ordinaryScopes??(basis?{schemaVersion:basis.schemaVersion,scopes:basis.scopes.map(scope=>({...scope,
       kind:writes.kind,...writes.kind==='keys'?{keys:writes.keys}:{}}))}:undefined)
   return storyEvent(plan,phases,browser,publication) as MvuSchemaStoryRevisionEventV2
 }
 function storyEvent(plan:MvuSchemaStoryPlan,phases:readonly MvuSchemaStoryPhaseFact[],
-  browser?:MvuSchemaStoryBrowserExecutionV1,ordinaryScopes?:NumericalOrdinaryPublicationV1):MvuSchemaStoryEventV2|MvuSchemaStoryRevisionEventV2 {
+  browser?:MvuSchemaStoryBrowserExecutionV1,ordinaryScopes?:NumericalOrdinaryPublication):MvuSchemaStoryEventV2|MvuSchemaStoryRevisionEventV2 {
   if(!phases.length)fail()
   const last=phases.at(-1)!,refused=last.output.kind==='refused'
   if(!refused&&(last.output.kind!=='accepted'||!('update' in last.output)||last.output.update?.kind!=='complete'))fail()
@@ -841,8 +941,7 @@ function storyEvent(plan:MvuSchemaStoryPlan,phases:readonly MvuSchemaStoryPhaseF
   return sealMvuSchemaStoryFact({schemaVersion:2 as const,
     encoding:revision?'native-mvu-schema-story-revision-event-v2':'native-mvu-schema-story-event-v2',
     sessionId:execution.sessionId,sourceSha256:execution.sourceSha256,
-    eventId:recordSha256({encoding:revision?'native-mvu-schema-story-revision-event-identity-v2':
-      'native-mvu-schema-story-event-identity-v2',planSha256:plan.planSha256}),plan,phases,
+    eventId:mvuSchemaStoryEventId(plan.planSha256,revision),plan,phases:storyPhaseGraphs(phases,browser,'store'),
     ...browser?{browser}:{},...!refused&&ordinaryScopes?{ordinaryScopes}:{},
     outcome,refusal:refused?'guest' as const:null,values,valuesSha256,context,frontier:final.frontier},'eventSha256') as
     MvuSchemaStoryEventV2|MvuSchemaStoryRevisionEventV2
@@ -860,17 +959,22 @@ function validateStoryEventUncached(input:MvuSchemaStoryEventV2|MvuSchemaStoryRe
     'outcome','refusal','values','valuesSha256','context','frontier','eventSha256'],['browser','ordinaryScopes'])
   fact(event,'eventSha256')
   if(!Array.isArray(event.phases)||!event.phases.length)fail()
-  validateMvu196StoryExecution(plan,event.phases,event.browser)
-  const revision=plan.schemaVersion===14,last=event.phases.at(-1)!,refused=last.output.kind==='refused'
+  const {browser}=event
+  if(browser){
+    exact(browser,['schemaVersion','hooks','finalizedMessage'])
+    if(browser.schemaVersion!==1||!Array.isArray(browser.hooks)||!browser.hooks.length)fail()
+  }
+  const phases=mvuSchemaStoryExecutionPhases(event)
+  validateMvu196StoryExecution(plan,phases,event.browser)
+  const revision=plan.schemaVersion===14,last=phases.at(-1)!,refused=last.output.kind==='refused'
   if(!refused&&(last.output.kind!=='accepted'||!('update' in last.output)||last.output.update?.kind!=='complete'))fail()
-  const final=browserFinal(plan,event.phases,event.browser),values=refused?plan.base.values:final.values,
+  const final=browserFinal(plan,phases,event.browser),values=refused?plan.base.values:final.values,
     context=refused?plan.base.context:final.context,valuesSha256=recordSha256(values),execution=revision?plan.execution:plan.base,
     ordinaryWrite=event.ordinaryScopes?.scopes.some(scope=>scope.kind==='replace'||scope.keys?.some(key=>key!=='stat_data'))
   exact(event.frontier,['nativeCut','tailSha256','frontierSha256'])
   if(event.schemaVersion!==2||event.encoding!==(revision?'native-mvu-schema-story-revision-event-v2':'native-mvu-schema-story-event-v2')
     ||event.sessionId!==execution.sessionId||event.sourceSha256!==execution.sourceSha256
-    ||event.eventId!==recordSha256({encoding:revision?'native-mvu-schema-story-revision-event-identity-v2':
-      'native-mvu-schema-story-event-identity-v2',planSha256:plan.planSha256})
+    ||event.eventId!==mvuSchemaStoryEventId(plan.planSha256,revision)
     ||event.valuesSha256!==valuesSha256||recordSha256(event.values)!==valuesSha256||!same(event.context,context)
     ||event.outcome!==(refused?'refused':valuesSha256===plan.base.valuesSha256&&same(context,plan.base.context)&&!ordinaryWrite?'no-update':'accepted')
     ||event.refusal!==(refused?'guest':null)||!same(event.frontier,final.frontier))fail()
@@ -891,13 +995,15 @@ function revisionHistoryBasis(value:MvuSchemaHistoryBasisRef):void {
   exact(value,['basisKey','basisSha256'])
   if(!id(value.basisKey,512)||!hash(value.basisSha256))fail()
 }
-/** Prefix and closure interpretation belongs to their existing owners. This
- * seal preserves the selected baseline DATA across a process boundary. */
-export function validateMvuSchemaStoryRevisionBasis(input:MvuSchemaStoryRevisionBasisV1):MvuSchemaStoryRevisionBasisV1 {
+/** The Native descriptor names the published row and includes its complete
+ * digest. That digest also covers the basis id used in its storage key. */
+export function validateMvuSchemaStoryRevisionBasis(input:MvuSchemaStoryRevisionBasis,ref:SchemaJournalRef):MvuSchemaStoryRevisionBasis {
   const value=freezeMvuSchemaStoryData(input)
   exact(value,['schemaVersion','encoding','sessionId','historyBasis','closedRevision','prefix','closure','basisSha256'])
-  fact(value,'basisSha256')
-  if(value.schemaVersion!==1||value.encoding!=='native-mvu-schema-revision-basis-v1'||!id(value.sessionId,64))fail()
+  if(!hash(value.basisSha256)||ref.key!==mvuSchemaStoryRevisionBasisKey(value.sessionId,value.basisSha256)
+    ||recordSha256(value)!==ref.sha256)throw Error('SCHEMA_REVISION_BASE_UNPROVEN')
+  if(!id(value.sessionId,64)||(value.schemaVersion===1?value.encoding!=='native-mvu-schema-revision-basis-v1'
+    :value.schemaVersion!==2||value.encoding!=='native-mvu-schema-revision-basis-v2'))fail()
   if(value.historyBasis!==null)revisionHistoryBasis(value.historyBasis)
   if(value.closedRevision!==null)revisionReference(value.closedRevision)
   return value
@@ -1009,7 +1115,6 @@ export function mvuSchemaStorySettlement(event:MvuSchemaStoryEventV2):MvuSchemaS
 }
 export function validateMvuSchemaStorySettlement(input:MvuSchemaStorySettlementV2,event:MvuSchemaStoryEventV2):MvuSchemaStorySettlementV2 {
   const value=freezeMvuSchemaStoryData(input)
-  fact(value,'settlementSha256')
   if(!same(value,mvuSchemaStorySettlement(validateMvuSchemaStoryEvent(event))))fail()
   return value
 }

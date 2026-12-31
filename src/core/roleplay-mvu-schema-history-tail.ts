@@ -12,9 +12,11 @@ import {schemaEpochExecution,schemaEpochAuthorIdentity,isSchemaBrowserFacts}
 import {schemaOriginalProgramSha256} from './roleplay-mvu-schema-source.js'
 import {schemaExecutionProgramSha256} from './roleplay-mvu-schema-replay.js'
 import {sealMvuSchemaStoryFact,validateMvuSchemaNumericalSnapshot,validateMvuSchemaStoryPlan,
-  mvuSchemaStoryPhaseInput,mvuSchemaStoryEvent,mvuSchemaStoryEventKey,
+  mvuSchemaStoryPhaseInput,mvuSchemaStoryEvent,mvuSchemaStoryEventKey,mvuSchemaStoryEventId,
   mvuSchemaStorySettlement,mvuSchemaStorySettlementKey,validateMvuSchemaStoryEvent,
-  validateMvuSchemaStorySettlement,mvuSchemaStorySelector,mvuSchemaStoryVariables,mvuSchemaStoryExecutionId} from './roleplay-mvu-schema-story-types.js'
+  validateMvuSchemaStorySettlement,mvuSchemaStorySelector,mvuSchemaStoryVariables,mvuSchemaStoryExecutionId,
+  storyHookCoordinates} from './roleplay-mvu-schema-story-types.js'
+import {mvuBrowserHookFactV1} from './roleplay-mvu-browser-hook.js'
 import {validateMvuSchemaPlayerPlan,readMvuSchemaPlayerPlanFacts,mvuSchemaPlayerPlanKey,
   mvuSchemaPlayerPhaseInput,mvuSchemaPlayerEvent,mvuSchemaPlayerEventKey,
   mvuSchemaPlayerSettlement,mvuSchemaPlayerSettlementKey,mvuSchemaPlayerCompletionKey,
@@ -24,6 +26,7 @@ import type {SessionEvent} from 'dsh-nexttavern-native-session'
 import type {SchemaJournalReady,SchemaJournalLiveReady,SchemaJournalStepFacts,SourceNativeCutFacts} from './roleplay-mvu-schema-journal.js'
 import type {SchemaFrozenOriginal,SchemaStorySourceFrame} from './roleplay-mvu-schema-source.js'
 import type {SchemaExecutionAssociation,SchemaExecutionSelector} from './roleplay-mvu-schema-replay.js'
+import {mvuSchemaGuest} from './tavern-mvu-schema-types.js'
 import type {MvuSchemaNumericalSnapshotV2,MvuSchemaStoryPlanV13,MvuSchemaStoryPhaseFact,
   MvuSchemaStoryBrowserExecutionV1,MvuSchemaStoryBrowserHookFact} from './roleplay-mvu-schema-story-types.js'
 import type {MvuSchemaPlayerPlanV1,MvuSchemaPlayerPhaseFact} from './roleplay-mvu-schema-player-types.js'
@@ -43,7 +46,10 @@ export interface MvuSchemaUnpublishedTailRequest {
   original:SchemaFrozenOriginal
 }
 export interface MvuSchemaUnpublishedTailDeps {
-  branch:{get(key:string):unknown;entries():Iterable<[string,unknown]>}
+  branch:{
+    get(key:string):unknown
+    entries(prefix:string,include?:(key:string,value:unknown)=>boolean):Iterable<[string,unknown]>
+  }
   status:{get(key:string):unknown}
   projectPrefix:WorldlineMessageEdits['projectPrefix']
   editProtocol:MvuInheritedMessageEditProtocol
@@ -88,22 +94,43 @@ function candidatePlans(request:MvuSchemaUnpublishedTailRequest,deps:MvuSchemaUn
   const sid=request.sessionId,realm=request.ready.epoch.realmEpoch,result:Candidate[]=[]
   const terminalPrefix=`${sid}__native-input-v2-terminal-`,playerPrefix=`${sid}__mvu-schema-player-plan-`,
     startPrefix=`${sid}__mvu-schema-maintenance-start-`
-  for(const [key,row] of deps.branch.entries()) {
+  // Filter physical plans before any epoch lookup. An earlier cut owns
+  // neither later material nor rows from a different original.
+  function selected(plan:unknown) {
+    const rowRealm=own(plan,'realmEpoch')
+    if(typeof rowRealm!=='string')fail()
+    const cut=own(own(plan,'initialCut'),'nativeCut')
+    return rowRealm===realm&&(!integer(cut)||cut<=request.events.length)
+  }
+  const records=[...deps.branch.entries(terminalPrefix),
+    ...deps.branch.entries(playerPrefix,(_key,plan)=>selected(plan)),
+    ...deps.branch.entries(startPrefix,(_key,start)=>selected(start))]
+  for(const [key,row] of records) {
     let kind:Candidate['kind'],raw:unknown
     if(key.startsWith(terminalPrefix)) {
-      const wrapper=own(row,'plan')
-      if(own(wrapper,'kind')!=='schema-numerical')continue
-      kind='story';raw=own(wrapper,'plan')
+      const wrapper=own(row,'plan'),format=own(wrapper,'kind')
+      // The first maintenance phase can complete before Native turn/end.
+      // At that cut its independently sealed start is the only visible plan.
+      const turnEnd=own(own(own(row,'scope'),'receipt'),'turnEndSeq')
+      if(integer(turnEnd)&&turnEnd>=request.events.length)continue
+      kind='story'
+      if(format==='schema-reference') {
+        const rowRealm=own(wrapper,'realmEpoch'),cut=own(wrapper,'nativeCut')
+        if(typeof rowRealm!=='string'||!integer(cut))fail()
+        if(rowRealm!==realm||cut>request.events.length)continue
+        // Already-consumed turns belong to Root. Only a matching Story
+        // anchor can overlap this batch from before its dispatch marker.
+        const anchor=first.dispatch.sourceNativeCut.anchor
+        if(cut<first.dispatchMarker.seq&&(anchor.kind!=='story'||key!==inputCompletionKey(sid,anchor.preparationId)))continue
+        const digest=own(wrapper,'planSha256')
+        if(typeof digest!=='string')fail()
+        raw=own(deps.status.get(mvuSchemaStoryEventKey(sid,mvuSchemaStoryEventId(digest))),'plan')
+      }else if(format==='schema-numerical')raw=own(wrapper,'plan')
+      else continue
     }else if(key.startsWith(playerPrefix)) {kind='player';raw=row}
     else if(key.startsWith(startPrefix)) {kind='start';raw=row}
     else continue
-    const rowRealm=own(raw,'realmEpoch')
-    if(typeof rowRealm!=='string')fail()
-    if(rowRealm!==realm)continue
-    const initialCut=own(raw,'initialCut'),nativeCut=own(initialCut,'nativeCut')
-    // A later durable plan cannot contaminate an earlier frozen Native view.
-    // Its bytes are intentionally not validated using this selected prefix.
-    if(integer(nativeCut)&&nativeCut>request.events.length)continue
+    if(kind==='story'&&!selected(raw))continue
     const candidate:Candidate=kind==='story'?{kind,plan:validateMvuSchemaStoryPlan(raw as MvuSchemaStoryPlanV13),key}
       :kind==='start'?{kind,plan:validateMvuSchemaStoryStart(raw as MvuSchemaStoryStartV1),key}
         :{kind,plan:validateMvuSchemaPlayerPlan(raw as MvuSchemaPlayerPlanV1),key}
@@ -151,7 +178,7 @@ function storyPublication(candidate:Extract<Candidate,{kind:'story'}>,facts:MvuS
   phases:readonly MvuSchemaStoryPhaseFact[],
   deps:MvuSchemaUnpublishedTailDeps,selectedCut:number,browser?:MvuSchemaStoryBrowserExecutionV1):void {
   const plan=candidate.plan,sid=plan.base.sessionId
-  const eventId=recordSha256({encoding:'native-mvu-schema-story-event-identity-v2',planSha256:plan.planSha256})
+  const eventId=mvuSchemaStoryEventId(plan.planSha256)
   const rawEvent=deps.status.get(mvuSchemaStoryEventKey(sid,eventId))
   const rawSettlement=deps.status.get(mvuSchemaStorySettlementKey(sid,plan.planSha256))
   const embedded=facts.terminal.settlement
@@ -172,8 +199,17 @@ function storyPublication(candidate:Extract<Candidate,{kind:'story'}>,facts:MvuS
   if(event.frontier.nativeCut>selectedCut)return
   // A partial accepted prefix is not a final event. Existing descriptors may
   // be absent, but a settlement/ACK cannot float without its actual event.
-  const expected=validateMvuSchemaStoryEvent(mvuSchemaStoryEvent(plan,phases,browser,event.ordinaryScopes))
-  if(!same(event,expected))fail()
+  // Compare against the published version, using only the recovered journal
+  // and Native markers to reconstruct the original v1 copies.
+  const recorded=event.browser?.hooks
+  if(browser&&recorded?.some(hook=>hook.schemaVersion===1)){
+    const hooks=browser.hooks.map((hook,i)=>recorded[i]?.schemaVersion===1?mvuBrowserHookFactV1(hook):hook)
+    browser={...browser,hooks}
+  }
+  // The stored event has already passed its complete validation. The seal
+  // rebuilt from the accepted journal commits to the same full payload.
+  const expected=mvuSchemaStoryEvent(plan,phases,browser,event.ordinaryScopes)
+  if(event.eventSha256!==expected.eventSha256)fail()
   if(embedded!==undefined) {
     if(rawSettlement===undefined)fail()
   }
@@ -230,14 +266,16 @@ function verifyDynamicStoryTail(request:MvuSchemaUnpublishedTailRequest,deps:Mvu
       }else if(previous.update.kind==='complete'){
         if(requestData.stage!=='before-message-update'||requestData.yieldOrdinal!==undefined
           ||!same(payload,{context:{variables:mvuSchemaStoryVariables(previous.values,previous.context),
-            message_content:plan.canonical.narrative}})||result.stage!=='before-message-update')fail()
+            message_content:plan.canonical.narrative,
+            ...storyHookCoordinates(mvuSchemaGuest(schemaEpochExecution(request.ready.epoch).program.libraries),
+              requestData.payload.context)}})||result.stage!=='before-message-update')fail()
         finalizedMessage=result.output.context.message_content
       }else fail()
       // The existing journal join already proved each incremental Native prefix.
       proveCut(request,entry.dispatch.sourceNativeCut,plan.initialCut,plan.currentFrame,plan.selectors[0]!,entry.dispatchMarker.seq)
       const frontierSha256=request.ready.entryFrontierAt?.(entryIndex+1)
       if(!frontierSha256)fail()
-      const hook:MvuSchemaStoryBrowserHookFact={schemaVersion:1,request:requestData,result,journal:entry,
+      const hook:MvuSchemaStoryBrowserHookFact={schemaVersion:2,journal:entry,
         frontier:{nativeCut:entry.completionMarker.seq+1,tailSha256:entry.dispatch.previousTailSha256,frontierSha256}}
       hooks.push(hook);resumeHook=hook
     }else{
@@ -291,6 +329,7 @@ export function verifyMvuSchemaUnpublishedTail(request:MvuSchemaUnpublishedTailR
       ||ready.epoch.schemaVersion!==5||execution.program.compiler.version!==version
       ||execution.program.bridge.version!==version||execution.runner.version!==version
       ||!deps.verifyFrozenFrame(original,plan.currentFrame))fail()
+    if(candidate.kind==='story'&&candidate.plan.candidate.kind!==mvuSchemaGuest(execution.program.libraries))fail()
     if(!same(plan.epoch,ready.epochRef)
       ||plan.serverProgramSha256!==execution.program.programSha256
       ||plan.serverProgramSha256!==original.serverProgramSha256

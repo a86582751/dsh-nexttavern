@@ -1,123 +1,169 @@
 {
   "schemaVersion": 1,
   "package": "ui-workspace",
-  "upstreamCommit": "477b4f420553e8a52c2fbccc464d7561b239c443",
+  "upstreamCommit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
   "upstreamRepository": "deepseek-ai/deepseek-harness",
   "sourceRoot": "packages/client/ui-workspace/src",
   "packageMetadataSource": "packages/client/ui-workspace/package.json",
   "licenseSource": "LICENSE",
-  "generatedAt": "2026-09-24",
+  "generatedAt": "2026-12-30",
   "notes": [
-    "Extracted from the fixed upstream commit without reading the dirty upstream worktree.",
-    "Upstream MIT notices are retained in LICENSE.upstream; maintained modifications are GPL-3.0-only.",
-    "The owned package supplies one native dsh.client identity; root composition must register it only once.",
-    "Types use the shipped canonical TypeScript sources; JavaScript and browser bundles are generated through source-manifest.json."
+    "Rebased on the official dsh-v0.4.0-rc.2 source archive.",
+    "Upstream MIT notices remain in LICENSE.upstream; maintained modifications are GPL-3.0-only.",
+    "The owned package supplies one native dsh.client identity; root composition registers it once.",
+    "Types use the shipped TypeScript sources; JavaScript and browser bundles are generated through source-manifest.json.",
+    "Private conversation grouping and archived Session purge use the official sidebar, search stream and context-menu contracts."
   ],
   "files": [
     {
       "path": "src/client/contract/slots.ts",
       "sourcePath": "packages/client/ui-workspace/src/client/contract/slots.ts",
-      "originalSha256": "5141cfef335bc6494ac98df7f4c4a70d60e08788cd6f98c864c1359273545a93"
+      "originalSha256": "00e82312757e5ac321c14eb116300277e4fbf2e725ca566ddab1d7880daa6796"
+    },
+    {
+      "path": "src/client/contract/toast.ts",
+      "sourcePath": "packages/client/ui-workspace/src/client/contract/toast.ts",
+      "originalSha256": "748d943b1e99c74193911f2022e7fc57a7021764c5687c02f883472498ee0c1e"
+    },
+    {
+      "path": "src/client/EditProjectDialog.module.css",
+      "sourcePath": "packages/client/ui-workspace/src/client/EditProjectDialog.module.css",
+      "originalSha256": "99731615aebea4efd34328f40fa33d1ab023e9b895055cbd931756a8e747365d"
+    },
+    {
+      "path": "src/client/EditProjectDialog.tsx",
+      "sourcePath": "packages/client/ui-workspace/src/client/EditProjectDialog.tsx",
+      "originalSha256": "615e08c32ba82895f1a173e515d4e5507346aa408473a9147069305603f6fdf0"
     },
     {
       "path": "src/client/index.ts",
       "sourcePath": "packages/client/ui-workspace/src/client/index.ts",
-      "originalSha256": "7baf048011cf24cf513c5b96ff3d03f290935b762a29e6393ab116aef53ac9d4"
+      "originalSha256": "5c78de8191cd392b103f3b3db9bdfa365f3c52194bde7a39fb1dccc510856ce0"
     },
     {
       "path": "src/client/locales.ts",
       "sourcePath": "packages/client/ui-workspace/src/client/locales.ts",
-      "originalSha256": "448cea752f9daa196284e6a8da59c7acd944b3ad05590df5bddc6e153e43c113"
+      "originalSha256": "ae689203abff5592dcfcfc0926f0365c55f62394b6d7e9946dbbadf5840cb1d1"
     },
     {
       "path": "src/client/navigation.ts",
       "sourcePath": "packages/client/ui-workspace/src/client/navigation.ts",
-      "originalSha256": "0a7e8a1361027cb1eef367f3c316457c2594faa12b4c261b8b9cf4ceb7ef06ef"
+      "originalSha256": "98a7f9858b75486e22beb0a275e788fdf2ce4c4062e4d7525cf16ce2a5222957"
+    },
+    {
+      "path": "src/client/path-suffix.ts",
+      "sourcePath": "packages/client/ui-workspace/src/client/path-suffix.ts",
+      "originalSha256": "31b29940b1ef5a2a223d83d5b354d63cc7dbfd54853315cc3535d689a7ac6a21"
     },
     {
       "path": "src/client/pin-order.ts",
       "sourcePath": "packages/client/ui-workspace/src/client/pin-order.ts",
-      "originalSha256": "2138241b54aa77924dc1b7ed2b7fdcc32ed6229251473a3aa27e6847309c72f0"
+      "originalSha256": "cc74fd95260d1211fc7ccf657425221013afd2133a2bfa1f9c3f30003b5c179f"
     },
     {
-      "path": "src/client/rows/AnimatedRows.module.css",
-      "sourcePath": "packages/client/ui-workspace/src/client/rows/AnimatedRows.module.css",
-      "originalSha256": "987b8ae5ad66b19dd0bbdd938c340b14833f075ee99e644940364909841d1190"
-    },
-    {
-      "path": "src/client/rows/AnimatedRows.tsx",
-      "sourcePath": "packages/client/ui-workspace/src/client/rows/AnimatedRows.tsx",
-      "originalSha256": "cac426e3b291af9c9d8c1dbdce314b2074eb4f1c06fd3f5cd4b4fc106af59724"
+      "path": "src/client/recent-views.ts",
+      "sourcePath": "packages/client/ui-workspace/src/client/recent-views.ts",
+      "originalSha256": "fbe0f2764ff6cb25bd0a93cb72e5ddfe9929daa5ce5e3d786872cf2e7ff4abf6"
     },
     {
       "path": "src/client/rows/Rows.module.css",
       "sourcePath": "packages/client/ui-workspace/src/client/rows/Rows.module.css",
-      "originalSha256": "a9cd15eb625c5e01680de5ad770c573338bc9281ddea5dca9e53f5957356b2b8"
+      "originalSha256": "672f775f2ab09494cb6490de88733c2ef2f266a939c4ab7e3093e2ce8ff373ef"
     },
     {
       "path": "src/client/rows/Rows.tsx",
       "sourcePath": "packages/client/ui-workspace/src/client/rows/Rows.tsx",
-      "originalSha256": "082b047677cc5fd2be0fa038167e74fc83ec6463147a37cd812912206010614e"
+      "originalSha256": "1a9d0650e623da8fab7510ea13fc93aec05479acb63f2279f9e0fbb909d6d04f"
+    },
+    {
+      "path": "src/client/rows/SearchResultItem.tsx",
+      "sourcePath": "packages/client/ui-workspace/src/client/rows/SearchResultItem.tsx",
+      "originalSha256": "409f7e4e6859b316afbe9486c392b6187d4bebadeacbc79828a17d5eaa382e3a"
     },
     {
       "path": "src/client/rows/WorkspaceBrowser.module.css",
       "sourcePath": "packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.module.css",
-      "originalSha256": "208fe8d00ef6e4285bd41bc979bc2362895ab2d2026e82ebd255c0bce680fbde"
+      "originalSha256": "6bfce94a01865da2eb9f933bcfd0fdb0143ef86258af83fc5d8235366d265714"
     },
     {
       "path": "src/client/rows/WorkspaceBrowser.tsx",
       "sourcePath": "packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx",
-      "originalSha256": "21549a2c39407538e3793822862903e95f56119253d9e6daa38b9a58c2df4650"
+      "originalSha256": "01206d2b2fd20c9e5e469bd71bad94a9488e3af342507539536997edd347a4e4"
+    },
+    {
+      "path": "src/client/rows/WorkspaceDialogs.tsx",
+      "sourcePath": "packages/client/ui-workspace/src/client/rows/WorkspaceDialogs.tsx",
+      "originalSha256": "aaf7af703963a972a283e9c946644e569e93e4705bfb1ef3ff5047fe49be59e4"
     },
     {
       "path": "src/client/session-actions/ArchiveSession.tsx",
       "sourcePath": "packages/client/ui-workspace/src/client/session-actions/ArchiveSession.tsx",
-      "originalSha256": "d9c3c3819e119448b5bc8e26feefeb61896a1838e74b5d44bba4b68c538c8e1c"
+      "originalSha256": "7f9e9917a868f4caab7831e1c0bb255b5c9dcbbc72036f46b232cc1763a16ecd"
+    },
+    {
+      "path": "src/client/session-actions/context-menus.tsx",
+      "sourcePath": "packages/client/ui-workspace/src/client/session-actions/context-menus.tsx",
+      "originalSha256": "b3534deacad3756f81e8182b3419e36f5371270444f4e874835c5df8d7bab410"
     },
     {
       "path": "src/client/session-actions/derived.ts",
       "sourcePath": "packages/client/ui-workspace/src/client/session-actions/derived.ts",
-      "originalSha256": "8ec437e979e144e7eb44bffa629445ebcd1ee10371843d05dd436fcc13a266d4"
-    },
-    {
-      "path": "src/client/session-actions/ForkSession.tsx",
-      "sourcePath": "packages/client/ui-workspace/src/client/session-actions/ForkSession.tsx",
-      "originalSha256": "4945d0ce8244d41376c691b93b12b6681ec84d4e888d4a4389467d8a0156ba7c"
+      "originalSha256": "23745812965ed848d6144ea7746863af31d3351526ff4b7b7b2c01446bb3b218"
     },
     {
       "path": "src/client/session-actions/PinSession.tsx",
       "sourcePath": "packages/client/ui-workspace/src/client/session-actions/PinSession.tsx",
-      "originalSha256": "33d005e2b8f843c39dfe5267e6de34cc640f44fdaf7ddc8b534ad8bd1b622fcc"
+      "originalSha256": "66e73fd74361ff9d6e5c8658e9ede5f4b68a0d371113af1a4b641527dd72a968"
     },
     {
       "path": "src/client/session-actions/RenameSession.tsx",
       "sourcePath": "packages/client/ui-workspace/src/client/session-actions/RenameSession.tsx",
-      "originalSha256": "8c7b071c2486fdd825e4d37da76830f18cae381a6ccacea557a1681cd0ff1c93"
+      "originalSha256": "59557cadfc74da1aafd1b0d7a93bd3759f2ce1e240621adb7ead9eca93b60144"
     },
     {
       "path": "src/client/session-actions/RowActionToast.tsx",
       "sourcePath": "packages/client/ui-workspace/src/client/session-actions/RowActionToast.tsx",
-      "originalSha256": "9e7707fa5ae2d04ad95b959f9c870ed3b8cd495ca2a392b4524d1326a83ec140"
+      "originalSha256": "e844aef3af1e00389e663efe2b18336900e862ecbbb814cb5d445e59e025f6a3"
+    },
+    {
+      "path": "src/client/session-actions/SessionMenu.tsx",
+      "sourcePath": "packages/client/ui-workspace/src/client/session-actions/SessionMenu.tsx",
+      "originalSha256": "84eb8c8eff90062837d5ff83c34ca68544c00bd0da544613c5da4136cb8d38f4"
+    },
+    {
+      "path": "src/client/shortcuts.ts",
+      "sourcePath": "packages/client/ui-workspace/src/client/shortcuts.ts",
+      "originalSha256": "c61b6c38f2b6f08757bd8dd808a005cad7e1a9f07c09ebdda57f80cff68943a9"
     },
     {
       "path": "src/client/stores.ts",
       "sourcePath": "packages/client/ui-workspace/src/client/stores.ts",
-      "originalSha256": "b94d8e12a14a6377fb8c56067dcee07ac8d0365008c5a691694ce21b2968b007"
+      "originalSha256": "8e1ec2c75e18d3ccf756e8bbf2de5187cfd9b4af2af624678e8ea902217f9f71"
+    },
+    {
+      "path": "src/client/toast/register.ts",
+      "sourcePath": "packages/client/ui-workspace/src/client/toast/register.ts",
+      "originalSha256": "befe1a0624b179ecd64da59c2026de50a55cd0b883fd8333469f694942498ab9"
+    },
+    {
+      "path": "src/client/toast/Toast.tsx",
+      "sourcePath": "packages/client/ui-workspace/src/client/toast/Toast.tsx",
+      "originalSha256": "73c24d641850519093135e56ec6894f23bd5dcdabb918f93c1c37227797092d7"
     },
     {
       "path": "src/client/tree.ts",
       "sourcePath": "packages/client/ui-workspace/src/client/tree.ts",
-      "originalSha256": "b527769d23ba74a55945b7ad5fa804b8974b7b053e67cab8bb11841d976e5ecf"
+      "originalSha256": "9a47b8eb06c8d8d54c2189ba304498553ce5a3d0e26d7c2177cef878e976a95a"
     },
     {
       "path": "src/client/WorkspacePicker.module.css",
       "sourcePath": "packages/client/ui-workspace/src/client/WorkspacePicker.module.css",
-      "originalSha256": "8b9252a27e4163be3c9b32b2ec30a750477e83d09b5d2a05af3346b628503db4"
+      "originalSha256": "bd1fea15e55afbfacdae5f97c98bb831b080996bf4d920430f1fd31e304abd14"
     },
     {
       "path": "src/client/WorkspacePicker.tsx",
       "sourcePath": "packages/client/ui-workspace/src/client/WorkspacePicker.tsx",
-      "originalSha256": "af191bd56477312bb097d0d85038d6aa70784ccc361fb6be12813f6587121f25"
+      "originalSha256": "e7a04a4011031c9da218760c47d5c87c7a449bb420d83955ce470049598ac3a1"
     },
     {
       "path": "src/css-modules.d.ts",
@@ -127,12 +173,12 @@
     {
       "path": "src/index.ts",
       "sourcePath": "packages/client/ui-workspace/src/index.ts",
-      "originalSha256": "7a4f9356cd158169c0e87d92eee6871ca6b1527851fb905a9c5ab8d9e87cd864"
+      "originalSha256": "13070bd01298ff761bde3ed57ff4828ab79c5f110da5edcb5bfd55c2f4f9add2"
     },
     {
-      "path": "src/client/shortcuts.ts",
-      "sourcePath": "packages/client/ui-workspace/src/client/shortcuts.ts",
-      "originalSha256": "c91dac141704262235e8fd21c90dc1d1eff5d05db624519280ec2c1bdb06c235"
+      "path": "src/types.ts",
+      "sourcePath": "packages/client/ui-workspace/src/types.ts",
+      "originalSha256": "1d2a2ac9fb1d17be830d145136c03a99c3b001a5291cee457220a4d65d3e52b9"
     }
   ]
 }

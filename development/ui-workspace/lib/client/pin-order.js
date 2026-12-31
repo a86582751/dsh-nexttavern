@@ -6,7 +6,7 @@ import { owningGroupKey, sessionMemberIds, UNGROUPED_KEY } from "./tree.js";
  * @param workspaces - current Host Workspaces.
  * @param list - current Session list snapshot.
  * @param rowState - registry-global pin and archive sets.
- * @returns the order source for one pin write.
+ * @returns the order source for one Pin or fork order write.
  */
 export function pinOrderSource(workspaces, list, rowState) {
     const accounted = new Set(workspaces.flatMap(workspace => workspace.sessionIds));
@@ -21,10 +21,10 @@ export function pinOrderSource(workspaces, list, rowState) {
     };
 }
 /**
- * The accounts a pinned Session leads: its group (or Ungrouped) and the flat list.
+ * The accounts that list a Session: its group (or Ungrouped) and the flat list.
  * @param workspaces - current Host Workspaces.
- * @param sessionId - the Session being pinned.
- * @returns the account keys `pinSessionOrder` fronts.
+ * @param sessionId - the Session being pinned, or a fork source.
+ * @returns the account keys a Pin fronts or a fork is placed in.
  */
 export function pinOrderAccounts(workspaces, sessionId) {
     return [owningGroupKey(workspaces, sessionId), FLAT_SESSION_ORDER_KEY];

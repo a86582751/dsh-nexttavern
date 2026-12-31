@@ -5,10 +5,14 @@ import {canonicalAssistantForTurn} from './roleplay-context.js'
 import {maintenancePrompt,InlinePending} from './tavern-task-context.js'
 import {isInlinePending,untilAborted} from './tavern-task-primitives.js'
 import {taskCancellation} from './roleplay-decision.js'
+import {mvuAnalysisStoryText} from './roleplay-mvu-analysis.js'
+import type {MvuAnalysisPlayerInputV1,MvuAnalysisSourceBasisV1} from './roleplay-mvu-analysis.js'
 import {mvuSchemaMaintenanceAdmissionKey,mvuSchemaMaintenanceBasisKey,mvuSchemaMaintenanceTaskKey,
+  mvuSchemaMaintenanceAnalysisKey,mvuSchemaMaintenanceRequiresProposal,
   sealMvuSchemaMaintenanceData,normalizeMvuSchemaMaintenanceResultV1} from './roleplay-mvu-schema-maintenance-types.js'
 import type {MvuSchemaMaintenanceAdmissionV1,MvuSchemaMaintenanceBasisV1,MvuSchemaMaintenanceResultV1,
-  MvuSchemaMaintenanceCandidateSourceV1,MvuSchemaMaintenanceTaskBindingV1,MvuSchemaMaintenanceDecisionV1}
+  MvuSchemaMaintenanceCandidateSourceV1,MvuSchemaMaintenanceTaskBindingV1,MvuSchemaMaintenanceDecisionV1,
+  MvuSchemaMaintenanceAnalysisMaterialV1}
   from './roleplay-mvu-schema-maintenance-types.js'
 import type {RoleplayNewInputWorkV1,RoleplaySchemaStoryWorkV1,RoleplaySchemaStoryExecutionOwnerV1,
   InputSourceObservation} from './roleplay-input-preparation.js'
@@ -21,18 +25,26 @@ import type {ContextSession,ContextEvent} from './roleplay-context.js'
 import type {HostAgent,NativeTaskInput} from './roleplay-task-host-types.js'
 import type {TaskJob,TaskSelection} from './tavern-task-types.js'
 import type {TavernSourceMaterialPublicationV1} from './roleplay-tavern-source-inheritance-types.js'
+import type {RoleplayInputMaterialScopeV1} from './roleplay-input-material.js'
+import type {MaintenanceWorldbookSelection} from './tavern-task-worldbook.js'
+import type {SessionSeq} from 'dsh-nexttavern-native-session'
 
 interface Table {
   get(key:string):unknown
   put(key:string,value:unknown):Promise<unknown>
 }
-export interface MvuSchemaMaintenancePublishedMaterialV1 {
+export interface MvuSchemaMaintenancePublishedMaterialV1 extends Readonly<MaintenanceWorldbookSelection> {
   readonly reference:TavernSourceMaterialPublicationV1
+  /** The accepted first request was ordinary Story author material. */
+  readonly firstStoryRequest?:true
   readonly authorGroups:readonly {readonly id:string;readonly text:string}[]
-  readonly finalLore:readonly unknown[]
+  readonly finalLore:MvuSchemaMaintenanceAnalysisMaterialV1['finalLore']
+  readonly analysisSource?:MvuAnalysisSourceBasisV1
+  readonly analysisPlayerInput?:MvuAnalysisPlayerInputV1
 }
 interface Dependencies {
   table:Table
+  pendingTask(session:ContextSession,basisSha256:string):TaskJob|undefined
   eligible(sessionId:string):boolean
   work(session:ContextSession,turn:number):RoleplaySchemaStoryWorkV1|undefined
   executionOwner(session:ContextSession,turn:number,signal:AbortSignal):RoleplaySchemaStoryExecutionOwnerV1|undefined
@@ -40,6 +52,10 @@ interface Dependencies {
     base:MvuSchemaNumericalSnapshotV2;prepared:MvuSchemaMaintenanceBasisV1['prepared'];
     commands:readonly AuthorNativeMvuCommandInfo[]}>
   material(session:ContextSession,event:ContextEvent,work:RoleplaySchemaStoryWorkV1):MvuSchemaMaintenancePublishedMaterialV1
+  extraSelection?(sessionId:string):PromiseLike<TaskSelection>|undefined
+  extraMaterial?(input:{sessionId:string;canonical:MvuSchemaStoryCanonical;source:MvuAnalysisSourceBasisV1;
+    playerInput?:MvuAnalysisPlayerInputV1;
+    selection:TaskSelection;current():boolean;signal:AbortSignal}):Promise<MvuSchemaMaintenanceAnalysisMaterialV1>
   selection(session:ContextSession,agent?:HostAgent):PromiseLike<TaskSelection>
   request(input:NativeTaskInput<MvuSchemaMaintenanceResultV1>):Promise<MvuSchemaMaintenanceResultV1>
 }
@@ -62,6 +78,20 @@ function canonical(event:ContextEvent):MvuSchemaStoryCanonical {
 }
 export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
   const jobs=new Map<string,MvuSchemaMaintenanceJob>()
+  const firstStoryMaterials=new WeakMap<RoleplaySchemaStoryExecutionOwnerV1['session'],MvuSchemaMaintenanceBasisV1>()
+  function continuationAuthorMaterial(scope:RoleplayInputMaterialScopeV1):TavernSourceMaterialPublicationV1|undefined {
+    if(scope.stepToken.kind!=='maintenance')return
+    const known=firstStoryMaterials.get(scope.session)
+    if(!known||known.turn!==scope.turn||!same(known.currency,scope.currency))return
+    // The live binder proved the current Work. The accepted Story publication
+    // is immutable. Check only the subsequent Native events for a newer one.
+    const {material}=known
+    for(let seq=Number(scope.session.seq)-1;seq>material.nativeSeq;seq--) {
+      const row=scope.session.eventAt(seq as SessionSeq)
+      if(row?.type==='request/material'||row?.type==='roleplay/author-generation-effects'&&row.data.kind==='settled')return
+    }
+    return material
+  }
   async function putExact(key:string,value:unknown):Promise<void> {
     const prior=deps.table.get(key)
     if(prior!==undefined&&!same(prior,value))fail('SCHEMA_MAINTENANCE_IDENTITY_CONFLICT')
@@ -69,11 +99,18 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
   }
   async function admitNewWork(work:RoleplayNewInputWorkV1):Promise<void> {
     if(work.source.kind!=='story'||work.source.headRef?.kind!=='schema-head'||!deps.eligible(work.sessionId))return
+    const key=mvuSchemaMaintenanceAdmissionKey(work.sessionId,work.preparationId)
+    const previous=deps.table.get(key) as MvuSchemaMaintenanceAdmissionV1|undefined
+    const extraSelection=previous?previous.extraSelection:await deps.extraSelection?.(work.sessionId)
     const admission=sealMvuSchemaMaintenanceData({schemaVersion:1 as const,
       encoding:'native-mvu-schema-maintenance-admission-v1' as const,sessionId:work.sessionId,
       preparationId:work.preparationId,credentialSha256:work.credentialSha256,receiptGeneration:work.receiptGeneration,
-      refs:work.refs,source:work.source},'admissionSha256')
-    await putExact(mvuSchemaMaintenanceAdmissionKey(work.sessionId,work.preparationId),admission)
+      refs:work.refs,source:work.source,...extraSelection?{extraSelection}:{}},'admissionSha256')
+    await putExact(key,admission)
+  }
+  function extraSelection(sessionId:string,preparationId:string) {
+    const admitted=deps.table.get(mvuSchemaMaintenanceAdmissionKey(sessionId,preparationId)) as MvuSchemaMaintenanceAdmissionV1|undefined
+    return admitted?.extraSelection
   }
   async function adoptSourceData(work:RoleplayNewInputWorkV1,from:InputSourceObservation):Promise<void> {
     const key=mvuSchemaMaintenanceAdmissionKey(work.sessionId,work.preparationId),
@@ -108,37 +145,96 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
     const work=deps.work(session,Number(event.data?.turn))
     return !!work&&!!readAdmission(work)
   }
-  async function captureBasis(session:ContextSession,event:ContextEvent,signal?:AbortSignal) {
+  async function captureBasis(session:ContextSession,event:ContextEvent,work:RoleplaySchemaStoryWorkV1,
+    body:MvuSchemaStoryCanonical,prior:MvuSchemaMaintenanceBasisV1|undefined,signal?:AbortSignal) {
     if(canonicalAssistantForTurn(session,event.data?.turn)?.seq!==event.seq)fail('SCHEMA_MAINTENANCE_CANONICAL_CHANGED')
-    const work=deps.work(session,Number(event.data?.turn)),body=canonical(event)
-    if(!work)fail('SCHEMA_MAINTENANCE_WORK_UNPROVEN')
     const admission=readAdmission(work)
     if(!admission)fail('SCHEMA_MAINTENANCE_ADMISSION_MISSING')
     const snapshot=work.currency.snapshot&&deps.table.get(work.currency.snapshot.key) as
       {numericalState?:MvuSchemaNumericalSnapshotV2}|undefined,base=snapshot?.numericalState
     if(!base)fail('SCHEMA_MAINTENANCE_BASE_UNPROVEN')
-    const prior=readBasis(session.id,event.seq)
+    const analysisKey=mvuSchemaMaintenanceAnalysisKey(session.id,event.seq)
+    const storedAnalysis=(prior?prior.analysisMaterialSha256:admission.extraSelection)
+      ?deps.table.get(analysisKey) as {schemaVersion:1;admissionSha256:string;canonicalSha256:string;
+        material:MvuSchemaMaintenanceAnalysisMaterialV1}|undefined
+      :undefined
     if(prior) {
-      const {narrative:_text,...reference}=body
-      if(!same(prior.canonical,reference)||!same(prior.currency,work.currency)
-        ||prior.baseStateSnapshotSha256!==base.stateSnapshotSha256)fail('SCHEMA_MAINTENANCE_BASIS_CHANGED')
-      // The immutable published material is selected by the sealed original
-      // ref, rather than whichever later maintenance step is now most recent.
-      return {work,admission,basis:prior,body,base,material:deps.material(session,event,work)}
+      if(prior.baseStateSnapshotSha256!==base.stateSnapshotSha256
+        ||prior.analysisMaterialSha256!==undefined&&(!storedAnalysis||recordSha256(storedAnalysis)!==prior.analysisMaterialSha256))
+        fail('SCHEMA_MAINTENANCE_BASIS_CHANGED')
+      return {work,admission,basis:prior,body,base,material:undefined,
+        analysis:prior.analysisMaterialSha256?storedAnalysis?.material:undefined}
     }
     const owner=signal&&deps.executionOwner(session,Number(event.data?.turn),signal)
     if(!owner||!same(owner.work,work))fail('SCHEMA_MAINTENANCE_WORK_UNPROVEN')
+    const {narrative:_text,...reference}=body
+    let material=admission.extraSelection?deps.material(session,event,work):undefined
+    let analysis=admission.extraSelection&&material?.analysisSource?storedAnalysis:undefined
+    // The accepted Main material decides whether the captured preference
+    // applies. A Source successor can change eligibility before it is rendered.
+    if(admission.extraSelection&&material?.analysisSource) {
+      if(!deps.extraMaterial||!signal)fail('MVU_ANALYSIS_MATERIAL_UNAVAILABLE')
+      const canonicalSha256=recordSha256(reference)
+      if(analysis) {
+        if(analysis.admissionSha256!==admission.admissionSha256||analysis.canonicalSha256!==canonicalSha256)
+          fail('SCHEMA_MAINTENANCE_BASIS_CHANGED')
+      }else{
+        const extra=await deps.extraMaterial({sessionId:session.id,canonical:body,source:material.analysisSource,
+          playerInput:material.analysisPlayerInput,
+          selection:admission.extraSelection,current:()=>owner.current(),signal})
+        if(!owner.current())fail('SCHEMA_MAINTENANCE_WORK_REVOKED')
+        analysis={schemaVersion:1,admissionSha256:admission.admissionSha256,canonicalSha256,material:extra}
+        await putExact(analysisKey,analysis)
+      }
+    }
     const update=await deps.prepareCommands(owner,body)
     if(!owner.current())fail('SCHEMA_MAINTENANCE_WORK_REVOKED')
-    const material=deps.material(session,event,work),{narrative:_text,...reference}=body
+    material??=deps.material(session,event,work)
     const basis=sealMvuSchemaMaintenanceData({schemaVersion:1 as const,
       encoding:'native-mvu-schema-maintenance-basis-v1' as const,sessionId:session.id,
       admissionSha256:admission.admissionSha256,currency:work.currency,workSha256:work.checkpoint.workSha256,
       turn:work.checkpoint.actualTurn,canonical:reference,baseStateSnapshotSha256:update.base.stateSnapshotSha256,
       material:material.reference,prepared:update.prepared,
-      candidateKind:update.commands.length?'parsed' as const:'no-update' as const},'basisSha256')
+      candidateKind:update.commands.length?'parsed' as const:'no-update' as const,
+      ...analysis?{analysisMaterialSha256:recordSha256(analysis)}:{}},'basisSha256')
     await putExact(mvuSchemaMaintenanceBasisKey(session.id,event.seq),basis)
-    return {work,admission,basis,body,base:update.base,material}
+    if(material.firstStoryRequest)firstStoryMaterials.set(owner.session,basis)
+    return {work,admission,basis,body,base:update.base,material,analysis:analysis?.material}
+  }
+  function proposalPrompt({base,body,analysis}:Awaited<ReturnType<typeof captureBasis>>,
+    material:MvuSchemaMaintenancePublishedMaterialV1,requiresProposal:boolean) {
+    // Keep the source IDs and authored whitespace in the frozen job. Inline
+    // V2 proposals refer to these ordered occurrences by position.
+    const current=analysis?.finalLore??material.finalLore
+    const finalLore=current.map(({entryId,text})=>({entryId,text}))
+    const context={authorGroups:material.authorGroups,finalLore,
+      currentValues:base.values,...analysis?.playerInput!==undefined?{playerInput:analysis.playerInput}:{},
+      completedStory:analysis?mvuAnalysisStoryText(body.narrative):body.narrative}
+    const contract=!requiresProposal
+      ?'正文已经包含有效变量更新候选。输出 {"schemaVersion":1}，可附行动建议，不再输出 variableCandidate。'
+      :(analysis?'本轮由额外模型解析变量。':'正文没有变量更新容器。')
+        +'按作者规则、当前 values 与已发生的正文结算。需要更新时输出'
+        +'{"schemaVersion":1,"variableCandidate":{"kind":"commands","commands":['
+        +'{"type":"set","args":["/player/hp",8],"reason":"已发生的原因"}]},'
+        +'"options":[{"label":"行动","heart":false,"description":"可选简述"}]}。'
+        +'commands 非空，type 使用 set/add/insert/delete。路径统一用 JSON Pointer，从 / 开始，各级以 / 分隔。键内 ~ 写 ~0，/ 写 ~1。'
+        +'其余参数填 JSON 值，数字不加引号，字符串不重复引号。仅末项为 MVU 表达式时加 "expression":true。'
+        +'JSON Patch 的 replace 转 set，args 为 [路径,新值]。'
+        +'delta 转 add，仅对支持增量的已有字段用 [路径,增量]。remove 转 delete，用 [已有路径]。'
+        +'新增字段或数组项用 insert，填 [父路径,键或索引,新值]，如 {"type":"insert","args":["/items","tea",{"count":1}]}。'
+        +'向数组末尾追加时索引填 "-"。'
+        +'确实没有变化时必须显式使用 "variableCandidate":{"kind":"unchanged"}。'
+        +'不可省略 candidate，不以 options/fields/时间描述代替变量候选。'
+    const prompt=maintenancePrompt(context,'本轮实际已投递作者贡献与 schema 基线：\n',
+      '\n\n'+contract+' 有可行建议时可附上1至3项 options，label最多60字，description最多120字。只提出选项，不执行。','schema-maintenance')
+    prompt.promptContext.stateSnapshotSha256=base.stateSnapshotSha256
+    if(!analysis&&material.literalPrompts)prompt.promptContext.literalPrompts=material.literalPrompts
+    if(!analysis&&material.recurringLore) {
+      prompt.promptContext.recurringLore=material.recurringLore
+      if(material.recurringKeywordStart!==undefined)prompt.promptContext.recurringKeywordStart=material.recurringKeywordStart
+      if(material.recurringCommunity)prompt.promptContext.recurringCommunity=true
+    }
+    return prompt
   }
   function taskBinding(sessionId:string,seq:number):MvuSchemaMaintenanceTaskBindingV1|undefined {
     return deps.table.get(mvuSchemaMaintenanceTaskKey(sessionId,seq)) as MvuSchemaMaintenanceTaskBindingV1|undefined
@@ -163,10 +259,15 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
     const admission=new Promise<TaskJob|null>(resolve=>{admitted=resolve})
     const job=Promise.resolve().then(async():Promise<RunState>=>{
       const prior=readBasis(session.id,event.seq),binding=taskBinding(session.id,event.seq)
-      if(prior&&binding) {
-        const work=deps.work(session,Number(event.data?.turn)),{narrative:_text,...reference}=canonical(event)
-        if(!work||!same(prior.currency,work.currency)||!same(prior.canonical,reference))
+      const work=deps.work(session,Number(event.data?.turn)),body=canonical(event)
+      if(!work)fail(prior&&binding?'SCHEMA_MAINTENANCE_BASIS_CHANGED':'SCHEMA_MAINTENANCE_WORK_UNPROVEN')
+      if(prior) {
+        const {narrative:_text,...reference}=body
+        if(!same(prior.currency,work.currency)||!same(prior.canonical,reference))
           fail('SCHEMA_MAINTENANCE_BASIS_CHANGED')
+      }
+      let pendingInput:TaskJob|undefined
+      if(prior&&binding) {
         const task=deps.table.get('tavern_job__'+binding.taskId) as TaskJob|undefined,
           pendingSuccessor=task&&task.generation!==binding.generation&&['queued','running'].includes(task.status)
         // Tavern alone creates a fallback/retry generation. Re-enter its real
@@ -177,28 +278,28 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
           admitted(completed.job)
           return {kind:'schema-maintenance',state:'completed'}
         }catch(error) {if(!isInlinePending(error))throw error}
+        // The frozen prompt contributes to the task ID. Rebuilding it on
+        // upgrade could send an already admitted request a second time.
+        pendingInput=task
+      }else if(prior) {
+        // Tavern persists the job before onAdmission writes its binding.
+        // Only this interruption window needs the session's active index.
+        pendingInput=deps.pendingTask(session,prior.basisSha256)
       }
-      const capture=await captureBasis(session,event,signal),{basis,base,body,material}=capture,
-        selection=await deps.selection(session,agent)
-      const context={authorGroups:material.authorGroups,finalLore:material.finalLore,
-        currentValues:base.values,completedStory:body.narrative}
-      const contract=basis.candidateKind==='parsed'
-        ?'正文已经包含有效变量更新候选。输出 {"schemaVersion":1}，可附行动建议，不再输出 variableCandidate。'
-        :'正文没有变量更新容器。本任务必须根据真实作者规则、当前 values 和已经发生的正文明确结算：'
-          +'需要变化时输出 {"schemaVersion":1,"variableCandidate":{"kind":"commands","commands":['
-          +'{"type":"set","full_match":"_.set(\\"hp\\",8);","args":["hp","8"],"reason":"已发生的原因"}]},'
-          +'"options":[{"label":"行动","heart":false,"description":"可选简述"}]}；'
-          +'commands 必须非空，type 使用 set/add/insert/delete，args 为原始参数字符串数组，'
-          +'路径参数不加引号，数值、字符串或对象参数使用固定 MVU 的字面量／表达式语法。'
-          +'确实没有变化时必须显式使用 "variableCandidate":{"kind":"unchanged"}。'
-          +'不可省略 candidate，不以 options/fields/时间描述代替变量候选。'
+      const captured=await captureBasis(session,event,work,body,prior,signal)
+      const {admission:admittedWork,basis,material,analysis}=captured
+      const requiresProposal=mvuSchemaMaintenanceRequiresProposal(basis)
+      const rawArguments=pendingInput?.input.taskStage==='schema-maintenance-v1'
+      const values=requiresProposal&&!rawArguments?captured.base.values:undefined
+      const selection=pendingInput?undefined:(analysis?admittedWork.extraSelection:undefined)??await deps.selection(session,agent)
       const request:NativeTaskInput<MvuSchemaMaintenanceResultV1>={session,agent,kind:'schema-maintenance',format:'json',system,
-          ...maintenancePrompt(context,'本轮实际已投递作者贡献与 schema 基线：\n',
-            '\n\n'+contract+' 有可行建议时可附上1至3项 options，label最多60字，description最多120字。只提出选项，不执行。','schema-maintenance'),
+          ...pendingInput?{user:pendingInput.input.user as string,promptContext:pendingInput.promptContext}
+            :proposalPrompt(captured,material??deps.material(session,event,work),requiresProposal),
           source:{events:[{seq:event.seq,hash:body.narrativeSha256}],schemaMaintenance:{basisSha256:basis.basisSha256}},
-          selection,signal:cancellation.signal,taskStage:'schema-maintenance-v1',maxTokens:6000,timeoutMs:45000,
-          validationFailurePolicy:'terminal',
-          validate:value=>normalizeMvuSchemaMaintenanceResultV1(value,basis.candidateKind),
+          selection,signal:cancellation.signal,taskStage:rawArguments?'schema-maintenance-v1':'schema-maintenance-v2',
+          maxTokens:6000,timeoutMs:45000,
+          validationFailurePolicy:'terminal',...analysis?{fallbackToMain:false as const}:{},
+          validate:value=>normalizeMvuSchemaMaintenanceResultV1(value,requiresProposal?'no-update':'parsed',rawArguments,values),
           onAdmission:async task=>{
             const binding:MvuSchemaMaintenanceTaskBindingV1={schemaVersion:1,
               encoding:'native-mvu-schema-maintenance-task-binding-v1',basisSha256:basis.basisSha256,
@@ -247,7 +348,7 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
     if(!basis)fail('SCHEMA_MAINTENANCE_BASIS_MISSING')
     const {job,result}=completedTask(sid,body.seq,basis)
     return {schemaVersion:1,encoding:'native-mvu-schema-maintenance-candidate-source-v1',
-      kind:basis.candidateKind==='parsed'?'canonical':'task-result',admission,basis,
+      kind:mvuSchemaMaintenanceRequiresProposal(basis)?'task-result':'canonical',admission,basis,
       task:{taskId:job.id,generation:job.generation,resultHash:job.resultHash as string,
         actualRoute:job.actualRoute,execution:job.execution},result}
   }
@@ -266,5 +367,5 @@ export function createRoleplayMvuSchemaMaintenance(deps:Dependencies) {
         actualRoute:job.actualRoute,execution:job.execution,reusedFrom:'schema-maintenance'}}
     })()
   }
-  return {admitNewWork,adoptSourceData,handles,run,completion,decision}
+  return {admitNewWork,adoptSourceData,extraSelection,handles,run,completion,decision,continuationAuthorMaterial}
 }

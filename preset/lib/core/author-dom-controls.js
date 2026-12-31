@@ -1,7 +1,7 @@
 // Generated from runtime/alpha3/src/core/author-dom-controls.ts; edit the TypeScript source.
 /** Owns Source DOM control discovery and one finite primary-press transaction.
  * Serialized into the isolated parent shell, with no Main or Core references. */
-export function createAuthorDomControls(publish, publishViewport) {
+export function createAuthorDomControls(publish, publishViewport, watchViewportFrame) {
     const controls = new Map(), elements = new Map();
     const descriptions = new Map();
     const shadowRoots = new Set();
@@ -216,7 +216,11 @@ export function createAuthorDomControls(publish, publishViewport) {
             if (element.matches('style,link'))
                 stylesheet = true;
             if (publishViewport && element.localName === 'iframe' && !element.closest('[data-author-scene-child]')) {
-                viewportFrames.add(element);
+                const frame = element;
+                if (!viewportFrames.has(frame)) {
+                    viewportFrames.add(frame);
+                    watchViewportFrame?.(frame);
+                }
             }
             register(element);
             const shadow = element.shadowRoot;

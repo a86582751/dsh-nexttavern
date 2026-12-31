@@ -29,13 +29,16 @@ export interface WindowMetadata extends Record<string, unknown> {
 }
 export type PreparationMemory = Partial<Pick<MemoryRecordProjection, 'summary' | 'archives' | 'archiveDigests' | 'deltas' | 'pendingConfirmations' | 'styleNotes' | 'userPrefs'>> & Record<string, unknown> & {
   lockedFacts?: readonly (string | Record<string, unknown>)[]
+  directorNotes?: DirectorNotes | null
 }
 export interface PreparationTable<T = Record<string, unknown>> {
   get(key: string): T | null | undefined
   put(key: string, value: unknown): Promise<unknown>
 }
 export interface PreparationTables {
-  branch: PreparationTable
+  branch: PreparationTable & {
+    retainExisting?(sourceKey: string, targetKey: string, value: unknown): Promise<boolean>
+  }
   memory: PreparationTable<PreparationMemory>
   opening: PreparationTable<{ text?: string }>
 }
@@ -63,6 +66,8 @@ export interface PreparationContext {
   get(name: 'compaction'): PreparationCompaction | null | undefined
   logger?: { warn?(message: string): void; info?(message: string): void }
 }
+export class StoryMemoryPreparationError extends Error {}
+
 export interface PreparationPayload {
   inputPreparation?: InputPreparationCurrency
   assertInputCurrent?():void

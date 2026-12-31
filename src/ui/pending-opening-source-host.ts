@@ -1,4 +1,5 @@
-import {createAuthorBrowserSession} from './author-browser-session.js'
+import {createAuthorBrowserSession,type AuthorBrowserTransport} from './author-browser-session.js'
+import {createAuthorDomScene} from './author-dom-scene.js'
 import type {ReaderSubmissionHandoff} from './reader-submission-handoff.js'
 import type {ReaderNativeLibraryV1} from '../core/reader-native-document-types.js'
 
@@ -19,6 +20,7 @@ export function createPendingOpeningSourceHost(input:PendingOpeningSourceInput,o
   commandUi:NonNullable<Parameters<typeof createAuthorBrowserSession>[0]['commandUi']>
   failed?(code:string):void
   createSession?:typeof createAuthorBrowserSession
+  authorTransport?:AuthorBrowserTransport
   reportExtensionFailure?:Parameters<typeof createAuthorBrowserSession>[0]['reportExtensionFailure']
 }) {
   const container=options.document.createElement('div')
@@ -32,6 +34,10 @@ export function createPendingOpeningSourceHost(input:PendingOpeningSourceInput,o
   const current=()=>active&&options.current()
   const controller=(options.createSession??createAuthorBrowserSession)({
     sessionId:input.childSessionId,container,current,nativeLibraries:options.nativeLibraries,
+    transport:options.authorTransport,
+    // Helper modules need the same isolated author DOM before Reader mounts.
+    scene:async source=>createAuthorDomScene(container,source,code=>console.warn('[roleplay-opening] Author scene:',code)),
+    releaseScene:scene=>scene.dispose(),
     reportExtensionFailure:options.reportExtensionFailure,
     commandUi:options.commandUi,preparation:state=>claim?.publish(state),status(value){
       retryAttach=value.kind==='inactive'

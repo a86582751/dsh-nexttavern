@@ -83,7 +83,17 @@ export function validateMvuScopeVariablesV1(value:MvuScopeVariablesV1,source:Mvu
       ||!text(state.recordKey,4096)||!hash(state.recordSha256)||!hash(state.snapshotSha256)||!hash(state.valuesSha256)
       ||!Number.isSafeInteger(state.revision)||state.revision<1||!object(value.variables.stat_data)
       ||recordSha256(value.variables.stat_data)!==state.valuesSha256)fail(MVU_SCOPE_READ_ERRORS.state)
+  } else if(provenance.kind==='author-floor-seed') {
+    exact(provenance,['kind','owner','seed'])
+    const seed=provenance.seed
+    exact(seed,['schemaVersion','operationId','nativeSeq'])
+    if(scope!=='message'||seed.schemaVersion!==1||!text(seed.operationId)||!Number.isSafeInteger(seed.nativeSeq)
+      ||seed.nativeSeq<0)fail(MVU_SCOPE_READ_ERRORS.state)
   } else fail(MVU_SCOPE_READ_ERRORS.state)
+}
+
+export function mvuScopeMessageSeedMatchesV1(value:MvuScopeVariablesV1,nativeSeq:number):boolean {
+  return value.kind==='unavailable'||value.provenance.kind!=='author-floor-seed'||value.provenance.seed.nativeSeq===nativeSeq
 }
 
 const ownedFrames=new WeakSet<object>()
@@ -119,6 +129,7 @@ function readFrame(input:unknown,seal:boolean):MvuScopeReadFrameV1 {
     }
     nativeMessages.add(JSON.stringify([message.ownerSessionId,message.nativeSeq]))
     validateMvuScopeVariablesV1(message.variables,source,'message',message.messageId,message.ownerSessionId,message.ownerSessionId)
+    if(!mvuScopeMessageSeedMatchesV1(message.variables,message.nativeSeq))fail(MVU_SCOPE_READ_ERRORS.owner)
   }
   const {frameSha256,...body}=frame
   const computed=recordSha256(body)

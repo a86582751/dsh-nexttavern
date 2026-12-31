@@ -1,67 +1,183 @@
+import type {ObjectJsonSchema} from '@deepseek-ai/dsh-tools'
+import type {NativeRequestMaterialPrepareInputV1} from 'dsh-nexttavern-native-agent-loop'
 import { keyOf, textOf } from './roleplay-data.js'
+import { recordsAtPrefix } from './roleplay-storage.js'
 import { adaptationTurns } from '../memory/memory-provenance.js'
 import { eventsOf, surfaceEntries } from './roleplay-context.js'
 import { taskPhaseMessage, withTavernLock } from './tavern-tasks.js'
-import { isSettingManagementCall, inlineTaskEnvelope } from './tavern-task-context.js'
+import { currentTurnManagesCard, inlineTaskEnvelope } from './tavern-task-context.js'
 import type { HostSession, HostAgent } from './roleplay-task-host-types.js'
-import type { TaskToolArguments, TaskToolExecution, TaskToolsDependencies, TaskSubmitArguments } from './roleplay-task-tools-types.js'
+import type { TaskToolArguments, TaskToolExecution, TaskToolsDependencies, TaskReadArguments, TaskSubmitArguments } from './roleplay-task-tools-types.js'
 import type { CharacterInputSource } from './character-cluster-projection.js'
 import type { ClaimedMaintenanceInput } from './roleplay-input-preparation.js'
 import type { ContextEvent } from './roleplay-context.js'
 import { queryCharacterPrivateView, type CharacterPrivateView } from '../memory/character-private-memory.js'
 import { isAgentLoopRequest, type GenerateOptions } from 'dsh-nexttavern-native-llm'
 
-export const semanticTaskSubmitDescription='提交当前维护请求的状态或决策结果。kind 使用 status 或 decision；result 为该任务指定的 JSON 或文本。任务标识由程序绑定，无需填写 id 或 generation。'
+const submissionValue='必须调用此工具。JSON 结果直接填入 result，不要再编码为字符串。文本结果传原文。普通回复不会被提交。'
+const semanticTaskSubmitDescription='提交本次维护请求的结果。kind 使用任务中的种类。'+submissionValue+'任务标识由程序绑定，无需填写 id 或 generation。'
 export const semanticTaskSubmitParameters={type:'object',properties:{
-  kind:{type:'string',enum:['status','decision']},result:{},
-},required:['kind','result'],additionalProperties:false}
-export const legacyTaskSubmitDescription='提交当前维护任务的结果。id 与 generation 使用任务提供的值，result 遵循该任务的结果契约。'
+  kind:{type:'string'},result:{},
+},required:['kind','result'],additionalProperties:false} satisfies ObjectJsonSchema
+const taskReadDescription='读取尚未完整内联的维护任务来源。默认每页64000字符，可用maxChars调至128000，按nextOffset连续读完，不推进剧情。已带completeSource的任务可直接提交。'
+const pageParameters={offset:{type:'integer'},maxChars:{type:'integer'}} as const
+export const legacyTaskSubmitDescription='提交当前维护任务的结果。id 与 generation 使用任务提供的值。'+submissionValue
 export const legacyTaskSubmitParameters={type:'object',properties:{id:{type:'string'},generation:{type:'string'},result:{}},
-  required:['id','generation','result'],additionalProperties:false}
+  required:['id','generation','result'],additionalProperties:false} satisfies ObjectJsonSchema
 
 type TaskIdentity=Readonly<{id:string;generation:string;kind:string}>
-function selectedInlineTasks(messages:readonly GenerateOptions['messages'][number][],claimedIds?:ReadonlySet<unknown>):readonly TaskIdentity[] {
+type RequestMessage=GenerateOptions['messages'][number]
+function isInlinePhase(message:RequestMessage):message is RequestMessage & {
+  source:{stage?:string;reminder?:boolean;dispatchFingerprint?:string}
+} {
+  const source=message.source as unknown as {kind?:string;form?:string;schemaVersion?:number}
+  return source?.kind==='roleplay-tasks'&&source.form==='phase'&&source.schemaVersion===1
+}
+function inlinePhase(messages:readonly RequestMessage[],claimedIds?:ReadonlySet<unknown>) {
   for(let index=messages.length-1;index>=0;index--) {
-    const message=messages[index]!,source=message.source as unknown as
-      {kind?:string;form?:string;schemaVersion?:number}
-    if(source?.kind!=='roleplay-tasks'||source.form!=='phase'||source.schemaVersion!==1
-      ||claimedIds&&!claimedIds.has(message.id))continue
-    // This is the program's actual phase, not prose containing a task marker.
-    // A missing/truncated envelope cannot borrow an older phase's identities.
-    try {
-      const tasks=inlineTaskEnvelope(textOf(message.content??[]))
-      return Array.isArray(tasks)?Object.freeze(tasks.map(({id,generation,kind})=>
-        Object.freeze({id,generation,kind}))):[]
-    }catch{return []}
+    const message=messages[index]!
+    if(isInlinePhase(message)&&(!claimedIds||claimedIds.has(message.id)))return message
   }
-  return []
+}
+
+function phaseTasks(phase:RequestMessage):{identities:readonly TaskIdentity[];submitFirst:boolean} {
+  // A missing or truncated envelope cannot borrow a previous generation.
+  try {
+    const tasks=inlineTaskEnvelope(textOf(phase.content??[]))
+    if(Array.isArray(tasks)){
+      const identities=Object.freeze(tasks.map(({id,generation,kind})=>Object.freeze({id,generation,kind})))
+      const single=tasks.length===1?tasks[0]:undefined
+      const schema=single?.kind==='schema-maintenance'&&single.completeSource===true
+        &&single.input?.taskStage==='schema-maintenance-v2'
+      // Both jobs have all their data and the same submission tool. The
+      // declaration below already requires a distinct kind for each result.
+      const pair=tasks.length===2&&tasks.every(job=>(job.kind==='status'||job.kind==='decision')
+        &&job.completeSource===true&&job.input&&!job.failure)
+      return {identities,submitFirst:schema||pair}
+    }
+  }catch{/* The unbound tools still require explicit task identities. */}
+  return {identities:[],submitFirst:false}
+}
+
+type PhaseTools={messageId:unknown;declared:ReturnType<typeof boundTaskTools>}
+
+/** Native selects a named tool only on a capable non-thinking first
+ * attempt. A complete v2 job or status/decision pair can submit directly.
+ * The first reminder can also point to a still-visible complete batch. */
+function maintenanceSubmissionTool(native:NativeRequestMaterialPrepareInputV1,bound:PhaseTools|undefined) {
+  const supplement=native.admission.supplement
+  if(!native.boundModel?.namedToolChoice||supplement?.step!==native.step)return
+  const current=supplement.claims.at(-1)?.claim.messages
+  if(current?.length!==1)return
+  const phase=inlinePhase(current)
+  if(phase?.source.stage!=='after-story'||!phase.source.dispatchFingerprint)return
+  if(!bound?.declared||bound.messageId!==phase.id)return
+  const previous=supplement.claims.at(-2)?.claim.messages
+  const prior=previous?.length===1?inlinePhase(previous):undefined
+  const repeated=prior?.source.dispatchFingerprint===phase.source.dispatchFingerprint
+  if(phase.source.reminder){
+    if(!repeated||prior?.source.stage!=='after-story'||prior.source.reminder)return
+  }else if(repeated||!bound.declared.submitFirst)return
+  if(!native.finalAssembly.tools.some(tool=>tool.name==='rp_task_submit'))return
+  const rows=native.selected.messages
+  let reminder=false
+  for(let index=rows.length-1;index>=0;index--){
+    const row=rows[index]!
+    if(row.id===phase.id){
+      if(!phase.source.reminder)return 'rp_task_submit'
+      reminder=true
+    }else if(row.role==='user'&&isInlinePhase(row.message)){
+      // The reminder already proves a reply without a submission, including
+      // an empty reply. Its original dispatch must still be in this request.
+      if(row.id===prior?.id&&reminder)return 'rp_task_submit'
+      return
+    }
+  }
+}
+
+function boundTaskTools(phase:RequestMessage & {source:{stage?:string}}) {
+  const {identities,submitFirst}=phaseTasks(phase)
+  const kinds=identities.map(task=>task.kind)
+  // Native captures tools before pre-step. A manual save or a workflow
+  // kickoff can replace a compound management wake at that point. Such
+  // requests must use the id/generation on the delivered task, never an
+  // enum frozen from siblings that may already have retired.
+  if(kinds.length>1&&phase.source.stage==='management')return
+  if(!kinds.length||new Set(kinds).size!==kinds.length)return
+  const kind={type:'string' as const,enum:kinds}
+  // The schema task accepts only an object. An untyped result left Chat
+  // models guessing whether to serialize it as text. Mixed jobs can also
+  // deliver plain text, so keep their general result contract.
+  const result=kinds.length===1&&kinds[0]==='schema-maintenance'
+    ?{type:'object' as const,description:'按任务要求填入含 schemaVersion 的结果对象。变量候选和选项均放在该对象内。'}
+    :{}
+  return {
+    submitFirst,
+    submit:{description:semanticTaskSubmitDescription,parameters:{...semanticTaskSubmitParameters,
+      properties:{kind,result}}},
+    read:{description:taskReadDescription+' 按当前任务的 kind 读取。',parameters:{
+      type:'object',properties:{kind,...pageParameters},required:['kind'],additionalProperties:false
+    } satisfies ObjectJsonSchema},
+  }
 }
 
 /** Associates accepted Native call IDs with their own frozen request input.
  * No current-job lookup belongs here: the task engine still owns currency,
  * cancellation and publication. A cold Agent binds only a new real request. */
 export function createTaskSubmissionBindings() {
+  type PartialBatch={phaseId:unknown;step:number;remaining:Map<string,string>;expected:number}
   type Request={agent:HostAgent;session:HostSession;turn:number;step:number;signal:AbortSignal;
-    messageIds:ReadonlySet<unknown>;tasks?:readonly TaskIdentity[]}
+    messageIds:ReadonlySet<unknown>;tasks?:readonly TaskIdentity[];afterStoryId?:unknown;management?:boolean;partial?:PartialBatch}
+  type Binding={signal:AbortSignal;tasks:readonly TaskIdentity[];remaining?:Map<string,string>}
   const requests=new Map<string,Request>()
-  let calls=new WeakMap<HostAgent,Map<string,Readonly<{signal:AbortSignal;tasks:readonly TaskIdentity[]}>>>()
+  let calls=new WeakMap<HostAgent,Map<string,Readonly<Binding>>>()
+  // Admission rewraps the claim before flushing. Native and PTC must see the
+  // same tool object for that phase at dispatch. Only the actual request (below)
+  // may bind a call to a task, never this declaration.
+  const tools=new WeakMap<HostAgent,PhaseTools>()
   return {
-    semanticOnly(input:ClaimedMaintenanceInput) {
-      const tasks=selectedInlineTasks(input.messages)
-      return tasks.length>0&&tasks.every(task=>task.kind==='status'||task.kind==='decision')
-        &&new Set(tasks.map(task=>task.kind)).size===tasks.length
+    toolsFor(agent:HostAgent,input:ClaimedMaintenanceInput) {
+      const phase=inlinePhase(input.messages)
+      if(!phase||phase.source.stage==='management'&&input.messages.length>1)return
+      const saved=tools.get(agent)
+      if(saved&&saved.messageId===phase.id)return saved.declared
+      const declared=boundTaskTools(phase)
+      tools.set(agent,{messageId:phase.id,declared})
+      return declared
+    },
+    requestTool(sessionId:string,native:NativeRequestMaterialPrepareInputV1) {
+      const request=requests.get(sessionId)
+      const bound=request&&tools.get(request.agent)
+      // Reuse the declaration's parsed shape. Only capture() may bind actual
+      // call IDs, from the envelope that reached the provider.
+      return maintenanceSubmissionTool(native,bound)
+    },
+    previousAfterStoryTask({agent,turn,step}: {agent:HostAgent&{session:HostSession};turn:number;step:number}) {
+      const prior=requests.get(agent.session.id)
+      if(prior?.agent===agent&&prior.session===agent.session&&prior.turn===turn&&prior.step+1===step
+        &&prior.afterStoryId!==undefined&&prior.tasks?.length===1)return prior.tasks[0]
     },
     begin({agent,turn,step,signal}: {agent:HostAgent&{session:HostSession};turn:number;step:number;signal:AbortSignal},
       messages:readonly {id:unknown}[]|undefined) {
-      requests.delete(agent.session.id)
-      if(messages?.length)requests.set(agent.session.id,{agent,session:agent.session,turn,step,signal,
+      const session=agent.session
+      if(!messages?.length){requests.delete(session.id);return}
+      const prior=requests.get(session.id)
+      const batch=prior?.partial
+      // Only distinct, successfully stored direct calls can close the previous step.
+      // A failed or repeated submit leaves more work than that step promised.
+      const partial=batch&&batch.step+1===step&&batch.remaining.size===batch.expected
+        &&prior.agent===agent&&prior.session===session&&prior.turn===turn?batch:undefined
+      requests.set(session.id,{agent,session,turn,step,signal,partial,
         messageIds:new Set(messages.map(message=>message.id))})
     },
     capture(options:GenerateOptions) {
       if(!isAgentLoopRequest(options))return
       const request=options.sessionId?requests.get(options.sessionId):undefined
       if(!request||request.signal!==options.signal)return
-      const tasks=request.tasks=selectedInlineTasks(options.messages,request.messageIds)
+      const phase=inlinePhase(options.messages,request.messageIds)
+      request.afterStoryId=phase?.source.stage==='after-story'?phase.id:undefined
+      request.management=phase?.source.stage==='management'
+      const tasks=request.tasks=phase?phaseTasks(phase).identities:[]
       if(tasks.length)return {session:request.session,tasks}
     },
     observe(session:HostSession,event:ContextEvent) {
@@ -69,23 +185,56 @@ export function createTaskSubmissionBindings() {
       if(!request||request.session!==session||event.data?.turn!==request.turn)return
       if(event.type==='turn/end') {
         requests.delete(session.id);calls.delete(request.agent)
+        if(request.management&&request.tasks?.length)return {session,agent:request.agent,tasks:request.tasks}
         return
       }
       if(event.type!=='assistant/message'||event.data.step!==request.step||!request.tasks?.length)return
       let owned=calls.get(request.agent)
       if(!owned){owned=new Map();calls.set(request.agent,owned)}
-      const binding=Object.freeze({signal:request.signal,tasks:request.tasks})
-      // Includes run_code roots: nested tool executions retain rootCallId.
-      for(const block of event.data.message?.content??[])if(block.type==='tool-call'&&block.id)owned.set(block.id,binding)
+      const binding:Binding={signal:request.signal,tasks:request.tasks}
+      let direct=request.afterStoryId!==undefined,count=0
+      for(const block of event.data.message?.content??[]) {
+        if(block.type!=='tool-call')continue
+        // A run_code root still binds its nested calls, but owns its own continuation.
+        if(block.id)owned.set(block.id,binding)
+        if(block.name!=='rp_task_submit')direct=false
+        count++
+      }
+      const prior=request.partial
+      request.partial=undefined
+      if(direct&&count>0&&count<=request.tasks.length) {
+        // The admitted phase has a stable id across Native steps. Use it only for
+        // progress. Resolution and submission still use this request's identities.
+        const phaseId=request.afterStoryId
+        let remaining=prior?.phaseId===phaseId?prior?.remaining:undefined
+        if(!remaining||count>remaining.size) {
+          remaining=new Map<string,string>()
+          for(const task of request.tasks)remaining.set(task.id,task.generation)
+        }
+        binding.remaining=remaining
+        if(count<remaining.size)request.partial={phaseId,step:request.step,remaining,expected:remaining.size-count}
+      }
+      Object.freeze(binding)
     },
-    resolve(exec:TaskToolExecution,kind:'status'|'decision'):TaskIdentity {
+    resolve(exec:TaskToolExecution,kind:string):TaskIdentity {
       const callId=exec.rootCallId??exec.callId,binding=exec.agent&&callId?calls.get(exec.agent)?.get(callId):undefined
       const matches=binding?.tasks.filter(task=>task.kind===kind)
       if(!binding||binding.signal.aborted||matches?.length!==1)throw Error('维护结果缺少当前请求的唯一任务绑定')
       return matches[0]!
     },
+    submitted(exec:TaskToolExecution,task:Pick<TaskIdentity,'id'|'generation'>) {
+      // Parallel calls can finish in any order. Only the last distinct persisted
+      // result ends this batch. Native still runs turn-stopping and any queued work.
+      const binding=exec.agent&&exec.callId?calls.get(exec.agent)?.get(exec.callId):undefined
+      // Repeated kinds require explicit IDs. A successful write outside this
+      // exact request or for a successor generation cannot settle its batch.
+      const remaining=binding?.remaining
+      if(!remaining||binding.signal.aborted||remaining.get(task.id)!==task.generation)return
+      if(remaining.delete(task.id)&&!remaining.size)exec.concludeTurn?.()
+    },
     release(agent:HostAgent) {
       if(agent.session&&requests.get(agent.session.id)?.agent===agent)requests.delete(agent.session.id)
+      tools.delete(agent)
       calls.delete(agent)
     },
     dispose(){requests.clear();calls=new WeakMap()},
@@ -155,10 +304,13 @@ export function registerTaskTools({
     return session
   }
 
-  ctx.effect(()=>ctx.tools.register(simpleTool<TaskToolArguments, TaskToolExecution, Promise<unknown>>('rp_task_read',
-    '读取尚未完整内联的维护任务来源。默认每页64000字符，可用maxChars调至128000；按nextOffset连续读完，不推进剧情。已带completeSource的任务可直接提交。',
-    {type:'object',properties:{id:{type:'string'},offset:{type:'integer'},maxChars:{type:'integer'}},required:['id'],additionalProperties:false},
-    async(args,exec)=>tavernTasks.read(await sessionOf(exec),args.id!,args.offset,args.maxChars))), 'roleplay: task source tool')
+  ctx.effect(()=>ctx.tools.register(simpleTool<TaskReadArguments, TaskToolExecution, Promise<unknown>>('rp_task_read',
+    taskReadDescription,
+    {type:'object',properties:{id:{type:'string'},...pageParameters},required:['id'],additionalProperties:false},
+    async(args,exec)=>{
+      const identity='kind' in args?submissionBindings.resolve(exec,args.kind):{id:args.id,generation:undefined}
+      return tavernTasks.read(await sessionOf(exec),identity.id,args.offset,args.maxChars,identity.generation)
+    })), 'roleplay: task source tool')
   ctx.effect(()=>ctx.tools.register(simpleTool<TaskToolArguments, TaskToolExecution, Promise<unknown>>('rp_novel_export',
     '导出当前世界线的完整剧情原文为 Markdown，包含压缩前历史，排除工具、管理消息和思考。默认 original 由程序完成。只有玩家明确要求重新按语义编排时才使用 organized；任务可恢复并在酒馆管理下载。',
     {type:'object',properties:{mode:{type:'string',enum:['original','organized']}},additionalProperties:false},
@@ -169,21 +321,21 @@ export function registerTaskTools({
     async(args,exec)=>({ok:true,jobId:(await startExportJob(await sessionOf(exec),'card-export',exec.agent,undefined,undefined,args.mode)).id}))),
     'roleplay: deterministic card export tool')
   ctx.effect(()=>ctx.tools.register(simpleTool<TaskSubmitArguments, TaskToolExecution, Promise<unknown>>('rp_task_submit',
-    semanticTaskSubmitDescription+' 其他任务继续使用来源中的 id、generation 和 result，各任务独立校验。',
-    {type:'object',properties:{...legacyTaskSubmitParameters.properties,...semanticTaskSubmitParameters.properties},
-      required:['result'],additionalProperties:false},
+    legacyTaskSubmitDescription,legacyTaskSubmitParameters,
     async(args,exec)=>{
       // Capture before sessionOf's first await; a later request/registration
       // must never retarget an already dispatched result to a newer task.
       const identity='kind' in args?submissionBindings.resolve(exec,args.kind):args
-      return {ok:true,result:await tavernTasks.submit({session:await sessionOf(exec),
-        id:identity.id,generation:identity.generation,value:args.result})}
+      const result=await tavernTasks.submit({session:await sessionOf(exec),
+        id:identity.id,generation:identity.generation,value:args.result})
+      submissionBindings.submitted(exec,identity)
+      return {ok:true,result}
     },
     taskSubmissionReceipt)), 'roleplay: task submit tool')
 
   ctx.effect(() => ctx.tools.register(simpleTool<TaskToolArguments, TaskToolExecution, Promise<unknown>>(
     'rp_history',
-    '查询当前世界线的玩家输入和有效剧情正文，包含已归档旧正文。排除状态、样式、工具和其他世界线。search 按玩家设置使用关键词、语义或混合；可用自然语言描述伏笔或事件，关键词模式用空格分词。search 可选 kind=agreements，按关键词召回导演笔记中已有的人物约定要素及来源；未提取的旧记录仍用普通检索。read 按 seq 与 nextOffset 连续读正文，约定结果可用 evidenceSeq 回读原文。角色私有模式例外：只查询本人知情材料，search仅本人关键词，read用recordId或本人片段seq，不支持全局agreements或全局语义检索。语义相近不等于事实成立。',
+    '查询当前世界线的玩家输入和有效剧情正文，包含已归档旧正文。search 按玩家设置检索，省略 query 可列最近正文；search 可选 kind=agreements 召回已有的人物约定。read 的 seq 必须使用本分支 search 返回的 seq 或约定的 evidenceSeq，分页沿用 nextOffset。seq 是原生事件游标，开场也应先用 search 确认游标。角色私有模式只查询本人知情材料，search 仅本人关键词，read 用 recordId 或本人片段 seq。',
     { type: 'object', properties: {
       action: { type: 'string', enum: ['search', 'read'] }, query: { type: 'string' },
       kind: { type: 'string', enum: ['agreements'], description: '仅 search 使用：查询已有的结构化人物约定；不补写旧记录。' },
@@ -207,7 +359,14 @@ export function registerTaskTools({
       const engine = ctx.get('compaction')
       if (!engine?.history) throw new Error('剧情历史服务尚未就绪')
       if(clusterJob(exec.agent))args={...args,scope:'story',maxChars:Math.min(12000,Math.max(1000,Number(args.maxChars)||6000)),limit:Math.min(8,Math.max(1,Number(args.limit)||5))}
-      const result=await (args.action === 'read' ? engine.historyRead(session, args) : engine.history(session, args))
+      let result
+      try {
+        result=await (args.action === 'read' ? engine.historyRead(session, args) : engine.history(session, args))
+      } catch (error) {
+        if (!(error instanceof Error) || !('code' in error) || error.code!=='STORY_HISTORY_ENTRY_UNAVAILABLE') throw error
+        result={ok:false,code:'STORY_HISTORY_ENTRY_UNAVAILABLE',sessionId:session.id,seq:args.seq??null,
+          error:'该事件不是当前世界线的有效剧情条目，请先检索并使用返回的 seq。',next:{action:'search'}}
+      }
       const current=await sessionOf(exec)
       if(current.id!==session.id||!storyBranchIsActive(current))throw new Error('历史查询授权已失效')
       return result
@@ -222,11 +381,10 @@ export function registerTaskTools({
       assertClusterSource?.(session)
       assertSteeringAgent(agent)
       if(Number(agent.options?.subagentDepth)>0)throw new Error('角色不能递归创建集群')
-      const turn=Number(eventsOf(session).findLast(e=>e.type==='turn/start')?.data?.turn)
+      const events=eventsOf(session),turn=Number(events.findLast(e=>e.type==='turn/start')?.data?.turn)
       const snapshot=T.branch.get(keyOf(session.id,`task-snapshot-${turn}`))
       if(!snapshot||activeCardWorkflow(session))throw new Error('集群只用于正式剧情回合')
-      const imported=eventsOf(session).some(e=>e.type==='tool/call'&&e.data?.turn===turn&&(/^rp_source_/.test(e.data?.name??'')||['rp_card_import_begin','rp_card_import_finalize','rp_commit_card','rp_card_draft_check','rp_diagnose','rp_preset'].includes(e.data?.name??'')||isSettingManagementCall(e.data)))
-      if(imported||adaptationTurns(eventsOf(session)).has(turn))throw new Error('读卡、创作或管理回合不执行角色推演')
+      if(currentTurnManagesCard(session)||adaptationTurns(events).has(turn))throw new Error('读卡、创作或管理回合不执行角色推演')
       const roster=characterRoster(session),ids=[...new Set(args.character_ids??[])]
       if(ids.length>24||ids.some(id=>!roster.some(c=>c.id===id)))throw new Error('选角含未知人物，请刷新人物列表或先登记新重要人物')
       const planKey=keyOf(session.id,`cluster-plan-${turn}`)
@@ -246,7 +404,8 @@ export function registerTaskTools({
           const all=surfaceEntries(session),window=T.branch.get(contextWindowKey(session.id))
           const stories=all.filter(e=>e.seq>Number(window?.startSeq??-1))
           const recentTurns=new Set([turn,...all.filter(e=>e.kind==='assistant').slice(-3).map(e=>e.turn)])
-          const lore=[...T.branch.entries()].filter(([key,v])=>key.startsWith(`${session.id}__cluster-lore-`)&&recentTurns.has(v.turn)&&clusterLoreVisible(session,v)).map(([,v])=>v)
+          const lore=[...recordsAtPrefix(T.branch,`${session.id}__cluster-lore-`)]
+            .filter(([,v])=>recentTurns.has(v.turn)&&clusterLoreVisible(session,v)).map(([,v])=>v)
           const notes=ctx.get('compaction')?.directorNotes?.(session)?.text??''
           context={stories,notes,lore:lore as {text:unknown}[],
             core:clusterCore?clusterCore(session):T.rules.get(keyOf(session.id,'spec'))?.core??'',userText:snapshot.userText}

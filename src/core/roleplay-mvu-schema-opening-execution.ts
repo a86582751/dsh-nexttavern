@@ -1,5 +1,6 @@
 /** Joins an opening's semantic execution to the journal owner's actual prefix.
  * Records, Native markers and Source frames have already been parsed there. */
+import {mvuSchemaGuest} from './tavern-mvu-schema-types.js'
 import {recordSha256} from './roleplay-data.js'
 import {createAuthorNativeMvuHookGraph} from './author-native-mvu-hook-graph.js'
 import {isSchemaBrowserFacts} from './roleplay-mvu-schema-journal.js'
@@ -22,6 +23,17 @@ type AcceptedOutput=Extract<MvuSchemaGuestOutputV4,{kind:'accepted'}>
 interface ServerPhase {input:MvuSchemaEvaluationInputV4;output:AcceptedOutput}
 const same=(left:unknown,right:unknown)=>left===right||recordSha256(left)===recordSha256(right)
 function fail():never {throw Error('SCHEMA_JOURNAL_UNPROVEN')}
+
+export function openingHookCoordinates(source:OpeningExecutionSource,
+  libraries:FrozenMvuOpeningInitializationV3['server']['libraries']) {
+  if(mvuSchemaGuest(libraries)==='mvu-196')return {}
+  // Initialization retains only the chosen greeting. The full Source catalog
+  // owns its displayed position. Generated text has no alternate greeting.
+  const {initSource,sourceSnapshot,birth}=source
+  const swipe_id=birth.kind==='copy'
+    ?sourceSnapshot.swipes.findIndex(swipe=>swipe.identity===initSource.selectedSwipeIdentity):0
+  return {message_id:initSource.messageIndex,swipe_id}
+}
 
 function verifyOpeningEntries(ready:SchemaJournalReady,source:OpeningExecutionSource,result:OpeningExecutionResult,
   phases:FrozenMvuOpeningInitializationV3['phases'],message?:string,initialValuesSha256?:string):boolean {
@@ -131,7 +143,8 @@ function verifyOpeningEntries(ready:SchemaJournalReady,source:OpeningExecutionSo
       const before=consumeBrowser()
       if(before.request.stage!=='before-message-update'||before.result.stage!=='before-message-update'
         ||before.request.yieldOrdinal!==undefined||!same(before.request.payload.context,
-          {variables:mvuSchemaStoryVariables(values,context),message_content:message}))fail()
+          {variables:mvuSchemaStoryVariables(values,context),message_content:message,
+            ...openingHookCoordinates(source,server.libraries)}))fail()
       const accepted=mvuSchemaStoryVariableParts(before.result.output.context.variables)
       values=accepted.values;context=accepted.context
       message=before.result.output.context.message_content

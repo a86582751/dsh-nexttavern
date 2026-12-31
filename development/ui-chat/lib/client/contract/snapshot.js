@@ -5,6 +5,10 @@ const EMPTY_NODE_SOURCE = {
     getSnapshot: () => undefined,
     subscribe: () => () => { },
 };
+const EMPTY_BOTTOM_SOURCE = {
+    getSnapshot: () => false,
+    subscribe: () => () => { },
+};
 const EMPTY_NODE_PROCESS_SOURCE = {
     getSnapshot: () => undefined,
     subscribe: () => () => { },
@@ -19,6 +23,7 @@ export const EMPTY_CHAT_SNAPSHOT = {
     nodes: {
         get: () => undefined,
         source: () => EMPTY_NODE_SOURCE,
+        bottomSource: () => EMPTY_BOTTOM_SOURCE,
         turnDataSource: () => EMPTY_TURN_NODE_SOURCE,
         processSource: () => EMPTY_NODE_PROCESS_SOURCE,
         values: () => EMPTY_LIST,
@@ -31,11 +36,4 @@ export const EMPTY_CHAT_SNAPSHOT = {
         items: () => EMPTY_LIST,
     },
     timeline: EMPTY_TIMELINE,
-    legacy: {
-        nodes: EMPTY_LIST,
-        turnTimings: new Map(),
-        turnEnds: new Map(),
-        partial: null,
-        runningCalls: EMPTY_LIST,
-    },
 };

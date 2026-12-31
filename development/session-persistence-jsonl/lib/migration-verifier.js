@@ -57,7 +57,13 @@ function workerSpawn(request) {
     // infer that TypeScript sits beside its emitted JavaScript.
     return {
         entry: new URL('../lib/worker.js', import.meta.url),
-        options: { workerData: request, execArgv: [] },
+        // Installed profiles receive official peers through the Host's loader.
+        // A Worker inherits its resolution data, but must install the same hooks
+        // before loading generation.js and its static Session dependencies.
+        options: {
+            workerData: request,
+            execArgv: ['--import', import.meta.resolve('@deepseek-ai/dsh-app-boot/worker/profile-resolution-bootstrap')],
+        },
     };
 }
 /**

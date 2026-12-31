@@ -7,10 +7,9 @@ function lastStep(context) {
     return location.turn.steps.at(-1)?.step ?? 0;
 }
 /**
- * Anchor the notice between the closing Assistant and the turn-tail so the
- * tail stays the turn's last Chat node and keeps its branch action enabled.
- * Without a closing text Assistant there is no branch action to protect, and
- * the turn/end seq keeps the notice at the truncation point.
+ * Anchor the notice right after the closing Assistant so it precedes any
+ * turn-tail actions; without a closing text Assistant, the turn/end seq keeps
+ * the notice at the truncation point.
  */
 function noticeAnchor(context, seq) {
     const location = context.start?.location ?? context.matches[0]?.location;
@@ -54,7 +53,7 @@ export const turnMaxTokensDefinition = {
             turn: state.turn,
             step: lastStep(context),
         };
-        return chatNode(context, 'turn-max-tokens', noticeAnchor(context, state.seq), node);
+        return chatNode(context, 'turn-max-tokens', noticeAnchor(context, state.seq), node, { groupTree: 'turn' });
     },
 };
 /**

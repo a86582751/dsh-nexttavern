@@ -1,7 +1,7 @@
 /** Closed immutable scope DATA. These references convey no publication authority. */
 import {recordSha256} from './roleplay-data.js'
 import {cloneSchemaData} from './tavern-mvu-schema-data.js'
-import {validateMvuScopeVariablesV1} from './tavern-mvu-scope-read.js'
+import {mvuScopeMessageSeedMatchesV1,validateMvuScopeVariablesV1} from './tavern-mvu-scope-read.js'
 import {MVU_SCOPE_READ_LIMITS as limits} from './tavern-mvu-scope-read-types.js'
 import type {MvuScopeReadMessageV2,MvuScopedScriptV1,MvuScopeReadViewV2,MvuScopeSourceIdentityV1,
   MvuScopeVariablesV1,MvuVariableScope} from './tavern-mvu-scope-read-types.js'
@@ -251,6 +251,7 @@ export function createMvuScopeViewResolverV2(deps:{read(ref:MvuScopeObjectRefV2)
   }
   function messageSlot(item:MvuScopeMessageRefV2,sourceValue:MvuScopeSourceIdentityV1,reads:MvuScopeObjectRefV2[]):MessageSlot {
     const slot=value(item.valueRef,sourceValue,'message',item.messageId,item.ownerSessionId,reads)
+    if(!mvuScopeMessageSeedMatchesV1(slot.item,item.nativeSeq))fail('SCOPE_VIEW_BINDING_MISMATCH',item.valueRef)
     const {valueRef:_,...metadata}=item
     const metadataStats=summary({...metadata,variables:null})
     return {item:Object.freeze({...metadata,variables:slot.item}),summary:{bytes:metadataStats.bytes-4+slot.summary.bytes+12,

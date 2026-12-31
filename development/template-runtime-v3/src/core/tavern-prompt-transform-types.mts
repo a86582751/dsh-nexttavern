@@ -212,6 +212,9 @@ export interface TavernPromptDisplayReplacementV1 {
   readonly start:number
   readonly end:number
   readonly parts:readonly TavernPromptDisplayPartV1[]
+  /** Ordered deletions in the original parts. start/end on the replacement
+   * itself locate the final text. Only the Reader knows the raw-text bodies. */
+  readonly erasures?:readonly {readonly start:number;readonly end:number}[]
 }
 /** Ephemeral Reader transport only; never part of a canonical projection/hash. */
 export interface TavernPromptDisplayProvenanceV1 {

@@ -1,3 +1,4 @@
+import {resourceErrorMessage} from './tavern-library-input.js'
 import {jsonResponse} from './roleplay-state.js'
 import {assertWorkspaceSession} from './roleplay-context.js'
 import type {JobRoutesDependencies} from './roleplay-job-routes-types.js'
@@ -20,6 +21,6 @@ export function registerSourceMusicRoutesV1(deps:{
         return await deps.withSourceLock(session.id,async()=>body
           ?jsonResponse(200,{ok:true,resource:await deps.music.select(session,body.sourceHash,body.candidateId)})
           :jsonResponse(200,{ok:true,...deps.music.list(session)}))
-      }catch(error){return jsonResponse(400,{ok:false,error:String((error as Error).message)})}
+      }catch(error){return jsonResponse(400,{ok:false,error:resourceErrorMessage(error)})}
     }}),'roleplay: explicit Source music selection')
 }

@@ -5,12 +5,15 @@
  * pipeline delimiter here; strict delimiter escapes are deterministic rather
  * than dependent on the host's configurable ST parser flags. */
 import type {AuthorNativeCommandResultV1,AuthorNativeCommandStepV1} from './roleplay-author-commands.js'
+import type {MvuJsonObject} from './tavern-mvu-initvar.js'
 export type AuthorNativeCommand=
   |{readonly index:number;readonly kind:'getvar'|'setvar';readonly scope:'chat'|'global';readonly key:string;
     readonly text?:string;readonly variableIndex?:string;readonly as?:string}
   |{readonly index:number;readonly kind:'input';readonly text?:string;readonly defaultValue:string}
   |{readonly index:number;readonly kind:'echo';readonly text?:string}
   |{readonly index:number;readonly kind:'send';readonly text:string}
+  |{readonly index:number;readonly kind:'create-user-message';readonly text:string;
+    readonly data:MvuJsonObject;readonly readRevision:number}
   |{readonly index:number;readonly kind:'trigger';readonly awaitCompletion:boolean}
   |{readonly index:number;readonly kind:'ruby-read';readonly key:string;readonly json:boolean;
     readonly all:boolean;readonly book:string;readonly raw:boolean}
@@ -199,6 +202,7 @@ export function createAuthorNativeCommandLanguageV1() {
         selected=trimmed===''||Number.isNaN(Number(value))?value||'':Number(value)
       return String(selected)
     }
+    let usedCommandUi=false
     try {
       for(const command of pipeline.commands) {
         owners.assertCurrent()
@@ -232,10 +236,11 @@ export function createAuthorNativeCommandLanguageV1() {
           }
           result.steps.push({index:command.index,kind:'local',action:command.kind})
         }else if(command.kind==='input') {
+          usedCommandUi=true
           result.pipe=await owners.input!(text,substitute(command.defaultValue),stepId)
           result.steps.push({index:command.index,kind:'local',action:'input'})
         }else if(command.kind==='echo') {
-          if(text)await owners.echo!(text,stepId)
+          if(text){usedCommandUi=true;await owners.echo!(text,stepId)}
           result.pipe=text;result.steps.push({index:command.index,kind:'local',action:'echo'})
         }else {
           let resolved:AuthorNativeCommand=command
@@ -255,14 +260,16 @@ export function createAuthorNativeCommandLanguageV1() {
     }catch(error) {
       return {...result,kind:'unknown',code:error instanceof Error?error.message:String(error)}
     }finally {
-      try {await owners.release?.()}catch{}
+      // Only input and echo retain UI state. Queue its cleanup on the same
+      // port without yielding the author's next write to a page replacement.
+      if(usedCommandUi)void owners.release?.().catch(()=>{})
     }
   }
   return {parse:parseAuthorNativeCommands,execute:executeParsedCommands,ParseError:AuthorNativeCommandParseError}
 }
 export interface AuthorNativeCommandRunnerOwnersV1 {
   assertCurrent():void
-  release?():Promise<void>|void
+  release?():Promise<void>
   readVariable?(scope:'chat'|'global',key:string):unknown
   writeVariable?(scope:'chat'|'global',key:string,value:unknown,operationId:string):Promise<void>
   input?(text:string,defaultValue:string,operationId:string):Promise<string>

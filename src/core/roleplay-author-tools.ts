@@ -1,4 +1,5 @@
 import { keyOf, recordSha256 } from './roleplay-data.js'
+import { recordsAtPrefix } from './roleplay-storage.js'
 import { lastSeq, eventsOf } from './roleplay-context.js'
 import { retrieveWorldbook } from './roleplay-author-context.js'
 import { fenceCardContent } from './tavern-card.js'
@@ -87,7 +88,7 @@ export function registerAuthorTools({ctx,T,simpleTool,sessionOf,storyBranchIsAct
           const session = await sessionOf(exec)
           const prefix = `${session.id}__`
           const out = []
-          for (const [k, v] of T.cards.entries()) {
+          for (const [k, v] of recordsAtPrefix(T.cards,prefix)) {
             if (!k.startsWith(prefix) || !v) continue
             out.push({ id: v.id, name: v.name, kind: v.kind, locked: v.locked === true, version: v.version, chars: String(v.content ?? '').length })
           }
@@ -243,8 +244,8 @@ export function registerAuthorTools({ctx,T,simpleTool,sessionOf,storyBranchIsAct
           const projected=captureSourceRead?.(session)
           if(projected) {
             projected.assertCurrent()
-          }else for (const [k, v] of T.worldbook.entries()) {
-            if (!k.startsWith(prefix) || !v) continue
+          }else for (const [, v] of recordsAtPrefix(T.worldbook,prefix)) {
+            if (!v) continue
             out.push({
               id: v.id,
               name: v.name,
@@ -279,10 +280,11 @@ export function registerAuthorTools({ctx,T,simpleTool,sessionOf,storyBranchIsAct
       const session=await sessionOf(exec),query=String(args.query??'').trim()
       if(!query||query.length>2400)return {ok:false,error:'请输入 1–2400 字的世界书查询关键词'}
       const projected=captureSourceRead?.(session),tables=projected?.tables??T
-      const sourceHash=projected?.sourceProjectionSha256??recordSha256([...T.worldbook.entries()].filter(([key])=>key.startsWith(`${session.id}__`)))
+      const localWorldbook=()=>recordSha256([...recordsAtPrefix(T.worldbook,`${session.id}__`)])
+      const sourceHash=projected?.sourceProjectionSha256??localWorldbook()
       const found=await retrieveWorldbook(tables,session.id,query,null,Math.min(16000,Math.max(500,Number(args.max_tokens)||6000)))
       projected?.assertCurrent()
-      if(!storyBranchIsActive(session)||!projected&&sourceHash!==recordSha256([...T.worldbook.entries()].filter(([key])=>key.startsWith(`${session.id}__`))))return {ok:false,error:'查询来源已变更，请重试'}
+      if(!storyBranchIsActive(session)||!projected&&sourceHash!==localWorldbook())return {ok:false,error:'查询来源已变更，请重试'}
       if(found.text)await T.branch.put(keyOf(session.id,`cluster-lore-${lastSeq(session)}`),{schemaVersion:1,branchId:session.id,seq:lastSeq(session),
         turn:Number(eventsOf(session).findLast(e=>e.type==='turn/start')?.data?.turn),callId:exec.rootCallId??exec.callId,text:found.text,sourceHash,
         ...(projected?{sourceProjectionSha256:projected.sourceProjectionSha256}:{})})

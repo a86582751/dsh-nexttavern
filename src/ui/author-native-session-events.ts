@@ -1,4 +1,4 @@
-import type {AuthorNativeSessionEventRoute} from '../core/author-native-helper-types.js'
+import type {AuthorNativeEventRealm,AuthorNativeSessionEventRoute} from '../core/author-native-helper-types.js'
 import type {PromptCapturedMessageV1} from '../core/tavern-author-prompt-types.mjs'
 import {AUTHOR_NATIVE_EVENTS_V1} from '../core/author-native-origin.js'
 import type {OpeningVariantMutationResult,OpeningVariantPrepared} from '../core/roleplay-opening-variants.js'
@@ -20,14 +20,15 @@ export function openingNavigationIntent(operationId:string,changed:boolean,
 }
 
 export async function continuePreparedOpening(sourceSessionId:string,prepared:OpeningVariantPrepared,
-  startSource:StartPendingOpeningSource|undefined,transport:ReaderRegexDocumentTransportV1,signal?:AbortSignal)
+  startSource:StartPendingOpeningSource|undefined,transport:ReaderRegexDocumentTransportV1)
   :Promise<OpeningVariantMutationResult> {
   const {childSessionId,operationId}=prepared
   if(!startSource)return {kind:'unknown',operationId,code:'OPENING_VARIANT_SOURCE_UNAVAILABLE'}
   const host=startSource({sourceSessionId,childSessionId,operationId})
   try {
-    const reply=await transport({action:'retry-opening-variants',sessionId:sourceSessionId,operationId,resumeSource:true},
-      signal?AbortSignal.any([signal,host.signal]):host.signal)
+    // A prepared operation is owned by the selected conversation's temporary
+    // Source host. Replacing the parent reader document cannot cancel it.
+    const reply=await transport({action:'retry-opening-variants',sessionId:sourceSessionId,operationId,resumeSource:true},host.signal)
     if(!reply.ok||reply.kind!=='opening-variants-confirmed')throw Error('READER_WRITE_ACK_UNKNOWN')
     return reply.result
   }finally{host.dispose()}
@@ -45,12 +46,15 @@ export function createAuthorNativeNavigationOwner() {
     if(!transition?.accepted||!target?.snapshot||target.sessionId!==transition.target||!target.current())return
     const swipe=transition.intent?.swipe
     const message=swipe?target.snapshot.messages.find(message=>message.variants?.swipe_id===swipe.swipeId
-      &&message.ordinary?.selectedTarget.identity.variant.kind==='opening-variant'
-      &&message.ordinary.selectedTarget.identity.variant.id===swipe.variantId):undefined
+      &&(message.variants.selectedCandidateId===swipe.variantId
+        ||message.ordinary?.selectedTarget.identity.variant.kind==='opening-variant'
+        &&message.ordinary.selectedTarget.identity.variant.id===swipe.variantId)):undefined
     if(swipe&&!message)return
     pending=undefined
+    // TavernHelper creates message frames on chatLoaded, after CHAT_CHANGED.
+    // A destination panel can already be mounted here and treat it as leaving.
     if(transition.source!==transition.target&&transition.source!==null)
-      await target.route.emit(AUTHOR_NATIVE_EVENTS_V1.CHAT_CHANGED,[target.sessionId])
+      await target.route.emit(AUTHOR_NATIVE_EVENTS_V1.CHAT_CHANGED,[target.sessionId],'helper')
     if(swipe&&message&&destination===target&&target.current())
       await target.route.emit(AUTHOR_NATIVE_EVENTS_V1.MESSAGE_SWIPED,[message.index])
   }
@@ -86,6 +90,7 @@ export function createAuthorNativeSessionEventRouter():AuthorNativeSessionEventR
   interface Endpoint {
     deliver(event:string,args:readonly unknown[],requested?:boolean,operationId?:string):Promise<readonly unknown[]|void>
     current():boolean
+    realm?:AuthorNativeEventRealm
     generationOwner?:Parameters<AuthorNativeSessionEventRoute['register']>[2]
   }
   const endpoints=new Set<Endpoint>()
@@ -100,10 +105,11 @@ export function createAuthorNativeSessionEventRouter():AuthorNativeSessionEventR
     void Promise.resolve(job.input.cancel()).catch(()=>{})
     return true
   }
-  async function emit(event:string,args:readonly unknown[],exclude?:Endpoint):Promise<void> {
+  async function emit(event:string,args:readonly unknown[],audience?:AuthorNativeEventRealm,exclude?:Endpoint):Promise<void> {
     if(!active)return
     for(const endpoint of [...endpoints]) {
       if(!active)return
+      if(audience&&endpoint.realm!==audience)continue
       if(endpoint===exclude||!endpoints.has(endpoint)||!endpoint.current())continue
       try {await endpoint.deliver(event,args)}catch(error) {
         if(endpoints.has(endpoint)&&endpoint.current())throw error
@@ -126,12 +132,12 @@ export function createAuthorNativeSessionEventRouter():AuthorNativeSessionEventR
     return result
   }
   return {
-    register(deliver,current,generationOwner) {
-      const endpoint={deliver,current,generationOwner}
+    register(deliver,current,generationOwner,realm) {
+      const endpoint={deliver,current,generationOwner,realm}
       if(active)endpoints.add(endpoint)
       return {
         emit:(event,args,excludeSelf=false)=>endpoints.has(endpoint)&&current()
-          ?emit(event,args,excludeSelf?endpoint:undefined):Promise.resolve(),
+          ?emit(event,args,undefined,excludeSelf?endpoint:undefined):Promise.resolve(),
         transform:(event,args,operationId)=>{
           if(!endpoints.has(endpoint)||!current())throw Error('AUTHOR_NATIVE_BINDING_REVOKED')
           return transform(event,args,operationId)

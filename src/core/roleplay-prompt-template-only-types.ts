@@ -7,7 +7,7 @@ import type {MvuSourceDeps,MvuSourceRequest,MvuSourceRowRef} from './roleplay-mv
 import type {TavernLoreBookAbsenceProofV1} from './tavern-lore-plan-types.mjs'
 import type {ReadBranchSession} from './roleplay-worldline-types.js'
 import type {TavernOpeningContext} from './tavern-card.js'
-import type {TavernLoreSourceDataV1,TavernLoreSourceDepsV1} from './roleplay-tavern-lore-source-types.js'
+import type {TavernLoreContributionInputV1,TavernLoreSourceDataV1,TavernLoreSourceDepsV1} from './roleplay-tavern-lore-source-types.js'
 import type {TavernSourceInheritanceDescriptorV1,TavernSourceNativeCutV1,TavernSourceInheritanceRefV1}
   from './roleplay-tavern-source-inheritance-types.js'
 
@@ -146,7 +146,7 @@ export interface PromptTemplateOnlySourceDepsV1 extends Pick<MvuSourceDeps,
   'readActivePointer'|'readImportRecord'|'readRow'|'recordVersionsFor'|'readOpeningContext'> {
   session(sessionId:string):ReadBranchSession|undefined
   branchReady(sessionId:string):boolean
-  entries(table:'branch'|'status'):Iterable<[string,unknown]>
+  entries(table:'branch'|'status',prefix:string):Iterable<[string,unknown]>
   readSourceInheritance?:TavernLoreSourceDepsV1['readSourceInheritance']
   /** The separate inherited v2 producer consumes this actual owner reader;
    * own-root v1 still refuses children and never relabels a parent proof. */
@@ -259,7 +259,9 @@ export interface PromptInheritedScopeFactsV2 {
 }
 export interface PromptTemplateOnlyInheritedReadOwnerV2 {
   /** Actual frozen Source, exact child Native prefix and immutable parent
-   * opening/absence inventory. Do not consult today's ancestor rows or head. */
+   * opening/absence inventory. current() is bound to this same live Source
+   * capture including child edits, deletion and actual Native opening span.
+   * The decoded card is for local use and never part of the serialized proof. */
   read(sessionId:string):{readonly kind:'ready';readonly data:PromptTemplateOnlyInheritedSourceInputV2;
-    readonly current:()=>boolean}|{readonly kind:'unavailable';readonly missingEvidence:readonly string[]}
+    readonly contributionInput:TavernLoreContributionInputV1;readonly current:()=>boolean}|{readonly kind:'unavailable';readonly missingEvidence:readonly string[]}
 }

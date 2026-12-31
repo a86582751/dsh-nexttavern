@@ -35,6 +35,13 @@ async function copyMaintainedPackage(directory: string, unit: string): Promise<s
   await mkdir(installed)
   await cp(path.join(source, 'package.json'), path.join(installed, 'package.json'))
   await cp(path.join(source, 'lib'), path.join(installed, 'lib'), {recursive: true})
+  if (unit === 'typescript-runtime') {
+    // The compiler owner resolves and checks its own physical compiler entry.
+    const nested = path.join(installed, 'node_modules')
+    const host = createRequire(new URL('../build-tools/package.json', import.meta.url))
+    await mkdir(nested)
+    await symlink(path.dirname(host.resolve('typescript/package.json')), path.join(nested, 'typescript'), 'junction')
+  }
   for (const name of Object.keys({...metadata.dependencies, ...metadata.peerDependencies})) {
     if (!name.startsWith('dsh-nexttavern-native-')) continue
     const directoryName = name.slice('dsh-nexttavern-'.length)
@@ -69,6 +76,7 @@ export async function ownedPackages(units: readonly string[], extraPeers: readon
         ? path.join(modules, 'dsh-nexttavern-native-storage-json') : path.join(scope, 'dsh-storage-json'),
         options.storageJson === 'maintained' ? 'maintained' : 'installed')
       await copyMaintainedPackage(directory, 'session')
+      await copyMaintainedPackage(directory, 'session-data-persisted')
     } else {
       await symlink(path.join(peers, '@deepseek-ai'), path.join(modules, '@deepseek-ai'), 'junction')
     }
@@ -120,7 +128,7 @@ export async function ownedPackages(units: readonly string[], extraPeers: readon
 
 /** Add the real private peer without replacing any official Host package. */
 export async function mountMaintainedPeer(
-  packages: Awaited<ReturnType<typeof ownedPackages>>, name: string,
+  packages: {directory: string}, name: string,
 ): Promise<void> {
   await copyMaintainedPackage(packages.directory, name)
 }
@@ -128,7 +136,12 @@ export async function mountMaintainedPeer(
 /** Resolve generated consumers against the same maintained packages used by
  * package tests. Install before importing those consumers and close at teardown. */
 export async function installOwnedNativeTestDependencies(units:readonly string[], readerLibraries=false) {
-  const packages=await ownedPackages(units)
+  const fixture=await openNativeTestPackages(units,readerLibraries)
+  return fixture.close
+}
+
+export async function openNativeTestPackages(units:readonly string[], readerLibraries=false, extraPeers: readonly string[] = []) {
+  const packages=await ownedPackages(units, extraPeers)
   const generated=new URL('../',new URL('../lib/core/roleplay-data.js',import.meta.url)).href
   const libraryImporter=new URL('../lib/ui/reader-native-document-libraries.js',import.meta.url).href
   // Match build-client's Source/Public mapping selection. Text imports carry
@@ -141,7 +154,9 @@ export async function installOwnedNativeTestDependencies(units:readonly string[]
   let plan:any
   let textImports:Record<string,string>|undefined
   const hooks=registerHooks({resolve(specifier,context,next) {
-    if(context.parentURL?.startsWith(generated)&&specifier.startsWith('dsh-nexttavern-native-')) {
+    if(context.parentURL?.startsWith(generated)&&(specifier.startsWith('dsh-nexttavern-native-')
+      ||specifier==='dsh-nexttavern-typescript-runtime'
+      ||specifier==='dsh-nexttavern-session-format'||specifier.startsWith('dsh-nexttavern-session-format/'))) {
       return {url:pathToFileURL(packages.require.resolve(specifier)).href,shortCircuit:true}
     }
     if(readerLibraries&&context.parentURL===libraryImporter) {
@@ -161,5 +176,5 @@ export async function installOwnedNativeTestDependencies(units:readonly string[]
     }
     return next(specifier,context)
   }})
-  return ()=>{hooks.deregister();packages.close()}
+  return {load:packages.load,close(){hooks.deregister();packages.close()}}
 }

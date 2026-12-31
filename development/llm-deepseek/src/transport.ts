@@ -1,6 +1,27 @@
 /** Normalize HTTP and in-band Messages errors into provider-neutral failures. */
 
-import { isContextWindowExceededError, isQuotaExceededError, LlmError, ProviderRequestId } from 'dsh-nexttavern-native-llm'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { isContextWindowExceededError, isQuotaExceededError, LlmError } from 'dsh-nexttavern-native-llm'
+import type { LlmFailure, ProviderRequestId, ProviderTraceId } from 'dsh-nexttavern-native-llm'
+
+/** Identifiers of one Messages HTTP response. */
+export type ResponseIdentity = Pick<LlmFailure, 'requestId' | 'traceId'>
+
+const REQUEST_ID_HEADERS = ['x-ds-request-id', 'request-id', 'x-request-id', 'x-deepseek-request-id']
+
+/** The API request ID takes precedence over gateway aliases. The trace ID may arrive without a request ID. */
+export function responseIdentity(headers: Headers): ResponseIdentity {
+  let requestId: string | null = null
+  for (const header of REQUEST_ID_HEADERS) {
+    requestId = headers.get(header)
+    if (requestId) break
+  }
+  const traceId = headers.get('x-ds-trace-id')
+  return {
+    ...requestId ? { requestId: brandString<ProviderRequestId>(requestId) } : {},
+    ...traceId ? { traceId: brandString<ProviderTraceId>(traceId) } : {},
+  }
+}
 
 /** Read only provider error fields used by bounded Files recovery.
  * @param raw - decoded HTTP error response.
@@ -13,13 +34,25 @@ export function providerErrorDetail(raw: unknown): string {
   return [fields.code, fields.type, fields.message].filter((value): value is string => typeof value === 'string').join(' ')
 }
 
+/** Provider-requested wait, in milliseconds, for an HTTP retry.
+ * @param headers - headers from the rejected response.
+ * @returns a positive delay for a numeric or HTTP-date Retry-After.
+ */
+export function retryAfterMs(headers?: Headers): number | undefined {
+  const retry = headers?.get('retry-after')
+  const delay = retry == null ? NaN : /^\d+(?:\.\d+)?$/u.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now()
+  return Number.isFinite(delay) && delay > 0 ? delay : undefined
+}
+
 /** Classify a provider error without trusting arbitrary response fields.
  * @param raw - decoded response or in-band error event.
  * @param status - HTTP status when the error preceded streaming.
- * @param headers - response headers for retry delay and request identity.
+ * @param facts - identifiers and retry delay from the HTTP response, when present.
  * @returns a stable error consumed by LlmRuntime and llm-retry.
  */
-export function providerError(raw: unknown, status: number | undefined, headers?: Headers): LlmError {
+export function providerError(
+  raw: unknown, status: number | undefined, facts?: Pick<LlmFailure, 'requestId' | 'traceId' | 'providerRetryAfterMs'>,
+): LlmError {
   const envelope = typeof raw === 'object' && raw !== null ? raw as Record<string, unknown> : {}
   const error = typeof envelope.error === 'object' && envelope.error !== null ? envelope.error as Record<string, unknown> : {}
   const message = typeof error.message === 'string' ? error.message : `DeepSeek Messages request failed (${status ?? 'stream error'})`
@@ -33,12 +66,5 @@ export function providerError(raw: unknown, status: number | undefined, headers?
   else if (status === 400 || status === 413 || type === 'invalid_request_error') code = 'INVALID_REQUEST'
   else if ((status !== undefined && status >= 500) || ['api_error', 'overloaded_error'].includes(type)) code = 'SERVER'
   else code = status === undefined ? 'SERVER' : `HTTP_${status}`
-  const retry = headers?.get('retry-after')
-  const delay = retry == null ? NaN : /^\d+(?:\.\d+)?$/u.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now()
-  const id = headers?.get('request-id') ?? headers?.get('x-request-id') ?? headers?.get('x-deepseek-request-id')
-  return new LlmError(message, code, {
-    ...status === undefined ? {} : { status },
-    ...id ? { requestId: ProviderRequestId(id) } : {},
-    ...Number.isFinite(delay) && delay > 0 ? { providerRetryAfterMs: delay } : {},
-  })
+  return new LlmError(message, code, { ...status === undefined ? {} : { status }, ...facts })
 }

@@ -1,8 +1,8 @@
 // Generated from runtime/alpha3/src/core/tavern-card.ts; edit the TypeScript source.
 // Project-owned ST/CCv2/CCv3 adapter. Imported bytes are data, never code.
 import { createHash, randomBytes } from 'node:crypto';
-import { constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, readSync } from 'node:fs';
-import { resolve, relative, isAbsolute, sep, extname } from 'node:path';
+import { constants, openSync, closeSync, fstatSync, lstatSync, realpathSync, readSync, writeFileSync, linkSync, unlinkSync } from 'node:fs';
+import { basename, dirname, resolve, relative, isAbsolute, sep, extname } from 'node:path';
 import { pngCrc } from './tavern-card-crc.js';
 import { isNextTavernCardDocument, isNativeTavernCardDocument, projectNextTavernCard, readNativeNextTavernAuthorExtensionV1, nativeNextTavernExecutionDocumentV1 } from './nexttavern-card.js';
 const CARD_SOURCE_BYTES = 20_000_000;
@@ -13,12 +13,16 @@ const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 function fail(message) { throw new Error(message); }
 const within = (root, path) => { const p = relative(root, path); return p !== '..' && !p.startsWith(`..${sep}`) && !isAbsolute(p); };
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-export function readCardSource(cwd, requested, maxBytes = CARD_LIMITS.bytes) {
+function cardSourcePath(requested) {
     if (typeof requested !== 'string' || !requested.trim() || requested.length > 4096 || /[\x00-\x1f]/.test(requested)
         || /^[\\/]{2}/.test(requested) || /:/.test(requested.replace(/^[A-Za-z]:[\\/]/, '')))
         fail('角色卡来源路径无效');
+    return requested;
+}
+export function readCardSource(cwd, requested, maxBytes = CARD_LIMITS.bytes) {
+    const path = cardSourcePath(requested);
     const root = realpathSync(resolve(cwd));
-    const candidate = resolve(root, requested);
+    const candidate = resolve(root, path);
     if (!within(root, candidate))
         fail('角色卡路径必须位于当前会话工作区内');
     const check = () => {
@@ -67,6 +71,83 @@ export function readCardSource(cwd, requested, maxBytes = CARD_LIMITS.bytes) {
             closeSync(fd);
     }
 }
+/** Stage one player-supplied original as a regular workspace file without replacing existing files. */
+export function stageExternalCardSource(cwd, requested, authorize) {
+    const path = cardSourcePath(requested), root = realpathSync(resolve(cwd)), source = resolve(root, path);
+    if (within(root, source))
+        return requested;
+    if (!isAbsolute(path) || process.platform === 'win32' && !/^[A-Za-z]:[\\/]/.test(path)) {
+        fail('工作区外的角色卡必须使用玩家提供的绝对路径');
+    }
+    const expectedSha256 = authorize();
+    const original = readCardSource(dirname(source), basename(source));
+    const sha256 = digest(original.bytes);
+    if (expectedSha256 && expectedSha256 !== sha256)
+        fail('本轮角色卡导入原件已经变化');
+    // Keep writes on the physical directory even when a Linux workspace is moved.
+    const directoryFd = process.platform === 'linux' ? openSync(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) : undefined;
+    const targetRoot = directoryFd === undefined ? root : `/proc/self/fd/${directoryFd}`;
+    const matchesOriginal = (name, existing) => {
+        if (!existing?.isFile() || existing.size !== original.bytes.length)
+            return false;
+        try {
+            return readCardSource(root, name).bytes.equals(original.bytes);
+        }
+        catch {
+            return false;
+        }
+    };
+    let temporary;
+    try {
+        if (realpathSync(targetRoot) !== root)
+            fail('当前会话工作区在复制前已经变化');
+        for (const name of [basename(source), `角色卡-${sha256}${original.extension}`]) {
+            const destination = resolve(targetRoot, name), workspacePath = resolve(root, name);
+            const existing = lstatSync(destination, { throwIfNoEntry: false });
+            if (existing) {
+                if (matchesOriginal(name, existing))
+                    return workspacePath;
+                continue;
+            }
+            if (expectedSha256)
+                continue;
+            if (!temporary) {
+                const candidate = resolve(targetRoot, `.nexttavern-card-${randomBytes(12).toString('hex')}.tmp`);
+                const fd = openSync(candidate, 'wx', 0o600);
+                temporary = candidate;
+                try {
+                    writeFileSync(fd, original.bytes);
+                }
+                finally {
+                    closeSync(fd);
+                }
+            }
+            if (realpathSync(targetRoot) !== root)
+                fail('当前会话工作区在复制前已经变化');
+            try {
+                linkSync(temporary, destination);
+                return workspacePath;
+            }
+            catch (error) {
+                if (!object(error) || error.code !== 'EEXIST')
+                    throw error;
+                if (matchesOriginal(name, lstatSync(destination, { throwIfNoEntry: false })))
+                    return workspacePath;
+            }
+        }
+        return fail('工作区内已有同名且内容不同的角色卡副本');
+    }
+    finally {
+        try {
+            if (temporary)
+                unlinkSync(temporary);
+        }
+        finally {
+            if (directoryFd !== undefined)
+                closeSync(directoryFd);
+        }
+    }
+}
 const utf8 = (bytes) => {
     try {
         return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -81,18 +162,22 @@ function parseJson(bytes, maximumBytes = CARD_LIMITS.jsonBytes) {
     const text = utf8(bytes).replace(/^\uFEFF/, '');
     // Bound nesting before JSON.parse, then bound the complete tree, including
     // extensions. Never spread attacker objects into runtime configuration.
-    let quoted = false, escaped = false, depth = 0;
-    for (const c of text) {
-        if (quoted) {
-            if (escaped)
-                escaped = false;
-            else if (c === '\\')
-                escaped = true;
-            else if (c === '"')
-                quoted = false;
+    let depth = 0;
+    scan: for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (c === '"') {
+            // Only a quote after an even run of backslashes ends this string.
+            for (;;) {
+                i = text.indexOf('"', i + 1);
+                if (i < 0)
+                    break scan;
+                let start = i;
+                while (text[start - 1] === '\\')
+                    start--;
+                if ((i - start) % 2 === 0)
+                    break;
+            }
         }
-        else if (c === '"')
-            quoted = true;
         else if (c === '{' || c === '[') {
             if (++depth > CARD_LIMITS.depth)
                 fail('角色卡 JSON 嵌套过深');
@@ -123,59 +208,27 @@ function parseJson(bytes, maximumBytes = CARD_LIMITS.jsonBytes) {
     return doc;
 }
 export { pngCrc };
-function decodeCardBase64(encoded) {
-    // A repeated-group regexp consumes V8's stack on otherwise valid multi-MB cards.
-    // Validate one quartet at a time, including the unused tail bits that Buffer's
-    // permissive decoder would silently accept as a non-canonical spelling.
+function assertCardBase64(encoded) {
+    // Node's decoder accepts whitespace, URL-safe aliases and unused tail bits.
+    // A single character class keeps validation linear even for multi-MB cards.
     const length = encoded.length;
-    if (!length || length % 4 !== 0 || length > Math.ceil(CARD_LIMITS.jsonBytes / 3) * 4) {
+    const padding = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
+    const digits = encoded.slice(0, length - padding);
+    if (!length || length % 4 || length / 4 * 3 - padding > CARD_LIMITS.jsonBytes
+        || /[^A-Za-z0-9+/]/.test(digits))
         fail('PNG 角色卡 Base64 无效或大小超限');
-    }
-    const alphabet = (code) => {
-        if (code >= 65 && code <= 90)
-            return code - 65;
-        if (code >= 97 && code <= 122)
-            return code - 71;
-        if (code >= 48 && code <= 57)
-            return code + 4;
-        if (code === 43)
-            return 62;
-        if (code === 47)
-            return 63;
-        return -1;
-    };
-    let padding = 0;
-    if (encoded.charCodeAt(length - 1) === 61)
-        padding++;
-    if (encoded.charCodeAt(length - 2) === 61)
-        padding++;
-    if (length / 4 * 3 - padding > CARD_LIMITS.jsonBytes)
-        fail('PNG 角色卡 Base64 无效或大小超限');
-    for (let offset = 0; offset < length; offset += 4) {
-        const a = alphabet(encoded.charCodeAt(offset));
-        const b = alphabet(encoded.charCodeAt(offset + 1));
-        const c = encoded.charCodeAt(offset + 2);
-        const d = encoded.charCodeAt(offset + 3);
-        const tail = offset === length - 4;
-        if (a < 0 || b < 0)
+    if (padding) {
+        const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        const last = alphabet.indexOf(digits.at(-1));
+        if (last & (padding === 2 ? 15 : 3))
             fail('PNG 角色卡 Base64 无效或大小超限');
-        if (c === 61) {
-            if (!tail || d !== 61 || b & 15)
-                fail('PNG 角色卡 Base64 无效或大小超限');
-        }
-        else {
-            const third = alphabet(c);
-            if (third < 0 || (d === 61 ? !tail || !!(third & 3) : alphabet(d) < 0)) {
-                fail('PNG 角色卡 Base64 无效或大小超限');
-            }
-        }
     }
-    return Buffer.from(encoded, 'base64');
 }
-function pngPayload(bytes) {
+function pngPayload(bytes, avatar) {
     if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])))
         fail('PNG 签名无效');
-    const cards = new Map(), avatar = [bytes.subarray(0, 8)];
+    const cards = new Map();
+    avatar?.push(bytes.subarray(0, 8));
     let offset = 8, chunks = 0, ended = false, image = false;
     while (offset < bytes.length) {
         if (++chunks > CARD_LIMITS.pngChunks || offset + 12 > bytes.length)
@@ -203,11 +256,12 @@ function pngPayload(bytes) {
                 if (cards.has(key))
                     fail('PNG 重复角色卡数据块');
                 const encoded = data.toString('latin1', zero + 1);
-                cards.set(key, decodeCardBase64(encoded));
+                assertCardBase64(encoded);
+                cards.set(key, encoded);
             }
         }
         // Avatar is the image only. Keep the complete untouched PNG in raw source.
-        if (!['tEXt', 'zTXt', 'iTXt'].includes(type))
+        if (avatar && !['tEXt', 'zTXt', 'iTXt'].includes(type))
             avatar.push(bytes.subarray(offset, end));
         offset = end;
         if (type === 'IEND') {
@@ -219,17 +273,24 @@ function pngPayload(bytes) {
     }
     if (!ended || !image)
         fail('PNG 缺少图像数据或 IEND');
+    // Validate both spellings in chunk order, but decode only the selected
+    // payload. A CCv3 card may carry another multi-MB CCv2 copy.
     const key = cards.has('ccv3') ? 'ccv3' : 'chara';
-    if (!cards.has(key))
-        fail('PNG 不含 chara/ccv3 角色卡');
-    return { payload: cards.get(key), chunk: key, avatar: Buffer.concat(avatar) };
+    const selected = cards.get(key);
+    if (!selected)
+        return;
+    return { payload: Buffer.from(selected, 'base64'), chunk: key };
 }
-export function decodeTavernCard(bytes, extension) {
+function parseTavernCardSource(bytes, extension, avatar) {
     if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > CARD_LIMITS.bytes)
         fail('角色卡大小超出字节 limit');
     if (!['.json', '.png'].includes(extension))
         fail('仅支持 PNG/JSON 酒馆卡');
-    const png = extension === '.png' ? pngPayload(bytes) : null;
+    const png = extension === '.png' ? pngPayload(bytes, avatar) : null;
+    // Ordinary Source images share the library with cards. Only a well-formed
+    // container without either card chunk can fall back to metadata on preview.
+    if (extension === '.png' && !png)
+        return;
     const document = parseJson(png?.payload ?? bytes, png ? CARD_LIMITS.jsonBytes : CARD_LIMITS.bytes);
     const card = inspectTavernCardDocument(document);
     if (png && (card.format === 'json-nexttavern-v1' || readNativeNextTavernAuthorExtensionV1(document))) {
@@ -237,9 +298,31 @@ export function decodeTavernCard(bytes, extension) {
     }
     if (png?.chunk === 'ccv3' && card.format !== 'json-v3')
         fail('ccv3 数据块版本不匹配');
-    return { schemaVersion: 1, ...card, format: png ? card.format.replace('json-', 'png-') : card.format,
-        sourceSha256: digest(bytes), ...(png ? { pngChunk: png.chunk, avatarBase64: png.avatar.toString('base64'),
-            avatarSha256: digest(png.avatar) } : {}) };
+    if (png)
+        card.format = card.format.replace('json-', 'png-');
+    return { bytes, card, png };
+}
+export function previewTavernPng(bytes) {
+    return parseTavernCardSource(bytes, '.png')?.card.data;
+}
+function requireCard(bytes, extension, avatar) {
+    return parseTavernCardSource(bytes, extension, avatar) ?? fail('PNG 不含 chara/ccv3 角色卡');
+}
+/** Admission checks the same payload as import without building an avatar or computing unused digests. */
+export function inspectTavernCardSource(bytes, extension) {
+    return requireCard(bytes, extension).card;
+}
+export function decodeTavernCard(bytes, extension) {
+    const chunks = extension === '.png' ? [] : undefined;
+    const parsed = requireCard(bytes, extension, chunks);
+    const decoded = { schemaVersion: 1, ...parsed.card, sourceSha256: digest(parsed.bytes) };
+    if (parsed.png && chunks) {
+        const avatar = Buffer.concat(chunks);
+        decoded.pngChunk = parsed.png.chunk;
+        decoded.avatarBase64 = avatar.toString('base64');
+        decoded.avatarSha256 = digest(avatar);
+    }
+    return decoded;
 }
 /** DATA owners already bounded the JSON tree. Format inspection does not
  * reinterpret a derived document as a fresh uploaded file. */
@@ -287,8 +370,9 @@ export function inspectTavernCardDocument(document) {
         if (!object(document.archive))
             fail('NextTavern archive 格式无效');
         for (const key of ['status', 'opening']) {
-            if (data[key] !== undefined && (!object(data[key]) || typeof data[key].text !== 'string'))
-                fail(`NextTavern ${key} 格式无效`);
+            if (data[key] !== undefined && (!object(data[key]) || typeof data[key].text !== 'string')) {
+                fail(`NextTavern ${key} 格式无效，data.${key} 必须是包含字符串 text 的对象`);
+            }
         }
         const opening = data.opening;
         if (object(opening)) {
@@ -345,15 +429,18 @@ export function prepareNextTavernExecutionCard(decoded) {
     return { decoded: { ...decoded, format: 'json-nexttavern-v1', document, data: document.data,
             sourceSha256: digest(rawSource) }, rawSource };
 }
+// The scenario is the sole ST core field before book constants are added.
+// The editor uses exactly the same newline convention as the full projector.
+export const projectedTavernFieldText = (text) => text === undefined || text === null || text === '' ? '' : String(text).replace(/\r\n?/g, '\n') + '\n';
 // Keep this projection's bytes and spans stable for persisted schema-v4 records.
 // New imports omit the duplicate raw document; sourceEnvelope owns those bytes.
 function projectTavernCardVersion(decoded, includeFullArchive) {
     const d = decoded.data, assignments = [], sections = [], worldbook = [];
     let line = 1;
     const add = (text, target, metadata = {}) => {
-        if (text === undefined || text === null || text === '')
+        const value = projectedTavernFieldText(text);
+        if (!value)
             return;
-        const value = String(text).replace(/\r\n?/g, '\n') + '\n';
         let count = 0;
         for (let at = value.indexOf('\n'); at !== -1; at = value.indexOf('\n', at + 1))
             count++;

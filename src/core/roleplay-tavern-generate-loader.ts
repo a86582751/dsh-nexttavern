@@ -32,6 +32,7 @@ interface Dependencies {
   readonly settings:TavernGenerateLoaderSelectorDependenciesV1['settings']
   readonly phaseId:string
   readonly seed:string
+  readonly excludedEntries?:ReadonlySet<string>
   readonly projectKey:TavernGenerateLoaderSelectorDependenciesV1['projectKey']
   renderEntry(row:TavernSourceRenderCatalogEntryV1,call:TavernGenerateLoaderCallV1):Promise<TavernGenerateLoaderEntryResultV1>
   assertCurrent():void
@@ -43,8 +44,10 @@ export function createRoleplayTavernGenerateLoaderV1(deps:Dependencies) {
   const {catalog}=deps,source=catalog.generateLoaders,
     hasLoaders=source.before.length||source.after.length||source.indexedBefore.size||source.indexedAfter.size,
     ranks=hasLoaders?new Map(deps.lookup.map((row,index)=>[row.key,index])):new Map<string,number>(),
-    ordered=(rows:readonly TavernSourceRenderCatalogEntryV1[])=>rows.length<2?rows:
-      [...rows].sort((a,b)=>ranks.get(a.entry.entryId)!-ranks.get(b.entry.entryId)!),
+    ordered=(rows:readonly TavernSourceRenderCatalogEntryV1[])=>{
+      const admitted=deps.excludedEntries?rows.filter(row=>!deps.excludedEntries!.has(row.entry.entryId)):rows
+      return admitted.length<2?admitted:[...admitted].sort((a,b)=>ranks.get(a.entry.entryId)!-ranks.get(b.entry.entryId)!)
+    },
     before=ordered(source.before),after=ordered(source.after),
     indexedBefore=new Map([...source.indexedBefore].map(([index,rows])=>[index,ordered(rows)])),
     indexedAfter=new Map([...source.indexedAfter].map(([index,rows])=>[index,ordered(rows)])),

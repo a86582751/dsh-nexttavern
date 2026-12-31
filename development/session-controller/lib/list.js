@@ -1,16 +1,13 @@
 // Generated from runtime/alpha3/compat/session-controller/src/list.ts; edit the TypeScript source.
 /** Cold-safe Session list and search projection. */
-import { SessionQueryError } from '@deepseek-ai/dsh-session-query';
+import { performance } from 'node:perf_hooks';
+import { scheduler } from 'node:timers/promises';
+import { SessionSearchError } from '@deepseek-ai/dsh-session-search';
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol';
 import { z } from 'zod';
-import { SESSION_SEARCH_RESULT_LIMIT, SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS, } from './types.js';
-const SEARCH_PROVIDER_CALL_LIMIT = 100;
+import { SESSION_SEARCH_RESULT_LIMIT } from './types.js';
 const SESSION_SEARCH_QUERY_MAX_CHARS = 500;
-const MESSAGE_TYPES = new Set(['user/message', 'assistant/message']);
-const sessionListMetadataSchema = z.object({
-    blank: z.boolean(),
-    lastPromptAt: z.number().nullable(),
-});
+const SESSION_SEARCH_ARCHIVED = new Set(['exclude', 'include', 'only']);
 const imageLimitsSchema = z.object({
     maxImageBytes: z.number().int().positive(),
     maxImagesPerMessage: z.number().int().positive(),
@@ -19,87 +16,67 @@ const imageLimitsSchema = z.object({
     maxImageDimension: z.number().int().positive(),
     mediaTypes: z.array(z.string()),
 });
-/**
- * Advance the Session-list metadata projection by one committed event.
- * @param state - metadata before the event.
- * @param event - next committed Session event.
- * @returns the original or advanced metadata value.
- */
-export function applySessionListMetadata(state, event) {
-    const blank = state.blank && event.type !== 'turn/start';
-    const lastPromptAt = event.type === 'user/message' && event.data.source.kind === 'user'
-        ? event.time
-        : state.lastPromptAt;
-    return blank === state.blank && lastPromptAt === state.lastPromptAt
-        ? state
-        : { blank, lastPromptAt };
-}
-/**
- * Return the longest prefix containing at most `maximum` Unicode code points.
- * @param value - source text.
- * @param maximum - maximum number of Unicode code points.
- * @returns the source text or its longest allowed prefix.
- */
-export function truncateUnicodeCodePoints(value, maximum) {
-    let count = 0;
-    let end = 0;
-    for (const codePoint of value) {
-        if (count === maximum)
-            return value.slice(0, end);
-        count++;
-        end += codePoint.length;
-    }
-    return value;
-}
 /** Owns list projection registration, bounded cold summaries, and authorized search. */
 export class ApiSessionList {
     ctx;
-    /** @param ctx - Host context carrying Session, query, persistence, and projection services. */
-    constructor(ctx) {
+    workSliceMs;
+    searchExpandedLimit;
+    /**
+     * @param ctx - Host context carrying Session, query, persistence, and projection services.
+     * @param workSliceMs - Resolved positive integral list-work budget in milliseconds.
+     * @param searchExpandedLimit - Maximum hits requested per expanded continuation window.
+     */
+    constructor(ctx, workSliceMs, searchExpandedLimit) {
         this.ctx = ctx;
-        ctx.sessionProjections.register({
-            key: 'sessionListMetadata',
-            stateSchema: sessionListMetadataSchema,
-            init: () => ({ blank: true, lastPromptAt: null }),
-            apply: applySessionListMetadata,
-            wire: { viewSchema: sessionListMetadataSchema, view: state => state },
+        this.workSliceMs = workSliceMs;
+        this.searchExpandedLimit = searchExpandedLimit;
+    }
+    /**
+     * Acquire projection readers before exposing dependent operations.
+     * @returns when all required registrations are ready.
+     */
+    async initialize() {
+        await this.ctx.sessionProjections.register({
+            key: 'imageLimits',
+            stateSchema: z.null(),
+            init: () => null,
+            apply: state => state,
+            wire: {
+                viewSchema: imageLimitsSchema,
+                view: () => this.ctx.attachments.imageLimits,
+                summary: false,
+            },
             stateVersion: 1,
-        });
-        ctx.inject(['attachments'], (attachmentCtx) => {
-            ctx.sessionProjections.register({
-                key: 'imageLimits',
-                stateSchema: z.null(),
-                init: () => null,
-                apply: state => state,
-                wire: {
-                    viewSchema: imageLimitsSchema,
-                    view: () => attachmentCtx.attachments.imageLimits,
-                },
-                stateVersion: 1,
-            });
         });
     }
     /**
      * Build one current attached-Session summary.
+     * Blankness and recency come from `sessionQuery.getListMetadata`; projection
+     * hints carry every summary key computed through `snapshot`. The first call
+     * for a Session computes these projections over its whole in-memory log, and
+     * later calls advance them incrementally. The metadata read and the hint with
+     * the same key come from one cell; the metadata read does not depend on any
+     * other unit's view.
      * @param session - attached Session to summarize.
      * @returns current list metadata and available projections.
      */
     summaryFor(session) {
+        const metadata = this.ctx.sessionQuery.getListMetadata(session);
         const projections = this.projectionsFor(session.header, session);
-        const metadata = projections?.values.sessionListMetadata;
         return {
             sessionId: session.id,
             updatedAt: updatedAt(session.header, metadata),
             agentAvailable: this.ctx.agents.get(session.id)?.session === session,
+            formatStatus: 'current',
             running: this.ctx.agents.get(session.id)?.status === 'running',
-            blank: metadata?.blank ?? session.seq === 0,
+            blank: metadata.blank,
             ...listFields(session.header),
             ...(projections === undefined ? {} : { projections }),
         };
     }
     /**
      * Read every visible attached and persisted Session without activating an Agent.
-     * @param signal - optional cancellation for persistence reads.
+     * @param signal - optional cancellation for persistence reads and summary generation.
      * @returns visible Session summaries ordered by activity.
      */
     async list(signal) {
@@ -108,28 +85,43 @@ export class ApiSessionList {
         signal?.throwIfAborted();
         const items = [];
         const cold = [];
+        let yieldDeadline = performance.now() + this.workSliceMs;
         for (const record of records) {
+            signal?.throwIfAborted();
             const live = this.ctx.sessions.get(record.header.id);
             if (live !== undefined) {
                 items.push(this.summaryFor(live));
-                continue;
             }
-            if (record.header.cwd === undefined)
-                continue;
-            cold.push(record.header);
+            else if (record.header.cwd !== undefined) {
+                cold.push(record);
+            }
+            if (performance.now() >= yieldDeadline) {
+                await scheduler.yield();
+                signal?.throwIfAborted();
+                yieldDeadline = performance.now() + this.workSliceMs;
+            }
         }
-        for (const header of cold)
-            items.push(this.summarizeCold(header));
+        for (const record of cold) {
+            signal?.throwIfAborted();
+            items.push(this.summarizeCold(record));
+            if (performance.now() >= yieldDeadline) {
+                await scheduler.yield();
+                signal?.throwIfAborted();
+                yieldDeadline = performance.now() + this.workSliceMs;
+            }
+        }
+        signal?.throwIfAborted();
         items.sort((left, right) => right.updatedAt - left.updatedAt);
         return items;
     }
-    summarizeCold(header) {
+    summarizeCold({ header, formatStatus }) {
         const projections = this.projectionsFor(header, undefined);
         const metadata = projections?.values.sessionListMetadata;
         return {
             sessionId: header.id,
             updatedAt: updatedAt(header, metadata),
             agentAvailable: false,
+            ...(formatStatus === undefined ? {} : { formatStatus }),
             running: false,
             // A large, metadata-less, or inaccessible cache miss remains unknown and visible.
             blank: metadata?.blank ?? false,
@@ -138,126 +130,104 @@ export class ApiSessionList {
         };
     }
     /**
-     * Search current visible message content without activating any matching Session.
-     * @param query - literal message-content query.
-     * @param signal - cancellation for list and search reads.
-     * @returns authorized bounded Session search results.
+     * Search Session titles, user prompts, assistant responses, thinking, and tool calls through `ctx.sessionSearch`
+     * and stream ranked hits in the order the index ranks them, without activating any matching
+     * Session. Subagent children, side conversations, and Sessions without a recorded working directory are not sidebar
+     * rows, so the query excludes them before ranking; rewind children remain. The initial result and
+     * expanded window are both capped by the provider's `maxLimit`.
+     * @param request - search text, archived-Session choice, and follow-up `expanded`, `seen`, and `continuation` options.
+     * @param signal - cancellation for the search; aborting stops reading further batches.
+     * @param scope - authorized session IDs for a non-owner. An empty scope matches nothing.
+     * @returns `matches` batches followed by one `done` frame.
      */
-    async search(query, signal) {
-        const normalizedQuery = normalizeSearchQuery(query);
-        signal.throwIfAborted();
-        const provider = this.ctx.get('sessionQuery');
-        if (provider === undefined) {
-            throw new RemoteError('gateway/internal', 'session search is unavailable: this deployment does not mount @deepseek-ai/dsh-session-query', {});
+    async *searchStream(request, signal, scope) {
+        const query = normalizeSearchQuery(request.query);
+        const choice = request.archived ?? 'exclude';
+        if (!SESSION_SEARCH_ARCHIVED.has(choice)) {
+            throw new RemoteError('gateway/bad-request', 'session search archived must be exclude, include, or only', {});
         }
-        try {
-            const visible = await provider.listSessions(signal);
-            signal.throwIfAborted();
-            const visibleIds = new Set(visible
-                .filter(record => record.header.cwd !== undefined)
-                .map(record => record.header.id));
-            if (visibleIds.size === 0)
-                return { items: [], hasMore: false };
-            const authorized = [];
-            const acceptedIds = new Set();
-            const seenCursors = new Set();
-            let cursor;
-            let providerCalls = 0;
-            let pageLimit = SESSION_SEARCH_RESULT_LIMIT;
-            while (authorized.length <= SESSION_SEARCH_RESULT_LIMIT) {
-                signal.throwIfAborted();
-                if (providerCalls >= SEARCH_PROVIDER_CALL_LIMIT) {
-                    throw new Error(`session search provider exceeded the ${SEARCH_PROVIDER_CALL_LIMIT}-call work budget`);
-                }
-                providerCalls++;
-                const requestedCursor = cursor;
-                const requestedLimit = pageLimit;
-                let page;
-                try {
-                    page = await provider.searchSessions({
-                        query: normalizedQuery,
-                        eventFilters: [
-                            { kind: 'type', values: ['user/message', 'assistant/message'] },
-                            { kind: 'surface', values: ['current'] },
-                        ],
-                        limit: requestedLimit,
-                        ...(requestedCursor === undefined ? {} : { cursor: requestedCursor }),
-                    }, { signal });
-                    signal.throwIfAborted();
-                }
-                catch (error) {
-                    signal.throwIfAborted();
-                    if (requestedCursor === undefined
-                        && error instanceof SessionQueryError
-                        && error.code === 'SESSION_QUERY_INVALID_LIMIT'
-                        && requestedLimit > 1) {
-                        pageLimit = Math.max(1, Math.floor(requestedLimit / 2));
-                        continue;
-                    }
-                    if (requestedCursor !== undefined
-                        && error instanceof SessionQueryError
-                        && error.code === 'SESSION_QUERY_STALE_CURSOR') {
-                        authorized.length = 0;
-                        acceptedIds.clear();
-                        seenCursors.clear();
-                        cursor = undefined;
-                        continue;
-                    }
-                    throw error;
-                }
-                if (page.items.length > requestedLimit) {
-                    throw new Error(`session search provider returned ${String(page.items.length)} items; maximum is ${String(requestedLimit)}`);
-                }
-                for (const hit of page.items) {
-                    if (authorized.length > SESSION_SEARCH_RESULT_LIMIT)
-                        continue;
-                    if (!visibleIds.has(hit.header.id)
-                        || hit.bestMatch.sessionId !== hit.header.id
-                        || hit.bestMatch.surface !== 'current'
-                        || !MESSAGE_TYPES.has(hit.bestMatch.type)
-                        || acceptedIds.has(hit.header.id))
-                        continue;
-                    acceptedIds.add(hit.header.id);
-                    authorized.push({
-                        sessionId: hit.header.id,
-                        snippet: truncateUnicodeCodePoints(hit.bestMatch.snippet, SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS),
-                    });
-                }
-                if (page.nextCursor !== undefined) {
-                    if (seenCursors.has(page.nextCursor)) {
-                        throw new Error('session search provider repeated a continuation cursor');
-                    }
-                    seenCursors.add(page.nextCursor);
-                }
-                if (authorized.length > SESSION_SEARCH_RESULT_LIMIT || page.nextCursor === undefined)
-                    break;
-                cursor = page.nextCursor;
+        signal.throwIfAborted();
+        const service = this.ctx.get('sessionSearch');
+        if (service === undefined || !service.capabilities().enabled) {
+            yield { type: 'done', hasMore: false, available: false, complete: true };
+            return;
+        }
+        const archived = this.ctx.workspaceRegistry.archivedSessionIds;
+        let included = scope;
+        if (choice === 'only') {
+            if (scope === undefined)
+                included = archived;
+            else {
+                const allowed = new Set(scope);
+                included = archived.filter(id => allowed.has(id));
             }
-            return {
-                items: authorized.slice(0, SESSION_SEARCH_RESULT_LIMIT),
-                hasMore: authorized.length > SESSION_SEARCH_RESULT_LIMIT,
-            };
+        }
+        const bound = request.expanded === true ? this.searchExpandedLimit : SESSION_SEARCH_RESULT_LIMIT;
+        let excluded = choice === 'exclude' ? archived : undefined;
+        if (request.seen?.length)
+            excluded = [...(excluded ?? []), ...request.seen];
+        const frames = service.stream({
+            query,
+            origins: [null, 'rewind'],
+            requireCwd: true,
+            limit: Math.min(bound, service.capabilities().maxLimit),
+            ...excluded === undefined ? {} : { excludeSessionIds: excluded },
+            ...included === undefined ? {} : { includeSessionIds: included },
+        }, { signal, preferContentExcerpt: true, continuation: request.continuation === true });
+        try {
+            for await (const frame of frames) {
+                signal.throwIfAborted();
+                if (frame.type === 'done') {
+                    // Only the coverage state leaves the Host; store-wide counts stay with the provider.
+                    yield { type: 'done', hasMore: frame.hasMore, available: true, complete: frame.complete,
+                        ...frame.progress === undefined ? {} : { progress: { state: frame.progress.state } } };
+                    return;
+                }
+                yield {
+                    type: 'matches',
+                    items: frame.items.map(hit => ({
+                        sessionId: hit.sessionId,
+                        ...hit.title === undefined ? {} : { title: hit.title },
+                        field: hit.match.field,
+                        snippet: hit.match.snippet,
+                        highlights: hit.match.highlights,
+                    })),
+                };
+            }
         }
         catch (error) {
             signal.throwIfAborted();
-            if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_ABORTED') {
+            if (error instanceof SessionSearchError && error.code === 'SESSION_SEARCH_ABORTED') {
                 throw new RemoteError('gateway/cancelled', 'session search was aborted', {});
             }
             throw new RemoteError('gateway/internal', `session search failed: ${String(error)}`, {});
         }
+        /* v8 ignore next -- a provider stream always ends with a done frame */
+        throw new RemoteError('gateway/internal', 'session search ended without a result', {});
     }
     projectionsFor(header, session) {
         try {
+            // The registry derives the summary key set from its registrations and
+            // hands back one stable set until the key table changes; both faces below
+            // serve only those keys, so a list row cannot carry a unit that declares
+            // itself summary-excluded.
+            const keys = this.ctx.sessionProjections.summaryKeys();
             if (session !== undefined) {
-                // The live registry computed the block for this Session: its watermark
+                // The live registry computes the block for this Session: its watermark
                 // shares the sequence space of the Session's baselines and frames.
-                return hintsOf('sequenced', this.ctx.sessionProjections.cachedSnapshot(session));
+                const snapshot = this.ctx.sessionProjections.getProjections(session, keys);
+                // A unit stopped by a failed transition drops the column as its own fold did.
+                if ('error' in snapshot)
+                    throw snapshot.error;
+                return hintsOf('sequenced', snapshot);
             }
-            // A cold row reads the persisted cache by header alone; the cache serves
+            // A cold row reads the persisted states by header alone; they serve
             // seeded and unseeded lifecycles alike because a listing never seeds a
-            // fold. The watermark is the stored record's own.
-            const cache = this.ctx.get('sessionProjectionCache');
-            return hintsOf('cached', cache?.cachedSnapshot(header) ?? cache?.cachedPredecessorTitle(header));
+            // fold. The watermark is the stored record's own. A record written under
+            // an earlier Session format still lends its title.
+            const projections = this.ctx.sessionProjections;
+            return hintsOf('cached', projections.getProjectionsFromCache(header, keys)
+                ?? projections.getProjectionsFromCache(header, ['title'], { acceptLowerFormatVersion: true }));
         }
         catch (error) {
             this.ctx.logger.warn(`api-session.list: projection column for "${header.id}" failed; serving the row without it: ${String(error)}`);
@@ -266,7 +236,8 @@ export class ApiSessionList {
     }
 }
 /**
- * Wrap one projection block as Session-list hints of the named sequence space.
+ * Wrap one summary projection block as Session-list hints of the named sequence space.
+ * The block is the summary key set's values, not every value the source holds.
  * @param kind - which sequence space the block's watermark belongs to.
  * @param block - the block, or `undefined` when no source served one.
  * @returns the hints, or `undefined` when the block is absent or carries no value.
@@ -274,8 +245,8 @@ export class ApiSessionList {
 function hintsOf(kind, block) {
     if (block === undefined || Object.keys(block.values).length === 0)
         return undefined;
-    // Listing hints contain every wire value the source currently holds but
-    // remain partial: missing cells and cache rows are never materialized here.
+    // Listing hints contain every summary wire value the source holds; cached
+    // hints remain partial because missing cache rows are never folded here.
     return { kind, asOfSeq: block.asOfSeq, values: block.values };
 }
 function normalizeSearchQuery(query) {

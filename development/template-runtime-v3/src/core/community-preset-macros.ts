@@ -33,6 +33,28 @@ export const communityMacroLiteral=macroPrimitives.literal
 export const communityMacroChoices=macroPrimitives.choices
 export const createCommunityMacroRandom=macroPrimitives.createRandom
 
+/** ST parseMesExamples: an unlabeled first dialogue is a block too. */
+export function communityExampleBlocks(text:string) {
+  if(!text||text==='<START>')return []
+  const marked=text.startsWith('<START>')?text:`<START>\n${text}`
+  return marked.split(/<START>/gi).slice(1).map(block=>block.trim())
+}
+
+/** Native request messages require visible text. Only test after macro
+ * substitution, preserving surrounding whitespace on a real heading. */
+export function communityChatHeading(setting:string,render:(text:string)=>string) {
+  const heading=setting&&render(setting)
+  if(heading.trim())return heading
+}
+
+/** One substitution for the entire example collection. Native has no
+ * example_user/example_assistant system names, so keep the speaker labels. */
+export function communityExampleSections(examples:string,setting:CommunityJson|undefined,render:(text:string)=>string) {
+  const blocks=communityExampleBlocks(examples.trim()).filter(Boolean)
+  const heading=blocks.length&&typeof setting==='string'?communityChatHeading(setting,render):undefined
+  return {blocks,heading}
+}
+
 /** Local wall-clock aliases from a captured instant, never an implicit Date.now. */
 export function communityMacroClock(clockEpochMs:number):Record<string,string> {
   const date=new Date(clockEpochMs),pad=(value:number)=>String(value).padStart(2,'0')
@@ -63,7 +85,7 @@ export function createCommunityMacroEvaluator(input:CommunityMacroContext) {
     else values[key]=value
     writes.push({scope,key,operation,value})
   }
-  function evaluate(body:string,rawText:string,offset:number,renderedPrefix:string):string {
+  function evaluate(body:string,rawText:string,offset:number,renderedPrefix:string,outletRead?:(name:string)=>void):string {
     const divider=body.indexOf('::'),name=(divider<0?body:body.slice(0,divider)).trim(),lower=name.toLowerCase()
     const argumentsText=divider<0?'':body.slice(divider+2)
     const next=argumentsText.indexOf('::'),key=(next<0?argumentsText:argumentsText.slice(0,next)).trim()
@@ -95,7 +117,10 @@ export function createCommunityMacroEvaluator(input:CommunityMacroContext) {
     if(lower==='space')return ' '
     if(lower==='reverse')return [...argumentsText].reverse().join('')
     if(lower==='outlet'||name==='压缩相邻消息') {
-      if(Object.hasOwn(input.outlets??{},key))return input.outlets![key]!
+      if(Object.hasOwn(input.outlets??{},key)){
+        outletRead?.(key)
+        return input.outlets![key]!
+      }
       if(name==='压缩相邻消息')return ''
       throw Error(`未绑定提示词出口：${key}`)
     }
@@ -109,7 +134,7 @@ export function createCommunityMacroEvaluator(input:CommunityMacroContext) {
     if(/^(?:MEMORY_|VECTOR_MEMORY)/i.test(name))throw Error(`此提示条目依赖尚未接入的外部记忆插件：${name}`)
     throw Error(`尚未支持的社区宏：${name}`)
   }
-  function render(text:string,depth=0):string {
+  function render(text:string,depth=0,outletRead?:(name:string)=>void):string {
     if(depth>128)throw Error('社区宏嵌套过深')
     let result='',cursor=0,trimNext=false,renderedPrefix=''
     while(cursor<text.length) {
@@ -139,7 +164,7 @@ export function createCommunityMacroEvaluator(input:CommunityMacroContext) {
         if(body.trim().toLowerCase()==='trim'){
           result=result.replace(/(?:\r?\n)*$/,'');renderedPrefix=renderedPrefix.replace(/(?:\r?\n)*$/,'');trimNext=true
         }else {
-          const replacement=evaluate(body,text,start,renderedPrefix)
+          const replacement=evaluate(body,text,start,renderedPrefix,outletRead)
           result+=replacement;renderedPrefix+=replacement
         }
       }

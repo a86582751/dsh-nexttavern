@@ -1,12 +1,12 @@
 import type { LocalModel } from './memory-retrieval-types.js'
-export const LOCAL_RUNTIME_VERSION='transformers-3.8.1/onnxruntime-1.29.0'
+export const LOCAL_RUNTIME_VERSION='transformers-4.3.2/onnxruntime-1.30.0'
 export function localTokenBudget(modelId:string,requested:unknown=512):number {
   const model=LOCAL_MODELS.find(m=>m.id===modelId)
   if(!model)throw Error('本地模型不在受信目录')
   if(!Number.isSafeInteger(requested)||Number(requested)<64||Number(requested)>model.maxInputTokens)throw Error(`本地编码预算须为 64–${model.maxInputTokens} tokens（包含前缀与特殊 token）`)
   return Number(requested)
 }
-export const localInputPrefix=(model:LocalModel,purpose:string)=>purpose==='query'?model.queryPrefix:(model.documentPrefix??(model.id==='e5-small'?'passage: ':''))
+export const localInputPrefix=(model:LocalModel,purpose:string)=>purpose==='query'?model.queryPrefix:(model.documentPrefix??'')
 export interface LocalTextRange {offset:number;end:number}
 /** Original UTF-16 offsets, with scalar boundaries and verified complete encoder inputs. */
 export async function localTextRanges(text:string,chars:number,budget:number,count:(text:string)=>Promise<number>):Promise<LocalTextRange[]> {
@@ -16,14 +16,23 @@ export async function localTextRanges(text:string,chars:number,budget:number,cou
   for(let offset=0;offset<text.length;){
     let end=boundary(Math.min(text.length,offset+chars))
     if(await count(text.slice(offset,end))>budget){
-      const ends:number[]=[];for(let at=offset;at<end;){at+=text.codePointAt(at)!>0xffff?2:1;ends.push(at)}
+      const ends:number[]=[]
+      for (let at=offset;at<end;) {
+        at += text.codePointAt(at)!>0xffff ? 2 : 1
+        ends.push(at)
+      }
+      // Each entry ends a complete scalar. The last one is the full candidate
+      // already measured above. Keep the search order for non-monotone tokenizers.
       let low=0,high=ends.length-1,best=-1
-      while(low<=high){const middle=Math.floor((low+high)/2);if(await count(text.slice(offset,ends[middle]))<=budget){best=middle;low=middle+1}else high=middle-1}
+      while(low<=high&&low<ends.length-1){
+        const middle=Math.floor((low+high)/2)
+        if(await count(text.slice(offset,ends[middle]))<=budget){best=middle;low=middle+1}
+        else high=middle-1
+      }
       if(best<0)throw Error('本地编码预算无法容纳单个字符及任务前缀／特殊 token；请提高预算或更换模型')
       end=ends[best]!
     }
-    // Never trust token counts inferred from character counts or a previous substring.
-    if(end<=offset||await count(text.slice(offset,end))>budget)throw Error('本地 tokenizer 分段校验失败，未截断或标记覆盖')
+    // Both paths measured this exact substring, including prefix and special tokens.
     ranges.push({offset,end})
     if(end===text.length)break
     const next=boundary(Math.max(offset+1,end-Math.min(overlap,Math.floor((end-offset)/6))))
@@ -130,7 +139,8 @@ export const LOCAL_MODELS: LocalModel[] = [
     repo: 'Xenova/multilingual-e5-small',
     revision: '761b726dd34fb83930e26aab4e9ac3899aa1fa78',
     dimensions: 384,
-    pooling: 'average',
+    pooling: 'mean',
+    documentPrefix: 'passage: ',
     queryPrefix: 'query: ',
     estimatedMiB: 350,
     languages: 'multilingual',

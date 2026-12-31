@@ -1,24 +1,54 @@
 {
   "upstream": "https://github.com/deepseek-ai/deepseek-harness",
-  "commit": "477b4f420553e8a52c2fbccc464d7561b239c443",
+  "commit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
   "packagePath": "packages/llm/llm-deepseek-api-key",
   "license": "MIT",
   "sources": [
     {
+      "path": "packages/llm/llm-deepseek-api-key/src/config.ts",
+      "sha256": "f4c15f5bfbdd61dffde76538d8b6fd4bd154112290fc2ce059ab4a7838a6d287"
+    },
+    {
       "path": "packages/llm/llm-deepseek-api-key/src/index.ts",
-      "sha256": "16ccb29fc5feee3778f7fa86af16693c175844b2b74b4aad0218288e7e670170"
+      "sha256": "83fc6b01871e631faa01b045f297dde5fdb8aa5cedb791d4ebcce213f4394e29"
     }
   ],
   "changes": [
-    "Use private Native runtime imports while retaining shared Host service providers and configuration.",
-    "Use emitted .js relative module specifiers.",
-    "Reuse unchanged public configuration and helpers through pinned official root exports; maintain only Native adapter wiring and its required private closure."
+    "Register the route with the private Native Messages transport using emitted .js module specifiers.",
+    "Use the official auth service, protocol configuration and credential-scoped model catalog."
   ],
   "sharedUpstream": [
     {
-      "upstream": "packages/llm/llm-deepseek-api-key/src/config.ts",
-      "upstreamSha256": "b6db143c0ccb3d61af975b48779f5d9e0ec9eed3b27a81048c0104a7d667b503",
-      "exportedBy": "@deepseek-ai/dsh-llm-deepseek-api-key@0.1.7-rc.2"
+      "upstream": "packages/llm/llm-deepseek/src/config.ts",
+      "upstreamSha256": "1e62b060085b540f11db73c5d977f84137e6551a4d78c46c31257dee826f9f7f",
+      "exportedBy": "@deepseek-ai/dsh-llm-deepseek@0.4.0-rc.2"
+    },
+    {
+      "upstream": "packages/llm/llm-deepseek/src/host.ts",
+      "upstreamSha256": "de280c15aca5fb35594954a8017398c053d4f08d04b9c26b8b0dc39c58b7f6a3",
+      "exportedBy": "@deepseek-ai/dsh-llm-deepseek@0.4.0-rc.2"
+    },
+    {
+      "upstream": "packages/llm/llm-deepseek/src/listing.ts",
+      "upstreamSha256": "520027f6fbb24b1b6c8727cfb5685c003f01d7e8fc7bd0a88276bf948859e7df",
+      "exportedBy": "@deepseek-ai/dsh-llm-deepseek@0.4.0-rc.2"
+    },
+    {
+      "upstream": "packages/llm/llm-deepseek/src/listing-config.ts",
+      "upstreamSha256": "18c69c956b4a47001fdfcb4d7c52fa248705ba2ff7b49006e22e77c452c91482",
+      "exportedBy": "@deepseek-ai/dsh-llm-deepseek@0.4.0-rc.2"
+    },
+    {
+      "upstream": "packages/llm/llm-deepseek/src/listing-cache.ts",
+      "upstreamSha256": "c3d36d46d3844a9d62f32b569f83dd0ecc5feded2635594a8d264153e9a67c88",
+      "exportedBy": "@deepseek-ai/dsh-llm-deepseek@0.4.0-rc.2"
+    },
+    {
+      "upstream": "packages/llm/llm-deepseek/src/listed-catalog.ts",
+      "upstreamSha256": "f6d0828d030a8add63237bb19d38855f3606a0f481fd8a04f43c4a0007559a83",
+      "exportedBy": "@deepseek-ai/dsh-llm-deepseek@0.4.0-rc.2"
     }
-  ]
+  ],
+  "upstreamVersion": "0.4.0-rc.2",
+  "upstreamTag": "dsh-v0.4.0-rc.2"
 }

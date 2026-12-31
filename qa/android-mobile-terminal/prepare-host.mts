@@ -126,7 +126,7 @@ try {
   if(bootstrap.clientClaims.state==='refused')throw new Error('Official client claims were refused; refusing to pack an incomplete profile')
 }finally{await ctx.root.fiber.dispose()}
 const profilePackage=read(path.join(profileRoot,'package.json'))
-if(!profilePackage.dependencies?.dshmarket)run(dsh,['plugin','--profile','web','add','--save-exact','dshmarket@1.71.1'],harness)
+if(!profilePackage.dependencies?.dshmarket)run(dsh,['plugin','--profile','web','add','--save-exact','dshmarket@1.89.3'],harness)
 run(dsh,['plugin','--profile','web','install'],harness)
 mark('OFFICIAL_PROFILE_BOOTSTRAP_AND_RELINK_COMPLETE')
 

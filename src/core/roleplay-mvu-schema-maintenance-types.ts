@@ -3,6 +3,7 @@
 import {recordSha256} from './roleplay-data.js'
 import {taskHash} from './tavern-task-primitives.js'
 import {normalizeStatusOption} from './roleplay-status-presentation.js'
+import {mvuCommandPathFromPointer,mvuPatchValueCommandType} from './roleplay-mvu-update-v2.js'
 import {assertMvu196CommandsV1} from './tavern-mvu-update-protocol-v1.js'
 import type {AuthorNativeMvuCommandInfo} from './author-native-mvu-hook-types.js'
 import type {SchemaJournalRef} from './roleplay-mvu-schema-journal.js'
@@ -13,6 +14,7 @@ import type {MvuSchemaNumericalSnapshotV2,MvuSchemaStoryCanonical} from './rolep
 import type {TaskJob,TaskRoute,TaskSelection} from './tavern-task-types.js'
 import type {TavernSourceMaterialPublicationV1} from './roleplay-tavern-source-inheritance-types.js'
 import type {DecisionOption} from './roleplay-decision-types.js'
+import type {TavernNativeFinalLoreTextV1} from './roleplay-tavern-layout.js'
 
 export interface MvuSchemaMaintenanceAdmissionV1 {
   readonly schemaVersion:1
@@ -23,7 +25,15 @@ export interface MvuSchemaMaintenanceAdmissionV1 {
   readonly receiptGeneration:number
   readonly refs:RoleplayNewInputWorkV1['refs']
   readonly source:RoleplayNewInputWorkV1['source']
+  readonly extraSelection?:TaskSelection
   readonly admissionSha256:string
+}
+export interface MvuSchemaMaintenanceAnalysisMaterialV1 {
+  readonly sourceSha256:string
+  readonly evaluationInputSha256:string
+  readonly evaluationPlanSha256:string
+  readonly finalLore:readonly TavernNativeFinalLoreTextV1[]
+  readonly playerInput?:string
 }
 export interface MvuSchemaMaintenanceBasisV1 {
   readonly schemaVersion:1
@@ -38,6 +48,7 @@ export interface MvuSchemaMaintenanceBasisV1 {
   readonly material:TavernSourceMaterialPublicationV1
   readonly prepared:{readonly start:SchemaJournalRef;readonly phase:SchemaExecutionAssociation}
   readonly candidateKind:'parsed'|'no-update'
+  readonly analysisMaterialSha256?:string
   readonly basisSha256:string
 }
 export type MvuSchemaMaintenanceVariableCandidateV1=
@@ -80,6 +91,9 @@ export const mvuSchemaMaintenanceAdmissionKey=(sid:string,preparationId:string)=
   `${sid}__mvu-schema-maintenance-admission-${preparationId}`
 export const mvuSchemaMaintenanceBasisKey=(sid:string,seq:number)=>`${sid}__mvu-schema-maintenance-basis-${seq}`
 export const mvuSchemaMaintenanceTaskKey=(sid:string,seq:number)=>`${sid}__mvu-schema-maintenance-task-${seq}`
+export const mvuSchemaMaintenanceAnalysisKey=(sid:string,seq:number)=>`${sid}__mvu-schema-maintenance-analysis-${seq}`
+export const mvuSchemaMaintenanceRequiresProposal=(basis:MvuSchemaMaintenanceBasisV1)=>
+  basis.analysisMaterialSha256!==undefined||basis.candidateKind==='no-update'
 export function sealMvuSchemaMaintenanceData<T extends object,K extends string>(body:T,field:K):T&Record<K,string> {
   return {...body,[field]:recordSha256(body)} as T&Record<K,string>
 }
@@ -88,9 +102,18 @@ function exact(value:unknown,required:readonly string[],optional:readonly string
   if(!object(value)||required.some(key=>!Object.hasOwn(value,key))
     ||Object.keys(value).some(key=>!required.includes(key)&&!optional.includes(key)))throw Error('SCHEMA_MAINTENANCE_RESULT_INVALID')
 }
+/** Typed slash paths use the JSON Patch adapter even when the leading
+ * slash is omitted. A later command can target a field inserted earlier
+ * in the same batch. The updater alone resolves that ordered state. */
+function proposalPath(path:string,values:unknown):string {
+  if(path.startsWith('/'))return mvuCommandPathFromPointer(path)
+  if(!path.includes('/')||/[.\[\]~]/.test(path)||!object(values)||Object.hasOwn(values,path))return path
+  return mvuCommandPathFromPointer('/'+path)
+}
 /** The Task boundary owns proposal DATA and usable options. The one fixed
  * updater owns argument evaluation, operation semantics and schema acceptance. */
-export function normalizeMvuSchemaMaintenanceResultV1(raw:unknown,candidateKind:'parsed'|'no-update'):MvuSchemaMaintenanceResultV1 {
+export function normalizeMvuSchemaMaintenanceResultV1(raw:unknown,candidateKind:'parsed'|'no-update',
+  rawArguments=false,values?:MvuSchemaNumericalSnapshotV2['values']):MvuSchemaMaintenanceResultV1 {
   if(!object(raw)||raw.schemaVersion!==1)throw Error('SCHEMA_MAINTENANCE_RESULT_INVALID')
   // Decisions are optional UI. The variable proposal still goes through the
   // fixed updater and cannot be accepted on the strength of any option.
@@ -105,12 +128,29 @@ export function normalizeMvuSchemaMaintenanceResultV1(raw:unknown,candidateKind:
     return {schemaVersion:1,variableCandidate:{kind:'unchanged'},options}
   }
   if(proposal.kind!=='commands')throw Error('SCHEMA_MAINTENANCE_CANDIDATE_INVALID')
-  // Task JSON can carry literal values directly. The updater also accepts
-  // existing argument expressions, so retain strings and encode typed literals.
-  const commands=Array.isArray(proposal.commands)?proposal.commands.map(command=>
-    object(command)&&Array.isArray(command.args)
-      ?{...command,args:command.args.map(arg=>typeof arg==='string'?arg:JSON.stringify(arg))}
-      :command):proposal.commands
+  // A Task supplies typed JSON, as in an upstream JSON Patch. Generate both
+  // command fields from one source so a literal cannot become a math range.
+  const commands=Array.isArray(proposal.commands)?proposal.commands.map(command=>{
+    if(!object(command)||!Array.isArray(command.args))return command
+    const {reason=''}=command,first=command.args[0]
+    const path=!rawArguments&&typeof first==='string'?proposalPath(first,values):first
+    // Only a pointer plus one literal has the same meaning in both forms.
+    // Raw commands and expressions stay in the original command vocabulary.
+    const patch=path!==first&&command.args.length===2&&command.expression!==true
+      ?mvuPatchValueCommandType(command.type):undefined
+    const type=patch??command.type
+    const args=command.args.map((value,index,all)=>{
+      if(rawArguments&&typeof value==='string')return value
+      if(index===0)return JSON.stringify(path)
+      if(index===all.length-1&&command.expression===true&&typeof value==='string')return value
+      return JSON.stringify(value)
+    })
+    const full_match=rawArguments?command.full_match:`_.${type}(${args.join(',')});`
+    // The fixed updater receives an unquoted path. Its JSON Patch marker
+    // prevents a second pathFix pass from splitting literal dots in keys.
+    if(args.length)args[0]=path
+    return {type,full_match,args,reason:path!==first?'json_patch':reason}
+  }):proposal.commands
   assertMvu196CommandsV1(commands)
   if(!commands.length)throw Error('SCHEMA_MAINTENANCE_COMMANDS_EMPTY')
   return {schemaVersion:1,variableCandidate:{kind:'commands',commands},options}
@@ -122,9 +162,9 @@ export function validateMvuSchemaMaintenanceCandidateSourceV1(source:MvuSchemaMa
   exact(source,['schemaVersion','encoding','kind','admission','basis','task','result'])
   const {admission,basis,task,result}=source,{scope,canonical,base}=input
   exact(admission,['schemaVersion','encoding','sessionId','preparationId','credentialSha256',
-    'receiptGeneration','refs','source','admissionSha256'])
+    'receiptGeneration','refs','source','admissionSha256'],['extraSelection'])
   exact(basis,['schemaVersion','encoding','sessionId','admissionSha256','currency','workSha256','turn',
-    'canonical','baseStateSnapshotSha256','material','prepared','candidateKind','basisSha256'])
+    'canonical','baseStateSnapshotSha256','material','prepared','candidateKind','basisSha256'],['analysisMaterialSha256'])
   exact(task,['taskId','generation','resultHash','actualRoute','execution'])
   exact(result,['schemaVersion','options'],['variableCandidate'])
   const {admissionSha256,...admissionBody}=admission,{basisSha256,...basisBody}=basis,
@@ -145,9 +185,11 @@ export function validateMvuSchemaMaintenanceCandidateSourceV1(source:MvuSchemaMa
     ||typeof task.taskId!=='string'||!task.taskId||typeof task.generation!=='string'||!task.generation
     ||task.resultHash!==taskHash(result)||!['inline','spawn'].includes(task.execution)
     ||result.schemaVersion!==1||!Array.isArray(result.options)
-    ||source.kind==='canonical'&&(basis.candidateKind!=='parsed'
+    ||basis.analysisMaterialSha256!==undefined&&(!admission.extraSelection||admission.extraSelection.execution!=='spawn'
+      ||task.execution!=='spawn'||recordSha256(admission.extraSelection.actualRoute)!==recordSha256(task.actualRoute))
+    ||source.kind==='canonical'&&(mvuSchemaMaintenanceRequiresProposal(basis)
       ||result.variableCandidate!==undefined)
-    ||source.kind==='task-result'&&(basis.candidateKind!=='no-update'
+    ||source.kind==='task-result'&&(!mvuSchemaMaintenanceRequiresProposal(basis)
       ||!result.variableCandidate)
     ||!['canonical','task-result'].includes(source.kind))throw Error('SCHEMA_MAINTENANCE_SOURCE_UNPROVEN')
   if(source.kind==='task-result') {

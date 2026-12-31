@@ -10,7 +10,10 @@ import {createRoleplayMvuLineage} from './roleplay-mvu-lineage.js'
 import {createRoleplayMvuFrozenLineage} from './roleplay-mvu-frozen-lineage.js'
 import type {MvuDerivedSourceProofUnion,MvuDerivedSourceProofV2,MvuFrozenLineageDeps}
   from './roleplay-mvu-frozen-lineage.js'
-import type {TavernSourceFrozenRefV1} from './roleplay-tavern-source-inheritance-types.js'
+import {frozenInheritanceRefV1} from './roleplay-tavern-source-inheritance-data.js'
+import type {TavernSourceFrozenRefV1,TavernSourceInheritanceReadyBindingV1,TavernSourcePreparedV1}
+  from './roleplay-tavern-source-inheritance-types.js'
+import type {ArchivedSourceRecord} from './roleplay-storage.js'
 import {createRoleplayMvuPrefixLedger} from './roleplay-mvu-prefix-ledger.js'
 import {formatInheritedMvuPromptFactsV1,
   MvuPromptFactsRefusal} from './roleplay-mvu-prompt-numerical-facts.js'
@@ -159,6 +162,73 @@ function data<T>(input:T):T {
 }
 function exact(v:object,keys:readonly string[]):void {
   if(!same(Object.keys(v).sort(),[...keys].sort()))fail('DERIVED_RECORD_INVALID')
+}
+function generated(basis:MvuDerivedBasis):VerifiedMvuDerivedGenesis {
+  const sid=basis.prepared.childSessionId,sourceSha256=basis.source.childSourceSha256,values=basis.prepared.ledger.numericalSnapshot.values
+  const eventId=recordSha256({encoding:'native-mvu-derived-genesis-identity-v1',sessionId:sid,
+    operationId:basis.prepared.operationId,basisSha256:basis.basisSha256})
+  const descriptor={schemaVersion:1 as const,encoding:'native-mvu-derived-genesis-event-v1' as const,sessionId:sid,
+    sourceSha256,revision:1 as const,eventId,basisSha256:basis.basisSha256,values,valuesSha256:recordSha256(values)}
+  const derivedEvent:MvuDerivedGenesisEvent={...descriptor,eventSha256:recordSha256(descriptor)}
+  const derivedHead:MvuDerivedGenesisHead={schemaVersion:1,encoding:'native-mvu-derived-genesis-head-v1',sessionId:sid,
+    sourceSha256,revision:1,eventId,eventSha256:derivedEvent.eventSha256,basisSha256:basis.basisSha256,valuesSha256:derivedEvent.valuesSha256}
+  return {sessionId:sid,sourceSha256,derivedEvent,derivedHead}
+}
+
+type ArchiveSource={prepared:TavernSourcePreparedV1;binding:TavernSourceInheritanceReadyBindingV1}
+
+/** Project the portable genesis's actual cold reads onto the already joined
+ * Source lineage. Work and terminal records embedded in the closure have no
+ * external read address. The numerical state verifier still reads its status
+ * rows when checking the same closure. */
+export function visitMvuDerivedArchiveRecords(tables:{branch:Pick<Table,'get'>;status:Pick<Table,'get'>},
+  sessionId:string,sources:ReadonlyMap<string,ArchiveSource>,visit:(row:ArchivedSourceRecord)=>void) {
+  const unavailable=()=>fail('ARCHIVE_PURGE_EXTERNAL_SOURCE')
+  function include(table:ArchivedSourceRecord['table'],ownerSessionId:string,key:string,sha256:string) {
+    const value=tables[table].get(key)
+    if(value===undefined||recordSha256(value)!==sha256)return unavailable()
+    visit({table,ownerSessionId,key})
+    return value
+  }
+  function read(sid:string,expectedBasisSha256?:string):VerifiedMvuDerivedGenesis {
+    const tx=sources.get(sid),key=mvuDerivedBasisKey(sid),raw=tables.branch.get(key) as MvuDerivedBasis|undefined
+    if(!tx||raw?.schemaVersion!==3||!basisVersion(raw))return unavailable()
+    const {basisSha256,...basisBody}=raw,{prepared,source}=basisBody,cut=tx.prepared.nativeCut,
+      {preparedSha256,...preparedBody}=prepared,
+      {preparedRef,applyIntentRef,commitRef,readyRef}=source.sourceInheritance
+    if(recordSha256(basisBody)!==basisSha256
+      ||expectedBasisSha256!==undefined&&basisSha256!==expectedBasisSha256
+      ||recordSha256(preparedBody)!==preparedSha256||prepared.childSessionId!==sid
+      ||prepared.parentSessionId!==tx.prepared.parentSessionId||cut.kind!=='native-fork'
+      ||prepared.seedLength!==cut.seedLength||prepared.prefixSha256!==cut.prefixSha256
+      ||prepared.parentInheritedEventCount!==cut.parentInheritedEventCount
+      ||!same(prepared.sourcePreparedRef,frozenInheritanceRefV1(tx.prepared))
+      ||!same(tx.binding,{schemaVersion:1,preparedRef,applyIntentRef,commitRef,readyRef}))return unavailable()
+    visit({table:'branch',ownerSessionId:sid,key})
+    include('branch',sid,mvuDerivedPreparedKey(sid),recordSha256(prepared))
+    const ref=prepared.prefixClosureRef,parent=prepared.parentSessionId
+    if(ref.key!==prefixClosureKey(sid,ref.closureSha256))return unavailable()
+    const closure=include('branch',sid,ref.key,ref.sha256) as MvuPrefixInputClosureV1
+    if(closure.closureSha256!==ref.closureSha256||closure.ledgerProofSha256!==prepared.ledger.proofSha256)
+      return unavailable()
+    const fact=prepared.genesisFact,g=prepared.genesis
+    if(fact.kind==='opening'&&'initEvent' in g) {
+      if(g.sessionId!==parent||fact.eventKey!==mvuInitializationEventKey(parent,g.initEvent.eventId))return unavailable()
+      include('status',parent,fact.eventKey,recordSha256(g.initEvent))
+    }else if(fact.kind==='derived'&&fact.basisKey===mvuDerivedBasisKey(parent)
+      &&tx.prepared.ancestors.at(-1)?.childSessionId===parent) {
+      if(!same(read(parent,fact.basisSha256),g))return unavailable()
+    }else return unavailable()
+    for(const {settlement,event} of prepared.ledger.steps) {
+      include('status',parent,settlement.key,settlement.sha256)
+      if(event)include('status',parent,event.key,event.sha256)
+    }
+    const genesis=generated(raw)
+    include('status',sid,mvuDerivedEventKey(sid),recordSha256(genesis.derivedEvent))
+    include('status',sid,mvuDerivedHeadKey(sid),recordSha256(genesis.derivedHead))
+    return genesis
+  }
+  read(sessionId)
 }
 /** A projection over the actual supplied prefix, with Native surface folding
  * and the maintained edit projection. This is a read view, never an Agent or
@@ -394,7 +464,6 @@ export function createRoleplayMvuDerived(deps:MvuDerivedDeps) {
         prefixSha256=recordSha256(events)
       const source=frozenLineage?.prepared(reservation.childSessionId)
       if(source) {
-        deps.sourceInheritance!()!.assertPreparedParentCurrent(reservation.childSessionId)
         if(source.frozen.operationId!==operation.operationId||source.frozen.anchorSha256!==recordSha256(operation.anchor)
           ||source.frozen.parentSessionId!==owner.id||source.frozen.nativeCut.seedLength!==reservation.seedLength
           ||source.frozen.nativeCut.parentInheritedEventCount!==owner.inheritedEventCount
@@ -439,17 +508,6 @@ export function createRoleplayMvuDerived(deps:MvuDerivedDeps) {
         :{schemaVersion:2 as const,encoding:'native-mvu-derived-prepared-v2' as const,...fields,ledger:captured.proof}
       await putExact(deps.branch,mvuDerivedPreparedKey(reservation.childSessionId),{...body,preparedSha256:recordSha256(body)})
     })
-  }
-  function generated(basis:MvuDerivedBasis):VerifiedMvuDerivedGenesis {
-    const sid=basis.prepared.childSessionId,sourceSha256=basis.source.childSourceSha256,values=basis.prepared.ledger.numericalSnapshot.values
-    const eventId=recordSha256({encoding:'native-mvu-derived-genesis-identity-v1',sessionId:sid,
-      operationId:basis.prepared.operationId,basisSha256:basis.basisSha256})
-    const descriptor={schemaVersion:1 as const,encoding:'native-mvu-derived-genesis-event-v1' as const,sessionId:sid,
-      sourceSha256,revision:1 as const,eventId,basisSha256:basis.basisSha256,values,valuesSha256:recordSha256(values)}
-    const derivedEvent:MvuDerivedGenesisEvent={...descriptor,eventSha256:recordSha256(descriptor)}
-    const derivedHead:MvuDerivedGenesisHead={schemaVersion:1,encoding:'native-mvu-derived-genesis-head-v1',sessionId:sid,
-      sourceSha256,revision:1,eventId,eventSha256:derivedEvent.eventSha256,basisSha256:basis.basisSha256,valuesSha256:derivedEvent.valuesSha256}
-    return {sessionId:sid,sourceSha256,derivedEvent,derivedHead}
   }
   function sourceMatchesGenesis(basis:MvuDerivedBasis):boolean {
     const g=basis.prepared.genesis,original=basis.source.originalImport

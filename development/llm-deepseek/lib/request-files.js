@@ -53,6 +53,7 @@ var __disposeResources = (this && this.__disposeResources) || (function (Suppres
     return e.name = "SuppressedError", e.error = error, e.suppressed = suppressed, e;
 });
 import { deadline } from '@deepseek-ai/dsh-timeout';
+import {} from '@deepseek-ai/dsh-llm-deepseek';
 /** A file upload failure eligible for request-wide inline fallback. */
 export class FileResolutionFailure extends Error {
     constructor(cause) {
@@ -115,62 +116,77 @@ export class RequestFiles {
     files;
     connection;
     policy;
-    timeoutMs;
     signal;
     activity;
     used = [];
     retried = false;
-    constructor(files, connection, policy, timeoutMs, signal, activity) {
+    backoff = {};
+    constructor(files, connection, policy, signal, activity) {
         this.files = files;
         this.connection = connection;
         this.policy = policy;
-        this.timeoutMs = timeoutMs;
         this.signal = signal;
         this.activity = activity;
     }
     /** Reset occurrence tracking before serializing the next HTTP attempt. */
     beginAttempt() { this.used = []; }
-    /**
-     * Resolve a retained image under its own upload deadline.
-     * @param version - prepared request image.
-     * @param location - occurrence used by provider-rejection diagnostics.
-     * @returns the reusable provider id.
+    /** Resolve each distinct attachment once. A failed resolution cancels its sibling waits.
+     * @param versions - retained request images keyed by attachment id.
+     * @returns provider ids for every retained attachment.
      */
-    async resolve(version, location) {
-        const env_1 = { stack: [], error: void 0, hasError: false };
-        try {
-            const limit = __addDisposableResource(env_1, deadline(this.signal, this.timeoutMs, 'DEEPSEEK_FILES_API_TIMEOUT'), false);
-            let resolved;
-            try {
-                resolved = await this.files.ensureUploaded(version, this.connection, this.policy, limit.signal);
+    async resolveAll(versions) {
+        const ids = new Map();
+        const pending = versions.entries();
+        const batch = new AbortController();
+        const signal = AbortSignal.any([this.signal, batch.signal]);
+        const worker = async () => {
+            for (const [id, version] of pending) {
+                const env_1 = { stack: [], error: void 0, hasError: false };
+                try {
+                    if (signal.aborted)
+                        return;
+                    const limit = __addDisposableResource(env_1, deadline(signal, this.policy.uploadTimeoutMs, 'DEEPSEEK_FILES_API_TIMEOUT'), false);
+                    try {
+                        const result = await this.files.ensureUploaded(version, this.connection, this.policy, limit.signal, this.backoff);
+                        ids.set(id, result.record.fileId);
+                    }
+                    catch (error) {
+                        batch.abort(new FileResolutionFailure(error));
+                        return;
+                    }
+                    this.activity();
+                }
+                catch (e_1) {
+                    env_1.error = e_1;
+                    env_1.hasError = true;
+                }
+                finally {
+                    __disposeResources(env_1);
+                }
             }
-            catch (error) {
-                if (this.signal.aborted)
-                    throw error;
-                throw new FileResolutionFailure(error);
-            }
-            this.activity();
-            this.used.push({ version, fileId: resolved.record.fileId, location });
-            return resolved.record.fileId;
-        }
-        catch (e_1) {
-            env_1.error = e_1;
-            env_1.hasError = true;
-        }
-        finally {
-            __disposeResources(env_1);
-        }
+        };
+        await Promise.all(Array.from({ length: Math.min(versions.size, this.policy.uploadConcurrency) }, worker));
+        this.signal.throwIfAborted();
+        batch.signal.throwIfAborted();
+        return ids;
+    }
+    /** Record one image occurrence in wire order for provider diagnostics.
+     * @param version - prepared request image.
+     * @param fileId - resolved provider id.
+     * @param location - position in the request.
+     */
+    record(version, fileId, location) {
+        this.used.push({ version, fileId, location });
     }
     /**
-     * Invalidate rejected mappings; only the first stale-id response permits another request.
+     * Invalidate every rejected mapping in one index update; only the first stale-id response permits another request.
      * @param detail - provider error fields used for stale-id classification.
      * @returns whether the caller should serialize and dispatch again.
      */
     async retry(detail) {
         if (this.used.length === 0 || !providerRejectedFileId(detail))
             return false;
-        const stale = staleMappings(this.used, detail).map(file => ({ variantId: file.version.variantId, fileId: file.fileId }));
-        await this.files.invalidate(stale, this.connection);
+        await this.files.invalidate(staleMappings(this.used, detail).map(file => ({ variantId: file.version.variantId, fileId: file.fileId })), this.connection);
         if (this.retried)
             return false;
         this.retried = true;

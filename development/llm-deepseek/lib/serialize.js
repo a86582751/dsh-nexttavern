@@ -1,6 +1,6 @@
 // Generated from runtime/alpha3/compat/llm-deepseek/src/serialize.ts; edit the TypeScript source.
 /** Map system snapshots, tool changes, and conversation turns to Messages using the configured route capability. */
-import { LlmError, requestImageHandleText } from 'dsh-nexttavern-native-llm';
+import { extractTextContent, LlmError, requestImageHandleText } from 'dsh-nexttavern-native-llm';
 import { readReplay } from './replay.js';
 function unsupported(type) {
     throw new LlmError(`DeepSeek Messages cannot represent ${type}`, 'UNSUPPORTED_CONTENT');
@@ -42,7 +42,7 @@ function assistant(message, model, onReplayDegrade) {
  * `tool_addition` and `tool_removal` references to the declared tool.
  * @param options - provider-neutral request.
  * @param connection - validated defaults and thinking policy.
- * @param history - image-projected history with complete system snapshots; durable messages remain unchanged.
+ * @param history - projected history with native system snapshots and positioned request-only text.
  * @param images - request versions for retained images.
  * @param access - execution-world paths for image descriptions.
  * @param onReplayDegrade - diagnostic for discarded native replay metadata.
@@ -74,20 +74,35 @@ export function serialize(options, connection, history, images, access, onReplay
     });
     const messages = [];
     let historySystem;
-    let activeSystem;
-    let materialSystem = '';
-    const systemSnapshot = () => [options.system, activeSystem, materialSystem].filter(Boolean).join('\n\n');
+    const adjacentMaterial = [];
     const systemUpdates = [];
+    let afterInput = false;
     // Harness admits system updates before user input. Messages places the same
     // update after that user/tool-result turn and before the next assistant.
     const flushSystemUpdates = () => {
         if (systemUpdates.length === 0)
             return;
-        if (messages.at(-1)?.role !== 'user')
+        // Other instructions at this boundary do not consume the user turn.
+        if (!afterInput)
             return unsupported('system update without a preceding user or tool-result turn');
         messages.push(...systemUpdates.splice(0));
     };
+    const flushAdjacentMaterial = () => {
+        flushSystemUpdates();
+        // Request-only instructions are positioned text, not a new resident
+        // system snapshot. Neighbours share a boundary, earlier groups do not.
+        const text = adjacentMaterial.join('\n\n');
+        messages.push({ role: 'system', content: [{ type: 'text', text }] });
+        adjacentMaterial.length = 0;
+    };
     for (const message of history) {
+        // Final author transforms can erase a request-only text row. It no
+        // longer separates two instructions or advances the conversation.
+        if (message.source?.kind === 'request-material' && message.content[0]?.type === 'text' && !message.content[0].text)
+            continue;
+        if (adjacentMaterial.length > 0 && (message.role !== 'system' || message.source?.kind !== 'request-material')) {
+            flushAdjacentMaterial();
+        }
         if (message.role === 'developer') {
             const content = message.content.flatMap((block) => {
                 switch (block.type) {
@@ -105,27 +120,22 @@ export function serialize(options, connection, history, images, access, onReplay
             return unsupported('tool-change blocks outside developer messages');
         }
         if (message.role === 'system') {
-            const texts = message.content.filter(block => block.type === 'text');
-            if (texts.length !== message.content.length)
+            if (message.content.some(block => block.type !== 'text'))
                 return unsupported('non-text system message');
-            const text = texts.flatMap(block => block.type === 'text' ? [block.text] : []).join('');
             if (message.source?.kind === 'request-material') {
-                flushSystemUpdates();
-                if (inHistory)
-                    materialSystem = materialSystem ? `${materialSystem}\n\n${text}` : text;
-                // Messages reads the latest update as a full prompt. Preserve both
-                // the active instructions and this exact boundary between turns.
-                messages.push({ role: 'system', content: [{ type: 'text', text: inHistory ? systemSnapshot() : text }] });
+                adjacentMaterial.push(extractTextContent(message.content));
                 continue;
             }
-            activeSystem = text;
+            // RC5 sends the same resident prompt for a host section list and its
+            // assembled snapshot. Positioned author material above keeps its bytes.
+            const text = extractTextContent(message.content, { separator: '\n\n', trim: true });
+            if (!text)
+                continue;
             if (inHistory && messages.length > 0) {
-                if (text.length === 0)
-                    return unsupported('empty in-history system update');
-                systemUpdates.push({ role: 'system', content: [{ type: 'text', text: materialSystem.length ? systemSnapshot() : text }] });
+                systemUpdates.push({ role: 'system', content: [{ type: 'text', text }] });
             }
             else {
-                historySystem = text;
+                historySystem = [historySystem, text].filter(Boolean).join('\n\n');
             }
             continue;
         }
@@ -140,13 +150,31 @@ export function serialize(options, connection, history, images, access, onReplay
         if (message.role === 'user' && content.length === 0)
             continue;
         const wireRole = message.role === 'tool' ? 'user' : message.role;
+        afterInput = wireRole === 'user';
         const previous = messages.at(-1);
         if (previous?.role === wireRole)
             previous.content.push(...content);
         else
             messages.push({ role: wireRole, content });
     }
+    if (adjacentMaterial.length > 0)
+        flushAdjacentMaterial();
     flushSystemUpdates();
+    // DeepSeek Messages accepts effort, not JSON Schema, in output_config.
+    // Follow the DeepSeek chat convention on the wire only. This is a prompt
+    // for the caller's schema, not a guarantee of constrained decoding.
+    if (options.responseFormat) {
+        const schema = JSON.stringify(options.responseFormat.jsonSchema.schema);
+        const instruction = {
+            type: 'text',
+            text: `\n\nReturn only a JSON value matching this JSON Schema, without Markdown or commentary:\n${schema}`,
+        };
+        const last = messages.at(-1);
+        if (last?.role === 'user')
+            last.content.push(instruction);
+        else
+            messages.push({ role: 'user', content: [instruction] });
+    }
     let pending = new Set();
     for (const message of messages) {
         if (message.role === 'assistant') {

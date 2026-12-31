@@ -51,6 +51,7 @@ export async function openSingleUnit(
 
 class SingleJsonUnit implements KvUnit {
   private closed = false
+  private unusable?: StorageError
   /** In-flight publishes; close() drains them before releasing the unit. */
   private readonly inFlight = new Set<Promise<void>>()
 
@@ -136,6 +137,7 @@ class SingleJsonUnit implements KvUnit {
     if (this.closed) {
       throw new StorageError('closed', `unit '${this.descriptor.name}' is closed`)
     }
+    if (this.unusable) throw this.unusable
   }
   /* jscpd:ignore-end */
 
@@ -152,7 +154,9 @@ class SingleJsonUnit implements KvUnit {
     this.inFlight.add(write)
     // Swallow only on the tracking branch: the caller still awaits `write`
     // itself, so rejections stay observed exactly once.
-    write.catch(() => {}).finally(() => this.inFlight.delete(write))
+    write.catch((error: unknown) => {
+      if (error instanceof StorageError && error.code === 'unknown-state') this.unusable = error
+    }).finally(() => this.inFlight.delete(write))
     return write
   }
 }

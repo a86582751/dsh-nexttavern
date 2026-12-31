@@ -424,7 +424,7 @@ function onboarding():boolean {
 
 let emptyProviderCaptured=false;
 let providerKeyInputStarted=false;
-function captureApprovedScreenshot(name:'empty-provider'|'model-routing'|'model-routing-after'|'synthetic-chat',replaceEmpty=false):Buffer|undefined {
+function captureApprovedScreenshot(name:'empty-provider'|'model-routing'|'model-routing-after'|'synthetic-chat'|'native-status',replaceEmpty=false):Buffer|undefined {
   if(name==='empty-provider') {
     requireUi(!providerKeyInputStarted,'CREDENTIAL_FORM_SCREENSHOT_FORBIDDEN');
     if(emptyProviderCaptured&&!replaceEmpty)return;
@@ -433,18 +433,22 @@ function captureApprovedScreenshot(name:'empty-provider'|'model-routing'|'model-
     requireUi(stage==='fixture-main-and-worker-model-routing'&&has(['模型路由'])
       &&!current.some(node=>node.package===pkg&&node.password==='true'),'MODEL_ROUTING_SCREENSHOT_NOT_SAFE');
   }
+  if(name==='native-status')requireUi((stage==='webview-real-ui'&&!providerKeyInputStarted
+      ||stage==='upgraded-native-status'&&Boolean(upgradeApk)&&leafTexts(memorySeedPrompt).length===1
+        &&!current.some(node=>node.package===pkg&&node.password==='true'))
+    &&has(ready)&&current.some(node=>node.package===pkg&&node.class==='android.webkit.WebView'),'NATIVE_STATUS_SCREENSHOT_NOT_SAFE');
   const directory=process.env.NEXTTAVERN_UI_EVIDENCE_DIR;
   if(!directory)return;
   // Approved synthetic setup (empty provider form or credential-free model
   // routing) shares one artifact slot; the other holds the revealed control, later
   // replaced by the verified synthetic conversation.
-  // Never capture credential-filled editors or retain a third image.
+  // Never capture credential-filled editors. Native status has a separate
+  // synthetic-only slot before provider setup.
   mkdirSync(directory,{recursive:true});
   const png=execFileSync(adb,['-s',serial,'exec-out','screencap','-p'],{
     timeout:90000,maxBuffer:8*1024*1024,stdio:['ignore','pipe','pipe'],
   });
-  // Reuse the first approved artifact slot; never retain a third image.
-  const filename=name==='empty-provider'||name==='model-routing'?'empty-provider':'ui-state';
+  const filename=name==='native-status'?name:name==='empty-provider'||name==='model-routing'?'empty-provider':'ui-state';
   writeFileSync(join(directory,filename+'.png'),png,{flag:name!=='empty-provider'||replaceEmpty?'w':'wx'});
   if(name==='empty-provider')emptyProviderCaptured=true;
   emit('observed',{syntheticScreenshot:name});
@@ -1104,7 +1108,7 @@ async function ordinaryNativeStop():Promise<void> {
   await press(['停止并收尾']);
   await until(()=>visibleNamed(['启动'],node=>button(node)&&!inWebView(node)).length===1,180,'PACED_ORDINARY_STOP_NOT_SETTLED');
 }
-async function reopenNamedConversation():Promise<void> {
+async function reopenNamedConversation(confirmHistoricalMigration=false):Promise<void> {
   // Native READY precedes the new authenticated origin's asynchronous page load.
   await until(()=>!onboarding()&&has(webChrome),180,'RESTART_WEBVIEW_APP_CONTROLS_NOT_EXPOSED');
   await showSidebar();
@@ -1119,6 +1123,33 @@ async function reopenNamedConversation():Promise<void> {
     return rows.length===1;
   },60,'PERSISTED_SYNTHETIC_SESSION_ROW_NOT_EXPOSED');
   showControl(rows[0]);controlAction(rows[0],'click-control');
+  if(confirmHistoricalMigration) {
+    const legacyPrompt=()=>current.some(node=>node.package===pkg&&!inWebView(node)
+      &&[node.text,node['content-desc']].some(value=>value?.includes('使用旧版会话格式')
+        &&value.includes('保留原文件')));
+    const modalButtons=(names:string[])=>visibleNamed(names,node=>button(node)&&!inWebView(node));
+    const cancel=['取消','Cancel','CANCEL'],okay=['确定','OK','确认'];
+    stage='historical-rc2-session-migration-cancel';
+    await until(()=>legacyPrompt()&&modalButtons(cancel).length===1,60,'LEGACY_SESSION_MIGRATION_CONFIRM_NOT_OBSERVED');
+    tapNode(modalButtons(cancel)[0]);
+    await until(()=>!legacyPrompt(),45,'LEGACY_SESSION_MIGRATION_CANCEL_NOT_DISMISSED');
+    requireUi(leafTexts(memorySeedPrompt).length===0,'LEGACY_SESSION_OPENED_AFTER_CANCEL');
+    // Re-open the same named conversation; the second prompt proves the
+    // cancelled selection did not migrate it through ordinary UI.
+    await showSidebar();
+    await until(()=>{
+      rows=current.filter(node=>node.package===pkg&&node.class==='android.view.View'
+        &&[node.text,node['content-desc']].some(value=>value===stableTitle||value?.startsWith(stableTitle+' ')));
+      return rows.length===1;
+    },60,'LEGACY_SESSION_NOT_REOPENABLE_AFTER_CANCEL');
+    showControl(rows[0]);controlAction(rows[0],'click-control');
+    stage='historical-rc2-session-migration-confirm';
+    await until(()=>legacyPrompt()&&modalButtons(okay).length===1,60,'LEGACY_SESSION_MIGRATION_NOT_REQUIRED_AFTER_CANCEL');
+    tapNode(modalButtons(okay)[0]);
+    await until(()=>!legacyPrompt()&&leafTexts(memorySeedPrompt).length===1,120,'MIGRATED_SESSION_CONTENT_NOT_RESTORED');
+    emit('passed',{scope:'historical-rc2-legacy-session-confirmation',cancelledThenPromptedAgain:true,
+      confirmedAndContentRestored:true,originalFileBytesVerified:false});
+  }
   await hideSidebar();
 }
 /** Recovered user anchors and ordered reply/stopped witnesses come from the
@@ -1401,7 +1432,7 @@ function installedVersionCode():number {
 }
 async function installUpgradeFixture():Promise<{from:number;to:number}|undefined> {
   if(!upgradeApk)return;
-  stage='x86-same-source-package-upgrade';
+  stage='x86-historical-rc2-package-upgrade';
   const from=installedVersionCode();
   requireUi(from===Number(upgradeFrom),'UPGRADE_PREDECESSOR_VERSION_MISMATCH');
   const result=command('install','--no-incremental','-r',upgradeApk);
@@ -1424,11 +1455,12 @@ async function onlineMemoryRestartAndRecall(eventsFile:string,expectedSource=fix
   stage='online-memory-ordinary-stop-start';await ordinaryNativeStop();
   const upgrade=await installUpgradeFixture();
   if(!upgrade||!has(ready))await press(['启动'],node=>button(node)&&!inWebView(node));
-  await until(()=>has(['本地服务运行中']),180,'MEMORY_RESTART_READY_NOT_OBSERVED');
+  await until(()=>has(ready),1200,'MEMORY_RESTART_READY_NOT_OBSERVED');
   requireUi(ownedNodePid()!==oldPid,'MEMORY_RESTART_DID_NOT_REPLACE_NODE');
   ensureMemoryFixtureLoopback();
-  await reopenNamedConversation();
+  await reopenNamedConversation(Boolean(upgrade));
   if(memoryOnly)await requireMemorySeedConversation();else await requirePersistedConversation();
+  if(upgrade){stage='upgraded-native-status';captureApprovedScreenshot('native-status');}
   await openManager();await pressManagerTab(['记忆']);
   await observeSemanticModeControl('after-restart');
   await pressManagerTab(['Embedding 模型设置']);
@@ -1474,9 +1506,9 @@ async function onlineMemoryRestartAndRecall(eventsFile:string,expectedSource=fix
     expectedSource:true,rank:hit.rank,score:hit.score,keywordFallback:false,
     freshEmbeddingHttpCompletions:completedMemoryAfter(eventsFile,embeddingBaseline).length,
     semanticQuality:false,separateChunkRanking:false,localModel:false,liveProvider:false});
-  if(upgrade)emit('passed',{scope:'same-source-x86-package-upgrade-with-data-retention',
+  if(upgrade)emit('passed',{scope:'historical-rc2-x86-package-upgrade-with-data-retention',
     ...upgrade,persistedConversation:true,persistedIndex:true,freshSemanticRecall:true,
-    actualRc1Predecessor:false,releaseSigner:false,arm64Qualified:false});
+    exactRc2SourcePredecessor:true,legacyMigrationConfirmed:true,originalFileBytesVerified:false,releaseSigner:false,arm64Qualified:false});
 }
 
 
@@ -1612,6 +1644,7 @@ try {
   stage='webview-real-ui';
   await until(()=>{if(onboarding())return false;return has(webChrome)},180,'WEBVIEW_APP_CONTROLS_NOT_EXPOSED');
   emit('passed');labels();
+  if(!upgradeApk)captureApprovedScreenshot('native-status');
   stage='open-host-settings';
   let sidebarRequested=false,accountRequested=false,settingsRequested=false,modelsRequested=false;
   const settingsDialog=(node:Node)=>node.package===pkg&&node.class==='android.app.Dialog'

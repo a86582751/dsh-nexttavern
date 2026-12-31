@@ -20,6 +20,7 @@
  * @module dsh-llm-pi-ai/provider
  */
 import { anthropicMessagesApi } from 'dsh-nexttavern-pi-ai/api/anthropic-messages.lazy';
+import { googleGenerativeAIApi } from 'dsh-nexttavern-pi-ai/api/google-generative-ai.lazy';
 import { openAICompletionsApi } from 'dsh-nexttavern-pi-ai/api/openai-completions.lazy';
 import { openAIResponsesApi } from 'dsh-nexttavern-pi-ai/api/openai-responses.lazy';
 import { catalogProvider, PiAiCatalogError } from './catalog.js';
@@ -46,13 +47,13 @@ const PROTOCOLS = {
     'openai-completions': openAICompletionsApi,
     'openai-responses': openAIResponsesApi,
     'anthropic-messages': anthropicMessagesApi,
+    'google-generative-ai': googleGenerativeAIApi,
 };
 /**
  * Every wire protocol a configured route may name, most-reached first. The
  * order is the table's and therefore stable; a configuration surface offering
  * a choice presents the first as its default, which is why the protocol a
- * hand-declared gateway most often speaks — and the one endpoint interrogation
- * can read — leads.
+ * hand-declared gateway most often speaks leads.
  * @returns the supported protocol identifiers.
  */
 export function supportedProtocols() {

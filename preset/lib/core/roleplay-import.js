@@ -1,11 +1,13 @@
 // Generated from runtime/alpha3/src/core/roleplay-import.ts; edit the TypeScript source.
-import { IMPORT_NORMALIZER, IMPORT_LIMITS, resolveImportSource, assertImportRecordIntegrity, assertAssignmentBudget, assertReviewProof, normalizeSourceSpans, spanText, assertReferenceBudget, sourceDescriptor, importCoverage, validateAssignmentIdentities, importSummary, projectStructuredImport, deterministicAssignmentHash, NEXTTAVERN_IMPORT_NORMALIZER, readStructuredImportDataV1, } from './roleplay-import-record.js';
+import { IMPORT_NORMALIZER, IMPORT_LIMITS, resolveImportSource, stageWorkspaceImportPath, assertImportRecordIntegrity, assertAssignmentBudget, assertReviewProof, normalizeSourceSpans, spanText, assertReferenceBudget, sourceDescriptor, importCoverage, validateAssignmentIdentities, importSummary, projectStructuredImport, deterministicAssignmentHash, NEXTTAVERN_IMPORT_NORMALIZER, readStructuredImportDataV1, findArchivedImportRecord, } from './roleplay-import-record.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
+import { resourceErrorMessage as errorMessage, libraryArchiveName } from './tavern-library-input.js';
 import { randomUUID } from 'node:crypto';
 import { resolve, extname } from 'node:path';
-import { importedSourceName, importedSourceArchiveName } from './roleplay-resource-bridge.js';
+import { IMPORT_ARCHIVE_WARNING, importedSourceName } from './roleplay-resource-bridge.js';
 import { keyOf, safeId, sha256, stableJson, cloneRecord, recordSha256, deescapeMarkdown, stableImportId, } from './roleplay-data.js';
 import { lastSeq, eventsOf } from './roleplay-context.js';
-import { readCardSource, decodeTavernCard, prepareNextTavernExecutionCard, projectTavernCardCompact, compileTavernFieldCoverage, compileTavernExtensionInventory, compileTavernExtensionInventoryV3, compileTavernCapabilityReport, fenceCardContent } from './tavern-card.js';
+import { readCardSource, decodeTavernCard, inspectTavernCardSource, prepareNextTavernExecutionCard, projectTavernCardCompact, compileTavernFieldCoverage, compileTavernExtensionInventory, compileTavernExtensionInventoryV3, compileTavernCapabilityReport, fenceCardContent } from './tavern-card.js';
 import { registerCardExport } from './card-export.js';
 import { cardCodeBlocks, statusTemplateDiagnostics } from '../status-template.js';
 import { isInlinePending } from './tavern-tasks.js';
@@ -31,7 +33,17 @@ export function activeOpeningSource(branch, sessionId) {
     return { importId: pointer.importId, normalizedSha256: pointer.normalizedSha256,
         transactionId: pointer.transactionId, sourceRecordSessionId: owner };
 }
-const errorMessage = (error) => error?.message ?? error;
+/** Match an archive receipt to this activation, including after cancellation.
+ * The record owner still decides whether the activation is current. */
+export function activatedImportJob(record, job) {
+    if (job?.kind === 'card-import' && job.id === record.workflowId && job.sessionId === record.sessionId
+        && job.generation === record.workflowGeneration && job.source.sha256 === record.rawSha256
+        && job.result?.importId === record.importId)
+        return job;
+}
+function archiveReceipt(resourceId) {
+    return resourceId ? { resourceId } : { resourceId: null, archiveWarning: IMPORT_ARCHIVE_WARNING, activationCommitted: true };
+}
 export function registerRoleplayImports(deps) {
     const { ctx, T, CARD_CLASSIFICATION_GUIDE, activeCardWorkflow, assertCardWorkflow, beginCardWorkflow, resumeCardWorkflows, cardWorkflowKey, libraryFor, resourceName, completeCardWorkflow, ensureBranch, RULE_TEXT_FIELDS, ensureState, simpleTool, sessionOf, RULE_IMPORT_FIELDS, archiveImported, } = deps;
     const importHandlers = new Map();
@@ -53,7 +65,7 @@ export function registerRoleplayImports(deps) {
             if (name !== 'rp_card_import_begin') {
                 return execute(args, exec);
             }
-            const chatAttachment = args.chat_attachment !== undefined;
+            let chatAttachment = args.chat_attachment !== undefined;
             if (chatAttachment && (args.source_file !== undefined || args.request_id !== undefined || args.mode === 'merge')) {
                 return { ok: false, error: '聊天附件不能同时指定路径、请求标识或 merge；请直接说明要导入的文件' };
             }
@@ -79,29 +91,35 @@ export function registerRoleplayImports(deps) {
                 // Core revokes the current story capability synchronously before source
                 // resolution's first await; the structured driver inherits that lease.
                 const lease = deps.inputTransition?.begin(session, exec, args);
+                const requestedPath = String(args.source_file ?? '').trim();
+                const alias = !chatAttachment && args.request_id === undefined && args.mode !== 'merge' && deps.resolveChatCardSource
+                    ? lease?.chatPathAlias?.(requestedPath) : undefined;
+                chatAttachment ||= alias !== undefined;
                 if (!chatAttachment) {
                     let internalArgs = args;
                     if (lease?.reserveWorkspace) {
-                        const source = readImportSource(session, String(args.source_file ?? '').trim(), args.request_id);
+                        const sourcePath = lease.authorizeExternalSource
+                            ? stageWorkspaceImportPath(session.header.cwd, requestedPath, () => lease.authorizeExternalSource(requestedPath)) : requestedPath;
+                        const source = readImportSource(session, sourcePath, args.request_id);
                         const requestId = await lease.reserveWorkspace({ sourceFile: source.sourcePath, sourceBytes: source.bytes.length,
                             // Input settlement proves the physical file; admission owns its parsing format.
                             sourceMtimeMs: source.sourceMtimeMs, extension: extname(source.sourcePath).toLowerCase(),
                             rawSha256: source.sourceSha256 ?? sha256(source.bytes) });
-                        if (args.mode !== 'merge')
-                            internalArgs = { ...args, request_id: args.request_id ?? requestId };
+                        internalArgs = { ...args, source_file: sourcePath,
+                            ...(args.mode !== 'merge' ? { request_id: args.request_id ?? requestId } : {}) };
                         if (['.png', '.json'].includes(source.extension))
-                            decodeTavernCard(source.bytes, source.extension);
+                            inspectTavernCardSource(source.bytes, source.extension);
                     }
                     enteredWorkflow = true;
                     return await execute(internalArgs, exec);
                 }
-                const selected = chatCardSelector(args.chat_attachment);
-                const source = await deps.resolveChatCardSource(session, exec, selected);
+                const selected = alias ? { name: alias.name } : chatCardSelector(args.chat_attachment);
+                const source = await deps.resolveChatCardSource(session, exec, selected, alias);
                 await lease?.reserve(source);
                 if (lease) {
                     const original = readImportSource(session, source.sourceFile, source.requestId);
                     if (['.png', '.json'].includes(original.extension))
-                        decodeTavernCard(original.bytes, original.extension);
+                        inspectTavernCardSource(original.bytes, original.extension);
                 }
                 // The owned resolver durably freezes the authorized native message/ref
                 // before a job can start. The existing driver then owns parse/activation.
@@ -141,15 +159,15 @@ export function registerRoleplayImports(deps) {
         assertCardWorkflow(session, record);
         exec.ownedCardImport?.assertCurrent();
     };
-    const activeImportForWorkflow = (sessionId, workflowId) => {
-        const record = ([...T.branch.entries()].map(([, value]) => value)
-            .find(value => value?.sessionId === sessionId && value.workflowId === workflowId && value.status === 'active'));
-        if (!record)
-            return null;
+    const activeImportForWorkflow = (sessionId, job) => {
         const pointer = T.branch.get(importActiveKey(sessionId));
-        return pointer?.importId === record.importId
+        if (!pointer)
+            return null;
+        const record = T.branch.get(importRecordKey(sessionId, pointer.importId));
+        return record?.sessionId === sessionId && record.workflowId === job.id && record.status === 'active'
+            && record.workflowGeneration === job.generation && pointer.importId === record.importId
             && (!pointer.normalizedSha256 || pointer.normalizedSha256 === record.normalizedSha256)
-            ? record : null;
+            ? { record, pointer } : null;
     };
     const commitInputActivation = async (session, record, pointer, transaction) => {
         try {
@@ -166,6 +184,30 @@ export function registerRoleplayImports(deps) {
             return { ok: false, activationCommitted: true, inputPermissionUnknown: true, code: 'INPUT_ACTIVATION_ACK_UNKNOWN',
                 error: '角色卡设定已保存，但本轮输入权限确认未完成；请重新发送后续操作。' };
         }
+    };
+    const replayArchive = async (session, record) => {
+        if (record.workflowId) {
+            const job = activatedImportJob(record, T.branch.get(cardWorkflowKey(record.workflowId)));
+            // Interrupted drivers may still have to publish their first receipt.
+            // Replaying a terminal receipt never starts an implicit job retry.
+            return job ? archiveReceipt(job.result.resourceId) : {};
+        }
+        // A direct finalize has no job. Recover from the library's own receipt.
+        const resource = await archiveImported(session, record, 'recover').catch(() => null);
+        return archiveReceipt(resource?.resourceId ?? resource?.id);
+    };
+    const activationReply = async (session, job) => {
+        if (job.status === 'failed' && !job.result?.importId) {
+            return { ok: false, job, error: String(job.error ?? '角色卡任务失败，请从任务列表重试') };
+        }
+        const active = activeImportForWorkflow(session.id, job);
+        if (!active)
+            return { ok: false, stale: true,
+                error: '该导入任务已完成，但其角色卡已被后续导入替换；如需重新导入，请发起新的工具调用' };
+        const permission = await commitInputActivation(session, active.record, active.pointer);
+        return { ...importSummary(active.record), job, resumed: true,
+            ...archiveReceipt(job.result?.resourceId ?? job.resourceId),
+            ...(permission ?? { ok: true }) };
     };
     registerCardExport(ctx, {
         simpleTool,
@@ -230,8 +272,8 @@ export function registerRoleplayImports(deps) {
             }
             const prefix = `${session.id}__`, material = [...lore?.materials ?? []];
             for (const [tableName, table, field] of [['cards', T.cards, 'content'], ['worldbook', T.worldbook, 'content']]) {
-                for (const [key, record] of [...table.entries()].sort(([a], [b]) => a.localeCompare(b, 'en'))) {
-                    if (!key.startsWith(prefix) || !record)
+                for (const [key, record] of [...recordsAtPrefix(table, prefix)].sort(([a], [b]) => a.localeCompare(b, 'en'))) {
+                    if (!record)
                         continue;
                     if (tableName === 'worldbook' && skipWorldbookKeys.has(key))
                         continue;
@@ -296,8 +338,7 @@ export function registerRoleplayImports(deps) {
             // Export referenced appendices from every merged import, including an
             // inherited source record. Do not silently drop unclassified MD text.
             for (const ref of T.rules.get(keyOf(session.id, 'spec'))?.sources?.archiveOnly ?? []) {
-                const candidates = [...T.branch.entries()].filter(([, r]) => r?.importId === ref.importId && r?.normalizedSha256 === ref.normalizedSourceSha256 && typeof r.normalizedSource === 'string');
-                const record = candidates[0]?.[1];
+                const record = findArchivedImportRecord(T.branch, ref.importId, ref.normalizedSourceSha256);
                 if (!record)
                     throw new Error('附加资料来源缺失；请恢复原始导入记录后重试导出');
                 assertImportRecordIntegrity(record);
@@ -395,7 +436,7 @@ export function registerRoleplayImports(deps) {
             }
         }
         if (parsed === undefined) {
-            throw new Error(`beauty-regex 来源必须是原卡中的 JSON/JSON fenced code：${String(parseError?.message ?? '无法解析')}`);
+            throw new Error(`beauty-regex 来源必须是原卡中的 JSON/JSON fenced code：${errorMessage(parseError)}`);
         }
         const wrapped = parsed;
         const list = Array.isArray(parsed) ? parsed : Array.isArray(wrapped?.regexRules) ? wrapped.regexRules : [parsed];
@@ -421,12 +462,6 @@ export function registerRoleplayImports(deps) {
                 match, replace
             };
         });
-    };
-    const verifyWrite = (write) => {
-        const actual = write.table.get(write.key);
-        if (write.next === undefined)
-            return actual === undefined;
-        return recordSha256(actual) === recordSha256(write.next);
     };
     const restoreImportTransaction = async (sessionId, key, record) => {
         const transaction = record?.transaction;
@@ -529,7 +564,7 @@ export function registerRoleplayImports(deps) {
         }
         return staging;
     };
-    ctx.effect(() => ctx.tools.register(importTool('rp_card_import_begin', '玩家明确要求导入聊天附件时使用 chat_attachment:{}，多个附件可按自然文件名 name 选择。上传本身不授权导入；不能使用图片预览或猜路径。明确工作区文件保留 source_file；两种来源互斥。PNG/JSON 默认由程序完成映射、校验、归档与激活，不全文语义审阅。聊天请求身份由服务器生成并持久复用，不需要玩家提供。工作区外部重试可复用 request_id；显式 merge 和 Markdown/TXT 保留分页审阅与手动 stage/finalize。返回任务及来源证明。', {
+    ctx.effect(() => ctx.tools.register(importTool('rp_card_import_begin', '导入玩家聊天附件用 chat_attachment:{}，多个附件按自然文件名 name 选择。附件即使显示宿主保存路径，仍使用 chat_attachment。source_file 用于工作区文件或玩家在当前文字请求中明确给出的外部绝对路径。两种来源互斥。PNG/JSON 由程序映射、校验、归档与激活。上传本身不授权导入，不使用图片预览或猜路径。显式 merge 和 Markdown/TXT 保留分页审阅与手动 stage/finalize。返回任务及来源证明。', {
         type: 'object',
         properties: {
             source_file: {
@@ -577,22 +612,11 @@ export function registerRoleplayImports(deps) {
             catch (error) {
                 return {
                     ok: false,
-                    error: String(error.message)
+                    error: errorMessage(error)
                 };
             }
             if (job.status === 'completed' || job.status === 'failed') {
-                const live = T.branch.get(cardWorkflowKey(job.id));
-                if (job.status === 'failed')
-                    return { ok: false, job: live ?? job,
-                        error: String(live?.error ?? '角色卡任务失败，请从任务列表重试') };
-                const imported = activeImportForWorkflow(session.id, job.id);
-                if (!imported)
-                    return { ok: false, stale: true,
-                        error: '该导入任务已完成，但其角色卡已被后续导入替换；如需重新导入，请发起新的工具调用' };
-                const permission = await commitInputActivation(session, imported, T.branch.get(importActiveKey(session.id)));
-                if (permission)
-                    return { ...importSummary(imported), job: live ?? job, resumed: true, ...permission };
-                return { ok: true, ...importSummary(imported), job: live ?? job, resumed: true };
+                return activationReply(session, job);
             }
             if (job.execution === 'spawn') {
                 try {
@@ -615,20 +639,10 @@ export function registerRoleplayImports(deps) {
                         throw error;
                 }
                 const live = T.branch.get(cardWorkflowKey(job.id));
-                if (live?.status !== 'completed')
-                    return {
-                        ok: live?.status === 'waiting-main', job: live ?? job,
-                        pending: live?.status === 'waiting-main',
-                        error: live?.status === 'failed' ? String(live.error ?? '程序导入失败') : undefined,
-                    };
-                const imported = activeImportForWorkflow(session.id, job.id);
-                if (!imported)
-                    return { ok: false, stale: true,
-                        error: '该导入任务已完成，但其角色卡已被后续导入替换；如需重新导入，请发起新的工具调用' };
-                const permission = await commitInputActivation(session, imported, T.branch.get(importActiveKey(session.id)));
-                if (permission)
-                    return { ...importSummary(imported), job: live, resumed: true, ...permission };
-                return { ok: true, ...importSummary(imported), job: live, resumed: true };
+                if (live?.status === 'completed' || live?.status === 'failed')
+                    return activationReply(session, live);
+                const pending = live?.status === 'waiting-main';
+                return { ok: pending, job: live ?? job, pending };
             }
         }
         const workflow = exec.ownedCardImport?.job ?? activeCardWorkflow(session);
@@ -636,7 +650,9 @@ export function registerRoleplayImports(deps) {
             return {
                 ok: false, error: '任务只能读取已冻结的角色卡文件'
             };
-        const resumed = workflow ? [...T.branch.entries()].map(([, v]) => v).find(v => v?.workflowId === workflow.id && v.importId) : null;
+        const imports = T.branch.entriesPrefix?.(keyOf(session.id, 'import-'));
+        const resumed = workflow ? [...(imports ?? T.branch.entries())].map(([, v]) => v)
+            .find(v => v?.sessionId === session.id && v.workflowId === workflow.id && v.importId) : null;
         if (resumed) {
             assertOwnedImportRecord(exec, resumed);
             if (!structuredDriverExecs.has(exec))
@@ -691,7 +707,7 @@ export function registerRoleplayImports(deps) {
         }
         catch (error) {
             return {
-                ok: false, error: String(error.message)
+                ok: false, error: errorMessage(error)
             };
         }
         const docx = source.extension === '.docx';
@@ -739,13 +755,13 @@ export function registerRoleplayImports(deps) {
         // Runtime Source reads the execution JSON without touching this file.
         const sourceFilename = source.sourceFilename ?? importedSourceName(session, source.sourcePath, rawSha256, libraryFor(session));
         const transportResource = nativeTransport ? await libraryFor(session).archive({
-            name: importedSourceArchiveName(sourceFilename), type: 'application/json', bytes: rawBytes,
+            name: libraryArchiveName(sourceFilename), type: 'application/json', bytes: rawBytes,
             source: { sessionId: session.id, kind: 'card-import', importId, sha256: rawSha256 }
         }) : undefined;
         if (nativeTransport && !transportResource?.id)
             throw new Error('原生角色卡原件归档未完成');
         const docxResource = docx ? await libraryFor(session).archive({
-            name: importedSourceArchiveName(sourceFilename),
+            name: libraryArchiveName(sourceFilename),
             type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytes: rawBytes,
             source: { sessionId: session.id, kind: 'card-import', importId, sha256: rawSha256 }
         }) : undefined;
@@ -1260,8 +1276,9 @@ export function registerRoleplayImports(deps) {
                     };
                 }
                 const currentCoverage = importCoverage(record);
-                if (pointer?.coverageSha256 !== recordSha256(currentCoverage)
-                    || (record.coverage !== undefined && recordSha256(record.coverage) !== recordSha256(currentCoverage))) {
+                const currentCoverageSha256 = recordSha256(currentCoverage);
+                if (pointer?.coverageSha256 !== currentCoverageSha256
+                    || (record.coverage !== undefined && recordSha256(record.coverage) !== currentCoverageSha256)) {
                     return {
                         ok: false, recoveryRequired: true, error: '活动导入覆盖率证明与当前 assignments 不一致'
                     };
@@ -1277,14 +1294,12 @@ export function registerRoleplayImports(deps) {
                     }
                 }
                 const permission = await commitInputActivation(session, record, pointer);
-                if (permission)
-                    return { ...importSummary(record, undefined, checkedDecoded), idempotent: true, current: true, ...permission };
                 return {
-                    ok: true,
-                    idempotent: true,
-                    current: true,
+                    idempotent: true, current: true,
                     ...importSummary(record, undefined, checkedDecoded),
-                    ...(record.activation?.summary ?? {})
+                    ...(record.activation.summary ?? {}),
+                    ...await replayArchive(session, record),
+                    ...(permission ?? { ok: true })
                 };
             }
             if (record.status === 'committing' || record.status === 'recovery-required') {
@@ -1643,14 +1658,14 @@ export function registerRoleplayImports(deps) {
                 }
                 if (replaceMode) {
                     const prefix = `${session.id}__`;
-                    for (const [existingKey, existing] of T.cards.entries()) {
-                        if (!existingKey.startsWith(prefix) || !existing)
+                    for (const [existingKey, existing] of recordsAtPrefix(T.cards, prefix)) {
+                        if (!existing)
                             continue;
                         if (!cards.has(existingKey.slice(prefix.length)))
                             addWrite('cards', existingKey, undefined);
                     }
-                    for (const [existingKey, existing] of T.worldbook.entries()) {
-                        if (!existingKey.startsWith(prefix) || !existing)
+                    for (const [existingKey, existing] of recordsAtPrefix(T.worldbook, prefix)) {
+                        if (!existing)
                             continue;
                         if (!worldbook.has(existingKey.slice(prefix.length)))
                             addWrite('worldbook', existingKey, undefined);
@@ -1804,7 +1819,7 @@ export function registerRoleplayImports(deps) {
                             await write.table.put(write.key, cloneRecord(write.next));
                         deps.inputTransition?.checkActivation?.(session, record);
                     }
-                    const failedWrite = writes.find((write) => !verifyWrite(write));
+                    const failedWrite = writes.find((write, index) => recordSha256(write.table.get(write.key)) !== transaction.writes[index].nextSha256);
                     if (failedWrite)
                         throw new Error(`写后校验失败：${failedWrite.tableName}:${failedWrite.key}`);
                     assertImportWorkflow(session, record, exec);
@@ -1849,8 +1864,8 @@ export function registerRoleplayImports(deps) {
                         activatedAt,
                         activation: {
                             transactionId,
-                            writeDigests: writes.map((write) => ({
-                                tableName: write.tableName, key: write.key, sha256: recordSha256(write.next)
+                            writeDigests: transaction.writes.map((write) => ({
+                                tableName: write.tableName, key: write.key, sha256: write.nextSha256
                             })),
                             summary: activationSummary,
                         },
@@ -1859,26 +1874,18 @@ export function registerRoleplayImports(deps) {
                     if (recordSha256(T.branch.get(key)) !== recordSha256(activeRecord)) {
                         throw new Error('active import record 写后校验失败');
                     }
-                    let resource = null;
                     assertImportWorkflow(session, activeRecord, exec);
-                    try {
-                        resource = await archiveImported(session, activeRecord);
-                    }
-                    catch {
-                    }
+                    // A missing archive must not roll back active settings. Workflow jobs
+                    // persist the failure, and direct callers need the same distinction.
+                    const resource = await archiveImported(session, activeRecord).catch(() => null);
+                    const resourceId = resource?.resourceId ?? resource?.id ?? null;
                     assertImportWorkflow(session, activeRecord, exec);
-                    await completeCardWorkflow(session, activeRecord, {
-                        importId: activeRecord.importId, resourceId: resource?.resourceId ?? resource?.id ?? null
-                    });
+                    await completeCardWorkflow(session, activeRecord, { importId: activeRecord.importId, resourceId });
                     const permission = await commitInputActivation(session, activeRecord, activePointer, transaction);
-                    if (permission)
-                        return { ...importSummary(activeRecord, undefined, structuredDecoded), ...activationSummary,
-                            resourceId: resource?.resourceId ?? resource?.id ?? null, ...permission };
                     return {
-                        ok: true,
                         ...importSummary(activeRecord, undefined, structuredDecoded),
-                        ...activationSummary,
-                        resourceId: resource?.resourceId ?? resource?.id ?? null
+                        ...activationSummary, ...archiveReceipt(resourceId),
+                        ...(permission ?? { ok: true })
                     };
                 }
                 catch (error) {
@@ -1956,21 +1963,23 @@ export function registerRoleplayImports(deps) {
             import_id: importId, expected_sha256: expectedSha256,
         });
         const live = T.branch.get(cardWorkflowKey(job.id));
-        if (live?.status === 'completed') {
-            const active = T.branch.get(importRecordKey(session.id, importId));
-            await commitInputActivation(session, active, T.branch.get(importActiveKey(session.id)));
+        if (live?.status === 'completed' || finalized.archiveWarning) {
+            // Finalize already committed the activation even when the archive is
+            // pending. Recover an uncertain ACK without re-entering a terminal job.
+            if (finalized.inputPermissionUnknown === true) {
+                const active = T.branch.get(importRecordKey(session.id, importId));
+                await commitInputActivation(session, active, T.branch.get(importActiveKey(session.id)));
+            }
             return { importId, resourceId: finalized.resourceId };
         }
         const active = T.branch.get(importRecordKey(session.id, importId));
         if (!active || active.status !== 'active')
             throw new Error('程序导入未取得可恢复的 active 记录');
         assertCardWorkflow(session, active);
-        const resource = await archiveImported(session, active);
-        const resourceId = resource?.resourceId ?? resource?.id;
+        const resource = await archiveImported(session, active).catch(() => null);
+        const resourceId = resource?.resourceId ?? resource?.id ?? null;
         await completeCardWorkflow(session, active, { importId, resourceId });
         await commitInputActivation(session, active, T.branch.get(importActiveKey(session.id)));
-        if (!resourceId)
-            throw new Error('设定已保存，资源入库待重试');
         return { importId, resourceId };
     };
     return {

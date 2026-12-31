@@ -15,18 +15,11 @@ export const inject = ['subagents'];
 export const Config = z.object({
     providerName: z.string().default('spawn'),
 });
-/**
- * The spawn provider. Supports every start-time capability: `depthLimit` (it
- * constructs the child, so it can enforce a recursion cap), `outputSchema`
- * (the scoped structured runtime), `agentOptions` (merged over the parent
- * route), and `toolFilter`/`persona` (scoped `restrict()` and a scoped
- * shadowing persona section, applied in the child's creation window).
- */
+/** Standard spawn with an owned, isolated one-shot path for Tavern tasks. */
 class SpawnInProcessProvider {
     name;
     capabilities = {
         agentOptions: true,
-        outputSchema: true,
         depthLimit: true,
         agentPreset: true,
         toolFilter: true,
@@ -37,19 +30,12 @@ class SpawnInProcessProvider {
     };
     // Context contract: a spawned child starts fresh — it never sees the parent conversation.
     inheritsParentContext = false;
+    continuable = true;
     constructor(name) {
         this.name = name;
     }
     startOwned(request) {
-        // Fresh child: no seed. The shared driver mints ids, stamps cwd/lineage/
-        // depth, drives the one-shot (including the structured capture when the
-        // request carries an outputSchema), and maps the result.
         return startInProcessRun(request, { rubyOwner: request.rubyOwner });
-    }
-    prepareContinuable() {
-        // A spawned child starts fresh, so it contributes no seed; the continuation
-        // manager owns every later operation on it.
-        return Promise.resolve({});
     }
 }
 export function apply(ctx, config) {

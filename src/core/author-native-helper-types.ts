@@ -4,7 +4,7 @@ import type {MvuJsonObject,MvuJsonValue} from './tavern-mvu-initvar.js'
 import type {MvuMessageTargetV1,MvuPlayerEditExpected} from './roleplay-mvu-player-types.js'
 import type {MvuScopeReadFrameV1} from './tavern-mvu-scope-read-types.js'
 import type {PromptCapturedMessageV1} from './tavern-author-prompt-types.mjs'
-import type {AuthorNamedWorldbookDataV3} from './roleplay-author-worldbook-data.js'
+import type {AuthorNamedWorldbookViewV3} from './roleplay-author-worldbook-data.js'
 import type {NativePersonaDataV1,NativeBrowserCharacterV1} from './roleplay-native-persona-types.js'
 import type {CanonicalAuthorChatStateV1} from './roleplay-author-chat-state.js'
 import type {AuthorNativeMvuHookRequest,AuthorNativeMvuHookResult} from './author-native-mvu-hook-types.js'
@@ -65,7 +65,9 @@ export interface AuthorNativeChatMessageSnapshotV1 {
 export type AuthorNativeNumericalSnapshotV1=
   |{readonly kind:'ready'|'schema-ready';readonly values:MvuJsonObject;
     readonly expected:MvuPlayerEditExpected;readonly canEdit:boolean;readonly editBlockCode?:string;
-    readonly currentMessageCarrier?:MvuMessageTargetV1}
+    readonly currentMessageCarrier?:MvuMessageTargetV1
+    /** A retained read is never an address for a numerical write. */
+    readonly retainedStory?:MvuMessageTargetV1}
   |{readonly kind:'blocked'|'unknown';readonly code:string;readonly canEdit:false}
 /** Actual Core capture DATA shared by helpers and the independent Reader. */
 export type AuthorNativeTavernRegexV1=Readonly<Record<string,MvuJsonValue>>
@@ -79,6 +81,8 @@ export interface AuthorNativeCurrentTavernRegexesV1 {
 }
 export interface AuthorNativeSnapshotDataV1 {
   readonly context?:Readonly<Record<string,unknown>>
+  /** Browser hint supplied by the active native template runtime owner. */
+  readonly templateEjs?:true
   readonly formatter?:{
     readonly macros:import('./tavern-prompt-transform-types.mjs').TavernPromptMacroSnapshotV1
     readonly rules:readonly import('./tavern-prompt-transform-types.mjs').TavernPromptRegexRuleV1[]
@@ -104,7 +108,7 @@ export interface AuthorNativeSnapshotDataV1 {
   readonly messages:readonly PromptCapturedMessageV1[]
   readonly numerical:AuthorNativeNumericalSnapshotV1
   readonly persona:{readonly name:string;readonly gender?:string;readonly avatar:string|null}
-  readonly worldbook?:AuthorNamedWorldbookDataV3
+  readonly worldbook?:AuthorNamedWorldbookViewV3
   readonly personas?:NativePersonaDataV1
   readonly character?:NativeBrowserCharacterV1
   readonly ordinaryChat:ReturnType<CanonicalAuthorChatStateV1['captureNamespaceV3']>
@@ -113,8 +117,9 @@ export interface AuthorNativeSnapshotDataV1 {
 }
 export interface AuthorNativeScriptButtonsSnapshotV1 {
   readonly sourceSha256:string
+  readonly identitySha256?:string
   readonly revision:number
-  readonly scripts:readonly {readonly scriptId:string;readonly enabled:boolean;
+  readonly scripts:readonly {readonly scriptId:string;readonly identity?:string;readonly enabled:boolean;readonly info?:string;
     readonly buttons:readonly {readonly name:string;readonly visible:boolean}[]}[]
 }
 export interface AuthorNativeScriptButtonsRequestV1 {
@@ -123,8 +128,15 @@ export interface AuthorNativeScriptButtonsRequestV1 {
   readonly expectedSourceSha256:string
   readonly expectedRevision:number
   readonly previousOperationId?:string
+  readonly basis?:{readonly identitySha256:string;
+    readonly buttons:readonly {readonly name:string;readonly visible:boolean}[]}
   readonly buttons:readonly {readonly name:string;readonly visible:boolean}[]
 }
+export interface AuthorNativeScriptInfoRequestV1 extends Omit<AuthorNativeScriptButtonsRequestV1,'buttons'|'basis'> {
+  readonly info:string
+  readonly basis?:{readonly identitySha256:string;readonly info:string}
+}
+export type AuthorNativeScriptPresentationRequestV1=AuthorNativeScriptButtonsRequestV1|AuthorNativeScriptInfoRequestV1
 export interface AuthorNativeComposerAccessV1 {
   read():string
   replace(text:string,expectedText:string):void
@@ -170,7 +182,7 @@ export interface AuthorNativeHelperReplyV1 {
 }
 export interface AuthorNativeHelperHostV1 {
   request(binding:AuthorNativeHelperRealmBindingV1,request:AuthorNativeHelperRequestV1,
-    signal:AbortSignal,sourceWriteStarted?:()=>void):Promise<AuthorNativeHelperReplyV1>
+    signal:AbortSignal,sourceWorkStarted?:(context?:'read'|'edit')=>void):Promise<AuthorNativeHelperReplyV1>
 }
 export interface AuthorNativeHelperFrameOptionsV1 {
   readonly attachment?:AuthorNativeBindingV1
@@ -184,6 +196,7 @@ export interface AuthorNativeHelperFrameOptionsV1 {
   current():boolean
   failed?(code:string):void
 }
+export type AuthorNativeEventRealm='helper'|'reader'
 /** Ephemeral delivery for the currently attached native realms. */
 export interface AuthorNativeSessionEventRoute {
   register(deliver:(event:string,args:readonly unknown[],requested?:boolean,operationId?:string)=>Promise<readonly unknown[]|void>,current:()=>boolean,
@@ -195,12 +208,13 @@ export interface AuthorNativeSessionEventRoute {
         graph:import('./author-native-mvu-hook-graph.js').AuthorNativeMvuHookGraphV1)
         :Promise<import('./author-native-mvu-hook-graph.js').AuthorNativeMvuHookGraphV1>;
       captureLibraryReads():Promise<readonly AuthorNativeLibraryReadV1[]>;
-      retireFilters(generationId:string,ids:readonly string[]):void;cancel(operationId:string):void}):{
+      retireFilters(generationId:string,ids:readonly string[]):void;cancel(operationId:string):void},
+    realm?:AuthorNativeEventRealm):{
     emit(event:string,args:readonly unknown[],excludeSelf?:boolean):Promise<void>
     transform(event:string,args:readonly unknown[],operationId?:string):Promise<readonly unknown[]>
     dispose():void
   }
-  emit(event:string,args:readonly unknown[]):Promise<void>
+  emit(event:string,args:readonly unknown[],audience?:AuthorNativeEventRealm):Promise<void>
   transform(event:string,args:readonly unknown[],operationId?:string):Promise<readonly unknown[]>
   captureMvuTrialHooks():Promise<import('../ui/author-native-mvu-trial.js').AuthorNativeMvuTrialHooksV1>
   invokeGenerationFilter(descriptor:AuthorNativeGenerationFilterV1,operationId:string,consumer:'scan'|'chat'):Promise<boolean>
@@ -227,7 +241,8 @@ export interface AuthorNativeHelperFrameControllerV1 {
   readonly hardTermination:'unavailable'
   updateSnapshot(snapshot:AuthorNativeHelperSnapshotV1,readScope:string):void
   dispatchEvent(event:string,args:readonly unknown[],resource?:string,callbackId?:string):void
-  waitForAdmittedSourceWrites():Promise<void>
+  /** True if this port observed work in the requested phase. */
+  waitForAdmittedSourceWrites(phase?:'opening-context'):Promise<boolean>
   generationCallbacks():Promise<readonly AuthorNativeHelperGenerationCallbackV1[]>
   invokeGeneration(invocation:AuthorNativeHelperGenerationInvocationV1,
     signal:AbortSignal):Promise<AuthorNativeHelperGenerationResultV1>

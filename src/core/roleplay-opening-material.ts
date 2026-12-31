@@ -10,10 +10,12 @@ import type {NativeOpeningIdentityV1,NativeOpeningOwnerIdentityV1,NativeOpeningM
 import type {Session} from 'dsh-nexttavern-native-session'
 import {recordSha256,keyOf,sha256} from './roleplay-data.js'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
-import {ROLEPLAY_INPUT_MATERIAL_LIMITS_V1,createRoleplayMaterialPreparationJournalV1,
+import {createRoleplayMaterialPreparationJournalV1,
   roleplayMaterialPreparationJournalOwnerV1} from './roleplay-input-material.js'
 import type {RoleplayInputMaterialBuildV1,RoleplayInputMaterialBuildResultV1,
   RoleplayMaterialPreparationJournalRecordV1} from './roleplay-input-material.js'
+
+const OPENING_MATERIAL_PREPARATION_DEADLINE_MS=15_000
 
 export interface RoleplayOpeningMaterialDataRefV1 {readonly key:string;readonly sha256:string}
 export interface RoleplayOpeningMaterialScopeV1 {
@@ -263,7 +265,7 @@ export function createRoleplayOpeningMaterialOwnerV1(deps:RoleplayOpeningMateria
       clearReady()
       const keys=roleplayOpeningMaterialKeysV1(String(session.id),seedRef,input.turn,input.step),
         step:ActiveStepV1={key:keys.snapshot,initial:input},controller=new AbortController(),
-        deadlineAt=performance.now()+ROLEPLAY_INPUT_MATERIAL_LIMITS_V1.deadlineMs
+        deadlineAt=performance.now()+OPENING_MATERIAL_PREPARATION_DEADLINE_MS
       active=step;controllers.add(controller)
       let preparing=true
       const signal=AbortSignal.any([input.signal,disposal.signal,controller.signal]),

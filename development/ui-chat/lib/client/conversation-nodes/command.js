@@ -62,17 +62,10 @@ function compactSource(event) {
  * @returns final compaction summary Node data.
  */
 function compactSummary(match, checkpoint) {
-    let summary = null;
     let shadowedItemCount = null;
     let shadowedTokenCount = null;
     if (match?.event.type === 'compaction/summary') {
         const data = match.event.data;
-        if (Array.isArray(data.summary)) {
-            const text = data.summary
-                .map(block => block.type === 'text' ? block.text : '')
-                .join('');
-            summary = text.trim() === '' ? null : text;
-        }
         shadowedItemCount = Array.isArray(data.shadowedSeqs)
             && data.shadowedSeqs.every(seq => Number.isSafeInteger(seq) && seq >= 0)
             ? data.shadowedSeqs.length
@@ -86,7 +79,6 @@ function compactSummary(match, checkpoint) {
         kind: 'compaction',
         seq: checkpoint.event.seq,
         time: checkpoint.event.time,
-        summary,
         summaryEventSeq: match?.event.seq ?? null,
         shadowedItemCount,
         shadowedTokenCount,

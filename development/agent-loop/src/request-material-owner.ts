@@ -5,6 +5,7 @@ import {types as utilTypes} from 'node:util'
 import {deepFreeze} from '@deepseek-ai/dsh-util-values'
 import type {Message, PreparedLlmCall,AssistantMessage} from 'dsh-nexttavern-native-llm'
 import type {PromptAssembly} from '@deepseek-ai/dsh-system-prompt'
+export type NativeMaterialAssembly=Omit<PromptAssembly,'systemUpdates'>
 import type {SessionRequestPreview} from 'dsh-nexttavern-native-session'
 import type {NativeOpeningIdentityV1,NativeOpeningEventRefV1,NativeGeneratedOpeningReceiptV1,SessionEvent}
   from 'dsh-nexttavern-native-session'
@@ -84,7 +85,7 @@ export interface NativeRequestMaterialInputV1 {
   readonly preparedRoute:{readonly configSha256:string;
     readonly requestMaterialText?:PreparedLlmCall['requestMaterialText'];
     readonly systemPromptUpdate?:PreparedLlmCall['systemPromptUpdate'];readonly toolUpdate?:PreparedLlmCall['toolUpdate']}
-  readonly finalAssembly:Readonly<PromptAssembly>
+  readonly finalAssembly:Readonly<NativeMaterialAssembly>
   readonly assemblySha256:string
   readonly selected:NativeMaterialSelectedBaseV1
   readonly selectedCaptureV2?:NativeMaterialSelectedCaptureV2
@@ -95,7 +96,7 @@ export interface NativeRequestMaterialInputV1 {
 export interface NativeMaterialCandidateBasisV1 {
   readonly selected:NativeMaterialSelectedBaseV1
   readonly selectedCaptureV2?:NativeMaterialSelectedCaptureV2
-  readonly finalAssembly:Readonly<PromptAssembly>
+  readonly finalAssembly:Readonly<NativeMaterialAssembly>
   readonly assemblySha256:string
   readonly preparedRoute:NativeRequestMaterialInputV1['preparedRoute']
 }
@@ -143,6 +144,10 @@ export interface NativeMaterialTextDraftV1 {
   }>
 }
 export type NativeRequestMaterialPrepareInputV1=Omit<NativeRequestMaterialInputV1,'preparedRoute'|'firstAttempt'>&{
+  /** Live binding for conditional prompt material. No connection configuration
+   * or prepared handle crosses the material-owner boundary. */
+  readonly boundModel?:{readonly provider:string;readonly model:string;readonly systemAtDepth?:boolean;
+    readonly namedToolChoice?:true}
   /** Hot, call-local planning only. Native captures the selected basis before
    * invoking the builder; this function grants no dispatch permission. */
   readonly candidate?:{
@@ -166,7 +171,7 @@ export interface NativeOwnedMaterialAnchorV1 {
   readonly schemaVersion:1
   readonly encoding:'native-selected-message-anchor-v1'
   readonly side:'before'|'after'
-  readonly target:{readonly id:string;readonly role:'user';readonly messageSha256:string}
+  readonly target:{readonly id:string;readonly role:'user'|'assistant';readonly messageSha256:string}
 }
 export type NativeOwnedMaterialAnchoredInsertionV1=Omit<NativeMaterialInsertionV1,'requestedDepth'>
   &{readonly anchor:NativeOwnedMaterialAnchorV1}
@@ -186,6 +191,9 @@ export interface NativeRequestMaterialTransformV1 {
    * its bound Core plan retains these original explanatory anchor records. */
   readonly anchoredInsertions?:readonly NativeOwnedMaterialAnchoredInsertionV1[]
   readonly messageProjection?:NativeMessageProjectionV1
+  /** One named choice on the first dispatch of a newly claimed continuation.
+   * This is independent of Story response transforms and does not grant tools. */
+  readonly requestTool?:string
   readonly story?:NativeStoryRequestPolicyV1
   readonly finalTextProjection?:NativeMaterialFinalTextProjectionV1
 }
@@ -236,6 +244,7 @@ export type NativeOpeningMaterialInputV1=Omit<NativeRequestMaterialInputV1,'admi
 }
 export type NativeOpeningMaterialPrepareInputV1=Omit<NativeOpeningMaterialInputV1,
   'preparedRoute'|'firstAttempt'|'attempt'>&{
+    readonly boundModel?:NativeRequestMaterialPrepareInputV1['boundModel']
     /** This no-player preview cannot replace pending input or borrow a player
      * admission. Native supplies only the actual opening selection. */
     readonly candidate?:{
@@ -411,11 +420,13 @@ function nativeMaterialTransformData(value:unknown,draft:boolean) {
   const hasAnchors=Object.hasOwn(value,'anchoredInsertions')
   const version=Object.getOwnPropertyDescriptor(value,'schemaVersion')?.value
   const hasProjection=Object.hasOwn(value,'messageProjection'),hasStory=Object.hasOwn(value,'story'),
+    hasRequestTool=Object.hasOwn(value,'requestTool'),
     hasFinalText=Object.hasOwn(value,'finalTextProjection')
   const row=object(value,[...draft?[]:['kind','snapshot','plan','captureSha256'],'schemaVersion','encoding',
     'expectedAssemblySha256','expectedSelectedBaseSha256','requiredSections','sections','insertions',
     ...hasAnchors?['anchoredInsertions']:[],...version===2?['messageTextProjections']:[],
-    ...hasProjection?['messageProjection']:[],...hasStory?['story']:[],...hasFinalText?['finalTextProjection']:[]])
+    ...hasProjection?['messageProjection']:[],...hasRequestTool?['requestTool']:[],
+    ...hasStory?['story']:[],...hasFinalText?['finalTextProjection']:[]])
   if(!(version===1&&row['encoding']==='native-request-material-owner-transform-v1'
     ||version===2&&row['encoding']==='native-request-material-owner-transform-v2'))return fail()
   const requiredSections=array(row['requiredSections'],NATIVE_REQUEST_OWNER_BOUNDS.sections).map(item=>{
@@ -430,16 +441,19 @@ function nativeMaterialTransformData(value:unknown,draft:boolean) {
     return {name:identity(section['name']),expectedSectionSha256:sha(section['expectedSectionSha256']),
       replacementText,interpolate:false as const}})
   let renderedBytes=0
+  // A preset can place an entire world-info slot after a non-system message.
+  // Keep its role, order and text intact under the existing shared byte budget.
+  function insertionText(value:unknown):string {
+    if(typeof value!=='string'||!value.trim()||!value.isWellFormed())return fail()
+    renderedBytes+=Buffer.byteLength(value,'utf8')
+    if(renderedBytes>NATIVE_REQUEST_OWNER_BOUNDS.renderedBytes)return fail()
+    return value
+  }
   const insertions=array(row['insertions'],NATIVE_REQUEST_OWNER_BOUNDS.insertions).map((item):NativeMaterialInsertionV1=>{
     const insertion=object(item,['contributionRef','sourceSha256','renderedText','renderedSha256',
       'requestedRole','requestedDepth','stableOrder']),role=insertion['requestedRole']
     if(role!=='system'&&role!=='user'&&role!=='assistant')return fail()
-    const renderedText=text(insertion['renderedText'],NATIVE_REQUEST_OWNER_BOUNDS.textChars)
-    // SDK serializers may drop blank assistant text or replace lone UTF-16
-    // surrogates. Refuse before Native commits rather than changing author text.
-    if(!renderedText.trim()||!renderedText.isWellFormed())return fail()
-    renderedBytes+=Buffer.byteLength(renderedText,'utf8')
-    if(renderedBytes>NATIVE_REQUEST_OWNER_BOUNDS.renderedBytes)return fail()
+    const renderedText=insertionText(insertion['renderedText'])
     return {contributionRef:identity(insertion['contributionRef']),sourceSha256:sha(insertion['sourceSha256']),
       renderedText,renderedSha256:sha(insertion['renderedSha256']),requestedRole:role,
       requestedDepth:count(insertion['requestedDepth']),stableOrder:count(insertion['stableOrder'],Number.MAX_SAFE_INTEGER)}})
@@ -448,20 +462,17 @@ function nativeMaterialTransformData(value:unknown,draft:boolean) {
       const insertion=object(item,['contributionRef','sourceSha256','renderedText','renderedSha256',
         'requestedRole','stableOrder','anchor']),role=insertion['requestedRole']
       if(role!=='system'&&role!=='user'&&role!=='assistant')return fail()
-      const renderedText=text(insertion['renderedText'],NATIVE_REQUEST_OWNER_BOUNDS.textChars)
-      if(!renderedText.trim()||!renderedText.isWellFormed())return fail()
-      renderedBytes+=Buffer.byteLength(renderedText,'utf8')
-      if(renderedBytes>NATIVE_REQUEST_OWNER_BOUNDS.renderedBytes)return fail()
+      const renderedText=insertionText(insertion['renderedText'])
       const anchor=object(insertion['anchor'],['schemaVersion','encoding','side','target'])
       if(anchor['schemaVersion']!==1||anchor['encoding']!=='native-selected-message-anchor-v1'
         ||anchor['side']!=='before'&&anchor['side']!=='after')return fail()
       const target=object(anchor['target'],['id','role','messageSha256'])
-      if(target['role']!=='user')return fail()
+      if(target['role']!=='user'&&target['role']!=='assistant')return fail()
       return {contributionRef:identity(insertion['contributionRef']),sourceSha256:sha(insertion['sourceSha256']),
         renderedText,renderedSha256:sha(insertion['renderedSha256']),requestedRole:role,
         stableOrder:count(insertion['stableOrder'],Number.MAX_SAFE_INTEGER),
         anchor:{schemaVersion:1,encoding:'native-selected-message-anchor-v1',side:anchor['side'],
-          target:{id:identity(target['id']),role:'user',messageSha256:sha(target['messageSha256'])}}}
+          target:{id:identity(target['id']),role:target['role'],messageSha256:sha(target['messageSha256'])}}}
     }):undefined
   if(insertions.length+(anchoredInsertions?.length??0)>NATIVE_REQUEST_OWNER_BOUNDS.insertions)return fail()
   if(new Set(requiredSections.map(item=>item.name)).size!==requiredSections.length
@@ -488,6 +499,7 @@ function nativeMaterialTransformData(value:unknown,draft:boolean) {
     expectedAssemblySha256:sha(row['expectedAssemblySha256']),expectedSelectedBaseSha256:sha(row['expectedSelectedBaseSha256']),
     requiredSections,sections,insertions,...anchoredInsertions?{anchoredInsertions}:{},
     ...hasProjection?{messageProjection:messageProjection(row['messageProjection'])}:{},
+    ...hasRequestTool?{requestTool:identity(row['requestTool'])}:{},
     ...hasStory?{story:storyPolicy(row['story'])}:{},
     ...hasFinalText?{finalTextProjection:finalTextProjection(row['finalTextProjection'])}:{}}
   return messageTextProjections?deepFreeze({...common,schemaVersion:2,encoding:'native-request-material-owner-transform-v2',messageTextProjections}):
@@ -541,7 +553,8 @@ function storyHooks(value:unknown):NativeStoryMaterialHooks {
     Object.freeze({...shared,schemaVersion:1})
 }
 function storyPolicy(value:unknown):NativeStoryRequestPolicyV1 {
-  const fields=['sampling','response'].filter(field=>value!==null&&typeof value==='object'&&!utilTypes.isProxy(value)&&Object.hasOwn(value,field))
+  const fields=['sampling','samplingSource','modelPolicy','response'].filter(field=>value!==null&&typeof value==='object'
+    &&!utilTypes.isProxy(value)&&Object.hasOwn(value,field))
   const row=object(value,['schemaVersion',...fields])
   if(row['schemaVersion']!==1)return fail()
   let sampling:NativeStoryRequestPolicyV1['sampling']
@@ -564,7 +577,20 @@ function storyPolicy(value:unknown):NativeStoryRequestPolicyV1 {
       ||selection!==undefined&&selection!=='transport'&&selection!=='longest')return fail()
     response={transport,...selection===undefined?{}:{selection}}
   }
-  return {schemaVersion:1,...sampling?{sampling}:{},...response?{response}:{}}
+  const samplingSource=row['samplingSource']
+  if(samplingSource!==undefined&&samplingSource!=='community-preset')return fail()
+  let modelPolicy:NativeStoryRequestPolicyV1['modelPolicy']
+  if(row['modelPolicy']!==undefined){
+    const raw=row['modelPolicy'],keys=['maxContext','reasoningEffort'].filter(key=>raw!==null&&typeof raw==='object'
+      &&!utilTypes.isProxy(raw)&&Object.hasOwn(raw,key)),data=object(raw,keys)
+    const maxContext=data['maxContext'],reasoningEffort=data['reasoningEffort']
+    if(samplingSource!=='community-preset'
+      ||maxContext!==undefined&&(typeof maxContext!=='number'||!Number.isSafeInteger(maxContext)||maxContext<1)
+      ||reasoningEffort!==undefined&&typeof reasoningEffort!=='string')return fail()
+    modelPolicy={...maxContext===undefined?{}:{maxContext},...reasoningEffort===undefined?{}:{reasoningEffort}}
+  }
+  return {schemaVersion:1,...sampling?{sampling}:{},...samplingSource?{samplingSource}:{},
+    ...modelPolicy?{modelPolicy}:{},...response?{response}:{}}
 }
 
 /** Internal, data-only resolver called once on the actual Session preview.
@@ -601,19 +627,28 @@ export function resolveNativeOwnedMaterialAnchorsV1(plan:NativeRequestMaterialTr
   return {insertions,resolutions}
 }
 
-const assemblyFacts=new WeakMap<PromptAssembly,{
+const assemblyFacts=new WeakMap<NativeMaterialAssembly,{
   sha256:string
-  sections:Map<string,PromptAssembly['sections'][number][]>
-  sectionSha256:WeakMap<PromptAssembly['sections'][number],string>
+  sections:Map<string,NativeMaterialAssembly['sections'][number][]>
+  sectionSha256:WeakMap<NativeMaterialAssembly['sections'][number],string>
 }>()
+
+/** Live Session callbacks belong to the step, never to a material preimage. */
+function materialAssemblyData({systemUpdates: _updates,...data}:PromptAssembly):NativeMaterialAssembly {
+  return data
+}
+
+export function nativeMaterialAssemblySha256(source:PromptAssembly):string {
+  return nativeInputSha256(materialAssemblyData(source))
+}
 
 /** Native captures the mutable assembled input once for one planning attempt.
  * Only this private producer association can reuse its immutable preimages. */
 export function captureNativeMaterialAssemblyV1(source:PromptAssembly):{
-  readonly assembly:PromptAssembly;readonly sha256:string
+  readonly assembly:NativeMaterialAssembly;readonly sha256:string
 } {
-  const assembly=deepFreeze(structuredClone(source)),sha256=nativeInputSha256(assembly)
-  const sections=new Map<string,PromptAssembly['sections'][number][]>()
+  const assembly=deepFreeze(structuredClone(materialAssemblyData(source))),sha256=nativeInputSha256(assembly)
+  const sections=new Map<string,NativeMaterialAssembly['sections'][number][]>()
   for(const section of assembly.sections){
     const matches=sections.get(section.name)
     if(matches)matches.push(section)
@@ -625,8 +660,8 @@ export function captureNativeMaterialAssemblyV1(source:PromptAssembly):{
 
 /** Replacing a whole surviving owned section preserves its full preimage;
  * prose substrings and marker text cannot grant a lost slot permission. */
-export function applyNativeOwnedSectionsV1(assembly:PromptAssembly,decision:NativeRequestMaterialTransform|NativeMaterialTextDraftStructureV1,
-  sectionNames:readonly string[]):PromptAssembly {
+export function applyNativeOwnedSectionsV1(assembly:NativeMaterialAssembly,decision:NativeRequestMaterialTransform|NativeMaterialTextDraftStructureV1,
+  sectionNames:readonly string[]):NativeMaterialAssembly {
   const facts=assemblyFacts.get(assembly)
   if((facts?.sha256??nativeInputSha256(assembly))!==decision.expectedAssemblySha256)throw Error('REQUEST_MATERIAL_ASSEMBLY_CHANGED')
   const required=new Map(decision.requiredSections.map(item=>[item.name,item.sha256]))

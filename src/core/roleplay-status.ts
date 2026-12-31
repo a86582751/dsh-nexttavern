@@ -6,20 +6,20 @@ textAlias,
     normalizeStatusRecord,
     normalizeDecisionRecord,
 } from './roleplay-status-presentation.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID, type Hash } from 'node:crypto';
 import { maintenancePrompt } from './tavern-task-context.js';
-import { keyOf, sha256, recordSha256, textOf, provenanceSeq, estimateTokens } from './roleplay-data.js';
+import { keyOf, sha256, recordSha256, stableJson, textOf, provenanceSeq, estimateTokens } from './roleplay-data.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 import { eventsOf, surfaceEntries, canonicalAssistantForTurn } from './roleplay-context.js';
-import { importedStoryProjection } from '../memory/memory-provenance.js';
+import { taskStoryOrigin } from './tavern-task-context.js';
 import { fenceCardContent } from './tavern-card.js';
-import { TaskValidationError, isInlinePending } from './tavern-tasks.js';
+import { StoppedStatusTask, TaskValidationError, isInlinePending } from './tavern-tasks.js';
 import { isTaskRequestRejection, taskFailureDetails } from './tavern-task-support.js';
 import { importActiveKey } from './roleplay-import.js';
 import {createRoleplayStatusControlFactsV1} from './roleplay-status-control-facts.js';
 import type {
 StatusDependencies,
     StatusSession,
-    StatusPanel,
     StatusRecord,
     StatusSource,
     StatusEvent,
@@ -27,7 +27,6 @@ StatusDependencies,
     StatusTable,
     FixedStatusContext,
     StatusInputBasis,
-    PriorStatusSource,
     StoryEvidence,
     StatusRunOptions,
 } from './roleplay-status-types.js';
@@ -118,13 +117,11 @@ export function createRoleplayStatus(deps: StatusDependencies) {
             && item.seq < event.seq);
         if (!start)
             return null;
-        const opening = importedStoryProjection(eventsOf(session), [...(session.surface?.nodes ?? [])]);
-        const boundary = opening.prose.has(event.seq) ? opening.boundaries.findLast(item => item.turn === Number(event.data!.turn)
-            && item.storyPhaseSeq < event.seq) : undefined;
+        const {openingSeq} = taskStoryOrigin(session, event);
         // An imported opening has a program activation anchor, not a fictional
         // player action manufactured from the earlier authoring questionnaire.
-        const user = boundary ? {
-            seq: boundary.storyPhaseSeq, text: ''
+        const user = openingSeq !== undefined ? {
+            seq: openingSeq, text: ''
         } : surfaceEntries(session).filter(entry => entry.kind === 'user' && entry.seq > start.seq && entry.seq < event.seq).at(-1);
         if (!user)
             return null;
@@ -194,7 +191,7 @@ export function createRoleplayStatus(deps: StatusDependencies) {
         const projected=deps.fixedAuthorContext?.(session);
         if(projected)return projected;
         const prefix = `${session.id}__`;
-        const entries = (table: StatusTable) => [...table.entries()].filter(([key, value]) => key.startsWith(prefix) && value)
+        const entries = (table: StatusTable) => [...recordsAtPrefix(table,prefix)].filter(([,value]) => value)
             .sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => ({
             key, record: cloneBranchRecord(value)
         }));
@@ -239,6 +236,39 @@ export function createRoleplayStatus(deps: StatusDependencies) {
 
         coreRules: fixed.rules?.core ?? null,
     });
+    // Logical Story can expand compacted history or replace an earlier row.
+    // The native log's append cursor alone cannot certify this projection.
+    type Evidence = {seq:number;role:string|undefined;text:string};
+    type StatusHistory = {rows:Evidence[];digest:Hash;assistantHashes:string[]};
+    const histories = new WeakMap<StatusSession,StatusHistory>();
+    function selectedPrefix(session:StatusSession, history:readonly StoryEvidence[], end:number) {
+        let prefix = histories.get(session);
+        // A slow earlier turn may finish after a newer one. Check only the
+        // requested prefix without discarding the longer selection on a hit.
+        for (let i = 0; prefix && i <= end && i < prefix.rows.length; i++) {
+            const row = prefix.rows[i]!, current = history[i]!;
+            if (row.seq !== current.seq || row.role !== (current.role ?? current.kind) || row.text !== current.text) {
+                prefix = undefined;
+                break;
+            }
+        }
+        if (!prefix) {
+            prefix = {rows:[], digest:createHash('sha256').update('['), assistantHashes:[]};
+            histories.set(session,prefix);
+        }
+        // Match recordSha256(rows) exactly. Only the selected suffix needs
+        // encoding. An interrupted publication can use any prior assistant.
+        const {rows,digest,assistantHashes} = prefix;
+        for (let i = rows.length; i <= end; i++) {
+            const entry = history[i]!;
+            const row = Object.freeze({seq:entry.seq, role:entry.role ?? entry.kind, text:entry.text});
+            if (i) digest.update(',');
+            digest.update(stableJson(row)!);
+            rows.push(row);
+            if (row.role === 'assistant') assistantHashes[i] = digest.copy().update(']').digest('hex');
+        }
+        return prefix;
+    }
     const statusStoryContext = (session: StatusSession,
          event: StatusEvent,
          specHash: string,
@@ -247,15 +277,13 @@ export function createRoleplayStatus(deps: StatusDependencies) {
         const compaction = ctx.get('compaction') as {
             storyEvidence?(session: StatusSession): StoryEvidence[];
         } | undefined;
-        const history = (compaction?.storyEvidence?.(session) ?? surfaceEntries(session))
-            .map((entry: StoryEvidence) => ({
-            seq: entry.seq, role: entry.role ?? entry.kind, text: entry.text
-        }));
-        const end = history.findIndex(entry => entry.seq === event.seq && entry.role === 'assistant');
+        const history:readonly StoryEvidence[] = compaction?.storyEvidence?.(session) ?? surfaceEntries(session);
+        const end = history.findIndex(entry => entry.seq === event.seq && (entry.role ?? entry.kind) === 'assistant');
         if (end < 0)
             throw new Error('当前状态缺少已选分支剧情来源，不能按初始模板重置');
-        const selected = history.slice(0, end + 1);
-        const selectedHistoryHash = recordSha256(selected);
+        const {rows,assistantHashes} = selectedPrefix(session, history, end);
+        const selected = rows.length === end + 1 ? rows : rows.slice(0, end + 1);
+        const selectedHistoryHash = assistantHashes[end]!;
         if (inputBasis?.selectedHistoryHash === selectedHistoryHash) {
             const priorIndex = inputBasis.previousStatusSource
                 ? selected.findIndex(entry => entry.seq === inputBasis.previousStatusSource!.assistantSeq && entry.role === 'assistant') : -1;
@@ -265,78 +293,62 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                     selectedStorySinceStatus: selected.slice(priorIndex + 1),
                 };
         }
-        let prior: StatusPanel | null = null, priorSource: PriorStatusSource | null = null, priorIndex = -1;
-        const assistantIndexBySeq = new Map<number, number>();
-        for (const [index, entry] of selected.entries()) {
-            if (entry.role === 'assistant' && !assistantIndexBySeq.has(entry.seq))
-                assistantIndexBySeq.set(entry.seq, index);
-        }
-        let eventBySeq: Map<number, StatusEvent> | undefined;
-        for (const [key, stored] of T.status.entries()) {
-            if (!key.startsWith(`${session.id}__`))
-                continue;
-            const candidate = stored?.state === 'completed' ? stored.result : stored;
-            if (!candidate?.panel || !candidate.provenance || candidate.stale || candidate.sessionId !== session.id)
-                continue;
-            const index = candidate.atSeq === undefined ? -1 : assistantIndexBySeq.get(candidate.atSeq) ?? -1;
-            if (index <= priorIndex || index >= end)
-                continue;
-            if (!eventBySeq) {
-                eventBySeq = new Map();
-                for (const item of eventsOf(session)) {
-                    if (!eventBySeq.has(item.seq))
-                        eventBySeq.set(item.seq, item);
-                }
-            }
-            const sourceEventBySeq = eventBySeq;
-            const prefix = selected.slice(0, index + 1);
-            const prefixHash = recordSha256(prefix);
-            const hasHistoryHash = typeof candidate.provenance.historyHash === 'string';
-            // A legacy record has no cumulative hash. Reuse it only when the entire
-            // same-branch prefix still consists of original append events that were
-            // already present at that checkpoint. Any later edit/replace rejects it.
-            const originalPrefix = !hasHistoryHash
-                && prefix.every(entry => entry.seq <= candidate.atSeq!
-                    &&
-                        sourceEventBySeq.get(entry.seq)?.surfaceOp === 'append');
-            if (hasHistoryHash ? candidate.provenance.historyHash !== prefixHash : !originalPrefix)
-                continue;
-            const candidateEvent = candidate.atSeq === undefined ? undefined : sourceEventBySeq.get(candidate.atSeq);
-            const source = statusSource(session, candidateEvent);
-            if (!source || source.sourceHash !== candidate.provenance.sourceHash
-                ||
-                    recordSha256(source.sourceSeqs) !== recordSha256(candidate.provenance.sourceSeqs)
-                ||
-                    candidate.provenance.specHash !== specHash
-                || candidate.provenance.fixedContextHash !== fixedContextHash)
-                continue;
-            prior = cloneBranchRecord(candidate.panel);
-            priorSource = {
-                ...source,
-                historyHash: prefixHash,
-
-                validation: hasHistoryHash ? 'history-hash' : 'original-append-prefix'
-            };
-            priorIndex = index;
-        }
-        return {
-            selectedHistoryHash,
-            previousStatus: prior,
-            previousStatusSource: priorSource,
-
-            selectedStorySinceStatus: selected.slice(priorIndex + 1)
+        // The display pointer can be stale or absent after an interrupted
+        // publication. Walk selected Story order, not storage order or seq
+        // magnitude: replacements and archived entries keep their own positions.
+        const panel = T.status.get(keyOf(session.id, 'panel'));
+        let events:readonly StatusEvent[]|undefined;
+        const eventAt = (seq: number) => {
+            events ??= eventsOf(session);
+            return events[seq]?.seq === seq ? events[seq] : events.find(row => row.seq === seq);
         };
+        const checkpoint = (candidate:StatusRecord | null | undefined,index:number) => {
+            const proof = candidate?.provenance;
+            if (!candidate?.panel || candidate.stale || candidate.sessionId !== session.id
+                || candidate.atSeq !== selected[index]!.seq || !proof
+                || proof.specHash !== specHash || proof.fixedContextHash !== fixedContextHash) return;
+            const prefixHash = assistantHashes[index]!;
+            const hasHistoryHash = typeof proof.historyHash === 'string';
+            // Unhashed legacy panels can only cover the unchanged append prefix.
+            if (hasHistoryHash ? proof.historyHash !== prefixHash : !selected.slice(0,index+1).every(entry =>
+                entry.seq <= candidate.atSeq! && eventAt(entry.seq)?.surfaceOp === 'append')) return;
+            const source = statusSource(session, eventAt(candidate.atSeq));
+            if (!source || source.sourceHash !== proof.sourceHash
+                || recordSha256(source.sourceSeqs) !== recordSha256(proof.sourceSeqs)) return;
+            return {
+                selectedHistoryHash,
+                previousStatus: cloneBranchRecord(candidate.panel),
+                previousStatusSource: {...source, historyHash:prefixHash,
+                    validation:hasHistoryHash ? 'history-hash' : 'original-append-prefix'},
+                selectedStorySinceStatus: selected.slice(index + 1)
+            };
+        };
+        for (let index = end - 1; index >= 0; index--) {
+            const entry = selected[index]!;
+            if (entry.role !== 'assistant') continue;
+            const visible = checkpoint(panel,index);
+            if (visible) return visible;
+            const original = eventAt(entry.seq);
+            if (!original) continue;
+            const stored = T.status.get(statusTaskKey(session, original));
+            if (stored?.state !== 'completed') continue;
+            const durable = checkpoint(stored.result,index);
+            if (durable) return durable;
+        }
+        return {selectedHistoryHash, previousStatus:null, previousStatusSource:null, selectedStorySinceStatus:selected.slice()};
     };
     function runStatusObligation(session: StatusSession,
          event: StatusEvent | null | undefined,
          via = 'turn-end',
-         { force = false,
-         agent,
-         signal }: StatusRunOptions = {},
+         options: StatusRunOptions = {},
          purpose: 'settlement' | 'recovery' = 'settlement'): Promise<StatusRecord | null | undefined> & {
         admission?: Promise<unknown>;
     } {
         if(event&&deps.schemaMaintenance?.(session,event))return Promise.resolve(null);
+        return runLegacyStatusObligation(session,event,via,options,purpose);
+    }
+    function runLegacyStatusObligation(session: StatusSession, event: StatusEvent | null | undefined, via:string,
+        {force=false,agent,signal,endedRebuild}:StatusRunOptions, purpose:'settlement'|'recovery'):ReturnType<typeof runStatusObligation> {
         const source = statusSource(session, event);
         if (!event || !source || statusDisposed)
             return Promise.resolve(null);
@@ -366,11 +378,18 @@ export function createRoleplayStatus(deps: StatusDependencies) {
             let resultCommitted = false;
             try {
                 if (!force && record?.state === 'failed') return record;
+                if (endedRebuild) {
+                    if (record?.generationKey !== endedRebuild.generationKey || record.state !== 'waiting-main') return record;
+                    if (!endedRebuild.submitted) throw new StoppedStatusTask('本次刷新未提交状态栏结果，请手动重试');
+                    purpose = 'recovery';
+                }
                 // Recovery owns the admitted Source, not a new generation over
                 // edited prose. Keep its stale facts for explicit rebuilding.
                 if (purpose === 'recovery' && !force && record?.source
-                    && record.source.sourceHash !== source.sourceHash)
+                    && record.source.sourceHash !== source.sourceHash) {
+                    if (endedRebuild) throw new StoppedStatusTask('正文已修改，请按当前版本刷新状态栏');
                     return record;
+                }
                 await ensureBranch(session);
                 spec = cloneBranchRecord(T.status.get(keyOf(session.id, 'spec')));
                 if (!spec?.text || !spec.templateHtml)
@@ -389,8 +408,10 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                 // may replace that obligation with a different task.
                 if (purpose === 'recovery' && !force && record?.inputBasis
                     && (record.specHash !== specHash || record.fixedContextHash !== fixedContextHash
-                        || record.storyContextHash !== storyContextHash))
+                        || record.storyContextHash !== storyContextHash)) {
+                    if (endedRebuild) throw new StoppedStatusTask('剧情或状态设定已变化，请重新刷新状态栏');
                     return record;
+                }
                 const input = cloneBranchRecord(T.status.get(keyOf(session.id, `input-${source.turnId}`)));
                 const toolInput = input?.sessionId === session.id && input?.turnId === source.turnId
                     &&
@@ -498,6 +519,8 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                                     };
                                 },
 
+                                statusFixedHash: fixedContextHash,
+                                statusResultOnly: endedRebuild?.submitted,
                                 generationKey: record.generationKey ?? undefined,
 
                                 validate: value => {
@@ -629,11 +652,13 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                     );
                     return cloneBranchRecord(T.status.get(taskKey));
                 }
-                // Closing revokes publication, not the persisted source identity.
-                // An interrupted matching obligation remains retryable; an already
-                // committed result stays available for replay after restart.
-                const live = recordSha256(statusSource(session, event)) === recordSha256(source);
-                const rejectedRequest = isTaskRequestRejection(taskFailureDetails(error));
+                const live = statusSourceLive(session, event, source);
+                let terminalFailure: string | undefined;
+                if (error instanceof StoppedStatusTask) terminalFailure = error.message;
+                else if (isTaskRequestRejection(taskFailureDetails(error)))
+                    terminalFailure = '模型拒绝了状态生成请求，可在调整设定后刷新';
+                else if (endedRebuild && !resultCommitted)
+                    terminalFailure = '本次刷新已结束，状态结果尚未发布';
                 // A failed pointer write must leave the committed result available for
                 // replay, including after a process restart. Do not rerun its worker.
                 const durable = cloneBranchRecord(T.status.get(taskKey));
@@ -653,11 +678,10 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                             attempt: 1
                         }),
 
-                        state: !live ? 'stale' : rejectedRequest ? 'failed' : 'retry',
+                        state: !live ? 'stale' : terminalFailure ? 'failed' : 'retry',
                         result: null,
 
-                        error: !live ? '所选剧情已变更' : rejectedRequest
-                            ? '模型拒绝了状态生成请求，可在调整设定后重建' : '状态生成或提交失败，可重试',
+                        error: !live ? '所选剧情已变更' : terminalFailure ?? '状态生成或提交失败，可重试',
                         updatedAt: Date.now()
                     };
                     await T.status.put(taskKey, record).catch(() => {
@@ -672,9 +696,10 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                     await T.status.put(taskKey, record).catch(() => {
                     });
                 }
+                if (terminalFailure) statusRetryCounts.delete(taskKey);
                 const retries = (statusRetryCounts.get(taskKey) ?? 0) + 1;
-                statusRetryCounts.set(taskKey, retries);
-                if (live && !rejectedRequest && retries <= 3 && !statusDisposed && !signal?.aborted) {
+                if (live && !terminalFailure && retries <= 3 && !statusDisposed && !signal?.aborted) {
+                    statusRetryCounts.set(taskKey, retries);
                     const retrySignal = cancellation.retrySignal();
                     const timer = setTimeout(
                     () => {
@@ -718,7 +743,11 @@ export function createRoleplayStatus(deps: StatusDependencies) {
             catch { /* Reporting cannot replace an ended or rejected job. */ }
         };
         let job: ReturnType<typeof runStatusObligation>;
-        try {job = runStatusObligation(session, event, via, {agent, signal}, purpose);}
+        try {
+            // The recovery scheduler already checked schema ownership.
+            const run = purpose === 'recovery' ? runLegacyStatusObligation : runStatusObligation;
+            job = run(session, event, via, {agent, signal}, purpose);
+        }
         catch {
             report();
             return Promise.resolve(null);
@@ -728,7 +757,7 @@ export function createRoleplayStatus(deps: StatusDependencies) {
         void job.catch(report);
         return job;
     }
-    function recoverStatusObligations(session: StatusSession, via: string, agent?: TaskAgent) {
+    function recoverStatusObligations(session: StatusSession, via: string, agent?: TaskAgent, admitRecovery?:()=>boolean) {
         const jobs: ReturnType<typeof queueStatusObligation>[] = [];
         const latest = latestStatusEvent(session);
         const lastBoundary = eventsOf(session).findLast(event => event.type === 'turn/start' || event.type === 'turn/end');
@@ -739,6 +768,7 @@ export function createRoleplayStatus(deps: StatusDependencies) {
         if (session.header?.parentSession && Number(latest?.seq) < Number(session.inheritedEventCount))
             return jobs;
         const runStart = statusRunStartSeq.get(session.id) ?? Infinity;
+        let admitted: boolean | undefined;
         // Recover the latest turn and this run's completed turns. A newer
         // status settles the prefix without restarting older pending work.
         for (const entry of surfaceEntries(session)) {
@@ -746,8 +776,27 @@ export function createRoleplayStatus(deps: StatusDependencies) {
                 continue;
             if (entry.seq === latest?.seq || entry.seq > runStart) {
                 const event = canonicalAssistantForTurn(session, entry.turn);
-                if (event)
-                    jobs.push(queueStatusObligation(session, event, via, agent, undefined, 'recovery'));
+                if (!event || deps.schemaMaintenance?.(session,event))
+                    continue;
+                const taskKey = statusTaskKey(session,event);
+                if (!statusJobs.has(taskKey)) {
+                    const stored = T.status.get(taskKey);
+                    if (stored?.state === 'failed')
+                        continue;
+                    if (stored?.state === 'completed' && stored.inputBasis && stored.result
+                        && stored.publicationState === 'published' && !stored.publicationError) {
+                        const spec = T.status.get(keyOf(session.id, 'spec'));
+                        // A missing template can still be restored from the import.
+                        // A missing or changed panel still needs publication recovery.
+                        if (spec?.text && spec.templateHtml
+                            && recordSha256(T.status.get(keyOf(session.id, 'panel'))) === recordSha256(stored.result))
+                            continue;
+                    }
+                }
+                // Only a candidate owned by the legacy runner can need Source admission.
+                if (!(admitted ??= admitRecovery?.() ?? true))
+                    break;
+                jobs.push(queueStatusObligation(session, event, via, agent, undefined, 'recovery'));
             }
         }
         return jobs;
@@ -783,8 +832,6 @@ export function createRoleplayStatus(deps: StatusDependencies) {
         return next;
     };
     return {
-        pending: () => statusJobs.size + statusRetryTimers.size,
-        close,
         readPendingOutputRows,
         readOwnedStatusControlFacts,
         statusFixedContext,
@@ -800,6 +847,8 @@ export function createRoleplayStatus(deps: StatusDependencies) {
         recoverStatusObligations,
         statusRecoveredSessions,
         selectedStatusGeneration,
-        latestStatusEvent
+        latestStatusEvent,
+        pending: () => statusJobs.size + statusRetryTimers.size,
+        close
     };
 }

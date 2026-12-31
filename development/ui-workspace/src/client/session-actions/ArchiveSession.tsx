@@ -1,12 +1,5 @@
-/**
- * The archive action: a `sidebar.workspaces.session.menu.item` row and a
- * `sidebar.workspaces.session.row.action` button over one injected behavior,
- * plus the `shell.overlay` dialog that confirms stopping a Session's running
- * work before archiving it. The same entries restore an archived row; the
- * notice a successful archive raises and the diagnostics for Host rejections
- * live in the injected callbacks, not here.
- */
-import { useState } from 'react'
+/** Archive hover button and confirmation for stopping the Session’s running work. */
+import { useCallback, useState } from 'react'
 import type { SessionActivity } from '@deepseek-ai/dsh-api-workspace-controller/client'
 // Type-only: the family keys each provider merges; a key this program did not compile takes the generic line.
 import type {} from '@deepseek-ai/dsh-agent/types'
@@ -14,51 +7,30 @@ import type {} from '@deepseek-ai/dsh-jobs/view'
 import type {} from '@deepseek-ai/dsh-schedule/client'
 import type {} from '@deepseek-ai/dsh-subagent/client'
 import {
-  Button, IconArchiveOutlineRegular, IconUnarchiveOutlineRegular, MenuItemButton, Modal, Tooltip,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+  Button, IconArchiveOutlineRegular, IconUnarchiveOutlineRegular, Modal, Tooltip,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
-  ArchiveSessionInjected, SessionArchiveConfirmInjected, SessionArchiveConfirmProps, SessionArchiveConfirmRequest,
-  SessionMenuItemProps, SessionRowActionProps,
+  ArchivedSessionDeleteDialogProps, ArchiveSessionInjected, SessionArchiveConfirmInjected,
+  SessionArchiveConfirmProps, SessionArchiveConfirmRequest,
+  SessionRowActionProps,
 } from '../contract/slots.ts'
 import css from '../rows/Rows.module.css'
 import browserCss from '../rows/WorkspaceBrowser.module.css'
 
 /**
- * Menu row (order 400): archive, or restore an archived row.
- * @param props - owner share, the archive share, and the menu open state.
- * @returns the row.
- */
-export function ArchiveSessionMenuItem({
-  sessionId, useArchived, useMenuOpenState, useShortcuts, archiveSession, unarchiveSession, t,
-}: SessionMenuItemProps<ArchiveSessionInjected>) {
-  const [, setMenuOpen] = useMenuOpenState()
-  const shortcut = useShortcuts(rows => rows.find(row => row.id === 'session.archive'))
-  const archived = useArchived(set => set.has(sessionId))
-  return (
-    <MenuItemButton
-      shortcut={archived ? undefined : shortcut}
-      icon={archived ? <IconUnarchiveOutlineRegular size={14} /> : <IconArchiveOutlineRegular size={14} />}
-      onSelect={() => {
-        setMenuOpen(false)
-        ;(archived ? unarchiveSession : archiveSession)(sessionId)
-      }}
-    >
-      {t(archived ? 'menu.unarchiveSession' : 'menu.archiveSession')}
-    </MenuItemButton>
-  )
-}
-
-/**
- * Hover button (order 100): archive, or restore an archived row.
- * @param props - owner share and the archive share.
- * @returns the button.
+ * Hover button (order 100): archive, or restore an archived row. Absent while the Session's access
+ * snapshot excludes that toggle.
+ * @param props - owner share, the access Hook, and the archive share.
+ * @returns the button, or nothing when the caller may not toggle this Session's archival.
  */
 export function ArchiveSessionRowButton({
-  sessionId, useArchived, archiveSession, unarchiveSession, t,
+  sessionId, useArchived, useSessionAccess, archiveSession, unarchiveSession, t,
 }: SessionRowActionProps<ArchiveSessionInjected>) {
   const archived = useArchived(set => set.has(sessionId))
+  const allowed = useSessionAccess(sessionId, archived ? 'workspace/unarchiveSession' : 'workspace/archiveSession')
+  if (!allowed) return null
   return (
-    <Tooltip label={t(archived ? 'actions.unarchive' : 'actions.archive')} side="bottom" align="end" delayMs={500}>
+    <Tooltip label={t(archived ? 'actions.unarchive' : 'actions.archive')} side="bottom" align="end" delayMs={500} portal>
       <button
         type="button"
         className={css.iconButton}
@@ -104,11 +76,11 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
 }) {
   const [archiving, setArchiving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const close = () => {
+  const close = useCallback((): void => {
     if (archiving) return
     onSettle()
-  }
-  const confirm = () => {
+  }, [archiving, onSettle])
+  const confirm = useCallback((): void => {
     setArchiving(true)
     setError(null)
     stopAndArchiveSession(request.sessionId).then(() => {
@@ -118,7 +90,7 @@ function ArchiveConfirmForm({ request, stopAndArchiveSession, onSettle, t }: {
       setArchiving(false)
       setError(reason instanceof Error ? reason.message : String(reason))
     })
-  }
+  }, [onSettle, request.sessionId, stopAndArchiveSession])
   return (
     <Modal
       open
@@ -168,4 +140,41 @@ function activityLine(entry: SessionActivity, t: SessionArchiveConfirmProps['t']
     case 'schedule': return t(`archive.confirm.schedules.${plural}`, { n, names })
     default: return t(`archive.confirm.other.${plural}`, { kind: entry.kind, n })
   }
+}
+
+export function ArchivedSessionDeleteDialog({
+  useArchivedSessionDeleteRequest, cancelArchivedSessionDelete, confirmArchivedSessionDelete, t,
+}: ArchivedSessionDeleteDialogProps) {
+  const request = useArchivedSessionDeleteRequest(pending => pending)
+  if (request === null) return null
+  const deleting = request.status === 'deleting'
+  return (
+    <Modal
+      open
+      onClose={cancelArchivedSessionDelete}
+      closeLabel={t('close')}
+      title={t('archivedSessionDelete.title')}
+      description={t('archivedSessionDelete.desc', { title: request.displayTitle })}
+      footer={(
+        <>
+          <Button variant="outline" disabled={deleting} onClick={cancelArchivedSessionDelete}>{t('cancel')}</Button>
+          <Button
+            variant="outline"
+            className={browserCss.deleteAction}
+            disabled={deleting}
+            onClick={() => { void confirmArchivedSessionDelete() }}
+          >
+            {t(request.status === 'error' ? 'archivedSessionDelete.retry' : 'menu.deleteArchivedSession')}
+          </Button>
+        </>
+      )}
+    >
+      {deleting && <div className={browserCss.deleteStatus} role="status">{t('archivedSessionDelete.pending')}</div>}
+      {request.status === 'error' && (
+        <div className={browserCss.renameError} role="alert">
+          {request.error || t('archivedSessionDelete.failed')}
+        </div>
+      )}
+    </Modal>
+  )
 }

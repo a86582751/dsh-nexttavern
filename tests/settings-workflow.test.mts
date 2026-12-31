@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+const read=(source:string)=>readFileSync(new URL(source,import.meta.url),'utf8').replace(/\r\n/g,'\n')
+const preset=read('../preset/agent.cordis.yml'),guide=read('../preset/skills/roleplay-card-authoring/SKILL.md')
+assert.doesNotMatch(preset,/rp_status_set/,'preset must not teach retired state tool')
+for(const module of ['个人小传','行为逻辑','镜头语言','正则','开场剧情','状态栏','steam-tide-full-card.md'])assert.ok(guide.includes(module))
+assert.ok(guide.includes('只有用户明确要求“直接写、其余你决定”'))
+assert.ok(guide.includes('默认先')&&guide.includes('rp_card_draft_check'))
+for(const token of ['1A 2B 3C','主代理必须逐项检查的 12 项清单','根据前一批','多个子代理并行细化'])assert.ok(guide.includes(token))
+assert.match(guide,/100% 覆盖/)
+assert.ok(guide.includes('行动建议只在系统独立决策卡展示'))
+assert.ok(guide.includes('字段、HTML、CSS 和更新规则均无行动建议区'))
+assert.match(preset,/通用面板的摘要和系统生成的活动建议各自在面板和决策卡展示/)
+assert.ok(preset.includes('原卡要求输出状态栏标记、界面数据或变量更新块时'))
+const diagnosis=read('../preset/skills/roleplay-self-diagnosis/SKILL.md')
+for(const term of ['rp_diagnose','硬切窗口','世界线','原因未提供','TRANSPORT','普通剧情不调用'])assert.ok(diagnosis.includes(term))
+for(const term of ['记忆分四层','rp_preset','expected_revision','progress=null','flowchart TB','不承诺几百轮'])assert.ok(diagnosis.includes(term))
+assert.ok(preset.includes('roleplay-self-diagnosis'))
+// Keep the manually loaded skill aligned with the persona injected into live turns.
+const persona=preset.match(/    prefix: \|-\n([\s\S]*?)(?=\n- id: agent-instructions)/)?.[1].split('\n').map(line=>line.replace(/^      /,'')).join('\n').trim()
+assert.ok(persona)
+for(const concept of ['核心设定','剧情指引','文风特化','世界书','source_parts','镜头语言']){
+  assert.ok(persona.includes(concept),`native preset is missing ${concept}`)
+  assert.ok(guide.includes(concept),`card skill is missing ${concept}`)
+}
+assert.ok(persona.includes('rp_worldbook_list')&&persona.includes('rp_worldbook_search')&&persona.includes('rp_worldbook_add')&&persona.includes('rp_worldbook_update'))
+assert.doesNotMatch(persona,/正文代理专注创作：世界书检索|正文必须是本轮最后一条输出，写完立即停/)
+assert.match(persona,/文风由 roleplay:style-policy 的当前生效规则决定/)
+assert.doesNotMatch(persona,/必须以完整的作者创作方法优先|丝绒刀锋|第三人称全知/)
+const mirror=read('../preset/skills/roleplay-narrative-style/SKILL.md').replace(/^---\n[\s\S]*?\n---\n/,'').trim()
+assert.equal(mirror,persona,'manually loaded narrative skill cannot reintroduce stale preset rules')
+console.log('settings-workflow=ok (native preset, author priority, passive agent tools, semantic export, exact skill mirror)')

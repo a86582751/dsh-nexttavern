@@ -94,7 +94,9 @@ export function projectChecks(plan: ProjectionPlan, registry: CheckRegistry): {
       // Individual aliases remain exact paths when their layout really differs.
       if (pattern.endsWith('*') && pattern.indexOf('*') === pattern.length - 1) {
         const suffix = source.slice(pattern.length - 1)
-        if (suffix && target.endsWith(suffix)) return target.slice(0, -suffix.length) + '*'
+        // A target at the package root has no common directory prefix.
+        // Turning that case into '*' would assign every feature to this module.
+        if (suffix && target.length > suffix.length && target.endsWith(suffix)) return target.slice(0, -suffix.length) + '*'
       }
       return target
     })

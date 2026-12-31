@@ -27,7 +27,7 @@ const TurnMark = memo(function TurnMark({ item, index, active, busy, previewId, 
         classes.push(css.markBusy);
     return (_jsx("button", { ref: registerElement, "data-index": index, type: "button", className: classes.join(' '), "aria-label": t(item.anchor.kind === 'loaded' ? 'chat.turnNavigation.jump' : 'chat.turnNavigation.jumpLoad', { turn: item.turn }), "aria-current": active ? 'true' : undefined, "aria-busy": busy ? 'true' : undefined, "aria-describedby": previewId, onPointerMove: () => { onPreview(item.turn); }, onClick: () => { onNavigate(item); }, onFocus: () => { onFocusChange(item.turn); }, onBlur: () => { onFocusChange(null); } }));
 });
-function TurnNavigatorRail({ items, activeTurn, busyTurn, onNavigate, t }, ref) {
+function TurnNavigatorRail({ items, activeTurn, busyTurn, onNavigate, onHiddenBlur, t }, ref) {
     const [previewTurn, setPreviewTurn] = useState(null);
     const [focusedTurn, setFocusedTurn] = useState(null);
     const scrollerRef = useRef(null);
@@ -184,7 +184,11 @@ function TurnNavigatorRail({ items, activeTurn, busyTurn, onNavigate, t }, ref) 
         fadeClasses.push(css.fadeTop);
     if (scrollTop < virtualizer.getTotalSize() - viewHeight - 1)
         fadeClasses.push(css.fadeBottom);
-    return (_jsx("div", { className: css.slot, children: _jsxs("nav", { className: css.frame, "aria-label": t('chat.turnNavigation.label'), onPointerEnter: () => { pointerInsideRef.current = true; }, onPointerLeave: () => {
+    return (_jsx("div", { className: css.slot, children: _jsxs("nav", { className: css.frame, "aria-label": t('chat.turnNavigation.label'), onBlur: (event) => {
+                // A width change can hide the focused mark without another element taking focus.
+                if (event.relatedTarget === null && getComputedStyle(event.currentTarget).display === 'none')
+                    onHiddenBlur?.();
+            }, onPointerEnter: () => { pointerInsideRef.current = true; }, onPointerLeave: () => {
                 pointerInsideRef.current = false;
                 setPreviewTurn(null);
             }, children: [_jsx("div", { ref: scrollerRef, className: fadeClasses.join(' '), children: _jsx("div", { ref: virtualizer.containerRef, className: css.marks, children: virtualItems.map(({ index, key }) => {

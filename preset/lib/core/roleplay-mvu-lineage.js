@@ -3,6 +3,7 @@
  * a fresh-root initialization producer nor an activation of the child's rows.
  * Core owns the parent capture and child commit locks; every read is synchronous. */
 import { recordSha256 } from './roleplay-data.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 import { assertImportRecordIntegrity, importCoverage } from './roleplay-import-record.js';
 export class MvuLineageRefusal extends Error {
     code;
@@ -214,9 +215,8 @@ export function createRoleplayMvuLineage(deps) {
                 fail('SOURCE_BUDGET');
         }
         for (const table of ['cards', 'worldbook', 'rules', 'opening']) {
-            for (const [rowKey] of deps.tables[table].entries())
-                if (rowKey.startsWith(`${sessionId}__`))
-                    read(table, rowKey);
+            for (const [rowKey] of recordsAtPrefix(deps.tables[table], `${sessionId}__`))
+                read(table, rowKey);
         }
         for (const [table, sub] of [['branch', 'settings'], ['rules', 'spec'], ['status', 'spec'], ['opening', 'scene']]) {
             if (!rows.has(`${table}:${sessionId}__${sub}`))

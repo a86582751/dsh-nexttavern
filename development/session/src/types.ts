@@ -17,6 +17,7 @@ import type {
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { TypertResource } from '@deepseek-ai/dsh-typert-protocol'
 import type {NativeRequestMaterialRecord} from './request-material-types.js'
+export type { SessionMessageProjection, SessionMessageProjectionContext, SessionSurface, SystemSurfaceNode } from './surface.js'
 
 /** Identifies one session in the store (and its persistence artifacts). */
 export type SessionId = Branded<'SessionId'>
@@ -116,7 +117,7 @@ export interface SessionHeader {
    * Coarse product classification for a session created as a subagent child.
    * This is presentation metadata, not proof that the child is continuable.
    */
-  readonly origin?: 'subagent'
+  readonly origin?: SessionOrigin
   /**
    * Delegation depth: absent (zero) for a top-level session, parent depth + 1
    * for a subagent child. Persisted so a recursion budget survives restart and
@@ -150,15 +151,20 @@ export interface CreateSessionOptions {
    * Storage metadata read once before publication. `isSeeded` marks fork
    * lineage; supplying replay history alone does not make it inherited.
    */
-  readonly meta?: {
-    readonly cwd?: string
-    readonly parentSession?: SessionId
-    readonly createdAt?: number
-    readonly isSeeded?: boolean
-    readonly origin?: 'subagent'
-    readonly delegationDepth?: number
-    readonly agentPreset?: string
-  }
+  readonly meta?: SessionHeaderMeta
+}
+
+export type SessionOrigin = 'subagent' | 'side' | 'rewind'
+export type SessionHeaderMeta = Partial<Omit<SessionHeader, 'version' | 'id'>>
+export interface SessionConstructionOptions {
+  readonly mode: 'create' | 'restore'
+}
+
+/** Validated log transferred directly to the host's array-backed data. */
+export interface CheckSessionLogResult {
+  readonly header: SessionHeader
+  readonly inheritedEventCount: SessionLogOffset
+  readonly events: SessionEvent[]
 }
 
 /**
@@ -293,6 +299,14 @@ export interface NativeInputRef {
   readonly messageSha256: string
 }
 
+/** Initial variables belong to the newly published floor and its card import. */
+export interface NativeAuthorMessageDataV1 {
+  readonly schemaVersion:1
+  readonly encoding:'native-author-message-data-v1'
+  readonly source:{readonly sourceRecordSessionId:string;readonly importId:string;readonly rawSha256:string}
+  readonly values:{readonly [key:string]:JsonValue}
+}
+
 /** Author-produced user text is canonical immediately, before a Story turn.
  * It deliberately has no human RPC identity. Each accepted user is the only
  * persisted copy of its body; index/count retain a partial batch on I/O failure. */
@@ -305,6 +319,7 @@ export interface NativeAuthorPublicationV1 {
   readonly index:number
   readonly count:number
   readonly batchSha256:string
+  readonly messageData?:NativeAuthorMessageDataV1
 }
 export interface NativePublishedUserRefV1 {
   readonly userSeq:number
@@ -317,6 +332,7 @@ export interface NativePublishedTriggerV1 {
   readonly encoding:'native-published-trigger-v1'
   readonly operationId:string
   readonly users:readonly NativePublishedUserRefV1[]
+  readonly retryTurnStartSeq?:number
 }
 export interface NativePublishedInputAssociationV1 {
   readonly schemaVersion:1
@@ -332,6 +348,14 @@ const publicationRecord=(value:unknown):Record<string,unknown>=>{
 const publicationText=(value:unknown):value is string=>typeof value==='string'&&value.length>0
 const publicationCount=(value:unknown):value is number=>Number.isSafeInteger(value)&&Number(value)>=0
 const publicationSha=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
+export function readNativeAuthorMessageDataV1(value:unknown):NativeAuthorMessageDataV1 {
+  const row=publicationRecord(value),source=publicationRecord(row.source)
+  if(row.schemaVersion!==1||row.encoding!=='native-author-message-data-v1'
+    ||!publicationText(source.sourceRecordSessionId)||!publicationText(source.importId)||!publicationSha(source.rawSha256))
+    throw Error('PUBLISHED_INPUT_MESSAGE_DATA_INVALID')
+  publicationRecord(row.values)
+  return value as NativeAuthorMessageDataV1
+}
 /** Read one persisted source marker. Consumers reuse this decoder. */
 export function readNativeAuthorPublicationV1(source:unknown):NativeAuthorPublicationV1|undefined {
   const value=publicationRecord(source).authorPublication
@@ -343,6 +367,10 @@ export function readNativeAuthorPublicationV1(source:unknown):NativeAuthorPublic
     ||!publicationSha(row.batchSha256))throw Error('PUBLISHED_INPUT_METADATA_INVALID')
   const owner=publicationRecord(source)
   if(owner.kind!=='user'||Object.hasOwn(owner,'rpcId'))throw Error('PUBLISHED_INPUT_SOURCE_INVALID')
+  if(row.messageData!==undefined){
+    if(row.count!==1)throw Error('PUBLISHED_INPUT_MESSAGE_DATA_INVALID')
+    readNativeAuthorMessageDataV1(row.messageData)
+  }
   return value as NativeAuthorPublicationV1
 }
 export function readNativePublishedTriggerV1(data:unknown):NativePublishedTriggerV1|undefined {
@@ -350,7 +378,8 @@ export function readNativePublishedTriggerV1(data:unknown):NativePublishedTrigge
   if(value===undefined)return
   const row=publicationRecord(value)
   if(row.schemaVersion!==1||row.encoding!=='native-published-trigger-v1'
-    ||!publicationText(row.operationId)||!Array.isArray(row.users)||!row.users.length)
+    ||!publicationText(row.operationId)||!Array.isArray(row.users)||!row.users.length
+    ||row.retryTurnStartSeq!==undefined&&!publicationCount(row.retryTurnStartSeq))
     throw Error('PUBLISHED_TRIGGER_METADATA_INVALID')
   for(const user of row.users){const ref=publicationRecord(user)
     if(!publicationCount(ref.userSeq)||!publicationText(ref.messageId)||!publicationSha(ref.messageSha256))
@@ -470,7 +499,24 @@ export interface NativeOpeningClosingAckV1 {
   readonly ackSha256:string
 }
 
+type WorkflowRunId = Branded<'WorkflowRunId'>
+
 export interface SessionEventMap {
+  // Historical records from the retired Workflow plugin remain readable.
+  'tool-workflow/run-start': { readonly runId: WorkflowRunId; readonly name: string }
+  'tool-workflow/agent-start': {
+    readonly runId: WorkflowRunId
+    readonly seq: number
+    readonly label: string
+    readonly phase?: string
+    readonly childId: SessionId
+  }
+  'tool-workflow/agent-end': {
+    readonly runId: WorkflowRunId
+    readonly seq: number
+    readonly outcome: 'completed' | 'failed' | 'cancelled'
+  }
+  'tool-workflow/run-end': { readonly runId: WorkflowRunId; readonly stopReason: 'completed' | 'cancelled' | 'error' }
   /** Required Native no-player generation records. They are immutable recovery
    * data; only the actual Agent's live opening registration grants execution. */
   'opening/invocation': NativeOpeningInvocationV1
@@ -631,6 +677,10 @@ export interface SessionEventMap {
 
 /** The appendable event-type keys of {@link SessionEventMap}, plugin-merged extensions included. */
 export type SessionEventType = keyof SessionEventMap
+
+export type SessionEventInput = {
+  [K in SessionEventType]: readonly [type: K, data: SessionEventMap[K], ...opts: K extends SurfaceEventType ? [opts: SurfaceIntent<K>] : []]
+}[SessionEventType]
 
 /**
  * The subset of {@link SessionEventType} values whose events produce LLM

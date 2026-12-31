@@ -7,12 +7,14 @@ import type { RoleplayInputBinding } from './roleplay-input-preparation.js'
 export interface TaskToolExecution {
   readonly callId?:string
   readonly rootCallId?:string
+  concludeTurn?():void
   agent?: HostAgent
   signal?: AbortSignal
   deferContext?(message: TaskMessage): unknown
 }
-export type TaskSubmitArguments = {kind:'status'|'decision';result:unknown}
+export type TaskSubmitArguments = {kind:string;result:unknown}
   | {id:string;generation:string;result:unknown}
+export type TaskReadArguments = ({kind:string}|{id:string}) & {offset?:number;maxChars?:number}
 export type TaskSubmissionBindings=ReturnType<typeof import('./roleplay-task-tools.js').createTaskSubmissionBindings>
 export interface TaskToolArguments extends Record<string, unknown> {
   id?: string

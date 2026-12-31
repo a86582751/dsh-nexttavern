@@ -1,6 +1,7 @@
 // Generated from runtime/alpha3/src/core/roleplay-mvu-basis.ts; edit the TypeScript source.
 import { recordSha256 } from './roleplay-data.js';
 import { eventsOf } from './roleplay-context.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 import { mvuInitializationEventKey, mvuInitializationHeadKey } from './roleplay-mvu-initialization.js';
 const same = (a, b) => recordSha256(a) === recordSha256(b);
 const object = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -35,7 +36,7 @@ export function createRoleplayMvuBasis(deps) {
         const prefix = `${sessionId}__mvu-`;
         // Every numerical-owner row counts, including unknown versions. A future
         // update authority cannot be silently ignored by initialization replay.
-        return [...deps.numerical.entries()].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+        return [...recordsAtPrefix(deps.numerical, prefix)].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
     }
     function fresh(sessionId, swipes) {
         try {

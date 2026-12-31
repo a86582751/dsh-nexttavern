@@ -43,7 +43,11 @@ export interface MvuPlayerOperationRefusal {
   code:string
   refusalSha256:string
 }
-export interface MvuPlayerFactTable {get(key:string):unknown;entries():Iterable<[string,unknown]>}
+export interface MvuPlayerFactTable {
+  get(key:string):unknown
+  entries():Iterable<[string,unknown]>
+  entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>
+}
 export const mvuPlayerOperationKey=(sid:string,operationId:string)=>`${sid}__mvu-player-operation-${operationId}`
 export const mvuPlayerCompletionKey=(sid:string,operationId:string)=>`${sid}__mvu-player-complete-${operationId}`
 export const mvuPlayerRefusalKey=(sid:string,operationId:string)=>`${sid}__mvu-player-refused-${operationId}`

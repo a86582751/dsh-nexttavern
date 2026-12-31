@@ -289,37 +289,47 @@ export function createOwnedPackagePreparation(facts: OwnedPackageFacts): Package
   })
 }
 
-/** Complete the prepared profile graph when an existing market needs no installation. */
-export async function relinkPreparedReferences(profile: ProfileContext): Promise<'current' | 'linked' | 'lock-busy'> {
+/** Only update the owned directories whose resolved generation is stale. */
+export async function relinkPreparedReferences(profile: ProfileContext,
+  installedLock?: string): Promise<'current' | 'linked' | 'lock-busy'> {
   const receipt = readPreparedProfile(profile.home, profile.name)
   if (!receipt) throw Error('NextTavern has no prepared package references to relink')
   const {parse} = await import('yaml')
   const lockPath = join(profile.dir, 'pnpm-lock.yaml')
-  const staleReference = () => {
-    const lock = existsSync(lockPath) ? parse(readFileSync(lockPath, 'utf8')) : undefined
-    const linked = lock?.importers?.['.']?.dependencies
-    // After preparing a successor, pnpm can still have the old generation
-    // installed under the same name and version. Its importer owns that fact.
-    return [...receipt.references.values()].find(item =>
-      linked?.[item.name]?.specifier !== item.reference
-      || !existsSync(join(profile.dir, 'node_modules', item.name, 'package.json')))
+  const staleNames = (snapshot?: string) => {
+    const text = snapshot ?? (existsSync(lockPath) ? readFileSync(lockPath, 'utf8') : '')
+    const linked = parse(text)?.importers?.['.']?.dependencies
+    const names: string[] = []
+    for (const {name, reference} of receipt.references.values()) {
+      const pin = linked?.[name]
+      // pnpm add can advance the specifier but retain the previous file: directory
+      // in version. A peer suffix belongs to that resolution, not the directory.
+      const resolved = pin?.version
+      const matchesDirectory = resolved === reference || resolved?.startsWith(reference + '(')
+      if (pin?.specifier !== reference || !matchesDirectory
+        || !existsSync(join(profile.dir, 'node_modules', name, 'package.json'))) names.push(name)
+    }
+    return names
   }
-  if (!staleReference()) return 'current'
+  const targets = staleNames(installedLock)
+  if (!targets.length) return 'current'
   try {
+    // A plain install reuses this stale lock. Limit resolution to our file: pins
+    // and leave both unrelated plugins and the profile's manifest to their owner.
     const result = await runPluginCommand({
       profile: profile.name, home: profile.home, dir: profile.dir,
       cwd: profile.cwd, installAnchor: profile.installAnchor,
-    }, ['install'], {
+    }, ['update', '--depth=0', '--no-save', ...targets], {
       ...profile.packageManager, execution: 'service', outputBytes: 8192,
       activateNewBundles: false, lockWaitMs: LOCK_WAIT_MS, idleTimeoutMs: 120_000,
     })
-    if (result.exitCode !== 0) throw Error(`NextTavern relink failed; see ${result.logPath}`)
+    if (result.exitCode !== 0 || result.timedOut) throw Error(`NextTavern relink failed; see ${result.logPath}`)
   } catch (error) {
     if (isWriterLockBusy(error)) return 'lock-busy'
     throw error
   }
-  const stale = staleReference()
-  if (stale) throw Error(`NextTavern package did not relink: ${stale.name}`)
+  const [stale] = staleNames()
+  if (stale) throw Error(`NextTavern package did not relink: ${stale}`)
   return 'linked'
 }
 

@@ -1,11 +1,4 @@
 // Generated from runtime/alpha3/compat/llm/src/index.ts; edit the TypeScript source.
-/**
- * LLM service: adapter registry with a waterfall-interceptable streaming call
- * API. Exports the `LlmRuntime` default, the abstract `LlmAdapter` for
- * provider backends, and `BlockAssembler` for chunk assembly.
- *
- * @module @deepseek-ai/dsh-llm
- */
 var __runInitializers = (this && this.__runInitializers) || function (thisArg, initializers, value) {
     var useValue = arguments.length > 2;
     for (var i = 0; i < initializers.length; i++) {
@@ -40,23 +33,30 @@ var __esDecorate = (this && this.__esDecorate) || function (ctor, descriptorIn, 
     if (target) Object.defineProperty(target, contextIn.name, descriptor);
     done = true;
 };
+/**
+ * LLM service: adapter registry with a waterfall-interceptable streaming call
+ * API. Exports the `LlmRuntime` default, the abstract `LlmAdapter` for
+ * provider backends, and `BlockAssembler` for chunk assembly.
+ *
+ * @module @deepseek-ai/dsh-llm
+ */
 import { Context } from '@deepseek-ai/cordis';
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 import { deepFreeze } from '@deepseek-ai/dsh-util-values';
 import { freezeMessage } from './message.js';
 import { resolveRetryPolicy } from './retry-policy.js';
 import { callConfigEquals, assertAgentLoopRequestCurrent, forwardAgentLoopRequestGuard } from './call-config.js';
-import { INVALID_CREDENTIAL_CODE } from './error.js';
+import { INVALID_CREDENTIAL_CODE, INVALID_TOOL_ARGUMENTS_CODE } from './error.js';
 import { LlmError } from './host-abi.js';
 export { LlmError } from './host-abi.js';
 import { normalizeLlmFailure } from './adapter-failure.js';
 import { normalizeApiKey } from './api-key.js';
+import { fittedRequestCap, measureProjectedInput } from './output-cap.js';
 import { contentHasFile, contentHasImage, fileHandleText, projectFilesToText, projectImagesForTextModel, projectToolUpdates, } from './content.js';
 export * from './attribution.js';
 export * from './brand.js';
 export * from './error.js';
 export * from './api-key.js';
-export * from './types.js';
 export * from './content.js';
 export * from './assistant-stream.js';
 export * from './message.js';
@@ -128,6 +128,9 @@ export class LlmAdapter {
      * @param _model - exact model id passed to {@link GenerateOptions.model}.
      * @returns route-owned image pricing, or `undefined` when the route declares none.
      */
+    imageRequestTarget(_provider, _model, image) {
+        return { width: image.width, height: image.height, maxImageBytes: image.bytes, imageTargetBytes: image.bytes };
+    }
     imageRequestPricing(_provider, _model) {
         return undefined;
     }
@@ -290,8 +293,16 @@ let LlmRuntime = (() => {
                     throw new LlmError(`adapter metadata for provider "${provider}" must preserve its id and have a non-empty name`, 'INVALID_ADAPTER');
                 }
                 unique.add(provider);
-                const retryPolicy = adapter.providerRetryPolicy(provider)
+                const configuredRetry = adapter.providerRetryPolicy(provider)
                     ?? resolveRetryPolicy(undefined, `llm: provider "${provider}" retryPolicy`);
+                // The more precise failure used to be reported as MALFORMED_RESPONSE.
+                // Keep explicit policies and their shared count for both error codes.
+                const retryPolicy = configuredRetry.mode === 'normal'
+                    && configuredRetry.retryableCodes.includes('MALFORMED_RESPONSE')
+                    && !configuredRetry.retryableCodes.includes(INVALID_TOOL_ARGUMENTS_CODE)
+                    ? Object.freeze({ ...configuredRetry,
+                        retryableCodes: Object.freeze([...configuredRetry.retryableCodes, INVALID_TOOL_ARGUMENTS_CODE]) })
+                    : configuredRetry;
                 registrations.push({
                     adapter,
                     provider: { id: info.id, name: info.name },
@@ -356,7 +367,7 @@ let LlmRuntime = (() => {
                         || detached.some(seen => seen.provider === entry.provider)) {
                         throw new LlmError(`configurable provider "${entry.provider}" is already declared`, 'DUPLICATE_DIRECTORY');
                     }
-                    detached.push({ ...entry, settingsPath: [...entry.settingsPath] });
+                    detached.push(detachDirectoryEntry(entry));
                 }
                 for (const entry of held)
                     this.directory.delete(entry.provider);
@@ -392,7 +403,7 @@ let LlmRuntime = (() => {
          * @returns detached directory entries in declaration order.
          */
         listConfigurableProviders() {
-            return [...this.directory.values()].map(entry => ({ ...entry, settingsPath: [...entry.settingsPath] }));
+            return [...this.directory.values()].map(detachDirectoryEntry);
         }
         /**
          * Offer to interrogate provider endpoints on behalf of the settings
@@ -494,6 +505,9 @@ let LlmRuntime = (() => {
          * @param model - exact model id named by the same header.
          * @returns the owning adapter's image pricing for the route, when declared.
          */
+        imageRequestTarget(provider, model, image) {
+            return this.registration(provider).adapter.imageRequestTarget(provider, model, image);
+        }
         imageRequestPricing(provider, model) {
             return this.adapters.get(provider)?.adapter.imageRequestPricing(provider, model);
         }
@@ -542,6 +556,19 @@ let LlmRuntime = (() => {
                     ...inputModalities === undefined ? {} : { inputModalities },
                 };
             });
+        }
+        /**
+         * Report whether a registered provider advertises a model in its current
+         * catalog. Catalog-driven entry points use it to accept only listed models.
+         * @param provider - provider route to inspect.
+         * @param model - provider-owned model id.
+         * @returns false when the provider is unregistered or its catalog omits the model.
+         * @throws the provider's catalog failure, unchanged.
+         */
+        async isModelInCatalog(provider, model) {
+            if (!this.adapters.has(provider))
+                return false;
+            return (await this.listModels(provider)).some(entry => entry.id === model);
         }
         /**
          * Resolve and validate all metadata from the adapter that owns one exact
@@ -605,6 +632,7 @@ let LlmRuntime = (() => {
                 ...resolved.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: resolved.systemPromptUpdate },
                 ...resolved.toolUpdate === undefined ? {} : { toolUpdate: resolved.toolUpdate },
                 ...requestMaterialText === undefined ? {} : { requestMaterialText },
+                ...resolved.requestSampling ? { requestSampling: deepFreeze(structuredClone(resolved.requestSampling)) } : {},
             };
             const reasoning = resolved.reasoning;
             if (reasoning === undefined)
@@ -690,30 +718,82 @@ let LlmRuntime = (() => {
          * Resolve one call under its current adapter registration. The returned
          * one-shot handle keeps that registration across header logging and dispatch,
          * so HMR cannot combine one adapter's capability result with another adapter.
-         * @param config - provider/model route and optional request controls.
+         * An optional synchronous callback selects concrete controls using captured
+         * model metadata. Defaults and validation apply to its result. Callback
+         * failures and cancellation reject preparation before dispatch.
+         * @param config - provider/model route and optional concrete request controls.
          * @param signal - optional cancellation for adapter-owned capability lookup.
+         * @param configure - pure control selection, called once before defaults and validation.
          * @returns a prepared config and its registration-bound stream entry point.
          */
-        async prepareCall(config, signal) {
-            const registration = this.registration(config.provider);
-            const adapterCall = await registration.adapter.prepareCall(config.provider, config.model, signal);
-            const modelInfo = this.normalizeModelInfo(registration, config.model, adapterCall.model);
-            const resolved = this.resolveCallWithInfo(config, modelInfo);
+        async prepareCall(config, signal, configure) {
+            signal?.throwIfAborted();
+            const { provider, model } = config;
+            const registration = this.registration(provider);
+            const adapterCall = await registration.adapter.prepareCall(provider, model, signal);
+            signal?.throwIfAborted();
+            const modelInfo = this.normalizeModelInfo(registration, model, adapterCall.model);
+            let proposed = config;
+            if (configure) {
+                const { provider: _provider, model: _model, ...controls } = config;
+                proposed = { ...configure(deepFreeze(structuredClone(controls)), deepFreeze(modelInfo)), provider, model };
+                signal?.throwIfAborted();
+            }
+            const resolved = this.resolveCallWithInfo(proposed, modelInfo);
             const resolvedConfig = deepFreeze(structuredClone(resolved.config));
             const context = resolved.context === undefined
                 ? undefined
                 : deepFreeze(structuredClone(resolved.context));
             const adapterDefaults = deepFreeze({
-                ...config.reasoningEffort === undefined && resolvedConfig.reasoningEffort !== undefined
+                ...proposed.reasoningEffort === undefined && resolvedConfig.reasoningEffort !== undefined
                     ? { reasoningEffort: true }
                     : {},
-                ...config.maxTokens === undefined && resolvedConfig.maxTokens !== undefined
+                ...proposed.maxTokens === undefined && resolvedConfig.maxTokens !== undefined
                     ? { maxTokens: true }
                     : {},
             });
             let dispatched = false;
-            const prepared = (currentConfig, currentDefaults) => {
-                const projectRequest = this.requestProjector(registration, currentConfig, modelInfo, context);
+            const prepared = (currentConfig, currentDefaults, modelPolicyResult) => {
+                const projectRequest = this.requestProjector(registration, currentConfig, modelInfo, context, modelPolicyResult?.contextLimit);
+                const derive = (sampling, policy) => {
+                    const requested = policy?.reasoningEffort;
+                    const explicit = currentConfig.reasoningEffort !== undefined && !currentDefaults.reasoningEffort;
+                    const efforts = modelInfo.reasoning?.efforts;
+                    let preferred;
+                    if (requested && !explicit) {
+                        const aliases = requested === 'min' ? ['min', 'minimal', 'low'] : requested === 'max' ? ['max', 'xhigh', 'high'] : [requested];
+                        for (const name of aliases) {
+                            preferred = efforts?.find(effort => effort.id === name)?.id;
+                            if (preferred !== undefined)
+                                break;
+                        }
+                    }
+                    const result = policy ? Object.freeze({
+                        ...requested ? { reasoning: explicit ? 'explicit' : preferred ? 'preset' : 'unsupported' } : {},
+                        ...policy.maxContext !== undefined && context ? { contextLimit: Math.min(policy.maxContext, context.contextWindow) } : {},
+                    }) : modelPolicyResult;
+                    const derived = { ...currentConfig,
+                        ...preferred === undefined ? {} : { reasoningEffort: preferred },
+                        ...sampling.temperature === undefined ? {} : { temperature: sampling.temperature },
+                        ...sampling.maxTokens === undefined ? {} : { maxTokens: sampling.maxTokens },
+                        ...sampling.stop === undefined ? {} : { stop: [...sampling.stop] },
+                        ...sampling.topP === undefined ? {} : { topP: sampling.topP },
+                        ...sampling.topK === undefined ? {} : { topK: sampling.topK },
+                        ...sampling.frequencyPenalty === undefined ? {} : { frequencyPenalty: sampling.frequencyPenalty },
+                        ...sampling.presencePenalty === undefined ? {} : { presencePenalty: sampling.presencePenalty },
+                        ...sampling.toolChoice === undefined ? {} : { toolChoice: structuredClone(sampling.toolChoice) },
+                        ...sampling.responseFormat === undefined ? {} : { responseFormat: structuredClone(sampling.responseFormat) } };
+                    // The host projection uses this bit to avoid pinning a resolved default
+                    // as a player choice. Material records distinguish the preset source.
+                    const defaults = { ...currentDefaults };
+                    if (preferred !== undefined)
+                        defaults.reasoningEffort = true;
+                    if (sampling.maxTokens !== undefined)
+                        delete defaults.maxTokens;
+                    // The base fields are already detached by resolveCallWithInfo's
+                    // caller. Only the incoming structured options require ownership.
+                    return prepared(deepFreeze(derived), Object.freeze(defaults), result);
+                };
                 return Object.freeze({
                     config: currentConfig,
                     retryPolicy: registration.retryPolicy,
@@ -726,20 +806,10 @@ let LlmRuntime = (() => {
                     ...modelInfo.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: modelInfo.systemPromptUpdate },
                     ...modelInfo.toolUpdate === undefined ? {} : { toolUpdate: modelInfo.toolUpdate },
                     ...modelInfo.requestMaterialText === undefined ? {} : { requestMaterialText: deepFreeze({ ...modelInfo.requestMaterialText }) },
-                    withRequestLocalSampling: (sampling) => {
-                        const derived = this.resolveCallWithInfo({ ...currentConfig,
-                            ...sampling.temperature === undefined ? {} : { temperature: sampling.temperature },
-                            ...sampling.maxTokens === undefined ? {} : { maxTokens: sampling.maxTokens },
-                            ...sampling.stop === undefined ? {} : { stop: [...sampling.stop] },
-                            ...sampling.topP === undefined ? {} : { topP: sampling.topP },
-                            ...sampling.topK === undefined ? {} : { topK: sampling.topK },
-                            ...sampling.frequencyPenalty === undefined ? {} : { frequencyPenalty: sampling.frequencyPenalty },
-                            ...sampling.presencePenalty === undefined ? {} : { presencePenalty: sampling.presencePenalty },
-                            ...sampling.toolChoice === undefined ? {} : { toolChoice: sampling.toolChoice },
-                            ...sampling.responseFormat === undefined ? {} : { responseFormat: sampling.responseFormat } }, modelInfo);
-                        const { maxTokens, ...defaults } = currentDefaults;
-                        return prepared(deepFreeze(structuredClone(derived.config)), deepFreeze(sampling.maxTokens === undefined ? currentDefaults : defaults));
-                    },
+                    ...modelInfo.requestSampling ? { requestSampling: modelInfo.requestSampling } : {},
+                    ...modelPolicyResult ? { modelPolicyResult } : {},
+                    withRequestLocalSampling: (sampling) => derive(sampling),
+                    withRequestModelPolicy: (policy, sampling) => derive(sampling, policy),
                     stream: (options) => {
                         if (dispatched) {
                             throw new LlmError('a prepared LLM call can only be dispatched once', 'INVALID_PREPARED_CALL');
@@ -811,7 +881,7 @@ let LlmRuntime = (() => {
             return Object.isFrozen(options) ? deepFreeze(filtered) : filtered;
         }
         /** One projector owns both candidate pricing and dispatch for a bound route. */
-        requestProjector(registration, config, modelInfo, context) {
+        requestProjector(registration, config, modelInfo, context, contextLimit) {
             const cache = new WeakMap();
             const adapter = registration.adapter;
             const imageRequestPricing = adapter.imageRequestPricing(config.provider, config.model);
@@ -842,12 +912,28 @@ let LlmRuntime = (() => {
                         messages: tools.messages,
                         ...tools.tools === undefined ? {} : { tools: tools.tools },
                     };
-                    if (Object.isFrozen(options))
+                    if (immutable)
                         deepFreeze(projected);
                 }
                 projected = this.forAdapter(projected, adapter);
+                // Use the model's actual context for transport. A community preset's
+                // lower budget remains a preparation policy, not a new model window.
+                const window = modelInfo.context?.contextWindow;
+                let inputEstimate;
+                if (window !== undefined && projected.maxTokens !== undefined) {
+                    inputEstimate = measureProjectedInput(projected);
+                    const maxTokens = fittedRequestCap(projected.maxTokens, window, inputEstimate.inputTokens);
+                    if (maxTokens < projected.maxTokens) {
+                        projected = { ...projected, maxTokens };
+                        if (immutable)
+                            Object.freeze(projected);
+                    }
+                }
                 forwardAgentLoopRequestGuard(options, projected);
                 const request = Object.freeze({ options: projected,
+                    ...inputEstimate === undefined ? {} : { inputEstimate },
+                    ...projected.maxTokens === options.maxTokens ? {} : { requestedMaxTokens: options.maxTokens },
+                    ...contextLimit === undefined ? {} : { contextLimit },
                     ...imageRequestPricing === undefined ? {} : { imageRequestPricing },
                     ...context === undefined ? {} : { context } });
                 if (immutable)
@@ -883,6 +969,7 @@ let LlmRuntime = (() => {
          */
         async *adapterStream(options, prepared) {
             let iterator;
+            let lowered;
             try {
                 const registration = prepared?.registration ?? this.registration(options.provider);
                 const adapter = registration.adapter;
@@ -903,16 +990,20 @@ let LlmRuntime = (() => {
                     dispatch = prepared.dispatch;
                     projectRequest = prepared.projectRequest;
                 }
-                if (prepared !== undefined && !callConfigEquals(options, resolvedConfig)) {
+                const matches = callConfigEquals(options, resolvedConfig);
+                if (prepared !== undefined && !matches) {
                     throw new LlmError('prepared LLM call config changed before adapter dispatch', 'INVALID_PREPARED_CALL');
                 }
-                const resolvedOptions = callConfigEquals(options, resolvedConfig)
+                const resolvedOptions = matches
                     ? options
                     : Object.isFrozen(options)
                         ? deepFreeze({ ...options, ...resolvedConfig })
                         : { ...options, ...resolvedConfig };
                 const projectedRequest = projectRequest(resolvedOptions);
                 const adapterOptions = projectedRequest.options;
+                if (adapterOptions.maxTokens !== undefined && resolvedOptions.maxTokens !== undefined
+                    && adapterOptions.maxTokens < resolvedOptions.maxTokens)
+                    lowered = adapterOptions.maxTokens;
                 forwardAgentLoopRequestGuard(options, adapterOptions);
                 assertAgentLoopRequestCurrent(adapterOptions);
                 this.ctx.emit('llm/request-projected', projectedRequest);
@@ -944,7 +1035,10 @@ let LlmRuntime = (() => {
                     }
                     // End the adapter-owned try before yielding: consumer/middleware
                     // failures resumed into this generator must remain thrown.
-                    yield item.value;
+                    const chunk = item.value;
+                    yield lowered !== undefined && chunk.type === 'finish' && chunk.reason.kind === 'max-tokens'
+                        ? { ...chunk, reason: { ...chunk.reason, maxTokens: lowered } }
+                        : chunk;
                 }
             }
             finally {
@@ -983,6 +1077,16 @@ function adapterFailureChunk(error, signal) {
         reason: signal?.aborted || failure.code === 'ABORTED'
             ? { kind: 'aborted', failure }
             : { kind: 'error', failure },
+    };
+}
+/** Directory snapshots and adapter registrations have independent lifetimes. */
+function detachDirectoryEntry(entry) {
+    const { nativeAuth } = entry;
+    return {
+        ...entry,
+        settingsPath: [...entry.settingsPath],
+        ...entry.baseURLEnv === undefined ? {} : { baseURLEnv: [...entry.baseURLEnv] },
+        ...nativeAuth === undefined ? {} : { nativeAuth: { ...nativeAuth, env: [...nativeAuth.env] } },
     };
 }
 export default LlmRuntime;

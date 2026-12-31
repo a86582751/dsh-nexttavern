@@ -22,7 +22,7 @@ import {readSessionClassificationIfReady} from '../core/roleplay-context.js'
 import { randomUUID } from 'node:crypto'
 import { createMemoryCompactor, checkpointSummaryFromSurface, durableCompactionArchives, inspectCompactionState, type CompactionSession, type CompactionEvent, type CompactionOptions, type CompactionResult, type CompactionSettings } from './memory-compaction.js'
 export { durableCompactionArchives } from './memory-compaction.js'
-import { createDirectorNotesWriter, type NotesEngine, type NotesSettings, type NotesWriteResult } from './memory-notes-writer.js'
+import { createDirectorNotesWriter, type BackgroundNotesRetry, type NotesEngine, type NotesSettings, type NotesWriteResult } from './memory-notes-writer.js'
 import { createMemoryScheduler } from './memory-scheduler.js'
 import { createMemorySummarizer, type NativeSummaryTask } from './memory-summary.js'
 import { queryMemoryAgreements } from './memory-agreements.js'
@@ -73,10 +73,11 @@ export interface RoleplayMemoryHost extends NotesEngine {
     entries:{seq:number;text:string}[];agentPreset:unknown;subagent:boolean
   }|undefined
   retrieval?: {search(session: MemorySession, options?: Record<string,unknown>): Promise<unknown>;read(session: MemorySession, options?: Record<string,unknown>):unknown}
-  memoryUpdate: (sessionId: string, patch: Record<string, unknown>) => unknown | Promise<unknown>
+  memoryUpdate: (sessionId: string, patch: Record<string, unknown>, expectedRevision?: unknown) => unknown | Promise<unknown>
   isStoryBranchActive?: (session: MemorySession) => boolean
   ownsMemoryPreparation?: boolean
   ownsStoryMemoryCompletion?: (sessionId:string)=>boolean
+  schemaPublication?: (session:object)=>Promise<void>|undefined
   settings?: (sessionId: string) => MemorySettings | null | undefined
   nativeTask?: (options: NativeSummaryTask<MemorySession>) => Promise<unknown>
 }
@@ -124,7 +125,13 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
   }
 
   const compactor = createMemoryCompactor<MemorySession>({
-    config: cfg, getEngine, memoryForSession, branchSettings, assertBranchActive,
+    config: cfg, getEngine, branchSettings, assertBranchActive,
+    memoryForSession(session, storyText) {
+      const view = memoryLedgerForSession(session, storyText)
+      // An archive can end before the selected notes. Only the compactor
+      // borrows the original checkpoints to match that shorter prefix.
+      return view && { ...view.projected, directorCheckpoints: view.directorCheckpoints }
+    },
     summarizeDetailed: options => summarizeDetailed(options),
     getTokenMeter: () => ctx.tokenMeter,
     flush: async session => { if (typeof ctx.sessions.flush === 'function') await ctx.sessions.flush(session) },
@@ -142,6 +149,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
 
   const scheduler = createMemoryScheduler<MemorySession, MemoryAgent, NotesWriteResult, CompactionResult | null>({
     config: cfg, notesBusy, busy, isRoleplaySession: session => isRoleplaySession(session),
+    pendingPublication: session => getEngine()?.schemaPublication?.(session),
     notesDue: session => cadenceForSession(session).due,
     requestNotes: (session, agent, signal) => refreshDirectorNotes(session, agent, signal, undefined, { automatic: true, background: true }),
     requestCompaction: (session, agent, signal, force) => compact(session, agent, signal, undefined, { force, manual: false }),
@@ -172,8 +180,21 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
     }
   }
 
-  function effectiveHistory(session:MemorySession,view=captureMemoryStoryText(session,getEngine()?.captureStoryText)) {
-    return view.rows(selectedStoryHistorySnapshot(session))
+  // Only the history owner can reuse a selected snapshot. Settlement can
+  // replace its prose without changing the Native log, so also ask the
+  // previous text owner whether its capture is still current.
+  type History = ReturnType<typeof selectedStoryHistorySnapshot>
+  const settledHistory = new WeakMap<History, { view: MemoryStoryTextView; rows: History }>()
+  function effectiveHistory(session:MemorySession, supplied?:MemoryStoryTextView) {
+    const selected = selectedStoryHistorySnapshot(session)
+    if (supplied) return supplied.rows(selected)
+    const previous = settledHistory.get(selected)
+    const view = captureMemoryStoryText(session, getEngine()?.captureStoryText, previous?.view)
+    if (previous && previous.view.capture === view.capture) return previous.rows
+    const rows = view.rows(selected)
+    if (view.capture?.hasValues) settledHistory.set(selected, { view, rows })
+    else if (previous) settledHistory.delete(selected)
+    return rows
   }
   function notesForSession(session:MemorySession,record:unknown,
     entries?:ReturnType<typeof effectiveHistory>) {
@@ -187,12 +208,20 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       Number(engine?.settings?.(session.id)?.autoNotesEveryTurns)||cfg.autoNotesEveryTurns,
       entries,memoryStorySourceKeys(entries))
   }
-  function memoryLedgerForSession(session: MemorySession,
-    checkpoint=checkpointSummaryFromSurface(session)): MemoryRecordProjection | null {
-    const engine = getEngine()
-    const storedRecord = engine?.memoryHead?.(session.id) ?? null
-    const projected = filterMemoryRecordForBranch(storedRecord, session, checkpoint)
-    if (!projected) return null
+  function memoryLedgerForSession(session: MemorySession, storyText?: MemoryStoryTextView) {
+    const checkpoint = checkpointSummaryFromSurface(session)
+    const stored = getEngine()?.memoryHead?.(session.id)
+    if (!stored && !checkpoint) return null
+
+    // Select from the full head first. Only the selected notes travel with
+    // the ledger through the branch filter's deep copy, never the writer's
+    // cumulative checkpoints or cadence watermark.
+    const history = effectiveHistory(session, storyText)
+    const { directorCheckpoints, notesCadence: _cadence, ...ledger } = stored ?? {}
+    const directorNotes = notesForSession(session, stored, history)
+    ledger.directorNotes = directorNotes
+    const projected = filterMemoryRecordForBranch(ledger, session, checkpoint) as
+      MemoryRecordProjection & { directorNotes: typeof directorNotes }
 
     // Recover only completed compactions whose replacement checkpoint is on
     // this exact surface.  The in-memory head may lag the append-only log, but
@@ -206,17 +235,8 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       ...storedArchives.filter((item) => !seen.has(item?.compactionId || `seq:${item?.atSeq}`)),
       ...durableArchives,
     ].slice(-50)
-    return {
-      ...projected,
-      archives,
-    }
-  }
-
-  function memoryForSession(session: MemorySession,storyText?:MemoryStoryTextView)
-    : (MemoryRecordProjection & { directorNotes: ReturnType<typeof directorNotesForBranch> }) | null {
-    const projected=memoryLedgerForSession(session)
-    if(!projected)return null
-    return {...projected,directorNotes:notesForSession(session,projected,effectiveHistory(session,storyText))}
+    projected.archives = archives
+    return { projected, history, checkpoint, directorCheckpoints }
   }
 
 
@@ -269,7 +289,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       }
       signal?.throwIfAborted?.()
       assertBranchActive(session)
-      if (!proof.complete) throw new Error('窗口检查点未保存完整，保留当前窗口；请重试')
+      if (!proof.complete) throw new Error('窗口检查点未保存完整，保留当前窗口。请在记忆面板选择「立即整理」后重试，整理可能产生费用。')
       return { schemaVersion: 1, status: 'ready', branchId: session.id,
         generationId: proof.notes?.generationId ?? null,
         sourceKeys: memoryStorySourceKeys(proof.entries), sourceSeqs: proof.entries.map(entry => entry.seq) }
@@ -308,11 +328,9 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
     },
     memoryProjection(session: MemorySession | null | undefined) {
       if (!session || !isRoleplaySession(session)) return null
-      const checkpoint = checkpointSummaryFromSurface(session)
-      const projected = memoryLedgerForSession(session,checkpoint)
-      if (!projected) return null
-      const storyText=captureMemoryStoryText(session,getEngine()?.captureStoryText)
-      const history = effectiveHistory(session,storyText)
+      const view = memoryLedgerForSession(session)
+      if (!view) return null
+      const { projected, checkpoint, history } = view
       const live = new Set([...surfaceSeqsOf(session), ...history.map(entry => entry.seq)])
       const scoped = (items: readonly Record<string, unknown>[]) => (Array.isArray(items) ? items : []).filter(item => {
         const seq = provenanceSeqOf(item)
@@ -320,8 +338,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       })
       return { ...projected, summary: checkpoint?.text ?? '',
         deltas: scoped(projected.deltas), pendingConfirmations: scoped(projected.pendingConfirmations),
-        archiveDigests: scoped(projected.archiveDigests),
-        directorNotes: notesForSession(session,projected,history) }
+        archiveDigests: scoped(projected.archiveDigests) }
     },
     async prepareForTurn(agent: MemoryAgent, signal?: AbortSignal) {
       const session = agent?.session
@@ -350,6 +367,12 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       if (!session || !isRoleplaySession(session)) return null
       return notesForSession(session,getEngine()?.memoryHead?.(session.id))
     },
+    isNextNotesBatch(session: MemorySession, events: BackgroundNotesRetry['events']) {
+      const entries = effectiveHistory(session)
+      const notes = notesForSession(session, getEngine()?.memoryHead?.(session.id), entries)
+      const offset = notes?.sourceKeys.length ?? 0
+      return events.every((event, i) => entries[offset + i]?.seq === event.seq)
+    },
     saveDirectorNotes: notesWriter.saveDirectorNotes,
     history(session: MemorySession, options?: Parameters<typeof queryStoryHistory>[1] & { kind?: 'agreements' }) {
       if (!session || !isRoleplaySession(session)) throw new Error('当前会话不是角色扮演会话')
@@ -373,6 +396,14 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       return typeof agent.runMaintenance === 'function' ? agent.runMaintenance(task) : task(signal)
     },
     organizeIfNeeded: organizeAutomatically,
+    async retryBackgroundNotes(agent: MemoryAgent, retryBackground: BackgroundNotesRetry) {
+      const session = agent.session
+      await ensureSessionHistory(session)
+      if (!session || !isRoleplaySession(session)) throw new Error('当前会话不是角色扮演会话')
+      return refreshDirectorNotes(session, agent, undefined, undefined, {
+        automatic: true, background: true, retryBackground,
+      })
+    },
     async rebuildDirectorNotes(agent: MemoryAgent, signal?: AbortSignal, commandId?: unknown) {
       const session = agent?.session
       await ensureSessionHistory(session, signal)
@@ -382,19 +413,20 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
         commandId, { force: true })
       return typeof agent.runMaintenance === 'function' ? agent.runMaintenance(task) : task(signal)
     },
-    async compactNow(agent: MemoryAgent, signal?: AbortSignal, commandId?: unknown) {
+    async compactNow(agent: MemoryAgent, signal?: AbortSignal, commandId?: unknown, retryCompaction?:true|string) {
       const session = agent?.session
       await ensureSessionHistory(session, signal)
       if (!session || !isRoleplaySession(session)) throw new Error('当前会话不是角色扮演会话')
       signal?.throwIfAborted?.()
+      const options = { force:true, manual:true, retryCompaction }
       if (typeof agent.runMaintenance !== 'function') {
-        return compact(session, agent, signal, commandId, { force: true, manual: true })
+        return compact(session, agent, signal, commandId, options)
       }
       return agent.runMaintenance(async (maintenanceSignal) => {
         const operationSignal = signal
           ? AbortSignal.any([maintenanceSignal, signal])
           : maintenanceSignal
-        return compact(session, agent, operationSignal, commandId, { force: true, manual: true })
+        return compact(session, agent, operationSignal, commandId, options)
       })
     },
     async compactIfNeeded(agent: MemoryAgent, trigger: string | AbortSignal = 'pressure', signal?: AbortSignal) {
@@ -463,7 +495,9 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       // Notifications must not block native append or start background work
       // before its history is ready. Observation failures leave work retryable.
       void ensureSessionHistory(session).then(() => {
-        captureMemoryStoryText(session,getEngine()?.captureStoryText)
+        // The timer will select its own history. Check settlement now
+        // without materializing a view that cannot be used after the wait.
+        getEngine()?.captureStoryText?.(session.id)
         scheduleNotes({ session })
       })
         .catch(error => ctx.logger?.warn?.(`roleplay-memory: history unavailable: ${String(error)}`))
@@ -472,7 +506,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
       if (payload?.status !== 'idle') return
       void ensureSessionHistory(payload.agent?.session).then(() => {
         const session=payload.agent?.session
-        if(session&&isRoleplaySession(session))captureMemoryStoryText(session,getEngine()?.captureStoryText)
+        if(session&&isRoleplaySession(session))getEngine()?.captureStoryText?.(session.id)
         scheduleNotes(payload.agent)
       })
         .catch(error => ctx.logger?.warn?.(`roleplay-memory: history unavailable: ${String(error)}`))
@@ -495,7 +529,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
             const arg = rest.join(' ').trim()
 
             if (!verb || verb === 'view') {
-              const mem = memoryForSession(session)
+              const mem = memoryLedgerForSession(session)?.projected
               if (!mem) return { kind: 'success', text: '（尚无记忆账本）' }
               const lines = []
               lines.push(`记忆账本版本 ${mem.version ?? 1}，增量 ${(mem.deltas ?? []).length} 条，锁定事实 ${(mem.lockedFacts ?? []).length} 条`)
@@ -540,7 +574,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
             if (verb === 'note' || verb === 'lock') {
               if (!arg) return { kind: 'error', text: '用法：/memory lock <要永久锁定的事实>' }
               const engine = getEngine()
-              const mem = memoryForSession(session)
+              const mem = memoryLedgerForSession(session)?.projected
               const facts = [...(mem?.lockedFacts ?? []).map((f) => (typeof f === 'string' ? { text: f } : f))]
               facts.push({ text: arg, atSeq: lastSeqOf(session), sessionId: session.id, lockedBy: 'user' })
               if (engine?.memoryUpdate) await engine.memoryUpdate(session.id, { lockedFacts: facts })
@@ -550,7 +584,7 @@ export async function apply(ctx: MemoryContext, config: MemoryConfig = {}): Prom
               const idx = Number(arg)
               if (!Number.isInteger(idx)) return { kind: 'error', text: '用法：/memory unlock <编号>（编号见 /memory view）' }
               const engine = getEngine()
-              const mem = memoryForSession(session)
+              const mem = memoryLedgerForSession(session)?.projected
               const facts = [...(mem?.lockedFacts ?? []).map((f) => (typeof f === 'string' ? { text: f } : f))]
               if (idx < 0 || idx >= facts.length) return { kind: 'error', text: `编号 ${idx} 不存在` }
               const [removed] = facts.splice(idx, 1)

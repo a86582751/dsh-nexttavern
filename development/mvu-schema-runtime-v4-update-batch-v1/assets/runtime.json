@@ -29,13 +29,13 @@
       "licensePath": "assets/LICENSE.lodash-4.18.1"
     },
     {
-      "kind": "mvu-196",
-      "packageName": "nexttavern-mvu-196-core",
-      "version": "0.196.0-d03b7dc8",
-      "globalName": "NextTavernMvu196",
-      "path": "assets/mvu-196.js",
-      "sha256": "317e0b8cf78a8c9d17294ccee57e5df2390070600e5ea537bba0e0374409db38",
-      "licensePath": "assets/LICENSE.mvu-196"
+      "kind": "mvu-201",
+      "packageName": "nexttavern-mvu-201-core",
+      "version": "0.201.0-008f1551",
+      "globalName": "NextTavernMvu201",
+      "path": "assets/mvu.js",
+      "sha256": "0ea7d27ffbf7058f18ada0aa26bfd48f74aed584b7a2524e69ac991ef97f4b58",
+      "licensePath": "assets/LICENSE.mvu"
     }
   ],
   "dependencies": {

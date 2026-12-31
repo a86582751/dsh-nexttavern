@@ -13,9 +13,10 @@ export type {ColdInputMaterialHistoryV1,ColdNonNumericalInputBranchRowFactV1}
   from './roleplay-input-cold-row-facts.js'
 import type {RoleplayInputMaterialDependenciesV1,RoleplayInputMaterialScopeV1,
   RoleplayInputMaterialScopeInputV1,RoleplayPhaseAStageV1} from './roleplay-input-material.js'
-import type {Session as NativeSession} from 'dsh-nexttavern-native-session'
+import type {Session as NativeSession, SessionEvent} from 'dsh-nexttavern-native-session'
+import {sessionHistoryCut} from './session-history.js'
 import type {DomainChanged} from '@deepseek-ai/dsh-storage-domain'
-import type {InputCompletionProcessor,InputCompletionScope,InputCompletionPlan} from './roleplay-input-completion.js'
+import type {InputCompletionProcessor,InputCompletionScope,InputCompletionRecord} from './roleplay-input-completion.js'
 import type {MvuStateTerminalIntent} from './roleplay-mvu-state.js'
 import type {OwnedContinuationResult} from './roleplay-input-continuation.js'
 import type {NativePersonaReceiptV1} from './roleplay-native-persona-types.js'
@@ -23,7 +24,8 @@ import type {TavernLoreEditReceiptV1,TavernLoreMutationReceiptV2} from './rolepl
 import type {taskPhaseMessage} from './tavern-task-context.js'
 import type {NativeInputAdmissionAgentV2, NativeInputAdmissionHookV2, NativeInputAdmissionCheckV2,
   NativeDurableInputWorkReceiptV1,NativeCompletedInputWorkReceiptV1, NativeInputRefusalBeforeFirstStepV1, NativeInputRef, NativePreparationReceiptV1,
-  NativeInputStopNoticeV1, NativeInputBlocked, NativeInputLinkV1} from 'dsh-nexttavern-native-agent-loop'
+  NativeInputStopNoticeV1, NativeInputBlocked, NativeInputLinkV1, NativeProviderFailedInputWorkV1}
+  from 'dsh-nexttavern-native-agent-loop'
 
 export interface InputClosingView {
   agent:NativeInputAdmissionAgentV2
@@ -38,7 +40,7 @@ export interface InputConsumedDataProof {
   current():boolean
   dispose():void
 }
-export type CaptureInputConsumedDataProof=(scope:InputCompletionScope,plan:InputCompletionPlan,
+export type CaptureInputConsumedDataProof=(scope:InputCompletionScope,plan:InputCompletionRecord['plan'],
   settlement:unknown,onInvalidate:()=>void)=>InputConsumedDataProof|undefined
 
 export const ROLEPLAY_INPUT_NAMESPACE = 'nexttavern.roleplay.input.v2'
@@ -50,14 +52,17 @@ export interface RoleplayInputRecoveryDiagnosticV1 {
   receiptGeneration:number
   attemptGeneration:number
   refs:readonly NativeInputRef[]
+  startSeq?:number
   status:'created'|'active'|'stopped'|'unknown'
   sourceKind:InputSourceObservation['kind']
   stop:{status:'terminal'|'unknown';code:string|null}|null
 }
 export interface InputPreparationTable {
   get(key: string): unknown
+  versionOf?(key: string, value: unknown): object | undefined
   put(key: string, value: Record<string, unknown>): Promise<unknown>
   entries(exactPrefix?:string): Iterable<[string, unknown]>
+  entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>
 }
 /** Exact explanatory output of this process's real input writer. These rows
  * grant no claim, dispatch, readiness, Source currency or execution right. */
@@ -290,6 +295,7 @@ interface Work extends Record<string, unknown> {
    * alone is never evidence of this disposition. */
   unclaimedRefusal?:UnclaimedInputRefusal
   claimedRefusal?:ClaimedInputRefusal
+  providerFailure?:NativeProviderFailedInputWorkV1
   transition?: Transition
   stop?: {status: 'terminal' | 'unknown'; notice?: NativeInputStopNoticeV1; code?: string}
 }
@@ -371,6 +377,21 @@ const validRefusal=(work:Work):boolean=>{
     &&proof.refsSha256===digest(work.refs)&&Number.isSafeInteger(proof.throughSeq)&&proof.throughSeq>=0
     &&sha(proof.historyPrefixSha256)&&proofSha256===refusalSeal(work,payload)
 }
+const archivedProviderFailure=(work:Work):boolean=>{
+  const failure=work.providerFailure
+  return !!failure&&work.terminalRequired===true&&work.status==='stopped'&&work.stop?.status==='terminal'
+    &&!work.transition&&failure.schemaVersion===1&&!!work.checkpoint&&equal(failure.checkpoint,work.checkpoint)
+    &&Number.isSafeInteger(failure.turnEndSeq)&&failure.turnEndSeq>failure.checkpoint.firstStepStartSeq
+    &&sha(failure.turnEndSha256)
+}
+// A crash can leave the prepared work at "created" after Native flushed
+// the refusal. Only an exact closed Native claim can retire either shape.
+const mayRetireClaimedRefusal=(work:Work)=>work.terminalRequired&&!work.unclaimedRefusal&&!work.checkpoint&&!work.transition
+  &&(work.status==='unknown'||work.status==='created')
+const mayRetireClosedProviderFailure=(work:Work):work is Work&{checkpoint:NativeDurableInputWorkReceiptV1}=>
+  work.terminalRequired===true&&!!work.checkpoint&&!work.providerFailure&&!work.transition
+  &&(work.status==='unknown'&&work.stop?.code==='INPUT_COMPLETION_TURN_NOT_COMPLETED'
+    ||work.status==='stopped'&&work.stop?.status==='terminal')
 const isWork = (value: unknown, sessionId: string): value is Work => {
   const row = value as Work | undefined
   return !!row && row.schemaVersion === 2 && row.namespace === ROLEPLAY_INPUT_NAMESPACE
@@ -384,6 +405,7 @@ const isWork = (value: unknown, sessionId: string): value is Work => {
     && (row.unclaimedRefusal===undefined||validRefusal(row))
     && (row.claimedRefusal===undefined||row.claimedRefusal.schemaVersion===1
       &&row.claimedRefusal.kind==='claimed-native-refusal')
+    && (row.providerFailure===undefined||archivedProviderFailure(row))
     && row.credentialSha256 === digest(identityOf(row))
     && equal(row.preparation, {schemaVersion: 1, namespace: ROLEPLAY_INPUT_NAMESPACE,
       preparationKeySha256: digest({sessionId, preparationId: row.preparationId}), credentialSha256: row.credentialSha256})
@@ -404,7 +426,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
   onCompletedWork?(work:RoleplayNewInputWorkV1,receipt:NativeCompletedInputWorkReceiptV1):Promise<void>
   observesCompletedWork?(session:Session):boolean
   /** Trusted synchronous actual Source/head observation; never model intent. */
-  observe(session: Session): InputSourceObservation
+  observe(session: Session): InputSourceObservation | {kind:'blocked';code:string}
   /** Historical schema execution is verified outside this writer FIFO. The
    * following synchronous observation still checks the private view currency. */
   preflightObservation?(session:Session,signal:AbortSignal):Promise<void>
@@ -439,11 +461,26 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
   /** Actual Native stop revokes the manual lease before any awaited write. */
   onMutationStop?(session:Session,notice:NativeInputStopNoticeV1):void
 }) {
-  const owners = new WeakMap<object, RoleplayInputBinding>()
+  type LiveBinding=RoleplayInputBinding&{
+    pendingRefusal(work:Work):string|undefined
+    preTurnRefusal(requestId:string):string|undefined
+  }
+  const owners = new WeakMap<object, LiveBinding>()
   const closingViews=new WeakMap<object,InputClosingView>()
+  // The input owner admits one Native Schema publication per session. Only
+  // its lifetime is shared. Background titles must never hold up the story.
+  const schemaPublications=new WeakMap<object,Promise<void>>()
+  function beginSchemaPublication(session:object) {
+    const {promise,resolve}=Promise.withResolvers<void>()
+    schemaPublications.set(session,promise)
+    return ()=>{
+      if(schemaPublications.get(session)===promise)schemaPublications.delete(session)
+      resolve()
+    }
+  }
   const leases = new Map<string, RoleplayInputTransitionLease>()
   const reservationLeases = new Map<string, RoleplayInputTransitionLease>()
-  const sessionOwners = new Map<string, object>()
+  const sessionOwners = new Map<string, NativeInputAdmissionAgentV2>()
   const liveRevocations=new Map<string,Set<string>>()
   const terminalOwners=new Map<string,ReturnType<typeof createRoleplayInputCompletion>>()
   // Only the actual binding and durable Domain feed own this inventory.
@@ -608,7 +645,8 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
   const inventory = (sid: string) => {
     const works:Work[]=[],stops:unknown[]=[]
     let malformed=false
-    for(const [key,value] of table.entries()) {
+    const prefixes=[`${prefix(sid)}work-`,`${prefix(sid)}stop-`]
+    for(const [key,value] of table.entriesPrefix?.(prefixes)??table.entries()) {
       if(key.startsWith(`${prefix(sid)}work-`)) {
         if(isWork(value,sid))works.push(clone(value))
         else malformed=true
@@ -634,6 +672,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
   }
   const observeExact = (session: Session) => {
     const result = clone(observe(session))
+    if(result.kind==='blocked')return result
     if (!sha(result.sourceSha256) || !['legacy', 'management', 'story'].includes(result.kind)
       || result.kind === 'story' && (!result.headRef && !result.absenceScopeRef
         || !!result.headRef && !!result.absenceScopeRef
@@ -697,6 +736,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       }
       for(const work of known??scanned!.works)if(work.terminalRequired) {
         if(verifyUnclaimedRefusal(sid,work))continue
+        if(work.providerFailure)continue
         // The sole writer already archived the exact Native refusal. Later
         // gates consume its terminal disposition, without reopening history.
         if(work.claimedRefusal&&work.status==='stopped'&&work.stop?.status==='terminal'
@@ -729,8 +769,9 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
     if(!gate.initialized) {
       // The index subscribes to Domain changes itself. Enrolling its work
       // prefix in a historical consumer would let future inputs revoke it.
-      for(const [key] of table.entries(prefix(sid)))if(key.startsWith(`${prefix(sid)}work-`)
-        ||key.startsWith(`${prefix(sid)}stop-`))gate.dirty.add(key)
+      const workPrefix=`${prefix(sid)}work-`,stopPrefix=`${prefix(sid)}stop-`
+      const rows=table.entriesPrefix?.([workPrefix,stopPrefix])??table.entries(prefix(sid))
+      for(const [key] of rows)if(key.startsWith(workPrefix)||key.startsWith(stopPrefix))gate.dirty.add(key)
       gate.initialized=true
     }
     for(const key of gate.dirty) {
@@ -776,7 +817,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       addRef(gate.workPreparations,canonical(work.preparation),key)
       if(!sameGeneration)gate.generations.set(work.receiptGeneration,(gate.generations.get(work.receiptGeneration)??0)+1)
       gate.latestGeneration=Math.max(gate.latestGeneration,work.receiptGeneration)
-      if(work.terminalRequired&&work.status==='unknown'&&!work.checkpoint&&!work.transition)gate.unknownWorks.add(entry)
+      if(mayRetireClaimedRefusal(work)||mayRetireClosedProviderFailure(work))gate.unknownWorks.add(entry)
       if(work.terminalRequired){gate.structural.add(entry);gate.consumed.add(entry)}
     }
     gate.dirty.clear()
@@ -798,7 +839,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         // claim. Keep it in the small unresolved set until that disposition
         // has an immutable Native owner; it is never cached as permission.
         if(verifyUnclaimedRefusal(sid,work))continue
-        if(work.claimedRefusal&&work.status==='stopped'&&work.stop?.status==='terminal'
+        if(work.providerFailure||work.claimedRefusal&&work.status==='stopped'&&work.stop?.status==='terminal'
           &&!work.checkpoint&&!work.transition) {
           gate.structural.delete(entry);gate.consumed.delete(entry)
           continue
@@ -830,10 +871,9 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       return allowed
     } catch {return blocked('INPUT_PREVIOUS_TERMINAL_UNKNOWN')}
   }
-  const verifyConsumedScopeData=(scope:InputCompletionScope,direct=false):boolean=>{
+  const verifyConsumedScopeData=(scope:InputCompletionScope,terminal?:ClosedRecord):boolean=>{
     try {
-      const sid=scope.receipt.checkpoint.sessionId,row=direct
-        ?readInputCompletion(table,sid,scope.currency.preparationId):readCompletion(sid,scope.currency.preparationId)
+      const sid=scope.receipt.checkpoint.sessionId,row=terminal??readCompletion(sid,scope.currency.preparationId)
       const refs=scope.receipt.checkpoint.refs,work=table.get(workKey(sid,refs))
       if(!row||row.status!=='settled'||!equal(row.scope,scope)||!isWork(work,sid)
         ||work.preparationId!==scope.currency.preparationId||!equal(work.refs,refs))return false
@@ -843,7 +883,8 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         &&(!sessionForRowFacts||(sessionForRowFacts(sid) as object|undefined)===gate.session)) {
         refreshInputRows(gate)
         if(gate.unknownStops.size||refs.some(ref=>gate.stopRefs.has(canonical(ref))))return false
-      }else for(const [recordKey,value] of table.entries(`${prefix(sid)}stop-`))if(recordKey.startsWith(`${prefix(sid)}stop-`)) {
+      }else for(const [recordKey,value] of table.entriesPrefix?.(`${prefix(sid)}stop-`)??table.entries(`${prefix(sid)}stop-`)) {
+        if(!recordKey.startsWith(`${prefix(sid)}stop-`))continue
         const tombstone=value as {refs?:NativeInputRef[];notice?:NativeInputStopNoticeV1}
         if(!Array.isArray(tombstone.refs)||tombstone.notice?.refsCode&&!tombstone.refs.length
           ||tombstone.refs.some(ref=>work.refs.some(owned=>equal(ref,owned))))return false
@@ -853,14 +894,15 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         &&equal(work.refs,scope.receipt.checkpoint.refs)&&equal(work.transition,scope.transition)
     }catch{return false}
   }
-  const captureConsumedScopeProof=(scope:InputCompletionScope)=>{
+  const captureConsumedScopeProof=(scope:InputCompletionScope,onVerified?:(row:ClosedRecord)=>void)=>{
     const sid=scope.receipt.checkpoint.sessionId,gate=terminalGates.get(sid)
     if(!observeDomainChanges||!gate||gate.agent!==sessionOwners.get(sid)||gate.agent.session!==gate.session
       ||sessionForRowFacts&&(sessionForRowFacts(sid) as object|undefined)!==gate.session)return
     const key=workKey(sid,scope.receipt.checkpoint.refs),previous=consumedScopes.get(key)
     if(previous?.current()&&equal(previous.scope,scope))return previous
     if(previous)invalidateConsumedScope(previous)
-    if(!verifyConsumedScopeData(scope,true))return
+    const terminal=readInputCompletion(table,sid,scope.currency.preparationId)
+    if(!terminal||!verifyConsumedScopeData(scope,terminal))return
     const rows=[rowAddress('branch',key),rowAddress('branch',inputCompletionKey(sid,scope.currency.preparationId))]
     const fact:ConsumedScopeFact={scope,session:gate.session,agent:gate.agent,dirty:false,rows,listeners:new Set(),
       current:()=>!fact.dirty&&sessionOwners.get(sid)===fact.agent
@@ -872,6 +914,9 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       if(!readers)consumedScopeRows.set(row,readers=new Set())
       readers.add(fact)
     }
+    // Let the immediate Story fold consume this detached read. Retaining it
+    // on the proof would pin a second full plan for every settled turn.
+    onVerified?.(terminal)
     return fact
   }
 
@@ -888,10 +933,12 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       generations:new Map(),latestGeneration:0,unknownWorks:new Set(),malformed:new Set(),structural:new Set(),consumed:new Set()}:undefined
     if(inputIndex)terminalGates.set(sid,inputIndex)
     // A remounted owner cannot know whether old pending refs lost a stop ACK.
-    // Only a future actual Native insertion can obtain a fresh credential.
+    // A durable retry splice by itself is no exception. Only the live Native
+    // button request can authorize that exact, still unclaimed proposal.
     let boundSeq = -1
     for (const event of agent.session.snapshotEvents()) boundSeq = Math.max(boundSeq, Number(event.seq))
     let live = true, hot: Work | undefined, claim: NativeInputAdmissionCheckV2['claim'] | undefined
+    let preTurnBlock:NativeInputBlocked|undefined
     let claimedMaintenance:ClaimedMaintenanceInput|undefined
     let revoked = false
     let currentStep: RoleplayInputStep | undefined
@@ -991,7 +1038,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         || work.source.kind !== 'story' || work.transition || work.stop || !equal(observeExact(agent.session), work.source)) {
         return {code: 'HISTORICAL_CURRENCY_CHANGED'}
       }
-      if ([...table.entries()].some(([recordKey, value]) => {
+      if ([...(table.entriesPrefix?.(`${prefix(sid)}stop-`)??table.entries())].some(([recordKey, value]) => {
         if (!recordKey.startsWith(`${prefix(sid)}stop-`)) return false
         const row = value as {refs?: NativeInputRef[]; notice?: NativeInputStopNoticeV1}
         return !Array.isArray(row.refs) || row.notice?.refsCode && !row.refs.length
@@ -1043,6 +1090,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       const factsCode=baseFactsCurrency(work)
       if(factsCode)return factsCode
       const actualSource = observeExact(agent.session)
+      if(actualSource.kind==='blocked')return actualSource.code
       const legacyCompatibility = work.source.kind === 'legacy' && actualSource.kind === 'legacy'
       const boundedManagement = (work.source.kind === 'management' || work.transition?.status === 'committed')
         && actualSource.sourceSha256 === work.source.sourceSha256
@@ -1075,6 +1123,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       return undefined
     }
     let closingGeneration=0
+    let finishSchemaPublication:(()=>void)|undefined
     const closingOwner={
       begin(scope:InputCompletionScope,signal?:AbortSignal):object {
         if(!signal||signal.aborted||terminalStored(scope))fail('INPUT_CLOSING_OWNER_UNPROVEN')
@@ -1087,6 +1136,9 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
             &&agent.session===session&&sessionOwners.get(sid)===agent&&owners.get(agent)===binding
             &&!terminalStored(scope)&&completionNow.status==='pending'&&equal(completionNow.receipt,scope.receipt)
         }}
+        if(hot?.source.kind==='story'&&hot.source.headRef?.kind==='schema-head') {
+          finishSchemaPublication=beginSchemaPublication(session)
+        }
         closingViews.set(lease,view)
         return lease
       },
@@ -1094,7 +1146,12 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         const view=closingViews.get(lease)
         return !!view&&equal(view.scope,scope)&&view.current()
       },
-      release(lease:object):void {closingViews.delete(lease);onClosingRelease?.(lease)},
+      release(lease:object):void {
+        closingViews.delete(lease)
+        finishSchemaPublication?.()
+        finishSchemaPublication=undefined
+        onClosingRelease?.(lease)
+      },
       revoke():void {closingGeneration++},
     }
     const terminal=completion?createRoleplayInputCompletion({sessionId:sid,table,enqueue,
@@ -1127,7 +1184,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       }
       // An unrelated idle stop has no historical selector. Do not mutate old
       // completed input based solely on the stale current pointer.
-      const matchesHot = !!hot && (notice.refsCode || continuation.ownsRefs(notice.refs)
+      const matchesHot = !!hot && !hot.providerFailure && (notice.refsCode || continuation.ownsRefs(notice.refs)
         || notice.preparation && equal(hot.preparation, notice.preparation)
         || notice.refs.some(ref => hot!.refs.some(owned => equal(ref, owned))))
       if (hot && matchesHot) {
@@ -1178,8 +1235,10 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
             if (!equal(table.get(tombstoneKey), tombstone)) fail('INPUT_STOP_WRITE_UNKNOWN')
           }
           for (const target of targets) {
-            const saved = table.get(key(target))
-            const work = hot?.preparationId === target.preparationId ? hot : isWork(saved, sid) ? clone(saved) : target
+            const row = durable(target)
+            const saved = isWork(row,sid) ? row : undefined
+            if(saved?.providerFailure)continue
+            const work = hot?.preparationId === target.preparationId ? hot : saved ? clone(saved) : target
             work.stop = {status: unknownCode ? 'unknown' : 'terminal', notice: clone(notice), ...(unknownCode ? {code: unknownCode} : {})}
             work.status = unknownCode ? 'unknown' : 'stopped'
             await save(work)
@@ -1196,7 +1255,9 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       })()
     }
     const onBlocked = (notice: NativeInputBlocked) => {
-      if (!hot || !continuation.ownsRefs(notice.refs)&&!notice.refs.some(ref => hot!.refs.some(owned => equal(ref, owned)))) return
+      if(notice.stage==='proposal'&&notice.refs.length)preTurnBlock=notice
+      if (!hot||hot.providerFailure||!continuation.ownsRefs(notice.refs)
+        &&!notice.refs.some(ref => hot!.refs.some(owned => equal(ref, owned)))) return
       continuation.close()
       claimedMaintenance=undefined
       terminal?.revoke()
@@ -1207,16 +1268,33 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       hot.stop ??= {status: 'unknown', code: notice.code}
       const target = hot
       void enqueue(async()=>{
+        const saved=durable(target)
+        if(isWork(saved,sid)&&saved.providerFailure)return
         if(notice.refusal)archiveClaimedRefusal(target,notice.refusal)
         await save(target)
       }).catch(report)
     }
     function archiveClaimedRefusal(work:Work,facts:NativeInputRefusalBeforeFirstStepV1):boolean {
-      if(!work.terminalRequired||work.status!=='unknown'||work.checkpoint||work.transition
+      if(!mayRetireClaimedRefusal(work)
         ||facts.sessionId!==sid||!equal(facts.preparation,work.preparation)||!equal(facts.refs,work.refs))return false
       work.claimedRefusal={schemaVersion:1,kind:'claimed-native-refusal',native:clone(facts)}
       work.status='stopped'
       work.stop={...work.stop,status:'terminal'}
+      return true
+    }
+    async function archiveProviderFailure(work:Work,receipt:NativeProviderFailedInputWorkV1):Promise<boolean> {
+      if(!work.terminalRequired||work.transition||!work.checkpoint||!equal(receipt.checkpoint,work.checkpoint)
+        ||readCompletion(sid,work.preparationId)||!sameDurable(work))return false
+      const retired:Work={...work,status:'stopped',stop:{status:'terminal',code:'INPUT_PROVIDER_FAILED'},
+        providerFailure:clone(receipt)}
+      await save(retired)
+      if(hot===work&&live&&!revoked) {
+        continuation.close()
+        claimedMaintenance=undefined
+        terminal?.revoke()
+        revoked=true
+      }
+      Object.assign(work,retired)
       return true
     }
     type MaterialInput=RoleplayInputMaterialScopeInputV1
@@ -1372,9 +1450,11 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       onContinuationControl:control=>continuation.setControl(control),
       recognizeSupplement:input=>continuation.recognize(input),
       async admit(proposal, signal, existing) {
+        preTurnBlock=undefined
         if (!live || signal.aborted || existing) return blocked(existing ? 'INPUT_COLD_RECOVERY_DISABLED' : 'INPUT_PERMISSION_REVOKED')
         if (!proposal.refs.length || proposal.refs.some(ref => ref.sessionId !== sid)) return blocked('INPUT_REFS_INVALID')
-        if (!Number.isSafeInteger(boundSeq) || proposal.refs.some(ref => ref.insertSeq <= boundSeq)) return blocked('INPUT_PREEXISTING_REFS_UNKNOWN')
+        if (!Number.isSafeInteger(boundSeq) || proposal.refs.some(ref => ref.insertSeq <= boundSeq)
+          && !agent.isExplicitPublishedRetry?.(proposal)) return blocked('INPUT_PREEXISTING_REFS_UNKNOWN')
         const enter=()=>enqueue(async ():Promise<AdmissionDecision|typeof waitForMutation> => {
           if (!live || signal.aborted) return blocked('INPUT_PERMISSION_REVOKED')
           const mutation=mutationCode(agent.session)
@@ -1402,16 +1482,22 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
           // before-first-step work may now have a durable Native refusal, even
           // when Core Phase A already saved its prepared attempt/snapshot.
           const uncertain=inputIndex?[...inputIndex.unknownWorks].map(entry=>clone(entry.work)):previous!
-          for(const work of uncertain)if(work.terminalRequired&&work.status==='unknown'
-            &&!work.checkpoint&&!work.transition) {
+          for(const work of uncertain)if(mayRetireClaimedRefusal(work)) {
             const lookup=agent.lookupDurableInputWork({preparation:work.preparation,refs:work.refs})
             if(lookup.status==='refused-before-first-step'&&archiveClaimedRefusal(work,lookup.refusal)) {
               await save(work)
             }
           }
+          for(const work of uncertain)if(mayRetireClosedProviderFailure(work)) {
+            // Older builds kept this definite provider failure as an unknown
+            // owner row, which a subsequent Stop may have marked stopped.
+            const failure=agent.lookupProviderFailedInputWork?.(work.checkpoint)
+            if(failure)await archiveProviderFailure(work,failure)
+          }
           const terminalGate=readTerminalAdmissionGate(sid,previous)
           if(terminalGate.kind==='blocked')return terminalGate
           const actualSource = observeExact(agent.session)
+          if(actualSource.kind==='blocked')return blocked(actualSource.code)
           // The fixed installed Harness may still advertise admission v2
           // without completed-work support. Fail before acquiring numerical
           // input authority rather than silently omitting its terminal gate.
@@ -1521,7 +1607,12 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       onStop: stop,
       onBlocked,
       ...materialOwner?{requestMaterial:materialOwner.requestMaterial}:{},
-      ...(terminal?{completedWork:terminal.complete}:{}),
+      ...(terminal?{completedWork:terminal.complete,
+        providerFailedWork:(receipt:NativeProviderFailedInputWorkV1)=>enqueue(async()=>{
+          const work=hot
+          return !!work&&live&&(work.status==='active'||mayRetireClosedProviderFailure(work))
+            &&archiveProviderFailure(work,receipt)
+        })}:{}),
       ...(onCompletedWork?{onCompletedWork:async(receipt:NativeCompletedInputWorkReceiptV1)=>{
         const work=hot
         if(work&&work.source.kind==='story'&&work.checkpoint&&equal(work.checkpoint,receipt.checkpoint))
@@ -1543,7 +1634,25 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
         return claim
       }catch{return undefined}
     }
-    const binding: RoleplayInputBinding = {
+    const binding: LiveBinding = {
+      preTurnRefusal(requestId) {
+        if(!live||!preTurnBlock)return undefined
+        // Editing a queued prompt replaces its insertion ref, but preserves the
+        // message and RPC identities. This reports a stopped request only.
+        // Native still owns the exact ref needed to admit or cancel input.
+        const matches=(message:typeof agent.inbox.nextTurn[number])=>{
+          const source=message.source
+          return source.kind==='user'&&'rpcId' in source&&source.rpcId===requestId
+        }
+        const message=agent.inbox.nextTurn.find(matches)??agent.inbox.nextStep.find(matches)
+        return message&&preTurnBlock.refs.some(ref=>ref.messageId===message.id)?preTurnBlock.code:undefined
+      },
+      // Native reports a refused turn at idle, just before the queued Domain
+      // publication. A status read in that gap still belongs to this attempt.
+      pendingRefusal(work) {
+        return revoked&&hot?.preparationId===work.preparationId&&hot.attemptGeneration===work.attemptGeneration
+          ?hot.stop?.code:undefined
+      },
       async beginStep({turn, step, signal, legacyPreparationId}: {
         turn: number; step: number; signal: AbortSignal; legacyPreparationId?: string
       }): Promise<RoleplayInputStep> {
@@ -1592,6 +1701,11 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
           const story = work.source.kind === 'story' && !work.transition
           if (story && (!snapshot || !sha(snapshot.sha256) || !snapshot.key)) fail('INPUT_STORY_SNAPSHOT_MISSING')
           if (!story && snapshot) fail('INPUT_MANAGEMENT_SNAPSHOT_FORBIDDEN')
+          // beginStep already persisted this owned continuation with the same
+          // prepared snapshot. Admission below still checks the current Work.
+          if (step.kind === 'maintenance' && work.attempt?.prepared && equal(snapshot, work.attempt.snapshot)) {
+            return {...clone(step.currency), ...(snapshot ? {snapshot: clone(snapshot)} : {})}
+          }
           work.attempt = {...work.attempt!, prepared: true, ...(snapshot ? {snapshot: clone(snapshot)} : {})}
           if (!story) delete work.attempt.snapshot
           await save(work)
@@ -1838,9 +1952,11 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
             work.stop ??= {status: 'unknown', code: 'INPUT_PERMISSION_REVOKED'}
             work.status = work.stop.status === 'terminal' ? 'stopped' : 'unknown'
           }
-          let actual: InputObservation
+          let actual: InputSourceObservation
           try {
-            actual = observeExact(agent.session)
+            const observed=observeExact(agent.session)
+            if(observed.kind==='blocked')fail(observed.code)
+            actual=observed
             if (actual.sourceSha256 !== activation.sourceSha256) fail('INPUT_ACTIVATION_SOURCE_MISMATCH')
           } catch (error) {
             revoked = true; work.status = 'unknown'; work.transition = {...work.transition, status: 'unknown'}
@@ -1887,8 +2003,22 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
     owners.set(agent, binding)
     return binding
   }
+  // The terminal writer may have committed its unknown result before
+  // onBlocked could persist the matching Work notice. Reuse the completion
+  // owner's current row, never a timeout or the latest inbox item.
+  function interruptedStoryTerminal(sessionId:string,work:Work) {
+    if(work.status!=='active'||work.stop||!work.terminalRequired||work.source.kind!=='story'||!work.checkpoint)return
+    // A settled or pending record can include the full original frame. A
+    // status poll should not decode it merely to discover that it is healthy.
+    const row=table.get(inputCompletionKey(sessionId,work.preparationId)) as ClosedRecord|undefined
+    if(row?.status!=='unknown')return
+    const terminal=readCompletion(sessionId,work.preparationId)
+    if(terminal?.status==='unknown'&&equal(terminal.scope.currency,currencyOfStored(work))
+      &&equal(terminal.scope.receipt.checkpoint,work.checkpoint))return terminal
+  }
   const api = {
-    bind,
+    bind,beginSchemaPublication,
+    schemaPublication:(session:object)=>schemaPublications.get(session),
     readRecoveryDiagnostic(sessionId:string):RoleplayInputRecoveryDiagnosticV1|null {
       const pointer=table.get(currentKey(sessionId)) as {preparationId?:string;credentialSha256?:string}|undefined
       if(!pointer)return null
@@ -1897,7 +2027,7 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       // The pointer contains no refs/work key. Match its actual identity in
       // raw inventory before validating or detaching any work; unrelated
       // history is neither diagnostic input nor a reason to clone every row.
-      for(const [key,value] of table.entries()) {
+      for(const [key,value] of table.entriesPrefix?.(workPrefix)??table.entries(workPrefix)) {
         if(!key.startsWith(workPrefix))continue
         const row=value as Partial<Work>|null|undefined
         if(!row||row.preparationId!==pointer.preparationId||row.credentialSha256!==pointer.credentialSha256
@@ -1907,20 +2037,51 @@ export function createRoleplayInputPreparation<Session extends {id: string}>({ta
       }
       if(!selected)fail('INPUT_RECOVERY_CURRENT_UNKNOWN')
       const work=clone(selected)
-      return {schemaVersion:1,revision:recordSha256(work),preparationId:work.preparationId,
+      // An older pre-step exception closed the turn with no refusal receipt.
+      // Report the unresolved attempt for a clean fork only. Never turn a
+      // missing receipt into permission to write on the original branch.
+      const terminal=interruptedStoryTerminal(sessionId,work)
+      let status:Work['status']=terminal?'unknown':work.status
+      if(status==='created'&&work.terminalRequired&&work.attempt){
+        const session=sessionForRowFacts?.(sessionId)
+        if(session){
+          const cut=sessionHistoryCut<SessionEvent>(session)
+          for(let seq=cut.length-1;seq>=0;seq--){
+            const event=cut.at(seq)
+            if(event?.type==='turn/start')break
+            if(event?.type!=='turn/end')continue
+            if(event.data.turn===work.attempt.turn&&event.data.reason.kind==='error')status='unknown'
+            break
+          }
+        }
+      }
+      const revision=recordSha256(terminal?{work,terminal:terminal.recordSha256}:work)
+      return {schemaVersion:1,revision,preparationId:work.preparationId,
         receiptGeneration:work.receiptGeneration,attemptGeneration:work.attemptGeneration,
-        refs:work.refs,status:work.status,sourceKind:work.source.kind,
-        stop:work.stop?{status:work.stop.status,code:work.stop.code??null}:null}
+        refs:work.refs,status,sourceKind:work.source.kind,
+        ...work.checkpoint?{startSeq:work.checkpoint.startSeq}:{},
+        stop:work.stop?{status:work.stop.status,code:work.stop.code??null}
+          :terminal?{status:'unknown',code:terminal.code??null}:null}
+    },
+    /** The live proposal refusal belongs to the current Session, not its durable work. */
+    readPreTurnRefusal(session:{id:string},requestId:string) {
+      const agent=sessionOwners.get(session.id)
+      return agent&&agent.session===session?owners.get(agent)?.preTurnRefusal(requestId):undefined
     },
     /** Exact Native refs address the admitted work; diagnostics never grant a lease. */
     readDiagnostic(sessionId:string,refs:readonly NativeInputRef[]|undefined) {
       if(!refs)return null
       const work=table.get(workKey(sessionId,refs)) as Work|undefined
       if(!work)return null
-      return {status:work.status,sourceKind:work.source.kind,preparationId:work.preparationId,
+      const agent=!work.stop&&sessionOwners.get(sessionId)
+      const pending=agent?owners.get(agent)?.pendingRefusal(work):undefined
+      const terminal=pending?undefined:interruptedStoryTerminal(sessionId,work)
+      const code=pending??terminal?.code
+      return {status:pending||terminal?'unknown':work.status,sourceKind:work.source.kind,preparationId:work.preparationId,
         completedWorkRequired:work.terminalRequired===true,
         attemptGeneration:work.attemptGeneration,sourceSha256:work.source.sourceSha256,
-        stop:work.stop?{status:work.stop.status,code:work.stop.code??null}:null}
+        stop:work.stop?{status:work.stop.status,code:work.stop.code??null}
+          :pending||terminal?{status:'unknown',code:code??null}:null}
     },
     readSchemaStoryWork(sessionId:string,checkpoint:NativeDurableInputWorkReceiptV1):RoleplaySchemaStoryWorkV1|undefined {
       if(checkpoint.sessionId!==sessionId)return undefined

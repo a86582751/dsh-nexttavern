@@ -62,7 +62,7 @@ async function prepareVariables(raw:unknown,producer:TavernPromptVariableProduce
     ownerCheckpoint()
     if(input.source) {
       if(input.source.sessionId!==input.sessionId)promptFail('PROMPT_VARIABLE_SESSION_SOURCE_MISMATCH')
-      if(!input.catalog)validatePromptVariableSourceV1(input.source)
+      if(!input.catalog)validatePromptVariableSourceV1(input.source,producer.ownsSource)
     }
     if(input.attempt!==null) {
       promptExact(input.attempt,['attemptId','traceCounter','provenance'])
@@ -103,7 +103,7 @@ async function prepareVariables(raw:unknown,producer:TavernPromptVariableProduce
       initial=promptUnavailable('initial',initialOwner,
         [!input.source?'actual complete primary Source':'actual complete effective catalog and decorator settings proof'],initialReads)
     } else {
-      validatePromptVariableCatalogV1(input.source,input.catalog)
+      validatePromptVariableCatalogV1(input.source,input.catalog,producer.ownsSource)
       const catalog=input.catalog
       initialReads.push(promptRead('source','complete-primary-source-and-current-facts',input.source.sourceSha256,
         catalog.completeCatalogRef),promptRead('catalog','complete-original-order-effective-catalog',catalog.catalogSha256,

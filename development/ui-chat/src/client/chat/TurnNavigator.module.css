@@ -1,24 +1,30 @@
 /* The rail is a sibling of the clipped transcript, not its descendant. */
 .slot {
+  /* The rail reads the composer and viewport heights below, never the end
+     inset, so a docking request stops at this layer. */
+  --dsh-chat-end-inset: initial;
   position: absolute;
   top: 0;
-  right: 0;
   left: 0;
   /* Above transcript CodeBlock banners (z-index 6). The rail band excludes
      the composer, so its preview never needs to cross the footer. */
   z-index: 7;
   height: 0;
-  /* Query the transcript's usable width while keeping the rail full-bleed. */
-  padding-inline: calc(var(--dsh-composer-side-clearance) + 16px);
+  /* The Chat frame already excludes the space reserved for the Session panel.
+     Transcript padding alone is too narrow for the rail. */
+  width: max(0px, calc((100% - var(--dsh-chat-content-width, 100%)) / 2));
   container-type: inline-size;
   pointer-events: none;
 }
 
-:global([data-conversation-scroll]) .slot {
+.slot:is(:global([data-conversation-scroll]) *) {
   position: sticky;
 }
 
 .frame {
+  /* The slot consumes the column width. The rail and its marks use fixed widths. */
+  --dsh-chat-content-width: initial;
+  --dsh-composer-card-max-width: initial;
   /* The band a reader actually sees: the scrollport minus the sticky composer
      stack covering its floor. ConversationRoot publishes both measurements on
      the scrollport; the fallbacks carry the first paint before its observer
@@ -30,7 +36,8 @@
 
   position: absolute;
   top: calc(var(--turn-rail-band) / 2);
-  right: 12px;
+  /* The start edge: the end gutter belongs to the Session panel. */
+  left: 12px;
   width: 28px;
   /* Fixed-pitch marks never compress: a ladder taller than the band scrolls
      inside this frame instead of pushing marks under the composer or above
@@ -48,6 +55,12 @@
 /* The frame's inner scroller: no visible scrollbar, no scroll chaining into
    the transcript, and gradient fades over the ends that can still scroll. */
 .scroller {
+  /* The marks read none of the lengths the frame measures its band with, so
+     a composer or scrollport height change restyles the frame, not every
+     mark. */
+  --dsh-composer-height: initial;
+  --dsh-conversation-viewport-height: initial;
+  --turn-rail-band: initial;
   position: relative;
   max-height: inherit;
   overflow-y: auto;
@@ -97,14 +110,14 @@
 .mark::before {
   position: absolute;
   top: 50%;
-  right: 0;
+  left: 0;
   width: 20px;
   height: 2px;
   border-radius: 2px;
   background: var(--dsw-alias-border-l4);
   content: '';
   transform: translateY(-50%) scaleX(0.6);
-  transform-origin: right center;
+  transform-origin: left center;
   transition: transform 140ms ease, background-color 140ms ease;
 }
 
@@ -142,11 +155,11 @@
 
 .mark:focus-visible::after {
   position: absolute;
-  inset: 0 0 0 auto;
+  inset: 0 auto 0 0;
   width: 20px;
   border-radius: inherit;
   outline: 1px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-  /* The scroller clips the right edge; keep the marker's ring inside it. */
+  /* The scroller clips the left edge; keep the marker's ring inside it. */
   outline-offset: -1px;
   content: '';
 }
@@ -158,9 +171,9 @@
     calc(var(--turn-preview-center) - var(--turn-preview-height) / 2),
     calc(100% - var(--turn-preview-height))
   );
-  right: calc(100% + 10px);
+  left: calc(100% + 10px);
   box-sizing: border-box;
-  width: min(300px, calc(100cqw - 120px));
+  width: 300px;
   max-height: var(--turn-preview-height);
   overflow: hidden;
   padding: 10px 12px;
@@ -194,7 +207,7 @@
 }
 
 @keyframes dsh-turn-preview-enter {
-  from { opacity: 0; transform: translateX(4px); }
+  from { opacity: 0; transform: translateX(-4px); }
   to { opacity: 1; transform: translateX(0); }
 }
 
@@ -204,8 +217,17 @@
   50% { opacity: 0.35; }
 }
 
-@container (max-width: 900px) {
+/* 12px edge inset, 28px hit area, and 8px clear of the transcript. */
+@container (width < 48px) {
   .frame {
+    display: none;
+  }
+}
+
+/* Main Chat also clears the width handle in ConversationRoot.module.css:
+   up to 10px wide, with 24px between the handle and the transcript. */
+@container (width < 74px) {
+  .frame:is(:global([data-conversation-variant='main']) *) {
     display: none;
   }
 }

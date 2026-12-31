@@ -3,6 +3,7 @@ import {sourceImageTextLiteralsV1,sourceImageScriptLiteralsV1,sourceImageCssLite
   from './roleplay-source-images-parser.mjs'
 import type {SourceImageLiteralV1,SourceImageCarrierV1,SourceImageDiagnosticV1,ParsedSourceImagesV1}
   from './roleplay-source-images-parser.mjs'
+import {decodeEmbeddedMedia,visitCardMedia} from './roleplay-source-media.js'
 import {recordSha256} from './roleplay-data.js'
 import type {NextTavernCardData} from './nexttavern-card.js'
 import type {TavernResource,createTavernLibrary} from './tavern-library.js'
@@ -33,8 +34,6 @@ export interface SourceImagesDependenciesV1 {
   libraryFor(session:ResourceSession):ReturnType<typeof createTavernLibrary>
 }
 interface LocatedImage {candidate:SourceImageCandidateV1;uri:string}
-const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value)
-const pointer=(value:string)=>value.replace(/~/g,'~0').replace(/\//g,'~1')
 const imageData=/^data:(image\/[a-z0-9.+-]+)((?:;[^,]*)?),(.*)$/is
 const imageTypes:Readonly<Record<string,string>>={png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',
   webp:'image/webp',avif:'image/avif',svg:'image/svg+xml',bmp:'image/bmp',ico:'image/vnd.microsoft.icon',
@@ -47,8 +46,9 @@ function classify(uri:string,forceImage:boolean,hint?:string)
   :{type:string;storage:SourceImageCandidateV1['storage'];reason?:string}|undefined {
   const embedded=imageData.exec(uri)
   if(embedded)return {type:embedded[1]!.toLowerCase(),storage:'embedded'}
-  const type=pathType(uri)??hint??'image/unknown'
-  if(!forceImage&&!hint&&!pathType(uri)&&!/^data:image\//i.test(uri)&&!/^ccdefault:/i.test(uri))return
+  const detected=pathType(uri)
+  const type=detected??hint??'image/unknown'
+  if(!forceImage&&!hint&&!detected&&!/^data:image\//i.test(uri)&&!/^ccdefault:/i.test(uri))return
   if(/^https?:\/\//i.test(uri)) {
     try {
       const url=new URL(uri)
@@ -76,50 +76,9 @@ function discover(data:NextTavernCardData):{items:LocatedImage[];diagnostics:Sou
   }
   const text=(source:string,position:string)=>parsed(sourceImageTextLiteralsV1(source,position))
   const script=(source:string,position:string)=>parsed(sourceImageScriptLiteralsV1(source,position))
-  const assets=(value:unknown,position:string,name?:string,hint?:string,imageAsset=false):void=>{
-    if(typeof value==='string'){add({uri:value,carrier:'asset',position,...(name?{name}:{})},imageAsset,hint);return}
-    if(Array.isArray(value)){value.forEach((item,index)=>assets(item,position+'/'+index,name,hint,imageAsset));return}
-    if(!object(value))return
-    if(value.purpose==='card-cover')return
-    const declared=typeof value.type==='string'&&value.type.startsWith('image/')?value.type
-      :typeof value.mime==='string'&&value.mime.startsWith('image/')?value.mime:undefined
-    const extension=typeof value.ext==='string'?imageTypes[value.ext.toLowerCase()]:undefined
-    const localName=typeof value.name==='string'?value.name:name
-    const localHint=declared??extension??hint
-    const localImage=imageAsset||!!localHint||['image','icon','background','portrait'].includes(String(value.type))
-    for(const [key,item]of Object.entries(value)) {
-      if(['name','type','ext','mime'].includes(key))continue
-      const address=['uri','url','src','path','data','uris','urls','sources'].includes(key)
-      assets(item,position+'/'+pointer(key),localName,address?localHint:undefined,address&&localImage)
-    }
-  }
-  assets(data.assets,'/data/assets')
-  for(const field of ['cards','worldbook']as const)data[field].forEach((row,index)=>
-    text(row.content,`/data/${field}/${index}/content`))
-  for(const [key,entry]of Object.entries(data.character_book?.entries??{})) {
-    if(object(entry)&&typeof entry.content==='string')text(entry.content,'/data/character_book/entries/'+pointer(key)+'/content')
-  }
-  if(data.opening) {
-    text(data.opening.text,'/data/opening/text')
-    if(Array.isArray(data.opening.catalog))data.opening.catalog.forEach((value,index)=>{
-      if(object(value)&&typeof value.rawText==='string')text(value.rawText,'/data/opening/catalog/'+index+'/rawText')
-    })
-  }
-  for(const [key,value]of Object.entries(data.rules))if(typeof value==='string')text(value,'/data/rules/'+pointer(key))
-  if(data.status)text(data.status.text,'/data/status/text')
-  const beauty=data.rules.beauty
-  if(typeof beauty?.css==='string')parsed(sourceImageCssLiteralsV1(beauty.css,'/data/rules/beauty/css'))
-  if(typeof beauty?.js==='string')script(beauty.js,'/data/rules/beauty/js')
-  const helper=object(data.extensions)&&data.extensions.tavern_helper
-  const scripts=(values:unknown[],position:string):void=>values.forEach((value,index)=>{
-    if(!object(value))return
-    const at=position+'/'+index
-    if(value.type==='folder'&&Array.isArray(value.scripts)){scripts(value.scripts,at+'/scripts');return}
-    const content=value.content??value.code
-    if(typeof content==='string')script(content,at+(typeof value.content==='string'?'/content':'/code'))
-    if(object(value.data)&&typeof value.data.html==='string')text(value.data.html,at+'/data/html')
-  })
-  if(object(helper)&&Array.isArray(helper.scripts))scripts(helper.scripts,'/data/extensions/tavern_helper/scripts')
+  visitCardMedia(data,{kind:'image',extensions:imageTypes,text,script,
+    css:(source,position)=>parsed(sourceImageCssLiteralsV1(source,position)),
+    asset:(uri,position,name,declared,hint)=>add({uri,carrier:'asset',position,...(name?{name}:{})},declared,hint)})
   return {items,diagnostics}
 }
 
@@ -144,9 +103,7 @@ export function createSourceImagesV1(deps:SourceImagesDependenciesV1) {
       if(candidate.storage==='remote')return {id:recordSha256([current.sourceHash,candidateId]),
         name:candidate.name,type:candidate.type,url:item.uri}
       const match=imageData.exec(item.uri)!
-      const bytes=/;base64(?:;|$)/i.test(match[2]!)?Buffer.from(match[3]!,'base64')
-        :Buffer.concat(match[3]!.split(/(%[a-f0-9]{2})/i).map(part=>/^%[a-f0-9]{2}$/i.test(part)
-          ?Buffer.from([Number.parseInt(part.slice(1),16)]):Buffer.from(part,'utf8')))
+      const bytes=decodeEmbeddedMedia(match[2]!,match[3]!)
       // Alt text and author labels are not filenames. Library receives a stable
       // name while the catalog keeps the complete original label and location.
       const extension=Object.entries(imageTypes).find(([,type])=>type===candidate.type)?.[0]

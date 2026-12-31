@@ -56,7 +56,8 @@ interface Dependencies {
   readonly scopes:RoleplayAuthorPersistentScopesV1
   readonly state:Pick<CanonicalAuthorChatStateV1,'captureNamespaceWithoutContribution'|'readAcceptedContribution'
     |'lookupAcceptedContribution'|'confirmAcceptedContribution'|'replaceAcceptedContribution'>
-  captureNamespace(sessionId:string):{readonly namespace:AuthorChatNamespaceV3;current():boolean}
+  captureNamespace(sessionId:string):{readonly namespace:AuthorChatNamespaceV3;current():boolean;
+    expectOutput?:PreparationAcceptanceV1['beforeWrite']}
   isNamespaceReady(namespace:AuthorChatNamespaceV3):boolean
   readyNamespace(namespace:AuthorChatNamespaceV3):Promise<void>
   withSourceLock<T>(sessionId:string,work:()=>Promise<T>):Promise<T>
@@ -193,7 +194,7 @@ export function createCommunityPresetVariables(table:CommunityPresetTable,deps:D
     }finally {publishing.delete(value)}
   }
   async function withCurrentSource<T>(record:AcceptedPreparationRecord,acceptance:PreparationAcceptanceV1,
-    work:(current:()=>boolean)=>Promise<T>):Promise<{value:T}|{retired:true}> {
+    work:(current:()=>boolean,expectOutput:PreparationAcceptanceV1['beforeWrite'])=>Promise<T>):Promise<{value:T}|{retired:true}> {
     const namespace=record.ordinaryChat.initialRoot.namespace
     return deps.withSourceLock(namespace.sessionId,async()=>{
       assertAcceptance(acceptance)
@@ -203,7 +204,7 @@ export function createCommunityPresetVariables(table:CommunityPresetTable,deps:D
       if(recordSha256(source.namespace)!==recordSha256(sourceNamespace)) {
         await retire(record,acceptance);return {retired:true}
       }
-      return {value:await work(()=>profileCurrent()&&acceptance.current()&&source.current())}
+      return {value:await work(()=>profileCurrent()&&acceptance.current()&&source.current(),source.expectOutput)}
     })
   }
   async function commitPreparation(record:AcceptedPreparationRecord,acceptance:PreparationAcceptanceV1):Promise<CommitResult> {
@@ -219,12 +220,14 @@ export function createCommunityPresetVariables(table:CommunityPresetTable,deps:D
         await deps.state.confirmAcceptedContribution(intent)
         return {value:known}
       }
-      return withCurrentSource(record,acceptance,current=>deps.state.replaceAcceptedContribution(intent,{
+      return withCurrentSource(record,acceptance,(current,expectOutput)=>deps.state.replaceAcceptedContribution(intent,{
         ownsNamespace:target=>recordSha256(target)===recordSha256(intent.namespace),isCurrent:current,
         beforeWrite({key,value}){
           const release=acceptance.beforeWrite?.({key,value})
+          let stopExpecting:(()=>void)|undefined
+          try {stopExpecting=expectOutput?.({key,value})}catch(error){release?.();throw error}
           publishing.set(value,key)
-          return()=>{publishing.delete(value);release?.()}
+          return()=>{publishing.delete(value);stopExpecting?.();release?.()}
         }}))
     }
     if(main) {
@@ -281,7 +284,11 @@ export function createCommunityPresetVariables(table:CommunityPresetTable,deps:D
               writes:local,source:configurationSource,cause,...scopeRef!==undefined?{expectedScopeRef:scopeRef}:{}}
             if(deps.state.lookupAcceptedContribution(intent).kind==='applied')await deps.state.confirmAcceptedContribution(intent)
             else await deps.state.replaceAcceptedContribution(intent,{ownsNamespace:target=>recordSha256(target)===recordSha256(namespace),
-              isCurrent:current,beforeWrite({key,value}){publishing.set(value,key);return()=>publishing.delete(value)}})
+              isCurrent:current,beforeWrite({key,value}){
+                const release=source.expectOutput?.({key,value})
+                publishing.set(value,key)
+                return()=>{publishing.delete(value);release?.()}
+              }})
           }
         }
         if(global.length) {

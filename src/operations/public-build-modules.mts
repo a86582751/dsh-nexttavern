@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {compileTypeScript,checkMvuSchemaRuntimeBuild,
-  checkAuthorRuntimeBuild,type CompilePlan} from './build-typescript.mjs'
+  checkAuthorRuntimeBuild,writeBuildOutput,type CompilePlan} from './build-typescript.mjs'
 
 interface PublicModule {artifact: string; source: string; primaryOutput?: string; outputs: string[]}
 interface PublicBuildMap {
@@ -89,7 +89,7 @@ export async function publicBuildModulesCli(args = process.argv.slice(2), root =
     if (current === expected) return
     if (!write) {stale++; console.log('stale: ' + output); return}
     fs.mkdirSync(path.dirname(file), {recursive:true})
-    fs.writeFileSync(file, expected)
+    writeBuildOutput(file, expected)
     written++
   }
   for (const module of map.modules) {

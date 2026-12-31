@@ -916,11 +916,12 @@ export function createRoleplayTavernInjectionRegistryV1(deps) {
             ownerCheckpoint();
             if (record.creation.kind !== 'rendered' || !record.creation.output.injections.length
                 && !record.creation.output.regexEffects?.length)
-                return;
+                return false;
             if (definitions.get(definition.logicalOwnerId) !== definition.definitionSha256)
                 fail('INPUT_MATERIAL_INJECTION_SOURCE_DEFINITION_CHANGED');
             append({ kind: 'ejs-creation', programInstanceId, record, definition, phase });
             ownerCheckpoint();
+            return true;
         },
         acceptNativeGeneration(output, definition) {
             ownerCheckpoint();

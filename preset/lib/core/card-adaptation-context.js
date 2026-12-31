@@ -1,67 +1,204 @@
 // Generated from runtime/alpha3/src/core/card-adaptation-context.ts; edit the TypeScript source.
 import { sessionEvents } from './session-history.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { adaptationToolResult } from '../memory/memory-provenance.js';
+import { adaptationToolResult, adaptationProof, isAuthoredActivation } from '../memory/memory-provenance.js';
 import { readCardSource } from './tavern-card.js';
-const deliveredDraftHistory = {};
-function createDeliveredDraftHistory() {
-    const calls = new Map(), ended = new Set(), drafts = new Set();
-    let start = null, turn = -1;
-    return { data: { drafts, ended }, advance(e) {
-            if (e.type === 'turn/start')
-                turn = Number(e.data?.turn);
-            if (e.type === 'turn/end' && e.data?.reason?.kind === 'completed')
+function activationIdentity(proof) {
+    if (proof.ok === true && proof.coverage === 1 && typeof proof.activatedAt === 'number'
+        && Number.isFinite(proof.activatedAt) && proof.activatedAt > 0 && typeof proof.importId === 'string'
+        && typeof proof.normalizedSha256 === 'string' && /^[a-f0-9]{64}$/.test(proof.normalizedSha256)) {
+        return { importId: proof.importId, normalizedSha256: proof.normalizedSha256 };
+    }
+}
+// Both retirement ranges start at an explicit author action. Read each
+// lifecycle receipt once and close both ranges before normal play resumes.
+const authoringHistory = {};
+function createAuthoringHistory() {
+    const calls = new Map(), ended = new Set();
+    const drafts = new Set(), spans = new Set();
+    const workTurns = new Set();
+    let turn = -1, draftStart = null;
+    let research;
+    let staged;
+    function close() {
+        draftStart = null;
+        research = staged = undefined;
+    }
+    function finishedRange(end) {
+        return research?.finished && end >= research.start ? { start: research.start, end, sourceId: research.sourceId } : undefined;
+    }
+    const beginResearch = (proof, { callSeq, resultSeq }) => {
+        if (typeof proof.sourceId !== 'string')
+            return;
+        // A nested result can supersede a source, but cannot own its mixed batch.
+        if (callSeq === undefined) {
+            close();
+            return;
+        }
+        // The source is already selected when mode choice fails. The reading
+        // panel can resume it without a second tool call. Keep the notice visible.
+        const blocked = proof.ok === false;
+        if (blocked)
+            workTurns.delete(turn);
+        else
+            workTurns.add(turn);
+        const start = blocked ? resultSeq + 1 : callSeq;
+        if (research?.sourceId !== proof.sourceId)
+            draftStart = start;
+        research = { start: research?.sourceId === proof.sourceId ? research.start : start, sourceId: proof.sourceId, finished: false };
+        staged = undefined;
+    };
+    const attachResearch = (proof, position) => {
+        if (proof.attached === true)
+            beginResearch(proof, position);
+    };
+    const receipts = new Map([
+        ['rp_source_begin', beginResearch],
+        ['rp_source_library', attachResearch],
+        ['rp_source_finish', (proof, { callSeq }) => {
+                if (callSeq === undefined || !research)
+                    return;
+                const coarse = proof.research;
+                if (proof.ok === true && proof.sourceId === research.sourceId && proof.status === 'finished'
+                    && Number.isSafeInteger(proof.segments) && Number(proof.segments) > 0
+                    && ((proof.reviewed === proof.segments && proof.read === proof.segments)
+                        || (proof.readingMode === 'coarse' && [1, 2].includes(Number(coarse?.schemaVersion))
+                            && coarse?.mode === 'coarse' && coarse.status === 'finished' && coarse.coverage?.ready === true))) {
+                    research.finished = true;
+                    workTurns.add(turn);
+                }
+            }],
+        ['rp_source_close', proof => { if (proof.ok === true && (proof.mode === 'authoring' || proof.mode === 'roleplay'))
+                close(); }],
+        ['rp_card_draft_check', (proof, { callSeq }) => {
+                if (callSeq === undefined || proof.ok !== true)
+                    return;
+                workTurns.add(turn);
+                if (proof.mode === 'authoring')
+                    draftStart ??= callSeq;
+                if (draftStart !== null && proof.schemaVersion === 1 && typeof proof.sourcePath === 'string'
+                    && typeof proof.sha256 === 'string' && /^[a-f0-9]{64}$/.test(proof.sha256)
+                    && proof.statusRendering?.renderable === true
+                    && Array.isArray(proof.errors) && !proof.errors.length) {
+                    drafts.add({ start: draftStart, end: callSeq - 1, turn, path: proof.sourcePath, sha256: proof.sha256 });
+                }
+            }],
+        ['rp_card_import_begin', (proof, { callSeq }) => {
+                if (proof.ok !== true)
+                    return;
+                // Finalize can confirm this research range. Later play cannot extend it.
+                const range = callSeq === undefined ? undefined : finishedRange(callSeq - 1);
+                close();
+                if (range && typeof proof.importId === 'string' && typeof proof.normalizedSha256 === 'string'
+                    && /^[a-f0-9]{64}$/.test(proof.normalizedSha256))
+                    staged = { range, importId: proof.importId, normalizedSha256: proof.normalizedSha256 };
+            }],
+        ['rp_card_import_finalize', (proof, { callSeq, resultSeq }) => {
+                const activation = activationIdentity(proof);
+                if (!activation || !staged || staged.importId !== activation.importId
+                    || staged.normalizedSha256 !== activation.normalizedSha256)
+                    return;
+                if (callSeq !== undefined)
+                    spans.add({ ...staged.range, ...activation, turn, activationSeq: resultSeq });
+                close();
+            }],
+        ['rp_commit_card', (proof, { callSeq, resultSeq }) => {
+                if (proof.ok !== true)
+                    return;
+                // A nested receipt ends research. Only a direct result can bound its
+                // retirement because the enclosing run_code can have other work.
+                const range = callSeq === undefined ? undefined : finishedRange(resultSeq);
+                const activation = range && isAuthoredActivation(proof) ? activationIdentity(proof) : undefined;
+                if (range && activation) {
+                    workTurns.add(turn);
+                    spans.add({ ...range, ...activation, turn, activationSeq: resultSeq });
+                }
+                close();
+            }],
+    ]);
+    function remember(id, name, seq) {
+        // Outside an open study only the lifecycle receipts above own a turn.
+        // Standalone lookups may accompany ordinary prose.
+        const handle = receipts.get(name);
+        if (handle && !calls.has(id))
+            calls.set(id, { handle, seq });
+    }
+    return { data: { drafts, spans, ended, workTurns }, advance(event) {
+            const { type, data, seq } = event;
+            if (type === 'turn/start') {
+                turn = Number(data?.turn);
+                // A study can span several requests. Finish ends ownership even if
+                // the player keeps the source selected before activating the draft.
+                if (research && !research.finished)
+                    workTurns.add(turn);
+            }
+            if (type === 'turn/end' && data?.reason?.kind === 'completed')
                 ended.add(turn);
-            if (e.type === 'assistant/message')
-                for (const b of e.data?.message?.content ?? [])
-                    if (b.type === 'tool-call' && b.id && b.name)
-                        calls.set(b.id, { name: b.name, seq: e.seq });
-            if (e.type === 'tool/call' && typeof e.data?.callId === 'string' && !calls.has(e.data.callId))
-                calls.set(e.data.callId, { name: String(e.data.name), seq: e.seq });
-            if (e.type !== 'tool/result')
-                return;
-            const call = calls.get(e.data?.message?.source?.callId ?? ''), decoded = adaptationToolResult(e.data?.message);
-            if (!call || !decoded || decoded.failed)
-                return;
-            let proof;
-            try {
-                proof = JSON.parse(decoded.text);
+            if (type === 'assistant/message') {
+                for (const block of data?.message?.content ?? []) {
+                    if (block.type === 'tool-call' && block.id && block.name)
+                        remember(block.id, block.name, seq);
+                }
             }
-            catch {
-                return;
+            if (type === 'tool/call') {
+                const id = data?.callId ?? data?.id;
+                if (typeof id === 'string' && data?.name)
+                    remember(id, data.name, seq);
             }
-            if (!proof || typeof proof !== 'object')
+            const id = type === 'tool/result' ? data?.message?.source?.callId : undefined;
+            const call = id ? calls.get(id) : undefined;
+            if (id)
+                calls.delete(id);
+            const handle = type === 'tool/ptc-dispatch' ? receipts.get(data?.name ?? '') : call?.handle;
+            if (!handle)
                 return;
-            if ((call.name === 'rp_source_begin' && typeof proof.sourceId === 'string')
-                || (call.name === 'rp_card_draft_check' && proof.ok === true && proof.mode === 'authoring'))
-                start ??= call.seq;
-            if (call.name === 'rp_source_close' && proof.ok === true)
-                start = null;
-            if (call.name === 'rp_card_import_begin' && proof.ok === true)
-                start = null;
-            if (call.name === 'rp_card_draft_check' && start !== null && proof.ok === true && proof.schemaVersion === 1
-                && typeof proof.sourcePath === 'string' && /^[a-f0-9]{64}$/.test(String(proof.sha256))
-                && proof.statusRendering?.renderable === true
-                && Array.isArray(proof.errors) && !proof.errors.length) {
-                drafts.add({ start, end: call.seq - 1, turn, path: proof.sourcePath, sha256: String(proof.sha256) });
-            }
+            const proof = adaptationProof(event);
+            if (proof)
+                handle(proof, { callSeq: call?.seq, resultSeq: seq });
+            // A thrown selection error leaves the previous study open.
+            else if (handle === beginResearch || handle === attachResearch)
+                workTurns.delete(turn);
         } };
+}
+function authoringFacts(native, events) {
+    if (native)
+        return native.foldNative(authoringHistory, createAuthoringHistory);
+    const fold = createAuthoringHistory();
+    for (const event of events)
+        fold.advance(event);
+    return fold.data;
+}
+// A completed draft does not own a conversation between two research turns.
+// Both consumers replace only contiguous visible groups on the same branch.
+function authoringGroups(session, current, lookup, workTurns, { start, end }) {
+    const nodes = current ? current.range(start, end) : session.surface?.nodes ?? [];
+    const groups = [];
+    let group = [];
+    const flush = () => { if (group.length)
+        groups.push(group); group = []; };
+    for (const seq of nodes) {
+        const event = lookup.get(seq), source = event?.data?.source;
+        const owner = event?.data?.turn ?? current?.owner.get(seq);
+        const owned = event && seq >= start && seq <= end && (owner === undefined || workTurns.has(owner)) && (event.type === 'assistant/message'
+            || event.type === 'tool/result'
+            || event.type === 'user/message' && ['roleplay-tasks', 'roleplay-context'].includes(source?.kind ?? ''));
+        if (!owned) {
+            flush();
+            continue;
+        }
+        if (current && group.length && current.next(group.at(-1)) !== seq)
+            flush();
+        group.push(seq);
+    }
+    flush();
+    return groups;
 }
 /** A delivered, checked JSON or legacy MD is the research/authoring checkpoint. */
 export function retireDeliveredDraft(session, currentTurn, readHistory) {
     if (!session.append)
         return 0;
     const native = readHistory?.(session), events = native ? undefined : sessionEvents(session), lookup = native?.lookup ?? new Map(events.map(e => [e.seq, e]));
-    let facts;
-    if (native)
-        facts = native.foldNative(deliveredDraftHistory, createDeliveredDraftHistory);
-    else {
-        const fold = createDeliveredDraftHistory();
-        for (const event of events)
-            fold.advance(event);
-        facts = fold.data;
-    }
-    const { drafts, ended } = facts;
+    const { drafts, ended, workTurns } = authoringFacts(native, events);
     let retired = 0;
     for (const draft of [...drafts].reverse()) {
         if (draft.turn === currentTurn || !ended.has(draft.turn))
@@ -71,23 +208,7 @@ export function retireDeliveredDraft(session, currentTurn, readHistory) {
             drafts.delete(draft);
             continue;
         }
-        const nodes = current ? current.range(draft.start, draft.end) : [...(session.surface?.nodes ?? [])], groups = [];
-        let group = [];
-        const flush = () => { if (group.length)
-            groups.push(group); group = []; };
-        for (const seq of nodes) {
-            const e = lookup.get(seq), source = e?.data?.source;
-            const owned = e && seq >= draft.start && seq <= draft.end && (e.type === 'assistant/message' || e.type === 'tool/result'
-                || e.type === 'user/message' && ['roleplay-tasks', 'roleplay-context'].includes(source?.kind ?? ''));
-            if (owned) {
-                if (current && group.length && current.next(group.at(-1)) !== seq)
-                    flush();
-                group.push(seq);
-            }
-            else
-                flush();
-        }
-        flush();
+        const groups = authoringGroups(session, current, lookup, workTurns, draft);
         if (!groups.length) {
             if (native)
                 drafts.delete(draft);
@@ -104,7 +225,7 @@ export function retireDeliveredDraft(session, currentTurn, readHistory) {
         for (const selected of groups) {
             const first = selected[0], last = selected.at(-1);
             session.append('user/message', { id: randomUUID(), role: 'user', source: { schemaVersion: 1, kind: 'roleplay-tasks', form: 'management-receipt', jobKind: 'card-authoring', sessionId: session.id, sourceTurn: draft.turn, sourcePath: draft.path, sha256: draft.sha256, sourceSha256: createHash('sha256').update(JSON.stringify(selected.map(seq => lookup.get(seq)))).digest('hex') },
-                content: [{ type: 'text', text: `写卡阶段已交付并通过草稿检查：${draft.path}（SHA-256 ${draft.sha256}）。玩家确认的要求与最终交付消息保留；研究/写卡过程在历史 seq ${first}–${last} 可追溯。导入请直接读取该文件；原著与阅读笔记仍可按需查询，文件通过检查不代表已激活。` }] }, { surfaceOp: { op: 'replace', startSeq: first, endSeq: last }, sourceEventSeqs: selected });
+                content: [{ type: 'text', text: `写卡阶段已交付并通过草稿检查：${draft.path}（SHA-256 ${draft.sha256}）。玩家确认的要求与最终交付消息保留；研究和写卡过程在历史 seq ${first}–${last} 可追溯。原著与阅读笔记仍保留，已退出研究时请先重新关联来源再查询。角色卡是否激活或另存，以实际定稿回执为准。` }] }, { surfaceOp: { op: 'replace', startSeq: first, endSeq: last }, sourceEventSeqs: selected });
             retired += selected.length;
         }
         if (native)
@@ -112,103 +233,14 @@ export function retireDeliveredDraft(session, currentTurn, readHistory) {
     }
     return retired;
 }
-const finishedAdaptationHistory = {};
-function createFinishedAdaptationHistory() {
-    const calls = new Map(), ended = new Set();
-    const spans = new Set();
-    let turn = -1, researchStart = null, sourceId = '', finished = false, importId = null, importHash = null;
-    return { data: { spans, ended }, advance(event) {
-            if (event.type === 'turn/start')
-                turn = Number(event.data?.turn);
-            if (event.type === 'turn/end') {
-                if (event.data?.reason?.kind === 'completed')
-                    ended.add(turn);
-                return;
-            }
-            if (event.type === 'assistant/message')
-                for (const block of event.data?.message?.content ?? []) {
-                    if (block.type === 'tool-call' && block.id && block.name)
-                        calls.set(block.id, { name: block.name, seq: event.seq });
-                }
-            if (event.type === 'tool/call') {
-                const id = event.data?.callId ?? event.data?.id;
-                if (typeof id === 'string' && !calls.has(id))
-                    calls.set(id, { name: String(event.data?.name), seq: event.seq });
-            }
-            if (event.type !== 'tool/result')
-                return;
-            const id = event.data?.message?.source?.callId, call = id ? calls.get(id) : undefined;
-            if (!call || !['rp_source_begin', 'rp_source_library', 'rp_source_finish', 'rp_source_close', 'rp_card_import_begin', 'rp_card_import_finalize', 'rp_commit_card'].includes(call.name))
-                return;
-            const decoded = adaptationToolResult(event.data?.message);
-            if (!decoded || decoded.failed)
-                return;
-            let proof;
-            try {
-                const value = JSON.parse(decoded.text);
-                if (value && typeof value === 'object')
-                    proof = value;
-            }
-            catch { }
-            if (!proof)
-                return;
-            if (['rp_source_begin', 'rp_source_library'].includes(call.name) && typeof proof.sourceId === 'string' && (call.name === 'rp_source_begin' || proof.attached === true)) {
-                researchStart = researchStart ?? call.seq;
-                sourceId = proof.sourceId;
-                finished = false;
-                importId = null;
-                importHash = null;
-                return;
-            }
-            const coarse = proof.research;
-            if (call.name === 'rp_source_finish' && proof.ok === true && proof.sourceId === sourceId && proof.status === 'finished'
-                && Number.isSafeInteger(proof.segments) && Number(proof.segments) > 0
-                && ((proof.reviewed === proof.segments && proof.read === proof.segments)
-                    || (proof.readingMode === 'coarse' && [1, 2].includes(Number(coarse?.schemaVersion)) && coarse?.mode === 'coarse' && coarse.status === 'finished' && coarse.coverage?.ready === true))) {
-                finished = true;
-                return;
-            }
-            if (call.name === 'rp_source_close' && proof.ok === true && ['authoring', 'roleplay'].includes(String(proof.mode))) {
-                researchStart = null;
-                finished = false;
-                importId = null;
-                importHash = null;
-                return;
-            }
-            if (call.name === 'rp_card_import_begin' && proof.ok === true) {
-                importId = finished && typeof proof.importId === 'string' ? proof.importId : null;
-                importHash = importId && /^[a-f0-9]{64}$/.test(String(proof.normalizedSha256)) ? String(proof.normalizedSha256) : null;
-                return;
-            }
-            // Native authoring commits through Core's same import transaction and
-            // returns its actual activation summary. Legacy column writes have no
-            // such summary and cannot retire research as if they activated a card.
-            const nativeCommit = call.name === 'rp_commit_card';
-            if ((call.name === 'rp_card_import_finalize' || nativeCommit) && researchStart !== null && finished
-                && (nativeCommit || importId && importHash && proof.importId === importId && proof.normalizedSha256 === importHash)
-                && proof.ok === true && proof.coverage === 1
-                && typeof proof.activatedAt === 'number' && Number.isFinite(proof.activatedAt) && proof.activatedAt > 0
-                && typeof proof.importId === 'string' && /^[a-f0-9]{64}$/.test(String(proof.normalizedSha256))) {
-                spans.add({ start: researchStart, sourceId, end: event.seq, turn, importId: proof.importId,
-                    normalizedSha256: String(proof.normalizedSha256) });
-                researchStart = null;
-            }
-        } };
-}
+/** A successfully activated card closes the explicit research workflow. Unlike
+ * in-progress read retirement, this can release failed and mixed tool attempts:
+ * the authoritative card has committed and the entire raw audit remains. */
 export function retireFinishedAdaptation(session, currentTurn, activeImport, readHistory) {
     if (!session.append)
         return 0;
     const native = readHistory?.(session), events = native ? undefined : sessionEvents(session), lookup = native?.lookup ?? new Map(events.map(e => [e.seq, e]));
-    let facts;
-    if (native)
-        facts = native.foldNative(finishedAdaptationHistory, createFinishedAdaptationHistory);
-    else {
-        const fold = createFinishedAdaptationHistory();
-        for (const event of events)
-            fold.advance(event);
-        facts = fold.data;
-    }
-    const { spans, ended } = facts;
+    const { spans, ended, workTurns } = authoringFacts(native, events);
     let retired = 0;
     for (const span of spans) {
         const current = readHistory?.(session);
@@ -220,36 +252,17 @@ export function retireFinishedAdaptation(session, currentTurn, activeImport, rea
             // The native pre-step supplies the active table pointer only after the
             // import transaction committed. Research no longer serves the opening.
             if (activeImport?.importId !== span.importId || activeImport.normalizedSha256 !== span.normalizedSha256
-                || (current ? !current.visible(span.end) : !session.surface?.nodes?.includes(span.end)))
+                || (current ? !current.visible(span.activationSeq) : !session.surface?.nodes?.includes(span.activationSeq)))
                 continue;
         }
         else if (!ended.has(span.turn))
             continue;
-        // Work only on the visible branch projection. Separate ranges around
-        // player input or unrelated nodes rather than swallowing their contents.
-        const nodes = current ? current.range(span.start, span.end) : [...(session.surface?.nodes ?? [])], groups = [];
-        let group = [];
-        const flush = () => { if (group.length)
-            groups.push(group); group = []; };
-        for (const seq of nodes) {
-            const event = lookup.get(seq), source = event?.data?.source;
-            const owned = event && seq >= span.start && seq <= span.end && (event.type === 'assistant/message' || event.type === 'tool/result'
-                || event.type === 'user/message' && ['roleplay-tasks', 'roleplay-context'].includes(source?.kind ?? ''));
-            if (owned) {
-                if (current && group.length && current.next(group.at(-1)) !== seq)
-                    flush();
-                group.push(seq);
-            }
-            else
-                flush();
-        }
-        flush();
-        for (const selected of groups) {
+        for (const selected of authoringGroups(session, current, lookup, workTurns, span)) {
             const start = selected[0], end = selected.at(-1);
             session.append('user/message', { id: randomUUID(), role: 'user', source: { schemaVersion: 1, kind: 'roleplay-tasks', form: 'management-receipt',
                     sessionId: session.id, jobKind: 'card-adaptation', sourceId: span.sourceId, importId: span.importId, start, end,
                     sourceSha256: createHash('sha256').update(JSON.stringify(selected.map(seq => lookup.get(seq)))).digest('hex') },
-                content: [{ type: 'text', text: `原著研究已结束，角色卡已完整激活，当前设定由酒馆栏目提供。研究材料与旧工具尝试保留于历史 seq ${start}–${end}；需要核对原著时按 sourceId ${span.sourceId} 查询阅读笔记或原文。研究过程不是扮演正史。` }] }, { surfaceOp: { op: 'replace', startSeq: start, endSeq: end }, sourceEventSeqs: selected });
+                content: [{ type: 'text', text: `原著研究已结束，角色卡已完整激活，当前设定由酒馆栏目提供。研究材料与旧工具尝试保留于历史 seq ${start}–${end}；需要核对原著时，先重新关联来源 ${span.sourceId}，再查询阅读笔记或原文。` }] }, { surfaceOp: { op: 'replace', startSeq: start, endSeq: end }, sourceEventSeqs: selected });
             retired += selected.length;
         }
         if (native)

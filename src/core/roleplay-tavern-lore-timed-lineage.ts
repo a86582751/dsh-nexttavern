@@ -15,11 +15,12 @@ import {tavernMaterialProjectionIdentityV1,tavernMaterialNativePrefixSha256V1,
 import type {createRoleplayInputStateOwner,RoleplayInputStateRead} from './roleplay-input-state.js'
 import {readTavernTimedPublicationV1,replayTavernTimedPublicationV1,applyTavernTimedActionV1}
   from './roleplay-tavern-lore-timed-history.js'
+import type {summarizeTavernPublishedSourceV1} from './roleplay-tavern-lore-timed-history.js'
 import {readTavernCanonicalChatRowsAtCutV1,verifyTavernCanonicalChatClock} from './roleplay-tavern-chat-clock.js'
 import type {TavernCanonicalChatClockCaptureV1,TavernCanonicalChatClockCaptureV2} from './roleplay-tavern-chat-clock.js'
 import type {TavernReadonlyAuthorDialogChatClockCaptureV1} from './roleplay-tavern-chat-clock.js'
 import type {TavernLoreSourceDataV1} from './roleplay-tavern-lore-source-types.js'
-import type {TavernSourceInheritanceOwnerV1} from './roleplay-tavern-source-inheritance-types.js'
+import type {TavernSourceInheritanceOwnerV1,TavernSourcePreparedParent} from './roleplay-tavern-source-inheritance-types.js'
 import type {TavernLoreCompilationV1,TavernLoreEntryPlanV1} from './tavern-lore-plan-types.mjs'
 import type {TavernLoreBranchTimedInputV1} from './tavern-lore-evaluator-types.mjs'
 import type {TavernMaterialPublicationSequenceV1} from './roleplay-tavern-material-history.js'
@@ -145,7 +146,8 @@ function frozen<T>(v:T):T {
 function seal<T extends Record<string,unknown>,K extends string>(body:T,key:K):T&{[P in K]:string} {
   return frozen(cloneRoleplayTavernLoreDataV1({...body,[key]:recordSha256(body)},8_388_608)) as T&{[P in K]:string}
 }
-function epochOf(source:TavernLoreSourceDataV1):EpochV2 {
+type PublishedSourceSummary=ReturnType<typeof summarizeTavernPublishedSourceV1>
+function epochOf(source:Pick<TavernSourcePreparedParent|PublishedSourceSummary,'sourceRecordSessionId'|'original'>):EpochV2 {
   // Source capture and historical publication readers own the complete DATA;
   // timing consumes only its epoch, without charging archived metadata again.
   const original=source.original
@@ -158,8 +160,8 @@ function epochOf(source:TavernLoreSourceDataV1):EpochV2 {
 function publicationEpoch(read:Read):EpochV2 {
   const raw=read.publication.snapshot.payload.source
   if(!object(raw))fail('INPUT_MATERIAL_TIMED_SOURCE_EPOCH_UNPROVEN')
-  const source=raw as unknown as TavernLoreSourceDataV1,epoch=epochOf(source),
-    plan=tavernLoreConsumerSourceV1(read.compilation.plan.source)
+  const source=raw as unknown as TavernLoreSourceDataV1|PublishedSourceSummary,epoch=epochOf(source),
+    plan=read.source
   if(source.sessionId!==read.plan.sessionId||plan.ownerSessionId!==read.plan.sessionId
     ||plan.sourceRecordSessionId!==epoch.sourceRecordSessionId||plan.importId!==epoch.importId
     ||plan.rawSourceSha256!==epoch.rawSha256||plan.importRecordSha256!==epoch.importRecordSha256
@@ -168,7 +170,7 @@ function publicationEpoch(read:Read):EpochV2 {
   return epoch
 }
 const intervalKey=(row:Interval)=>`${row.entryId}:${row.kind}`
-function address(entry:TavernLoreEntryPlanV1):EntryAddressV1 {
+function address(entry:Read['entries'][number]):EntryAddressV1 {
   const body={sourcePointer:entry.sourcePointer,sourceKey:entry.sourceKey,
     rawEntrySha256:entry.rawEntrySha256,upstreamUid:entry.upstreamUid,
     ...entry.bookId&&entry.currentNativeMember?{bookId:entry.bookId,memberIdentity:entry.currentNativeMember.identity}:{}}
@@ -334,7 +336,10 @@ export function captureRoleplayTavernTimedHistoryV2(deps:Dependencies) {
   }
   const coreRefsAt=(owner:string,cut:number)=>catalog!.core.get(owner)!.cuts[
     before(catalog!.rows,cut,row=>row.publication.event.seq)]!
-  const knownEntries=new Map(deps.compilation.plan.entries.map(entry=>[address(entry).addressSha256,address(entry)]))
+  const knownEntries=new Map(deps.compilation.plan.entries.map(entry=>{
+    const entryAddress=address(entry)
+    return [entryAddress.addressSha256,entryAddress]
+  }))
   const foldIdentity=recordSha256({epochSha256,entryAddresses:[...knownEntries.values()],
     lineage:[...transactions.values()].map(transaction=>transaction.inheritance.commitRef)})
   function fullAt(read:Read):OriginV1['fullClock'] {
@@ -422,7 +427,8 @@ export function captureRoleplayTavernTimedHistoryV2(deps:Dependencies) {
         // The baseline consumes the actual original Import and lineage rows.
         // Later states depend on this immutable baseline through InputState.
         deps.table?.get(deps.source.original.importRecordRef.key)
-        for(const row of transactions.values())for(const ref of [row.inheritance.preparedRef,
+        if(deps.sourceLineage?.assertClosedRowsCurrent)deps.sourceLineage.assertClosedRowsCurrent()
+        else for(const row of transactions.values())for(const ref of [row.inheritance.preparedRef,
           row.inheritance.applyIntentRef,row.inheritance.commitRef,row.inheritance.readyRef,
           row.inheritance.editBaselineRef,row.inheritance.materialBaselineRef,row.inheritance.originalBinding.importRecordRef])
           deps.table?.get(ref.key)
@@ -497,7 +503,7 @@ export function captureRoleplayTavernTimedHistoryV2(deps:Dependencies) {
           applyTavernTimedActionV1(state.intervals,action)
           const key=`${action.entryId}:${action.effect}`
           if(action.after) {
-            const entry=read.compilation.plan.entries.find(row=>row.entryId===action.entryId)
+            const entry=read.entries.find(row=>row.entryId===action.entryId)
             if(!entry)fail()
             state.origins.set(key,{ownerSessionId:owner,nativeSeq:Number(publication.event.seq),
               planRef:publication.material.plan,actionIndex,sourceEntryId:action.entryId,address:address(entry),

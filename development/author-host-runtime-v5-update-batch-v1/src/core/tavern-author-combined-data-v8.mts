@@ -1,7 +1,8 @@
 /** Stored Combined8 Source layout and dispositions. DATA restoration grants
  * neither a live native bridge nor a numerical publication owner. */
+import {isDeepStrictEqual} from 'node:util'
 import {recordSha256} from './roleplay-data.js'
-import {cloneSchemaDescriptorEnvelopeV4} from './tavern-mvu-schema-data.js'
+import {cloneSchemaDescriptorEnvelopeV4,schemaRecordSha256} from './tavern-mvu-schema-data.js'
 import {validateSchemaCompilationInputV4,validateMvuExecutableProgramV4} from './tavern-mvu-schema-program-v4.js'
 import {authorNativeProgramSha256V1} from './author-native-program.mjs'
 import {identifyUnavailableExternalAddonV1,EXTERNAL_ADDON_RUNTIME_UNAVAILABLE}
@@ -10,7 +11,9 @@ import type {CombinedAuthorProgramV8,CombinedPlanRowV4} from './tavern-author-co
 import {COMBINED_AUTHOR_DATA_BOUNDS_V8 as bounds} from './tavern-author-combined-types-v8.mjs'
 
 const validatedPrograms=new WeakSet<object>()
-const same=(left:unknown,right:unknown)=>recordSha256(left)===recordSha256(right)
+// Restored fields have already passed the JSON DATA codec. Compare their
+// values here and keep hashing only the actual persisted checksums.
+const same=isDeepStrictEqual
 const hash=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
 function fail():never {throw Error('COMBINED8_PROGRAM_DATA_INVALID')}
 function freeze<T>(value:T):T {
@@ -31,7 +34,7 @@ export function captureCompiledCombinedAuthorProgramV8(program:CombinedAuthorPro
 }
 function checksum<T extends object>(value:T,key:keyof T):void {
   const {[key]:expected,...body}=value
-  if(!hash(expected)||recordSha256(body)!==expected)fail()
+  if(!hash(expected)||schemaRecordSha256(body)!==expected)fail()
 }
 
 export function validateCombinedAuthorProgramV8(input:unknown):CombinedAuthorProgramV8 {

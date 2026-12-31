@@ -6,36 +6,42 @@
  * @module @deepseek-ai/dsh-session-persistence-jsonl
  */
 
-import { Context } from '@deepseek-ai/cordis'
+import { Context, type Fiber } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import {
   createSessionFormatCatalogWithChildren,
   SessionFormatUnsupportedMigrationError,
   sessionFormatCatalog,
 } from 'dsh-nexttavern-session-format/catalog'
+import { publishNoReplace } from '@deepseek-ai/node-addon-system/atomic'
 import { readdirSync, type Dirent } from 'node:fs'
-import { open, mkdir, readdir, realpath, link, rm, stat, truncate } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { open, mkdir, readdir, realpath, link, lstat, readFile, rm, stat, truncate } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import { performance } from 'node:perf_hooks'
 import { scheduler } from 'node:timers/promises'
 import { createHash, randomBytes } from 'node:crypto'
-import { publishNoReplace } from '@deepseek-ai/node-addon-system/atomic'
+import { zstdDecompressSync } from 'node:zlib'
+import { HarnessError } from 'dsh-nexttavern-native-llm'
 import {
   SessionPersistence, SessionPersistenceRevision, SessionFormatUnsupportedError,
   SessionPersistenceCorruptionError,
   SessionAlreadyExistsError, SessionPersistenceNotFoundError,
   createNativeV4RelationshipValidator,
-  assertStoredId, materializeCreateHeader, sessionFormatVersionRefusal, validateStoredEvents,
+  SESSION_FORK_INHERITED_COUNT_MISMATCH, assertStoredId, checkForkSource, materializeCreateHeader, sessionFormatVersionRefusal,
+  validateStoredEvents,
   type SessionAccess, type SessionHandle,
   type SessionHandleReadResult,
   type SessionLocation, type SessionPersistenceCreateOptions,
   type SessionPersistenceListOptions, type SessionPersistenceOpenOptions,
   type SessionPersistenceSnapshot, type SessionPersistenceStatOptions,
   type SessionPersistenceRevision as PersistenceRevision,
+  type SessionDeletionReservation, type SessionPersistenceCapabilities,
+  type SessionPersistenceReserveDeletionOptions,
 } from 'dsh-nexttavern-session-format/storage-contract'
 import { JsonlBackendTracker, JsonlSessionHandle, type StorageHandleState, type JsonlStoredLogCut } from './storage.js'
 import {knownSessionEventTypes} from 'dsh-nexttavern-session-format/catalog'
 import { SessionWriteLease } from './lease.js'
+import { isDeletionResidue, JsonlSessionDeletionReservation, type JsonlDeletionOwner } from './deletion.js'
 import { SESSION_FORMAT_VERSION, SessionId as makeSessionId, SessionLogOffset } from 'dsh-nexttavern-native-session'
 import type { SessionEvent, SessionId, SessionHeader, SessionLogOffset as SessionLogOffsetType } from 'dsh-nexttavern-native-session'
 import type {SessionFormatEvent} from '@deepseek-ai/dsh-session-format'
@@ -45,9 +51,9 @@ import {
   type JsonlCompression,
 } from './format.js'
 import {
-  compressZstdFrame, createZstdFrameDecoder, decompressZstdFrame, decompressZstdPrefix, scanZstdFrames,
+  compressZstdFrame, createZstdFrameDecoder, decompressZstdPrefix, scanZstdFrames,
 } from './zstd.js'
-import { ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.js'
+import { DURABLE_MKDIR_STAGING_PREFIX, ensureDurableDirectoryWin32, publishNewFileWin32 } from './win32.js'
 import { verifyCurrentGenerationInWorker } from './migration-verifier.js'
 import { prepareCatalogFacts } from './catalog-migration.js'
 import {
@@ -70,6 +76,7 @@ export type { JsonlCompression } from './format.js'
 const COLD_LOG_MEMO_MAX_ENTRIES = 2
 
 const DEFAULT_COMPRESSION: JsonlCompression = 'zstd'
+const PURGED_CONVERSATION_MARKER = 'session.purged-v1'
 /**
  * Internal scheduling constant, not deployment configuration: balance
  * frame-boundary event-loop yields against `setImmediate` overhead. One frame
@@ -127,10 +134,22 @@ interface CurrentStoredLog extends StoredLogBase {
   relationshipVerifiedThrough:number
 }
 
-/** A migrated historical generation retained until an explicit write open publishes it. */
+/** Preserve the selected physical generation's status after translating its header. */
+interface GenerationMetadata {
+  readonly header: SessionHeader
+  readonly formatStatus: NonNullable<SessionPersistenceSnapshot['formatStatus']>
+}
+
+/** As in the upstream listing, an unreadable header belongs to its revision too. */
+interface ListedHeader {
+  readonly revision: PersistenceRevision
+  readonly metadata: GenerationMetadata | undefined
+}
+
+/** A migrated historical generation retained until the owner confirms publication. */
 interface PreparedStoredLog extends StoredLogBase {
   readonly status: 'prepared'
-  readonly validateRelatedSources: () => Promise<void>
+  readonly validateRelatedSources: (signal?: AbortSignal) => Promise<void>
   readonly publication: {
     readonly source: ResolvedJsonlGeneration
     readonly value: PreparedJsonlMigration
@@ -200,11 +219,61 @@ function ownedStoredCut(stored:CurrentStoredLog):JsonlStoredLogCut {
   return result
 }
 
+// Keep the number of open handles and Zstd decoders independent of the size
+// of the catalog. Drain each batch before propagating a failure or cancellation
+// so the caller can close the backend without leaving file reads in flight.
+const SESSION_LIST_BATCH_SIZE = 8
+async function* readSessionFiles<T, R>(items: readonly T[], read: (item: T) => Promise<R>) {
+  for (let start = 0; start < items.length; start += SESSION_LIST_BATCH_SIZE) {
+    const batch = items.slice(start, start + SESSION_LIST_BATCH_SIZE)
+    for (const result of await Promise.allSettled(batch.map(read))) {
+      if (result.status === 'rejected') throw result.reason
+      yield result.value
+    }
+  }
+}
+
+interface SessionFileMetadata {
+  revision: PersistenceRevision
+  sizeBytes: number
+}
+
+async function sessionFileMetadata(path: string, signal?: AbortSignal): Promise<SessionFileMetadata | undefined> {
+  signal?.throwIfAborted()
+  try {
+    const identity = await stat(path, { bigint: true })
+    signal?.throwIfAborted()
+    return { revision: fileRevision(identity), sizeBytes: Number(identity.size) }
+  } catch (error: unknown) {
+    signal?.throwIfAborted()
+    if (!isENOENT(error)) throw error
+    return undefined
+  }
+}
+
+/** Historical events depend on every selected file, even those with unreadable headers. */
+function corpusDigest(files: ReadonlyMap<string, SessionFileMetadata | undefined>): string {
+  const hash = createHash('sha256')
+  for (const path of [...files.keys()].sort()) {
+    hash.update(JSON.stringify([path, files.get(path)?.revision ?? 'missing']))
+  }
+  return hash.digest('hex')
+}
+
 /** One authoritative immutable generation selected from a Session directory. */
 interface ResolvedJsonlGeneration {
   readonly sourcePath: string
   readonly sourceVersion: number
   readonly currentPath: string
+}
+
+type ResolvedSessionDirectory = ResolvedJsonlGeneration | 'purged'
+
+function isSessionGenerationArtifact(name: string): boolean {
+  const generation = name.replace(/\.[a-f0-9]{12}\.tmp$/, '')
+  return parseGenerationLogFilename(generation, 'none') !== undefined
+    || parseGenerationLogFilename(generation, 'zstd') !== undefined
+    || /^session\.migration\.[a-f0-9]{16}\.jsonl(?:\.zstd)?\.tmp$/.test(name)
 }
 
 /** One backend-owned historical preparation shared by its current callers. */
@@ -280,22 +349,10 @@ function waitWithAbort<T>(operation: Promise<T>, signal?: AbortSignal): Promise<
  * flush, and never existed if the process crashes before that.
  */
 class JsonlSessionPersistence extends SessionPersistence {
-  // Cold query replay uses the shared SessionStore's registered projections.
-  // Publish persistence only after our required edit vocabulary is installed.
-  static inject = ['nexttavernMessageEdits']
-
-  static Config: z<Config> = z.object({
-    root: z.string().required(),
-    compression: JsonlCompressionSchema,
-  })
-
-  /** Backend label for diagnostics and effects; shadows `Service.name` without changing the service key. */
   override readonly name = 'nexttavern-session-persistence-jsonl'
-
   private root: string
   private compression: JsonlCompression
   private rootEncodingCheck: Promise<void> | undefined
-  private readonly tracker = new JsonlBackendTracker(this.name)
   private readonly generationFormat: Omit<JsonlGenerationFormatAdapter, 'createRestore'>
   /**
    * Bounded LRU of parsed, validated stored logs keyed by session id and
@@ -305,11 +362,48 @@ class JsonlSessionPersistence extends SessionPersistence {
    * revision guard.
    */
   private readonly coldLogMemo = new Map<SessionId, StoredLog>()
+  /**
+   * Replace the header cache on complete listings only. A matching path and stat revision can reuse
+   * the identity check because generation headers are never rewritten in place. Metadata cannot detect
+   * arbitrary byte changes.
+   */
+  private listedHeaders = new Map<string, ListedHeader>()
   /** One joinable decode/migration operation per selected historical Session file revision. */
   private readonly migrationPreparations = new Map<SessionId, MigrationPreparation>()
+  private readonly purges = new Map<SessionId, Promise<void>>()
+  /** Bookkeeping that deletion reservations update when they end. */
+  private readonly deletionOwner: JsonlDeletionOwner = {
+    endReservation: async (id, lease) => {
+      try {
+        await lease?.release()
+      } finally {
+        this.tracker.releaseClaim(id)
+        this.tracker.dropDeletion(id)
+      }
+    },
+    forgetDeleted: (id, dir) => {
+      this.coldLogMemo.delete(id)
+      this.migrationPreparations.delete(id)
+      for (const path of this.listedHeaders.keys()) {
+        if (dirname(path) === dir) this.listedHeaders.delete(path)
+      }
+      this.notifyFlushed(id)
+    },
+    reportResidue: (path, error) => {
+      this.ctx.logger.warn(`${this.name}: deleted session residue "${path}" remains until a later listing removes it: ${String(error)}`)
+    },
+  }
 
-  constructor(ctx: Context, public config: Config) {
-    super(ctx)
+  /**
+   * @param ctx - context used for scoped diagnostics and filesystem reads.
+   * @param config - JSONL root, physical encoding, and listing concurrency.
+   * @param tracker - handle bookkeeping; omitted creates bookkeeping for legacy reads.
+   */
+  constructor(ctx: Context, public config: Config,
+    private readonly tracker = new JsonlBackendTracker('session-persistence-jsonl')) {
+    // Resolve once so later process.cwd() changes cannot split one backend across roots.
+    const root = resolve(config.root)
+    super(ctx, { kind: 'jsonl', root })
     /* v8 ignore next 5 -- generated catalog and Session source share one build-time version owner. */
     if (sessionFormatCatalog.currentVersion !== SESSION_FORMAT_VERSION) {
       throw new Error(
@@ -317,8 +411,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         + `does not match Session v${SESSION_FORMAT_VERSION}`,
       )
     }
-    // Resolve once so later process.cwd() changes cannot split one backend across roots.
-    this.root = resolve(config.root)
+    this.root = root
     this.compression = config.compression ?? DEFAULT_COMPRESSION
     this.generationFormat = {
       currentVersion: sessionFormatCatalog.currentVersion,
@@ -329,7 +422,6 @@ class JsonlSessionPersistence extends SessionPersistence {
         error instanceof SessionFormatUnsupportedMigrationError,
     }
     this.assertUsableRoot()
-    this.tracker.install(ctx)
   }
 
   /**
@@ -346,22 +438,34 @@ class JsonlSessionPersistence extends SessionPersistence {
   /**
    * Create a new stored session and take its write ownership. The session is
    * visible to this process immediately; the physical artifact appears on the
-   * first append or flush.
+   * first append or flush. With a fork source, the backend waits for an open
+   * writer of the parent to store its accepted events, reads the parent's
+   * first `endSeq` stored events, and writes them followed by the continuation
+   * into the child artifact before creation resolves.
    * @param header - the immutable header to store; must be losslessly
    *   JSON-serializable with a non-negative safe-integer `createdAt`.
    * @param options - optional cancellation.
    * @returns the owned write handle.
+   * @throws {SessionPersistenceNotFoundError} when the fork parent does not exist.
+   * @throws {HarnessError} with `SESSION_FORK_PREFIX_NOT_PERSISTED` when the parent stores fewer than `endSeq` events,
+   *   and with `SESSION_FORK_INHERITED_COUNT_MISMATCH`, before the parent is read, when a seeded header's
+   *   inherited count differs from `endSeq`.
    */
   async create(header: SessionHeader, options?: SessionPersistenceCreateOptions): Promise<SessionHandle> {
     options?.signal?.throwIfAborted()
     const snapshot = materializeCreateHeader(header)
+    const source = options?.parentSource
     // Fail fast on a seeded/cut mismatch with the exact refusal the header
     // line encoder enforces at materialization.
     toHeaderLine(snapshot, options?.inheritedEventCount)
+    if (source !== undefined) {
+      const mismatch = checkForkSource(snapshot.id, snapshot, options?.inheritedEventCount, source)
+      if (mismatch !== undefined) throw new HarnessError(mismatch, SESSION_FORK_INHERITED_COUNT_MISMATCH)
+    }
     const inheritedEventCount = SessionLogOffset(options?.inheritedEventCount ?? 0)
     await this.ensureRootEncoding()
     options?.signal?.throwIfAborted()
-    if (this.tracker.hasPending(snapshot.id) || await this.findLog(snapshot.id, options?.signal) !== undefined) {
+    if (this.tracker.hasPending(snapshot.id) || await this.findSessionDirectory(snapshot.id, options?.signal)) {
       throw new SessionAlreadyExistsError(snapshot.id)
     }
     options?.signal?.throwIfAborted()
@@ -370,7 +474,44 @@ class JsonlSessionPersistence extends SessionPersistence {
     // before its first log bytes publish (ensureLease); an unmaterialized
     // session leaves no filesystem footprint at all.
     this.tracker.registerCreated(snapshot, inheritedEventCount)
-    return this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, 'write', { cursor: 0, materialized: false, inheritedEventCount }))
+    if (options?.parentSource === undefined) {
+      return this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, 'write', { cursor: 0, materialized: false, inheritedEventCount }))
+    }
+    const forkSource = options.parentSource
+    let prefix: readonly SessionEvent[]
+    try {
+      prefix = await this.forkPrefix(forkSource.sessionId, forkSource.endSeq, options.signal)
+    } catch (error: unknown) {
+      this.tracker.releaseClaim(snapshot.id)
+      throw error
+    }
+    const handle = this.tracker.adopt(new JsonlSessionHandle(this, snapshot.id, snapshot, 'write', { cursor: 0, materialized: false, inheritedEventCount }))
+    try {
+      const history = [...prefix, ...forkSource.continuation]
+      if (history.length === 0) await handle.flush(options)
+      else await handle.append(history, options)
+      return handle
+    } catch (error) {
+      try { await handle.close() }
+      catch (closeError) { throw new AggregateError([error, closeError], 'Failed to store and close the fork') }
+      throw error
+    }
+  }
+
+  /**
+   * Read the stored prefix a fork child inherits, after an open writer of the
+   * parent has stored its accepted events. Settling that writer materializes a
+   * parent created in this process, so the parent's stored log exists whenever
+   * the parent does.
+   */
+  private async forkPrefix(parentId: SessionId, endSeq: SessionLogOffsetType, signal?: AbortSignal): Promise<readonly SessionEvent[]> {
+    await this.tracker.settleWriter(parentId)
+    signal?.throwIfAborted()
+    const stored = (await this.requireStoredLog(parentId, signal)).events
+    if (endSeq > stored.length) {
+      throw new HarnessError(`Parent Session "${parentId}" is not persisted through ${endSeq} events`, 'SESSION_FORK_PREFIX_NOT_PERSISTED')
+    }
+    return stored.slice(0, endSeq)
   }
 
   /**
@@ -383,7 +524,9 @@ class JsonlSessionPersistence extends SessionPersistence {
   async open(id: SessionId, access: SessionAccess, options?: SessionPersistenceOpenOptions): Promise<SessionHandle> {
     options?.signal?.throwIfAborted()
     await this.ensureRootEncoding()
+    if (access === 'read') await this.tracker.closeCompletion(id)
     options?.signal?.throwIfAborted()
+    if (this.purges.has(id)) throw new SessionPersistenceNotFoundError(id)
     const pending = this.tracker.pendingOf(id)
     if (access === 'read') {
       if (pending !== undefined) {
@@ -396,6 +539,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         if (!(error instanceof JsonlGenerationSourceChangedError)) throw error
         stored = await this.requireStoredLog(id, options?.signal)
       }
+      if (this.purges.has(id)) throw new SessionPersistenceNotFoundError(id)
       let state: StorageHandleState
       if (stored.status === 'prepared') {
         state = {
@@ -413,23 +557,62 @@ class JsonlSessionPersistence extends SessionPersistence {
       }
       return this.tracker.adopt(new JsonlSessionHandle(this, id, stored.meta, 'read', state))
     }
+    return this.openWriter(id, options)
+  }
+
+  /** Probe only the selected source. Catalog revisions also track unrelated
+   * physical members, so they cannot stand for the log the owner confirmed. */
+  async migrateLegacySession(id: SessionId, expectedRevision?: string, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    await this.ensureRootEncoding()
+    if (this.purges.has(id)) throw new SessionPersistenceNotFoundError(id)
+    const current = {status: 'current'} as const
+    if (this.tracker.pendingOf(id)) return current
+    const source = await this.findLog(id, signal)
+    if (!source) throw new SessionPersistenceNotFoundError(id)
+    if (source.sourceVersion >= SESSION_FORMAT_VERSION || expectedRevision === undefined) {
+      const metadata = await this.readGenerationHeader(source, id, signal)
+      if (!metadata) throw new SessionPersistenceNotFoundError(id)
+      if (metadata.formatStatus === 'current') return current
+      const revision = fileRevision(await stat(source.sourcePath, {bigint: true}))
+      return {status: 'migration-required', revision} as const
+    }
+    const writer = await this.openWriter(id, signal === undefined ? undefined : {signal}, {source, expectedRevision})
+    await writer.close()
+    return current
+  }
+
+  private async openWriter(
+    id: SessionId,
+    options?: SessionPersistenceOpenOptions,
+    confirmation?: {source: ResolvedJsonlGeneration; expectedRevision: string},
+  ): Promise<SessionHandle> {
     // A pending entry always belongs to an ACTIVE creator handle (close erases
     // it), so the claim below rejects that case as already owned.
     this.tracker.claimWrite(id)
     let lease: SessionWriteLease | undefined
     try {
-      const resolved = await this.findLog(id, options?.signal)
+      const resolved = confirmation?.source ?? await this.findLog(id, options?.signal)
       if (resolved === undefined) throw new SessionPersistenceNotFoundError(id)
+      if (resolved.sourceVersion < SESSION_FORMAT_VERSION && !confirmation) {
+        const error = new Error(`session "${id}" requires explicit migration before activation`)
+        error.name = 'SessionMigrationRequiredError'
+        throw error
+      }
       lease = await this.acquireLease(id, undefined, dirname(resolved.currentPath))
-      const prepared = await this.requireStoredLog(id, options?.signal)
+      const prepared = await this.requireStoredLog(id, options?.signal, confirmation?.expectedRevision)
       options?.signal?.throwIfAborted()
       let stored: CurrentStoredLog
       if (prepared.status === 'prepared') {
-        stored = await this.publishStoredMigration(id, prepared)
+        // A replacement between the initial stat and decoding must not inherit consent.
+        if (prepared.revision !== confirmation?.expectedRevision) {
+          throw new JsonlGenerationSourceChangedError(prepared.publication.source.sourcePath)
+        }
+        stored = await this.publishStoredMigration(id, prepared, options?.signal)
       } else {
         stored = prepared
       }
-      options?.signal?.throwIfAborted()
+      // A successful publication is durable. A late cancellation cannot undo it.
       return this.tracker.adopt(new JsonlSessionHandle(this, id, stored.meta, 'write', {
         cursor: stored.events.length,
         materialized: true,
@@ -439,24 +622,104 @@ class JsonlSessionPersistence extends SessionPersistence {
         primed: stored,
       }, lease))
     } catch (error) {
-      // Free the in-process claim no matter how the kernel-lock release
-      // fares, and keep the original diagnostic: a release failure joins it
-      // instead of replacing it.
-      /* v8 ignore next -- typed backends and fs reject with Error */
-      const failure = error instanceof Error ? error : new Error(String(error))
-      let releaseFailure: Error | undefined
+      throw await this.rollbackWriteClaim(id, lease, error, 'write open')
+    }
+  }
+
+  /** Internal capability. The caller owns the irreversible archive action and
+   * has already proved that no retained conversation depends on this member. */
+  purgeArchivedConversation(id: SessionId): Promise<void> {
+    const pending = this.purges.get(id)
+    if (pending) return pending
+    const operation = this.purgeSessionData(id).finally(() => this.purges.delete(id))
+    this.purges.set(id, operation)
+    return operation
+  }
+
+  private async purgeSessionData(id: SessionId): Promise<void> {
+    this.tracker.claimWrite(id)
+    let lease: SessionWriteLease | undefined
+    try {
+      await this.ensureRootEncoding()
+      const found = await this.findSessionDirectory(id)
+      if (!found) return
+      const { dir } = found
+      const expected = join(await realpath(this.root), basename(dirname(dir)), basename(dir))
+      if (await realpath(dir) !== expected) throw new Error('SESSION_PURGE_UNSAFE_DIRECTORY')
+      lease = await this.acquireLease(id, undefined, dir)
+      const current = await this.resolveGenerationInDirectory(dir)
+      if (current === undefined) return
+
+      const marker = join(dir, PURGED_CONVERSATION_MARKER)
+      const identity = id + '\n'
+      if (current === 'purged') {
+        const stored = await lstat(marker)
+        if (!stored.isFile() || stored.size !== Buffer.byteLength(identity)
+          || await readFile(marker, 'utf8') !== identity) throw new Error('SESSION_PURGE_MARKER_INVALID')
+      } else if (!await this.readGenerationHeader(current, id)) {
+        throw new Error('SESSION_PURGE_SOURCE_UNAVAILABLE')
+      }
+      const artifacts = (await readdir(dir, { withFileTypes: true }))
+        .filter(entry => isSessionGenerationArtifact(entry.name))
+      if (artifacts.some(entry => !entry.isFile())) throw new Error('SESSION_PURGE_UNSAFE_ARTIFACT')
+
+      // Publish an irreversible marker before deleting any generation. The
+      // same lease covers retries, and the directory/lock remain in place.
+      if (current !== 'purged') {
+        const stage = await this.writeSyncedTempFile(marker, identity)
+        try {
+          if (process.platform === 'win32') await publishNewFileWin32(stage, marker)
+          else await link(stage, marker)
+        } finally {
+          await rm(stage, { force: true })
+        }
+      }
+      if (process.platform !== 'win32') await this.syncDirPosix(dir)
+      this.coldLogMemo.delete(id)
+      this.migrationPreparations.delete(id)
+      for (const entry of artifacts) await rm(join(dir, entry.name), { force: true })
+      if (process.platform !== 'win32') await this.syncDirPosix(dir)
+    } finally {
       try {
         await lease?.release()
-      } catch (raw: unknown) {
-        /* v8 ignore next -- lock releases reject with Error */
-        releaseFailure = raw instanceof Error ? raw : new Error(String(raw))
+      } finally {
+        this.tracker.releaseClaim(id)
       }
-      this.tracker.releaseClaim(id)
-      if (releaseFailure !== undefined) {
-        throw new AggregateError([failure, releaseFailure], `session "${id}": write open failed and its lock release failed`)
-      }
-      throw failure
     }
+  }
+
+  /**
+   * Free a failed operation's in-process claim no matter how the kernel-lock
+   * release fares, keeping the original diagnostic: a release failure joins
+   * it instead of replacing it.
+   * @param id - the claimed session.
+   * @param lease - the kernel lock taken so far, if any.
+   * @param error - the operation's failure.
+   * @param operation - the failed operation, for the joined diagnostic.
+   * @returns the error to throw.
+   */
+  private async rollbackWriteClaim(
+    id: SessionId,
+    lease: SessionWriteLease | undefined,
+    error: unknown,
+    operation: string,
+  ): Promise<Error> {
+    /* v8 ignore next -- typed backends and fs reject with Error */
+    const failure = error instanceof Error ? error : new Error(String(error))
+    let releaseFailure: Error | undefined
+    try {
+      await lease?.release()
+    } catch (raw: unknown) {
+      /* v8 ignore next -- lock releases reject with Error */
+      releaseFailure = raw instanceof Error ? raw : new Error(String(raw))
+    }
+    this.tracker.releaseClaim(id)
+    if (releaseFailure !== undefined) {
+      return /* plain-error: Groups the operation failure with its lock release failure. */ new AggregateError(
+        [failure, releaseFailure], `session "${id}": ${operation} failed and its lock release failed`,
+      )
+    }
+    return failure
   }
 
   /**
@@ -488,23 +751,21 @@ class JsonlSessionPersistence extends SessionPersistence {
     }
     const selected = await this.findLog(id, options?.signal)
     if (selected === undefined) return undefined
-    const header = await this.readGenerationHeader(selected, id, options?.signal)
-    if (header === undefined) return undefined
-    try {
-      const identity = await stat(selected.sourcePath, { bigint: true })
+    const metadata = await this.readGenerationHeader(selected, id, options?.signal)
+    if (metadata === undefined) return undefined
+    if (selected.sourceVersion < SESSION_FORMAT_VERSION) {
+      const sources = await this.listGenerations(options?.signal)
+      const files = new Map<string, SessionFileMetadata | undefined>()
+      const observed = readSessionFiles(sources, async ({sourcePath}) =>
+        [sourcePath, await sessionFileMetadata(sourcePath, options?.signal)] as const)
+      for await (const [path, file] of observed) files.set(path, file)
       options?.signal?.throwIfAborted()
-      return {
-        header,
-        revision: selected.sourceVersion < SESSION_FORMAT_VERSION
-          ? SessionPersistenceRevision(`${fileRevision(identity)}:${await this.historicalCorpusRevision(options?.signal)}`)
-          : fileRevision(identity),
-        sizeBytes: Number(identity.size),
-      }
-    } catch (error: unknown) {
-      options?.signal?.throwIfAborted()
-      if (isENOENT(error)) return undefined
-      throw error
+      const file = files.get(selected.sourcePath)
+      if (!file) return undefined
+      return { ...metadata, sizeBytes: file.sizeBytes, revision: SessionPersistenceRevision(`${file.revision}:${corpusDigest(files)}`) }
     }
+    const file = await sessionFileMetadata(selected.sourcePath, options?.signal)
+    return file && { ...metadata, ...file }
   }
 
   /**
@@ -516,48 +777,105 @@ class JsonlSessionPersistence extends SessionPersistence {
   async list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]> {
     const signal = options?.signal
     const snapshots: SessionPersistenceSnapshot[] = []
-    const listed = new Set<SessionId>()
     // Snapshot pending entries BEFORE scanning storage: a session whose first
     // append lands mid-scan is then still in this snapshot (its artifact may
     // predate the scan), so create-to-list visibility never has a hole.
-    const pending = [...this.tracker.pendingEntries()]
-    const artifacts = await this.listArtifacts(signal)
-    const corpusRevision = artifacts.some(artifact => artifact.sourceVersion < SESSION_FORMAT_VERSION)
-      ? await this.historicalCorpusRevision(signal) : undefined
-    for (const artifact of artifacts) {
-      signal?.throwIfAborted()
-      try {
-        const identity = await stat(artifact.path, { bigint: true })
-        signal?.throwIfAborted()
-        listed.add(artifact.header.id)
-        snapshots.push({
-          header: artifact.header,
-          revision: artifact.sourceVersion < SESSION_FORMAT_VERSION
-            ? SessionPersistenceRevision(`${fileRevision(identity)}:${corpusRevision}`)
-            : fileRevision(identity),
-          sizeBytes: Number(identity.size),
-        })
-      } catch (error: unknown) {
-        signal?.throwIfAborted()
-        if (!isENOENT(error)) throw error
-      }
+    const pending = new Map(this.tracker.pendingEntries())
+    const { files, artifacts } = await this.listArtifacts(signal)
+    const hasHistory = artifacts.some(artifact => artifact.sourceVersion < SESSION_FORMAT_VERSION)
+    const corpusRevision = hasHistory ? corpusDigest(files) : undefined
+    for (const { header, formatStatus, path, sourceVersion } of artifacts) {
+      const file = files.get(path)
+      if (!file) continue
+      const revision = sourceVersion < SESSION_FORMAT_VERSION
+        ? SessionPersistenceRevision(`${file.revision}:${corpusRevision}`) : file.revision
+      pending.delete(header.id)
+      snapshots.push({ header: { ...header }, formatStatus, revision, sizeBytes: file.sizeBytes })
     }
-    for (const [id, entry] of pending) {
-      if (!listed.has(id)) snapshots.push({ header: entry.header, revision: entry.revision })
-    }
+    for (const entry of pending.values()) snapshots.push({ header: entry.header, revision: entry.revision })
     signal?.throwIfAborted()
     return snapshots
+  }
+
+  /**
+   * Report the optional operations this backend supports.
+   * @returns `delete: true`.
+   */
+  capabilities(): SessionPersistenceCapabilities {
+    return { delete: true }
+  }
+
+  /**
+   * Claim the session in this process and take its kernel write lock without
+   * waiting; a session with no stored directory takes only the claim.
+   * @param id - the session to reserve.
+   * @param options - optional cancellation.
+   * @returns the held reservation.
+   * @throws {SessionAlreadyOwnedError} when a writer or another reservation
+   *   holds the session in this process, or another process holds its lock.
+   * @throws {Error} when the selected log names a different session, which a
+   *   case-insensitive filesystem produces for an id the caller mistyped.
+   */
+  async reserveDeletion(id: SessionId, options?: SessionPersistenceReserveDeletionOptions): Promise<SessionDeletionReservation> {
+    options?.signal?.throwIfAborted()
+    // The archive owner uses SessionPersistence itself. Resolve it on demand
+    // to avoid a registration cycle. Check ownership under the writer lease.
+    const archive = this.ctx.get('tavernArchivePurge') as {assertNativeDeletionAllowed(id:string):Promise<void>} | undefined
+    if (!archive) throw Error('酒馆会话目录尚未就绪，请稍后重试。')
+    await this.ensureRootEncoding()
+    options?.signal?.throwIfAborted()
+    this.tracker.claimWrite(id)
+    let lease: SessionWriteLease | undefined
+    try {
+      const resolved = await this.findLog(id, options?.signal)
+      const dir = resolved === undefined ? undefined : dirname(resolved.currentPath)
+      if (dir !== undefined) lease = await this.acquireLease(id, undefined, dir)
+      // Directory lookup matches case-insensitively on some filesystems, so the
+      // header decides which session this reservation may remove. An unreadable
+      // header stays deletable: removal is the repair path for damaged logs.
+      const stored = resolved === undefined ? undefined : await this.readListedHeader(resolved, options?.signal)
+      if (stored !== undefined && stored.header.id !== id) {
+        throw /* plain-error: Reserving a log that names another session is a caller defect. */ new Error(
+          `session "${id}": deletion refused because the stored log names session "${stored.header.id}"`,
+        )
+      }
+      await archive.assertNativeDeletionAllowed(id)
+      options?.signal?.throwIfAborted()
+      const reservation = new JsonlSessionDeletionReservation(this.deletionOwner, id, dir, lease)
+      this.tracker.adoptDeletion(reservation, id)
+      return reservation
+    } catch (error: unknown) {
+      throw await this.rollbackWriteClaim(id, lease, error, 'deletion reservation')
+    }
+  }
+
+  /**
+   * Remove one deletion residue directory. Residue is invisible to every
+   * lookup, so a failed removal is only logged and a later listing retries it.
+   * @param path - the residue directory.
+   */
+  private async removeResidue(path: string): Promise<void> {
+    try {
+      await rm(path, { recursive: true, force: true })
+    } catch (error: unknown) {
+      this.deletionOwner.reportResidue(path, error)
+    }
   }
 
   // --- handle-facing storage internals (package-private via the handle class below) ---
 
   /** Resolve and read one stored log, refusing loudly when the artifact is absent. */
-  private async requireStoredLog(id: SessionId, signal?: AbortSignal): Promise<StoredLog> {
+  private async requireStoredLog(id: SessionId, signal?: AbortSignal, expectedRevision?: string): Promise<StoredLog> {
+    await this.tracker.closeCompletion(id)
+    signal?.throwIfAborted()
     const selected = await this.findLog(id, signal)
     if (selected === undefined) throw new SessionPersistenceNotFoundError(id)
     if (selected.sourceVersion < SESSION_FORMAT_VERSION) {
       const sourceRevision = fileRevision(await stat(selected.sourcePath, { bigint: true }))
       signal?.throwIfAborted()
+      if (expectedRevision !== undefined && expectedRevision !== sourceRevision) {
+        throw new JsonlGenerationSourceChangedError(selected.sourcePath)
+      }
       let preparation = this.migrationPreparations.get(id)
       if (preparation === undefined
         || preparation.sourcePath !== selected.sourcePath
@@ -629,8 +947,10 @@ class JsonlSessionPersistence extends SessionPersistence {
     const memoized = this.coldLogMemo.get(id)
     if (memoized?.status === 'prepared' && memoized.revision === sourceRevision) {
       try {
-        await memoized.validateRelatedSources()
+        await memoized.validateRelatedSources(signal)
       } catch (error: unknown) {
+        // An abandoned read leaves the preparation intact, unlike a failed publish.
+        signal.throwIfAborted()
         this.coldLogMemo.delete(id)
         throw this.generationFailure(id, selected, error)
       }
@@ -669,23 +989,25 @@ class JsonlSessionPersistence extends SessionPersistence {
     signal: AbortSignal,
   ): Promise<PreparedStoredLog> {
     let prepared: Awaited<ReturnType<typeof prepareJsonlMigration>>
-    let validateRelatedSources: () => Promise<void>
+    let validateRelatedSources: PreparedStoredLog['validateRelatedSources']
     try {
-      const children = async () => (await this.listArtifacts(signal))
+      const children = async (checkSignal?: AbortSignal) => (await this.listArtifacts(checkSignal)).artifacts
         .filter(source => source.header.origin === 'subagent' && source.header.parentSession === id)
-      const sources = await children()
+      const sources = await children(signal)
       const related = await prepareCatalogFacts(id, sources, this.compression, signal)
       for (const failure of related.failures) {
         this.ctx.logger.warn(`${this.name}: session "${id}" catalog retained a child with unknown descriptor (raw log: ${failure.path}): ${String(failure.error)}`)
       }
       const membership = sources.map(source => source.path).sort()
-      validateRelatedSources = async () => {
-        const current = (await children()).map(source => source.path).sort()
+      // A cached preparation can serve another reader or a later publishing
+      // writer. Each recheck belongs to that operation's lifetime.
+      validateRelatedSources = async checkSignal => {
+        const current = (await children(checkSignal)).map(source => source.path).sort()
         const before = new Set(membership)
         const after = new Set(current)
         const changed = current.find(path => !before.has(path)) ?? membership.find(path => !after.has(path))
         if (changed !== undefined) throw new JsonlGenerationSourceChangedError(changed)
-        await related.validate()
+        await related.validate(checkSignal)
       }
       prepared = await prepareJsonlMigration({
         sourcePath: selected.sourcePath,
@@ -731,11 +1053,11 @@ class JsonlSessionPersistence extends SessionPersistence {
   }
 
   /** Publish a prepared historical log before granting write access. */
-  private async publishStoredMigration(id: SessionId, stored: PreparedStoredLog): Promise<CurrentStoredLog> {
+  private async publishStoredMigration(id: SessionId, stored: PreparedStoredLog, signal?: AbortSignal): Promise<CurrentStoredLog> {
     const migration = stored.publication
     let identity: JsonlPhysicalIdentity
     try {
-      identity = await migration.value.publish()
+      identity = await migration.value.publish(signal)
     } catch (error: unknown) {
       /* v8 ignore else -- a newer preparation may have replaced this stale cache entry. */
       if (this.coldLogMemo.get(id) === stored) this.coldLogMemo.delete(id)
@@ -753,6 +1075,7 @@ class JsonlSessionPersistence extends SessionPersistence {
       revision: fileRevision(identity),
     }
     this.memoizeStoredLog(id, published)
+    this.notifyFlushed(id)
     return published
   }
 
@@ -800,11 +1123,12 @@ class JsonlSessionPersistence extends SessionPersistence {
     return this.decodeStoredLog(path, expectedId, bytes, fileRevision(identity), signal)
   }
 
-  /** The same actual file revision check as raw read, without an array output. */
-  async readStoredLogCut(path:string,expectedId:SessionId,previous?:JsonlStoredLogCut):Promise<JsonlStoredLogCut> {
+  /** Validate the file we hold the write lease for, without searching unrelated projects. */
+  async readStoredLogCut(header:SessionHeader,previous?:JsonlStoredLogCut):Promise<JsonlStoredLogCut> {
     const retained=previous&&returnedStoredCuts.get(previous)
-    if(retained?.meta.id===expectedId&&!this.coldLogMemo.has(expectedId))this.memoizeStoredLog(expectedId,retained)
-    return ownedStoredCut(await this.readStoredLog(path,expectedId))
+    if(retained?.meta.id===header.id&&!this.coldLogMemo.has(header.id))this.memoizeStoredLog(header.id,retained)
+    const path=logPath(this.root,header.cwd,header.id,this.compression)
+    return ownedStoredCut(await this.readStoredLog(path,header.id))
   }
 
   /** Pending successful writes are checked only at the ordinary read boundary.
@@ -939,6 +1263,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     // Any pending authority construction is before I/O. Once fsync succeeds,
     // committing the known private tail only advances containers and stamps.
     const previousEvents=previous?.status==='current'?ownedStoredCut(previous):undefined
+    let committed:JsonlStoredLogCut|undefined
     if (isMaterialized) {
       const written=await this.appendLines(header, events)
       if(previous?.status==='current'&&previous.revision===written.before
@@ -952,7 +1277,7 @@ class JsonlSessionPersistence extends SessionPersistence {
             relationshipVerifiedThrough:previous.relationshipVerifiedThrough,
             get events(){return snapshot.events}}
         storedEventCuts.set(stored,{owner:cut.owner,length});this.memoizeStoredLog(header.id,stored)
-        return ownedStoredCut(stored)
+        committed=ownedStoredCut(stored)
       }
     } else {
       const materializedMeta=await this.materialize(header, inheritedEventCount, events)
@@ -962,8 +1287,10 @@ class JsonlSessionPersistence extends SessionPersistence {
         stored:CurrentStoredLog={status:'current',meta:materializedMeta,tornTruncateTo:undefined,
           recoveredTail:[],inheritedEventCount,revision,relationshipVerifiedThrough:0,...frozen}
       this.memoizeStoredLog(header.id,stored)
-      return ownedStoredCut(stored)
+      committed=ownedStoredCut(stored)
     }
+    this.notifyFlushed(header.id)
+    return committed
   }
 
   /**
@@ -976,6 +1303,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     await this.ensureRootEncoding()
     await this.materialize(header, inheritedEventCount, [])
     this.tracker.materialized(header.id)
+    this.notifyFlushed(header.id)
   }
 
   /**
@@ -1124,63 +1452,58 @@ class JsonlSessionPersistence extends SessionPersistence {
   /** Enumerate selected physical generations without interpreting their headers or bodies. */
   private async listGenerations(signal?: AbortSignal): Promise<ResolvedJsonlGeneration[]> {
     const sources: ResolvedJsonlGeneration[] = []
+    // A complete directory scan already checks the root's encoding. Only the
+    // first such scan also examines tombstoned directories for mixed encodings.
+    const firstScan = this.rootEncodingCheck === undefined
+    if (this.rootEncodingCheck) await this.rootEncodingCheck
     for (const project of await this.listProjectDirs(signal)) {
-      for (const dir of await this.listSessionDirs(project, signal)) {
-        signal?.throwIfAborted()
-        const selected = await this.resolveGenerationInDirectory(dir, signal)
-        if (selected !== undefined) sources.push(selected)
+      const dirs = await this.listSessionDirs(project, signal)
+      for await (const selected of readSessionFiles(dirs, dir => this.resolveGenerationInDirectory(dir, signal, firstScan))) {
+        if (selected !== undefined && selected !== 'purged') sources.push(selected)
       }
     }
+    this.rootEncodingCheck ??= Promise.resolve()
     return sources
   }
 
-  /** Historical logical events depend on the corpus, including members with unreadable headers. */
-  private async historicalCorpusRevision(signal?: AbortSignal): Promise<string> {
-    const paths = (await this.listGenerations(signal)).map(source => source.sourcePath).sort()
-    const hash = createHash('sha256')
-    for (const path of paths) {
-      signal?.throwIfAborted()
-      let revision: string
-      try {
-        revision = fileRevision(await stat(path, { bigint: true }))
-      } catch (error: unknown) {
-        if (!isENOENT(error)) throw error
-        revision = 'missing'
-      }
-      hash.update(JSON.stringify([path, revision]))
-    }
-    signal?.throwIfAborted()
-    return hash.digest('hex')
-  }
-
-  private async listArtifacts(
-    signal?: AbortSignal,
-  ): Promise<Array<{ header: SessionHeader; path: string; sourceVersion: number }>> {
-    signal?.throwIfAborted()
-    await this.ensureRootEncoding()
-    signal?.throwIfAborted()
-    const artifacts: Array<{ header: SessionHeader; path: string; sourceVersion: number }> = []
+  private async listArtifacts(signal?: AbortSignal) {
+    const sources = await this.listGenerations(signal)
+    const previous = this.listedHeaders
+    const listed = new Map<string, ListedHeader>()
+    const files = new Map<string, SessionFileMetadata | undefined>()
+    const artifacts: Array<GenerationMetadata & { path: string; sourceVersion: number }> = []
     const ids = new Set<SessionId>()
-    for (const selected of await this.listGenerations(signal)) {
-      signal?.throwIfAborted()
-      let header: SessionHeader | undefined
-      try {
-        header = await this.readGenerationHeader(selected, undefined, signal)
-      } catch (error: unknown) {
-        if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError) continue
-        throw error
-      }
-      if (header === undefined) {
-        continue
-      }
+    const rows = readSessionFiles(sources, async selected => {
+      const path = selected.sourcePath
+      const file = await sessionFileMetadata(path, signal)
+      files.set(path, file)
+      if (!file) return undefined
+      const memo = previous.get(path)
+      const metadata = memo?.revision === file.revision ? memo.metadata : await this.readListedHeader(selected, signal)
+      listed.set(path, { revision: file.revision, metadata })
+      if (metadata) return { ...metadata, path, sourceVersion: selected.sourceVersion }
+    })
+    for await (const row of rows) {
+      if (!row) continue
+      const { header } = row
       if (ids.has(header.id)) {
         throw new Error(`duplicate JSONL session id "${header.id}" appears in multiple project directories`)
       }
       ids.add(header.id)
-      artifacts.push({ header, path: selected.sourcePath, sourceVersion: selected.sourceVersion })
+      artifacts.push(row)
     }
     signal?.throwIfAborted()
-    return artifacts
+    this.listedHeaders = listed
+    return { files, artifacts }
+  }
+
+  private async readListedHeader(selected: ResolvedJsonlGeneration, signal?: AbortSignal) {
+    try {
+      return await this.readGenerationHeader(selected, undefined, signal)
+    } catch (error: unknown) {
+      if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError) return undefined
+      throw error
+    }
   }
 
   /** Read and translate one selected generation header without inspecting its body. */
@@ -1188,7 +1511,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     selected: ResolvedJsonlGeneration,
     expectedId?: SessionId,
     signal?: AbortSignal,
-  ): Promise<SessionHeader | undefined> {
+  ): Promise<GenerationMetadata | undefined> {
     let first: string | undefined
     try {
       first = this.compression === 'zstd'
@@ -1236,7 +1559,7 @@ class JsonlSessionPersistence extends SessionPersistence {
       expectedId,
       signal,
     )
-    return header
+    return { header, formatStatus: result.status }
   }
 
   /** Convert format-catalog string identities to current branded Session metadata. */
@@ -1247,7 +1570,7 @@ class JsonlSessionPersistence extends SessionPersistence {
     readonly cwd?: string
     readonly parentSession?: string
     readonly isSeeded: boolean
-    readonly origin?: 'subagent'
+    readonly origin?: SessionHeader['origin']
     readonly delegationDepth: number
     readonly agentPreset?: string
   }): SessionHeader {
@@ -1308,8 +1631,9 @@ class JsonlSessionPersistence extends SessionPersistence {
     await this.syncDirPosix(project)
     await this.rejectExistingLog(finalPath, id)
     const tmp = await this.writeSyncedTempFile(finalPath, content)
-    // Desktop link()+unlink() and Android renameat2(RENAME_NOREPLACE) both
-    // reject EEXIST atomically. Ordinary rename() could clobber a concurrent log.
+    // Publish via link()+unlink(), NOT rename(): link fails with EEXIST if the
+    // final path already exists, so two processes materializing the same id
+    // concurrently cannot clobber each other. rename() would silently overwrite.
     let linked = false
     try {
       if (process.platform === 'android') await publishNoReplace(tmp, finalPath)
@@ -1321,8 +1645,9 @@ class JsonlSessionPersistence extends SessionPersistence {
       /* v8 ignore next -- link failure is the TOCTOU/IO race guarded above; not reachable in test */
       if (!linked) await rm(tmp, { force: true })
     }
-    // Publication succeeded; its new entry is not crash-durable until the
-    // parent directory is synced. Android has already consumed the temp name.
+    // link() succeeded — the log is published. fsync the directory so the new
+    // entry survives a power loss: the new link is not crash-durable until the
+    // parent directory's metadata is synced.
     await this.syncDirPosix(dir)
     // Best-effort temp cleanup: the log is already published and durable, so a
     // failure to remove the redundant temp hard link must NOT reject the
@@ -1498,8 +1823,8 @@ class JsonlSessionPersistence extends SessionPersistence {
         const slice = buf.subarray(0, bytesRead)
         const nl = slice.indexOf(0x0a)
         if (nl !== -1) {
+          if (!chunks.length) return slice.toString('utf8', 0, nl)
           chunks.push(slice.subarray(0, nl))
-          signal?.throwIfAborted()
           return Buffer.concat(chunks).toString('utf8')
         }
         chunks.push(Buffer.from(slice))
@@ -1514,21 +1839,18 @@ class JsonlSessionPersistence extends SessionPersistence {
     signal?.throwIfAborted()
     const handle = await open(path, 'r')
     try {
-      signal?.throwIfAborted()
-      let content = Buffer.alloc(0)
-      const chunk = Buffer.alloc(8192)
+      let content: Buffer | undefined
       for (;;) {
-        signal?.throwIfAborted()
+        const chunk = Buffer.allocUnsafe(8192)
         const { bytesRead } = await handle.read(chunk, 0, chunk.length, null)
         signal?.throwIfAborted()
         if (bytesRead === 0) return undefined
-        signal?.throwIfAborted()
-        content = Buffer.concat([content, chunk.subarray(0, bytesRead)])
-        signal?.throwIfAborted()
+        const bytes = chunk.subarray(0, bytesRead)
+        content = content ? Buffer.concat([content, bytes]) : bytes
         try {
           const first = scanZstdFrames(content, 1).frames[0]
           if (first === undefined) continue
-          const plaintext = await decompressZstdFrame(content.subarray(first.start, first.end))
+          const plaintext = zstdDecompressSync(content.subarray(first.start, first.end))
           signal?.throwIfAborted()
           assertZstdHeaderFrame(plaintext)
           return plaintext.subarray(0, -1).toString('utf8')
@@ -1550,7 +1872,8 @@ class JsonlSessionPersistence extends SessionPersistence {
   private async resolveGenerationInDirectory(
     dir: string,
     signal?: AbortSignal,
-  ): Promise<ResolvedJsonlGeneration | undefined> {
+    checkPurgedEncoding = false,
+  ): Promise<ResolvedSessionDirectory | undefined> {
     signal?.throwIfAborted()
     let entries: Dirent[]
     try {
@@ -1560,6 +1883,11 @@ class JsonlSessionPersistence extends SessionPersistence {
       throw error
     }
     signal?.throwIfAborted()
+    const marker = entries.find(entry => entry.name === PURGED_CONVERSATION_MARKER)
+    if (marker) {
+      if (!marker.isFile()) throw new Error('SESSION_PURGE_MARKER_INVALID')
+      if (!checkPurgedEncoding) return 'purged'
+    }
     const generations: Array<{ readonly path: string; readonly version: number }> = []
     const opposite: string[] = []
     for (const entry of entries) {
@@ -1573,6 +1901,7 @@ class JsonlSessionPersistence extends SessionPersistence {
       }
     }
     if (opposite.length > 0) throw this.encodingMismatch(opposite[0] as string)
+    if (marker) return 'purged'
     const latest = generations.sort((left, right) => right.version - left.version)[0]
     if (latest === undefined) return undefined
     return {
@@ -1587,14 +1916,19 @@ class JsonlSessionPersistence extends SessionPersistence {
 
   /** Find the unique authoritative generation for an id across project directories. */
   private async findLog(id: SessionId, signal?: AbortSignal): Promise<ResolvedJsonlGeneration | undefined> {
-    const matches: ResolvedJsonlGeneration[] = []
+    const found = await this.findSessionDirectory(id, signal)
+    return found?.selected === 'purged' ? undefined : found?.selected
+  }
+
+  private async findSessionDirectory(id: SessionId, signal?: AbortSignal) {
+    const matches: Array<{ dir: string; selected: ResolvedSessionDirectory }> = []
     for (const project of await this.listProjectDirs(signal)) {
       signal?.throwIfAborted()
       await this.rejectLegacyFlatArtifact(project, id, signal)
       signal?.throwIfAborted()
       const dir = join(project, encodeSegment(id))
       const selected = await this.resolveGenerationInDirectory(dir, signal)
-      if (selected !== undefined) matches.push(selected)
+      if (selected !== undefined) matches.push({ dir, selected })
     }
     if (matches.length > 1) {
       throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
@@ -1687,7 +2021,9 @@ class JsonlSessionPersistence extends SessionPersistence {
       signal?.throwIfAborted()
       const entries = await readdir(this.root, { withFileTypes: true })
       signal?.throwIfAborted()
-      return entries.filter(e => e.isDirectory()).map(e => join(this.root, e.name))
+      return entries
+        .filter(e => e.isDirectory() && !e.name.startsWith(DURABLE_MKDIR_STAGING_PREFIX))
+        .map(e => join(this.root, e.name))
     } catch (error) {
       // Only an absent root means no sessions; rethrow every other I/O failure.
       if (isENOENT(error)) return []
@@ -1698,12 +2034,26 @@ class JsonlSessionPersistence extends SessionPersistence {
   /** List session-owned directories and reject the obsolete flat-file layout. */
   private async listSessionDirs(project: string, signal?: AbortSignal): Promise<string[]> {
     signal?.throwIfAborted()
-    const entries = await readdir(project, { withFileTypes: true })
+    let entries: Dirent[]
+    try {
+      entries = await readdir(project, { withFileTypes: true })
+    } catch (error: unknown) {
+      if (isENOENT(error)) return []
+      throw error
+    }
     signal?.throwIfAborted()
     const legacy = entries.find(entry =>
       entry.isFile() && (entry.name.endsWith('.jsonl') || entry.name.endsWith('.jsonl.zstd')))
     if (legacy !== undefined) throw this.legacyLayout(join(project, legacy.name))
-    return entries.filter(entry => entry.isDirectory()).map(entry => join(project, entry.name))
+    const dirs: string[] = []
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const path = join(project, entry.name)
+      // Residue of an interrupted or in-flight deletion is removed, never listed.
+      if (isDeletionResidue(entry.name)) await this.removeResidue(path)
+      else dirs.push(path)
+    }
+    return dirs
   }
 
   /** Reject a root that already belongs to the other physical encoding. */
@@ -1714,8 +2064,8 @@ class JsonlSessionPersistence extends SessionPersistence {
 
   private async checkRootEncoding(): Promise<void> {
     for (const project of await this.listProjectDirs()) {
-      for (const dir of await this.listSessionDirs(project)) {
-        const incompatible = await this.findOppositeGenerationInDirectory(dir)
+      const dirs = await this.listSessionDirs(project)
+      for await (const incompatible of readSessionFiles(dirs, dir => this.findOppositeGenerationInDirectory(dir))) {
         if (incompatible !== undefined) throw this.encodingMismatch(incompatible)
       }
     }
@@ -1819,10 +2169,40 @@ class JsonlSessionPersistence extends SessionPersistence {
   /* v8 ignore stop */
 }
 
-/**
- * One open channel onto a JSONL-stored session: the shared storage-handle
- * scaffolding over this backend's file primitives. Reads re-scan the artifact
- * under the stable-read loop.
- */
+// Mount only after registering the required edit vocabulary on the Session store.
+export const inject = ['nexttavernMessageEdits']
+export const name = 'nexttavern-session-persistence-jsonl'
+export const Config: z<Config> = z.object({
+  root: z.string().required(),
+  compression: JsonlCompressionSchema,
+})
 
-export default JsonlSessionPersistence
+/**
+ * Mount persistence with live routing and handles retained through the
+ * consumer unloads triggered by removing this provider. Consumers must own
+ * cleanup in their injecting scope; concurrent root disposal is not ordered.
+ * @param ctx - the owning plugin context.
+ * @param config - the storage root, physical encoding, and listing concurrency.
+ * @returns resolves when the service is ready.
+ */
+export async function apply(ctx: Context, config: Config): Promise<void> {
+  let service!: Fiber
+  // Keep this generator synchronous so thenable disposers are registered as functions, not awaited.
+  ctx.effect(function* () {
+    const tracker = new JsonlBackendTracker(name)
+    let persistence: JsonlSessionPersistence | undefined
+    // Disposers run in reverse: the service, then handles, whose final writes may notify, then this drain.
+    yield () => { persistence?.drainFlushed() }
+    yield tracker.install(ctx)
+    service = ctx.plugin({
+      name: 'nexttavern-session-persistence-jsonl-service',
+      apply(serviceCtx: Context) {
+        persistence = new JsonlSessionPersistence(serviceCtx, config, tracker)
+      },
+    })
+    yield service.dispose
+  }, 'session-persistence-jsonl resources')
+  await service.await()
+}
+
+export default { name, inject, Config, apply }

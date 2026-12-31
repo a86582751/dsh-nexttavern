@@ -3,7 +3,8 @@
  * structured editor. These detached origins explain data, never write rights. */
 import { recordSha256, sha256 } from './roleplay-data.js';
 import { cloneRoleplayTavernLoreDataV1 } from './roleplay-tavern-lore-data.js';
-import { projectStructuredImport, spanText } from './roleplay-import-record.js';
+import { readTavernProjection } from './roleplay-tavern-lore-source.js';
+import { spanText } from './roleplay-import-record.js';
 import { resolveCapturedLegacyContributionDataV1 } from './roleplay-tavern-lore-contributions.js';
 function fail(code) { throw Error(code); }
 const same = (left, right) => recordSha256(left) === recordSha256(right);
@@ -16,7 +17,7 @@ export function produceRoleplayTavernCurrentLegacyOverlayV1(input, options = {})
     const contributions = resolveCapturedLegacyContributionDataV1(input, { suppressRawEntryPointers, suppressAlwaysOnRowKeys: [] });
     if (contributions.kind !== 'proven-consumer-data')
         fail(contributions.code);
-    const projection = projectStructuredImport(input.activeImport, input.rawDecoded), entries = [], linkedRowKeys = [];
+    const projection = readTavernProjection(input.activeImport, input.rawDecoded), entries = [], linkedRowKeys = [];
     for (const legacy of contributions.overlays) {
         if (legacy.kind !== 'exact-current-row-data')
             continue;

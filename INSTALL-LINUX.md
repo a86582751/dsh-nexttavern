@@ -1,6 +1,8 @@
 # Linux 一键安装
 
-**NextTavern 0.3.0-rc.2 Linux 便携安装。** 脚本准备独立的 Harness 0.2.2-rc.5 Web 环境。从 0.2.x 迁移时请导出需要的资料并选用新目录。
+**NextTavern 0.3.0-rc.3 Linux 便携 Web 安装。** 脚本准备独立的 DeepSeek Harness `0.4.0-rc.2` 环境。官方 Windows Desktop 安装步骤见[首页](README.md#官方-windows-桌面版推荐)。
+
+**版本要求** RC3 要求 Harness `0.4.0-rc.2` 或更高兼容版本，Node.js `^24.22.3 || >=26.13.1`。便携安装脚本会下载并校验 Node.js `24.24.0`。
 
 首次启动默认等待最多 600 秒。若提示“still preparing”，进程仍保留，重新运行 `NextTavern.sh` 或安装器的 `--action start` 可继续等待同一个进程；需要停止时使用 `NextTavern.sh stop` 或安装器的 `--action stop`。更慢的存储可在启动前设置 `NEXTTAVERN_READY_TIMEOUT_MS` 为正整数毫秒，例如 `900000`；它只控制安装器就绪等待，与模型首响应设置分别生效。
 
@@ -17,7 +19,7 @@
 | `tar`，以及 `sha256sum`、`shasum` 或 `openssl` 中的任意一个。 | 不需要预装 Node.js，也不受系统 Node 版本影响。 |
 | 可用的网络（首次安装需要下载运行时和主包）。 | 不需要 Visual C++ 运行库之类的 Windows 特有依赖。 |
 
-**支持范围：x86_64 与 aarch64，glibc 发行版。** 基于 musl 的发行版（例如 Alpine）不在支持范围内，脚本检测到 `/etc/alpine-release` 会直接说明原因并停止，不会装到一半失败。
+**支持范围：x86_64 与 aarch64，glibc 发行版。** 基于 musl 的发行版（例如 Alpine）不在支持范围内，脚本检测到 `/etc/alpine-release` 会直接说明原因并停止。
 
 ## 安装
 
@@ -27,11 +29,11 @@
 sh NextTavern-Setup.sh
 ```
 
-脚本会依次做这些事：检查架构与基本工具 → 下载便携 Node.js 运行时并校验 SHA-256 → 解压到安装目录的 `runtime` 下 → 准备 `harness`、`home`、`workspace` 等目录 → 启动本地服务并打开浏览器。第一次进入时，按提示选择工作区、填写自己的模型供应商，然后在新建会话的预设菜单里切到“角色扮演模式”。
+脚本会依次做这些事：检查架构与基本工具 → 下载便携 Node.js 运行时并校验 SHA-256 → 解压到安装目录的 `runtime` 下 → 准备 `harness`、`home`、`workspace` 等目录 → 启动本地服务并打开浏览器。第一次进入时，按提示选择工作区、填写自己的模型供应商，然后在新建会话的预设菜单里切到「NextTavern」。
 
-**从 0.2.x 迁移请先导出并使用新目录。** 旧会话不兼容，小说稿不包含完整状态。保留旧 `home`／`workspace` 备份，使用 `--root "$HOME/NextTavern-0.3"` 建立新安装，不复制旧会话数据库。再次运行脚本时也须传入同一个新根目录；默认路径如果已有旧安装，不能用它当作本次迁移路径。
+**从 RC2 或更早宿主升级：** 先停止旧服务并备份完整 DSH profile 和工作区，再升级宿主到 `0.4.0-rc.2`，之后更新插件。旧版便携安装保留在原目录，不要把它的运行时、`home` 或 profile 与官方 Desktop 安装混用。新建独立便携环境时，可使用 `--root "$HOME/NextTavern-0.4"`；再次运行脚本时仍传入同一个新根目录。
 
-已在兼容的 0.3 环境中安装插件时，请参考[官方插件更新流程](README.md#更新卸载与回滚)。
+已在兼容宿主中安装插件时，请参考[官方插件更新流程](README.md#更新卸载与回滚)。受支持的 V3 会话迁移会要求玩家确认并保留 V3 原件；这不代表所有历史会话都可迁移。
 
 常用参数：
 
@@ -102,27 +104,24 @@ sh NextTavern-Setup.sh --action stop
 
 ## 卸载与回滚
 
-**停止：** 用 `Stop Next Tavern` 桌面条目或 `sh NextTavern-Setup.sh --root "$HOME/NextTavern-0.3" --action stop`；根目录须与实际安装一致。
+**停止：** 用 `Stop Next Tavern` 桌面条目或 `sh NextTavern-Setup.sh --root "$HOME/NextTavern-0.4" --action stop`；根目录须与实际安装一致。
 
 **仅停用或卸载插件：** 使用官方设置里的 `dsh-nexttavern` 总开关，或停服务后在该安装的 `DSH_HOME` 下运行 `dsh plugin --profile web remove dsh-nexttavern`。详情见[更新、卸载与回滚](README.md#更新卸载与回滚)。受控卸载保留用户资料，不删除整个目录。
 
-**回到旧版：** 停止新服务，使用保留的旧安装及对应备份；不要混用两个实例的会话、receipt 和 pin，新会话不能转换为旧会话。
+**回到旧版：** 停止新服务，使用保留的旧安装及对应的完整 profile／工作区备份；不要混用两个实例的会话、receipt 和 pin。
 
 **完全删除便携安装：** 先停止服务，单独备份根目录内的 `home` 与 `workspace`，再删除该安装的桌面条目、启动器和根目录。默认桌面条目是 `~/.local/share/applications/nexttavern.desktop`、`nexttavern-stop.desktop` 及 `~/Desktop/NextTavern.desktop`。删除根目录会连同故事、角色卡、笔记、导出文件与模型配置一起删除。
 
 ## 我们还不能保证的事
 
-- **构建支持不等于真机验收。** 本轮没有在干净 Linux x86_64／aarch64 环境逐一验证安装器；服务器实际安装使用官方插件路径，不能替代这些检查。
-- **不支持 musl 发行版。** Alpine 等系统请自行安装 Node.js 24.9+ 并使用[手动安装](README.md#安装)。
+- **不支持 musl 发行版。** Alpine 等系统如自行使用[手动安装](README.md#安装)，Node.js 仍须满足 `^24.22.3 || >=26.13.1`。
 - **安装需要网络。** 首次安装要下载便携运行时、主包与依赖；本版没有承诺完整离线安装。
 - **桌面图标依赖桌面环境。** 脚本写入的是标准 XDG 条目，但不保证每个桌面环境都会立刻刷新。
 - **本机服务不代表公网可用。** 想从手机或外网访问，请按[手机电脑公网访问指南](PUBLIC-ACCESS.md)显式配置。
 
 ## 下载
 
-- [NextTavern-Setup.sh](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.sh)
-- [nexttavern-setup.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/nexttavern-setup.tgz)
-- [SHA256SUMS](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/SHA256SUMS) 与[版本说明](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)
+从 [NextTavern v0.3.0-rc.3 Release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) 选择该版本的 `NextTavern-Setup.sh`、安装器归档与校验文件。便携运行时为 Node.js `24.24.0`。
 
 下载后先校验再运行是个好习惯：
 

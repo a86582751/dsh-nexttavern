@@ -14,6 +14,8 @@
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { join, parse, resolve, toNamespacedPath } from 'node:path';
+/** Prefix of transient staging directories created by {@link ensureDurableDirectoryWin32}. */
+export const DURABLE_MKDIR_STAGING_PREFIX = '.dsh-mkdir-';
 const MOVEFILE_WRITE_THROUGH = 0x00000008;
 const WAIT_OBJECT_0 = 0;
 const WAIT_TIMEOUT = 0x00000102;
@@ -172,7 +174,7 @@ export async function ensureDurableDirectoryWin32(target) {
 async function createLeafDirectoryWin32(parent, target) {
     // Keep the staging component independent of the target basename so a legal
     // 255-byte target component does not make mkdtemp's sibling name too long.
-    const staging = await mkdtemp(toNamespacedPath(join(parent, '.dsh-mkdir-')));
+    const staging = await mkdtemp(toNamespacedPath(join(parent, DURABLE_MKDIR_STAGING_PREFIX)));
     try {
         await publishNewFileWin32(staging, target);
     }

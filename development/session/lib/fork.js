@@ -25,11 +25,19 @@ export function buildForkSeed(events, boundary) {
         data: { inherited: true },
     });
     const seed = prefix.concat(openTurnClosers(prefix, { kind: 'forked' }));
+    appendForkInboxCancellations(seed, boundary);
+    return seed;
+}
+/** Extend the upstream fork seed in place, before it crosses into storage. */
+export function appendForkInboxCancellations(events, boundary) {
+    const seed = events;
     // A prepared cut can include queued parent input after its completed turn.
     // Preserve those source events as provenance, then cancel the pending queues
     // in the child's own suffix. Inherited refs must never become child claims.
     const pending = { 'next-turn': [], 'next-step': [] };
-    for (const event of prefix) {
+    for (const event of events) {
+        if (event.seq > boundary)
+            break;
         if (event.type !== 'agent/inbox/spliced')
             continue;
         const splice = event.data, count = splice.removedCount ?? 0;
@@ -52,5 +60,4 @@ export function buildForkSeed(events, boundary) {
             time: events[boundary].time,
             data: { target, start: 0, removedCount: pending[target].length, inserted: [], outcome: 'canceled' } });
     }
-    return seed;
 }

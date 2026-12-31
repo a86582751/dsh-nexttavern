@@ -7,7 +7,6 @@ export function createDirectorNotesWriter(options) {
     const { config: cfg, getEngine, branchSettings, assertBranchActive, isRoleplaySession, inspectCompactionState, summarizeDetailed } = options;
     const notesBusy = new Set();
     const activeNotes = new Map();
-    const notesGeneration = new Map();
     const noteWrites = new Map();
     async function writeNotes(sessionId, action) {
         const previous = noteWrites.get(sessionId) ?? Promise.resolve();
@@ -21,27 +20,34 @@ export function createDirectorNotesWriter(options) {
                 noteWrites.delete(sessionId);
         }
     }
+    // An editor can join behind a suspended write, including a checkpoint of
+    // the preceding batch. A rejected save affects only its own caller.
+    async function settleWrites(sessionId, signal) {
+        let tail = noteWrites.get(sessionId);
+        while (tail) {
+            await tail.catch(() => { });
+            signal?.throwIfAborted?.();
+            tail = noteWrites.get(sessionId);
+        }
+    }
     function refreshDirectorNotes(session, ...args) {
         if (activeNotes.has(session.id))
             return Promise.reject(new Error('导演笔记整理正在进行中，请稍后再试'));
-        const job = performDirectorNotes(session, ...args).finally(() => {
-            if (activeNotes.get(session.id) === job)
-                activeNotes.delete(session.id);
-        });
-        activeNotes.set(session.id, job);
-        return job;
+        const run = { edited: false };
+        activeNotes.set(session.id, run);
+        run.pending = performDirectorNotes(session, run, ...args).finally(() => activeNotes.delete(session.id));
+        return run.pending;
     }
-    async function performDirectorNotes(session, _agent, signal, commandId, { automatic = false, force = false, background = false } = {}) {
-        if (notesBusy.has(session.id))
-            throw new Error('导演笔记整理正在进行中，请稍后再试');
+    async function performDirectorNotes(session, run, _agent, signal, commandId, { automatic = false, force = false, background = false, retryBackground } = {}) {
         notesBusy.add(session.id);
-        const generation = notesGeneration.get(session.id) ?? 0;
         try {
             const engine = getEngine();
             if (typeof engine?.memoryUpdate !== 'function')
                 throw new Error('roleplay 核心未就绪');
             if (typeof engine.awaitCommitted === 'function')
                 await engine.awaitCommitted(session.id);
+            if (noteWrites.has(session.id))
+                await settleWrites(session.id, signal);
             signal?.throwIfAborted?.();
             if (!automatic && inspectCompactionState(session).openTurn !== null)
                 throw new Error('导演笔记整理只能在 agent 空闲时执行');
@@ -51,15 +57,34 @@ export function createDirectorNotesWriter(options) {
             if (entries.length === 0)
                 return { kind: 'notes', changed: false, entries: 0, reason: 'no-completed-story' };
             const originalKeys = memoryStorySourceKeys(entries);
+            const stored = engine.memoryHead?.(session.id) ?? {};
+            run.edited = false;
+            const checkEditor = () => {
+                if (run.edited)
+                    throw new Error('导演笔记已由用户修改，后台结果未覆盖用户编辑');
+            };
+            const existing = directorNotesForBranch(stored, session, entries, originalKeys);
+            let processed = force ? 0 : (existing?.sourceKeys.length ?? 0);
+            if (retryBackground && existing) {
+                // Only the selected, source-verified notes can establish coverage.
+                // The task owner checks the original event hashes for this no-op.
+                const { events } = retryBackground;
+                if (entries[processed]?.seq !== events[0].seq && Array.isArray(existing.sourceSeqs)) {
+                    const start = existing.sourceSeqs.lastIndexOf(events[0].seq);
+                    if (start >= 0 && start + events.length <= processed && events.every((event, i) => entries[start + i]?.seq === event.seq))
+                        return { kind: 'notes', changed: false, entries: processed, reason: 'already-covered' };
+                }
+            }
+            if (!force && processed === entries.length)
+                return { kind: 'notes', changed: false, entries: processed, reason: 'up-to-date' };
             const indexBySeq = new Map();
             entries.forEach((entry, index) => { if (!indexBySeq.has(entry.seq))
                 indexBySeq.set(entry.seq, index); });
-            const stored = engine.memoryHead?.(session.id) ?? {};
-            const existing = directorNotesForBranch(stored, session, entries, originalKeys);
-            let processed = force ? 0 : (existing?.sourceKeys.length ?? 0);
-            if (!force && processed === entries.length)
-                return { kind: 'notes', changed: false, entries: processed, reason: 'up-to-date' };
             let previous = force ? '' : (existing?.text ?? '');
+            // The selected note can come from the inherited prefix. Its original
+            // generation names the exact text retained by appendDelta below.
+            let predecessor = !force && typeof existing?.generationId === 'string'
+                ? existing.generationId : undefined;
             const settings = branchSettings(session);
             const batchChars = Math.max(10000, Number(settings?.notesBatchChars ?? cfg.notesBatchChars) || 100000);
             const maxTokens = background ? undefined : Math.max(1024, Number(settings?.maxSummaryTokens ?? cfg.maxSummaryTokens) || 16384);
@@ -70,14 +95,22 @@ export function createDirectorNotesWriter(options) {
             const lockedText = locked.map((fact) => typeof fact === 'string' ? fact : String(fact?.text ?? '')).filter(Boolean).join('\n');
             let batches = 0;
             while (processed < entries.length) {
+                if (batches) {
+                    if (noteWrites.has(session.id))
+                        await settleWrites(session.id, signal);
+                    checkEditor();
+                }
                 signal?.throwIfAborted?.();
                 const batch = [], prose = [];
                 let chars = 0;
-                while (processed + batch.length < entries.length) {
+                // Later turns can now fit in this batch. Recreate the frozen request
+                // boundary and let the task id decide whether its inputs still match.
+                const end = retryBackground ? Math.min(entries.length, processed + retryBackground.events.length) : entries.length;
+                while (processed + batch.length < end) {
                     const entry = entries[processed + batch.length];
                     const user = entry.role === 'user';
-                    const text = user ? entry.text : cleanStoryText(entry.text).text;
-                    if (batch.length && batch.at(-1).turn !== entry.turn && chars + text.length > batchChars)
+                    const text = user ? entry.text : cleanStoryText(entry.text, entry.role, storyText.capture?.protocolAt?.(entry.seq)).text;
+                    if (!retryBackground && batch.length && batch.at(-1).turn !== entry.turn && chars + text.length > batchChars)
                         break;
                     batch.push(entry);
                     prose.push(`[${user ? '用户' : '叙事者'} · turn:${entry.turn} · seq:${entry.seq}]\n${text}`);
@@ -87,10 +120,9 @@ export function createDirectorNotesWriter(options) {
                 const appendDelta = Boolean(previous) && !force;
                 const updateStart = processed;
                 const result = await summarizeDetailed({ session, previousSummary: previous, sourceText, lockedText, maxTokens, timeoutMs, signal, appendDelta,
-                    background, sourceSeqs: batch.map(entry => entry.seq), taskStage: background ? 'background-notes' : 'notes' });
+                    background, sourceSeqs: batch.map(entry => entry.seq), taskStage: background ? 'background-notes' : 'notes',
+                    ...(retryBackground ? { retryBackground: retryBackground.id } : {}) });
                 signal?.throwIfAborted?.();
-                if ((notesGeneration.get(session.id) ?? 0) !== generation)
-                    throw new Error('导演笔记已由用户修改，后台结果未覆盖用户编辑');
                 processed += batch.length;
                 // The model handles new evidence and explicit corrections only. Preserve
                 // the verified prefix verbatim; never pay for a complete rewrite on each
@@ -104,18 +136,21 @@ export function createDirectorNotesWriter(options) {
                         previous += `\n\n用户锁定事实：\n${value}`;
                 }
                 batches += 1;
+                // A later batch may fail. Commit the same story prefix for both
+                // the notes checkpoint and the scheduler's completed turns.
+                const prefix = processed === entries.length ? entries : entries.slice(0, processed);
                 const checkpoint = {
                     schemaVersion: 1, generationId: randomUUID(), branchId: session.id,
                     projectionMode: appendDelta ? 'append-delta' : 'full', updateSourceKeys: originalKeys.slice(updateStart, processed),
-                    text: previous, sourceKeys: originalKeys.slice(0, processed), sourceSeqs: entries.slice(0, processed).map((entry) => entry.seq),
+                    ...(appendDelta && predecessor ? { appendedToGenerationId: predecessor } : {}),
+                    text: previous, sourceKeys: originalKeys.slice(0, processed), sourceSeqs: prefix.map(entry => entry.seq),
                     sessionId: session.id, sourceEntryCount: processed, throughSeq: entries[processed - 1].seq,
                     updatedAt: Date.now(), commandId: commandId ?? null, validated: true,
                 };
                 await writeNotes(session.id, async () => {
                     signal?.throwIfAborted?.();
                     assertBranchActive(session);
-                    if ((notesGeneration.get(session.id) ?? 0) !== generation)
-                        throw new Error('导演笔记已由用户修改，后台结果未覆盖用户编辑');
+                    checkEditor();
                     storyText = captureMemoryStoryText(session, engine.captureStoryText, storyText);
                     const currentKeys = memoryStorySourceKeys(storyText.rows(selectedStoryHistorySnapshot(session)));
                     if (originalKeys.some((key, index) => currentKeys[index] !== key))
@@ -138,7 +173,7 @@ export function createDirectorNotesWriter(options) {
                     await engine.memoryUpdate(session.id, {
                         directorNotes: checkpoint,
                         directorCheckpoints: [...previousCheckpoints.filter((item) => item.throughSeq !== checkpoint.throughSeq), checkpoint].slice(-32),
-                        notesCadence: { schemaVersion: 1, branchId: session.id, slots: storyCadenceSlots(entries),
+                        notesCadence: { schemaVersion: 1, branchId: session.id, slots: storyCadenceSlots(prefix),
                             updatedAt: Date.now(), throughSeq: checkpoint.throughSeq },
                         ...(background ? {
                             deltas: merge(head.deltas, result.deltas ?? []),
@@ -147,6 +182,10 @@ export function createDirectorNotesWriter(options) {
                         } : {}),
                     });
                 });
+                // A retry authorizes exactly this batch. The scheduler owns later turns.
+                if (retryBackground)
+                    break;
+                predecessor = checkpoint.generationId;
             }
             return { kind: 'notes', changed: true, entries: processed, batches, chars: previous.length };
         }
@@ -154,31 +193,38 @@ export function createDirectorNotesWriter(options) {
             notesBusy.delete(session.id);
         }
     }
-    async function saveDirectorNotes(session, text) {
+    async function saveDirectorNotes(session, text, edit) {
         if (!session || !isRoleplaySession(session))
             throw new Error('当前会话不是角色扮演会话');
         const engine = getEngine();
         let storyText = captureMemoryStoryText(session, engine.captureStoryText);
         const entries = storyText.rows(selectedStoryHistorySnapshot(session));
         const sourceKeys = memoryStorySourceKeys(entries);
-        notesGeneration.set(session.id, (notesGeneration.get(session.id) ?? 0) + 1);
-        await writeNotes(session.id, () => {
+        await writeNotes(session.id, async () => {
             storyText = captureMemoryStoryText(session, engine.captureStoryText, storyText);
             const currentKeys = memoryStorySourceKeys(storyText.rows(selectedStoryHistorySnapshot(session)));
             if (sourceKeys.some((key, index) => currentKeys[index] !== key))
                 throw new Error('保存期间当前分支剧情已变更；未保存过期笔记');
-            return engine.memoryUpdate(session.id, { directorNotes: {
+            const throughSeq = entries.at(-1)?.seq ?? -1, updatedAt = Date.now();
+            await engine.memoryUpdate(session.id, {
+                directorNotes: {
                     schemaVersion: 1, generationId: randomUUID(), branchId: session.id,
-                    text: String(text), sourceKeys, sourceSeqs: entries.map((entry) => entry.seq),
-                    sessionId: session.id, sourceEntryCount: entries.length, throughSeq: entries.at(-1)?.seq ?? -1,
-                    updatedAt: Date.now(), manual: true,
-                }, notesCadence: { schemaVersion: 1, branchId: session.id, slots: storyCadenceSlots(entries),
-                    updatedAt: Date.now(), throughSeq: entries.at(-1)?.seq ?? -1 } });
+                    text: String(text), sourceKeys, sourceSeqs: entries.map(entry => entry.seq),
+                    sessionId: session.id, sourceEntryCount: entries.length, throughSeq, updatedAt, manual: true,
+                },
+                notesCadence: { schemaVersion: 1, branchId: session.id, slots: storyCadenceSlots(entries), updatedAt, throughSeq },
+                ...(edit?.lockedFacts ? { lockedFacts: edit.lockedFacts } : {}),
+            }, edit?.expectedRevision);
+            // Only a committed edit can supersede an in-flight generation. No
+            // per-session counter needs to outlive the job that read the old head.
+            const run = activeNotes.get(session.id);
+            if (run)
+                run.edited = true;
         });
     }
     const busy = notesBusy;
     return {
         refreshDirectorNotes, saveDirectorNotes, busy,
-        pending: (sessionId) => activeNotes.get(sessionId),
+        pending: (sessionId) => activeNotes.get(sessionId)?.pending,
     };
 }

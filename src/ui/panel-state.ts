@@ -1,10 +1,14 @@
+export class RoleplayResponseTimeout extends Error {
+  constructor() {super('酒馆状态请求超时，正在重试')}
+}
+
 // Bound the whole response, including a stalled body. A hung connection must
 // release activity busy/stateInflight so the next poll can recover.
 export async function fetchRoleplayText(url: RequestInfo | URL, timeoutMs = 15000): Promise<{response: Response; raw: string}> {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => { controller.abort(); reject(new Error('酒馆状态请求超时，正在重试')) }, timeoutMs)
+    timer = setTimeout(() => { controller.abort(); reject(new RoleplayResponseTimeout()) }, timeoutMs)
   })
   try {
     return await Promise.race([(async () => {
@@ -23,16 +27,39 @@ interface ActivityPolling<T> {
   cancel?(timer: PollTimer): void
 }
 
-export function startActivityPolling<T>({eligible,read,receive,schedule=fn=>setInterval(fn,3000),cancel=clearInterval}: ActivityPolling<T>) {
-  let alive=true,busy=false
-  const load=async()=>{
-    if(!alive||busy||!eligible())return
-    busy=true
-    try {const data=await read();if(alive)receive(data)}catch{}finally{busy=false}
+export function startActivityPolling<T>({eligible, read, receive,
+  schedule = fn => setInterval(fn, 3000), cancel = clearInterval}: ActivityPolling<T>) {
+  let alive = true, busy = false, queued = false
+  const load = async () => {
+    if (!alive || busy || !eligible()) return
+    busy = true
+    try {
+      const data = await read()
+      if (alive) receive(data)
+    } catch {
+      // Keep the last observation until a subsequent poll reconnects.
+    } finally {
+      busy = false
+      if (queued && alive) {
+        queued = false
+        void load()
+      }
+    }
   }
   void load()
-  const timer=schedule(load)
-  return()=>{alive=false;cancel(timer)}
+  let timer = schedule(load)
+  const stop = () => { alive = false; cancel(timer) }
+  const reschedule = (immediate: boolean) => {
+    cancel(timer)
+    timer = schedule(load)
+    // A Native transition can postdate a slow read. Only that edge needs a
+    // successor. Ordinary interval ticks must not build a retry queue.
+    if (immediate) {
+      if (busy) queued = true
+      else void load()
+    }
+  }
+  return Object.assign(stop, {reschedule})
 }
 
 // Coalesce invalidation/timer requests while one refresh is in flight. A

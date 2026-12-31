@@ -38,6 +38,8 @@ interface Options {
   sessionId?:string
   reportExtensionFailure?(failure:RoleplayExtensionFailureV1):void|(()=>void)
   sceneChanged?(active:boolean,scene?:AuthorDomScene):void
+  suspendStory?():()=>void
+  offerDraft?(text:string):void
   nativeDocuments?:boolean
   current():boolean
   layout(value:AuthorReaderSurfaceLayout):void
@@ -66,6 +68,7 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
   let releaseBeautyFailure:(()=>void)|undefined
   let sourceScene:AuthorDomScene|undefined
   let authorViewportActive=false
+  let resumeStory:(()=>void)|undefined
   let sceneUsers=0
   const hasVisibleOwner=()=>!!beautyExecution||!!sourceScene
   let lastDocumentHeights:Readonly<Record<string,number>>={}
@@ -123,16 +126,28 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     const node=document!.createElement('div');failureRail.append(node)
     failure.fallback={node,view:failureView(node,failure.code)}
   }
+  function applyHeight(height:number):void {
+    outer.style.height=height+'px'
+    // Resume only after Main can reach the original position again. A scene
+    // may also close by losing its owner, before the next plain Reader layout.
+    if(!authorViewportActive&&resumeStory){
+      resumeStory()
+      resumeStory=undefined
+    }
+  }
   function publishFailureLayout(force=false):void {
     if(!hasVisibleOwner())return
     const layout=lastBeautyLayout
-    // A fullscreen author page expects the app viewport. Its iframe sits in
-    // the shorter Reader scroller, which can reveal the rest of that page.
-    const viewportHeight=authorViewportActive?Math.max(view.innerHeight,documentLayout.get().viewportHeight):0
+    // A fixed full-screen child uses this scene as its parent window. Keep
+    // the complete story layout for exit, but never size that window to it.
+    const sceneHeight=authorViewportActive
+      ?Math.max(view.innerHeight,documentLayout.get().viewportHeight)
+      :Math.max(1,layout?.height??0)
     if(!layout||layout.revision!==renderRevision){
       if(sourceScene){
-        const sceneHeight=Math.max(1,layout?.height??0,viewportHeight)
         sourceScene.height(sceneHeight)
+        // The 1px bootstrap size cannot restore a story after a scene swap.
+        // Wait for the new renderer's row positions before releasing the bookmark.
         outer.style.height=sceneHeight+lastRailHeight+'px'
       }
       return
@@ -140,14 +155,10 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     const height=Math.ceil(failureRail?.getBoundingClientRect().height??0)
     if(!force&&height===lastRailHeight)return
     lastRailHeight=height
-    // A live Source can publish DOM asynchronously after an empty layout.
-    // Chromium suspends descendant animation frames inside a zero-height owner.
-    // A fixed author frontend takes its viewport from the scene iframe. Its
-    // height must stay usable even before the worldline has any story rows.
-    const sceneHeight=Math.max(layout.height,viewportHeight)
     sourceScene?.height(sceneHeight)
-    const total=Math.max(1,sceneHeight+height)
-    outer.style.height=total+'px';options.layout({height:total,renderRevision,rows:layout.rows})
+    const total=sceneHeight+height
+    applyHeight(total)
+    options.layout({height:total,renderRevision,rows:layout.rows})
   }
   const updateAuthorViewport=()=>{
     if(authorViewportActive)publishFailureLayout(true)
@@ -199,11 +210,23 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
         const slot=row.actions.getBoundingClientRect()
         return [key,{top:slot.top-top,left:slot.left-bounds.left,width:slot.width}]
       }))
-      outer.style.height=height+'px';options.layout({height,renderRevision,rows:positions})
+      applyHeight(height)
+      options.layout({height,renderRevision,rows:positions})
     })
   }
+  function updateDocumentSlotVisibility(node:HTMLElement,hasSlot:boolean):void {
+    // The Main surface mounts independent frames here. A shared scene mounts its frame elsewhere.
+    const visible=hasSlot&&(!sourceScene||node.firstElementChild?.localName==='iframe')
+    const visibility=visible?'visible':'hidden'
+    if(node.style.visibility!==visibility)node.style.visibility=visibility
+  }
   function publishBeautySlots():void {
-    const heights=Object.fromEntries([...containers].map(([key,node])=>[key,Math.ceil(node.getBoundingClientRect().height)]))
+    const layout=sourceScene&&lastBeautyLayout?.revision===renderRevision?lastBeautyLayout:undefined
+    const heights=Object.fromEntries([...containers].map(([key,node])=>{
+      // An independent frame can mount after this layout was accepted.
+      if(layout)updateDocumentSlotVisibility(node,!!layout.documents[key])
+      return [key,Math.ceil(node.getBoundingClientRect().height)]
+    }))
     const changed=Object.keys(heights).length!==Object.keys(lastDocumentHeights).length
       ||Object.entries(heights).some(([key,value])=>lastDocumentHeights[key]!==value)
     if(!changed)return
@@ -214,7 +237,7 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     lastBeautyLayout=value
     for(const [plan,node] of containers){
       const slot=value.documents[plan]
-      node.style.visibility=slot&&!sourceScene?'visible':'hidden'
+      updateDocumentSlotVisibility(node,!!slot)
       if(slot){node.style.top=slot.top+'px';node.style.left=slot.left+'px';node.style.width=slot.width+'px'}
       failureFallback(plan,!!slot)
     }
@@ -259,6 +282,7 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     if(outer.getBoundingClientRect().height===0)outer.style.height='1px'
     const identity=(execution?.source.sessionId??'')+'\0'+(execution?.source.rulesRecordSha256??'')+'\0'+(sourceScene?.identity??'')
     if(identity!==beautyIdentity||!beauty){
+      lastBeautyLayout=undefined
       releaseBeautyFailure?.();releaseBeautyFailure=undefined
       beauty?.dispose();beautyHost?.remove();beautyIdentity=identity
       beautyHost=document.createElement('div');beautyHost.style.cssText='position:relative;width:100%'
@@ -285,7 +309,7 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
       sourceScene?identity+(beautyExecution?beautyRunKey:''):beautyRunKey)
   }
   function setNativeBeauty(execution:ReaderNativeBeautyExecutionV1|undefined,runKey:string,fill:(text:string)=>void):void {
-    const hadVisibleOwner=hasVisibleOwner()
+    const hadVisibleOwner=hasVisibleOwner(),releasing=!!beautyExecution&&!execution
     const runChanged=beautyRunKey!==runKey||beautyExecution?.source.rulesRecordSha256!==execution?.source.rulesRecordSha256
     beautyExecution=execution;beautyRunKey=runKey;beautyFill=fill
     const visible=hasVisibleOwner(),changed=hadVisibleOwner!==visible
@@ -299,7 +323,9 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
       for(const node of containers.values())node.style.visibility='hidden'
       options.layout({height:outer.getBoundingClientRect().height,renderRevision,rows:{}})
     }
-    if(!execution)syncBeauty()
+    // Releasing a renderer restores the surviving scene immediately. With
+    // no renderer, render() will publish the new page once, in order.
+    if(releasing)syncBeauty()
   }
   function releaseRow(row:Row):void {
     for(const child of row.staticDocuments)child.dispose()
@@ -314,9 +340,14 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
   }
   function render(value:AuthorReaderSurfaceRender):void {
     if(!current())return
+    const previous=latestRender
     latestRender=value
     if(!root||!style||!document){pending=value;return}
+    const addressOnly=renderRevision&&previous?.parts===value.parts&&previous.css===value.css
     renderRevision=value.renderRevision
+    // The main document has no Helper addresses. Preserve its controls and
+    // forward the changed indices with the existing frame's layout receipt.
+    if(addressOnly){syncBeauty();scheduleLayout();return}
     const css=value.css+'\nhtml,body{margin:0;overflow:hidden}'+
       '.rp-reader-view{min-height:0;overflow:visible;display:flow-root}'
     if(style.textContent!==css)style.textContent=css
@@ -415,8 +446,10 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     beauty?.dispose();beauty=undefined;beautyIdentity='';sourceScene?.dispose()
     authorViewportActive=false
     sourceScene=createAuthorDomScene(document!.body,source,code=>console.warn('[roleplay-reader] Author scene:',code),active=>{
-      authorViewportActive=active;publishFailureLayout(true)
-    })
+      if(active)resumeStory??=options.suspendStory?.()
+      authorViewportActive=active
+      publishFailureLayout(true)
+    },options.offerDraft)
     sceneUsers=1
     options.sceneChanged?.(true,sourceScene)
     syncBeauty();scheduleLayout();return sourceScene
@@ -450,18 +483,24 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
       }finally {unlock()}
     }}
   },setActionHeights(value) {
-    const previous=actionHeights
-    actionHeights=value
     let changed=false
     for(const [key,row] of rows) {
       const height=value[key]??0
       // Only a changed toolbar height needs another document layout. Measuring
       // the same React row again must not create a resize/render feedback loop.
       // CSSOM rounds fractional pixel strings; compare Main's owned numbers.
-      if((previous[key]??0)!==height){row.actions.style.height=height+'px';changed=true}
+      if((actionHeights[key]??0)!==height){row.actions.style.height=height+'px';changed=true}
     }
-    if(changed){beauty?.slots(actionHeights,lastDocumentHeights);scheduleLayout()}
-    return layoutFrame!==undefined
+    // A fresh ResizeObserver measurement with identical values must not send
+    // another full slot map when a stream delta next syncs the frame.
+    if(changed){
+      actionHeights=value
+      beauty?.slots(actionHeights,lastDocumentHeights)
+      scheduleLayout()
+    }
+    // A visible author frame replies over its port. The host's own animation
+    // frame only sizes hidden document slots and cannot acknowledge that reply.
+    return beauty?beauty.layoutPending:layoutFrame!==undefined
   },documentContainer:plan=>containers.get(plan)!,setReaderProgram(identity) {
     if(readerProgram===identity)return
     readerProgram=identity
@@ -484,6 +523,7 @@ export function createAuthorReaderSurface(outer:HTMLIFrameElement,options:Option
     if(!active)return
     active=false;outer.removeEventListener('load',loaded);releaseDocumentLayout()
     view.removeEventListener('resize',updateAuthorViewport)
+    resumeStory?.();resumeStory=undefined
     releaseBeautyFailure?.();releaseBeautyFailure=undefined
     if(sourceScene)options.sceneChanged?.(false)
     beauty?.dispose();beautyHost?.remove();beauty=undefined;beautyExecution=undefined;sourceScene?.dispose();sourceScene=undefined

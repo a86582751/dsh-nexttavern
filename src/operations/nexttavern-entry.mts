@@ -9,7 +9,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url'
 import {isDeepStrictEqual} from 'node:util'
 import {capture, composition, loaderEntry, PRODUCT_ENTRY, productWanted, providerDisabledExpression,
   type CompositionState, type ProfilePlan} from './nexttavern-entry-policy.mjs'
-import {inspectBundledPackages} from './bundled-package-bootstrap.mjs'
+import {admitBundledRuntimeActivation} from './bundled-package-bootstrap.mjs'
 import {bindPackagePreparation, createOwnedPackagePreparation, relinkPreparedReferences,
   type PackagePreparationScheduler} from './nexttavern-package-preparation.mjs'
 import {createOwnedMarketInstallation} from './nexttavern-market.mjs'
@@ -65,6 +65,7 @@ export default class NextTavernEntry extends EntryTree {
   private epoch = 0
   private modules = new Map<string,string>()
   private hostFiber?: Fiber
+  private runtimeAdmission?: AbortController
   private settingsBridge?: SettingsBridge
   private preparation?: PackagePreparationScheduler
   private market?: PackagePreparationScheduler
@@ -198,10 +199,16 @@ export default class NextTavernEntry extends EntryTree {
       productRoot, hostAnchor: installAnchor, home, profile,
       manager: () => this.ctx.get('pluginManager'),
       references: this.preparationState(),
-      relink: async () => {
-        const result = await relinkPreparedReferences(profileContext)
+      relink: async (installedLock, mode) => {
+        const result = await relinkPreparedReferences(profileContext, installedLock)
+        if (result !== 'linked' || mode === 'restart' || this.closing) return result
         const hmr = this.ctx.get('hmr')
-        if (result === 'linked' && hmr) await hmr.runExclusive(() => hmr.reconcileProfile())
+        if (hmr) {
+          const {warnings, pending, restartReason} = await hmr.runExclusive(() => hmr.reconcileProfile())
+          const reason = restartReason ?? pending[0]?.reason
+          if (reason) this.ctx.logger.warn(`Restart the host to finish linking the prepared packages (${reason})`)
+          for (const diagnostic of warnings) this.ctx.logger.warn(diagnostic)
+        }
         return result
       },
       resolvePeerManifest: this.peerManifestResolver(),
@@ -297,8 +304,18 @@ export default class NextTavernEntry extends EntryTree {
       // durable pin preparation must not be awaited from this reload lifecycle.
       if (productMetadata.bundleDependencies) {
         const packages = this.ctx.get('pluginPackages')
-        inspectBundledPackages(productRoot, this.ctx.profileContext.installAnchor,
-          packages ? (name, parentURL) => packages.packageOf(name, parentURL)?.manifestPath : undefined)
+        this.runtimeAdmission?.abort()
+        this.runtimeAdmission = new AbortController()
+        const {signal} = this.runtimeAdmission
+        try {
+          await admitBundledRuntimeActivation(this.ctx.profileContext,productRoot,
+            this.ctx.profileContext.installAnchor,signal,
+            packages ? (name, parentURL) => packages.packageOf(name, parentURL)?.manifestPath : undefined)
+        } catch (error) {
+          if (signal.aborted) return
+          throw error
+        }
+        if (signal.aborted) return
       }
       const rows = this.rows()
       const epoch = this.epoch
@@ -391,6 +408,8 @@ export default class NextTavernEntry extends EntryTree {
 
   async stop(): Promise<void> {
     if (this.stopping) return this.stopping
+    this.runtimeAdmission?.abort()
+    this.runtimeAdmission = undefined
     if (this.released) return
     this.epoch += 1
     // Cancel a preparation that has not started, so a stopping product never

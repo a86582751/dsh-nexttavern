@@ -21,6 +21,13 @@
     }
   },
   {
+    "id": "session-data-persisted",
+    "name": "@deepseek-ai/dsh-session-data-persisted",
+    "disabled": {
+      "__jsExpr": "(() => {\n  const anchor = process.getBuiltinModule(\"node:path\").join(ctx.profileContext.dir, \"package.json\");\n  const require = process.getBuiltinModule(\"node:module\").createRequire(anchor);\n  return require(\"dsh-nexttavern/entry-policy\").nativeProviderDisabled(ctx);\n})()"
+    }
+  },
+  {
     "id": "token-meter",
     "name": "@deepseek-ai/dsh-token-meter",
     "disabled": {
@@ -57,7 +64,7 @@
   },
   {
     "id": "session",
-    "name": "@deepseek-ai/dsh-session",
+    "name": "@deepseek-ai/dsh-session-store",
     "disabled": {
       "__jsExpr": "(() => {\n  const anchor = process.getBuiltinModule(\"node:path\").join(ctx.profileContext.dir, \"package.json\");\n  const require = process.getBuiltinModule(\"node:module\").createRequire(anchor);\n  return require(\"dsh-nexttavern/entry-policy\").nativeProviderDisabled(ctx);\n})()"
     }
@@ -125,6 +132,11 @@
               "replacement": "dsh-nexttavern-session-persistence-jsonl"
             },
             {
+              "id": "session-data-persisted",
+              "original": "@deepseek-ai/dsh-session-data-persisted",
+              "replacement": "dsh-nexttavern-session-data-persisted"
+            },
+            {
               "id": "token-meter",
               "original": "@deepseek-ai/dsh-token-meter",
               "replacement": "dsh-nexttavern-token-meter"
@@ -151,7 +163,7 @@
             },
             {
               "id": "session",
-              "original": "@deepseek-ai/dsh-session",
+              "original": "@deepseek-ai/dsh-session-store",
               "replacement": "dsh-nexttavern-native-session"
             },
             {

@@ -3,7 +3,8 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { join } from 'node:path';
-import { AttachmentError, AttachmentId } from '@deepseek-ai/dsh-attachment';
+import { AttachmentError } from '@deepseek-ai/dsh-attachment';
+import { brandString } from '@deepseek-ai/dsh-brand';
 import { publishImmutableAlias, publishImmutableObject, publishImmutableObjectStream, } from './store.js';
 const FILE_ID_PATTERN = /^sha256:([a-f0-9]{64})$/;
 const WINDOWS_DEVICE_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu;
@@ -81,7 +82,7 @@ function storedFileObjectPath(root, sha256) {
 export async function saveFileVerbatim(root, input) {
     const sha256 = createHash('sha256').update(input.data).digest('hex');
     const ref = {
-        attachmentId: AttachmentId(`sha256:${sha256}`),
+        attachmentId: brandString(`sha256:${sha256}`),
         name: fileLeafName(input.name),
         bytes: input.data.byteLength,
     };
@@ -100,7 +101,7 @@ export async function saveFileStreamVerbatim(root, input) {
     const name = fileLeafName(input.name);
     const stored = await publishImmutableObjectStream(root, input.data, sha256 => storedFileObjectPath(root, sha256), input.signal);
     const ref = {
-        attachmentId: AttachmentId(`sha256:${stored.sha256}`),
+        attachmentId: brandString(`sha256:${stored.sha256}`),
         name,
         bytes: stored.bytes,
     };

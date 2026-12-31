@@ -8,11 +8,16 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.ConsoleMessage;
@@ -29,6 +34,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -44,6 +50,10 @@ public final class MainActivity extends Activity {
     private boolean bound;
     private WebView web;
     private TextView status;
+    private LinearLayout toolbar;
+    private LinearLayout actions;
+    private FrameLayout statusColumn;
+    private boolean dark;
     private Button start;
     private Button stop;
     private Button reload;
@@ -61,7 +71,9 @@ public final class MainActivity extends Activity {
         }
         @Override public void onServiceDisconnected(ComponentName name) {
             service = null;
-            status.setText("本地服务连接中断；重新打开应用可恢复启动");
+            showStatus("本地服务连接中断；重新打开应用可恢复启动", false);
+            progress.setVisibility(View.GONE);
+            for (Button action : new Button[] {start, stop, reload}) action.setEnabled(false);
         }
     };
 
@@ -74,15 +86,29 @@ public final class MainActivity extends Activity {
                 insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             return insets;
         });
+        dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+            == Configuration.UI_MODE_NIGHT_YES;
+        toolbar = new LinearLayout(this);
+        toolbar.setGravity(Gravity.CENTER_VERTICAL);
+        toolbar.setPadding(dp(12), 0, dp(8), 0);
+        toolbar.setBackgroundColor(dark ? 0xff191824 : 0xfffaf8fd);
         status = new TextView(this);
-        status.setPadding(12, 8, 12, 8);
-        status.setText("NextTavern Mobile · 开发中\n点击启动；后台运行由通知中的停止操作控制。");
-        root.addView(status);
+        status.setTextSize(13);
+        status.setGravity(Gravity.CENTER_VERTICAL);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setPaddingRelative(dp(10), dp(4), dp(10), dp(4));
+        statusColumn = new FrameLayout(this);
+        statusColumn.addView(status, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL | Gravity.START));
+        toolbar.addView(statusColumn);
+        showStatus("正在连接…", false);
+        actions = new LinearLayout(this);
+        toolbar.addView(actions);
+        root.addView(toolbar);
+        layoutToolbar(getResources().getConfiguration());
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(true);
         progress.setVisibility(View.GONE);
-        root.addView(progress, new LinearLayout.LayoutParams(-1, -2));
-        LinearLayout actions = new LinearLayout(this);
+        root.addView(progress, new LinearLayout.LayoutParams(-1, dp(2)));
         start = button(actions, "启动", () -> {
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 43);
@@ -91,7 +117,7 @@ public final class MainActivity extends Activity {
         });
         stop = button(actions, "停止", this::confirmStop);
         reload = button(actions, "重载界面", () -> { if (origin != null) web.reload(); });
-        root.addView(actions);
+        for (Button action : new Button[] {start, stop, reload}) action.setVisibility(View.GONE);
         web = new WebView(this);
         web.setSaveEnabled(false);
         web.setSaveFromParentEnabled(false); // Do not serialize official startup-token URLs/history.
@@ -121,7 +147,7 @@ public final class MainActivity extends Activity {
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame()) {
                     WebDiagnostics.receivedError(error.getErrorCode());
-                    status.setText("本地界面暂时不可用；可重载界面或检查本地服务状态。");
+                    showStatus("本地界面暂时不可用；可重载界面或检查本地服务状态。", false);
                 }
             }
             @Override public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
@@ -129,7 +155,7 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageFinished(WebView view, String url) {
                 WebDiagnostics.pageFinished(origin != null && origin.contains(url));
-                if (origin != null && origin.contains(url) && service != null) status.setText(service.snapshot().message);
+                if (origin != null && origin.contains(url) && service != null) showSnapshotStatus(service.snapshot());
             }
             @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                 WebDiagnostics.rendererGone(detail.didCrash(), detail.rendererPriorityAtExit());
@@ -164,8 +190,53 @@ public final class MainActivity extends Activity {
     }
     private Button button(LinearLayout parent, String label, Runnable action) {
         Button button = new Button(this);
-        button.setText(label); button.setOnClickListener(view -> action.run()); parent.addView(button);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextColor(dark ? 0xffe6ddff : 0xff4e3e74);
+        button.setTextSize(14);
+        button.setMinWidth(dp(48));
+        button.setMinHeight(dp(48));
+        button.setMinimumWidth(dp(48));
+        button.setMinimumHeight(dp(48));
+        button.setPaddingRelative(dp(8), 0, dp(8), 0);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(dark ? 0x337d70a8 : 0x22655290),
+            null, rounded(0xffffffff, 14)));
+        button.setOnClickListener(view -> action.run());
+        parent.addView(button, new LinearLayout.LayoutParams(-2, -2));
         return button;
+    }
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+    private GradientDrawable rounded(int color, int radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setColor(color);
+        drawable.setCornerRadius(dp(radius));
+        return drawable;
+    }
+    private void layoutToolbar(Configuration configuration) {
+        boolean stacked = configuration.screenWidthDp < 320 || configuration.fontScale >= 1.3f;
+        toolbar.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        toolbar.setGravity(stacked ? Gravity.START : Gravity.CENTER_VERTICAL);
+        toolbar.setPadding(dp(12), stacked ? dp(6) : 0, dp(8), 0);
+        statusColumn.setLayoutParams(new LinearLayout.LayoutParams(stacked ? -1 : 0, -2, stacked ? 0 : 1));
+        actions.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+    }
+    private void showSnapshotStatus(RuntimeService.Snapshot snapshot) {
+        showStatus(snapshot.message, snapshot.state == RuntimeService.State.RUNNING);
+    }
+    private void showStatus(String message, boolean running) {
+        status.setText(running ? "运行中" : message);
+        status.setContentDescription(running ? message : null);
+        status.setTextColor(running ? (dark ? 0xffb9e9ce : 0xff23583e) : (dark ? 0xffe6ddf2 : 0xff453b54));
+        status.setBackground(rounded(running ? (dark ? 0xff24362f : 0xffe8f5ec) : 0x00000000, 14));
+        GradientDrawable dot = null;
+        if (running) {
+            dot = rounded(dark ? 0xff81cc9e : 0xff347e55, 4);
+            dot.setBounds(0, 0, dp(7), dp(7));
+        }
+        status.setCompoundDrawablePadding(dp(6));
+        status.setCompoundDrawablesRelative(dot, null, null, null);
     }
     private void external(Uri uri) {
         String scheme = uri.getScheme();
@@ -178,10 +249,13 @@ public final class MainActivity extends Activity {
     private void render() {
         if (service == null) return;
         RuntimeService.Snapshot snapshot = service.snapshot();
-        status.setText(snapshot.message);
+        showSnapshotStatus(snapshot);
         progress.setVisibility(snapshot.state == RuntimeService.State.STARTING || snapshot.state == RuntimeService.State.STOPPING
             ? View.VISIBLE : View.GONE);
         boolean idle = snapshot.state == RuntimeService.State.STOPPED || snapshot.state == RuntimeService.State.ERROR;
+        start.setVisibility(idle ? View.VISIBLE : View.GONE);
+        stop.setVisibility(idle ? View.GONE : View.VISIBLE);
+        reload.setVisibility(snapshot.state == RuntimeService.State.RUNNING ? View.VISIBLE : View.GONE);
         start.setEnabled(idle);
         stop.setEnabled(!idle);
         stop.setText(snapshot.state == RuntimeService.State.STOPPING ? "强制停止" : "停止");

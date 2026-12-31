@@ -11,7 +11,8 @@
 import { LlmError } from 'dsh-nexttavern-native-llm'
 import type { AssistantMessage as HarnessAssistantMessage, ContentBlock, ModelMessageSource, ReplayEnvelope, RequestMaterialMessageV1,
   RequestMessageTextProjectionV2, RequestMessage, RequestOnlyMessageV1 } from 'dsh-nexttavern-native-llm'
-import type { Api, AssistantMessage, Usage as PiUsage } from 'dsh-nexttavern-pi-ai'
+import type { Api, AssistantMessage, JsonObject, Usage as PiUsage } from 'dsh-nexttavern-pi-ai'
+import type { PrefixDigests } from './prefix-binding.js'
 
 /** Per-block half of the pi-ai replay envelope, one entry per content block. */
 export type PiAiReplayBlock =
@@ -27,12 +28,13 @@ export interface PiAiReplayResponse {
   provider: string
   /** Requested model identity, matching the durable assistant source. */
   model: string
-  /** Provider-reported model; only Anthropic replays it as the native model (reported in `message.model`, not `message.responseModel`). */
+  /** Provider-reported model when it differs from the configured request model. */
   responseModel?: string
   responseId?: string
   /** Provider-native effort for historical replay; absence is preserved. */
   providerThinkingLevel?: string
   stopReason: AssistantMessage['stopReason']
+  prefixDigest?: string
 }
 
 /** The validated halves of one pi-ai replay envelope. */
@@ -42,11 +44,11 @@ interface PiAiReplayState {
 }
 
 /** Parse tool-call argument JSON; tolerate model malformations with {}. */
-function parseArguments(raw: string): Record<string, unknown> {
+function parseArguments(raw: string): JsonObject {
   try {
     const parsed: unknown = JSON.parse(raw)
     if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>
+      return parsed as JsonObject
     }
   } catch {
     // fall through
@@ -75,7 +77,7 @@ function emptyPiUsage(): PiUsage {
  * @param requestedModel - request identity stored in the assistant source; defaults to the native model.
  * @returns the versioned lossless-JSON replay projection.
  */
-export function toPiReplayState(message: AssistantMessage, requestedModel = message.model): ReplayEnvelope {
+export function toPiReplayState(message: AssistantMessage, requestedModel = message.model, prefixDigest?: string): ReplayEnvelope {
   const responseModel = message.api === 'anthropic-messages' && message.model !== requestedModel
     ? message.model : message.responseModel
   const response: PiAiReplayResponse = {
@@ -88,6 +90,7 @@ export function toPiReplayState(message: AssistantMessage, requestedModel = mess
     ...message.responseId === undefined ? {} : { responseId: message.responseId },
     ...message.providerThinkingLevel === undefined ? {} : { providerThinkingLevel: message.providerThinkingLevel },
     stopReason: message.stopReason,
+    ...prefixDigest === undefined ? {} : { prefixDigest },
   }
   return {
     response,
@@ -139,6 +142,7 @@ function readReplayState(value: unknown): PiAiReplayState {
   if (response['responseModel'] !== undefined && typeof response['responseModel'] !== 'string') return invalidReplay('responseModel must be a string')
   if (response['responseId'] !== undefined && typeof response['responseId'] !== 'string') return invalidReplay('responseId must be a string')
   if (response['providerThinkingLevel'] !== undefined && typeof response['providerThinkingLevel'] !== 'string') return invalidReplay('providerThinkingLevel must be a string')
+  if (response['prefixDigest'] !== undefined && typeof response['prefixDigest'] !== 'string') return invalidReplay('prefixDigest must be a string')
   const blocks = envelope['blocks']
   if (!Array.isArray(blocks)) return invalidReplay('blocks must be an array')
   for (const [index, value] of blocks.entries()) {
@@ -241,7 +245,8 @@ function foreignAssistant(message: HarnessAssistantMessage|RequestMessageTextPro
 }
 
 /** Recombine durable Harness content with validated pi-ai replay metadata. */
-function replayedAssistant(message: HarnessAssistantMessage, source: ModelMessageSource, rawState: unknown): AssistantMessage {
+function replayedAssistant(message: HarnessAssistantMessage, source: ModelMessageSource, rawState: unknown,
+  prefixDigests?: PrefixDigests): AssistantMessage {
   const state = messageReplayState(message.content,{...source,replayState:rawState})
   if (state.response.provider !== source.provider) return invalidReplay('provider does not match assistant source')
   if (state.response.model !== source.model) return invalidReplay('model does not match assistant source')
@@ -272,14 +277,12 @@ function replayedAssistant(message: HarnessAssistantMessage, source: ModelMessag
       default: return invalidReplay(`block ${index} has an unsupported Harness type`)
     }
   })
-  return {
+  const assistant: AssistantMessage = {
     role: 'assistant',
     content,
     api: state.response.api,
     provider: state.response.provider,
-    // Anthropic reports aliases and fallbacks as model, unlike Completions' informational responseModel.
-    model: state.response.api === 'anthropic-messages'
-      ? state.response.responseModel ?? state.response.model : state.response.model,
+    model: state.response.model,
     ...state.response.responseModel === undefined ? {} : { responseModel: state.response.responseModel },
     ...state.response.responseId === undefined ? {} : { responseId: state.response.responseId },
     ...state.response.providerThinkingLevel === undefined ? {} : { providerThinkingLevel: state.response.providerThinkingLevel },
@@ -287,6 +290,8 @@ function replayedAssistant(message: HarnessAssistantMessage, source: ModelMessag
     stopReason: state.response.stopReason,
     timestamp: 0,
   }
+  if (state.response.prefixDigest !== undefined) prefixDigests?.set(assistant, state.response.prefixDigest)
+  return assistant
 }
 
 /**
@@ -323,13 +328,13 @@ function isProjectedAssistant(message:HarnessAssistantMessage|RequestMessageText
   return message.source?.kind==='request-material-projection'
 }
 export function toPiAssistant(message: HarnessAssistantMessage|Extract<RequestMaterialMessageV1,{role:'assistant'}>|RequestMessageTextProjectionV2|Extract<RequestOnlyMessageV1,{role:'assistant'}>,
-  onDegrade?: (reason: string) => void): AssistantMessage {
+  onDegrade?: (reason: string) => void, prefixDigests?: PrefixDigests): AssistantMessage {
   if(isRequestMaterialAssistant(message))return toPiRequestMaterialAssistant(message)
   if(isProjectedAssistant(message)||message.source===undefined)return foreignAssistant(message)
   const source = message.source
   if (source.kind !== 'model' || source.replayState === undefined) return foreignAssistant(message)
   try {
-    return replayedAssistant(message, source, source.replayState)
+    return replayedAssistant(message, source, source.replayState, prefixDigests)
   } catch (error: unknown) {
     /* v8 ignore next -- replayedAssistant throws only INVALID_REPLAY_STATE LlmErrors; the
        guard keeps a future non-replay failure loud instead of silently degrading it */

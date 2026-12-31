@@ -54,7 +54,7 @@ async function fixture(run: (f: {
   let disposeCalls = 0
   let authCalls = 0
   const root = {
-    loader: { entries: () => [] },
+    loader: { entries: () => [], root: { data: [] } },
     fiber: { dispose: async () => {
       disposeCalls++
       for (const cleanup of cleanups) cleanup()
@@ -99,7 +99,7 @@ test('activation is nonblocking; READY waits for actual product readiness and us
   f.product.resolve()
   await tick()
   assert.deepEqual(f.records, [{ protocol: PROTOCOL, generation: 'current-generation', pid: process.pid,
-    event: 'READY', url: 'http://127.0.0.1:41327/?token=private-test-token', hostVersion: '0.2.2-rc.5' }])
+    event: 'READY', url: 'http://127.0.0.1:41327/?token=private-test-token', hostVersion: '0.4.0-rc.2' }])
   assert.equal(f.consoleLines.length, 0)
 }))
 

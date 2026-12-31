@@ -1,6 +1,7 @@
 /** General Settings row for Chat HTTP(S) link destinations. */
+import { useCallback } from 'react'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { LinkOpening } from '../../chat-settings.ts'
 import { PreferenceRow } from './PreferenceRow.tsx'
 
@@ -18,7 +19,7 @@ export interface LinkOpeningRowInjected {
 
 /** Full Settings-row props. */
 export type LinkOpeningRowProps =
-  PropsRuntime<'settings.general.item'>
+  PropsRuntime<'settings.general.group.interaction.item'>
   & PropsLocale<'chat'>
   & InjectFace<LinkOpeningRowInjected>
 
@@ -30,6 +31,7 @@ export type LinkOpeningRowProps =
 export function LinkOpeningRow({ useLinkOpening, useBrowserAvailable, setLinkOpening, t }: LinkOpeningRowProps) {
   const destination = useLinkOpening(value => value)
   const browserAvailable = useBrowserAvailable(value => value)
+  const selectOpening = useCallback((value: string) => { setLinkOpening(value as LinkOpening) }, [setLinkOpening])
   if (!browserAvailable) return null
   return (
     <PreferenceRow
@@ -41,7 +43,7 @@ export function LinkOpeningRow({ useLinkOpening, useBrowserAvailable, setLinkOpe
         { id: 'sidebar', label: t('settings.links.sidebar') },
         { id: 'new-tab', label: t('settings.links.newTab') },
       ]}
-      onSelect={(value) => { setLinkOpening(value as LinkOpening) }}
+      onSelect={selectOpening}
     />
   )
 }

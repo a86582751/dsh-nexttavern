@@ -1,25 +1,33 @@
-/** Real alpha7 assembler and owned Chat builders; no Harness, DOM or model calls. */
+/** Locked host assembler and owned Chat builders; no Harness, DOM or model calls. */
 import assert from 'node:assert/strict'
 import {after, test} from 'node:test'
 import {createRequire} from 'node:module'
-import {readFile, writeFile} from 'node:fs/promises'
+import {writeFile} from 'node:fs/promises'
 import {existsSync} from 'node:fs'
 import {fileURLToPath, pathToFileURL} from 'node:url'
 import path from 'node:path'
 import {createTestDirectory, cleanupTestDirectory} from '../src/operations/test-temp.mts'
+import {loadLockedUiClient} from './locked-ui-client-fixture.mts'
 
 const require = createRequire(new URL('../build-tools/package.json', import.meta.url))
 const directory = createTestDirectory('ui-chat-projections-')
 after(() => cleanupTestDirectory(directory))
 const {build} = require('esbuild')
 const compat = fileURLToPath(new URL(existsSync(new URL('../compat/',import.meta.url)) ? '../compat/' : '../development/', import.meta.url))
+// Resolve subpaths through each actual package's exports, including native session types.
+const local = new Map(['session-format','session','llm','token-meter'].map(folder => {
+  const owner = createRequire(path.join(compat, folder, 'package.json'))
+  return [owner('./package.json').name, owner]
+}))
 async function loadOwned(entry: string) {
   const result = await build({entryPoints:[path.join(compat,'ui-chat/lib/client',entry+'.js')],
     bundle:true,format:'esm',platform:'node',write:false,
     plugins:[{name:'single-locked-peer',setup(b: any) {
       b.onResolve({filter:/^@deepseek-ai\//}, (args: any) => ({path:pathToFileURL(require.resolve(args.path)).href,external:true}))
-      b.onResolve({filter:/^dsh-nexttavern-session-format\/projection$/}, () => ({path:path.join(compat,'session-format/lib/projection.js')}))
-      b.onResolve({filter:/^dsh-nexttavern-token-meter\/client$/}, () => ({path:path.join(compat,'token-meter/lib/client.js')}))
+      b.onResolve({filter:/^dsh-nexttavern-/}, ({path}: {path: string}) => {
+        const owner = local.get(path.split('/')[0])
+        if (owner) return {path: owner.resolve(path)}
+      })
     }}]})
   const output = path.join(directory,path.basename(entry)+'.mjs')
   await writeFile(output,result.outputFiles[0].text)
@@ -29,14 +37,10 @@ const modules = await Promise.all(['message','message-edits','assistant','turn-p
   .map(name => loadOwned('conversation-nodes/'+name)))
 const [message, edits, assistant, processNodes, tail, chat] = modules
 const rail = await loadOwned('chat/turn-rail-items')
-let registration: any
-const nativeBundle = await readFile(require.resolve('@deepseek-ai/dsh-client-ui-conversation/client'),'utf8')
-new Function('window',nativeBundle)({__ModuleLoader__:{load(value: any) {registration=value}}})
-const native = registration.factory((name: string) => {
-  // Only visual primitives are absent. Any invocation would fail; the real
-  // assembler, locations, stores, definitions and publication are untouched.
-  if (name === '@deepseek-ai/dsh-client-ui-primitives') return {}
-  return require(name)
+const native = loadLockedUiClient('conversation', {
+  '@deepseek-ai/dsh-client-ui-slots/client': loadLockedUiClient('slots'),
+  // UI rendering is outside this assembler test.
+  '@deepseek-ai/dsh-client-ui-primitives/client': {},
 })
 const definitions = [message.messageDefinition, edits.messageEditDefinition, assistant.assistantDefinition,
   processNodes.turnProcessDefinition, tail.turnTailDefinition]
@@ -70,6 +74,25 @@ const get = (snapshot: any, kind: string) => snapshot.nodes.values().find((node:
 const prose = (node: any) => (node.data.content ?? node.data.blocks).filter((block: any) =>
   block.type === 'text' || block.kind === 'text').map((block: any) => block.text).join('')
 
+test('a continuation from the session controller shows a compact request instead of an empty notice', async () => {
+  const {journal} = fixture()
+  journal[1] = event(1, 'user/message', {
+    id:'continue', role:'user', source:{kind:'retry',rpcId:'resume-1'}, content:[],
+  }, {surfaceOp:'append'})
+  const actual = engine()
+  actual.replaceWindow(records(journal),false)
+  actual.flush()
+  const snapshot = actual.snapshot('chat')
+  const trigger = get(snapshot,'turn-trigger')
+  assert.ok(trigger)
+  const {turnTriggerDetails} = await loadOwned('chat/turn-trigger')
+  const details = turnTriggerDetails(trigger.data)
+  assert.equal(details.title,'message.continuation.requested')
+  assert.equal(details.compact,true)
+  assert.equal(get(snapshot,'user'),undefined)
+  assert.equal(prose(get(snapshot,'assistant-step')),'old answer')
+})
+
 test('native programmatic opening assembles the chat and turn tail without billed usage', () => {
   const {journal} = fixture()
   const opening = 'Authored opening\r\nwith trailing spaces.  '
@@ -86,7 +109,7 @@ test('native programmatic opening assembles the chat and turn tail without bille
   assert.equal(get(snapshot,'turn-tail').data.tokenUsage,undefined)
 })
 
-test('native cold assembly applies required edits to chat, tail, navigation and legacy without rewriting billing', () => {
+test('native cold assembly applies required edits to chat, tail and navigation without rewriting billing', () => {
   const {journal,usage} = fixture()
   const original = JSON.stringify(journal)
   const a = engine()
@@ -103,7 +126,6 @@ test('native cold assembly applies required edits to chat, tail, navigation and 
   assert.equal(get(s,'turn-tail').data.closing.blocks.find((b: any) => b.kind === 'text').text,'new answer')
   assert.equal(s.navigation.items()[0].response,'new answer')
   assert.equal(s.navigation.items()[0].prompt,'new prompt')
-  assert.equal(s.legacy.nodes.find((n: any) => n.kind === 'assistant').blocks.find((b: any) => b.kind === 'text').text,'new answer')
   assert.equal(s.nodes.values().some((n: any) => n.kind === 'message-edit'),false)
   assert.equal(JSON.stringify(journal),original)
 })
@@ -209,7 +231,10 @@ test('native phase evidence keeps story and maintenance separate through cold, l
   assert.equal(rail.mergeTurnRailItems(runningPartial.navigation.items(),outline)[0].response,'')
   partial.append(records(later.slice(-1))[0]);partial.flush()
   const closedPartial = partial.snapshot('chat')
-  assert.equal(get(closedPartial,'turn-tail').data.closing,null,'missing original never becomes maintenance prose')
+  const partialTail = get(closedPartial,'turn-tail')
+  assert.equal(partialTail.location.turn.turn,1,'the footer keeps its Turn when the window begins with a phase marker')
+  assert.equal(partialTail.data.closing,null,'missing original never becomes maintenance prose')
+  assert.equal(partialTail.data.branchUnavailable,true,'branching is disabled until the Story is loaded')
   assert.equal(closedPartial.navigation.items()[0].response,'')
   assert.equal(rail.mergeTurnRailItems(closedPartial.navigation.items(),outline)[0].response,'',
     'the known empty Story preview cannot borrow the outline maintenance response')

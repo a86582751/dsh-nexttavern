@@ -1,6 +1,13 @@
 /** Primitive display data from an already completed verified history fold.
  * This formatter owns no Native permission, numerical authority or parser. */
-export type MvuDisplayProtocol = 'native-jsonpatch-v1' | 'native-mvu-update-v2' | 'mvu-196-d03'
+export type MvuStructuredProtocol = 'mvu-196-d03' | 'mvu-201-008f'
+export type MvuDisplayProtocol = 'native-jsonpatch-v1' | 'native-mvu-update-v2' | MvuStructuredProtocol
+export const mvuStructuredProtocol=(kind:'mvu-196'|'mvu-201'):MvuStructuredProtocol=>
+  kind==='mvu-201'?'mvu-201-008f':'mvu-196-d03'
+export const isMvuStructuredProtocol=(value:unknown):value is MvuStructuredProtocol=>
+  value==='mvu-201-008f'||value==='mvu-196-d03'
+export const isMvuDisplayProtocol=(value:unknown):value is MvuDisplayProtocol=>
+  value==='native-jsonpatch-v1'||value==='native-mvu-update-v2'||isMvuStructuredProtocol(value)
 export interface MvuAcceptedDisplayUpdate {
   readonly schemaVersion: 1
   readonly encoding: 'native-mvu-accepted-display-update-v1'
@@ -21,7 +28,7 @@ export function acceptedMvuDisplayUpdate(ownerSessionId: string,
   if (!identifier(ownerSessionId) || !identifier(canonical.messageId)
     || !Number.isSafeInteger(canonical.seq) || canonical.seq < 0
     || !hash(canonical.versionSha256) || !hash(canonical.narrativeSha256)
-    || !['native-jsonpatch-v1', 'native-mvu-update-v2', 'mvu-196-d03'].includes(protocol)) return undefined
+    || !isMvuDisplayProtocol(protocol)) return undefined
   return Object.freeze({schemaVersion: 1 as const, encoding: 'native-mvu-accepted-display-update-v1' as const,
     ownerSessionId, canonical: Object.freeze({seq: canonical.seq, messageId: canonical.messageId,
       versionSha256: canonical.versionSha256, narrativeSha256: canonical.narrativeSha256}), protocol})

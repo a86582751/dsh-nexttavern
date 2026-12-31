@@ -5,8 +5,8 @@
 import { z } from 'zod';
 import { lastAssistantStreamChunk } from 'dsh-nexttavern-native-llm';
 import { SessionSeq } from 'dsh-nexttavern-native-session';
-import { foldSurfaceProjection } from './surface-projection.js';
-import { commitSurfaceTokens, planRetainedSurface, retainedPriceSchema } from './surface-fold.js';
+import { nextShadowPriceClaim } from './surface-projection.js';
+import { nextRetainedPrices, planRetainedSurface, retainedPriceSchema } from './surface-fold.js';
 const zeroBuckets = () => ({
     uncachedInputTokens: 0,
     outputTokens: 0,
@@ -76,19 +76,19 @@ const contextPressureStateSchema = z.object({
     claim: z.object({
         start: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq),
         end: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(SessionSeq),
-        tokens: z.number().int().nonnegative(),
     }).optional(),
 }).strict();
 /**
  * Token-meter's session projection unit.
  *
  * Each v2 Assistant settlement contributes the last usage sample embedded in
- * its stream. `llm/retry-started` closes the replacement slot so the retried
+ * its stream. `llm/retry-started`, or an `assistant/attempt` whose stream
+ * reached its `finish` chunk, closes the replacement slot so the step's next
  * attempt adds to the total.
  */
 export const tokenUsageProjectionDefinition = {
     key: 'tokenUsage',
-    stateVersion: 2,
+    stateVersion: 3,
     stateSchema: tokenUsageStateSchema,
     init: () => ({ totals: zeroBuckets(), last: null }),
     apply: (state, event) => {
@@ -111,11 +111,14 @@ export const tokenUsageProjectionDefinition = {
             && state.last.step === step
             ? state.last.buckets
             : undefined;
+        const last = event.type === 'assistant/attempt' && lastAssistantStreamChunk(event.data.stream, 'finish') !== undefined
+            ? null
+            : { turn, step, buckets };
         if (previous !== undefined && bucketsEqual(previous, buckets))
-            return state;
+            return last === null ? { ...state, last } : state;
         return {
             totals: addReplacing(state.totals, previous, buckets),
-            last: { turn, step, buckets },
+            last,
         };
     },
     wire: { viewSchema: projectionSchema, view: state => state.totals },
@@ -144,14 +147,14 @@ export const tokenUsageProjectionDefinition = {
  */
 export const contextPressureProjectionDefinition = {
     key: 'contextPressure',
-    stateVersion: 7,
+    stateVersion: 8,
     stateSchema: contextPressureStateSchema,
     init: () => ({ surfaceTokens: 0, nodes: [] }),
     apply: (state, event) => {
         const plan = planRetainedSurface(state.nodes, event);
         // Preserve upstream adjacent-range validation, including on corrupt
         // replay. Exact retained-node prices also cover replacements without claims.
-        const fold = foldSurfaceProjection(state.claim, event);
+        const claim = nextShadowPriceClaim(state.claim, event);
         let next = state;
         if (event.type === 'request/context') {
             const contextWindow = event.data.contextWindow;
@@ -173,18 +176,16 @@ export const contextPressureProjectionDefinition = {
             }
         }
         if (plan !== undefined) {
-            const nodes = [...state.nodes];
-            commitSurfaceTokens(nodes, plan);
+            const nodes = nextRetainedPrices(state.nodes, plan);
             next = { ...next, nodes, surfaceTokens: next.surfaceTokens + plan.deltaTokens };
         }
-        // A defined fold.claim is always freshly built, so presence decides claim
-        // bookkeeping: no claim before or after this event leaves `next` as is.
-        if (state.claim === undefined && fold.claim === undefined)
+        if (state.claim === undefined && claim === undefined)
             return next;
         const { claim: _expired, ...withoutClaim } = next;
-        return fold.claim === undefined ? withoutClaim : { ...withoutClaim, claim: fold.claim };
+        return claim === undefined ? withoutClaim : { ...withoutClaim, claim };
     },
     wire: {
+        summary: false,
         viewSchema: pressureSchema,
         view: ({ contextWindow, pressureTokens, surfaceTokens, sampledSurfaceTokens }) => ({
             ...contextWindow === undefined ? {} : { contextWindow },

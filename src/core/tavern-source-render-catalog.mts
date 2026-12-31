@@ -141,7 +141,8 @@ export function tavernSourceTemplateActivationV1(catalog:TavernSourceRenderCatal
 
 /** The compiler owns imported UID fallback and effective current controls.
  * Raw extensions remain the actual imported fields instead of a reconstruction. */
-function worldInfoEntry(row:TavernSourceRenderCatalogEntryV1,semantic:TavernLoreSemanticEntryV1,world:string|undefined)
+function worldInfoEntry(row:TavernSourceRenderCatalogEntryV1,semantic:TavernLoreSemanticEntryV1,world:string|undefined,
+  projectedContent:string)
   :TavernTemplateWorldInfoEntryV1|undefined {
   const uid=Number(row.entry.upstreamUid.value)
   const raw=row.raw as NativeNamedWorldbookEntryDataV1
@@ -150,7 +151,8 @@ function worldInfoEntry(row:TavernSourceRenderCatalogEntryV1,semantic:TavernLore
   // A projection failure leaves raw getwi text available and metadata absent.
   try {
     const wire=row.member?authorWorldbookHelperEntryV1(row.member):nativeNamedWorldbookEntryToWireV1(raw,{uid})
-    return {uid,world,comment:typeof raw.comment==='string'?raw.comment:'',content:row.formal.body,
+    return {uid,world,comment:typeof raw.comment==='string'?raw.comment:'',
+      content:row.formal.body===projectedContent?null:row.formal.body,
       decorators:[...row.formal.names],key:[...semantic.primaryKeys],keysecondary:[...semantic.secondaryKeys],
       disable:!semantic.enabled,constant:semantic.constant,vectorized:semantic.vectorized,
       selective:semantic.selective,selectiveLogic:ST_LORE_LOGIC_V1.indexOf(semantic.selectiveLogic),addMemo:wire.addMemo,
@@ -238,8 +240,8 @@ export async function projectTavernSourceRenderLoreV1(input:{readonly catalog:Ta
     const {entry,raw,semantic,uid,bookId,world}=row,effective=overrides?.get(entry.entryId)??semantic,
       actualWorld=plan.boundBooks?world:plan.source.encoding==='author-worldbook-source-reference-v1'?plan.source.name:
         typeof source.original.primary.value?.name==='string'?source.original.primary.value.name:undefined,
-      metadata=worldInfoEntry(row,effective,actualWorld)
-    const projection=projections.get(entry.entryId)!
+      projection=projections.get(entry.entryId)!,
+      metadata=worldInfoEntry(row,effective,actualWorld,projection.outputText)
     return {key:entry.entryId,bookId,entryId:entry.entryId,sourcePointer:projection.sourcePointer,
       sourceSnapshotSha256:source.sourceSha256,content:projection.outputText,contentSha256:projection.outputSha256,
       activationAllowed:effective.enabled&&entry.disposition==='eligible-semantic-data',

@@ -11,8 +11,8 @@ const ndk = process.env.ANDROID_NDK_HOME
 if (!ndk || !(await readFile(join(ndk, 'source.properties'), 'utf8')).includes('Pkg.Revision = 28.2.13676358')) {
   throw new Error('Set ANDROID_NDK_HOME to pinned NDK 28.2.13676358')
 }
-const commit = 'a58d3599a2e551d7d706d1ff796c9fd4bbaff63c'
-const archiveHash = '286616f15e4f12013988e45ad27a69b4968a9f059c8bd351e412505230577948'
+const commit = '3f5cb21f502d5bba1869da55d38958ecab32499e'
+const archiveHash = '4310a0a3991e5d4cbe97fa218894ffb43d4e3c97a244866e9983b81be972edbc'
 const apiIntegrity = 'ekZMeaaIzSQTSpr7X2X3iJM7lTzgnx8ahAG9pJfT/7+14mlEM8ZYQ9cgCDvSSRbReFK0oHli3WrZdCiRsgAT9Q=='
 await mkdir(cache, {recursive:true})
 async function archive(name:string, url:string, algorithm:'sha256'|'sha512', expected:string, encoding:'hex'|'base64') {
@@ -24,7 +24,7 @@ async function archive(name:string, url:string, algorithm:'sha256'|'sha512', exp
   if(createHash(algorithm).update(await readFile(file)).digest(encoding) !== expected) throw new Error('Native source integrity mismatch: '+name)
   return file
 }
-const sourceArchive = await archive('require-builtin-0.1.9.tgz',
+const sourceArchive = await archive('require-builtin-0.1.10.tgz',
   'https://codeload.github.com/deepseek-ai/dsh-node-addon-require-builtin/tar.gz/'+commit, 'sha256',archiveHash,'hex')
 const apiArchive = await archive('node-addon-api-8.9.0.tgz',
   'https://registry.npmjs.org/node-addon-api/-/node-addon-api-8.9.0.tgz','sha512',apiIntegrity,'base64')
@@ -63,7 +63,7 @@ await copyFile(join(source,'LICENSE'),join(notices,'require-builtin-LICENSE'))
 await copyFile(join(api,'LICENSE.md'),join(notices,'node-addon-api-LICENSE'))
 await mkdir(join(root,'artifacts'),{recursive:true})
 await writeFile(join(root,'artifacts/require-builtin-build.json'),JSON.stringify({schemaVersion:1,
-  version:'0.1.9',commit,sourceSha256:archiveHash,nodeAddonApi:'8.9.0',ndk:'28.2.13676358',
+  version:'0.1.10',commit,sourceSha256:archiveHash,nodeAddonApi:'8.9.0',ndk:'28.2.13676358',
   patch:'None; upstream Linux architecture dispatch, compiled with Android NDK',
   outputs,runtimeVerified:false},null,2)+'\n')
 console.log('Built Bionic internals addon. Each packaged Node/ABI still requires execution validation.')

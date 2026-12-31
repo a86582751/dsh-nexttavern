@@ -25,19 +25,19 @@ export function encodingLadder(prepared, hasAlpha) {
 /**
  * Execute encoding candidates in preference order and stop after the first fitting output.
  * @param attempts - lazy encoders ordered from preferred to fallback representation.
- * @param maxBytes - positive encoded-byte target.
+ * @param imageTargetBytes - positive encoded-byte target.
  * @returns the first fitting candidate, otherwise the smallest completed fallback.
  */
-export async function encodeFirstWithinLimit(attempts, maxBytes) {
+export async function encodeFirstWithinLimit(attempts, imageTargetBytes) {
     const [first, ...remaining] = attempts;
     if (first === undefined)
         throw new Error('image encoding requires at least one candidate');
     let smallest = await first();
-    if (smallest.data.byteLength <= maxBytes)
+    if (smallest.data.byteLength <= imageTargetBytes)
         return smallest;
     for (const attempt of remaining) {
         const candidate = await attempt();
-        if (candidate.data.byteLength <= maxBytes)
+        if (candidate.data.byteLength <= imageTargetBytes)
             return candidate;
         if (candidate.data.byteLength < smallest.data.byteLength) {
             smallest = candidate;

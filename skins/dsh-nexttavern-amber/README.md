@@ -2,22 +2,22 @@
 
 NextTavern 自有皮肤 `dsh-nexttavern-amber` 遵循 DSH 官方皮肤协议：`cordis.patch.yml` 登记 loader 条目，`skin.json` 提供管理器元数据，客户端 CSS 由 `bodyAttr` 限定作用域。皮肤管理器显示名为“NextTavern 琥珀酒馆”；包名与皮肤 id 保持稳定。
 
-## 当前设计与开发状态
+## 外观与发行版本
 
 维护中的设计回归暖木与纸页的酒馆氛围：左栏使用暖纸层次，左工作区大印章改用用户提供的铜色鲸娘徽章，其他 NT 标志保留；日夜主题各有鲸娘招牌和场景插画，输入区采用信笺样式，并配有克制的铜色装饰和柔和灯光。插画以内嵌 data URL 随客户端 bundle 提供，因为宿主通过共享 combo URL 加载客户端，不能假定同目录文件会单独提供。
 
 灯光和光尘仅在空态场景显示，`prefers-reduced-motion: reduce` 时关闭。当前开发迭代已通过指定 TypeScript 入口编译和生成，以及隔离 Harness 下的桌面/390×844 手机侧栏、设置切换、工作区菜单和输入框定点检查。Reader 作者样式和真实 Roleplay 生成没有在本轮重验；移动视图沿用宿主布局，也不代表全面的响应式重构。
 
-这次视觉改版尚未包含在官方 `0.2.9-rc.4` 发布包中。本说明描述维护中的源代码；实际发布状态以 NextTavern 官方发布说明为准。完整哈希、截图与逐项验证边界保存在维护仓库的专题记录中，发布到独立皮肤包时本文件保持自包含。
+官方 `0.3.0-rc.2` 插件已附带这版琥珀酒馆皮肤，包内目录为 `skins/dsh-nexttavern-amber/`。安装与更新见 [RC2 发行说明](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)。
 
 ## 宿主钩子优先级
 
-优先使用应用自带、跨构建稳定的属性，而不是 CSS module 的哈希类名：
+阅读区首先匹配稳定的类名后缀。侧栏与正文等其余钩子优先使用宿主属性。
 
 | 用途 | 首选 | 兜底 |
 | --- | --- | --- |
-| 阅读滚动容器 | `[data-conversation-scroll]` | `[class*="_scrollBody"]` |
-| 场景宿主 / 相位 | 最近带有 `data-phase` 的祖先 | `[data-slot='conversation.session']` |
+| 阅读滚动容器 | 含以 `_scrollBody` 结尾的类名的元素 | `[data-conversation-scroll]` |
+| 场景宿主 / 相位 | 滚动容器最近的 `[data-phase]` 或 `[data-slot='conversation.session']` 祖先 | 滚动容器父元素 |
 | 品牌行 / 字标 | `[data-slot='sidebar.brand.mark']`、`[data-slot='sidebar.brand.name']` | `[class*="_brandMark"]`、`[class*="_brandName"]` |
 | 侧栏 | `[data-slot='sidebar'] > *` | 由 `[class*="_logoRow"]` 向上找高而窄的祖先 |
 | 正文行 / 输入区 | `[data-chat-flow-kind]`、`[data-composer-seat]`、`[data-composer-card]` | — |
@@ -68,6 +68,6 @@ dsh plugin --profile web add <此目录>
 
 正式用户应按 NextTavern 官方插件包的发行说明安装和更新；不要将历史手工复制目录步骤当作通用升级流程。每次实际部署须完成目标 audit、精确备份，并留存当次文件哈希与服务健康证据。
 
-皮肤条目默认 `disabled: true`，所以安装后界面保持原样。启用时打开 **设置 → 插件市场 → 已安装**，切换 `dsh-nexttavern-amber`；如需关闭，在同处切回。选择保存在 profile 中，并在后续启动时继续生效。它是整页皮肤，与其他整页皮肤互斥，一次只启用一个。
+RC2 发行安装默认关闭。RC5 开发候选中，先选 NextTavern 预设，再进入 **酒馆管理 → 用户信息 → 界面 · 内置皮肤** 切换，也可在侧栏的 **插件 → 已安装** 打开 `dsh-nexttavern-amber` 详情，从「包含的组件」切换皮肤。市场中的包开关和皮肤组件各有自己的启用状态。选择保存在当前 profile。如果页面仍显示旧样式，请刷新。整页皮肤一次只启用一个。
 
 该皮肤没有独立上游更新仓库；更新应随 NextTavern 官方插件版本进行。

@@ -4,6 +4,7 @@
  * receipt is created here. Core verifies child lineage and original owner rows. */
 import { createHash } from 'node:crypto';
 import { recordSha256, sha256, textOf } from './roleplay-data.js';
+import { sessionReplayOwner } from './session-history.js';
 import { createNativePublishedInputHistory } from 'dsh-nexttavern-native-agent-loop/published-input';
 const integer = (value) => typeof value === 'number' && Number.isSafeInteger(value)
     && value >= 0 && !Object.is(value, -0);
@@ -113,7 +114,220 @@ function marker(value, owner) {
         refusal();
     return value;
 }
-const refIdentity = (ref) => `${ref.insertSeq}:${ref.messageId}:${ref.messageSha256}`;
+/** Idle compaction publishes its checkpoint outside a player turn. The writer
+ * cites its start and summary, then closes the replacement synchronously. */
+function idleCompactionCheckpoint(events, event) {
+    const source = event.data.source, op = event.surfaceOp;
+    if (!object(source) || source.kind !== 'compact-checkpoint' || !object(op) || op.op !== 'replace')
+        return false;
+    const [startSeq, summarySeq] = event.sourceEventSeqs ?? [];
+    if (startSeq === undefined || summarySeq !== event.seq - 1 || startSeq >= summarySeq)
+        return false;
+    const start = events[startSeq], summary = events[summarySeq], end = events[event.seq + 1];
+    if (start?.type !== 'compaction/start' || summary?.type !== 'compaction/summary' || end?.type !== 'compaction/end')
+        return false;
+    const id = source.compactionId, opened = data(start), archived = data(summary), closed = data(end);
+    const range = archived.shadowedRange;
+    return typeof id === 'string' && !!id && opened.turn === null && opened.compactionId === id
+        && archived.compactionId === id && object(range) && range.start === op.startSeq && range.end === op.endSeq
+        && closed.compactionId === id && closed.turn === null && closed.error === undefined;
+}
+// A replay is valid only for this exact inherited event array and its original
+// owner boundary. Standalone inputs remain mutable and are folded on every read.
+const replays = new WeakMap();
+function replayClaims(input) {
+    const { ownerSessionId, ownerInheritedEventCount, events } = input;
+    const owner = sessionReplayOwner(events);
+    const prior = owner && replays.get(owner);
+    if (prior?.ownerSessionId === ownerSessionId && prior.ownerInheritedEventCount === ownerInheritedEventCount)
+        return prior.starts;
+    if (events.some((event, index) => !object(event) || event.seq !== index || typeof event.type !== 'string'))
+        return;
+    const queues = { 'next-turn': [], 'next-step': [] };
+    const entriesByMessageId = new Map(), turns = new Map(), starts = new Map();
+    const publications = createNativePublishedInputHistory(input.ownerSessionId, input.ownerInheritedEventCount, nativeHash);
+    let open, lastStart, revision = -1;
+    const initialClaims = [];
+    // Reuse the prefix replay's queue and claim facts. A retry marker alone
+    // cannot make an earlier, already dispatched turn into a refused one.
+    function verifyPublishedRetry(startSeq, users) {
+        const prior = starts.get(startSeq);
+        if (lastStart !== startSeq || open || !prior?.end || !prior.proposalMatches || prior.firstStepStartSeq !== undefined
+            || revision >= prior.end.seq || queues['next-turn'].length || queues['next-step'].length
+            || publications.hasPending() || publications.hasIncomplete())
+            refusal();
+        const refs = prior.marker.refs;
+        if (publications.retryUsers(startSeq, refs) !== users
+            || refs.some(ref => !entriesByMessageId.get(ref.messageId)?.some(entry => entry.ref.insertSeq === ref.insertSeq
+                && entry.ref.messageSha256 === ref.messageSha256 && entry.claimTurn === prior.turn)))
+            refusal();
+    }
+    // Replay both actual queues across the complete prefix, while freezing the
+    // entries for each original claim at its own closing boundary.
+    // Later claims/cancellations cannot mutate this old completed comparison.
+    for (const event of input.events) {
+        if (event.type === 'turn/start') {
+            const row = data(event);
+            if (open || !integer(row.turn) || turns.has(row.turn))
+                return;
+            // Inherited starts retain the ancestor's original refs and owner. They
+            // participate in ordinary queue/turn replay, not this owner's marker
+            // authorization. Its selected work must still begin after the boundary.
+            const linked = event.seq >= input.ownerInheritedEventCount && Object.hasOwn(row, 'nativeInputLink')
+                ? marker(row.nativeInputLink, input.ownerSessionId) : undefined;
+            const target = linked?.mode === 'claim' ? linked.proposal.target : 'next-turn';
+            const offered = [...queues['next-step'], ...(target === 'next-turn' ? queues['next-turn'].slice(0, 1) : [])];
+            const state = { 'next-turn': queues['next-turn'].map(entry => entry.message),
+                'next-step': queues['next-step'].map(entry => entry.message) };
+            open = { turn: row.turn, startSeq: event.seq, marker: linked,
+                proposalMatches: linked?.mode === 'claim' && linked.proposal.revision === revision
+                    && linked.proposal.stateSha256 === nativeHash(state) && same(linked.refs, offered.map(entry => entry.ref)),
+                lastStep: 0 };
+            lastStart = event.seq;
+            turns.set(open.turn, open);
+            starts.set(open.startSeq, open);
+        }
+        else if (event.type === 'step/start' || event.type === 'step/end') {
+            const row = data(event);
+            if (!open || row.turn !== open.turn || !integer(row.step) || row.step === 0)
+                return;
+            if (event.type === 'step/start') {
+                if (open.openStep !== undefined || row.step !== open.lastStep + 1)
+                    return;
+                open.openStep = row.step;
+                if (row.step === 1)
+                    open.firstStepStartSeq = event.seq;
+            }
+            else {
+                if (open.openStep !== row.step)
+                    return;
+                open.lastStep = row.step;
+                open.openStep = undefined;
+            }
+        }
+        else if (event.type === 'turn/end') {
+            const row = data(event);
+            if (!open || row.turn !== open.turn || open.openStep !== undefined)
+                return;
+            if (open.firstStepStartSeq === undefined || open.lastStep < 1) {
+                // Core may append preparation context before a refused first step.
+                // Its later no-step abort cannot revoke this older completed fact.
+                const reason = row.reason;
+                const noStepAdmissionAbort = open.firstStepStartSeq === undefined && open.lastStep === 0
+                    && object(reason) && reason.kind === 'aborted'
+                    && object(reason.reason) && reason.reason.kind === 'hook'
+                    && reason.reason.reason === 'native-input-admission-before-message';
+                if (!noStepAdmissionAbort)
+                    return;
+            }
+            open.end = event;
+            if (open.marker?.mode === 'claim')
+                open.claims = initialClaims.map(entry => ({ ...entry }));
+            initialClaims.length = 0;
+            open = undefined;
+        }
+        else if (event.type === 'agent/inbox/spliced') {
+            const row = data(event), target = row.target;
+            if ((target !== 'next-turn' && target !== 'next-step') || !integer(row.start)
+                || !Array.isArray(row.inserted) || (row.outcome !== undefined && row.outcome !== 'canceled'))
+                return;
+            const queue = queues[target], removedCount = row.removedCount ?? 0;
+            if (!integer(removedCount) || row.start > queue.length || row.start + removedCount > queue.length)
+                return;
+            for (const entry of queue.slice(row.start, row.start + removedCount)) {
+                if (row.outcome === 'canceled')
+                    entry.cancelled = true;
+                else {
+                    if (!open || entry.claimSeq !== undefined)
+                        return;
+                    entry.claimSeq = event.seq;
+                    entry.claimTurn = open.turn;
+                    // Splices arrive in sequence order and remove entries in queue order.
+                    if (open.marker?.mode === 'claim' && open.firstStepStartSeq === undefined)
+                        initialClaims.push(entry);
+                    if (entry.published)
+                        entry.userTurn = open.turn;
+                }
+            }
+            const inserted = [], fingerprints = [];
+            for (const message of row.inserted) {
+                if (!object(message) || typeof message.id !== 'string' || !message.id.length || message.role !== 'user')
+                    return;
+                const fingerprint = nativeHash(message);
+                fingerprints.push(fingerprint);
+                const ref = { sessionId: input.ownerSessionId, insertSeq: event.seq,
+                    messageId: message.id, messageSha256: fingerprint };
+                const entry = { ref, message };
+                // Pending IDs are unique across both queues below. Keep past insertions
+                // too, since a later trigger can reuse a previously claimed ID.
+                const sameId = entriesByMessageId.get(message.id);
+                if (sameId)
+                    sameId.push(entry);
+                else
+                    entriesByMessageId.set(message.id, [entry]);
+                inserted.push(entry);
+            }
+            // Native's publication owner consumes the same message fingerprints.
+            // It alone proves the source batch and its actual inbox trigger.
+            publications.append(event, fingerprints, verifyPublishedRetry);
+            for (const entry of inserted) {
+                const published = publications.association(entry.ref);
+                if (published) {
+                    entry.published = published;
+                    entry.userSeq = published.userSeq;
+                }
+            }
+            queue.splice(row.start, removedCount, ...inserted);
+            const pendingIds = [...queues['next-turn'], ...queues['next-step']].map(entry => entry.ref.messageId);
+            if (new Set(pendingIds).size !== pendingIds.length)
+                return;
+            revision = event.seq;
+        }
+        else if (event.type === 'user/message') {
+            const row = data(event);
+            // Native/Core can append internal user context between closed steps.
+            // Original admitted refs remain bound below to their actual claim/hash,
+            // unique user seq and first-step/completed-end interval; a step being
+            // open at every context append is not part of that Native contract.
+            if (typeof row.id !== 'string')
+                return;
+            const candidates = entriesByMessageId.get(row.id);
+            // The publication owner hashes a pre-trigger user on demand. Ordinary
+            // context has no inbox identity and can leave its body untouched.
+            const fingerprint = candidates ? nativeHash(row) : undefined;
+            publications.append(event, fingerprint === undefined ? undefined : [fingerprint]);
+            if (!open && !publications.hasUser(event.seq)
+                && !idleCompactionCheckpoint(input.events, event))
+                return;
+            if (!candidates)
+                continue;
+            const matches = candidates.filter(entry => entry.ref.messageSha256 === fingerprint);
+            for (const entry of candidates)
+                if (entry.ref.messageSha256 !== fingerprint)
+                    entry.conflict = true;
+            if (matches.length > 1)
+                for (const entry of matches)
+                    entry.conflict = true;
+            if (matches.length === 1) {
+                const entry = matches[0];
+                // Supplemental admissions are permitted, but a pending/canceled or
+                // already admitted inbox entry cannot appear as a new Native user.
+                if (entry.userSeq !== undefined || entry.cancelled || entry.claimSeq === undefined)
+                    return;
+                entry.userSeq = event.seq;
+                entry.userTurn = open?.turn;
+            }
+        }
+        else if (event.type === 'assistant/message') {
+            const row = data(event);
+            if (!open || open.openStep === undefined || row.turn !== open.turn || row.step !== open.openStep)
+                return;
+        }
+    }
+    if (owner)
+        replays.set(owner, { ownerSessionId, ownerInheritedEventCount, starts });
+    return starts;
+}
 export function verifyInheritedCompletedFact(input, deps) {
     try {
         // Native owns the event data. Replay the actual queues and receipt links;
@@ -121,8 +335,7 @@ export function verifyInheritedCompletedFact(input, deps) {
         exact(input, ['ownerSessionId', 'ownerInheritedEventCount', 'events', 'receipt', 'canonical']);
         if (typeof input.ownerSessionId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(input.ownerSessionId)
             || !integer(input.ownerInheritedEventCount) || !Array.isArray(input.events) || input.events.length > 100_000
-            || input.ownerInheritedEventCount > input.events.length
-            || input.events.some((event, index) => !object(event) || event.seq !== index || typeof event.type !== 'string'))
+            || input.ownerInheritedEventCount > input.events.length)
             return false;
         const receipt = input.receipt;
         exact(receipt, ['schemaVersion', 'checkpoint', 'turnEndSeq', 'turnEndSha256', 'admittedUsers', 'flushed']);
@@ -143,165 +356,10 @@ export function verifyInheritedCompletedFact(input, deps) {
         if (!integer(input.canonical.seq) || typeof input.canonical.messageId !== 'string'
             || !hash(input.canonical.versionSha256) || !hash(input.canonical.narrativeSha256))
             return false;
-        const queues = { 'next-turn': [], 'next-step': [] };
-        const entries = new Map(), turns = new Map(), starts = new Map();
-        const publications = createNativePublishedInputHistory(input.ownerSessionId, input.ownerInheritedEventCount, nativeHash);
-        let open, lastStart, revision = -1;
-        let completedEntries;
-        // Replay both actual queues across the complete prefix, while freezing the
-        // selected completion's entry facts at its own original closing boundary.
-        // Later claims/cancellations cannot mutate this old completed comparison.
-        for (const event of input.events) {
-            if (event.type === 'turn/start') {
-                const row = data(event);
-                if (open || !integer(row.turn) || turns.has(row.turn))
-                    return false;
-                // Inherited starts retain the ancestor's original refs and owner. They
-                // participate in ordinary queue/turn replay, not this owner's marker
-                // authorization. Its selected work must still begin after the boundary.
-                const linked = event.seq >= input.ownerInheritedEventCount && Object.hasOwn(row, 'nativeInputLink')
-                    ? marker(row.nativeInputLink, input.ownerSessionId) : undefined;
-                const target = linked?.mode === 'claim' ? linked.proposal.target : 'next-turn';
-                const offered = [...queues['next-step'], ...(target === 'next-turn' ? queues['next-turn'].slice(0, 1) : [])];
-                const state = { 'next-turn': queues['next-turn'].map(entry => entry.message),
-                    'next-step': queues['next-step'].map(entry => entry.message) };
-                open = { turn: row.turn, startSeq: event.seq, previousStartSeq: lastStart, marker: linked,
-                    proposalMatches: linked?.mode === 'claim' && linked.proposal.revision === revision
-                        && linked.proposal.stateSha256 === nativeHash(state) && same(linked.refs, offered.map(entry => entry.ref)),
-                    lastStep: 0, users: [] };
-                lastStart = event.seq;
-                turns.set(open.turn, open);
-                starts.set(open.startSeq, open);
-            }
-            else if (event.type === 'step/start' || event.type === 'step/end') {
-                const row = data(event);
-                if (!open || row.turn !== open.turn || !integer(row.step) || row.step === 0)
-                    return false;
-                if (event.type === 'step/start') {
-                    if (open.openStep !== undefined || row.step !== open.lastStep + 1)
-                        return false;
-                    open.openStep = row.step;
-                    if (row.step === 1)
-                        open.firstStepStartSeq = event.seq;
-                }
-                else {
-                    if (open.openStep !== row.step)
-                        return false;
-                    open.lastStep = row.step;
-                    open.openStep = undefined;
-                }
-            }
-            else if (event.type === 'turn/end') {
-                const row = data(event);
-                if (!open || row.turn !== open.turn || open.openStep !== undefined)
-                    return false;
-                if (open.firstStepStartSeq === undefined || open.lastStep < 1) {
-                    // Core may append preparation context before a refused first step.
-                    // Its later no-step abort cannot revoke this older completed fact.
-                    const reason = row.reason;
-                    const noStepAdmissionAbort = open.startSeq !== checkpoint.startSeq
-                        && open.firstStepStartSeq === undefined && open.lastStep === 0
-                        && object(reason) && reason.kind === 'aborted'
-                        && object(reason.reason) && reason.reason.kind === 'hook'
-                        && reason.reason.reason === 'native-input-admission-before-message';
-                    if (!noStepAdmissionAbort)
-                        return false;
-                }
-                open.end = event;
-                if (event.seq === receipt.turnEndSeq)
-                    completedEntries = [...entries.values()].map(entry => ({ ...entry }));
-                open = undefined;
-            }
-            else if (event.type === 'agent/inbox/spliced') {
-                const row = data(event), target = row.target;
-                if ((target !== 'next-turn' && target !== 'next-step') || !integer(row.start)
-                    || !Array.isArray(row.inserted) || (row.outcome !== undefined && row.outcome !== 'canceled'))
-                    return false;
-                const queue = queues[target], removedCount = row.removedCount ?? 0;
-                if (!integer(removedCount) || row.start > queue.length || row.start + removedCount > queue.length)
-                    return false;
-                for (const [index, entry] of queue.slice(row.start, row.start + removedCount).entries()) {
-                    if (row.outcome === 'canceled')
-                        entry.cancelled = true;
-                    else {
-                        if (!open || entry.claimSeq !== undefined)
-                            return false;
-                        entry.claimSeq = event.seq;
-                        entry.claimIndex = index;
-                        entry.claimTurn = open.turn;
-                        if (entry.published)
-                            entry.userTurn = open.turn;
-                    }
-                }
-                const inserted = [], fingerprints = [];
-                for (const message of row.inserted) {
-                    if (!object(message) || typeof message.id !== 'string' || !message.id.length || message.role !== 'user')
-                        return false;
-                    const fingerprint = nativeHash(message);
-                    fingerprints.push(fingerprint);
-                    const ref = { sessionId: input.ownerSessionId, insertSeq: event.seq,
-                        messageId: message.id, messageSha256: fingerprint };
-                    if (entries.has(refIdentity(ref)))
-                        return false;
-                    const entry = { ref, message };
-                    entries.set(refIdentity(ref), entry);
-                    inserted.push(entry);
-                }
-                // Native's publication owner consumes the same message fingerprints.
-                // It alone proves the source batch and its actual inbox trigger.
-                publications.append(event, fingerprints);
-                for (const entry of inserted) {
-                    const published = publications.association(entry.ref);
-                    if (published) {
-                        entry.published = published;
-                        entry.userSeq = published.userSeq;
-                    }
-                }
-                queue.splice(row.start, removedCount, ...inserted);
-                const pendingIds = [...queues['next-turn'], ...queues['next-step']].map(entry => entry.ref.messageId);
-                if (new Set(pendingIds).size !== pendingIds.length)
-                    return false;
-                revision = event.seq;
-            }
-            else if (event.type === 'user/message') {
-                const row = data(event);
-                // Native/Core can append internal user context between closed steps.
-                // Original admitted refs remain bound below to their actual claim/hash,
-                // unique user seq and first-step/completed-end interval; a step being
-                // open at every context append is not part of that Native contract.
-                if (typeof row.id !== 'string')
-                    return false;
-                const fingerprint = nativeHash(row);
-                publications.append(event, [fingerprint]);
-                if (!open && !publications.hasUser(event.seq))
-                    return false;
-                open?.users.push(event.seq);
-                const candidates = [...entries.values()].filter(entry => entry.ref.messageId === row.id);
-                const matches = candidates.filter(entry => entry.ref.messageSha256 === fingerprint);
-                for (const entry of candidates)
-                    if (entry.ref.messageSha256 !== fingerprint)
-                        entry.conflict = true;
-                if (matches.length > 1)
-                    for (const entry of matches)
-                        entry.conflict = true;
-                if (matches.length === 1) {
-                    const entry = matches[0];
-                    // Supplemental admissions are permitted, but a pending/canceled or
-                    // already admitted inbox entry cannot appear as a new Native user.
-                    if (entry.userSeq !== undefined || entry.cancelled || entry.claimSeq === undefined)
-                        return false;
-                    entry.userSeq = event.seq;
-                    entry.userTurn = open?.turn;
-                }
-            }
-            else if (event.type === 'assistant/message') {
-                const row = data(event);
-                if (!open || open.openStep === undefined || row.turn !== open.turn || row.step !== open.openStep)
-                    return false;
-            }
-        }
-        const selected = starts.get(checkpoint.startSeq), end = input.events[receipt.turnEndSeq];
-        if (!completedEntries || !selected || selected.turn !== checkpoint.actualTurn || selected.end !== end || !end
+        const starts = replayClaims(input);
+        const selected = starts?.get(checkpoint.startSeq), end = input.events[receipt.turnEndSeq];
+        const original = selected?.claims;
+        if (!original || !selected || selected.turn !== checkpoint.actualTurn || selected.end !== end || !end
             || end.type !== 'turn/end' || !same(data(end).reason, { kind: 'completed' }) || nativeHash(end) !== receipt.turnEndSha256
             || selected.firstStepStartSeq !== checkpoint.firstStepStartSeq || !selected.marker)
             return false;
@@ -310,9 +368,6 @@ export function verifyInheritedCompletedFact(input, deps) {
             || origin.firstStepStartSeq === undefined || !same(selected.marker.preparation, checkpoint.preparation)
             || !same(selected.marker.refs, selectedRefs) || selected.marker.workSha256 !== checkpoint.workSha256)
             return false;
-        const original = completedEntries.filter(entry => entry.claimTurn === origin.turn && entry.claimSeq !== undefined
-            && entry.claimSeq > origin.startSeq && entry.claimSeq < origin.firstStepStartSeq)
-            .sort((a, b) => a.claimSeq - b.claimSeq || a.claimIndex - b.claimIndex);
         if (!same(original.map(entry => entry.ref), selectedRefs) || original.some(entry => entry.conflict || entry.cancelled
             || entry.ref.insertSeq < input.ownerInheritedEventCount || entry.claimSeq < input.ownerInheritedEventCount)
             || !same([...new Set(original.map(entry => entry.claimSeq))], checkpoint.claimSpliceSeqs))

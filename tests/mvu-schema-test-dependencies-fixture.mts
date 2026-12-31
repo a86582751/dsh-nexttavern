@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url'
 import {readFile} from 'node:fs/promises'
 
 const require=createRequire(new URL('../build-tools/package.json',import.meta.url))
-assert.equal(require('yaml/package.json').version,'2.8.1')
+assert.equal(require('yaml/package.json').version,'2.9.1')
 export const lockedYamlTestModuleUrl=pathToFileURL(require.resolve('yaml')).href
 const lockedParse5TestModuleUrl=pathToFileURL(require.resolve('parse5')).href
 const generatedCore=new URL('../lib/core/',import.meta.url).href

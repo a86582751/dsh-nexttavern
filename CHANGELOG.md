@@ -1,8 +1,80 @@
 # Changelog
 
-按日期倒序，同日按主题合并。**开发源码、文档发布与产品发行分别标明**。旧条目中的版本、计划和验证范围均指当日状态。当前版本为 0.3.0-rc.2，兼容范围与验收见 [0.3 开发日志](DEVELOPMENT-0.3.md)。
+按日期倒序，同日按主题合并。**开发源码、文档发布与产品发行分别标明**。旧条目中的版本、计划和验证范围均指当日状态。当前版本为 0.3.0-rc.3，要求 DeepSeek Harness 0.4.0-rc.2 或更高兼容版本，Node.js 为 `^24.22.3 || >=26.13.1`。便携安装器内置 Node.js 24.24.0。
 
 本页合并重复流水，保留用户可见变化、迁移要求和验证限制。完整清理前记录见 [2026-10-24 历史快照](https://github.com/a86582751/dsh-nexttavern/blob/d84a35c41189846faaca5643a88a1949fcff776d/CHANGELOG.md)，可追溯原始测试数字、失败记录和候选演变。
+
+## 2026-12-31
+
+### v0.3.0-rc.3 发布说明
+
+- 升级到 RC3 前请先退出应用，备份整个 DSH 数据目录和工作区，再把宿主升级到 DeepSeek Harness `0.4.0-rc.2` 或更高兼容版本。便携安装器请另选新目录。
+- 打开支持迁移的 V3 会话时，可以先取消并保留原文件。确认后，系统另存 V4，仍保留 V3 原件。
+- 导入角色卡时，失效的上传回执不再锁住文件选择框。已确认失败的导入可以点击「结束这次导入」后重选文件。[#26](https://github.com/a86582751/dsh-nexttavern/issues/26)
+- 酒馆普通正文中的对话另起一行时，上一行旁白按自然宽度左对齐。作者页面和编辑器继续使用各自样式。[#27](https://github.com/a86582751/dsh-nexttavern/issues/27)
+- 全屏作者页按应用窗口高度展开。页面内的聊天区能滚到最新回复，嵌入的交互控件随正文移动。关闭后回到原阅读位置。重开分支时，同一段继承历史的输入队列只需回放一次。
+- 开着作者页面时，酒馆会检查内容是否变化。页面、剧情和状态都没变，就复用已收到的内容，避免反复下载同一份脚本和数据。
+- 社区预设可按会话选择，切换故事时复用未变的预设内容。可在请求详情中查看上下文和缓存用量。世界线恢复后，可直接在界面切换到已准备好的分支。
+- 交互式写卡可以在游玩中另存新卡，原故事仍能继续。修复了长对话保存新回复后阅读器打不开的问题，实测原会话从第 56 轮恢复并续写到第 69 轮。
+- 更新内置参考卡、作者面板和数值结算。Web 抽测覆盖六张社区卡、五份预设、30 次续写、12 次重生成和分支切换。[测试详情](DEVELOPMENT-0.3.md)
+- Android 继续使用单独发布的 [RC2 预览版](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2#android)。
+
+### v0.3.0-rc.3 release notes
+
+- Quit DSH and back up its data directory and workspace. Upgrade to DeepSeek Harness `0.4.0-rc.2` or a newer compatible version before installing RC3. Choose a new directory for a portable installation.
+- Opening a supported V3 session prompts for confirmation. Cancelling leaves the file untouched. Confirming creates a separate V4 file and keeps the original.
+- An expired upload receipt no longer locks the card picker. After a confirmed failure, end the import and choose another file. [#26](https://github.com/a86582751/dsh-nexttavern/issues/26)
+- Starting dialogue on a new line no longer stretches the preceding narration in the Tavern Reader. Author pages and the editor keep their own styles. [#27](https://github.com/a86582751/dsh-nexttavern/issues/27)
+- Full-screen author pages use the app window height. Scroll to the latest reply inside a chat panel and use its embedded controls without losing your place when you close it. Reopening a branch replays each inherited input queue once for the same history.
+- While an author page is open, the Reader checks for changes and reuses unchanged scripts and data. Preset and character library updates continue to arrive independently.
+- Select community presets per conversation, inspect context and cache usage, and switch to a prepared worldline from the recovery panel. The Reader reuses unchanged preset content across conversations.
+- Save a new card during play without replacing your story. A fix for long sessions restored access to a saved reply at turn 56 and let us continue to turn 69.
+- Updated the two reference cards, author panels and state handling. We tested six community cards and five presets on Web with 30 story turns, 12 regenerations and branch switching. [Test coverage](DEVELOPMENT-0.3.md)
+- Android remains a separate [RC2 preview](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2#android).
+
+## 2026-12-30
+
+### 开发候选与宿主目标（未发行）
+
+- 未发行开发线现以 DeepSeek Harness `0.4.0-rc.2` 为目标，见[官方发布页](https://github.com/DeepSeek-ai/DeepSeek-Harness/releases/tag/dsh-v0.4.0-rc.2)。NextTavern 公开发行仍为 `0.3.0-rc.2`，最低宿主与安装资产保持原样。
+- 旧格式会话仍需用户确认后迁移。新版保存于原文件旁，原档保留。升级同时调整了工作区搜索、世界线恢复和直接重发的用量统计。验证范围见[开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)。
+
+### Development candidate and host target (unreleased)
+
+- The unreleased development line now targets DeepSeek Harness `0.4.0-rc.2`, listed on the [official release page](https://github.com/DeepSeek-ai/DeepSeek-Harness/releases/tag/dsh-v0.4.0-rc.2). The published NextTavern release remains `0.3.0-rc.2`, with its minimum host and installation assets unchanged.
+- Session migration still requires confirmation and writes the new file beside the original. This port updates workspace search, worldline recovery and usage accounting for direct resends. See the [development log](https://a86582751.github.io/dsh-nexttavern/development-0.3.html) for coverage.
+
+## 2026-12-24
+
+### 开发源码更新（未发布）
+
+- 截至 2026-12-24，维护源码已对齐 DeepSeek Harness `0.3.0-rc.5`，但尚未发布。NextTavern 当时仍只发行到 `0.3.0-rc.2`，最低宿主为 `0.2.2-rc.5`；没有新的插件包、安装器或宿主升级发布。在 Windows x64 隔离 Web 环境中完成原位升级和读回，七张原卡各实测三轮对话、重生成、分支切换和刷新。既有官方 Windows x64 Desktop 已验证插件原位升级和启动。修复了同版本依赖仍指向旧目录的问题，并为早期安装器生成的客户端占位项补齐名称。测试范围和已知限制见[开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)。
+- 修正 issue [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) 涉及的普通酒馆旁白与强制另起一行对话的对齐，作者自有页面和编辑器保留原有样式行为。
+- 感谢 [SachaHu 的 PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29)。我们适配了其中两项改动，让作者脚本能显示通知，并让收起的决策卡在首次点击时显示当前选项。其余相近问题在维护线独立处理，PR 未整体合并。
+- 当时维护源码中的 Session 迁移路径要求显式确认并核对来源 revision。取消不创建新代，确认时来源若已变化则拒绝发布并要求重新确认。发布后保留迁移前档案作为原件，新进度写入同目录的 v4 新代。旧档不含新代后续进度，也不是自动回滚机制。未知或不受支持的档案保持只读或被拒绝。具体兼容范围和未完成验收见[开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)。
+
+### Source update (unreleased)
+
+- As of December 24, maintained source was aligned with DeepSeek Harness `0.3.0-rc.5` and remained unreleased. NextTavern was published only at `0.3.0-rc.2`, which requires Harness `0.2.2-rc.5` or newer. In an isolated Windows x64 Web profile we tested an in-place upgrade, three live turns per card on seven original cards, regeneration, branch switching and reload. We tested plugin upgrades and startup on an existing Windows x64 Desktop installation. The upgrade repaired stale local package references and added missing names to entries created by earlier installers. See the [development log](https://a86582751.github.io/dsh-nexttavern/development-0.3.html) for scope and limitations. No new plugin archive, installer, or host upgrade had been published.
+- Fixed the alignment reported in [issue #27](https://github.com/a86582751/dsh-nexttavern/issues/27) for ordinary Tavern narration and forced new-line dialogue. Author-owned pages and the editor retain their existing styling behavior.
+- Thanks to [SachaHu](https://github.com/SachaHu) for [PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29). We adapted its author notifications and the change that opens the current decision card on the first click. We addressed the other issues independently and did not merge the full branch.
+- The Session migration path in the maintained source at the time required explicit confirmation against the source revision. Cancellation created no new generation. If the source changed before confirmation, publication was rejected and the player had to review and confirm again. After publication, the pre-migration file remained as the original, while new progress went to a same-directory v4 generation. The old file did not include later progress and was not an automatic rollback. Unknown or unsupported archives remained read-only or were rejected. See the [development log](https://a86582751.github.io/dsh-nexttavern/development-0.3.html) for compatibility scope and unfinished validation.
+
+## 2026-12-10
+
+### 桌面稳定性开发（未发布）
+
+- 保存共享玩家消息时，先结算正在阅读的世界线。编辑器随后可关闭，并显示其他世界线的同步进度。若最终响应中断，提示会区分当前世界线已保存和其他世界线的结果待确认。
+- 改进作者开场、重新生成和长历史冷打开。Reader 读取当前世界线所需的正文、作者界面和数值状态，并按原卡声明的深度显示状态栏。
+- 按供应商支持的角色和位置组装请求材料，保持工具调用与结果相邻。整段对话永久删除按所属世界线清理历史，同时保留仍可复用的卡片和社区预设。
+
+### Desktop stability development (unreleased)
+
+- Shared player-message saves settle the current worldline first. The editor can close while other worldlines continue syncing. If the final response is lost, the UI distinguishes the confirmed local save from the unconfirmed group result.
+- Improved authored openings, regeneration, and cold reopen for long histories. Reader loads the selected worldline's story, author UI, and numerical state, and applies each card's declared display depth.
+- Preserve tool-call and result ordering when placing request material in each supported provider format. Permanently deleting an archived conversation clears its worldlines and retains reusable cards and community presets.
+
+[Candidate verification and scope](https://a86582751.github.io/dsh-nexttavern/development-0.3.html#桌面稳定性开发2026-12-10)
 
 ## 2026-11-25
 
@@ -27,7 +99,7 @@
 - 公开发布首个 0.3 候选版。最低支持 DeepSeek Harness 0.2.2-rc.5，覆盖 Web 与官方 Windows Desktop。0.2.x 玩家先导出资料，再使用独立目录。
 - 社区原卡可选择作者开场，打开卡内建角、状态栏或终端。MVU 数值随剧情结算并随世界线恢复，Ruby 分析可按开局、轮次或关键词触发并供后续剧情引用。独立世界书支持绑定和触发，社区 JSON 预设可按全局或会话应用。EJS 与 Native 1.2 的入口也已补充。[0.3 能力与使用入口](README.md#核心能力)
 - 侧边聊天、导演笔记、混合检索和世界线导出服务于长篇。修复保存模型供应商时的白屏、Vertex 传输冲突及正文嵌套滚动。
-- The first public 0.3 candidate brings authored openings, interactive author pages, persistent MVU state, scheduled Ruby analysis, standalone Worldbooks, EJS, community presets, and Native 1.2 to Harness 0.2.2-rc.5 and newer. [What’s new](README.en.md#whats-new-in-03) · [Installation and migration](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.1)
+- The first public 0.3 candidate brings authored openings, interactive author pages, persistent MVU state, scheduled Ruby analysis, standalone Worldbooks, EJS, community presets, and Native 1.2 to Harness 0.2.2-rc.5 and newer. [What’s new](https://github.com/a86582751/dsh-nexttavern/blob/main/README.en.md#whats-new-in-03) · [Installation and migration](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.1)
 
 - 开发版修复共享阅读区把主题内边距加到可用宽度之外的问题。官方主题和酒馆主题下均可用外层滚动阅读长正文。
 - The development build fits themed Reader padding within the available width. Long prose scrolls in the main reading area with either the official or Tavern theme.
@@ -67,7 +139,7 @@
 
 Five additional community cards reached a first Story from their authored openings, with checks for each card's applicable interactions. Frontend Settings can open supported author terminals directly. Reader and original-manuscript export omit settled variable updates. Native 1.2 authoring, editing, export and reimport were tested. A DOCX opening retained the authored text and its later edit through the Native round trip. The debug CLI supports current-worldline manuscript export and isolated side chat.
 
-详细覆盖见 [0.3 开发日志](DEVELOPMENT-0.3.md)。正式发行版本为 0.2.9-rc.4。
+详细覆盖见 [0.3 开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)。正式发行版本为 0.2.9-rc.4。
 
 ## 2026-11-16
 
@@ -86,7 +158,7 @@ Reader handles authored HTML fences and preserves prose when author panels are i
 - 世界书管理增加独立 JSON 导入和 profile、角色、聊天绑定，操作恢复沿用原凭据，重复 UID 原始条目的整书替换保留各自来源身份。
 - 社区预设控件读取所选范围的工作值，声明式 profile 模块、参数和响应设置接入实际请求链。
 - 修正数值提交后的权限误撤销、pending 消息的 EJS 变量缓存，以及世界书提交后的旧过滤器读取依据。
-- Source 回归和受控 Core 消费者有分项通过结果。当前候选安装、真实卡玩法、自然创作与新进程恢复仍在验证，完整进展见[开发日志](DEVELOPMENT-0.3.md)。
+- Source 回归和受控 Core 消费者有分项通过结果。当前候选安装、真实卡玩法、自然创作与新进程恢复仍在验证，完整进展见[开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)。
 
 ## 2026-11-15
 
@@ -117,7 +189,7 @@ English: Align the Native 1.2 author source, two complete reference cards and gu
 
 - 作者页面改用浏览器原生执行，支持外部样式、图片、字体和脚本；接入作者容器访问及连续写入回执。旧前端执行路径及专用组件、测试、依赖和构建映射随替换清理。
 - 常用 Helper 指令、事件、消息变量和编辑接入现有 Native 流程；完善 MVU 数值更新与 EJS／世界书提示准备，修正最终请求文本和普通消息暂存状态的衔接。
-- 维护 CLI 补齐 Markdown／DOCX 上传格式处理；更新原生卡、状态、社区卡及预设指南与中英文首页。详见 [0.3 开发日志](DEVELOPMENT-0.3.md)。
+- 维护 CLI 补齐 Markdown／DOCX 上传格式处理；更新原生卡、状态、社区卡及预设指南与中英文首页。详见 [0.3 开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)。
 - Ruby 补齐 `/ruby read/run/preset`：读取材料不新增模型请求，手动分析等待真实发布，方案选择先保存当前作者配置再生效。开局任务与普通任务顺序执行，采用 `selectiveKeysEnabled`；外部总结插件不可用时标明配置状态并使用原始剧情文本。
 - Native 作者源码、两张参考卡与教程统一为 1.2：只保存一份人物／规则正文，顶层可选分类记录真实原文位置，高级视图只读消费。纠正参考卡的异步世界书读取与新增／删除回执；相关整合和新输入验证尚待完成，不代表新格式已经发行。
 - Ruby 的限定 Source 检查和分别取得结果的两个受控 Core 流程已有结果；独立双审仍未完成，完整原卡与新 Native 流程继续验证。
@@ -133,7 +205,7 @@ Ruby now supports material reads, manual task execution and saved preset selecti
 
 - 复杂卡验证与架构复查表明，现有兼容层对少量样本和特定脚本写法依赖过重；导入或几轮剧情通过，仍不足以保证原作者交互、动态规则及编辑后的恢复可靠。因此继续调整实现，暂不确定新的发布日期。
 - 保留已有导入、原生卡、世界线、状态、预设与记忆成果，按通用能力分别推进，减少逐卡特例。完成判断覆盖原作者玩法、编辑／分支／重新打开和长期使用成本；34 张既有测试卡继续用于回归，固定卡数与旧串行阶段不再作为版本完成标准。
-- 本次公布开发方向，没有发布 0.3 安装包或升级运行服务；正式版本仍为 **0.2.9-rc.4**。已知问题与既有验证范围继续保留，详见 [0.3 开发日志](DEVELOPMENT-0.3.md)。
+- 本次公布开发方向，没有发布 0.3 安装包或升级运行服务；正式版本仍为 **0.2.9-rc.4**。已知问题与既有验证范围继续保留，详见 [0.3 开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)。
 
 English: 0.3 needs more development time. Complex-card checks and architecture review exposed excessive dependence on particular samples and script shapes. Work will focus on reusable compatibility capabilities, original author interactions, editing, branching, recovery and realistic history costs while retaining existing foundations and scoped results. The 34 cards remain regression material rather than a release-count gate. No new release date is set; this documentation update does not release a package or upgrade the runtime. The stable release remains 0.2.9-rc.4.
 
@@ -143,7 +215,7 @@ English: 0.3 needs more development time. Complex-card checks and architecture r
 
 - 同步原卡输入框交互、原始样式和辅助类名支持，修正 Reader 正文与样式顺序，并补齐样式解析器及对应生成物。
 - 跳过不适用于当前输出位置的正则批次，开场列表读取复用已经完成的状态。一个同会话只读复验中，可比开场读取从约 3.33 秒降至 0.39 秒，冷态界面未再出现遮挡面板的恢复弹窗；未新增模型请求。该样本不代表所有卡片或机器的性能。
-- 更新 [0.3 开发日志](DEVELOPMENT-0.3.md) 的 10 月 25–26 日进展与未覆盖范围，并同步文档站。早先失败保留，0.3 仍未正式发行；本次没有更新 npm、安装器或运行服务。
+- 更新 [0.3 开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html) 的 10 月 25–26 日进展与未覆盖范围，并同步文档站。早先失败保留，0.3 仍未正式发行；本次没有更新 npm、安装器或运行服务。
 
 English: Synchronize original-card composer interactions, Reader styles and ordering, eligible-regex filtering, and completed-opening reads. One same-session read-only follow-up improved the comparable opening read from about 3.33 s to 0.39 s without new model calls. Update the development journal and documentation site; 0.3 remains unreleased, with no package or runtime deployment.
 
@@ -159,9 +231,9 @@ English: Add complete Dragon Empress and Steam Tide Native reference cards, incl
 
 ### 开发记录 — 角色扮演请求、Reader 与导出路径优化（未发布）
 
-- 性能工作已整合进 0.3 开发源码，旨在减少 Native 回合准备、Reader 展示及卡片导出／下载中的重复工作。合成 profile 只描述固定开发源码和输入；完整 Native 故事链与整体玩家体验仍待验收。0.3 尚未发布，运行服务未升级；本条不构成生产 SLA。进展见 [0.3 开发日志](DEVELOPMENT-0.3.md)。
+- 性能工作已整合进 0.3 开发源码，旨在减少 Native 回合准备、Reader 展示及卡片导出／下载中的重复工作。合成 profile 只描述固定开发源码和输入；完整 Native 故事链与整体玩家体验仍待验收。0.3 尚未发布，运行服务未升级；本条不构成生产 SLA。进展见 [0.3 开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)。
 
-English: Performance work is integrated into the 0.3 development source to reduce repeated preparation across Native turns, Reader presentation, and card export/download. Synthetic profiling describes only its fixed development source and inputs; the complete Native story flow and overall player experience still need validation. 0.3 remains unreleased and the runtime service has not been upgraded; this is not a production SLA. See the [0.3 development log](DEVELOPMENT-0.3.md).
+English: Performance work is integrated into the 0.3 development source to reduce repeated preparation across Native turns, Reader presentation, and card export/download. Synthetic profiling describes only its fixed development source and inputs; the complete Native story flow and overall player experience still need validation. 0.3 remains unreleased and the runtime service has not been upgraded; this is not a production SLA. See the [0.3 development log](https://a86582751.github.io/dsh-nexttavern/development-0.3.html).
 
 ### 文档 — 0.3 作者手册与官网同步
 
@@ -184,7 +256,7 @@ English: The in-development Amber Tavern refresh restores warm wood and paper, a
 
 - 合并社区预设／正则、上下文优化与 Issue #17 请求恢复三条开发线：预设和显示变换进入统一流程，请求材料与预算由对应模块集中管理，摘要和 checkpoint 共享失败／重试恢复合同。保留社区线 31 个提交、上下文线 5 个提交及 Issue #17 两组适配，公开源码交付见 [6353d4c](https://github.com/a86582751/dsh-nexttavern/commit/6353d4c8)。
 - 原定三线合并已完成；Source verify 的失败记录保留，后续定点成功和文档检查不代表整体通过。后续主线开发及 P1–P6 完成门仍未结束，本批没有安装、运行部署或产品发布。
-- 更新 [0.3 开发日志](DEVELOPMENT-0.3.md)，说明显式转换、原生作者卡、原件／当前设定两种导出、DOCX 来源和高级人物资料的开发进展。
+- 更新 [0.3 开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)，说明显式转换、原生作者卡、原件／当前设定两种导出、DOCX 来源和高级人物资料的开发进展。
 - 明确部分动态规则的角色协作限制及受控验证范围；普通剧情继续读取原卡。完整玩法与分类质量仍在验证，不发布 0.3、npm 包或更新运行服务。
 
 English: Document development progress for explicit Native conversion, authoring, original-file exports, DOCX provenance and advanced character material. Disclose partial dynamic-rule limitations and scoped validation; this documentation update does not release 0.3 or deploy a service.
@@ -252,10 +324,10 @@ English: Update the 0.3 development log with limited 2026-10-05 results for nati
 
 ### 文档 — 0.3 开发日志
 
-- 新增独立的 [0.3 开发日志](DEVELOPMENT-0.3.md)，用玩家能读懂的说法整理目标、近期进展和下一步；首页入口放在「反馈问题」后面，详细进度移入日志。
+- 新增独立的 [0.3 开发日志](https://a86582751.github.io/dsh-nexttavern/development-0.3.html)，用玩家能读懂的说法整理目标、近期进展和下一步；首页入口放在「反馈问题」后面，详细进度移入日志。
 - 这次只更新文档。0.3 尚未发布，GitHub 最新发行版仍为 0.2.9-rc.2，npm 正式版仍为 0.2.9。
 
-English: Add a separate [0.3 development log (Chinese)](DEVELOPMENT-0.3.md) with player-facing goals, recent progress and remaining work. This documentation update does not release 0.3 or change the current downloads.
+English: Add a separate [0.3 development log (Chinese)](https://a86582751.github.io/dsh-nexttavern/development-0.3.html) with player-facing goals, recent progress and remaining work. This documentation update does not release 0.3 or change the current downloads.
 
 ## 2026-10-03
 
@@ -389,7 +461,7 @@ No new production deployment, paid story generation, supplier latency or cache b
 
 原记录没有日期，保留为历史候选，不推定其发布时间。后续正式布局与安装交付见 2026-10-01。
 
-- Separate maintained TS/MTS in `src/` from generated JS/MJS in `lib/`, including the Auth and skin packages. Ship the complete strict-build source closure and a generated `tools/build-map.json`; see [Contributing](CONTRIBUTING.md).
+- Separate maintained TS/MTS in `src/` from generated JS/MJS in `lib/`, including the Auth and skin packages. Ship the complete strict-build source closure and a generated `tools/build-map.json`; see [Contributing](https://a86582751.github.io/dsh-nexttavern/development.html).
 - Keep the package name, root and `./client` exports, host injection, and the three `tools/install.mjs`, `tools/patch-harness.mjs`, `tools/public-access.mjs` commands. These commands forward to one implementation in `lib/operations`; retirement requires a separately announced breaking CLI version.
 - Internal deep paths change: `src/**/*.js` moves to the corresponding `lib/` tree; preset core and memory modules move to `preset/lib/core` and `preset/lib/memory`; Auth `index.js` moves to `lib/index.js`; the embedding dependency template moves from `src/memory/embedding-runtime` to `memory/embedding-runtime`. Consumers that bypass package exports must update their paths. Controlled Cordis paths are updated without changing plugin IDs or configuration semantics.
 - Preserve persistent schemas, append-only provenance and failure recovery. Upgrades remove obsolete receipt-owned files, reject edited managed files and preserve user-owned material. Cohesion and readability improvements separate record, presentation and lifecycle responsibilities without changing those behavior contracts.

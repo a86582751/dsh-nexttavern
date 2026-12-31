@@ -1,7 +1,8 @@
 import {createHash} from 'node:crypto'
-import { selectedStoryHistorySnapshot, historySourceKeys, queryStoryHistory, readStoryHistory,
-  importManagementInputs, type StorySession, type StoryRow, type StoryEvent, type StoryBlock } from './memory-history.js'
+import { selectedStoryHistorySnapshot, historySourceKeys, queryStoryHistory, readStoryHistory, StoryHistoryEntryUnavailable,
+  selectedRetrievalHistory, type StorySession, type StoryRow, type StoryEvent, type StoryBlock } from './memory-history.js'
 import { projectStoryEvent } from '../core/roleplay-message-view.js'
+import type { MvuStructuredProtocol } from '../core/roleplay-mvu-display-facts.js'
 import { storyProseOmissions } from '../core/roleplay-reader-narrative-display.js'
 import {sessionEvents,sessionHistoryCut} from '../core/session-history.js'
 import type {CaptureRoleplayStoryText,RoleplayStoryTextCapture} from '../core/roleplay-story-text.js'
@@ -71,7 +72,7 @@ export type RetrievalReadRow = Readonly<Omit<RetrievalRow, 'spans'>> & {readonly
 
 const retrievalSnapshots = new WeakMap<StorySession, {
   events: readonly StoryEvent[]; history: readonly Readonly<StoryRow>[]; id: string; rows: readonly RetrievalReadRow[]
-  bySeq: ReadonlyMap<number, {raw: string; unresolved: boolean; row: RetrievalReadRow}>
+  bySeq: ReadonlyMap<number, {raw: string; unresolved: boolean; protocol?:MvuStructuredProtocol; row: RetrievalReadRow}>
   storyText:MemoryStoryTextView
 }>()
 const ownedRetrievalRows = new WeakSet<RetrievalReadRow>()
@@ -82,7 +83,6 @@ const sourceFingerprints = new WeakMap<readonly RetrievalReadRow[], string>()
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 
 function ownRetrievalRow(row:RetrievalReadRow):RetrievalReadRow {
-  if(ownedRetrievalRows.has(row))return row
   const owned=Object.freeze({...row,spans:Object.freeze(row.spans.map(span=>Object.freeze(span)))})
   ownedRetrievalRows.add(owned)
   return owned
@@ -155,9 +155,9 @@ function emit(out: string[], spans: SourceSpan[], value: string, start: number, 
 }
 
 /** Deterministic HTML/CSS projection. Spans are source UTF-16 intervals per output code unit. */
-export function cleanStoryText(text: string, role: StoryRow['role'] = 'assistant'): CleanStoryText {
+export function cleanStoryText(text: string, role: StoryRow['role'] = 'assistant', protocol?:MvuStructuredProtocol): CleanStoryText {
   const source = String(text ?? ''), out: string[] = [], spans: SourceSpan[] = []
-  const omissions = role === 'assistant' ? storyProseOmissions(source) : []
+  const omissions = role === 'assistant' ? storyProseOmissions(source,protocol) : []
   let omitted = 0
   let unresolved = false, i = 0, suppressed = 0
   let fence = source.indexOf('```')
@@ -251,58 +251,42 @@ export function selectedRetrievalRows(session: StorySession,captureStoryText?:Ca
 /** The story owner checks the actual log/selection/projection (including its
  * live getter) before this derived view can reuse cleaned text and offsets. */
 export function selectedRetrievalRowsSnapshot(session: StorySession,captureStoryText?:CaptureRoleplayStoryText): readonly RetrievalReadRow[] {
-  const history = selectedStoryHistorySnapshot(session), events = sessionEvents(session)
+  const { rows: history, retrievalInputs } = selectedRetrievalHistory(session)
+  const events = sessionEvents(session)
   const cached = retrievalSnapshots.get(session)
   const storyText=captureMemoryStoryText(session,captureStoryText,cached?.storyText)
   if (cached?.history === history && cached.events === events && cached.id === session.id
     &&cached.storyText.capture===storyText.capture) return cached.rows
-  const bySeq = new Map<number, {raw: string; unresolved: boolean; row: RetrievalReadRow}>()
-  const project = (row: Readonly<StoryRow>, source: {raw: string; unresolved: boolean}) => {
-    const prior = cached?.bySeq.get(row.seq)
-    if (prior?.raw === source.raw && prior.unresolved === source.unresolved
+  const bySeq = new Map<number, {raw: string; unresolved: boolean; protocol?:MvuStructuredProtocol; row: RetrievalReadRow}>()
+  const merged: RetrievalReadRow[] = []
+  const append = (row: Readonly<StoryRow>) => {
+    const source = rawTextFor(session, row, events[row.seq] ?? null)
+    if (!source.raw) return
+    source.raw = storyText.text(row.seq, source.raw)
+    const prior = cached?.bySeq.get(row.seq),protocol=storyText.capture?.protocolAt?.(row.seq)
+    if (prior?.raw === source.raw && prior.protocol===protocol && prior.unresolved === source.unresolved
       && prior.row.id === row.id && prior.row.turn === row.turn && prior.row.role === row.role
       && prior.row.messageId === row.messageId && prior.row.time === row.time) {
       bySeq.set(row.seq, prior)
-      return [prior.row]
+      merged.push(prior.row)
+      return
     }
-    const cleaned = cleanStoryText(source.raw, row.role)
-    if (!cleaned.text) return []
+    const cleaned = cleanStoryText(source.raw, row.role,protocol)
+    if (!cleaned.text) return
     const effective = ownRetrievalRow({ ...row, text: cleaned.text, rawText: source.raw,
       spans: cleaned.spans, unresolved: source.unresolved || cleaned.unresolved })
-    bySeq.set(row.seq, {...source, row: effective})
-    return [effective]
+    bySeq.set(row.seq, {...source, protocol,row: effective})
+    merged.push(effective)
   }
-  const selected = history.flatMap(row => {
-    const source = rawTextFor(session, row, events[row.seq] ?? null)
-    if (!source.raw) return []
-    source.raw=storyText.text(row.seq,source.raw)
-    return project(row, source)
-  })
-  const endedTurns = new Set(events.filter(event => event?.type === 'turn/end').map(event => Number(event.data?.turn)))
-  const management = importManagementInputs(session, events)
-  const visible = Array.from(session?.surface?.nodes ?? []).filter(value => Number.isSafeInteger(value)).map(Number)
-  const visibleIndex = new Map(visible.map((seq, index) => [seq, index]))
-  const known = new Set(selected.map(row => row.seq))
-  const extra = events.filter(event => event?.type === 'user/message' && event.data?.source?.kind === 'user'
-    && !known.has(event.seq) && !management.has(event.seq) && endedTurns.has(Number(event.data?.turn))
-    && visibleIndex.has(event.seq)).flatMap(event => {
-      const row: StoryRow = { id: `${session.id}:${event.seq}`, seq: event.seq, turn: Number(event.data?.turn), role: 'user',
-        messageId: event.data?.id ?? null, text: '', time: event.time ?? null }
-      const source = rawTextFor(session, row, event); if (!source.raw) return []
-      return project(row, source)
-    })
-  extra.sort((left, right) => visibleIndex.get(left.seq)! - visibleIndex.get(right.seq)!)
-  const merged: RetrievalReadRow[] = []
+  // Positions count selected rows before cleaning, even if markup removal
+  // leaves a preceding row without searchable text.
   let cursor = 0
-  // Keep the selected story's logical order, including expanded compacted rows
-  // absent from the surface. Each extra still precedes its first greater rank.
-  for (const row of selected) {
-    const at = visibleIndex.get(row.seq) ?? Number.POSITIVE_INFINITY
-    while (cursor < extra.length && visibleIndex.get(extra[cursor]!.seq)! < at) merged.push(extra[cursor++]!)
-    merged.push(row)
+  for (const input of retrievalInputs) {
+    while (cursor < input.precedingStories) append(history[cursor++]!)
+    append(input.row)
   }
-  while (cursor < extra.length) merged.push(extra[cursor++]!)
-  const rows = Object.freeze(merged.map(ownRetrievalRow))
+  while (cursor < history.length) append(history[cursor++]!)
+  const rows = Object.freeze(merged)
   ownedRetrievalSnapshots.add(rows)
   retrievalSnapshots.set(session, {events, history, id: session.id, rows, bySeq, storyText})
   return rows
@@ -338,40 +322,130 @@ export function projectedSourceOffset(row: Pick<RetrievalReadRow, 'spans'>, inde
 function bounds(value: unknown, fallback: number, max: number) {
   const n = Number(value); return Number.isFinite(n) ? Math.max(1, Math.min(max, Math.floor(n))) : fallback
 }
-function sourceOffset(row: Pick<RetrievalReadRow, 'spans'>, index: number) { return projectedSourceOffset(row, index) }
+function publicRow(row: RetrievalReadRow, text: string, offset: number, truncated?: boolean) {
+  return { id: row.id, seq: row.seq, turn: row.turn, role: row.role, messageId: row.messageId, text, time: row.time,
+    textOffset: projectedSourceOffset(row, offset), ...(truncated === undefined ? {} : {truncated}) }
+}
 
-function publicRow(row: RetrievalReadRow, text: string, spans: readonly Readonly<SourceSpan>[], textOffset: number, truncated: boolean | undefined = undefined) {
-  return { id: row.id, seq: row.seq, turn: row.turn, role: row.role, messageId: row.messageId, text, time: row.time, textOffset, ...(truncated === undefined ? {} : {truncated}) }
+export function retrievalEnd(rows: readonly RetrievalReadRow[], beforeSeq: unknown) {
+  if (!Number.isSafeInteger(beforeSeq)) return rows.length
+  const end = rows.findIndex(row => row.seq === beforeSeq)
+  if (end < 0) throw new Error('历史游标不属于当前选中分支')
+  return end
+}
+
+function keywordMatches(rows: readonly RetrievalReadRow[], end: number, query: unknown, limit: number, countAll: boolean) {
+  const terms = String(query ?? '').trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  const matches: { index: number; position: number }[] = []
+  const first = terms[0]
+  let count = 0
+  for (let index = end - 1; index >= 0; index--) {
+    const text = first ? lowerText(rows[index]!) : ''
+    const position = first ? text.indexOf(first) : 0
+    if (position < 0 || !terms.every((term,i) => i === 0 || text.includes(term))) continue
+    count++
+    if (matches.length < limit) matches.push({index, position})
+    if (matches.length === limit && (!first || !countAll)) break
+  }
+  return {matches, count: first ? count : end, termLength: first?.length ?? 0}
+}
+
+function excerpt(row: RetrievalReadRow, offset: number, budget: number) {
+  const text = row.text.slice(offset, offset + budget)
+  return publicRow(row, text, offset, offset > 0 || text.length < row.text.length)
+}
+
+// Coordinates stay in the cleaned text until the final excerpt is selected.
+// A short final page should still contain the match, not just its lead-in.
+function keywordStart(position: number, termLength: number, budget: number) {
+  return Math.max(0, position - Math.min(240, Math.max(0, Math.floor((budget - termLength) / 2))))
 }
 
 export function queryRetrievalRows(rows: readonly RetrievalReadRow[], sessionId: string, options: RetrievalOptions = {}) {
-  const limit = bounds(options.limit, 12, 100), budget = Math.max(256, Math.min(60000, Number(options.maxChars) || 12000))
-  const before = Number.isSafeInteger(options.beforeSeq) ? Number(options.beforeSeq) : null
-  const end = before === null ? rows.length : rows.findIndex(row => row.seq === before)
-  if (end < 0) throw new Error('历史游标不属于当前选中分支')
-  const terms = String(options.query ?? '').trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
-  const candidates = rows.slice(0, end).filter(row => terms.every(term => lowerText(row).includes(term)))
-  const found: Array<ReturnType<typeof publicRow>> = []; let used = 0
-  for (let n = candidates.length - 1; n >= 0 && found.length < limit && used < budget; n -= 1) {
-    const row = candidates[n]!, first = terms.length ? Math.max(0, lowerText(row).indexOf(terms[0]!) - 240) : 0
-    const count = Math.min(row.text.length - first, budget - used), last = first + count
-    const item = publicRow(row, row.text.slice(first, last), row.spans, sourceOffset(row, first), first > 0 || last < row.text.length)
-    found.push(item); used += count
+  const limit = bounds(options.limit, 12, 100)
+  let budget = Math.max(256, Math.min(60000, Number(options.maxChars) || 12000))
+  const end = retrievalEnd(rows, options.beforeSeq)
+  const {matches, count, termLength} = keywordMatches(rows, end, options.query, limit, true)
+  const entries: ReturnType<typeof publicRow>[] = []
+  for (const {index, position} of matches) {
+    if (budget <= 0) break
+    const item = excerpt(rows[index]!, keywordStart(position, termLength, budget), budget)
+    entries.push(item)
+    budget -= item.text.length
   }
-  found.reverse()
-  return { sessionId, totalEntries: rows.length, matchedEntries: candidates.length, entries: found,
-    nextBeforeSeq: candidates.length > found.length ? found[0]?.seq ?? null : null }
+  entries.reverse()
+  return {sessionId, totalEntries: rows.length, matchedEntries: count, entries,
+    nextBeforeSeq: count > entries.length ? entries[0]?.seq ?? null : null}
+}
+
+interface ScoredRow { id: string; offset: number; score: number }
+interface RankedMatch {
+  score: number
+  offset: number
+  semanticScore?: number
+  position?: number
+}
+
+/** Fuse already authorized matches. Rank owns the budget, story order only
+ * owns presentation. A lexical rescue must bring the matching passage. */
+export function rankedRetrievalRows(rows: readonly RetrievalReadRow[], end: number, hits: readonly ScoredRow[],
+  hybrid: boolean, options: RetrievalOptions) {
+  const limit = bounds(options.limit, 8, 100)
+  const ranked = new Map<string, RankedMatch>()
+  hits.forEach((hit, i) => ranked.set(hit.id, {
+    score: 1 / (61 + i), offset: hit.offset, semanticScore: hit.score,
+  }))
+  const lexical = hybrid ? keywordMatches(rows, end, options.query, 24, false) : null
+  const required: string[] = []
+  lexical?.matches.forEach(({index, position}, i) => {
+    const id = rows[index]!.id, hit = ranked.get(id)
+    ranked.set(id, {score: (hit?.score ?? 0) + 1 / (61 + i), offset: hit?.offset ?? 0,
+      semanticScore: hit?.semanticScore, position})
+    if (i < 2 && i < limit) required.push(id)
+  })
+  // Reserve places for exact matches without lifting a lower-scoring
+  // rescue above a stronger match already in the result.
+  let otherSlots = limit - required.length
+  const best = Array.from(ranked.keys()).sort((a,b) => {
+    const left = ranked.get(a)!, right = ranked.get(b)!
+    return right.score - left.score || Number(right.position !== undefined) - Number(left.position !== undefined)
+  }).filter(id => required.includes(id) || otherSlots-- > 0)
+  const positions = new Map<string, number>()
+  for (let i = 0; i < end && positions.size < best.length; i++) {
+    const id = rows[i]!.id
+    if (ranked.has(id) && best.includes(id)) positions.set(id, i)
+  }
+  let budget = Math.max(256, Math.min(60000, Number(options.maxChars) || 12000))
+  const literal = String(options.query ?? '').trim().toLocaleLowerCase()
+  const entries = []
+  for (const id of best) {
+    if (budget <= 0) break
+    const hit = ranked.get(id)!, row = rows[positions.get(id)!]!
+    const size = Math.min(2400, budget)
+    // A vector points at the beginning of a chunk, not the exact phrase.
+    // If the excerpt is shorter than the row, anchor on a literal occurrence
+    // in the winning passage without changing the semantic ranking.
+    const position = hit.position ?? (row.text.length > size ? lowerText(row).indexOf(literal, hit.offset) : -1)
+    const offset = position < 0
+      ? Math.max(0, hit.offset - Math.min(120, Math.floor(size / 4)))
+      : keywordStart(position, hit.position === undefined ? literal.length : lexical!.termLength, size)
+    const item = excerpt(row, offset, size)
+    budget -= item.text.length
+    entries.push({...item, rank: entries.length + 1, ...(hit.semanticScore === undefined ? {} : {score: hit.semanticScore})})
+  }
+  entries.sort((a,b) => positions.get(a.id)! - positions.get(b.id)!)
+  return {matchedEntries: ranked.size, entries, nextBeforeSeq: null}
 }
 
 export function readRetrievalRows(rows: readonly RetrievalReadRow[], options: ReadOptions = {}) {
   const seq = Number.isSafeInteger(options.seq) ? Number(options.seq) : null, row = rows.find(item => item.seq === seq)
-  if (!row) throw new Error('历史条目不属于当前选中分支')
+  if (!row) throw new StoryHistoryEntryUnavailable()
   const offset = Number.isSafeInteger(options.offset) ? Math.max(0, Number(options.offset)) : 0, budget = bounds(options.maxChars, 12000, 60000)
   let start = 0, cursor = 0
   while (start < row.spans.length && row.spans[start]!.end <= offset) { cursor += row.spans[start]!.end - row.spans[start]!.start; start += 1 }
   if (start < row.spans.length && offset > row.spans[start]!.start) cursor += offset - row.spans[start]!.start
   start = cursor
   const end = Math.min(row.text.length, start + budget)
-  return { ...publicRow(row, row.text.slice(start, end), row.spans, sourceOffset(row, start)), totalChars: row.text.length,
-    nextOffset: end < row.text.length ? sourceOffset(row, end) : null }
+  return { ...publicRow(row, row.text.slice(start, end), start), totalChars: row.text.length,
+    nextOffset: end < row.text.length ? projectedSourceOffset(row, end) : null }
 }

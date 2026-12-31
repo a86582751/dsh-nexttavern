@@ -1,7 +1,7 @@
 /** Built-in durable request/material vocabulary. Browser-safe validation runs
  * after Session's JSON snapshot. Hash/fold verification is Native-owned; these
  * data references grant neither a current input owner nor replay permission. */
-import type {RequestMessage,RequestLocalSamplingV1} from 'dsh-nexttavern-native-llm'
+import type {RequestMessage,RequestLocalSamplingV1,RequestSamplingFieldV1,RequestModelPolicyResultV1} from 'dsh-nexttavern-native-llm'
 export type NativeLoreRoleV1='system'|'user'|'assistant'
 export interface NativeMaterialDataRefV1 {readonly key:string;readonly sha256:string}
 export interface NativeMaterialMessageRefV1 {
@@ -30,9 +30,10 @@ export interface NativeMessageProjectionV1 {
     readonly blocks:readonly {readonly index:number;readonly text:string}[]
   }[]
 }
-export interface NativeRequestLocalSamplingV1 {
+export interface NativeRequestLocalSamplingV1 extends RequestModelPolicyResultV1 {
   readonly schemaVersion:1
   readonly base:RequestLocalSamplingV1
+  readonly omitted?:readonly {readonly field:RequestSamplingFieldV1;readonly reason:'unsupported'|'ignored'}[]
 }
 /** Last request-text substitutions at Native's resolved transport coordinates.
  * The structure and original sources remain in this same material record. */
@@ -98,6 +99,10 @@ const integer=(value:unknown,max=Number.MAX_SAFE_INTEGER):value is number=>typeo
 const identity=(value:unknown):value is string=>typeof value==='string'&&value.length>0&&value.length<=256
   &&value===value.trim()&&!/[\u0000-\u001f\u007f-\u009f]/.test(value)
 const sha=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
+// The host can measure a large slot without allocating its entire UTF-8 copy.
+// This record reader also runs in browser builds without Node globals.
+const utf8Bytes: (text:string)=>number = typeof Buffer==='undefined'
+  ? text=>new TextEncoder().encode(text).byteLength : Buffer.byteLength
 const list=(value:unknown,max:number,subject:string):unknown[]=>Array.isArray(value)&&value.length<=max?value:fail(subject)
 function dataRef(value:unknown,subject:string):void {
   const row=record(value,['key','sha256'],subject)
@@ -148,8 +153,17 @@ export function validateNativeRequestMaterialDataV1(value:unknown,subject:string
   if(delta['finalTextProjection']!==undefined)validateNativeMaterialFinalTextProjectionV1(delta['finalTextProjection'],subject)
   if(delta['messageProjection']!==undefined)validateNativeMessageProjectionV1(delta['messageProjection'],subject)
   if(delta['requestLocalSampling']!==undefined) {
-    const local=record(delta['requestLocalSampling'],['schemaVersion','base'],subject)
+    const value=delta['requestLocalSampling']
+    const optional=['omitted','contextLimit','reasoning'].filter(key=>value&&Object.hasOwn(value as object,key))
+    const local=record(value,['schemaVersion','base',...optional],subject)
     if(local['schemaVersion']!==1)fail(subject)
+    if(local['contextLimit']!==undefined&&(!integer(local['contextLimit'])||local['contextLimit']<1))fail(subject)
+    if(local['reasoning']!==undefined&&!['preset','explicit','unsupported'].includes(String(local['reasoning'])))fail(subject)
+    if(local['omitted']!==undefined)for(const item of list(local['omitted'],4,subject)){
+      const entry=record(item,['field','reason'],subject)
+      if(!['topP','topK','frequencyPenalty','presencePenalty'].includes(String(entry['field']))
+        ||entry['reason']!=='unsupported'&&entry['reason']!=='ignored')fail(subject)
+    }
     const raw=local['base'] as Record<string,unknown>
     const base=record(raw,['temperature','maxTokens','stop','topP','topK','frequencyPenalty','presencePenalty',
       'toolChoice','responseFormat'].filter(key=>Object.hasOwn(raw,key)),subject)
@@ -183,11 +197,11 @@ export function validateNativeRequestMaterialDataV1(value:unknown,subject:string
     if(!identity(insertion['contributionRef'])||contributions.has(insertion['contributionRef'])
       ||!sha(insertion['sourceSha256'])||!sha(insertion['renderedSha256'])
       ||typeof insertion['renderedText']!=='string'||!insertion['renderedText'].trim()
-      ||!insertion['renderedText'].isWellFormed()||insertion['renderedText'].length>65536
+      ||!insertion['renderedText'].isWellFormed()
       ||!['system','user','assistant'].includes(String(insertion['requestedRole']))
       ||!integer(insertion['requestedDepth'],4096)||!integer(insertion['stableOrder'])||orders.has(insertion['stableOrder']))fail(subject)
     contributions.add(insertion['contributionRef']);orders.add(insertion['stableOrder'])
-    bytes+=new TextEncoder().encode(insertion['renderedText']).byteLength
+    bytes+=utf8Bytes(insertion['renderedText'])
     if(bytes>1048576)fail(subject)}
   const placements=list(row['placements'],128,subject)
   if(placements.length!==insertions.length)fail(subject)
@@ -212,7 +226,7 @@ export function validateNativeMessageProjectionV1(value:unknown,subject:string):
     const targets=list(group['targets'],4096,subject)
     if(!targets.length||!['system','user','assistant'].includes(String(group['role']))
       ||typeof group['renderedText']!=='string'||!group['renderedText'].isWellFormed())fail(subject)
-    bytes+=new TextEncoder().encode(group['renderedText']).byteLength
+    bytes+=utf8Bytes(group['renderedText'])
     if(bytes>4194304)fail(subject)
     for(const value of targets) {
       const target=record(value,['id','messageSha256'],subject)
@@ -229,7 +243,7 @@ export function validateNativeMessageProjectionV1(value:unknown,subject:string):
       const block=record(value,['index','text'],subject)
       if(!integer(block['index'])||indexes.has(block['index'])||typeof block['text']!=='string'||!block['text'].isWellFormed())fail(subject)
       indexes.add(block['index'])
-      bytes+=new TextEncoder().encode(block['text']).byteLength
+      bytes+=utf8Bytes(block['text'])
       if(bytes>4194304)fail(subject)
     }
   }
@@ -246,7 +260,7 @@ export function validateNativeMaterialFinalTextProjectionV1(value:unknown,subjec
       ||!output['text'].isWellFormed()||message<priorMessage
       ||message===priorMessage&&(block===null||priorBlock<0||block<=priorBlock))fail(subject)
     priorMessage=message;priorBlock=block===null?-1:block as number
-    bytes+=new TextEncoder().encode(output['text']).byteLength
+    bytes+=utf8Bytes(output['text'])
     if(bytes>16777216)fail(subject)
   }
 }

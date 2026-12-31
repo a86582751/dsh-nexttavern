@@ -4,7 +4,7 @@
 import { recordSha256, sha256 } from './roleplay-data.js';
 import { validateTavernSourceLegacyCopyV1 } from './roleplay-tavern-source-inheritance-data.js';
 import { compileTavernOpeningCandidates } from './tavern-card.js';
-import { assertImportRecordIntegrity, projectStructuredImport, readStructuredImportDataV1 } from './roleplay-import-record.js';
+import { assertImportRecordIntegrity } from './roleplay-import-record.js';
 import { createRoleplayPromptProgramSourceV1, validatePromptProgramSourceInventoryV2, promptProgramSourceImportTupleV1 } from './roleplay-prompt-program-source.js';
 import { PROMPT_OPENING_SOURCE_POLICY_SHA256, NEXTTAVERN_PROMPT_OPENING_SOURCE_POLICY_SHA256, PromptOpeningSourceFailureV1, openingSourceFail, clonePromptOpeningSourceDataV1, freezePromptOpeningSourceDataV1, openingSourceObject, capturePromptOpeningDeclarationsV1, inspectPromptOpeningWholeSourceV1, promptOpeningInitializationInputBindingV1, readPromptOpeningGreetingFactsV1 } from './roleplay-prompt-opening-source-data.js';
 const same = (left, right) => recordSha256(left) === recordSha256(right);
@@ -297,18 +297,24 @@ export function createRoleplayPromptOpeningSourceV1(deps) {
         if (program.audit.wholeSourceSha256 !== source.sourceSha256) {
             openingSourceFail('OPENING_SOURCE_CHANGED', '/source/program');
         }
-        const suppliedData = 'record' in supplied ? supplied : undefined, record = suppliedData?.record ?? clonePromptOpeningSourceDataV1(deps.readImportRecord(source.sourceRecordSessionId, tuple.importId));
-        if (!suppliedData)
-            assertImportRecordIntegrity(record);
-        if (!record.sourceEnvelope || !record.activation || record.status !== 'active' || record.sessionId !== source.sourceRecordSessionId
-            || record.importId !== tuple.importId || recordSha256(record) !== tuple.importRecordRef.sha256
+        // Source's projection carries the digest of the complete import. A caller
+        // without that capture must recover and verify the actual archived row.
+        const suppliedData = 'record' in supplied ? supplied : undefined;
+        const recover = () => {
+            const record = clonePromptOpeningSourceDataV1(deps.readImportRecord(source.sourceRecordSessionId, tuple.importId));
+            let decoded;
+            assertImportRecordIntegrity(record, value => { decoded = value; });
+            return { record, decoded, sha256: recordSha256(record) };
+        };
+        const { record, decoded, sha256: rowSha256 } = suppliedData
+            ? { record: suppliedData.record, decoded: suppliedData.decoded, sha256: source.original.importRecordRef.sha256 } : recover();
+        if (!decoded || !record.activation || record.status !== 'active' || record.sessionId !== source.sourceRecordSessionId
+            || record.importId !== tuple.importId || rowSha256 !== tuple.importRecordRef.sha256
             || record.rawSha256 !== tuple.rawSha256 || record.normalizedSha256 !== tuple.normalizedSha256
             || recordSha256(record.activation) !== tuple.activationSha256)
             openingSourceFail('OPENING_SOURCE_IMPORT_UNPROVEN', '/importRecord');
-        const decoded = suppliedData?.decoded ?? readStructuredImportDataV1(record).decoded;
         if (!suppliedData && (decoded.data !== decoded.document.data || decoded.format !== tuple.format
-            || recordSha256(decoded.document) !== tuple.documentSha256 || recordSha256(decoded.data) !== tuple.dataSha256
-            || projectStructuredImport(record, decoded).text !== record.normalizedSource)) {
+            || recordSha256(decoded.document) !== tuple.documentSha256 || recordSha256(decoded.data) !== tuple.dataSha256)) {
             openingSourceFail('OPENING_SOURCE_IMPORT_UNPROVEN', '/decoded');
         }
         const context = suppliedData ? { context: source.current.openingContext.context,

@@ -22,7 +22,7 @@ function codeOf(error, fallback) {
     const value = error instanceof Error ? error.message : undefined;
     return value && /^[A-Z][A-Z0-9_]{0,127}$/.test(value) ? value : fallback;
 }
-function requestData(input) {
+export function normalizeOpeningVariantRequest(input) {
     const request = freezeMvuSchemaStoryData(input), row = request.rows?.[0];
     if (!identifier(request.operationId) || !integer(request.readRevision) || !Array.isArray(request.rows)
         || request.rows.length !== 1 || !row || row.message_id !== 0
@@ -38,7 +38,7 @@ function requestData(input) {
     return request;
 }
 export const validateOpeningVariantOperation = createImmutableDescriptorValidator((input) => {
-    const operation = freezeMvuSchemaStoryData(input), { operationSha256, ...body } = operation, request = requestData(operation.request), base = validateMvuSchemaNumericalSnapshot(operation.base);
+    const operation = freezeMvuSchemaStoryData(input), { operationSha256, ...body } = operation, request = normalizeOpeningVariantRequest(operation.request), base = validateMvuSchemaNumericalSnapshot(operation.base);
     if (operation.schemaVersion !== 1 || operation.encoding !== 'native-opening-variant-operation-v1'
         || recordSha256(body) !== operationSha256 || request.operationId !== operation.operationId
         || recordSha256(request) !== operation.requestSha256 || operation.sessionId !== operation.source.sessionId
@@ -340,7 +340,7 @@ export function createRoleplayOpeningVariants(deps) {
         const operationId = input?.operationId ?? '';
         let retainedOperation = false;
         try {
-            const request = requestData(input), requestSha256 = recordSha256(request), existing = readOperation(sid, request.operationId);
+            const request = normalizeOpeningVariantRequest(input), requestSha256 = recordSha256(request), existing = readOperation(sid, request.operationId);
             if (existing) {
                 if (existing.requestSha256 !== requestSha256)
                     return { kind: 'refused', operationId, code: 'OPENING_VARIANT_OPERATION_CONFLICT' };

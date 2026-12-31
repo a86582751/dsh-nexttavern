@@ -1,4 +1,3 @@
-import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 /** Client Session object layer, Agent scopes, and Remote lifecycle wiring. */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -10,12 +9,13 @@ import { createSessionControlStream } from './transport.js'
 import { ClientSessions } from './sessions/service.js'
 import type { SessionRemotes } from './sessions/remotes.js'
 import type {} from '@deepseek-ai/dsh-api-session-controller/remote-events'
+import { archivedConversationPurgeRemote } from '../purge-remote.js'
+import type { SessionReferenceSourceMap as HostSources, SessionRetainFacetMap as HostFacets } from '@deepseek-ai/dsh-api-session-controller/client'
 
 export {
   createSessionControlStream,
   SessionEventStream,
   SESSION_SEARCH_RESULT_LIMIT,
-  SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS,
 } from './transport.js'
 export type {
   ClientSessionPageRequest,
@@ -32,9 +32,12 @@ export type { SessionBinding, SessionListState, SessionSummary } from './session
 export type {
   SessionListPhase,
   SessionListSnapshot,
-  SessionSearchResultItem,
   SessionProjectionSnapshot,
 } from './sessions/manager.js'
+export type {} from '@deepseek-ai/dsh-working-directory/types'
+export type {
+  SessionSearchArchived, SessionSearchFrame, SessionSearchItem, SessionSearchStreamRequest,
+} from '../types.js'
 export type { Session } from './sessions/session.js'
 export type {
   ProjectionsBaseline,
@@ -78,22 +81,29 @@ export type {
 } from './contract/snapshot.js'
 
 /** Consumer-owned reference labels; extend this map through the package's canonical /client entry. */
-export interface SessionReferenceSourceMap {
-  /** Temporary Client Controller work, including fork-title preparation. */
-  controllerOperation: unknown
-  /** A Client Gateway invocation's synchronous Context ownership. */
-  gateway: unknown
-  /** Product-owned asynchronous UI operations; never a main-view substitute. */
+export interface SessionReferenceSourceMap extends HostSources {
   nexttavernAction: unknown
   nexttavernState: unknown
   nexttavernReader: unknown
   nexttavernSideChat: unknown
+  /** Temporary Client Controller work, including fork-title preparation. */
+  controllerOperation: unknown
+  /** A Client Gateway invocation's synchronous Context ownership. */
+  gateway: unknown
 }
 
 /** Declaration-merge-extensible labels carried by independent Client references. */
 export type SessionReferenceSource = Extract<keyof SessionReferenceSourceMap, string>
 
-// Keep the official shared Context contract; the owned implementation must satisfy it.
+/**
+ * Owner-declared parts of a retained Session beyond its history stream, each counted independently.
+ * Owners extend it by augmenting this package's canonical `/client` module specifier; the Controller assigns no meaning to a key.
+ */
+export interface SessionRetainFacetMap extends HostFacets { conversation: unknown }
+
+/** Declaration-merge-extensible facet names a reference may retain. */
+export type SessionRetainFacet = Extract<keyof SessionRetainFacetMap, string>
+
 
 /** Required Remote and Context projection services. */
 export const inject = [
@@ -101,16 +111,17 @@ export const inject = [
   'fileUpload',
   'typert',
   'remote',
-  'remote.commands',
-  'remote.session',
-  'remote.subagents',
+  'remote:commands',
+  'remote:session',
+  'remote:subagents',
 ]
 
 /**
  * Install Client Session state and its reconnecting control stream.
  * @param ctx - Client Cordis context.
  */
-export function apply(ctx: Context): void {
+export async function apply(ctx: Context): Promise<void> {
+  await ctx.remote.$mount(archivedConversationPurgeRemote)
   const remotes = ctx.remote as unknown as SessionRemotes
   const connection = ctx.get('connection') as ConnectionHandle
   const sessions = new ClientSessions(ctx, remotes)

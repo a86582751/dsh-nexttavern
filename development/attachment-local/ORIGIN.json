@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "package": "@deepseek-ai/dsh-attachment-local",
   "upstreamPackage": "@deepseek-ai/dsh-attachment-local",
-  "upstreamVersion": "0.2.2-rc.5",
+  "upstreamVersion": "0.4.0-rc.2",
   "repository": "https://github.com/deepseek-ai/deepseek-harness",
-  "commit": "9c2670d3bce5275e0d1610272958121af87787bb",
+  "commit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
   "license": "MIT",
   "files": [
     {
@@ -14,12 +14,12 @@
     },
     {
       "upstream": "packages/attachment/attachment-local/src/encoding.ts",
-      "upstreamSha256": "6404620aaa9ccf87fdfcdb6302c2be09b666b76dd755a8f0f761c5890a7c9921",
+      "upstreamSha256": "6e7bd19f87681b81cea1aa149275324f147d9eda7e84a9a4ef65c236fdd837cf",
       "source": "src/encoding.ts"
     },
     {
       "upstream": "packages/attachment/attachment-local/src/file-store.ts",
-      "upstreamSha256": "8826c8ea6124c489c51c10bdc195f4f454b89370929e5d83c50e6232b2eef958",
+      "upstreamSha256": "8348cba748a6f4a9cd05e5f682952efe21ce606ca3c1c6795895933402102497",
       "source": "src/file-store.ts"
     },
     {
@@ -29,7 +29,7 @@
     },
     {
       "upstream": "packages/attachment/attachment-local/src/index.ts",
-      "upstreamSha256": "4e2a7e494100253fc4d1107e99dc7e7459fec9d42b77e8e377af28bf59d3a7ac",
+      "upstreamSha256": "9bc21a3d80f45cf888f2edcb2ba97de9cfa4fd5674fd105fd8c6b399f89942ac",
       "source": "src/index.ts"
     },
     {
@@ -39,7 +39,7 @@
     },
     {
       "upstream": "packages/attachment/attachment-local/src/request-image.ts",
-      "upstreamSha256": "bbb89a0150520a8c73d96fa884066e4b2cc82085864c5899500e45bd6aac889e",
+      "upstreamSha256": "e593b894f9478797b4d08aca02e57b0748c44b0f3781bd26a2fb33f59f8288a0",
       "source": "src/request-image.ts"
     },
     {
@@ -49,12 +49,12 @@
     },
     {
       "upstream": "packages/attachment/attachment-local/src/store.ts",
-      "upstreamSha256": "d685538bd4c16272141d3cb45d472341d45c3f0e2d51c2edf20075a3773b8177",
+      "upstreamSha256": "6e1f414096c5a99eed52558313fa9b4449e0219a9aa2e317c642dfd397ab237c",
       "source": "src/store.ts"
     },
     {
       "upstream": "packages/attachment/attachment-local/package.json",
-      "upstreamSha256": "d8a221ce8c315430431b1b1f42db2aa3c9d938da6155132a6c111441808d1be0",
+      "upstreamSha256": "8cd6b8488ead32e5bcc24fa2891294d67686715c6dea6ca2dbc08bb30d33eaf6",
       "source": "package.json"
     },
     {

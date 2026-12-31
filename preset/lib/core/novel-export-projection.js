@@ -24,35 +24,40 @@ export function validateNovelChunk(units, input) {
     if (!input || typeof input !== 'object' || !('paragraphs' in input) || !Array.isArray(input.paragraphs) || !input.paragraphs.length)
         fail('小说块没有完整段落');
     const value = structuredClone(input);
-    if (!Array.isArray(value.paragraphs))
-        fail('小说块没有完整段落');
-    const paragraphs = [];
+    let covered = 0;
     for (const paragraph of value.paragraphs) {
-        if (!paragraph || typeof paragraph !== 'object' || !Array.isArray(paragraph.source_ids) || !paragraph.source_ids.every((id) => typeof id === 'string'))
+        if (!paragraph || !Array.isArray(paragraph.source_ids))
             fail('小说段落来源无效');
-        paragraphs.push(paragraph);
+        for (const id of paragraph.source_ids) {
+            if (typeof id !== 'string')
+                fail('小说段落来源无效');
+            if (units[covered++]?.id !== id)
+                fail('来源覆盖有遗漏、重复或顺序变化');
+        }
     }
-    const expected = units.map(unit => unit.id);
-    const actual = paragraphs.flatMap(paragraph => paragraph.source_ids);
-    if (actual.length !== expected.length || actual.some((id, index) => id !== expected[index]))
+    if (covered !== units.length)
         fail('来源覆盖有遗漏、重复或顺序变化');
-    const byId = new Map(units.map(unit => [unit.id, unit]));
-    for (const paragraph of paragraphs) {
-        const sourceIds = paragraph.source_ids;
+    let start = 0;
+    for (const paragraph of value.paragraphs) {
+        const source = units.slice(start, start + paragraph.source_ids.length);
+        start += source.length;
+        const original = source.map(unit => unit.text).join('\n\n');
         if (paragraph.text === undefined)
-            paragraph.text = sourceIds.map(id => byId.get(id)?.text ?? fail('小说章节来源不存在')).join('\n\n');
+            paragraph.text = original;
         if (typeof paragraph.text !== 'string' || !paragraph.text.trim())
             fail('小说段落为空');
-        for (const id of sourceIds) {
-            const unit = byId.get(id) ?? fail('小说章节来源不存在');
+        // Ordered coverage proves a verbatim projection. Only supplied rewrites
+        // need the dialogue, numeric and clause-preservation checks below.
+        if (paragraph.text === original)
+            continue;
+        for (const unit of source) {
             for (const anchor of anchors(unit.text))
                 if (!paragraph.text.includes(anchor))
                     fail('小说块遗漏对白、数量或条件细节');
         }
         const output = normalized(paragraph.text);
         let cursor = 0;
-        for (const id of sourceIds) {
-            const unit = byId.get(id) ?? fail('小说章节来源不存在');
+        for (const unit of source) {
             for (const clause of unit.text.split(/[，,。.!?！？；;：:\n]+/)) {
                 const required = normalized(clause);
                 if (!required)
@@ -64,6 +69,5 @@ export function validateNovelChunk(units, input) {
             }
         }
     }
-    // All paragraph IDs and materialized text have been validated above.
     return value;
 }

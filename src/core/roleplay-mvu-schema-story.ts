@@ -1,6 +1,8 @@
 /** Owns a single schema story transaction. Root supplies the actual closing
  * lease and execution owner; no Agent, model or maintenance dispatch lives here. */
+import {isDeepStrictEqual} from 'node:util'
 import {recordSha256} from './roleplay-data.js'
+import {schemaRecordSha256} from './tavern-mvu-schema-data.js'
 import {mvuStateCurrentHeadKey} from './roleplay-mvu-state.js'
 import {createMvuNumericalPublicationOwner,mvuNumericalPublicationMatches} from './roleplay-mvu-numerical-publication.js'
 import {validateSchemaEvaluationInputV4} from './tavern-mvu-schema-runner-v4.js'
@@ -9,12 +11,12 @@ import {schemaScopeReadFactsEqual} from './roleplay-mvu-schema-scope-facts.js'
 import {freezeMvuSchemaStoryData,sealMvuSchemaStoryFact,validateMvuSchemaStoryPlan,
   validateMvuSchemaNumericalSnapshot,validateMvuSchemaStoryEvent,validateMvuSchemaStorySettlement,
   deriveMvuSchemaStorySelectors,mvuSchemaStoryPhaseInput,mvuSchemaStoryEvent,mvuSchemaStoryHead,
-  mvuSchemaStorySettlement,mvuSchemaStoryEventKey,mvuSchemaStorySettlementKey,schemaStoryCode,
+  mvuSchemaStorySettlement,mvuSchemaStoryEventKey,mvuSchemaStoryEventId,mvuSchemaStorySettlementKey,schemaStoryCode,
   schemaScopeReadRefFactsEqualV2,mvuSchemaStoryVariables,mvuSchemaStoryContextWrites,
   mvuSchemaStorySelector,mvuSchemaStoryExecutionId} from './roleplay-mvu-schema-story-types.js'
 import type {AuthorNativeMvuHookRequest} from './author-native-mvu-hook-types.js'
 import type {Mvu196HookStage,Mvu196UpdateProgressV1} from './tavern-mvu-update-protocol-v1.js'
-import type {InputCompletionScope} from './roleplay-input-completion.js'
+import {schemaCompletionRef,type SchemaCompletionRef,type InputCompletionScope} from './roleplay-input-completion.js'
 import type {SchemaStorySourceFrame} from './roleplay-mvu-schema-source.js'
 import type {SourceNativeCutFacts,SchemaExecutionResult} from './roleplay-mvu-schema-replay.js'
 import type {SchemaEvaluationInput} from './roleplay-mvu-schema-executor-types.js'
@@ -30,7 +32,7 @@ import type {MvuSchemaStoryDeps,MvuSchemaStoryCanonical,MvuSchemaNumericalSnapsh
 export type {MvuSchemaStoryDeps,MvuSchemaStoryPlan,MvuSchemaStoryPlanV13,MvuSchemaStoryRevisionPlanV14,
   Mvu196StoryExecutionState,MvuSchemaNumericalSnapshotV2,MvuSchemaStorySettlementV2}
   from './roleplay-mvu-schema-story-types.js'
-const same=(a:unknown,b:unknown)=>recordSha256(a)===recordSha256(b)
+const same=(a:unknown,b:unknown)=>a===b||schemaRecordSha256(a)===schemaRecordSha256(b)
 const codeOf=(error:unknown)=>schemaStoryCode(error instanceof Error?error.message:undefined)
 function fail(code:string):never {throw Error(code)}
 
@@ -66,7 +68,7 @@ export async function advanceMvu196StoryExecution(plan:MvuSchemaStoryPlan|MvuSch
       if(previous.update?.kind==='complete')return {kind:'complete'}
       if(stopAtNativeCommands&&previous.update?.kind==='native-commands-ready')
         return {kind:'native-commands-ready',progress:previous.update}
-      if(previous.update?.kind==='yield'&&state.hooks.at(-1)?.request.yieldOrdinal!==previous.update.yieldOrdinal) {
+      if(previous.update?.kind==='yield'&&state.hooks.at(-1)?.journal.dispatch.request.yieldOrdinal!==previous.update.yieldOrdinal) {
         const progress=previous.update
         const hook=await callbacks.executeHook?.({sessionId,planSha256:executionId,
           target:{kind:'message',ownerSessionId:plan.base.sessionId,nativeSeq:plan.canonical.seq,
@@ -93,7 +95,7 @@ export async function advanceMvu196StoryExecution(plan:MvuSchemaStoryPlan|MvuSch
       ||actual.scopeReadRef.sourceNativeCutSha256!==result.association.sourceNativeCutSha256)
       fail('SCHEMA_STORY_EXECUTION_UNPROVEN')
     if(result.association.batchId!==selector.batchId
-      ||!same(actual,mvuSchemaStoryPhaseInput(plan,index,state.phases,actual.scopeReadFrame,actual.scopeReadRef,
+      ||!isDeepStrictEqual(actual,mvuSchemaStoryPhaseInput(plan,index,state.phases,actual.scopeReadFrame,actual.scopeReadRef,
         browser,interests,undefined,actual.update?.encoding==='native-mvu-196-update-start-v1'?actual.update.macros:undefined)))
       fail('SCHEMA_STORY_EXECUTION_UNPROVEN')
     state.lastLive=result
@@ -117,7 +119,8 @@ export function createRoleplayMvuSchemaStory(deps:MvuSchemaStoryDeps) {
   function makePlan(scope:InputCompletionScope,canonical:MvuSchemaStoryCanonical,base:MvuSchemaNumericalSnapshotV2,
     currentFrame:SchemaStorySourceFrame,realmEpoch:string,programSha256:string,initialCut:SourceNativeCutFacts,
     clockEpochMs=0,executorVersion:4=4,scopeReadFrame:undefined=undefined,
-    hostEpoch?:{epoch:SchemaJournalRef;serverProgramSha256:string;errorPolicy?:Exclude<MvuSchemaPhaseErrorPolicyV4,'atomic-refusal'>},
+    hostEpoch?:{epoch:SchemaJournalRef;serverProgramSha256:string;guest:MvuSchemaStoryPlanV13['candidate']['kind'];
+       errorPolicy?:Exclude<MvuSchemaPhaseErrorPolicyV4,'atomic-refusal'>},
     maintenance?:MvuSchemaMaintenanceCandidateSourceV1,scopeReadRef?:MvuScopeReadRefV2,
     executionStartData?:{ref:SchemaJournalRef;start:MvuSchemaStoryStartV1}):MvuSchemaStoryPlanV13 {
     if(scopeReadFrame!==undefined)fail('SCHEMA_SCOPE_REFERENCE_REQUIRED')
@@ -137,7 +140,7 @@ export function createRoleplayMvuSchemaStory(deps:MvuSchemaStoryDeps) {
       execution=started
     }
     return validateMvuSchemaStoryPlan(sealMvuSchemaStoryFact({...execution,schemaVersion:13 as const,
-      encoding:'native-mvu-196-story-plan-v1' as const,scope,candidate:{schemaVersion:1 as const,kind:'mvu-196' as const},
+      encoding:'native-mvu-196-story-plan-v1' as const,scope,candidate:{schemaVersion:1 as const,kind:hostEpoch.guest},
       ...maintenance?{maintenance}:{},...executionStartData?{executionStart:executionStartData.ref}:{}},'planSha256'))
   }
   function read(key:string):unknown {
@@ -148,9 +151,10 @@ export function createRoleplayMvuSchemaStory(deps:MvuSchemaStoryDeps) {
    * shared numerical publication owner retains the complete mutable row CAS. */
   async function putExact(key:string,next:unknown,prior?:unknown):Promise<void> {
     const value=freezeMvuSchemaStoryData(next),actual=read(key)
-    if(!same(actual,prior)&&!same(actual,value))fail('SCHEMA_STORY_IDENTITY_CONFLICT')
-    if(!same(actual,value))try {await deps.table.put(key,value)}catch { /* A lost ACK can only be resolved by exact readback. */ }
-    if(!same(read(key),value))fail('SCHEMA_STORY_WRITE_UNKNOWN')
+    if(isDeepStrictEqual(actual,value))return
+    if(!isDeepStrictEqual(actual,prior))fail('SCHEMA_STORY_IDENTITY_CONFLICT')
+    try {await deps.table.put(key,value)}catch { /* A lost ACK can only be resolved by exact readback. */ }
+    if(!isDeepStrictEqual(read(key),value))fail('SCHEMA_STORY_WRITE_UNKNOWN')
   }
   function checkClosing(closing:object,scope:InputCompletionScope,plan:MvuSchemaStoryPlanV13) {
     if(!deps.closingCurrent(closing,scope,plan))fail('SCHEMA_STORY_PERMISSION_REVOKED')
@@ -160,27 +164,29 @@ export function createRoleplayMvuSchemaStory(deps:MvuSchemaStoryDeps) {
     if(ready.kind!=='ready')fail(schemaStoryCode(ready.code))
     if(!same(validateMvuSchemaNumericalSnapshot(ready.snapshot),plan.base))fail('SCHEMA_STORY_BASE_CHANGED')
   }
-  function storedFacts(plan:MvuSchemaStoryPlan,settlement:unknown):
+  function storedFacts(sid:string,plan:MvuSchemaStoryPlanV13|SchemaCompletionRef,settlement:unknown):
     {event:MvuSchemaStoryEventV2;settlement:MvuSchemaStorySettlementV2}|undefined {
     try {
       const supplied=freezeMvuSchemaStoryData(settlement) as MvuSchemaStorySettlementV2
-      const expectedEventId=recordSha256({encoding:'native-mvu-schema-story-event-identity-v2',planSha256:plan.planSha256})
-      if(supplied.event.key!==mvuSchemaStoryEventKey(plan.base.sessionId,expectedEventId))return
+      const expectedEventId=mvuSchemaStoryEventId(plan.planSha256)
+      if(supplied.event.key!==mvuSchemaStoryEventKey(sid,expectedEventId))return
       const event=validateMvuSchemaStoryEvent(read(supplied.event.key) as MvuSchemaStoryEventV2)
       const actual=validateMvuSchemaStorySettlement(supplied,event)
-      if(!same(event.plan,plan)||!same(read(mvuSchemaStorySettlementKey(plan.base.sessionId,plan.planSha256)),actual))return
+      const expected='kind' in plan?schemaCompletionRef(event.plan):event.plan
+      if(!same(expected,plan)||!same(read(mvuSchemaStorySettlementKey(sid,plan.planSha256)),actual))return
       return {event,settlement:actual}
     } catch {return}
   }
-  function verifyConsumed(scope:InputCompletionScope,suppliedPlan:MvuSchemaStoryPlanV13,settlement:unknown):boolean {
+  function verifyConsumed(scope:InputCompletionScope,suppliedPlan:MvuSchemaStoryPlanV13|SchemaCompletionRef,settlement:unknown):boolean {
     try {
-      const plan=validateMvuSchemaStoryPlan(suppliedPlan)
-      return same(scope,plan.scope)&&!!storedFacts(plan,settlement)
+      const plan='kind' in suppliedPlan?suppliedPlan:validateMvuSchemaStoryPlan(suppliedPlan)
+      const facts=storedFacts(scope.receipt.checkpoint.sessionId,plan,settlement)
+      return !!facts&&same(scope,facts.event.plan.scope)
     } catch {return false}
   }
   function verifySettlement(scope:InputCompletionScope,suppliedPlan:MvuSchemaStoryPlanV13,settlement:unknown):boolean {
     try {
-      const plan=validateMvuSchemaStoryPlan(suppliedPlan),facts=storedFacts(plan,settlement)
+      const plan=validateMvuSchemaStoryPlan(suppliedPlan),facts=storedFacts(plan.base.sessionId,plan,settlement)
       if(!same(scope,plan.scope)||!facts)return false
       const actualHead=publicationOwner.read(plan.base.sessionId).raw
       // An opening-only baseline has no current-head row. Refused/no-update
@@ -196,7 +202,7 @@ export function createRoleplayMvuSchemaStory(deps:MvuSchemaStoryDeps) {
       checkClosing(closing,scope,plan)
       if(attempted.has(plan.planSha256))fail('SCHEMA_STORY_ALREADY_ATTEMPTED')
       if(read(mvuSchemaStorySettlementKey(plan.base.sessionId,plan.planSha256))!==undefined)fail('SCHEMA_STORY_ALREADY_ATTEMPTED')
-      const eventId=recordSha256({encoding:'native-mvu-schema-story-event-identity-v2',planSha256:plan.planSha256})
+      const eventId=mvuSchemaStoryEventId(plan.planSha256)
       if(read(mvuSchemaStoryEventKey(plan.base.sessionId,eventId))!==undefined)fail('SCHEMA_STORY_ALREADY_ATTEMPTED')
       checkBase(scope,plan)
       const publication=publicationOwner.read(plan.base.sessionId)
@@ -234,7 +240,8 @@ export function createRoleplayMvuSchemaStory(deps:MvuSchemaStoryDeps) {
         check()
         if(before) {
           execution.hooks.push(before)
-          if(before.result.stage==='before-message-update')execution.finalizedMessage=before.result.output.context.message_content
+          const result=before.journal.completion.result
+          if(result.stage==='before-message-update')execution.finalizedMessage=result.output.context.message_content
         }
       }
       const phases=execution.phases,browser=()=>executionBrowser(execution)
@@ -255,14 +262,15 @@ export function createRoleplayMvuSchemaStory(deps:MvuSchemaStoryDeps) {
         check('before-event')
         await putExact(eventKey,event)
         check('after-event')
-        if(!same(read(eventKey),event))fail('SCHEMA_STORY_WRITE_UNKNOWN')
+        if(!isDeepStrictEqual(read(eventKey),event))fail('SCHEMA_STORY_WRITE_UNKNOWN')
         if(event.outcome==='accepted') {
           check('before-head')
           const advanced=await publicationOwner.advanceLeaf(publication,head)
           if(advanced.kind==='conflict')fail('SCHEMA_STORY_BASE_CHANGED')
           if(advanced.kind!=='acknowledged')fail('SCHEMA_STORY_WRITE_UNKNOWN')
           check('after-head')
-          if(!mvuNumericalPublicationMatches(deps.table.get(headKey),head)||!same(read(eventKey),event))fail('SCHEMA_STORY_WRITE_UNKNOWN')
+          if(!mvuNumericalPublicationMatches(deps.table.get(headKey),head)
+            ||!isDeepStrictEqual(read(eventKey),event))fail('SCHEMA_STORY_WRITE_UNKNOWN')
         }
         check('before-settlement')
         await putExact(settlementKey,settlement)

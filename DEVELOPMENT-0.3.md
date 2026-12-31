@@ -1,12 +1,255 @@
 # 0.3 开发日志
 
-[返回首页](README.md) · [正式版本更新日志](CHANGELOG.md) · [反馈问题](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
+[返回首页](README.md) · [更新日志](CHANGELOG.md) · [反馈问题](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
-**0.3.0-rc.2。** 本页保留各阶段的实现、验收与兼容性记录。RC2 的当前安装与迁移说明见[项目首页](README.md)，发行页：[v0.3.0-rc.2](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2)。
+**当前公开发行是 0.3.0-rc.3。** 本页保留各阶段的开发与验证记录。RC3 要求 DeepSeek Harness `0.4.0-rc.2` 或更高兼容版本，Node.js 为 `^24.22.3 || >=26.13.1`；便携安装器内置 Node.js `24.24.0`。安装和升级步骤见[项目首页](README.md)，发行页见 [v0.3.0-rc.3](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3)。
 
-测试者拿到 0.3 候选归档后，可在 Web 环境运行 `dsh plugin --profile web add "file:<候选归档路径>"`。官方 Windows 桌面版用应用随附的 `resources/runtime/cli/bin/dsh.cmd plugin --profile desktop add "file:<候选归档路径>"`。命令使用已核对的本地候选文件，关闭宿主后安装，再启动并检查插件和会话。
+**Current public release.** NextTavern `0.3.0-rc.3` requires DeepSeek Harness `0.4.0-rc.2` or a compatible newer release and Node.js `^24.22.3 || >=26.13.1`. Portable installers include Node.js `24.24.0`. See the [project README](README.md) for installation and upgrade instructions, the [RC3 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3), and [third-party notices](NOTICE.md).
 
-0.3 随附的 AnyDoc 解析引擎及原生绑定保留 Firecrawl AnyDoc 0.2.4 的原始 MIT 许可证。随附 Pi AI SDK 基于 0.85.1，适配器与 SDK 的具体来源和修改记录见[第三方声明](NOTICE.md)。
+## 2026-12-31 · v0.3.0-rc.3 发布范围
+
+本次在 DSH `0.4.0-rc.2` 上复测了从写卡到续玩的完整流程。
+
+- **从问答到开局。** 交互式写卡会先确认偏好，完成十二项创作检查后，由你决定是否定稿。正在游玩时，新卡会另存到工作区的资源库，原剧情可以继续。定稿后可点击「下载成稿」。想玩新卡时，在同一工作区新建会话，从「酒馆管理」的资源库载入即可。
+- **两张参考卡。** 龙女皇的五轮和《雾港第十三声钟》的四轮数值更新均成功。重开后，战局案卷中的三条战报、港口值班台中的十一条证据都与存档一致。值班台的手动校准、日志和顾问按钮也已实测。
+- **旧会话。** 用官方格式生成的 V3 测试档验证了确认流程。取消时原文件不变，确认时创建 V4 并保留 V3。
+- **社区卡。** 在 Web 上用五份社区预设测试了六张卡，每张完成五轮对话、两次重生成和前后切换。个别早期回复缺少作者规定的状态标记。遇到这种情况，界面不会自行补造状态。
+- **长会话。** 修复了长档里新回复已写入、阅读器却无法打开的问题。更新后重开同一份第 56 轮存档，继续到第 69 轮。原回复和数值保留，无需重发。
+- **导入与排版。** 在真实 Web 面板里选择一张普通 PNG，结束失败的导入后，重新选择有效 PNG 卡即可开局。模拟上传回执失效后，重新选择 JSON 卡也能开局。使用 [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) 的原文，在正文宽度为 942 和 686 像素时，旁白宽度均为 272 像素。
+
+## December 31, 2026 · NextTavern 0.3 RC3
+
+We tested the authoring and reading flows on DSH `0.4.0-rc.2`.
+
+- **From draft to opening.** The writing assistant asks about your preferences and reviews the draft against twelve criteria before you approve it. If a story is already open, the new card goes to the workspace library and you can continue the original story. You can download the finished card or start a new conversation in the same workspace and load it from the library in Tavern Management.
+- **Reference cards.** All five Dragon Empress turns and four Steam Tide turns applied their state updates. After reopening, the three reports in the dossier and eleven clues on the port watch panel matched the saved records. We also tested manual calibration, the watch log and the advisor.
+- **Older sessions.** We tested a V3 session generated with the official codec. Cancelling left the file unchanged. Confirming created a V4 session and kept the V3 original.
+- **Community cards.** We used five presets with six cards on the Web. Each test included five turns, two regenerations and switching between replies. Some early replies lacked the tags their authors required for the status display. The Reader leaves missing values out.
+- **Long sessions.** We fixed a replay limit that could prevent the Reader from opening after a reply had been saved. We reopened the affected conversation at turn 56 and continued through turn 69 without resending the saved reply.
+- **Import and layout.** We ended a failed import of an ordinary PNG and selected a valid PNG card in the same Web panel. We also simulated an expired upload receipt and successfully retried with JSON. The narration from [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) measured 272 pixels at both 942 and 686 pixels of available width.
+
+[查看 RC3 的安装方式与限制](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) · [RC3 installation and test coverage](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3)
+
+## 12 月 30 日的十卡复测与预设加载（未发行开发线）
+
+此前 RC5 Web 开发阶段的十卡复测中，回复已写入、数值没有结算时，可以回到最后一个确认点，点击「准备干净世界线」。刷新后仍可点击「切换到新世界线」。原回复和排队输入留在原线，新线不会自动重发。笔记任务中断后，先查询结果不会发起生成。选择「仅重试这批」可能再次计费。本组数据对应 DSH 0.3.0-rc.5。
+
+切换会话时，阅读器和作者脚本能复用已收到的预设模板。只改提示词时，未变的作者扩展不用跟着重传。工作稿和保存模板仍能分别修改，采样开关继续按会话生效。在同一套 Web 环境里按相同顺序切换十张卡，升级前后各 30 次。会话显示和作者界面的 66 条主要响应，压缩后合计从 64.51 MB 降到 9.83 MB。另在八张带面板的卡上交替测试，最终保留页面中的正文开始显示，中位用时从 475 ms 降至 347 ms。
+
+在 Web 端使用 DeepSeek Flash，十张原卡轮换五套社区预设。每张完成 10 轮续写和 2 次第 4 轮重生成，另有一张卡重生成了第 10 轮。重启后，十份存档里的末轮正文、数值和笔记都与关闭前一致。带作者面板的八张卡在最后选中的回复上都能看到面板。部分早期回复缺少作者要求的标记，状态栏会随回复版本变化。
+
+按输入 token 加权，100 次续写的正文缓存命中率为 **47.38%**，21 次重生成的正文为 **78.77%**。计入轮后维护、笔记、标题及已计量的失败请求，290 笔合计 **53.00%**。另有 3 笔没有用量数据。新档、频繁变化的前置世界书和重生成会影响结果。程序保留作者指定的位置与当轮变量。
+
+## Ten-card tests and preset loading on December 30 (unreleased)
+
+In an earlier RC5 Web development run, when a reply survived but its numerical update had no confirmed result, players could prepare a clean worldline at the last confirmed point. The switch stayed available after a reload. The original worldline kept the reply and any queued input. Switching never resent it. Checking an interrupted notes job did not start generation. Retrying the batch could incur another charge. These results do not qualify the DSH 0.4.0-rc.2 host or its six-card test.
+
+The Reader and author scripts can reuse saved templates across conversations. Editing a prompt can leave the author's unchanged extensions in place. Saved templates and working drafts remain independently editable. Each conversation keeps its own sampling choice. We made 30 switches across ten cards on the Web before the upgrade and repeated them afterward. The compressed size of 66 large responses from the display and author interfaces fell from 64.51 MB to 9.83 MB. A separate comparison on eight cards with panels put the median time to the first visible story text in the final view at 475 ms with full templates and 347 ms with reuse.
+
+We tested ten original cards with five community presets and DeepSeek Flash on the Web. Each card completed ten turns and two regenerations of turn four. One also had turn ten regenerated. After a restart, all ten saves retained the selected reply, numerical state where applicable, and notes. All eight cards with author panels showed them on the final selected reply. Earlier replies sometimes lacked the markers required by a panel.
+
+Weighted by input tokens, the cache hit rate for story generation was **47.38%** for the 100 ordinary turns and **78.77%** for the 21 regenerations. Across **290 metered requests**, including follow-up work, notes, titles, and metered failures, the rate was **53.00%**. Three other requests had no usage figures. New conversations, changing lore near the start of a prompt, and regenerations all affect reuse. Author-defined positions and live variables stay intact.
+
+## 12 月 29 日的世界线恢复与资料复用（未发行开发线）
+
+渠道不支持当前预设所需的消息格式时，原输入会保留。选好兼容渠道后，点击「切换当前对话主模型」，看到确认后再点「准备干净世界线」和「切换到新世界线」。检查原输入后手动发送。只保存辅助任务路由不会更换主模型，切换世界线也不会自动重发。
+
+重开世界线时，程序先核对历史资料的引用，需要完整恢复时再读取正文。新建的数值记录可引用本分支已确认的同一份角色资料。旧记录保留原样。
+
+轮后维护遇到临时激活的一条世界书内容时，若其余预设和资料仍与上次投递逐字一致，程序可以单独标出新条目及其原位置。多处变化、无法逐字还原或空间不足时，沿用完整投递或分页读取。
+
+连续重生成后，轮后维护也能识别选中剧情里连续两轮未变的世界书内容，即使这两轮来自不同的上级世界线。每轮都使用当前渲染的文本。
+
+重生成需要重建普通状态栏时，程序会按当前分支的剧情顺序核对旧回复。仍在上下文中、文字一致的长回复可以直接引用。已离开窗口的剧情仍保留在任务里。导演笔记的小节标题也可以使用中文数字序号。
+
+轮后数值任务会区分嵌套路径与键名里的斜杠。同一批更新可以先创建物品，再改数量。已保存的旧结果保留原值。
+
+**没有正文也可能产生用量。** 模型只返回推理时，点击原输入旁的「恢复失败轮次并生成 Agent 回复」可以重试。重试会发起新请求。用量记录会保留第一次的实际消耗，并区分失败、取消和达到输出上限。
+
+三组测试都使用五张原卡和社区预设。命中率按输入 token 加权。正文两列只计成功生成，最后一列还包含轮后维护、后台任务和已计量的失败请求。
+
+| 测试 | 普通正文 | 重生成正文 | 全部请求 |
+| --- | ---: | ---: | ---: |
+| 新开与续写 | 60 次，75.18% | 5 次，88.83% | 155 笔，76.02% |
+| 续写与长档 | 28 次，80.27% | 1 次，77.51% | 67 笔，82.42% |
+| 连续分支复测 | 14 次，80.06% | 2 次，95.43% | 39 笔，82.58% |
+
+同一条长世界线第 33–45 轮合计命中 91.15%，第 46–49 轮为 92.64%。样本长度、渠道和卡片行为都会影响结果。前置世界书内容变化，或正则随对话深度改写历史回复时，能复用的前缀会缩短。
+
+## Worldline recovery and context reuse on December 29 (unreleased)
+
+If a provider cannot handle the preset’s message layout, the original input stays available. Select a compatible provider and confirm the main model change for the current conversation. Then prepare a clean worldline, switch to it, review the input and send it manually. Saving auxiliary routes leaves the main model unchanged. Switching worldlines never resends the input automatically.
+
+Reopening a worldline checks its historical references before loading the full material. New numerical records can point to identical character data already accepted on the same branch. Existing records are unchanged.
+
+If one lore entry activates temporarily and the remaining material exactly matches the previous document, follow-up tasks can receive the new entry with its original position. For more complex changes or tight budgets, the complete current text remains available inline or through paged reads.
+
+After repeated regenerations, follow-up tasks can recognize lore that stayed the same over the last two turns of the selected story, even when different ancestor worldlines supplied those turns. Each request still uses the current rendering.
+
+When regenerating a reply requires rebuilding a status panel, NextTavern checks the earlier replies in the current branch. Long passages that still match the visible context can be referenced directly. The task keeps any evidence outside that window. Director notes also accept headings numbered with Chinese numerals.
+
+Follow-up updates distinguish nested paths from slashes in a field name. A batch can create an item and then change its quantity. Previously saved results keep their original values.
+
+**A response with no story text can still incur usage.** If the model only returned reasoning, use the recovery button next to the original input. Retrying sends a new request. Usage records keep the cost of the first attempt and distinguish failure, cancellation and output limits.
+
+All three trials used five original cards with community presets. Rates are weighted by input tokens. The two story columns count successful generations. The final column also includes maintenance, background tasks and metered failures.
+
+| Trial | Regular stories | Regenerations | All requests |
+| --- | ---: | ---: | ---: |
+| New and existing stories | 60 at 75.18% | 5 at 88.83% | 155 at 76.02% |
+| Longer conversations | 28 at 80.27% | 1 at 77.51% | 67 at 82.42% |
+| Successive branches | 14 at 80.06% | 2 at 95.43% | 39 at 82.58% |
+
+One long worldline reached 91.15% across turns 33–45 and 92.64% across turns 46–49. Results vary with sample length, route and card behavior. Dynamic lore near the start of a prompt and history filters tied to conversation depth can shorten the reusable prefix.
+
+## 12 月 27–28 日：长对话、记忆与恢复（未发行开发线）
+
+### 长对话与上下文复用
+
+正文请求已移除日常办公及桌面控制工具，宿主仍可提供简短技能说明。轮后决策可以引用同一条剧情里已验证的导演笔记，只补充新增内容。七张卡配合五份社区预设，在隔离 Web 环境用 DeepSeek Flash 完成 52 个玩家回合；53 笔正文请求的输入 token 加权缓存命中率为 73.83%，一张卡连续 13 轮达到 96.02%。作者把动态世界书放在历史前时，数值变化可能降低后续长段历史的复用率，效果取决于卡片与预设。
+
+打开或创建世界线时，核对历史引用只读材料目录。需要重放完整内容时再读取快照正文。新回复中，世界书预处理和正式渲染若使用同一份模板环境，存档只保存一份环境，各次执行的结果仍各自保留。升级不会重写旧回复。这能减少部分卡片的新增存储量。长对话首次打开仍可能需要十几秒或更久。
+
+剧情归档后可用「加载更早」阅读原文。移出编辑窗口的消息保持只读，仍可切换版本或重新生成。完成的诊断问答在后续追问中保留问题和回答，不再重复发送已成功用于答复的整份诊断技能说明与结果；失败、未完成过程和其他技能仍按原规则处理。
+
+**Long conversations and context reuse.** Story requests omit routine work and desktop-control tools while the host can still supply short skill descriptions. Follow-up decisions can reuse verified director notes from the same story and send only the added text. Seven cards and five presets completed 52 player turns with DeepSeek Flash in isolated Web profiles. Across 53 story requests, input-token-weighted cache reads were 73.83%; one card reached 96.02% across 13 consecutive turns. Dynamic world information placed before history can reduce reuse when values change.
+
+When opening or creating a worldline, the app uses the material catalog to check historical references. Full replay still loads the required snapshot data. If Worldbook preprocessing and rendering use the same template environment, new replies store it once and keep each execution result. This reduces storage growth for some cards. Existing replies stay unchanged. Opening a long conversation for the first time can still take more than 15 seconds.
+
+Use “Load earlier” (“加载更早”) to read archived messages. Messages outside the editable window remain read-only, but can still be switched or regenerated. A completed diagnostic exchange keeps its question and answer for follow-up without repeating the full diagnostic skill guide and successful results. Failures, unfinished exchanges and other skills retain their existing history.
+
+### 记忆与后台任务恢复
+
+**回看与刷新状态栏。** 如果状态栏生成失败或被取消，回看相同版本不会自动重发这项任务。可以继续读已保存的正文和上一次可用的状态。展开提示「状态栏未更新」的面板，点「刷新状态栏」会调用模型，按当前世界线最新正文重算。若模型没有提交结果，仍可再次手动刷新。若提交后立即按停止，系统会尝试显示已经保存且仍匹配的结果，不再为此请求模型。角色卡的独立数值面板沿用原来的结算方式。
+
+**Revisiting a reply and refreshing its status.** Opening the same version after a failed or cancelled status update leaves the saved story and any previous panel available without resending that task. Expand the panel marked “状态栏未更新” and choose “刷新状态栏” to call the model for the latest reply on that branch. If the model submits no result, you can try again. If you press Stop just after submission, the panel can use the saved result when it still matches, without another model call. Cards with a separate numerical state panel keep their existing update process.
+
+**阅读位置与请求用量。** 在长存档里，点向下箭头「跳到最新正文」可回到最新回复并跟随续写。手动向上滚动后可以停在原处。关闭思考且渠道支持指定工具时，拿到完整资料的状态栏和行动建议可以在第一次请求一起提交。如果模型只回复普通文字，且各项任务能按种类区分，首次提醒可要求使用提交工具。请求重试前若已收到用量，酒馆能在实时记录缺失时从历史中找回这一笔。
+
+**Reading position and request usage.** Use the down arrow (“跳到最新正文”) to jump to the latest reply and follow new text. Scroll up to keep your place. With reasoning off and a provider that supports named tools, the model can submit both status and action suggestions on the first request when it has the full source for each. If it replies only in prose and each task has a distinct kind, the first reminder can request a tool call. After a retry, the usage panel can recover a missing sample from the saved attempt when the provider supplied one.
+
+**重生成与数值更新。** 重生成会沿用分叉前已保存、当前世界线仍可见且版本一致的导演笔记。改写旧剧情、切换玩家资料或改变上下文窗口后，若原有底稿不再匹配，就重新发送当前笔记。数值更新可以引用本轮已有的完整状态和作者原文。重生成时，完整数值排在版本与来源信息前面。轮后任务可以把反复出现的世界书原文或整段预设提到前面，正文仍按作者的预设顺序生成。
+
+还修复了部分长卡因重复传输世界书而无法打开状态栏的问题。历史记录整理后，如果用量面板正在刷新，请等扫描结束再核对正文与轮后任务的分类。分类修正不会发起新的模型请求。
+
+**Regeneration and state updates.** Regeneration can reuse the director notes saved before a fork when the same version is still visible on the selected worldline. If an edit, player change or window shift invalidates that version, the current notes are supplied again. Each new reply gets the full state with the values before the version details. State updates can refer to the full values and author text already present in the request. Unchanged Worldbook passages or whole preset sections can move earlier in follow-up requests. Story generation keeps the order chosen by the preset.
+
+Some large cards could lose their status panel when duplicate Worldbook text exceeded the rendering limit. This has been fixed. After a history rollover, allow the usage panel to finish scanning before checking how it groups story and follow-up calls. Reclassification makes no new model request.
+
+**分支中断后。** 如果正文已经出现，结算却没完成，先查看保留的正文和最近一次成功的数值。在中断的分支上点「返回原世界线」可以回到之前的回复。手动点「重新生成」会再次请求模型，可能计费。重试只使用对应回合的玩家输入。
+
+**Interrupted branches.** If a reply appeared but the turn did not finish, review the saved text and the last confirmed values. Use “返回原世界线” to return to the previous reply. Selecting “重新生成” sends a new model request for that turn and may incur a charge.
+
+**轮后结算与流式显示。** 使用支持指定工具的 Chat 渠道并关闭思考时，单个资料齐全的变量任务可在第一步直接请求提交，减少模型先回复文字、再读一遍长任务的情况。旧队列仍按原格式处理。Reader 加载作者文档时遇到书库变化，会在当前页重读一次。再次失败时保留正文和手动重试入口。只有思考内容变化时，沿用当前正文的排版。
+
+**Turn completion and live text.** On a supported Chat connection with thinking off, a single fully supplied variable task can request the submission tool on its first call. This can avoid sending a large task again after a prose reply. Pending tasks keep their original format. If the library changes while Reader loads an author document, the active page retries the read once. A second failure leaves the story text and a manual retry option in place. Reasoning updates can now reuse the current Markdown rendering while the visible text stays the same.
+
+新分支继承开场前锁定的事实；窗口提示只合并相邻项，重生成沿用该回合已保存的窗口。旧剧情归档后可跨过失败回合翻阅，搜索命中也能回读长消息中的原文。
+
+导演笔记从上次保存的位置继续。「记忆」→「查看后台笔记任务」可检查最近一批。来源仍匹配的失败批次可显式点「仅重试这批（可能收费）」；格式错误或结果未知不会自动重发。模型生成成功但写入失败时，可用「恢复已生成结果」补写而不再调用模型，草稿保留；已覆盖或无法恢复的批次不提供重试。
+
+打开或刷新人物详情不会调用模型，已有感知结果可以恢复。玩家可对尚未派发的任务选择「继续共享感知」，或对失败／中断的任务选择「重新请求共享感知」；操作可能收费，已有成功结果不会重算。编辑正文会撤回已失效且尚未派发的索引任务，其他世界线仍在使用的内容保留。暂停前已发送的在线嵌入请求仍可能计费，恢复索引不会重发暂停后才返回的批次；需要时可在「索引与进度」选择「补齐历史 / 重试失败」。
+
+**Memory and background-task recovery.** New branches inherit facts locked before the opening. Only adjacent window notices are combined, and regeneration uses the window saved for that turn. After compaction, players can page back past failed turns and retrieve a matching passage from a long message.
+
+Director notes resume from the last saved batch. In Memory, choose “View background note tasks” (“查看后台笔记任务”). A failed batch can be retried only if its sources still match, with a possible charge. Invalid results and requests with unknown outcomes are not resent automatically. If generation succeeded but saving failed, “Restore generated result” (“恢复已生成结果”) completes the write without another model call. Drafts remain intact; covered or unrecoverable batches have no retry action.
+
+Opening or refreshing character details restores saved perception results without a model call. Players can choose “Continue shared perception” (“继续共享感知”) for an unsubmitted task or “Request shared perception again” (“重新请求共享感知”) after failure or interruption. These actions may incur charges, and successful results are not recalculated. Editing prose withdraws stale indexing work that has not been sent, while material still used by another worldline is retained. Online embedding requests sent before a pause may still incur charges; resuming does not resend a batch that returned while paused. Use “Backfill history / Retry failures” (“补齐历史 / 重试失败”) in Indexing and progress when needed.
+
+### 失败输入、世界线与数值
+
+当作者预先发布的原消息仍属于当前世界线，且应用确认首次请求在第一步前被拒，玩家可点「用原消息继续生成」。它沿用原楼层和消息 ID，不新增重复玩家行。取消、已处理或结果未知时不自动重试；手动继续可能收费。成功回合可将原楼层纳入记忆与归档。已派发失败或中断的输入仍留在聊天和检索中，不进入导演笔记。
+
+连续在子分支上重新生成时，普通开场和纯提示模板只保留一份原始开场依据，旧存档可按原记录读取。若新输入已入队，但系统在请求模型前明确拒绝了本次输入，酒馆会提示原因并保留分支和队列。仍停在该子线时会返回原版，已切换到别处则保留当前选择。如果你在提交成功后撤回排队输入，界面会结束等待，分支仍会保留。查看待确认分支时，即使还没有新回复，也能点「返回原世界线」。返回不会取消请求。重新生成会另发请求，请先确认此前的请求状态。
+
+如果本次正文后只有一项数值任务，且提交已经确定失败，酒馆会停止这轮的后续模型请求。正文和错误提示都会保留。需要换一版时，可在保留的回复上点「重新生成 Agent 回复」。这会发起新请求，可能收费。
+
+出现「正文已保留，回合未完整结算」时，原世界线仍可查看正文。点「准备干净世界线」，再点出现的「切换到新世界线」。新线从上次完整回合继续；核对预设和渠道，粘贴保留的输入、按需重新添加附件，再手动发送。准备和切换都不会自动发送；重发会重新生成正文并可能收费。
+
+最新回复的数值更新被拒绝时，作者状态栏仍可读取当前保留值。只改发言人名称会保留同一正文对应的已保存数值；升级不会改写现有存档。如果旧数据曾被覆盖，先切换到仍保留正确数值的版本，再决定是否重新生成。
+
+**Failed input, worldlines and numerical state.** When an author-published message remains on the active worldline and the app confirms the first request was refused before its first step, players can choose “Continue with the original message.” It reuses the original floor and message ID without adding a duplicate player row. Cancellation, a processed message or an unknown outcome does not trigger an automatic retry. Manual continuation may incur a charge. A successful turn can include the original floor in memory and archive history. Dispatched failures and interruptions stay in chat and retrieval, outside director notes.
+
+Repeated regeneration on a branch keeps the original opening facts for plain and prompt-template openings. The reader can still use earlier records. If the host queues a branch input and then explicitly refuses it before calling the model, the app reports the reason and preserves the branch and its queued input. It returns to the original reply if you are still on that branch. If you have moved elsewhere, it keeps your selection. If you remove a queued input after submission is confirmed, the app stops waiting and keeps the branch. On a pending branch, “返回原世界线” takes you back even before a reply appears. This leaves the request in place. Check the earlier request before regenerating, since regeneration sends a new request.
+
+When a story has only one follow-up task and that numerical update has definitively failed, the app stops further model requests for that turn. It keeps the story and the error. To try a different reply, use “重新生成 Agent 回复” on the saved message. This starts a new request and may incur a charge.
+
+If story text was saved but the turn did not finish, it remains available on the original branch. Choose “Prepare clean worldline” (“准备干净世界线”), then “Switch to new worldline” (“切换到新世界线”). The new branch starts from the last completed turn. Check the preset and channel, paste the retained input, reattach files if needed, and send manually. Preparing or switching does not send the message; sending it again generates a new reply and may incur charges.
+
+After a rejected numerical update, the author status panel can still read the current saved values. Renaming a speaker preserves values for the same message body, and upgrading leaves existing saves untouched. If older data was overwritten, switch to a version with the correct values before deciding whether to regenerate.
+
+### Reader、预设与排障
+
+安全正则排版只作用于共享 Reader 的普通消息正文；交互页面、脚本、SVG 和独立文档保留自己的空间。定点验证通过 131 项 Reader 显示／文档／Worker 检查和另一组 43 项真实浏览器检查，涵盖楼层地址晚到时 1→2→1、下拉框保留、独立脚本通知和脚本出错后的地址恢复。它们不代表完整安装验收或广泛原卡玩法通过。
+
+导入原文、共享库版本和当前生效副本可分别查看与导出；应用预设与启用采样是两项设置。面板可核对当前分支最近一次剧情请求的条目和准备参数。独立正则的写入规则可能影响持久正文与数值提取；五份原档的受控响应覆盖连续请求、重生成、切换和导出。详见[社区预设与正则手册](COMMUNITY-PRESETS.md)。
+
+侧聊设为「只读」后可以核对上轮准备的预设参数和用量记录，但“已准备”本身不能证明供应商已收到请求。若正文已保存而整个作者页面启动失败，故障弹窗可提供手动重载；这会再次运行作者脚本。提交状态与行动建议时，分两步提交的受控 SDK 流程由四次调用降至三次；两项一起提交仍需两次。
+
+后台笔记登记会等待同一会话的数值更新完成，避免打断剧情结算。新玩家输入不会因旧笔记批次失败而再次触发内容相同的付费尝试；额外后台记录也不再让 Reader 保存本楼普通变量失效。若消息或变量已经改变，刷新面板后再编辑。应用确认主剧情请求尚未发出时，会在对话或酒馆保留可复制输入；模板超时后的刷新、展开和收起详情均已核对，手动重发只新增一次主剧情请求，超时上限没有改变。DeepSeek Messages 只有在响应结算并带有输入、输出 token 数时才记录用量；缺数或流中断仍标为未知，重试策略不变。
+
+**Reader, presets and troubleshooting.** Safe regex formatting applies to ordinary message prose in the shared Reader. Interactive pages, scripts, SVG and standalone documents keep separate spaces. Targeted checks passed for 131 Reader display/document/Worker cases and a separate 43-case real-browser group. They covered a late floor address changing 1→2→1, a retained dropdown choice, an author-script notification and address recovery after a script error. These checks do not establish full installed-host acceptance or broad card gameplay.
+
+The imported file, shared-library version and active preset copy have separate exports. Applying a preset and enabling sampling are independent. The panel shows the selected branch’s latest story request and prepared parameters. Source regexes can change saved prose and numerical extraction. Controlled responses for five presets covered consecutive turns, regeneration, switching and export. See the [community preset guide](COMMUNITY-PRESETS.md).
+
+With side chat set to read-only, players can inspect prepared preset settings and recorded usage for the previous story request. Preparation alone does not prove that the provider received it. If a saved reply's author page fails to start, the live error dialog can offer a manual reload, which runs that page's scripts again. A controlled SDK flow reduced calls from four to three when status and action suggestions were submitted separately; submitting them together still took two calls.
+
+Background-note registration waits for numerical updates in the same session. New input no longer triggers another paid attempt for an identical failed note batch, and background records no longer interrupt a Reader save of message variables. If the message or values have changed, reload the panel before editing. When the app confirms the story request was never sent, the original text remains copyable in Chat or Tavern. Reloading and opening or closing timeout details preserved it; a manual retry sent one story request without changing timeout limits. DeepSeek Messages records usage only for settled responses containing both input and output counts. Missing counts and interrupted streams remain unknown, with no retry-policy change.
+
+## 12 月 24–26 日：桌面与 Web 实卡测试
+
+### 12 月 25–26 日九张原卡
+
+Windows x64 桌面端以五份预设配合九张原卡，每张完成三轮对话、重生成和双向切换。一张卡的第一轮使用 GLM，其余使用 DeepSeek Flash；随后在隔离 Web 环境用 DeepSeek Flash 完成两轮复测。最近一轮核对了 36 份选定正文和 54 次作者页面或状态栏显示，并用鼠标完成重型前端卡的建角。
+
+渠道拒绝后，测试者从界面改选已配置的 OpenAI Chat 渠道。刷新后仍可手动切入已准备世界线，切换不自动重发。一次仅返回推理的响应可从玩家消息旁恢复；一次变量维护失败后，保留旧分支并在新分支继续。模型可能漏写作者要求的状态块，重生成会提供另一个版本，但不保证补齐。
+
+**Nine original cards, December 25–26.** On Windows x64 Desktop, five presets were paired with nine original cards. Each completed three turns, a regeneration and switches in both directions. One opening turn used GLM; other turns and two further rounds of isolated Web tests used DeepSeek Flash. The latest Web round checked 36 selected replies and 54 author interface or status views, including mouse-driven character creation on a complex page.
+
+After a provider rejection, testers selected a configured OpenAI Chat channel. The prepared branch remained available after reload, and switching did not resend the input. A reasoning-only response could be recovered from the player message. After a numerical maintenance failure, the previous branch remained available while play continued on a new one. Regeneration offers another answer when a model omits a required status block, but does not guarantee the block will be present.
+
+### 12 月 24 日七张原卡
+
+Chromium 中每张卡完成三轮 DeepSeek Flash 真实对话，并核对作者页面、重生成、前后切换、刷新和相应状态栏。六张卡在当时最新开发候选完成对话；一张重型建角卡先在前一候选完成鼠标建角和对话，升级后再次检查头像、人物页、世界书及两个分支。另一张卡首次重生成返回无效状态 JSON，面板显示示例值；保留该分支并再次重生成后，状态与消息一致。面板可见不等于数据正确。
+
+**Seven original cards, December 24.** In Chromium, each card completed three live DeepSeek Flash turns. We checked author pages, regeneration, switching in both directions, reload and the relevant status panel. Six cards ran on the latest development candidate. A complex creation form was tested by mouse on the preceding candidate, then checked again after upgrade. Another card returned invalid state JSON on its first regeneration and showed sample values. We retained that branch, regenerated again and confirmed that the values matched the saved message.
+
+## 会话迁移与历史数值回放
+
+当前开发源码只对能够识别并完整校验的旧格式开放只读检查。玩家取消时不创建新代；确认只对检查时的档案 revision 有效，来源变化后必须重新检查。成功迁移在同一会话目录创建新的 v4 文件并保留旧文件；旧文件是迁移时的原件，不含新代后续进度，也不是自动回滚。未知、损坏或语义不受支持的档案不会自动取得写入权限。迁移由程序处理，不调用模型，也不承诺所有历史档案都可迁入。
+
+开发线保留一份 `mvu-196` 用于回放 RC1 和 RC2 的历史数值更新；旧事件继续按当时的规则解释。新的计算使用 MVU `0.201.0`。
+
+**Opening an older save.** The development build offers read-only inspection for recognized and fully validated older formats. Canceling creates no new generation. Confirmation applies only to the inspected file revision; if the source changes, it must be checked again. A successful migration writes a new v4 file in the same session directory and keeps the original. That original does not contain later progress and is not an automatic rollback. Unknown, damaged or unsupported archives do not gain write access. Migration is local and uses no model request, but not every old archive is promised to migrate.
+
+One copy of `mvu-196` remains to replay the numerical updates saved by RC1 and RC2. Old events keep their original interpretation. New calculations use MVU `0.201.0`.
+
+## 兼容修复与依赖边界
+
+以下改动已进入开发源码，公开安装包 `0.3.0-rc.2` 尚未包含。
+
+- [#26 导入角色卡](https://github.com/a86582751/dsh-nexttavern/issues/26)。面板能识别宿主返回的文件回执。若提示上传已失效且导入未开始，请重新选择文件。若结果尚未确认，请先查看原任务，避免重复提交。
+- [#27 正文排版](https://github.com/a86582751/dsh-nexttavern/issues/27)。普通旁白和强制换行的对话改为左对齐。作者自有页面和编辑器沿用各自样式。
+- [SachaHu 的 PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29)。开发线吸收了作者脚本通知和决策卡首次点击显示选项两项改动。感谢贡献。完整变更见[更新日志](CHANGELOG.md#2026-12-24)。
+
+**In development, outside the public RC2 package.** For [#26](https://github.com/a86582751/dsh-nexttavern/issues/26), select the file again if the panel confirms that the upload expired before import began. If the outcome is unknown, check the original task first. For [#27](https://github.com/a86582751/dsh-nexttavern/issues/27), standard narration and dialogue now use left alignment. Custom author pages and the editor keep their styles. We adapted the script notifications and first-click decision options from [PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29).
+
+公开 RC2 使用 pi-ai `0.85.1` 和 Firecrawl AnyDoc `0.2.4`。开发线更新依赖不改变发行包内容；各版本来源、许可证和修改记录见[第三方声明](NOTICE.md)。RC2 安装步骤见[项目首页](README.md)，不要用未发行开发源码的说明替代正式发行合同。
+
+## 桌面稳定性开发（2026-12-10）
+
+本节记录未发布的开发候选。当前公开安装说明仍对应 v0.3.0-rc.2。
+
+| 场景 | 实测范围 |
+| --- | --- |
+| 作者开场与再次阅读 | 历次候选积累九张原卡各三轮真实剧情。对选定原卡核对了作者开场导航、完整正文和适用的状态栏。后续候选复用存档核对九张卡的冷打开、切换和侧边聊天绑定。 |
+| 共享玩家消息保存 | 固定测试环境中，15 和 47 个关联成员的两次保存分别在约 14.8 秒和 6.5 秒释放编辑器。全组同步分别约 61.0 秒和 43.6 秒。正常重启后同一次保存可重试，原回执与数值版本保留，未重复写入编辑或调用模型。另验证了最终响应中断时的提示。 |
+| 导入与长期存档 | 同一隔离环境的导入对照覆盖管理面板上传和资源库载入。候选两路均到首轮正文，RC2 样本分别停在上传后的导入拒绝和资源库导入后缺少自动开场交接。大历史测试记录了按需读取和有限时段内存表现。 |
+| 协议与归档 | 在线对照覆盖保存配置中的 Gemini、OpenAI Responses 和 Claude 路线，核对角色、可表达位置和工具次序。另验证本地注入失败后，能带着原工具结果向真实渠道重试。归档后永久删除用一组真实会话验证，另一个会话仍能读取共用的库卡和预设。 |
+
+共享保存的编辑器释放和全组同步是两个可观察的时刻。以上是指定路线和数据的候选结果，其他卡片、渠道组合与更长运行时段仍按实际覆盖判断。
+
+**English summary.** Unreleased work improves the path from authored openings to Story, separates the current worldline's saved state from all-member completion, scopes cold reads to the active material, and preserves reusable cards and presets when deleting an archived conversation. Fixed-profile checks covered nine existing card histories, two shared-save groups, and selected online provider routes. Public installation remains on v0.3.0-rc.2.
 
 ## 让人物、页面和玩法一起进入故事
 

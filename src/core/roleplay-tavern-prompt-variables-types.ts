@@ -160,6 +160,7 @@ export interface TavernPromptInitialRenderOutputV1 {
   readonly renderRef:TavernPromptVariableRefV1
 }
 export interface TavernPromptVariableProducerV1 {
+  readonly ownsSource?:(value:TavernLoreSourceDataV1)=>boolean
   assertCurrent():void
   readonly signal?:AbortSignal
   /** Current preparation scratch after render, before returned JSON is merged. */

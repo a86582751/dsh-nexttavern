@@ -8,6 +8,7 @@ import type {AuthorWorldbookCatalogCaptureV1,AuthorWorldbookCaptureV1,AuthorWorl
   AuthorWorldbookBindingOwnerV1,AuthorWorldbookBindingSelectionV1,AuthorWorldbookHelperCaptureV1,
   AuthorWorldbookReadResultV1}
   from './roleplay-author-worldbook-types.js'
+import type {MvuJsonObject} from './tavern-mvu-initvar.js'
 import type {WorldbookEntryInputV1,WorldbookEntryWireV1} from './tavern-named-worldbook-data.js'
 import {nativeNamedWorldbookEntryToWireV1} from './tavern-named-worldbook-data.js'
 import type {NativeNamedWorldbookEntryDataV1} from './tavern-named-worldbook-data.js'
@@ -65,6 +66,14 @@ export interface AuthorNamedWorldbookDataV3 {
   readonly dataSha256:string
 }
 export type AuthorNamedWorldbookData=AuthorNamedWorldbookDataV3
+/** Only the Core read owner needs the full metadata and import history.
+ * The SDK resolves a binding by the same captured name and book id. */
+interface WorldbookNameCatalog {
+  readonly books:readonly {readonly name:string;readonly address:{readonly bookId:string}}[]
+}
+export type AuthorNamedWorldbookViewV3=Omit<AuthorNamedWorldbookDataV3,'catalog'>&{
+  readonly catalog:WorldbookNameCatalog
+}
 export interface AuthorWorldbookReadTargetV1 {
   readonly bookId:string
   readonly contentRef:AuthorWorldbookRefV1
@@ -113,9 +122,10 @@ export type AuthorWorldbookManagementV1=
   |{readonly kind:'bind-books';
     readonly target:Pick<AuthorWorldbookBindingCaptureV1,'owner'|'head'>;
     readonly selection:AuthorWorldbookBindingCaptureV1['selection']}
-const catalogNames=new WeakMap<AuthorWorldbookCatalogCaptureV1,{
+const catalogNames=new WeakMap<WorldbookNameCatalog,{
+  sdk?:WorldbookNameCatalog
   readonly index:ReadonlyMap<string,string>;readonly names:readonly string[]}>()
-function namesForCatalog(catalog:AuthorWorldbookCatalogCaptureV1) {
+function namesForCatalog(catalog:WorldbookNameCatalog) {
   let named=catalogNames.get(catalog)
   if(!named) {
     named={index:new Map(catalog.books.map(book=>[book.address.bookId,book.name])),
@@ -124,6 +134,32 @@ function namesForCatalog(catalog:AuthorWorldbookCatalogCaptureV1) {
   }
   return named
 }
+/** Only project at the negotiated HTTP boundary. Core retains the full
+ * capture for this read scope. The legacy getter needs membership order,
+ * original keys and raw options that the modern entry DTO normalizes. */
+export function sdkWorldbookRead({name,address,content,metadata,entries,membership}:AuthorWorldbookHelperCaptureV1) {
+  const members=membership.members.map(({uid,displayIndex,rawEntry})=>{
+    const {keys,secondary_keys,extensions}=rawEntry
+    const {probability,delay_until_recursion}=(extensions??{}) as MvuJsonObject
+    return {uid,displayIndex,rawEntry:{keys,secondary_keys,extensions:{probability,delay_until_recursion}}}
+  })
+  return {name,address,content,metadata,entries,membership:{members}}
+}
+export type SdkWorldbookRead=ReturnType<typeof sdkWorldbookRead>|AuthorWorldbookHelperCaptureV1
+
+/** Project after binding the full author basis. An explicit read supplies
+ * the requested book. Ready Helper captures already include their entries.
+ * The data digest still names the full cut used by Core for mutations. */
+export function sdkWorldbookSnapshot<T extends {readonly worldbook?:AuthorNamedWorldbookViewV3}>(snapshot:T)
+  :Omit<T,'worldbook'>&{readonly worldbook?:AuthorNamedWorldbookViewV3} {
+  const {worldbook}=snapshot
+  if(!worldbook)return snapshot
+  const names=namesForCatalog(worldbook.catalog)
+  const catalog=names.sdk??={books:worldbook.catalog.books.map(({name,address})=>({name,address:{bookId:address.bookId}}))}
+  const books=worldbook.books.filter(book=>'entries' in book)
+  return {...snapshot,worldbook:{...worldbook,catalog,books}}
+}
+
 export function authorNamedCharacterWorldbookNamesV1(binding:AuthorWorldbookBindingCaptureV1,
   catalog:AuthorWorldbookCatalogCaptureV1):AuthorNamedCharacterWorldbookBindingReadV1['names'] {
   const selection=binding.selection

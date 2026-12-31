@@ -20,6 +20,8 @@ export interface SummaryOptions<S extends SummarySession> {
   timeoutMs: number
   signal?: AbortSignal
   taskStage?: string
+  retryCompaction?: true|string
+  retryBackground?: string
   appendDelta?: boolean
   background?: boolean
   sourceSeqs?: readonly number[]
@@ -27,6 +29,7 @@ export interface SummaryOptions<S extends SummarySession> {
 export interface NativeSummaryTask<S extends SummarySession> {
   session: S
   system: string
+  renderSystem?: (frozen: string) => string
   user: string
   kind: 'memory'
   format: 'json' | 'text'
@@ -35,7 +38,10 @@ export interface NativeSummaryTask<S extends SummarySession> {
   signal?: AbortSignal
   validate: (value: unknown) => unknown
   taskStage?: string
+  retryCompaction?: true|string
+  retryBackground?: string
   background: boolean
+  sourceSeqs?: readonly number[]
   onResult: (job: { id?: string; actualRoute?: unknown }) => void
 }
 export interface SummaryContext<S extends SummarySession> {
@@ -105,12 +111,32 @@ const AGREEMENT_ELEMENTS_SYSTEM =
   '\nsummary 保留约定全意，status 保留 established/uncertain；提议未获确认时不得写成已确立。' +
   '\n后来更正须作为新 delta 指向新的原文，不改写旧约定。不是约定的事实不含 agreement；没有约定时不为填字段生成记录。'
 
+// The template is already part of the durable task id. Render its placeholders
+// for delivery only, so attaching to an old paid batch still locates that batch.
+function notesRenderer(template: string) {
+  return (frozen: string) => {
+    // A preset can prepend text. Leave it and already rendered inputs intact.
+    if (!frozen.endsWith(template)) return frozen
+    // A changing seq here would also invalidate the cache for all prior notes
+    // following this example. The actual identifiers live in each source header.
+    return frozen.slice(0, -template.length) + template.replaceAll('原文seq', '7')
+      .replaceAll('established或uncertain', 'established')
+      .replaceAll('low或medium或high', 'low') +
+      '\n示例中的 7 只作示范。每项 evidenceSeq 必须取自对应原文标头的整数 seq。status 选 established 或 uncertain，severity 选 low、medium 或 high。' +
+      '\n输出严格 JSON，键名必须用英文双引号。字符串内的双引号写成 \\"，换行写成 \\n。'
+  }
+}
 
 export function validateDetailedSummary(summary: unknown, sourceText: unknown, lockedFacts: readonly unknown[]): void {
   const text = String(summary ?? '').trim()
+  const sections = new Set<number>()
+  for (const match of text.matchAll(/^[^\S\r\n]*(?:#{1,6}[^\S\r\n]*)?(?:\*\*)?([1-8一二三四五六七八])[.、．]/gm)) {
+    const label = match[1]!
+    sections.add(Number(label) || '一二三四五六七八'.indexOf(label) + 1)
+    if (sections.size === 8) break
+  }
   for (let section = 1; section <= 8; section += 1) {
-    const heading = new RegExp(`(?:^|\\n)\\s*(?:#{1,6}\\s*)?(?:\\*\\*)?${section}[.、．]\\s*`, 'm')
-    if (!heading.test(text)) throw new Error(`记忆摘要缺少第 ${section} 段，未提交不完整结果`)
+    if (!sections.has(section)) throw new Error(`记忆摘要缺少第 ${section} 段，未提交不完整结果`)
   }
   for (const raw of lockedFacts) {
     const fact = typeof raw === 'string' ? raw : String(object(raw) ? raw.text ?? '' : '')
@@ -128,39 +154,44 @@ export function validateDetailedSummary(summary: unknown, sourceText: unknown, l
 
 
 async function summarize<S extends SummarySession>(ctx: SummaryContext<S>, {
-  session, system, user, maxTokens, timeoutMs, signal, validate, taskStage, background = false, appendDelta = false, sourceSeqs,
+  session, system, user, maxTokens, timeoutMs, signal, validate, taskStage, retryCompaction, retryBackground,
+  background = false, appendDelta = false, sourceSeqs,
 }: SummaryRequest<S>): Promise<SummaryResult> {
   // Resolve on each request: the roleplay service may mount later or reload.
   const engine = ctx.get('roleplay')
   if (!engine?.nativeTask) throw new Error('原生酒馆任务服务尚未就绪')
   const factsOnly = background && appendDelta
-  const assertCombined: (value: unknown) => asserts value is BackgroundFacts = value => {
-    if (!object(value) || (!factsOnly && typeof value.text !== 'string') || !Array.isArray(value.deltas) || !Array.isArray(value.conflicts)) throw new Error('后台记忆需要正史增量和冲突数组；完整整理还需笔记文本')
-    for (const item of value.deltas) {
+  const validateCombined = (value: unknown): BackgroundSummary => {
+    const invalid = '后台记忆需要正史增量和冲突数组；完整整理还需笔记文本'
+    if (!object(value) || (!factsOnly && typeof value.text !== 'string') || !Array.isArray(value.deltas)) throw new Error(invalid)
+    // Omitted means no new conflict. Existing pending confirmations belong
+    // to the writer. An explicitly invalid list still fails the whole batch.
+    const {deltas, conflicts = []} = value
+    if (!Array.isArray(conflicts)) throw new Error(invalid)
+    for (const item of deltas) {
       if (!object(item) || typeof item.summary !== 'string' || !item.summary.trim() || (item.status !== 'established' && item.status !== 'uncertain') || !Number.isSafeInteger(item.evidenceSeq)) throw new Error('正史增量格式无效')
       if (item.agreement !== undefined) assertMemoryAgreement(item.agreement)
     }
-    for (const item of value.conflicts) {
+    for (const item of conflicts) {
       if (!object(item) || typeof item.claim !== 'string' || typeof item.canon !== 'string' || (item.severity !== 'low' && item.severity !== 'medium' && item.severity !== 'high') || !Number.isSafeInteger(item.evidenceSeq)) throw new Error('连续性记录格式无效')
     }
     const allowed = new Set(sourceSeqs ?? [])
-    for (const items of [value.deltas, value.conflicts]) {
+    for (const items of [deltas, conflicts]) {
       for (const item of items) if (!allowed.has(item.evidenceSeq)) throw new Error('后台记忆引用了本批次以外的来源')
     }
-  }
-  const validateCombined = (value: unknown): BackgroundSummary => {
-    assertCombined(value)
     // One fact record feeds both recall and Notes. Native task validation
     // normalizes that model result once, before the existing atomic writer.
-    const text = validate(factsOnly ? value.deltas.toSorted((a, b) => a.evidenceSeq - b.evidenceSeq)
+    const text = validate(factsOnly ? deltas.toSorted((a, b) => a.evidenceSeq - b.evidenceSeq)
       .map(item => `- ${item.status === 'uncertain' ? '[待确认] ' : ''}${item.summary} (seq:${item.evidenceSeq})`).join('\n') : value.text)
-    return factsOnly ? { ...value, text } : value as BackgroundSummary
+    return { ...value, deltas, conflicts, text }
   }
   let actualRoute: Record<string, unknown> | undefined
   let taskId: string | undefined
   const result = await engine.nativeTask({
     session, system, user, kind: 'memory', format: background ? 'json' : 'text', maxTokens, timeoutMs, signal,
-    validate: background ? validateCombined : validate, taskStage, background,
+    validate: background ? validateCombined : validate, taskStage, background, retryCompaction,
+    ...(background ? {sourceSeqs, renderSystem:notesRenderer(system)} : {}),
+    ...(retryBackground ? {retryBackground} : {}),
     onResult: job => {
       taskId = job.id
       const route = job.actualRoute as Record<string, unknown> | undefined
@@ -180,7 +211,10 @@ export function createMemorySummarizer<S extends SummarySession>(
   ctx: SummaryContext<S>,
   { agreementElements }: { agreementElements?: 1 } = {},
 ) {
-  async function summarizeDetailed({ session, previousSummary, sourceText, lockedText, maxTokens, timeoutMs, signal, taskStage='notes', appendDelta=false, background=false, sourceSeqs }: SummaryOptions<S>): Promise<SummaryResult> {
+  async function summarizeDetailed({
+    session, previousSummary, sourceText, lockedText, maxTokens, timeoutMs, signal, taskStage='notes',
+    retryCompaction, retryBackground, appendDelta=false, background=false, sourceSeqs,
+  }: SummaryOptions<S>): Promise<SummaryResult> {
     let system = appendDelta ? APPEND_SUMMARY_SYSTEM : SUMMARY_SYSTEM
     if (background) {
       system = appendDelta ? APPEND_FACTS_SYSTEM : system +
@@ -205,6 +239,8 @@ export function createMemorySummarizer<S extends SummarySession>(
       timeoutMs,
       signal,
       taskStage,
+      retryCompaction,
+      retryBackground,
       background,
       appendDelta,
       sourceSeqs,

@@ -172,6 +172,7 @@ export interface TavernLorePreparationOwnerV1 {
   assertCurrent():void
 }
 export interface TavernLoreFrozenSnapshotV1 {
+  readonly mvuAnalysis?:{readonly schemaVersion:1;readonly channel:'narrative'|'update';readonly excludedEntryIds:readonly string[]}
   /** Absent on older captures, which retain their original full selection. */
   readonly standaloneExclusions?:{readonly schemaVersion:1;
     readonly encoding:'owned-lore-standalone-exclusions-v1';readonly entryIds:readonly string[]}

@@ -19,8 +19,9 @@ export interface DiagnosisDependencies {
   simpleTool(name: string, description: string, parameters: unknown, execute: (args: Record<string, never>, execution: {agent: HostAgent}) => Promise<unknown>): unknown
   sessionOf(execution: {agent: HostAgent}): Promise<HostSession>
   modelPolicy: TaskHost['modelPolicy']
-  tavernTasks: Pick<TaskHost['tavernTasks'], 'activity'> & {list(session: HostSession): DiagnosisJob[]}
-  telemetry: {calls(): DiagnosisCall[]}
+  tavernTasks: Pick<TaskHost['tavernTasks'], 'activity'> & {jobRows(session: HostSession): readonly DiagnosisJob[]}
+  telemetry: {calls(scope:string): DiagnosisCall[]}
+  storyDiagnosis(session:HostSession,beforeSeq?:number,calls?:readonly DiagnosisCall[]):Record<string,unknown>
   preparationRecordKey(id: string): string
   characterCluster: TaskHost['characterCluster']
   characterRoster: TaskHost['characterRoster']

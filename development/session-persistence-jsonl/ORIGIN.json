@@ -75,10 +75,41 @@
   ],
   "changes": [
     "Shared edit vocabulary/catalog in both main and verification worker",
+    "Start the verifier with the official profile resolution bootstrap so it sees the same host peers as the installed plugin",
     "Official SessionPersistence base class, errors and handle contracts retain their shared instances",
     "Strict emitted .js imports and ESM worker path; independent provider diagnostic name",
     "Reject malformed or unsupported required events and replay edit-containing batches before writing bytes; unchanged streaming batches avoid extra history reads",
     "Android materialization and current-generation publication use the managed native-system renameat2 no-clobber owner; desktop hardlinks and durable directory ordering retained."
   ],
-  "formalForkSynchronized": false
+  "formalForkSynchronized": false,
+  "hostUpgrade": {
+    "tag": "dsh-v0.4.0-rc.2",
+    "commit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
+    "upstreamPath": "packages/session/session-persistence-jsonl",
+    "files": [
+      {
+        "source": "src/deletion.ts",
+        "sha256": "001a7399ad0982ebb548fb4c51d85bc1f8587dd608fbe0ef41742a8108ee4d8e"
+      },
+      {
+        "source": "src/index.ts",
+        "sha256": "60745790cfe37344908b1582c322489187a76b492e7f7eb20e4367c47706f365"
+      },
+      {
+        "source": "src/lease.ts",
+        "sha256": "be55348c19e5794691f4ef9a1f1ce6414f96843d00b1f60b4b80b3e8857ddc38"
+      },
+      {
+        "source": "src/storage.ts",
+        "sha256": "67b010da09f79e671ab9694f0b34537e3386e512d86a054e00e24035710fdcb4"
+      },
+      {
+        "source": "src/win32.ts",
+        "sha256": "aeaaf3709d83b9bc7609ceefcd5a1b040989d5fb7b8542b35157b2f91b1d7c10"
+      }
+    ],
+    "changes": [
+      "Adopt parent prefix settlement, continuation writes, store identity, deletion reservations and lease cleanup. Consult the archive owner before native deletion. Keep explicit legacy migration, validated edit history and scoped archive purge."
+    ]
+  }
 }

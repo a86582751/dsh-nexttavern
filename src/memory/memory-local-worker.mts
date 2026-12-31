@@ -2,23 +2,25 @@
 import { createHash } from 'node:crypto'
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, statSync, rmSync, statfsSync } from 'node:fs'
 import { join, resolve, dirname } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createRequire } from 'node:module'
 import { freemem } from 'node:os'
 import { spawn } from 'node:child_process'
 import { LOCAL_MODELS, LOCAL_RUNTIME_VERSION, localTokenBudget, localInputPrefix, localTextRanges } from './memory-local-catalog.js'
+import { localRuntime, runtimeTemplates } from './memory-local-runtime.js'
 import type { LocalModel } from './memory-retrieval-types.js'
 
-const templates=dirname(fileURLToPath(new URL('../../memory/embedding-runtime/package.json',import.meta.url)))
-const runtimeLock=createHash('sha256').update(readFileSync(join(templates,'package-lock.json'),'utf8').replace(/\r\n/g,'\n')).digest('hex')
-const home = resolve(process.argv[2]!), models = join(home,'models'), runtime = join(home,'runtimes',runtimeLock.slice(0,16)), stateFile=join(home,'local-state.json')
+const home = resolve(process.argv[2]!), models = join(home,'models'), stateFile=join(home,'local-state.json')
+const installation = localRuntime(home, process.argv[4])
+const runtime = installation.root
+const requireRuntime = createRequire(join(runtime, 'package.json'))
 const encoderOnly=process.argv[3]==='encoder'
 mkdirSync(models,{recursive:true,mode:0o700});mkdirSync(runtime,{recursive:true,mode:0o700})
 type State = {schemaVersion?:2;artifactFingerprint?:string;id:string;status:string;downloadedBytes:number;totalBytes:number;error?:string}
 const artifactFingerprint=(m:LocalModel)=>createHash('sha256').update(JSON.stringify([m.repo,m.revision,m.files])).digest('hex')
 let states: State[] = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile,'utf8')) as State[] : []
-function runtimeReady(){try {const marker=JSON.parse(readFileSync(join(runtime,'installed.json'),'utf8')) as {schemaVersion:number;lockHash:string;version:string};return marker.schemaVersion===2&&marker.lockHash===runtimeLock&&marker.version===LOCAL_RUNTIME_VERSION&&['@huggingface/transformers','onnxruntime-node'].every(p=>existsSync(join(runtime,'node_modules',p,'package.json')))}catch{return false}}
+const installed = installation.ready()
 const runtimeUpdate='本地运行环境需要更新，请点击下载／安装；已校验的模型文件会复用'
-states=LOCAL_MODELS.map(m=>{const saved=states.find(s=>s.id===m.id),changed=!!saved?.artifactFingerprint&&saved.artifactFingerprint!==artifactFingerprint(m),update=saved?.status==='installed'&&!runtimeReady();return {schemaVersion:2,artifactFingerprint:saved?.artifactFingerprint,id:m.id,status:saved?.status==='installed'&&!changed&&!update?'installed':saved&&saved.status!=='not-installed'?'paused':'not-installed',downloadedBytes:changed?0:Math.min(saved?.downloadedBytes??0,m.files.reduce((n,f)=>n+f.bytes,0)),totalBytes:m.files.reduce((n,f)=>n+f.bytes,0),error:changed?'模型版本已变化，请下载／校验新版本':update?runtimeUpdate:undefined}})
+states=LOCAL_MODELS.map(m=>{const saved=states.find(s=>s.id===m.id),changed=!!saved?.artifactFingerprint&&saved.artifactFingerprint!==artifactFingerprint(m),update=saved?.status==='installed'&&!installed;return {schemaVersion:2,artifactFingerprint:saved?.artifactFingerprint,id:m.id,status:saved?.status==='installed'&&!changed&&!update?'installed':saved&&saved.status!=='not-installed'?'paused':'not-installed',downloadedBytes:changed?0:Math.min(saved?.downloadedBytes??0,m.files.reduce((n,f)=>n+f.bytes,0)),totalBytes:m.files.reduce((n,f)=>n+f.bytes,0),error:changed?'模型版本已变化，请下载／校验新版本':update?runtimeUpdate:undefined}})
 let download: {id:string;controller:AbortController}|null=null
 type Tensor = {tolist():number[][]}
 type Extractor = ((texts:string[],options:Record<string,unknown>)=>Promise<Tensor>) & {dispose():Promise<void>}
@@ -38,15 +40,16 @@ function state(id:string){
 }
 async function fileHash(path:string){const hash=createHash('sha256');for await(const bytes of createReadStream(path))hash.update(bytes as Buffer);return hash.digest('hex')}
 async function dependencies(signal:AbortSignal){
-  if(runtimeReady())return
-  for(const name of ['package.json','package-lock.json'])writeFileSync(join(runtime,name),readFileSync(join(templates,name)))
+  if(installation.ready())return
+  if(installation.identity.version!==LOCAL_RUNTIME_VERSION)throw Error('旧运行环境已移除，请重启后安装当前版本')
+  for(const name of ['package.json','package-lock.json'])writeFileSync(join(runtime,name),readFileSync(join(runtimeTemplates,name)))
   await new Promise<void>((resolve,reject)=>{
     // npm executable is fixed, never constructed from model IDs or arbitrary commands.
     const npm=process.platform==='win32'?'npm.cmd':'npm'
     const child=spawn(npm,['ci','--omit=dev','--no-audit','--no-fund'],{cwd:runtime,stdio:'ignore',shell:process.platform==='win32',signal,windowsHide:true,env:{...process.env,ONNXRUNTIME_NODE_INSTALL:'skip'}})
     child.on('error',reject);child.on('exit',code=>code===0?resolve():reject(Error('本地推理依赖安装失败')))
   })
-  writeFileSync(join(runtime,'installed.json'),JSON.stringify({schemaVersion:2,lockHash:runtimeLock,version:LOCAL_RUNTIME_VERSION}),{mode:0o600})
+  writeFileSync(installation.marker,JSON.stringify(installation.identity),{mode:0o600})
 }
 async function install(item:LocalModel,controller:AbortController){
   const s=state(item.id);s.status='downloading';s.error=undefined;publish()
@@ -79,14 +82,21 @@ async function install(item:LocalModel,controller:AbortController){
   finally{download=null}
 }
 async function unload(){if(extractor)await extractor.dispose();extractor=null;loaded='';tokenizer=null;tokenizerLoaded=''}
+function transformers() {
+  const imported = requireRuntime('@huggingface/transformers') as Transformers
+  imported.env.allowRemoteModels = false
+  imported.env.allowLocalModels = true
+  imported.env.backends.onnx.wasm.numThreads = 2
+  return imported
+}
 async function loadTokenizer(item:LocalModel){
-  if(!runtimeReady())throw Error(runtimeUpdate)
-  if(state(item.id).status!=='installed')throw Error('请先手动下载并安装模型')
   if(tokenizerLoaded===item.id&&tokenizer)return tokenizer
-  if(state(item.id).artifactFingerprint!==artifactFingerprint(item))for(const file of item.files){const target=join(models,item.id,file.name);if(!existsSync(target)||statSync(target).size!==file.bytes||await fileHash(target)!==file.sha256)throw Error('模型文件版本不匹配，请重新下载／校验')}
-  const imported=await import(pathToFileURL(join(runtime,'node_modules/@huggingface/transformers/src/transformers.js')).href) as Transformers
-  imported.env.allowRemoteModels=false;imported.env.allowLocalModels=true;imported.env.backends.onnx.wasm.numThreads=2
-  tokenizer=await imported.AutoTokenizer.from_pretrained(join(models,item.id));tokenizerLoaded=item.id
+  if(!installation.ready())throw Error(runtimeUpdate)
+  const saved=state(item.id)
+  if(saved.status!=='installed')throw Error('请先手动下载并安装模型')
+  // Legacy caches lack an artifact identity. Verify them before using the pinned revision.
+  if(saved.artifactFingerprint!==artifactFingerprint(item))for(const file of item.files){const target=join(models,item.id,file.name);if(!existsSync(target)||statSync(target).size!==file.bytes||await fileHash(target)!==file.sha256)throw Error('模型文件版本不匹配，请重新下载／校验')}
+  tokenizer=await transformers().AutoTokenizer.from_pretrained(join(models,item.id));tokenizerLoaded=item.id
   if(typeof tokenizer!=='function')throw Error('本地 tokenizer 不可用，拒绝静默截断')
   return tokenizer
 }
@@ -98,13 +108,13 @@ async function tokenCount(item:LocalModel,text:string){
 }
 // Older x64 CPUs can saturate U8S8 matmuls. Use ORT's exact U8U8 conversion for affected catalog models.
 const cpuOptions=(item:LocalModel)=>({intraOpNumThreads:2,interOpNumThreads:1,...(item.x64QuantPrecision?{extra:{session:{x64quantprecision:'1'}}}:{})})
-async function directOnnx(item:LocalModel,imported:Transformers):Promise<Extractor>{
+async function directOnnx(item:LocalModel):Promise<Extractor>{
   const root=join(models,item.id),tokenizer=await loadTokenizer(item)
-  const ort=await import(pathToFileURL(join(runtime,'node_modules/onnxruntime-node/dist/index.js')).href) as Ort
+  const ort=requireRuntime('onnxruntime-node') as Ort
   const filename=item.onnxFile??('onnx/'+(item.dtype==='fp32'?'model.onnx':'model_quantized.onnx'))
   if(!item.files.some(f=>f.name===filename))throw Error('本地模型入口未登记')
   const session=await ort.InferenceSession.create(join(root,filename),{executionProviders:['cpu'],...cpuOptions(item)})
-  const run=async(texts:string[],options:Record<string,unknown>)=>{
+  const run=async(texts:string[])=>{
     const tokens=await tokenizer(texts,{padding:true,truncation:false,add_special_tokens:true})
     const ids=tokens.input_ids,mask=tokens.attention_mask
     if(!ids||!mask||ids.dims.length!==2)throw Error('本地模型分词输出无效')
@@ -125,26 +135,30 @@ async function directOnnx(item:LocalModel,imported:Transformers):Promise<Extract
 }
 async function encode(item:LocalModel,texts:string[],purpose:string,requested?:number){
   const budget=localTokenBudget(item.id,requested)
+  if(loaded&&loaded!==item.id)await unload()
   const input=texts.map(text=>localInputPrefix(item,purpose)+text)
   for(const text of input)if(await tokenCount(item,text)>budget)throw Error(`本地编码输入超过 ${budget} tokens（包含任务前缀与特殊 token），未截断；请缩短查询或重建索引`)
-  if(!runtimeReady())throw Error(runtimeUpdate)
-  if(state(item.id).status!=='installed')throw Error('请先手动下载并安装模型')
   if(loaded!==item.id){
-    await unload()
-    // Legacy cache entries have no artifact identity. Verify bytes before naming them as the pinned revision.
-    if(state(item.id).artifactFingerprint!==artifactFingerprint(item))for(const file of item.files){const target=join(models,item.id,file.name);if(!existsSync(target)||statSync(target).size!==file.bytes||await fileHash(target)!==file.sha256)throw Error('模型文件版本不匹配，请重新下载／校验')}
     if(freemem()<item.estimatedMiB*1024**2)throw Error('可用内存不足，建议使用更小模型或在线 API')
-    const imported=await import(pathToFileURL(join(runtime,'node_modules/@huggingface/transformers/src/transformers.js')).href) as Transformers
-    imported.env.allowRemoteModels=false;imported.env.allowLocalModels=true;imported.env.backends.onnx.wasm.numThreads=2
-    extractor=item.runtime==='onnx'?await directOnnx(item,imported):await imported.pipeline('feature-extraction',join(models,item.id),{dtype:item.dtype??'q8',device:'cpu',session_options:cpuOptions(item)});loaded=item.id
+    extractor=item.runtime==='onnx'?await directOnnx(item):await transformers().pipeline('feature-extraction',join(models,item.id),{
+      dtype:item.dtype??'q8',device:'cpu',session_options:cpuOptions(item),
+    })
+    loaded=item.id
   }
-  const result=await extractor!(input,{pooling:item.pooling,normalize:true,truncation:false,add_special_tokens:true,padding:true})
+  const result=await extractor!(input,{pooling:item.pooling,normalize:true})
   return result.tolist()
+}
+// Only the caller owns a failed request. Waiting for the encoder to become
+// idle must still allow dispose, deletion and switching to a different model.
+function queueEmbedding<T>(work:()=>Promise<T>) {
+  const result=embedding.then(work)
+  embedding=result.catch(()=>{})
+  return result
 }
 async function dispatch(message:{action:string;modelId?:string;texts?:string[];purpose?:string;localMaxTokens?:number;chunkChars?:number}){
   if(encoderOnly&&!['encode','split','unload'].includes(message.action))throw Error('编码进程不处理模型管理操作')
   if(message.action==='catalog')return states
-  if(message.action==='unload'){await embedding;await unload();return true}
+  if(message.action==='unload')return queueEmbedding(async()=>{await unload();return true})
   const item=model(message.modelId)
   if(message.action==='download-model'){if(download){if(download.id===item.id)return states;throw Error('另一个模型正在下载')}
     download={id:item.id,controller:new AbortController()};void install(item,download.controller);return states}
@@ -154,8 +168,13 @@ async function dispatch(message:{action:string;modelId?:string;texts?:string[];p
     const target=resolve(models,item.id);if(!target.startsWith(resolve(models)+ (process.platform==='win32'?'\\':'/')))throw Error('非法模型路径')
     rmSync(target,{recursive:true,force:true});Object.assign(state(item.id),{status:'not-installed',downloadedBytes:0,error:undefined});publish();return states
   }
-  if(message.action==='split'){const run=embedding.catch(()=>{}).then(async()=>{const budget=localTokenBudget(item.id,message.localMaxTokens),result=[];for(const text of message.texts??[])result.push(await localTextRanges(text,message.chunkChars??480,budget,value=>tokenCount(item,localInputPrefix(item,'index')+value)));return result});embedding=run;return run}
-  if(message.action==='encode'){const run=embedding.catch(()=>{}).then(()=>encode(item,message.texts!,message.purpose!,message.localMaxTokens));embedding=run;return run}
+  if(message.action==='split')return queueEmbedding(async()=>{
+    const budget=localTokenBudget(item.id,message.localMaxTokens),result=[]
+    const count=(value:string)=>tokenCount(item,localInputPrefix(item,'index')+value)
+    for(const text of message.texts??[])result.push(await localTextRanges(text,message.chunkChars??480,budget,count))
+    return result
+  })
+  if(message.action==='encode')return queueEmbedding(()=>encode(item,message.texts!,message.purpose!,message.localMaxTokens))
   throw Error('未知本地模型操作')
 }
 process.on('message',(raw:unknown)=>{const message=raw as {id:number;action:string};void dispatch(message).then(result=>process.send?.({id:message.id,result}),error=>process.send?.({id:message.id,error:String(error.message).slice(0,200)}))})

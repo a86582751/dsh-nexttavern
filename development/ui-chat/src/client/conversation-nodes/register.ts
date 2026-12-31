@@ -1,12 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { registerAssistantConversationNode } from './assistant.ts'
 import { registerChatConversationView } from './chat-snapshot-builder.ts'
+import { registerMessageEdits } from './message-edits.ts'
 import { registerCommandConversationNode } from './command.ts'
 import { registerCompactionConversationNode } from './compaction.ts'
 import { registerUnknownConversationFallback } from './fallback.ts'
 import { registerInboxConversationNodes } from './inbox.ts'
+import { registerInheritedHistoryConversationNode } from './inherited-history.ts'
 import { registerMessageConversationNode } from './message.ts'
-import {registerMessageEdits} from './message-edits.ts'
 import { registerRequestPromptConversationNode } from './request-prompt.ts'
 import { registerRetryConversationNode } from './retry.ts'
 import { registerToolConversationNode } from './tool.ts'
@@ -23,18 +24,19 @@ import { processGroupDefinition } from './process-groups.ts'
 export function registerConversationNodes(ctx: Context): void {
   registerInboxConversationNodes(ctx)
   registerMessageConversationNode(ctx)
-  registerMessageEdits(ctx)
   registerRequestPromptConversationNode(ctx)
   registerAssistantConversationNode(ctx)
   registerTurnProcess(ctx)
   registerToolConversationNode(ctx)
   registerCommandConversationNode(ctx)
   registerCompactionConversationNode(ctx)
+  registerInheritedHistoryConversationNode(ctx)
   registerRetryConversationNode(ctx)
   registerTurnErrorConversationNode(ctx)
   registerTurnMaxTokensConversationNode(ctx)
   registerTurnTailConversationNode(ctx)
   registerUnknownConversationFallback(ctx)
   registerChatConversationView(ctx)
+  registerMessageEdits(ctx)
   ctx.uiConversation.groups.register(processGroupDefinition)
 }

@@ -288,12 +288,10 @@ export function createSessionBgmControls({React, player, jsonFetch, uploadFile}:
       setError('')
       try {
         const {response, raw} = await fetchRoleplayText(
-          `/api/roleplay/resources?sessionId=${encodeURIComponent(sessionId)}`)
+          `/api/roleplay/resources?sessionId=${encodeURIComponent(sessionId)}&kind=audio`)
         const value = JSON.parse(raw) as {ok?: boolean; error?: string; resources: SessionAudioResource[]}
         if (!response.ok || value.ok === false) throw new Error(value.error ?? '资源刷新失败')
-        if (ticket === request.current) {
-          setResources(value.resources.filter(resource => resource.type.startsWith('audio/')))
-        }
+        if (ticket === request.current) setResources(value.resources)
       } catch (failure) {
         if (ticket === request.current) setError('无法读取音乐资源：' + messageOf(failure))
       } finally {

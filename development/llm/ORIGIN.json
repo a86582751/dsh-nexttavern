@@ -84,5 +84,41 @@
     "Generated .js import paths and independent maintained package identity",
     "Private Native LlmRuntime and live request guards share official Host error constructors and agent-loop request marker identities"
   ],
-  "formalForkSynchronized": false
+  "formalForkSynchronized": false,
+  "hostUpgrade": {
+    "tag": "dsh-v0.4.0-rc.2",
+    "commit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
+    "upstreamPath": "packages/llm/llm",
+    "files": [
+      {
+        "source": "src/index.ts",
+        "sha256": "f5a8cb52808ab8ee2745510aa854fa00efbb5d2de3a5a406a8c14140eaad9d91"
+      },
+      {
+        "source": "src/adapter-failure.ts",
+        "sha256": "5d9aa772fbd6a0fcdefda25850ad983e177a5de02bb2900a62621f65fa0f16b9"
+      },
+      {
+        "source": "src/types.ts",
+        "sha256": "427cd7b19195966affd9e03ae5a46cca05e004b8a92bea097e16869de1d2fd96"
+      },
+      {
+        "source": "src/brand.ts",
+        "sha256": "8ab8745abe84386c3bc9ff7dc9ed398bf2c3b4b7baf03e1a16926cb941ed0f7b"
+      },
+      {
+        "source": "src/call-config.ts",
+        "sha256": "e66bfa0b2f5c2b9ff4e4f0716472387a42a220abcd5f16c0aba3d7ce72f06e80"
+      },
+      {
+        "source": "src/output-cap.ts",
+        "sha256": "6ea03d7ece3048e24a0944aabde479d1397875e630b3b429093168af17081aed"
+      }
+    ],
+    "changes": [
+      "Use the host model-catalog lookup, pre-dispatch ConfigureCall, LLM map declarations, trace IDs and output cap.",
+      "Share projected input sizing with the meter and keep the requested reserve for story checkpoint selection.",
+      "The density estimator now in src/output-cap.ts includes the earlier MIT token-meter estimate.ts adaptation. Original source at 477b4f420553e8a52c2fbccc464d7561b239c443, packages/llm/token-meter/src/estimate.ts, SHA256 30ecc576a77aa3a65fb8173c551e13d7651ddba2d7bbd907845a003f17ee189d."
+    ]
+  }
 }

@@ -172,11 +172,12 @@ function nativeMaterialTransformData(value, draft) {
         return fail();
     const hasAnchors = Object.hasOwn(value, 'anchoredInsertions');
     const version = Object.getOwnPropertyDescriptor(value, 'schemaVersion')?.value;
-    const hasProjection = Object.hasOwn(value, 'messageProjection'), hasStory = Object.hasOwn(value, 'story'), hasFinalText = Object.hasOwn(value, 'finalTextProjection');
+    const hasProjection = Object.hasOwn(value, 'messageProjection'), hasStory = Object.hasOwn(value, 'story'), hasRequestTool = Object.hasOwn(value, 'requestTool'), hasFinalText = Object.hasOwn(value, 'finalTextProjection');
     const row = object(value, [...draft ? [] : ['kind', 'snapshot', 'plan', 'captureSha256'], 'schemaVersion', 'encoding',
         'expectedAssemblySha256', 'expectedSelectedBaseSha256', 'requiredSections', 'sections', 'insertions',
         ...hasAnchors ? ['anchoredInsertions'] : [], ...version === 2 ? ['messageTextProjections'] : [],
-        ...hasProjection ? ['messageProjection'] : [], ...hasStory ? ['story'] : [], ...hasFinalText ? ['finalTextProjection'] : []]);
+        ...hasProjection ? ['messageProjection'] : [], ...hasRequestTool ? ['requestTool'] : [],
+        ...hasStory ? ['story'] : [], ...hasFinalText ? ['finalTextProjection'] : []]);
     if (!(version === 1 && row['encoding'] === 'native-request-material-owner-transform-v1'
         || version === 2 && row['encoding'] === 'native-request-material-owner-transform-v2'))
         return fail();
@@ -197,19 +198,22 @@ function nativeMaterialTransformData(value, draft) {
             replacementText, interpolate: false };
     });
     let renderedBytes = 0;
+    // A preset can place an entire world-info slot after a non-system message.
+    // Keep its role, order and text intact under the existing shared byte budget.
+    function insertionText(value) {
+        if (typeof value !== 'string' || !value.trim() || !value.isWellFormed())
+            return fail();
+        renderedBytes += Buffer.byteLength(value, 'utf8');
+        if (renderedBytes > NATIVE_REQUEST_OWNER_BOUNDS.renderedBytes)
+            return fail();
+        return value;
+    }
     const insertions = array(row['insertions'], NATIVE_REQUEST_OWNER_BOUNDS.insertions).map((item) => {
         const insertion = object(item, ['contributionRef', 'sourceSha256', 'renderedText', 'renderedSha256',
             'requestedRole', 'requestedDepth', 'stableOrder']), role = insertion['requestedRole'];
         if (role !== 'system' && role !== 'user' && role !== 'assistant')
             return fail();
-        const renderedText = text(insertion['renderedText'], NATIVE_REQUEST_OWNER_BOUNDS.textChars);
-        // SDK serializers may drop blank assistant text or replace lone UTF-16
-        // surrogates. Refuse before Native commits rather than changing author text.
-        if (!renderedText.trim() || !renderedText.isWellFormed())
-            return fail();
-        renderedBytes += Buffer.byteLength(renderedText, 'utf8');
-        if (renderedBytes > NATIVE_REQUEST_OWNER_BOUNDS.renderedBytes)
-            return fail();
+        const renderedText = insertionText(insertion['renderedText']);
         return { contributionRef: identity(insertion['contributionRef']), sourceSha256: sha(insertion['sourceSha256']),
             renderedText, renderedSha256: sha(insertion['renderedSha256']), requestedRole: role,
             requestedDepth: count(insertion['requestedDepth']), stableOrder: count(insertion['stableOrder'], Number.MAX_SAFE_INTEGER) };
@@ -220,24 +224,19 @@ function nativeMaterialTransformData(value, draft) {
             'requestedRole', 'stableOrder', 'anchor']), role = insertion['requestedRole'];
         if (role !== 'system' && role !== 'user' && role !== 'assistant')
             return fail();
-        const renderedText = text(insertion['renderedText'], NATIVE_REQUEST_OWNER_BOUNDS.textChars);
-        if (!renderedText.trim() || !renderedText.isWellFormed())
-            return fail();
-        renderedBytes += Buffer.byteLength(renderedText, 'utf8');
-        if (renderedBytes > NATIVE_REQUEST_OWNER_BOUNDS.renderedBytes)
-            return fail();
+        const renderedText = insertionText(insertion['renderedText']);
         const anchor = object(insertion['anchor'], ['schemaVersion', 'encoding', 'side', 'target']);
         if (anchor['schemaVersion'] !== 1 || anchor['encoding'] !== 'native-selected-message-anchor-v1'
             || anchor['side'] !== 'before' && anchor['side'] !== 'after')
             return fail();
         const target = object(anchor['target'], ['id', 'role', 'messageSha256']);
-        if (target['role'] !== 'user')
+        if (target['role'] !== 'user' && target['role'] !== 'assistant')
             return fail();
         return { contributionRef: identity(insertion['contributionRef']), sourceSha256: sha(insertion['sourceSha256']),
             renderedText, renderedSha256: sha(insertion['renderedSha256']), requestedRole: role,
             stableOrder: count(insertion['stableOrder'], Number.MAX_SAFE_INTEGER),
             anchor: { schemaVersion: 1, encoding: 'native-selected-message-anchor-v1', side: anchor['side'],
-                target: { id: identity(target['id']), role: 'user', messageSha256: sha(target['messageSha256']) } } };
+                target: { id: identity(target['id']), role: target['role'], messageSha256: sha(target['messageSha256']) } } };
     }) : undefined;
     if (insertions.length + (anchoredInsertions?.length ?? 0) > NATIVE_REQUEST_OWNER_BOUNDS.insertions)
         return fail();
@@ -270,6 +269,7 @@ function nativeMaterialTransformData(value, draft) {
         expectedAssemblySha256: sha(row['expectedAssemblySha256']), expectedSelectedBaseSha256: sha(row['expectedSelectedBaseSha256']),
         requiredSections, sections, insertions, ...anchoredInsertions ? { anchoredInsertions } : {},
         ...hasProjection ? { messageProjection: messageProjection(row['messageProjection']) } : {},
+        ...hasRequestTool ? { requestTool: identity(row['requestTool']) } : {},
         ...hasStory ? { story: storyPolicy(row['story']) } : {},
         ...hasFinalText ? { finalTextProjection: finalTextProjection(row['finalTextProjection']) } : {} };
     return messageTextProjections ? deepFreeze({ ...common, schemaVersion: 2, encoding: 'native-request-material-owner-transform-v2', messageTextProjections }) :
@@ -330,7 +330,8 @@ function storyHooks(value) {
         Object.freeze({ ...shared, schemaVersion: 1 });
 }
 function storyPolicy(value) {
-    const fields = ['sampling', 'response'].filter(field => value !== null && typeof value === 'object' && !utilTypes.isProxy(value) && Object.hasOwn(value, field));
+    const fields = ['sampling', 'samplingSource', 'modelPolicy', 'response'].filter(field => value !== null && typeof value === 'object'
+        && !utilTypes.isProxy(value) && Object.hasOwn(value, field));
     const row = object(value, ['schemaVersion', ...fields]);
     if (row['schemaVersion'] !== 1)
         return fail();
@@ -356,7 +357,22 @@ function storyPolicy(value) {
             return fail();
         response = { transport, ...selection === undefined ? {} : { selection } };
     }
-    return { schemaVersion: 1, ...sampling ? { sampling } : {}, ...response ? { response } : {} };
+    const samplingSource = row['samplingSource'];
+    if (samplingSource !== undefined && samplingSource !== 'community-preset')
+        return fail();
+    let modelPolicy;
+    if (row['modelPolicy'] !== undefined) {
+        const raw = row['modelPolicy'], keys = ['maxContext', 'reasoningEffort'].filter(key => raw !== null && typeof raw === 'object'
+            && !utilTypes.isProxy(raw) && Object.hasOwn(raw, key)), data = object(raw, keys);
+        const maxContext = data['maxContext'], reasoningEffort = data['reasoningEffort'];
+        if (samplingSource !== 'community-preset'
+            || maxContext !== undefined && (typeof maxContext !== 'number' || !Number.isSafeInteger(maxContext) || maxContext < 1)
+            || reasoningEffort !== undefined && typeof reasoningEffort !== 'string')
+            return fail();
+        modelPolicy = { ...maxContext === undefined ? {} : { maxContext }, ...reasoningEffort === undefined ? {} : { reasoningEffort } };
+    }
+    return { schemaVersion: 1, ...sampling ? { sampling } : {}, ...samplingSource ? { samplingSource } : {},
+        ...modelPolicy ? { modelPolicy } : {}, ...response ? { response } : {} };
 }
 /** Internal, data-only resolver called once on the actual Session preview.
  * The caller retains registration/claim/selected/current checks. This cannot
@@ -396,10 +412,17 @@ export function resolveNativeOwnedMaterialAnchorsV1(plan, selected, preview, pro
     return { insertions, resolutions };
 }
 const assemblyFacts = new WeakMap();
+/** Live Session callbacks belong to the step, never to a material preimage. */
+function materialAssemblyData({ systemUpdates: _updates, ...data }) {
+    return data;
+}
+export function nativeMaterialAssemblySha256(source) {
+    return nativeInputSha256(materialAssemblyData(source));
+}
 /** Native captures the mutable assembled input once for one planning attempt.
  * Only this private producer association can reuse its immutable preimages. */
 export function captureNativeMaterialAssemblyV1(source) {
-    const assembly = deepFreeze(structuredClone(source)), sha256 = nativeInputSha256(assembly);
+    const assembly = deepFreeze(structuredClone(materialAssemblyData(source))), sha256 = nativeInputSha256(assembly);
     const sections = new Map();
     for (const section of assembly.sections) {
         const matches = sections.get(section.name);

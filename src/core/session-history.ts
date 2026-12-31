@@ -1,6 +1,6 @@
 import {createHash, type Hash} from 'node:crypto'
 import {untilAborted} from './tavern-task-primitives.js'
-import {stableJson} from './roleplay-data.js'
+import {recordSha256, stableJson} from './roleplay-data.js'
 
 interface HistoryEvent {seq: number; type: string}
 /** Current accepted Native DATA; consumers retain their own preset/origin policy. */
@@ -74,7 +74,11 @@ const owners = new Set<HistoryOwner>()
 // These are immutable cuts produced by this owner, not arbitrary frozen
 // arrays. All cuts share one append-only digest index; an old snapshot keeps
 // its original bound even when the live ledger advances.
-const nativePrefixes = new WeakMap<readonly unknown[], {length: number; prefixes: readonly string[]}>()
+const nativePrefixes = new WeakMap<readonly unknown[], {
+  length: number; prefixes: readonly string[]; nativeInputPrefixes?: readonly string[]
+  historical?:true
+  replayOwner?:object
+}>
 
 function failure(message: string): Error {
   return Object.assign(new Error(`会话历史未就绪：${message}`), {code: 'SESSION_HISTORY_NOT_READY'})
@@ -122,6 +126,10 @@ export function sessionHistoryCut<E>(session: object | null | undefined, length?
   if (loaded) {
     if(length!==undefined&&(!Number.isSafeInteger(length)||length<0||length>loaded.length))
       throw RangeError('Session history range is outside this cut')
+    // One inherited snapshot can be read at many logical cuts during recovery.
+    // Its readers may share indexes, but never the live ledger or its authority.
+    const replay=sessionReplayOwner(loaded)
+    if(replay)return boundedCut(replay,'loaded',loaded,undefined,undefined,length)
     return boundedCut(Object.freeze({}), 'loaded', Object.freeze(loaded.slice(0,length)))
   }
   const ledger = ledgers.get(session!)
@@ -171,19 +179,54 @@ function boundedCut<E>(owner: object, source: 'native' | 'loaded', events: reado
     materialize() {
       if (!materialized) {
         materialized = Object.freeze(events.slice(0, length))
-        if (prefixes) nativePrefixes.set(materialized, {length, prefixes})
+        if (prefixes) nativePrefixes.set(materialized, {length, prefixes, nativeInputPrefixes})
       }
       return materialized
     },
   })
 }
 
+/** A fork may reuse the exact immutable DATA and input digests. Its
+ * ancestor's live marker state is independent, even at the same length. */
+export function sessionEventPrefix<E>(events:readonly E[],end:number):readonly E[] {
+  const owned=nativePrefixes.get(events)
+  if(!owned)return events.slice(0,end)
+  if(owned.historical&&end===events.length)return events
+  const selected=Object.freeze(events.slice(0,end))
+  nativePrefixes.set(selected,{length:selected.length,prefixes:owned.prefixes,
+    nativeInputPrefixes:owned.nativeInputPrefixes,historical:true})
+  return selected
+}
+
+/** An immutable snapshot can be replayed as DATA. This identity is always
+ * distinct from the ledger's current read and write authority. */
+export function sessionReplayOwner(events:readonly unknown[]):object|undefined {
+  const snapshot=nativePrefixes.get(events)
+  return snapshot&&(snapshot.replayOwner??=Object.freeze({}))
+}
+
+/** Only an array materialized by this accepted Native cut has the exact
+ * input encoder's digest. A later append must not extend an older view. */
+export function sessionNativeInputPrefixSha256(events: readonly unknown[], cut = events.length): string | undefined {
+  const owned = nativePrefixes.get(events)
+  return owned && cut <= owned.length ? owned.nativeInputPrefixes?.[cut] : undefined
+}
+
+/** One inherited cut uses the same canonical record encoder as the feed.
+ * Detached history has no feed entry and must supply the exact prefix. */
+export function sessionRecordPrefixSha256(events: readonly unknown[], cut: number): string {
+  const owned = nativePrefixes.get(events)
+  return (owned && cut <= owned.length ? owned.prefixes[cut] : undefined)
+    ?? recordSha256(cut === events.length ? events : events.slice(0, cut))
+}
+
 /** Exact recordSha256(array-prefix) DATA from the accepted Native feed.
  * A caller with raw or detached history keeps its full canonical parser.
- * The returned hashes carry no current Source or publication authority. */
+ * The journal uses this lookup to select the live marker owner, so a
+ * derived slice must take the standalone historical path. */
 export function sessionNativePrefixSha256(events: readonly unknown[], cuts: readonly number[]): ReadonlyMap<number, string> | undefined {
   const owned = nativePrefixes.get(events)
-  if (!owned) return
+  if (!owned || owned.historical) return
   const result = new Map<number, string>()
   for (const cut of cuts) {
     const digest = cut <= owned.length ? owned.prefixes[cut] : undefined

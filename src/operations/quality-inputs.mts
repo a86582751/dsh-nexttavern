@@ -26,6 +26,13 @@ export function taskFiles(context: CheckContext, plan: CheckPlan, task: CheckTas
     const file = context.artifactPaths.get(id)
     if (file) include(file)
   }
+  // A built-in-only suite still runs through this runner. Changing how the
+  // command is executed must invalidate a saved success for the same files.
+  const runner = /(?:^|\/)operations\/quality-[^/]+\.(?:mts|mjs)$/
+  if (task.directInputs) {
+    for (const {source} of context.mapping.artifacts) if (runner.test(source)) include(source)
+    return [...files].sort()
+  }
   if (task.action === 'bundle') {
     for (const recipe of context.mapping.builds.filter(build => build.kind !== 'typescript-module')) {
       include(recipe.entry); include(recipe.builder)
@@ -57,6 +64,7 @@ export function taskFiles(context: CheckContext, plan: CheckPlan, task: CheckTas
     }
     for (const root of roots) for (const owned of walkFiles(root)) files.add(owned)
   } else {
+    const features = context.registry.modules.filter(module => task.modules.includes(module.id))
     const otherTests = new Set(context.registry.tasks.filter(item => item.id !== task.id && item.artifact !== task.artifact
       && ['test', 'inventory'].includes(item.action)).map(item => item.artifact))
     for (const artifact of context.mapping.artifacts) {
@@ -64,7 +72,7 @@ export function taskFiles(context: CheckContext, plan: CheckPlan, task: CheckTas
       // Tests depend on their own assertions and imported fixtures, not every
       // neighbouring suite. Fixing one failed assertion must retain other wins.
       if (otherTests.has(artifact.id)) continue
-      if (owners(context, artifact.source).some(module => task.modules.includes(module.id))) include(artifact.source)
+      if (owners(context, artifact.source, features).length) include(artifact.source)
     }
   }
   // Follow actual relative import/resource references. Feature ownership also
@@ -88,7 +96,7 @@ export function taskFiles(context: CheckContext, plan: CheckPlan, task: CheckTas
     if (context.mapping.typeScript?.checker) include(context.mapping.typeScript.checker)
     if (context.audience === 'public') include('tools/build-map.json')
     for (const artifact of context.mapping.artifacts) {
-      if (/quality-.*\.(?:mts|mjs)$/.test(artifact.source)
+      if (runner.test(artifact.source)
           || /(?:package(?:-lock)?|tsconfig)\.json$/.test(artifact.source)) include(artifact.source)
     }
     for (const directory of context.mapping.typeScript?.declarationPackages ?? []) {
@@ -108,9 +116,9 @@ export function taskFiles(context: CheckContext, plan: CheckPlan, task: CheckTas
 export function fingerprint(context: CheckContext, plan: CheckPlan, task: CheckTask): string {
   const hash = createHash('sha256')
   hash.update(JSON.stringify({task, node: process.version, platform: process.platform, arch: process.arch,
-    buildConfiguration: {builds: context.mapping.builds, typeScript: context.mapping.typeScript},
+    buildConfiguration: task.directInputs ? undefined : {builds: context.mapping.builds, typeScript: context.mapping.typeScript},
     tools: toolVersions(task),
-    features: context.registry.modules.filter(module => task.modules.includes(module.id)),
+    features: task.directInputs ? undefined : context.registry.modules.filter(module => task.modules.includes(module.id)),
     recipe: task.action === 'bundle' ? context.mapping.builds.filter(build => build.kind !== 'typescript-module') : undefined,
     bundle: plan.request.bundle, upgradeSha256: plan.request.upgradeSha256,
     environment: Object.fromEntries(['NEXTTAVERN_JSDOM', 'NEXTTAVERN_PWSH', 'NEXTTAVERN_TAR',

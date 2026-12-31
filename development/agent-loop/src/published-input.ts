@@ -1,8 +1,9 @@
 /** Canonical user publications and their one actual inbox trigger. Bodies live
  * only in user/message; this incremental index follows the existing log owner. */
 import type {Session,SessionEvent,UserMessage} from 'dsh-nexttavern-native-session'
-import {readNativeAuthorPublicationV1,readNativePublishedTriggerV1} from 'dsh-nexttavern-native-session/types'
-import type {NativeAuthorPublicationV1,NativePublishedTriggerV1,NativePublishedUserRefV1,
+import {snapshotJsonValue} from '@deepseek-ai/dsh-util-values'
+import {readNativeAuthorMessageDataV1,readNativeAuthorPublicationV1,readNativePublishedTriggerV1} from 'dsh-nexttavern-native-session/types'
+import type {NativeAuthorMessageDataV1,NativeAuthorPublicationV1,NativePublishedTriggerV1,NativePublishedUserRefV1,
   NativePublishedInputAssociationV1,NativeInputRef} from 'dsh-nexttavern-native-session/types'
 import type {NativeInputWakeResult} from './input-admission.js'
 
@@ -11,6 +12,7 @@ export interface NativePublishedUserInputV1 {
   readonly producer:string
   readonly origin:string
   readonly messages:readonly UserMessage[]
+  readonly messageData?:NativeAuthorMessageDataV1
   /** The existing Source owner checks current permission; no new digest gate. */
   assertCurrent():void
 }
@@ -27,7 +29,17 @@ export interface NativePublishedInputReceiptV1 {
 export type NativePublishedUserInputResultV1=
   |{readonly kind:'published';readonly receipt:NativePublishedInputReceiptV1;readonly replayed:boolean}
   |{readonly kind:'blocked'|'unknown';readonly code:string}
-export interface NativePublishedTriggerInputV1 {readonly operationId:string;assertCurrent():void}
+export interface NativePublishedNumericalSeedV1 {
+  readonly ref:NativePublishedUserRefV1
+  readonly operationId:string
+  readonly messageData:NativeAuthorMessageDataV1
+}
+export interface NativePublishedTriggerInputV1 {
+  readonly operationId:string
+  readonly numericalSeed?:NativePublishedUserRefV1
+  readonly retryTurnStartSeq?:number
+  assertCurrent():void
+}
 export interface NativePublishedTriggerReceiptV1 {
   readonly schemaVersion:1
   readonly sessionId:string
@@ -39,12 +51,13 @@ export interface NativePublishedTriggerReceiptV1 {
 }
 export type NativePublishedTriggerResultV1=
   |{readonly kind:'triggered';readonly receipt:NativePublishedTriggerReceiptV1;
-      readonly replayed:boolean;readonly wake:NativeInputWakeResult}
+      readonly replayed:boolean;readonly wake:NativeInputWakeResult;readonly code?:string}
   |{readonly kind:'blocked'|'unknown'|'empty';readonly code:string}
 export type NativePublishedInboxSpliceV1=SessionEvent<'agent/inbox/spliced'>['data']&{
   readonly publishedInput:NativePublishedTriggerV1}
 type PublishedUser={readonly ref:NativePublishedUserRefV1;readonly message:UserMessage;
-  readonly publication:NativeAuthorPublicationV1;readonly inherited:boolean;trigger?:TriggeredBatch}
+  readonly publication:NativeAuthorPublicationV1;readonly inherited:boolean;trigger?:TriggeredBatch;
+  earlierTriggers?:Map<number,TriggeredBatch>}
 export interface PublishedBatch {
   readonly publication:NativeAuthorPublicationV1
   readonly users:PublishedUser[]
@@ -54,12 +67,20 @@ export interface TriggeredBatch {
   readonly insertSeq:number
   readonly users:readonly PublishedUser[]
   readonly refs:readonly NativeInputRef[]
+  readonly retryTurnStartSeq?:number
 }
 export function createNativePublishedInputHistory(sessionId:string,inheritedBoundary:number,hash:(value:unknown)=>string){
   const batches=new Map<string,PublishedBatch>(),bySeq=new Map<number,PublishedUser>(),byId=new Map<string,PublishedUser>()
-  const triggers=new Map<string,TriggeredBatch>()
+  const triggers=new Map<string,TriggeredBatch>(),retries=new Set<number>()
   const pendingBatches=new Map<string,PublishedBatch>(),incompleteBatches=new Set<string>()
-  function append(event:SessionEvent,messageDigests?:readonly string[]):void {
+  function associated(ref:NativeInputRef) {
+    const user=byId.get(ref.messageId)
+    if(!user||ref.sessionId!==sessionId||user.ref.messageSha256!==ref.messageSha256)return
+    const trigger=user.trigger?.insertSeq===ref.insertSeq?user.trigger:user.earlierTriggers?.get(ref.insertSeq)
+    if(trigger)return {user,trigger}
+  }
+  function append(event:SessionEvent,messageDigests?:readonly string[],
+    verifyRetry?:(startSeq:number,users:readonly PublishedUser[])=>void):void {
     if(event.type==='user/message'){
       const publication=readNativeAuthorPublicationV1(event.data.source)
       if(!publication)return
@@ -87,34 +108,74 @@ export function createNativePublishedInputHistory(sessionId:string,inheritedBoun
       if(event.data.target!=='next-step'||event.data.removedCount
         ||event.data.inserted.length!==marker.users.length||triggers.has(marker.operationId))
         throw Error('PUBLISHED_TRIGGER_HISTORY_CONFLICT')
+      const retryStart=marker.retryTurnStartSeq
       const users=marker.users.map((ref,index)=>{
         const actual=bySeq.get(ref.userSeq),message=event.data.inserted[index]
-        if(!actual||actual.inherited||actual.trigger||ref.messageId!==actual.ref.messageId
+        if(!actual||actual.inherited||ref.messageId!==actual.ref.messageId
           ||ref.messageSha256!==actual.ref.messageSha256||!message
           ||(messageDigests?.[index]??hash(message))!==actual.ref.messageSha256)
           throw Error('PUBLISHED_TRIGGER_USER_UNPROVEN')
         return actual
       })
-      const selected=new Set(users)
-      if(selected.size!==users.length)throw Error('PUBLISHED_TRIGGER_USER_UNPROVEN')
-      for(const operationId of new Set(users.map(user=>user.publication.operationId))){const batch=batches.get(operationId)!
-        if(batch.users.length!==batch.publication.count||batch.users.some(row=>!selected.has(row)))
-          throw Error('PUBLISHED_TRIGGER_BATCH_INCOMPLETE')}
+      if(retryStart===undefined){
+        const selected=new Set(users)
+        if(selected.size!==users.length||users.some(user=>user.trigger))throw Error('PUBLISHED_TRIGGER_USER_UNPROVEN')
+        for(const operationId of new Set(users.map(user=>user.publication.operationId))){const batch=batches.get(operationId)!
+          if(batch.users.length!==batch.publication.count||batch.users.some(row=>!selected.has(row)))
+            throw Error('PUBLISHED_TRIGGER_BATCH_INCOMPLETE')}
+        for(const user of users)pendingBatches.delete(user.publication.operationId)
+      }else {
+        const previous=users[0]?.trigger
+        if(retryStart>=event.seq||retries.has(retryStart)||!previous||previous.users.length!==users.length
+          ||users.some((user,index)=>previous.users[index]!==user||user.trigger!==previous))
+          throw Error('PUBLISHED_TRIGGER_RETRY_UNPROVEN')
+        if(!verifyRetry)throw Error('PUBLISHED_TRIGGER_RETRY_UNPROVEN')
+        verifyRetry(retryStart,previous.users)
+        retries.add(retryStart)
+      }
       const trigger:TriggeredBatch=Object.freeze({operationId:marker.operationId,insertSeq:Number(event.seq),users,
         refs:Object.freeze(users.map(user=>Object.freeze({sessionId,insertSeq:Number(event.seq),
-          messageId:user.ref.messageId,messageSha256:user.ref.messageSha256})))})
-      for(const user of users){user.trigger=trigger;pendingBatches.delete(user.publication.operationId)}
+          messageId:user.ref.messageId,messageSha256:user.ref.messageSha256}))),
+        ...retryStart===undefined?{}:{retryTurnStartSeq:retryStart}})
+      for(const user of users){
+        // Historical receipt ownership continues to address the old insertion.
+        if(user.trigger)(user.earlierTriggers??=new Map()).set(user.trigger.insertSeq,user.trigger)
+        user.trigger=trigger
+      }
       triggers.set(marker.operationId,trigger)
+    }
+  }
+  const pending=()=>[...pendingBatches.values()].flatMap(batch=>batch.users).sort((left,right)=>left.ref.userSeq-right.ref.userSeq)
+  function pendingNumericalSeed(users:readonly PublishedUser[]=pending()):NativePublishedNumericalSeedV1|undefined {
+    for(let index=users.length-1;index>=0;index--){
+      const {ref,publication}=users[index]!
+      const {operationId,messageData}=publication
+      if(messageData&&Object.hasOwn(messageData.values,'stat_data'))return {ref,operationId,messageData}
     }
   }
   return {append,batch:(operationId:string)=>batches.get(operationId),trigger:(operationId:string)=>triggers.get(operationId),
     hasUser:(userSeq:number)=>bySeq.has(userSeq),
     hasIncomplete:()=>incompleteBatches.size>0,
-    pending:()=>[...pendingBatches.values()].flatMap(batch=>batch.users).sort((left,right)=>left.ref.userSeq-right.ref.userSeq),
+    hasPending:()=>pendingBatches.size>0,
+    pending,pendingNumericalSeed,
+    pendingRetry(refs:readonly NativeInputRef[]):TriggeredBatch|undefined {
+      if(!retries.size)return
+      for(const ref of refs){
+        const trigger=associated(ref)?.trigger
+        if(trigger?.retryTurnStartSeq!==undefined)return trigger
+      }
+    },
+    retryUsers(startSeq:number,refs:readonly NativeInputRef[]):readonly PublishedUser[]|undefined {
+      if(retries.has(startSeq))return
+      const previous=refs[0]&&associated(refs[0])?.trigger
+      if(previous&&previous.users.length===refs.length&&refs.every((ref,index)=>
+        ref.insertSeq===previous.insertSeq&&associated(ref)?.user===previous.users[index]
+        &&previous.users[index]!.trigger===previous))return previous.users
+    },
     association(ref:NativeInputRef):NativePublishedInputAssociationV1|undefined {
-      const user=byId.get(ref.messageId),trigger=user?.trigger
-      if(!user||!trigger||ref.sessionId!==sessionId||trigger.insertSeq!==ref.insertSeq
-        ||user.ref.messageSha256!==ref.messageSha256)return
+      const match=associated(ref)
+      if(!match)return
+      const {user,trigger}=match
       return Object.freeze({schemaVersion:1,publicationOperationId:user.publication.operationId,
         triggerOperationId:trigger.operationId,userSeq:user.ref.userSeq,insertSeq:trigger.insertSeq})
     },isPublished(message:UserMessage,digest:string){
@@ -137,9 +198,15 @@ export async function appendNativePublishedUserInput(options:{session:Session;in
     return {kind:'blocked',code:'PUBLISHED_INPUT_UNSUPPORTED'}
   if(new Set(input.messages.map(message=>message.id)).size!==input.messages.length)
     return {kind:'blocked',code:'PUBLISHED_INPUT_DUPLICATE_MESSAGE'}
+  let messageData:NativeAuthorMessageDataV1|undefined
+  if(input.messageData!==undefined){
+    if(input.messages.length!==1)return {kind:'blocked',code:'PUBLISHED_INPUT_MESSAGE_DATA_INVALID'}
+    try {messageData=readNativeAuthorMessageDataV1(snapshotJsonValue(input.messageData))}
+    catch {return {kind:'blocked',code:'PUBLISHED_INPUT_MESSAGE_DATA_INVALID'}}
+  }
   // New input is detached once. Canonical source attribution is owned here,
   // rather than accepting a user RPC id or a caller-issued publication marker.
-  const messages=structuredClone(input.messages),batchSha256=hash(messages)
+  const messages=structuredClone(input.messages),batchSha256=hash(messageData?{messages,messageData}:messages)
   const existing=options.history().batch(operationId),replayed=existing!==undefined
   if(existing&&(existing.publication.batchSha256!==batchSha256||existing.publication.producer!==producer
     ||existing.publication.origin!==origin||existing.publication.count!==messages.length
@@ -151,7 +218,7 @@ export async function appendNativePublishedUserInput(options:{session:Session;in
     for(let index=existing?.users.length??0;index<messages.length;index++){
       signal.throwIfAborted();assertCurrent()
       const publication:NativeAuthorPublicationV1={schemaVersion:1,encoding:'native-author-publication-v1',
-        operationId,producer,origin,index,count:messages.length,batchSha256}
+        operationId,producer,origin,index,count:messages.length,batchSha256,...messageData?{messageData}:{}}
       session.append('user/message',{...messages[index]!,source:{kind:'user',authorPublication:publication}} as UserMessage,
         {surfaceOp:'append'})
     }

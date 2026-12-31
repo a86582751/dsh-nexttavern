@@ -1,12 +1,14 @@
 /** Session-specific adapters for Gateway-owned Remote stream lifecycles. */
 
 import type {} from '@deepseek-ai/dsh-api-session-controller/remote'
+import type {} from '@deepseek-ai/dsh-api-remote-access/types'
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
 import {
   RemoteJournalStream,
   RemoteSnapshotStream,
   RemoteStreamCarrierError,
   type ClientRemote,
+  type RemoteStreamCarrierFailure,
   type RemoteJournalChange,
   type RemoteJournalFrame,
 } from '@deepseek-ai/dsh-api-gateway/client'
@@ -16,14 +18,19 @@ import type {
   SessionAssistantStreamFrame,
   SessionControlFrame,
   SessionHistoryRecord,
+  SessionMigrateLegacySessionRequest,
+  SessionMigrateLegacySessionValue,
   SessionPage,
   SessionPageRequest,
   SessionProjectionBaseline,
+  SessionWireHeader,
 } from '../types.js'
+import { tailPageStart } from './sessions/buffered-pages.js'
 import {
   historyEntries,
   historyRecordFirstSeq,
   historyRecordLastSeq,
+  historyRecords,
 } from './sessions/history-records.js'
 import type { SessionEventLikeEntry, SessionLiveEventEntry } from './contract/events.js'
 import type { SessionRemotes } from './sessions/remotes.js'
@@ -31,17 +38,21 @@ import { assertSessionWireEvent } from './session-wire-event.js'
 
 export {
   SESSION_SEARCH_RESULT_LIMIT,
-  SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS,
 } from '../types.js'
 
 /** Pagination fields bound to an already-addressed Session journal. */
 export type ClientSessionPageRequest = Omit<SessionPageRequest, 'address' | 'throughSeq'>
 
 /** Complete generated `ctx.remote.session` namespace. */
-export type SessionRemote = ClientRemote['session']
+export type SessionRemote = ClientRemote['session'] & {
+  migrateLegacySession(
+    request: SessionMigrateLegacySessionRequest, signal?: AbortSignal,
+  ): Promise<import('@deepseek-ai/dsh-typert-protocol').RemoteResult<SessionMigrateLegacySessionValue>>
+}
 
 /** Opening metadata carried only by a follow snapshot, never by loadOlder pages. */
 interface SessionJournalPage extends SessionPage {
+  readonly header?: SessionWireHeader
   readonly projections?: SessionProjectionBaseline
   readonly assistantStream?: SessionAssistantStreamBaseline
 }
@@ -91,7 +102,7 @@ export interface SessionControlStreamOptions {
   /** Apply a complete baseline or one later update. */
   readonly accept: (frame: SessionControlFrame) => void
   /** Observe a retryable carrier loss before reconnection. */
-  readonly carrierFailed?: (error: RemoteStreamCarrierError) => void
+  readonly carrierFailed?: (error: RemoteStreamCarrierFailure) => void
   /** Publish a terminal business or protocol failure. */
   readonly failed: (error: unknown) => void
 }
@@ -101,7 +112,7 @@ export interface SessionEventStreamOptions {
   /** Apply one complete event-window change. */
   readonly publish: (change: SessionJournalChange) => void
   /** Observe a retryable carrier loss before reconnection. */
-  readonly carrierFailed?: (error: RemoteStreamCarrierError) => void
+  readonly carrierFailed?: (error: RemoteStreamCarrierFailure) => void
   /** Publish a terminal stream, page, or protocol failure after opening. */
   readonly failed: (error: unknown) => void
 }
@@ -133,7 +144,18 @@ export function createSessionControlStream(
   })
 }
 
-/** Gateway-owned event journal bound to one ordinary or direct-subagent Session address. */
+/** Older records the published window released into memory, served to page reads before the Host. */
+interface BufferedRecords {
+  /** Contiguous records before the published window, oldest first. */
+  records: readonly SessionHistoryRecord[]
+  /** Whether the Host has history before `records`. */
+  hostHasMore: boolean
+}
+
+/**
+ * Gateway-owned event journal bound to one ordinary or direct-subagent Session address. Pages before the published
+ * window come from buffered records first and from the Host after they run out; a replaced window drops the buffer.
+ */
 export class SessionEventStream extends RemoteJournalStream<
   SessionJournalPage,
   SessionHistoryRecord,
@@ -151,6 +173,7 @@ export class SessionEventStream extends RemoteJournalStream<
     private readonly address: SessionAddress,
     options: SessionEventStreamOptions,
   ) {
+    const buffered: BufferedRecords = { records: [], hostHasMore: false }
     super(remote, {
       name: 'session event stream',
       emptyCursor: -1,
@@ -160,12 +183,31 @@ export class SessionEventStream extends RemoteJournalStream<
       last: historyRecordLastSeq,
       compare: (left, right) => left - right,
       follows: (left, right) => right === left + 1,
-      publish: (change) => { options.publish(toSessionJournalChange(change)) },
+      publish: (change) => {
+        if (change.type === 'replace') buffered.records = []
+        options.publish(toSessionJournalChange(change))
+      },
       ...(options.carrierFailed === undefined
         ? {}
         : { carrierFailed: options.carrierFailed }),
       failed: options.failed,
     })
+    this.buffered = buffered
+  }
+
+  private readonly buffered: BufferedRecords
+
+  /**
+   * Release the start of the published window into memory; later pages before the window return it without a
+   * request.
+   * @param entries - durable entries at the window's start, oldest first, that the window no longer shows.
+   * @param firstSeq - seq of the first entry the window still shows.
+   * @param hostHasMore - whether the Host has history before `entries`; ignored while older entries are buffered.
+   */
+  bufferOlder(entries: readonly SessionLiveEventEntry[], firstSeq: number, hostHasMore: boolean): void {
+    if (this.buffered.records.length === 0) this.buffered.hostHasMore = hostHasMore
+    this.buffered.records = [...this.buffered.records, ...historyRecords(entries)]
+    this.releaseBefore(firstSeq)
   }
 
   /** @inheritdoc */
@@ -178,7 +220,7 @@ export class SessionEventStream extends RemoteJournalStream<
     let assistantRevision: number | undefined
     for await (const frame of this.remote.session.follow({
       address: this.address,
-      activate: this.address.kind === 'session',
+      activate: true,
       assistantStream: true,
       ...this.repairRequest(request),
     }, signal)) {
@@ -196,6 +238,7 @@ export class SessionEventStream extends RemoteJournalStream<
           type: 'opened',
           cursor: frame.cursor,
           page: {
+            header: frame.header,
             records: frame.records,
             hasMore: frame.hasMore,
             projections: frame.projections,
@@ -226,7 +269,14 @@ export class SessionEventStream extends RemoteJournalStream<
     throughSeq: number,
     signal: AbortSignal,
   ): Promise<SessionJournalPage> {
-    const result = await this.remote.session.page(
+    const buffered = this.buffered.records
+    // Only a page before the window reads the buffer; a gap repair without beforeSeq reads the Host.
+    if (request.beforeSeq !== undefined && buffered.length > 0) {
+      const start = tailPageStart(buffered, request.turnWindow)
+      this.buffered.records = buffered.slice(0, start)
+      return { records: buffered.slice(start), hasMore: start > 0 || this.buffered.hostHasMore }
+    }
+    const result = await this.remote.session.events(
       { address: this.address, throughSeq, ...request },
       signal,
     )

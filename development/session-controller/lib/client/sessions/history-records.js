@@ -6,7 +6,18 @@
  * @returns the same record array with typed inner events.
  */
 export function historyEntries(records) {
-    return records;
+    // Both views share the same validated objects.
+    const aligned = records;
+    return aligned;
+}
+/**
+ * View durable window entries, which the Client received as validated wire records, as those records again.
+ * @param entries - durable entries taken from the event window.
+ * @returns the same array typed as history transport records.
+ */
+export function historyRecords(entries) {
+    const aligned = entries;
+    return aligned;
 }
 /**
  * Read the first logical sequence represented by one wire record.

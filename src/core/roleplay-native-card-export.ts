@@ -2,13 +2,17 @@
 import {keyOf,cloneRecord,recordSha256} from './roleplay-data.js'
 import {compileTavernOpeningCandidates} from './tavern-card.js'
 import type {DecodedTavernCard} from './tavern-card.js'
-import {readStructuredImportDataV1,textImportFormat} from './roleplay-import-record.js'
+import {findArchivedImportRecord,readStructuredImportDataV1,textImportFormat} from './roleplay-import-record.js'
+import {recordsAtPrefix} from './roleplay-storage.js'
 import {portableNextTavernAuthorFields,isNextTavernCardDocument,nextTavernCardSourceIdV1,
   NEXTTAVERN_ST_MACRO_FIELDS,isNativeTavernCardDocument,readNativeNextTavernAuthorExtensionV1,
   readTavernCardArchiveV1,mergeNativeTavernCardExportV1} from './nexttavern-card.js'
-import {materializeTavernEffectiveBookV1} from './roleplay-tavern-lore-edits-data.js'
+import {materializeTavernEffectiveBookV1,materializeTavernMembershipBookV1} from './roleplay-tavern-lore-edits-data.js'
 import {materializeAuthorWorldbookCaptureV1} from './roleplay-author-source-context.js'
+import type {AuthorSourceContextCaptureV1,AuthorSourceContextRegistrationV1} from './roleplay-author-source-context.js'
 import {materializeAuthorMetadataExtensionsV1} from './roleplay-tavern-source-author-metadata.js'
+import {projectAuthorScriptButtonExtensions} from './roleplay-author-script-buttons-core.js'
+import type {AuthorScriptButtonProjection} from './roleplay-author-script-buttons-core.js'
 import type {NextTavernCardDocument,NextTavernCardData,NextTavernAuthorRow,
   NextTavernCardExportDocument} from './nexttavern-card.js'
 import type {TavernLoreSourceCaptureV1} from './roleplay-tavern-lore-source-types.js'
@@ -18,13 +22,22 @@ import type {NativeCardOpeningExportReadV1} from './roleplay-card-export-opening
 import type {ImportRecord,ImportPointer} from './roleplay-import-types.js'
 import {projectCapturedStRuleTextV1,projectCapturedStOpeningTextV1} from './community-preset-card-material.js'
 
-interface Table {get(key:string):unknown;entries():Iterable<[string,unknown]>}
+interface Table {
+  get(key:string):unknown
+  entries():Iterable<[string,unknown]>
+  keys?():Iterable<string>
+  entriesPrefix?(prefix:string|readonly string[]):Iterable<[string,unknown]>
+}
+interface BookSelection {
+  readonly primary:AuthorSourceContextCaptureV1['primary']
+  readonly registration:Pick<AuthorSourceContextRegistrationV1,'primaryBookId'>
+}
 interface AuthorDataDependencies {
   readonly tables:Record<'cards'|'worldbook'|'rules'|'status'|'opening'|'branch',Table>
   readonly source:{capture(id:string):TavernLoreSourceCaptureV1}
   readonly edits:Pick<ReturnType<typeof createRoleplayTavernLoreEditsV1>,'observeJournalDataWithLegacyData'>
-  readonly books?:{capture(source:import('./roleplay-tavern-lore-source-types.js').TavernLoreSourceDataV1):
-    Pick<import('./roleplay-author-source-context.js').AuthorSourceContextCaptureV1,'primary'>}
+  readonly scriptButtons?:AuthorScriptButtonProjection
+  readonly books?:{capture(source:import('./roleplay-tavern-lore-source-types.js').TavernLoreSourceDataV1):BookSelection}
 }
 interface Dependencies extends AuthorDataDependencies {
   readonly readOpening:(capture:TavernLoreSourceCaptureV1)=>NativeCardOpeningExportReadV1
@@ -49,13 +62,15 @@ function preserveNativeAuthorPresence(fields:Record<string,unknown>,original:Rec
 const stRuleFields=[['core','scenario','core-setting'],['style','mes_example','rule-style'],
   ['narrative','system_prompt','rule-narrative'],['reply','post_history_instructions','rule-reply']] as const
 function extraAuthorData(data:Readonly<Record<string,unknown>>,avatarBase64?:string,native=false) {
-  const extra=cloneRecord(data) as Record<string,unknown>
+  const metadata={...data}
   const projected=['name','character_book','cards','worldbook','rules','status','opening','settings']
   // ST prose is projected into canonical author rows. Native's open metadata
   // has no such projection and must survive current-card export verbatim.
   if(!native)projected.push('description','personality','scenario','mes_example','system_prompt',
     'post_history_instructions','first_mes','alternate_greetings')
-  for(const field of projected)delete extra[field]
+  // Copy only the open metadata. Source owns a separate projection of the book and prose.
+  for(const field of projected)delete metadata[field]
+  const extra=cloneRecord(metadata)
   // The PNG container is no longer present after portable JSON conversion.
   // Its metadata-free cover joins the same asset list used by media owners.
   if(avatarBase64)extra.assets=[...((extra.assets as unknown[]|undefined)??[]),
@@ -85,6 +100,13 @@ export function projectTavernCardAuthorDataV1(decoded:DecodedTavernCard):NextTav
       materialization:'template',catalog}}:{}}
 }
 
+function readOutsideImport(branch:Table,id:string) {
+  const pointer=branch.get(keyOf(id,'import-active')) as ImportPointer|undefined
+  const original=pointer?.importId?branch.get(keyOf(pointer.sourceRecordSessionId??id,'import-'+pointer.importId)) as ImportRecord:undefined
+  const decoded=original?.sourceEnvelope?readStructuredImportDataV1(original).decoded:undefined
+  return {original,decoded}
+}
+
 /** Current author DATA has one composition owner. Media discovery uses this
  * read without export transport, archive traversal or selected-opening rights. */
 export function captureNextTavernAuthorDataV1(deps:AuthorDataDependencies,id:string) {
@@ -92,10 +114,13 @@ export function captureNextTavernAuthorDataV1(deps:AuthorDataDependencies,id:str
   if(captured.kind==='refused')throw Error(captured.diagnostics[0]?.code??'CARD_EXPORT_SOURCE_FAILED')
   if(captured.kind==='outside-declared-domain'
     &&!['ACTIVE_SOURCE_MISSING','LEGACY_SOURCE_OUTSIDE_DOMAIN','MERGE_PROVENANCE_UNPROVEN'].includes(captured.code))throw Error(captured.code)
-  const pointer=T.branch.get(keyOf(id,'import-active')) as ImportPointer|undefined
-  const original=pointer?.importId?T.branch.get(keyOf(pointer.sourceRecordSessionId??id,'import-'+pointer.importId)) as ImportRecord:undefined
-  const decoded=captured.kind==='captured-data'?captured.contributionInput.rawDecoded:original?.sourceEnvelope
-    ?readStructuredImportDataV1(original).decoded:undefined
+  // Source already owns the selected import and decoded document. Only a full
+  // export needs the transport at its physical address.
+  const origin=captured.kind==='captured-data'
+    ?{original:captured.contributionInput.activeImport,decoded:captured.contributionInput.rawDecoded,
+      archiveKey:captured.source.original.importRecordRef.key}
+    :readOutsideImport(T.branch,id)
+  const {original,decoded}=origin
   const native=decoded&&isNextTavernCardDocument(decoded.document)?decoded.document:undefined
   // Keep open author fields in DATA while runtime text has one canonical home.
   const extra=extraAuthorData(decoded?.data??{},readCapturedTavernCoverV1(captured)?.base64??decoded?.avatarBase64,!!native)
@@ -113,6 +138,8 @@ export function captureNextTavernAuthorDataV1(deps:AuthorDataDependencies,id:str
       extra.extensions=cloneRecord(materializeAuthorMetadataExtensionsV1(decoded?.data.extensions,
         observed.data.authorMetadataOverlay))
     }
+    const scriptButtons=deps.scriptButtons?.(captured.source)
+    if(scriptButtons)extra.extensions=cloneRecord(projectAuthorScriptButtonExtensions(extra.extensions,scriptButtons))
     rules.core=legacy!.contributions.coreData.text
     if(legacy!.contributions.coreData.kind==='legacy-edited-unsplit')rules.coreOrigin='legacy-edited-unsplit'
     if(!native&&decoded&&original) {
@@ -127,11 +154,18 @@ export function captureNextTavernAuthorDataV1(deps:AuthorDataDependencies,id:str
     }
     for(const key of legacy!.linkedRowKeys)skip.add(key)
     const catalog=deps.books?.capture(captured.source)
-    book=(catalog?catalog.primary?materializeAuthorWorldbookCaptureV1(catalog.primary):undefined
-      :materializeTavernEffectiveBookV1(captured.source,observed.data,legacy!.overlay)) as NextTavernCardData['character_book']
-    if(catalog)journalDataSha256=recordSha256({metadata:journalDataSha256,
-      primary:catalog.primary?{bookId:catalog.primary.address.bookId,
-        contentRef:catalog.primary.content,metadataRef:catalog.primary.metadata}:null})
+    if(catalog) {
+      const {primary,registration}=catalog
+      const originalBook=captured.source.original.primary
+      if(primary&&registration.primaryBookId===primary.address.bookId&&object(originalBook.value?.entries)) {
+        // Classification and author pointers use the original JSON keys. Only
+        // this import's own book can still own them. The current catalog owns its name.
+        book=materializeTavernMembershipBookV1(originalBook,primary.membership,primary.bookData)
+        book.name=primary.name
+      }else book=primary?materializeAuthorWorldbookCaptureV1(primary) as NextTavernCardData['character_book']:undefined
+      journalDataSha256=recordSha256({metadata:journalDataSha256,
+        primary:primary?{bookId:primary.address.bookId,contentRef:primary.content,metadataRef:primary.metadata}:null})
+    }else book=materializeTavernEffectiveBookV1(captured.source,observed.data,legacy!.overlay) as NextTavernCardData['character_book']
   }
   const cardId=native?nextTavernCardSourceIdV1(native):undefined
   const rows=(table:Table,target:'card'|'worldbook')=>{
@@ -140,7 +174,7 @@ export function captureNextTavernAuthorDataV1(deps:AuthorDataDependencies,id:str
     const originalRows=native?native.data[target==='card'?'cards':'worldbook']:[]
     const ranks=new Map(originalRows.map((row,index)=>[
       keyOf(id,target==='card'&&row.kind==='user'?'user':`${cardId}-${target}-${index}`),index]))
-    return [...table.entries()].filter(([key,value])=>key.startsWith(prefix)&&object(value)&&!skip.has(key))
+    return [...recordsAtPrefix(table,prefix)].filter(([key,value])=>object(value)&&!skip.has(key))
       .sort(([left],[right])=>{
         const a=ranks.get(left),b=ranks.get(right)
         if(a!==undefined&&b!==undefined)return a-b
@@ -176,26 +210,28 @@ export function captureNextTavernAuthorDataV1(deps:AuthorDataDependencies,id:str
     catalog:compileTavernOpeningCandidates(decoded).filter(candidate=>candidate.index>0)
       .map(candidate=>({label:candidate.label,rawText:candidate.rawText,sourcePointer:candidate.sourcePointer}))}
     :currentOpening
+  const status=T.status.get(keyOf(id,'spec')),settings=T.branch.get(keyOf(id,'settings'))
   const data:NextTavernCardData={...extra,name:native?native.data.name
     :String(cards.find(card=>card.kind!=='user')?.name??decoded?.data.name??'角色卡'),
     ...!native&&decoded?{compatibility:{...object(extra.compatibility)?extra.compatibility:{},
       sillytavernMacroFields:stMacroFields(decoded.data)}}:{},
     cards,worldbook,rules,...book!==undefined?{character_book:book}:{},
     ...authorOpening!==undefined?{opening:authorFields(authorOpening) as {text:string}}:{},
-    ...T.status.get(keyOf(id,'spec'))!==undefined?{status:authorFields(T.status.get(keyOf(id,'spec'))) as {text:string}}:{},
-    ...T.branch.get(keyOf(id,'settings'))!==undefined
-      ?{settings:authorFields(T.branch.get(keyOf(id,'settings')))}:{}}
+    ...status!==undefined?{status:authorFields(status) as {text:string}}:{},
+    ...settings!==undefined?{settings:authorFields(settings)}:{}}
   // Media selection reuses Source/journal currency. Full export and semantic
   // classification each bind their own captured input at the workflow boundary.
   const sourceHash=captured.kind==='captured-data'
     ?recordSha256([captured.currentIdentitySha256,journalDataSha256])
     :undefined
-  return {captured,original,decoded,native,data,sourceHash,authorCoordinates}
+  return {captured,...origin,native,data,sourceHash,authorCoordinates}
 }
 
 function captureCurrentDocument(deps:Dependencies,id:string) {
   const {tables:T}=deps,prefix=id+'__'
-  const {captured,original,decoded,native,data:authorData}=captureNextTavernAuthorDataV1(deps,id)
+  const author=captureNextTavernAuthorDataV1(deps,id)
+  const {captured,decoded,native,data:authorData}=author
+  const original='archiveKey' in author?T.branch.get(author.archiveKey) as ImportRecord:author.original
   const transport=original?.sourceEnvelope?.schemaVersion===2?deps.readTransport(original):decoded?.document
   const selected=deps.readOpening(captured)
   if(selected.kind==='blocked')throw Error(selected.code)
@@ -239,22 +275,22 @@ function captureCurrentDocument(deps:Dependencies,id:string) {
   const data:NextTavernCardData={...base,...status!==undefined?{status}:{},
     ...opening?{opening}:{},...settings!==undefined?{settings}:{}}
   const archive=cloneRecord(native&&transport?readTavernCardArchiveV1(transport):native?.archive??{})
-  const documents:unknown[]=cloneRecord(archive.documents??[]),classifiedSources:unknown[]=cloneRecord(archive.classifiedSources??[])
+  const documents=archive.documents??[],classifiedSources=archive.classifiedSources??[]
   const records=new Map<string,ImportRecord>(original?[[original.importId,original]]:[])
   const collectSources=(value:unknown):void=>{
     if(Array.isArray(value)){for(const item of value)collectSources(item);return}
     if(!object(value))return
     if(typeof value.importId==='string'&&typeof value.normalizedSourceSha256==='string') {
-      const record=records.get(value.importId)??[...T.branch.entries()]
-        .find(([key,record])=>key.endsWith('__import-'+value.importId)
-          &&(record as ImportRecord)?.normalizedSha256===value.normalizedSourceSha256)?.[1] as ImportRecord|undefined
+      const record=records.get(value.importId)
+        ??findArchivedImportRecord(T.branch,value.importId,value.normalizedSourceSha256)
       if(!record)throw Error('CARD_EXPORT_ARCHIVE_SOURCE_MISSING')
       records.set(record.importId,record)
     }
     for(const item of Object.values(value))collectSources(item)
   }
-  for(const table of [T.cards,T.worldbook,T.rules,T.status,T.opening])for(const [key,value] of table.entries())
-    if(key.startsWith(prefix)&&object(value))collectSources(value.sources)
+  for(const table of [T.cards,T.worldbook,T.rules,T.status,T.opening])
+    for(const [,value] of recordsAtPrefix(table,prefix))
+      if(object(value))collectSources(value.sources)
   for(const record of records.values()) {
     if(record.sourceEnvelope) {
       const document=record===original&&transport?transport:record.sourceEnvelope.schemaVersion===2
@@ -274,7 +310,7 @@ function captureCurrentDocument(deps:Dependencies,id:string) {
         return portable
       })})
   }
-  const unique=(values:unknown[])=>[...new Map(values.map(value=>[recordSha256(value),value])).values()]
+  const unique=(values:unknown[])=>values.length<2?values:[...new Map(values.map(value=>[recordSha256(value),value])).values()]
   const document:NextTavernCardDocument={...native??{},spec:'nexttavern_card',spec_version:'1.2',data,
     archive:{...archive,...documents.length||archive.documents!==undefined?{documents:unique(documents)}:{},
       ...classifiedSources.length||archive.classifiedSources!==undefined?{classifiedSources:unique(classifiedSources)}:{}}}

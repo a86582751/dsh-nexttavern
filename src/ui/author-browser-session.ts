@@ -1,4 +1,5 @@
 import {createAuthorNativeHelperFrame} from './author-native-helper-frame.js';
+import {sanitizeDisplayTree} from '../core/tavern-display-html.js';
 import type {AuthorDomScene} from './author-dom-scene.js';
 import type {RoleplayExtensionFailureV1} from '../core/roleplay-extension-types.js';
 import type {AuthorNativeSceneV1} from '../core/author-native-helper-types.js';
@@ -10,7 +11,17 @@ import type {AuthorNativeHelperFrameControllerV1,AuthorNativeHelperGenerationCal
 import type {AuthorCharacterLibraryPacketV1} from '../core/roleplay-author-character-library.js';
 import type {AuthorNativeRealmV1,AuthorNativeProgramV1} from '../core/author-native-program.mjs';
 import {AUTHOR_NATIVE_EVENTS_V1,authorNativeNamespaceCauseV1} from '../core/author-native-origin.js';
+import {AUTHOR_BROWSER_SNAPSHOT_HEADER,mapBrowserSnapshot,decodeSnapshotRefs,decodeReaderContent,
+    decodeCharacterLibrary,decodePresetDelivery}
+    from '../core/roleplay-author-browser-types.js';
+import type {SdkWorldbookRead} from '../core/roleplay-author-worldbook-data.js';
+import type {ReaderDisplayResponse,ReaderRenderHtmlReplyV1} from '../core/roleplay-reader-display.js';
+import type {ReaderRegexDocumentSnapshotV1} from '../core/reader-regex-document-types.mjs';
+import type {FetchReaderDisplay,FetchReaderRenderHtml} from './reader-beauty.js';
 import type {AuthorBrowserAttachment,AuthorBrowserReply,AuthorBrowserRequest,AuthorBrowserSnapshot,
+    AuthorBrowserSnapshotWithRefsV1,BrowserSnapshotOfferV1,BrowserScriptVariablesDeliveryV1,
+    RetainedCharacterAvatar,SnapshotAvatarOffer,ReaderSnapshotOfferV1,ReaderDisplayPayloadV1,
+    RetainedPresetLibrary,PresetLibraryOffer,
     AuthorNativeNamespaceRequestV1,AuthorNativeWorldbookRequestV1,AuthorNativeWorldbookManagementRequestV1,
     AuthorNativePersonaRequestV1}
     from '../core/roleplay-author-browser-types.js';
@@ -25,7 +36,8 @@ import type {ReaderOpeningVariantResultV1} from '../core/reader-regex-document-t
 import type {AuthorScriptResourceRequestV1} from '../core/roleplay-author-script-resources.js';
 import type {MvuJsonObject} from '../core/tavern-mvu-initvar.js';
 import type {AuthorMessageBodyRequestV1} from '../core/roleplay-author-message-edit-types.js';
-import {createAuthorBrowserOrdinaryPendingStore,sameOrdinarySource} from './author-browser-ordinary-pending.js';
+import {createAuthorBrowserOrdinaryPendingStore,createMessageInitializations,sameOrdinarySource}
+    from './author-browser-ordinary-pending.js';
 import {createAuthorNativeMessageVariables} from '../core/author-native-message-variables.js';
 import {continuePreparedOpening,createAuthorNativeSessionEventRouter,openingNavigationIntent} from './author-native-session-events.js';
 import type {StartPendingOpeningSource} from './pending-opening-source-host.js';
@@ -34,9 +46,9 @@ import {runAuthorNativeMvuTrial} from './author-native-mvu-trial.js';
 import type {AuthorNativeGenerationFilterV1} from '../core/author-native-helper-types.js';
 import type {AuthorBrowserOrdinaryPending} from './author-browser-ordinary-pending.js';
 import {prepareOrdinaryAuthorChatBatchV3} from '../core/roleplay-author-chat-state-types.js';
-import {authorSharedScopeCaptureV1} from '../core/roleplay-author-scope-owner.js';
+import {authorOrdinarySourceNamespaceV1,authorSharedScopeCaptureV1} from '../core/roleplay-author-scope-owner.js';
 import type {AuthorOrdinaryNamespaceOperationV1} from '../core/roleplay-author-scope-owner.js';
-import {createAuthorBrowserPendingStore,openingVariantSettled,terminalBrowserReceipt,worldbookPendingRetryLocator,
+import {createAuthorBrowserPendingStore,openingReadExpired,openingVariantSettled,terminalBrowserReceipt,worldbookPendingRetryLocator,
     worldbookPendingBlocksNamespace} from './author-browser-pending.js';
 import type {NumericalPendingV2,AuthorBrowserWorldbookPendingV3,AuthorBrowserPersonaPendingV1,
     AuthorNativeOpeningPendingV1,AuthorNativeMessageBodyPendingV1,AuthorBrowserPresetPendingV1,
@@ -45,11 +57,22 @@ import {readerRegexDocumentTransportV1,type ReaderRegexDocumentTransportV1} from
 import type {ReaderPreparationState} from './reader-submission-handoff.js';
 import type {CommunityAuthorPresetCatalogV1,CommunityAuthorPresetOperationV1} from '../core/community-preset-types.js';
 
+type WorldbookRequestKind='saving'|'recovering';
+export type AuthorBrowserWorldbookStatus=AuthorBrowserWorldbookPendingV3&{inFlight?:WorldbookRequestKind};
+interface ActiveWorldbookRequest {
+    sessionId:string;
+    kind:WorldbookRequestKind;
+    settled:Promise<void>;
+}
+// A replacement Reader in this window can still observe the old transport.
+// After a reload the durable row remains available for explicit recovery.
+const activeWorldbookRequests=new WeakMap<Pick<Storage,'getItem'|'setItem'>,Map<string,ActiveWorldbookRequest>>();
+
 export interface AuthorBrowserStatus {
     kind:'loading'|'inactive'|'starting'|'ready'|'pending'|'failed';
     code?:string;
     pending?:NumericalPendingV2;
-    worldbooks?:AuthorBrowserWorldbookPendingV3[];
+    worldbooks?:AuthorBrowserWorldbookStatus[];
     personas?:AuthorBrowserPersonaPendingV1[];
     ordinary?:AuthorBrowserOrdinaryPending[];
     opening?:AuthorNativeOpeningPendingV1;
@@ -57,24 +80,316 @@ export interface AuthorBrowserStatus {
     presets?:AuthorBrowserPresetPendingV1[];
     characterLibraries?:AuthorBrowserCharacterLibraryPendingV1[];
 }
-export type AuthorBrowserTransport=(request:AuthorBrowserRequest,signal?:AbortSignal)=>Promise<AuthorBrowserReply>;
-export const authorBrowserTransport:AuthorBrowserTransport=async(request,signal)=>{
-    const response=await fetch('/api/roleplay/author-browser',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(request),signal});
-    const reply=await response.json() as AuthorBrowserReply;
+interface RetainedAuthorBrowserData extends SnapshotAvatarOffer,PresetLibraryOffer {
+    readonly mounted?:Pick<AuthorBrowserAttachment,'program'|'snapshot'>;
+    readonly library?:AuthorCharacterLibraryPacketV1;
+    readonly worldbook?:AuthorBrowserSnapshot['worldbook'];
+    readonly worldbookCatalog?:true;
+    readonly scriptVariables?:RetainedScriptVariables;
+    readonly retainScriptVariables?:(next:RetainedScriptVariables|undefined)=>void;
+}
+interface RetainedScriptVariables {
+    readonly identity:string;
+    readonly values:ReadonlyMap<string,MvuJsonObject>;
+}
+function decodeAttachScriptVariables<T extends {snapshot:Pick<AuthorBrowserSnapshot,'context'>}>(
+    wire:T&{scriptVariablesV1?:BrowserScriptVariablesDeliveryV1},offer?:RetainedAuthorBrowserData){
+    const {scriptVariablesV1:delivery,...attachment}=wire;
+    if(!delivery){
+        offer?.retainScriptVariables?.(undefined);
+        return attachment;
+    }
+    const {snapshot}=attachment;
+    const scripts=Object.entries(snapshot.context?.realmScripts as Readonly<Record<string,AuthorNativeSelfScriptV1>>);
+    if(delivery.retained){
+        const retained=offer?.scriptVariables;
+        if(retained?.identity!==delivery.identity)throw Error('AUTHOR_BROWSER_SCRIPT_VARIABLES_OFFER_MISMATCH');
+        offer?.retainScriptVariables?.(retained);
+        return {...attachment,snapshot:{...snapshot,context:{...snapshot.context,
+            realmScripts:Object.fromEntries(scripts.map(([realm,script])=>[realm,retained.values.has(realm)
+                ?{...script,variables:retained.values.get(realm)}:script]))}}};
+    }
+    const values=new Map<string,MvuJsonObject>();
+    for(const [realm,script] of scripts)if(script.variables!==undefined)values.set(realm,script.variables);
+    offer?.retainScriptVariables?.({identity:delivery.identity,values});
+    return attachment;
+}
+
+export type AuthorBrowserTransport=((request:AuthorBrowserRequest,signal?:AbortSignal,
+    retained?:RetainedAuthorBrowserData)=>Promise<AuthorBrowserReply<SdkWorldbookRead>>)&{readonly reader?:ReaderDisplayTransport};
+export const authorBrowserTransport:AuthorBrowserTransport=async(request,signal,retained)=>{
+    const headers:Record<string,string>={'Content-Type':'application/json'};
+    const {characterAvatar,worldbookCatalog,worldbook}=retained??{};
+    const presetRefsV1:BrowserSnapshotOfferV1['presetRefsV1']=retained?.retainPresets
+        ?retained.presets?.epochs??{}:undefined;
+    if(presetRefsV1||worldbookCatalog||request.action==='attach'||request.action==='generation-wait'){
+        const mounted=request.action==='attach'&&request.binding?retained?.mounted?.snapshot:undefined;
+        const offer:BrowserSnapshotOfferV1={worldbookCatalog,worldbookDataSha256:worldbook?.dataSha256,
+            mountedV1:mounted&&{readRevision:mounted.readRevision,presentationRevision:mounted.presentationRevision},
+            characterAvatarSha256:characterAvatar?.sha256,presetRefsV1,
+            characterRuleRefsV1:true,characterEntriesEpoch:retained?.library?.entriesEpoch,
+            scriptVariablesV1:request.action==='attach'&&retained?.retainScriptVariables
+                ?retained.scriptVariables?.identity??null:undefined};
+        headers[AUTHOR_BROWSER_SNAPSHOT_HEADER]=JSON.stringify(offer);
+    }
+    // A numeric revision suppresses the whole catalog inside Core. With an
+    // exact HTTP offer, let the server also reference its read-only columns.
+    if(request.action==='attach'&&request.presetRevision!==undefined&&presetRefsV1?.catalog)
+        request={...request,presetRevision:undefined};
+    const response=await fetch('/api/roleplay/author-browser',{method:'POST',headers,body:JSON.stringify(request),signal});
+    let reply=await response.json();
     if(!response.ok||!reply.ok)throw Error(reply.ok?'BROWSER_TRANSPORT_FAILED':reply.code);
-    return reply;
+    // The JSON becomes an AuthorBrowserReply only after restoring references
+    // with the immutable offer captured before this particular fetch.
+    type Wire=(AuthorBrowserSnapshot|AuthorBrowserSnapshotWithRefsV1)&{readonly retainedWorldbook?:true};
+    const library=decodeCharacterLibrary(reply.kind==='attached'?reply.attachment:reply,retained?.library);
+    if(reply.kind==='attached'){
+        const {indexedCharacterLibraryV1,characterLibraryCatalog,retainedCharacterEpoch,retainedMountV1,...delivered}=reply.attachment;
+        const attachment=decodePresetDelivery(delivered,retained);
+        if(library)attachment.characterLibrary=library;
+        if(retainedMountV1){
+            // The offer belongs to this request even if a write finished during fetch.
+            const {program,snapshot}=retained!.mounted!;
+            return {...reply,attachment:{...attachment,program,snapshot}};
+        }
+        reply.attachment=decodeAttachScriptVariables(attachment,retained);
+    }else if(library&&!reply.characterLibrary){
+        const {indexedCharacterLibraryV1,characterLibraryCatalog,retainedCharacterEpoch,...data}=reply;
+        reply={...data,characterLibrary:library};
+    }
+    if(reply.kind==='preset-managed'&&reply.presetRefsV1){
+        const {presetLibrary,...ack}=decodePresetDelivery(reply,retained);
+        reply={...ack,catalog:presetLibrary};
+    }
+    return mapBrowserSnapshot(reply,(wire:Wire)=>{
+        if(!wire.retainedWorldbook)return decodeSnapshotRefs<AuthorBrowserSnapshot>(wire,retained,library);
+        const {retainedWorldbook:_,...fields}=wire;
+        return {...decodeSnapshotRefs<AuthorBrowserSnapshot>(fields,retained,library),worldbook};
+    }) as AuthorBrowserReply<SdkWorldbookRead>;
 };
+// Only the offer for a future request is shared. An older fetch still
+// decodes against its own inputs, but cannot evict a newer delivery.
+// Catalogs, character libraries and avatars can arrive independently.
+function createReaderOffers(){
+    let library:AuthorCharacterLibraryPacketV1|undefined;
+    let presets:RetainedPresetLibrary|undefined,presetOrder=0;
+    const scripts=new Map<string,{packet?:RetainedScriptVariables}>();
+    function offerScripts(sessionId:string){
+        const packet=scripts.get(sessionId)?.packet,slot={packet};
+        scripts.delete(sessionId);
+        scripts.set(sessionId,slot);
+        // Claim by request order. A late response can decode against its
+        // own offer but cannot replace a newer response for this session.
+        return {scriptVariables:packet,
+            retainScriptVariables(next:RetainedScriptVariables|undefined){slot.packet=next},
+            finishScripts(){
+                if(scripts.get(sessionId)!==slot)return;
+                if(!slot.packet){scripts.delete(sessionId);return;}
+                // Empty, failed and still-pending cold attaches hold no
+                // variables and must not evict a previous card's large data.
+                if(scripts.size>4){
+                    const held=[...scripts].filter(([,entry])=>entry.packet);
+                    if(held.length>4)scripts.delete(held[0]![0]);
+                }
+            }};
+    }
+    // Newest request first, independent of the order in which sessions reply.
+    // A removal keeps its slot so a late response cannot undo it.
+    const avatars:{sessionId:string;order:number;avatar?:RetainedCharacterAvatar}[]=[];
+    const byteLimit=16*1024*1024;
+    let sequence=0,libraryOrder=0,bytes=0;
+    function forget(index:number){
+        const [entry]=avatars.splice(index,1);
+        bytes-=entry!.avatar?.value.length??0;
+    }
+    return (sessionId:string,includePresets=true,includeScripts=false)=>{
+        const order=++sequence;
+        const hint=avatars.find(entry=>entry.sessionId===sessionId)??avatars.find(entry=>entry.avatar);
+        return {...includeScripts?offerScripts(sessionId):{},presets:includePresets?presets:undefined,
+            library,characterAvatar:hint?.avatar,
+            retainPresets:includePresets?(next:RetainedPresetLibrary)=>{
+                if(order<presetOrder)return;
+                presetOrder=order;
+                presets=next;
+            }:undefined,
+            retainLibrary(next:AuthorCharacterLibraryPacketV1|undefined){
+                if(order<libraryOrder)return;
+                libraryOrder=order;
+                library=next;
+            },
+            retainAvatar(next:RetainedCharacterAvatar|undefined){
+                const prior=avatars.findIndex(entry=>entry.sessionId===sessionId);
+                if(prior>=0){
+                    if(avatars[prior]!.order>order)return;
+                    forget(prior);
+                }
+                const index=avatars.findIndex(entry=>entry.order<order);
+                avatars.splice(index<0?avatars.length:index,0,{sessionId,order,avatar:next});
+                // Count ASCII data URL bytes. Keep one oversized current image
+                // for its concurrent Reader and Helper, with no older images.
+                bytes+=next?.value.length??0;
+                while(avatars.length>1&&(bytes>byteLimit||avatars.length>16))forget(avatars.length-1);
+            }};
+    };
+}
+interface ReaderDisplayTransport {
+    read:FetchReaderDisplay;
+    renderHtml:FetchReaderRenderHtml;
+}
+export function createReaderDisplayTransport(offer=createReaderOffers()):ReaderDisplayTransport {
+    async function post<T extends {readonly ok:true}>(action:'reader-display'|'reader-render-html',sessionId:string,body:object){
+        // Helper and Reader fetch concurrently. Each response refers only to
+        // the immutable packet offered before this specific await.
+        const delivery=offer(sessionId),{library,characterAvatar,retainLibrary}=delivery;
+        const readerRefsV1:ReaderSnapshotOfferV1={characterRuleRefsV1:true,characterEpoch:library?.epoch,
+            presetRefsV1:delivery.presets?.epochs??{},
+            characterEntriesEpoch:library?.entriesEpoch,characterAvatarSha256:characterAvatar?.sha256};
+        const response=await globalThis.fetch('/api/roleplay/state',{method:'POST',
+            headers:{'content-type':'application/json'},body:JSON.stringify({action,sessionId,...body,readerRefsV1})});
+        const result=await response.json() as T&{code?:string;error?:string};
+        if(!response.ok||result.ok!==true){
+            const name=action==='reader-display'?'display':'HTML';
+            throw Error(result.code??result.error??`Reader ${name} HTTP ${response.status}`);
+        }
+        function restore(payload:ReaderDisplayPayloadV1):ReaderDisplayResponse {
+            if(!payload.execution)return payload;
+            const {execution:wireExecution,...display}=payload;
+            const execution=decodePresetDelivery(wireExecution,delivery);
+            const {indexedCharacterLibraryV1,characterLibraryCatalog,retainedCharacterEpoch,snapshot:wire,...base}=execution;
+            const packet=decodeCharacterLibrary(execution,library);
+            const snapshot=decodeSnapshotRefs<ReaderRegexDocumentSnapshotV1>(wire,delivery,packet);
+            if(packet)retainLibrary(packet);
+            const {rows,program}=decodeReaderContent(display.rows,execution.program,snapshot);
+            return {...display,rows,execution:{...base,program,...packet?{characterLibrary:packet}:{},snapshot}};
+        }
+        return {result,restore};
+    }
+    return {
+        async read(sid,messages){
+            const {result,restore}=await post<ReaderDisplayPayloadV1>('reader-display',sid,{messages});
+            return restore(result);
+        },
+        async renderHtml(request){
+            type Html=Omit<ReaderRenderHtmlReplyV1,'display'>&{display:ReaderDisplayPayloadV1};
+            const {result,restore}=await post<Html>('reader-render-html',request.binding.sessionId,request);
+            return {...result,display:restore(result.display)};
+        },
+    };
+}
+
+/** Reader and Helper share profile DATA and retain recent images and script variables.
+ * The owner confirms its current identities on each HTTP request. */
+export function createReaderAuthorBrowserTransport(send:AuthorBrowserTransport=authorBrowserTransport) {
+    const offer=createReaderOffers();
+    const transport:AuthorBrowserTransport=async(request,signal,retainedData)=>{
+        const initialAttach=request.action==='attach'&&!request.binding;
+        const sessionId='sessionId' in request?request.sessionId:'binding' in request?request.binding.sessionId:request.operation.sessionId;
+        const delivery=offer(sessionId,request.action==='attach'||request.action==='manage-preset',request.action==='attach');
+        const {library:retained,retainLibrary,finishScripts}=delivery;
+        let reply:Awaited<ReturnType<AuthorBrowserTransport>>;
+        try{
+            reply=await send(initialAttach&&retained?{...request,characterEpoch:retained.epoch,
+                characterEntriesEpoch:retained.entriesEpoch}:request,signal,
+                {...retainedData,...delivery,worldbookCatalog:true});
+            if(reply.ok&&reply.kind==='inactive')delivery.retainScriptVariables?.(undefined);
+        }finally{finishScripts?.();}
+        if(!reply.ok)return reply;
+        if(reply.characterLibrary)retainLibrary(reply.characterLibrary);
+        if(reply.kind!=='attached')return reply;
+        const {attachment}=reply;
+        const packet=decodeCharacterLibrary(attachment,retained);
+        if(packet||initialAttach)retainLibrary(packet);
+        if(!packet||attachment.characterLibrary)return reply;
+        return {...reply,attachment:{...attachment,characterLibrary:packet}};
+    };
+    return Object.assign(transport,{reader:createReaderDisplayTransport(offer)});
+}
 const sameBinding=(a:AuthorNativeBindingV1|undefined,b:AuthorNativeBindingV1)=>
     a?.generation===b.generation&&a.browserSessionId===b.browserSessionId;
 type Snapshot=AuthorBrowserSnapshot;
+// Script buttons and MVU settings can change without invalidating the chat read.
+const compareSnapshots=(a:Snapshot,b:Snapshot)=>a.readRevision-b.readRevision
+    ||(a.presentationRevision??0)-(b.presentationRevision??0);
 type Read=AuthorNativeNamespaceRequestV1['read'];
 interface NativeRealm extends AuthorNativeRealmV1 {
     resource:AuthorNativeHelperResourceV1;
     controller?:AuthorNativeHelperFrameControllerV1;
+    presentationWrite?:Promise<void>;
 }
 /** Core owns captures and durable writes. This session owns native windows,
  * the live callback registry, and waits that end when their bridge is closed. */
+interface AuthorConfirmPopup {
+    content:string;
+    leftAlign?:boolean;
+    okButton?:string|boolean;
+    cancelButton?:string|boolean;
+    allowEscapeClose?:boolean;
+    defaultResult?:number|null;
+    customButtons:readonly {text:string;result:number|null;appendAtEnd?:boolean}[];
+}
+
+const confirmPopupDisplay={
+    tagCase:'upper' as const,
+    allowedTags:new Set(['P','BR','DIV','SPAN','STRONG','B','EM','I','SMALL','UL','OL','LI','CODE','PRE']),
+    dropTags:new Set(['STYLE','SVG','MATH','TEMPLATE']),
+    safeAttributes:new Set<string>(),
+    rejectActiveTags:true,
+    styleAttribute:()=>'',
+};
+
+/** The user selects a result in the host. The script realm supplies display
+ * DATA and never gets the host document or a way to click its buttons. */
+export function showAuthorConfirmPopup(documentRef:Document,input:AuthorConfirmPopup,signal:AbortSignal):Promise<number|null> {
+    signal.throwIfAborted();
+    const fragment=documentRef.createElement('template');
+    fragment.innerHTML=input.content;
+    sanitizeDisplayTree(fragment.content,confirmPopupDisplay);
+    const dialog=documentRef.createElement('dialog');
+    dialog.className='dsh-rp-confirm-dialog';
+    dialog.setAttribute('aria-label','确认作者脚本操作');
+    const content=documentRef.createElement('div');
+    content.append(fragment.content);
+    if(input.leftAlign)content.style.textAlign='left';
+    const actions=documentRef.createElement('div');
+    actions.className='dsh-rp-confirm-actions';
+    dialog.append(content,actions);
+    return new Promise((resolve,reject)=>{
+        const defaultResult=input.defaultResult===undefined?1:input.defaultResult;
+        const finish=(result:number|null)=>{
+            signal.removeEventListener('abort',abort);
+            dialog.removeEventListener('close',close);
+            if(dialog.open)dialog.close();
+            dialog.remove();
+            if(signal.aborted)reject(signal.reason);
+            else resolve(result);
+        };
+        const abort=()=>finish(null);
+        const close=()=>finish(null);
+        const addButton=(text:string,result:number|null)=>{
+            const button=documentRef.createElement('button');
+            button.type='button';
+            button.className=result===1?'dsh-rp-btn dsh-rp-primary':'dsh-rp-btn';
+            button.autofocus=result===defaultResult;
+            button.textContent=text;
+            button.addEventListener('click',()=>finish(result));
+            actions.append(button);
+        };
+        if(input.cancelButton!==false)addButton(typeof input.cancelButton==='string'?input.cancelButton:'取消',0);
+        for(const button of input.customButtons)if(!button.appendAtEnd)addButton(button.text,button.result);
+        if(input.okButton!==false)addButton(typeof input.okButton==='string'?input.okButton:'确认',1);
+        for(const button of input.customButtons)if(button.appendAtEnd)addButton(button.text,button.result);
+        dialog.addEventListener('cancel',event=>{
+            event.preventDefault();
+            if(input.allowEscapeClose!==false)finish(null);
+        });
+        dialog.addEventListener('close',close);
+        signal.addEventListener('abort',abort,{once:true});
+        documentRef.body.append(dialog);
+        try {dialog.showModal();}
+        catch(error){signal.removeEventListener('abort',abort);dialog.remove();reject(error);}
+    });
+}
+
 export function createAuthorBrowserSession(options:{
     commandUi?:import('../core/author-native-commands.js').AuthorNativeCommandUiV1;
     sessionId:string;
@@ -86,10 +401,12 @@ export function createAuthorBrowserSession(options:{
     transport?:AuthorBrowserTransport;
     openingTransport?:ReaderRegexDocumentTransportV1;
     startPendingOpeningSource?:StartPendingOpeningSource;
+    readerOpeningTransition?():Promise<boolean>|undefined;
     storage?:Pick<Storage,'getItem'|'setItem'>;
     nativeLibraries?:readonly ReaderNativeLibraryV1[];
     navigate?(sessionId:string,intent?:AuthorNativeNavigationIntent):Promise<unknown>|void;
     adopted?(snapshot:Snapshot):void;
+    requestVariableDisplay?():void;
     documentLayout?:ReaderDocumentLayoutSettings;
     eventRouter?:import('../core/author-native-helper-types.js').AuthorNativeSessionEventRoute;
     createFrame?:typeof createAuthorNativeHelperFrame;
@@ -97,14 +414,27 @@ export function createAuthorBrowserSession(options:{
     releaseScene?(scene:AuthorDomScene):void;
     reportExtensionFailure?(failure:RoleplayExtensionFailureV1):unknown;
 }) {
-    const transport=async(request:AuthorBrowserRequest,signal?:AbortSignal)=>{
-        const reply=await(options.transport??authorBrowserTransport)(request,signal);
+    const transport=async(request:AuthorBrowserRequest,signal?:AbortSignal,retained?:RetainedAuthorBrowserData)=>{
+        const reply=await(options.transport??authorBrowserTransport)(request,signal,retained);
         if(!reply.ok)throw Error(reply.code);
         if(reply.characterLibrary)publishCharacterLibrary(reply.characterLibrary);
         return reply;
     };
-    const store=createAuthorBrowserPendingStore(options.storage??localStorage);
-    const ordinaryStore=createAuthorBrowserOrdinaryPendingStore(options.storage??localStorage);
+    const storage=options.storage??localStorage;
+    const store=createAuthorBrowserPendingStore(storage);
+    const ordinaryStore=createAuthorBrowserOrdinaryPendingStore(storage);
+    const worldbookRequests=activeWorldbookRequests.get(storage)??new Map<string,ActiveWorldbookRequest>();
+    activeWorldbookRequests.set(storage,worldbookRequests);
+    const worldbookRequestKey=(id:string)=>options.sessionId+'\0'+id;
+    function beginWorldbookRequest(id:string,kind:WorldbookRequestKind):()=>void {
+        const key=worldbookRequestKey(id),{promise:settled,resolve}=Promise.withResolvers<void>();
+        const request={sessionId:options.sessionId,kind,settled};
+        worldbookRequests.set(key,request);
+        return ()=>{
+            if(worldbookRequests.get(key)===request)worldbookRequests.delete(key);
+            resolve();
+        };
+    }
     const eventRouter=options.eventRouter??createAuthorNativeSessionEventRouter();
     const auxiliary=new Map<string,{realmId:string;generationId:string;started:boolean;settled:boolean;
         filters:AuthorNativeGenerationFilterV1[];
@@ -119,6 +449,7 @@ export function createAuthorBrowserSession(options:{
     let activeFilter:BrowserFilterInvocation|undefined;
     let refreshing:Promise<void>|undefined,refreshAgain=false,checking:Promise<void>|undefined;
     let openingIndex:number|undefined,generationLoopOwner:object|undefined;
+    let generationReadyOwner:object|undefined;
     let generationWait:AbortController|undefined,generationExecuting=false,sequence=0;
     let canonicalRevision=0,lastStatus:AuthorBrowserStatus={kind:'loading'};
     let buttons:ReturnType<typeof mountAuthorNativeScriptButtons>|undefined;
@@ -142,8 +473,13 @@ export function createAuthorBrowserSession(options:{
     function notify(value:AuthorBrowserStatus=lastStatus) {
         if(!current())return;
         const pending=store.read(options.sessionId);
+        let worldbooks:AuthorBrowserWorldbookStatus[]=store.readWorldbooks(options.sessionId);
+        if(worldbookRequests.size)worldbooks=worldbooks.map(operation=>{
+            const request=worldbookRequests.get(worldbookRequestKey(operation.operationId));
+            return request&&operation.state!=='terminal'?{...operation,inFlight:request.kind}:operation;
+        });
         lastStatus={...value,pending:pending?.state==='terminal'?undefined:pending,
-            worldbooks:store.readWorldbooks(options.sessionId),personas:store.readPersonas(options.sessionId),
+            worldbooks,personas:store.readPersonas(options.sessionId),
             ordinary:ordinaryStore.readHelper(options.sessionId),opening:store.readOpening(options.sessionId),
             messageBodies:store.readBodies(options.sessionId),presets:store.readPresets(options.sessionId),
             characterLibraries:store.readCharacterLibrary(options.sessionId)};
@@ -154,10 +490,11 @@ export function createAuthorBrowserSession(options:{
     function revoke() {
         for(const job of auxiliary.values())job.reservation.cancel();
         auxiliary.clear();
+        commandInteractions.clear();
         buttons?.dispose();buttons=undefined;
         buttonProgram=undefined;
         generationWait?.abort();generationWait=undefined;generationExecuting=false;
-        generationLoopOwner=undefined;
+        generationLoopOwner=undefined;generationReadyOwner=undefined;
         activeGeneration=undefined;activeGenerationScope='';activeFilter=undefined;mvuHookRegistryStart=undefined;
         owner=undefined;ready=false;captured=undefined;currentSnapshotScope='';presetLibrary=undefined;characterLibrary=undefined;
         for(const row of realms.values())row.controller?.dispose();
@@ -166,9 +503,18 @@ export function createAuthorBrowserSession(options:{
         if(binding)release(binding);
         binding=undefined;
     }
+    // Each realm sees only its own script. Reuse this view by source identity:
+    // two deliveries at the same readRevision can still carry different DATA.
+    const realmViews=new WeakMap<Snapshot,Map<string,Snapshot>>();
     function realmSnapshot(snapshot:Snapshot,realmId:string):Snapshot {
+        let views=realmViews.get(snapshot);
+        if(!views){views=new Map();realmViews.set(snapshot,views);}
+        const existing=views.get(realmId);
+        if(existing)return existing;
         const {realmScripts,...context}=snapshot.context??{};
-        return {...snapshot,context:{...context,script:(realmScripts as Record<string,unknown>|undefined)?.[realmId]}};
+        const view={...snapshot,context:{...context,script:(realmScripts as Record<string,unknown>|undefined)?.[realmId]}};
+        views.set(realmId,view);
+        return view;
     }
     function dispatch(event:string,args:readonly unknown[]) {
         if(options.eventRouter){
@@ -198,6 +544,9 @@ export function createAuthorBrowserSession(options:{
         if(!current()||owner!==expectedOwner)return;
         canonicalRevision++;
         if(snapshot){
+            // The catalog and the chat advance independently. A slower HTTP
+            // reply still owns its result, but cannot retire a later chat view.
+            if(captured?.generation===snapshot.generation&&compareSnapshots(snapshot,captured)<0)return;
             if(snapshot.readRevision!==captured?.readRevision||snapshot.generation!==captured.generation){
                 activeGenerationScope='';activeFilter=undefined;
             }
@@ -209,6 +558,12 @@ export function createAuthorBrowserSession(options:{
             currentSnapshotScope='';activeGenerationScope='';activeFilter=undefined;void refresh();
         }
     }
+    // The Reader owns a separate binding. Re-read on a published change
+    // or when the user elects to view the current page after a lost ACK.
+    function refreshVariableDisplay(envelope?:AuthorBrowserOrdinaryPending,request=options.requestVariableDisplay) {
+        if(envelope&&authorOrdinarySourceNamespaceV1(envelope.operation).target?.kind==='script')return;
+        if(current())request?.();
+    }
     function response(value:unknown,realmId:string):AuthorNativeHelperReplyV1 {
         return {value,...captured&&currentSnapshotScope?{snapshot:realmSnapshot(captured,realmId),readScope:currentSnapshotScope}:{}};
     }
@@ -217,6 +572,21 @@ export function createAuthorBrowserSession(options:{
         presetLibrary=catalog;
         for(const row of realms.values())row.controller?.updatePresetLibrary?.(catalog);
         scheduleLibraryAcknowledgement();
+    }
+    function recordPresetSuccess(envelope:AuthorBrowserPresetPendingV1,reply:Extract<AuthorBrowserReply,{kind:'preset-managed'}>,
+        defer:boolean) {
+        const command=envelope.operation.command;
+        const loaded=command.kind==='load'&&reply.result.value===true&&command.presetId===reply.catalog.loaded?.presetId
+            ?command.presetId:null;
+        const first=store.recordPreset(envelope,reply.result,undefined,defer&&loaded?'defer-load':undefined);
+        return first?loaded:null;
+    }
+    function announcePresetLoad(id:string|null) {
+        const loaded=presetLibrary?.loaded;
+        if(!id||loaded?.presetId!==id||!hasFrame())return;
+        // The initiating Helper awaits its own reply in presetBarrier. Queue
+        // delivery after publication without making the ACK wait on listeners.
+        dispatch(AUTHOR_NATIVE_EVENTS_V1.PRESET_CHANGED,[{apiId:'openai',name:loaded.name}]);
     }
     function publishCharacterLibrary(packet:AuthorCharacterLibraryPacketV1|undefined) {
         if(!packet||characterLibrary?.epoch===packet.epoch)return;
@@ -293,7 +663,22 @@ export function createAuthorBrowserSession(options:{
         })();
     }
     function createHost(expectedOwner:object,target:AuthorNativeBindingV1,program:AuthorNativeProgramV1):AuthorNativeHelperHostV1 {
-        return {async request(address,request,_signal,sourceWriteStarted){
+        const messageWrite=createMessageInitializations<Awaited<ReturnType<typeof transport>>>();
+        // SillyTavern saves an opening in place. Here an activation forks the
+        // current book, so let the originating action finish editing it first.
+        const activations=new Set<{scope:string|undefined}>();
+        function adoptContext(snapshot:Snapshot|undefined) {
+            // Two edits can start on the same read. Follow each publication
+            // from the live scope, without reviving an unrelated stale draft.
+            const previousScope=currentSnapshotScope;
+            adopt(snapshot,expectedOwner);
+            if(snapshot&&snapshot===captured){
+                for(const activation of activations){
+                    if(activation.scope===previousScope)activation.scope=currentSnapshotScope;
+                }
+            }
+        }
+        return {async request(address,request,_signal,sourceWorkStarted){
             if(!current()||owner!==expectedOwner||!sameBinding(binding,target))throw Error('AUTHOR_NATIVE_BINDING_REVOKED');
             const row=realms.get(address.realmId)!;
             const registry=registryRequest(row,request,target,_signal);
@@ -320,6 +705,12 @@ export function createAuthorBrowserSession(options:{
                         advance:(trialId,input)=>output({action:'advance',trialId,...input}),
                         close:async trialId=>{await call({action:'close',trialId});},
                     }})};
+            }
+            if(request.operation==='confirm-popup'){
+                const value=await showAuthorConfirmPopup(options.container.ownerDocument,data,_signal);
+                if(!current()||owner!==expectedOwner||!sameBinding(binding,target)||_signal.aborted)
+                    throw Error('AUTHOR_NATIVE_BINDING_REVOKED');
+                return {value};
             }
             if(request.operation==='command-release'){
                 const prefix=row.realmId+':'+request.operationId+':';
@@ -395,12 +786,14 @@ export function createAuthorBrowserSession(options:{
                     request:{realmId:row.realmId,operationId:request.operationId,cursor:data.cursor}});
                 if(reply.kind!=='generation-update')throw Error('AUTHOR_GENERATION_UPDATE_UNAVAILABLE');
                 if(reply.update.settled)job.settled=true;
-                return {value:reply.update};
+                if(!reply.snapshot)return {value:reply.update};
+                adopt(reply.snapshot,expectedOwner);
+                return response(reply.update,row.realmId);
             }
             if(request.operation==='character-regex-replace'||request.operation==='named-character-worldbook-bind'){
                 const wire={...data,realmId:row.realmId,operationId:request.operationId},
                     envelope=store.beginCharacterLibrary(target,wire,request.operation);
-                sourceWriteStarted?.();
+                sourceWorkStarted?.();
                 notify({kind:'pending'});
                 let result:Extract<AuthorBrowserReply,{kind:'character-library-mutated'}>;
                 try{
@@ -428,7 +821,7 @@ export function createAuthorBrowserSession(options:{
                     origin:{profileId,sessionId:target.sessionId,realmId:row.realmId,groupId:row.groupId,
                         sourceRecordSessionId:program.source.sourceRecordSessionId,importId:program.source.importId}};
                 const envelope=store.beginPreset(target,operation);
-                sourceWriteStarted?.();
+                sourceWorkStarted?.();
                 notify({kind:'pending'});
                 let result:Extract<AuthorBrowserReply,{kind:'preset-managed'|'preset-refused'}>;
                 try {
@@ -456,21 +849,37 @@ export function createAuthorBrowserSession(options:{
                     })();
                     return {value:{kind:'refused',operationId:result.operationId,code:result.code}};
                 }
-                const warning=record(()=>store.recordPreset(envelope,result.result));
-                publishPresetLibrary(result.catalog);adopt(result.snapshot,expectedOwner);
+                let loaded:string|null=null;
+                const live=current()&&owner===expectedOwner;
+                const warning=record(()=>{loaded=recordPresetSuccess(envelope,result,!live);});
+                // Realms share this binding's catalog, but their HTTP replies
+                // can arrive out of order. Only the outcome survives a stale reply.
+                if(live&&result.catalog.revision>=presetLibrary.revision){
+                    publishPresetLibrary(result.catalog);adopt(result.snapshot,expectedOwner);
+                    announcePresetLoad(loaded);
+                }
                 notify({kind:ready?'ready':'starting',code:warning});
-                return {...response(result.result,row.realmId),presetLibrary:result.catalog};
+                return {...response(result.result,row.realmId),presetLibrary:live?presetLibrary:result.catalog};
             }
-            if(request.operation==='replace-script-buttons'){
-                sourceWriteStarted?.();
-                const reply=await transport({action:'mutate-script-buttons',binding:target,
-                    request:{...data,operationId:request.operationId,realmId:row.realmId}},_signal);
-                if(reply.kind!=='script-buttons-mutated')throw Error('AUTHOR_SCRIPT_BUTTON_ACK_UNKNOWN');
-                if(reply.snapshot||reply.result.kind==='edited-data')adopt(reply.snapshot,expectedOwner);
-                return response(reply.result,row.realmId);
+            if(request.operation==='replace-script-buttons'||request.operation==='replace-script-info'){
+                sourceWorkStarted?.();
+                const info=request.operation==='replace-script-info';
+                // Helper setters are synchronous to the author. Preserve their issue order
+                // across HTTP so the next write sees its predecessor's committed field.
+                const publish=async()=>{
+                    const reply=await transport({action:info?'mutate-script-info':'mutate-script-buttons',binding:target,
+                        request:{...data,operationId:request.operationId,realmId:row.realmId}},_signal);
+                    if(reply.kind!==(info?'script-info-mutated':'script-buttons-mutated'))
+                        throw Error(info?'AUTHOR_SCRIPT_INFO_ACK_UNKNOWN':'AUTHOR_SCRIPT_BUTTON_ACK_UNKNOWN');
+                    if(reply.snapshot||reply.result.kind==='edited-data')adopt(reply.snapshot,expectedOwner);
+                    return response(reply.result,row.realmId);
+                };
+                const write=row.presentationWrite?row.presentationWrite.then(publish):publish();
+                row.presentationWrite=write.then(()=>{},()=>{});
+                return write;
             }
             if(request.operation==='mutate-prompts'){
-                sourceWriteStarted?.();
+                sourceWorkStarted?.();
                 const reply=await transport({action:'mutate-prompts',binding:target,
                     request:{operationId:request.operationId,realmId:row.realmId,resource:row.resource,mutation:data.mutation,
                         libraryReads:data.libraryReads}},_signal);
@@ -487,12 +896,14 @@ export function createAuthorBrowserSession(options:{
                 const reply=await transport({action:'generate-raw',binding:target,
                     request:{realmId:row.realmId,options:data.options,operationId:request.operationId}});
                 if(reply.kind!=='generated')throw Error('BROWSER_NATIVE_TASK_UNAVAILABLE');
-                return {value:reply.result};
+                if(!reply.snapshot)return {value:reply.result};
+                adopt(reply.snapshot,expectedOwner);
+                return response(reply.result,row.realmId);
             }
             if(request.operation==='execute-commands'){
                 // This existing mixed route may publish Source facts. Its
                 // command owner retains dispatch and publication semantics.
-                sourceWriteStarted?.();
+                sourceWorkStarted?.();
                 const reply=await transport({action:'execute-commands',binding:target,realmId:row.realmId,
                     request:{operationId:request.operationId,command:data.command,
                         ...data.step?{step:data.step,pipe:data.pipe}:{}}},_signal);
@@ -519,15 +930,34 @@ export function createAuthorBrowserSession(options:{
                 if(reply.kind!=='source-resource')throw Error('AUTHOR_SCRIPT_RESOURCE_UNAVAILABLE');
                 return {value:reply.value};
             }
+            // Persona edits carry their account DATA revision. A book or
+            // message publication can advance the chat scope independently.
+            if(request.operation==='persona-mutate'){
+                const wire:AuthorNativePersonaRequestV1={...data,realmId:row.realmId,operationId:request.operationId};
+                const envelope=store.beginPersona(target,wire);notify();
+                sourceWorkStarted?.('edit');
+                let result:Extract<AuthorBrowserReply,{kind:'persona-mutated'}>;
+                try{const reply=await transport({action:'mutate-persona',binding:target,request:wire});
+                    if(reply.kind!=='persona-mutated')throw Error('NATIVE_PERSONA_MUTATION_ACK_UNKNOWN');result=reply;
+                }catch(error){record(()=>store.recordPersona(envelope,undefined,String(error)));revoke();notify({kind:'pending'});throw error;}
+                const {snapshot,...reply}=result.reply;
+                const warning=record(()=>store.recordPersona(envelope,reply.result));
+                if(reply.result.kind==='committed')adoptContext(snapshot);
+                else if(snapshot)adopt(snapshot,expectedOwner);
+                notify({...lastStatus,code:warning});return response(reply,row.realmId);
+            }
             const basis=readBasis(request.readScope);
             if(request.operation==='worldbook-read'){
+                // The read may already be in flight when the author selects a swipe.
+                sourceWorkStarted?.('read');
                 const reply=await transport({action:'read-worldbook',binding:target,realmId:row.realmId,
                     name:data.name,expectedDataSha256:data.expectedDataSha256,read:basis.read},_signal);
                 if(reply.kind!=='worldbook-read')throw Error('AUTHOR_WORLDBOOK_READ_UNAVAILABLE');
                 return {value:reply.book};
             }
             const messagePlan=request.operation==='set-chat-messages'
-                ?createAuthorNativeMessageVariables(basis.snapshot).planSetChatMessages(data.rows):undefined;
+                ?createAuthorNativeMessageVariables(basis.snapshot,basis.snapshot.numerical)
+                    .planSetChatMessages(data.rows,data.selectionOnly?'AUTHOR_NATIVE_READ_BASIS_CHANGED':undefined):undefined;
             if(messagePlan?.kind==='unchanged')return response({kind:'unchanged',operationId:request.operationId},row.realmId);
             if(messagePlan?.kind==='body'||messagePlan?.kind==='patch'){
                 const selected=messagePlan;
@@ -537,7 +967,7 @@ export function createAuthorBrowserSession(options:{
                         role:message.role,messageVersionSha256:message.messageVersionSha256},
                     text:selected.text,refresh:data.refresh,...selected.kind==='patch'?{patch:selected.patch}:{}};
                 const envelope=store.beginBody(target,program.programSha256,row.realmId,wire);
-                sourceWriteStarted?.();
+                sourceWorkStarted?.();
                 notify({kind:'pending'});
                 let result:Extract<AuthorBrowserReply,{kind:'message-body-mutated'}>;
                 try{
@@ -560,8 +990,18 @@ export function createAuthorBrowserSession(options:{
                 const self=(basis.snapshot.context?.realmScripts as Readonly<Record<string,AuthorNativeSelfScriptV1>>|undefined)?.[row.realmId];
                 const shared=data.selector&&['global','character','preset','extension'].includes(data.selector.type)
                     ?authorSharedScopeCaptureV1(basis.snapshot.sharedScopes,data.selector):undefined;
-                const capture=data.selector?.type==='script'?self?.ordinary:data.selector?.type==='message'?createAuthorNativeMessageVariables(basis.snapshot)
-                    .resolve(data.selector,true).capture!:basis.snapshot.ordinaryChat;
+                const message=data.selector?.type==='message'
+                    ?messageWrite(basis.snapshot,request.readScope!,data.selector,data.nextVariables):undefined;
+                const capture=data.selector?.type==='script'?self?.ordinary:message?.capture??basis.snapshot.ordinaryChat;
+                if(message?.waiting){
+                    sourceWorkStarted?.('read');
+                    const result=await message.waiting;
+                    if(!current()||owner!==expectedOwner||_signal.aborted)throw Error('AUTHOR_NATIVE_BINDING_REVOKED');
+                    if(result.kind!=='author-namespace-mutated')throw Error('AUTHOR_CHAT_WRITE_ACK_UNKNOWN');
+                    if(!result.snapshot||result.snapshot!==captured||!('namespace' in result.reply.root))
+                        throw Error('AUTHOR_NATIVE_READ_BASIS_CHANGED');
+                    return response({kind:'no-update',root:result.reply.root},row.realmId);
+                }
                 if(!capture)throw Error('AUTHOR_NATIVE_SCRIPT_ADDRESS_UNAVAILABLE');
                 const cause=authorNativeNamespaceCauseV1(program.programSha256,row),
                     operation:AuthorOrdinaryNamespaceOperationV1=shared?{kind:'shared-scope',
@@ -569,17 +1009,31 @@ export function createAuthorBrowserSession(options:{
                         operationId:request.operationId,values:data.nextVariables,cause}:prepareOrdinaryAuthorChatBatchV3(capture.root,
                     data.nextVariables as MvuJsonObject,request.operationId,
                     cause,capture.scopeRef),envelope=ordinaryStore.begin(target,operation);
-                sourceWriteStarted?.();
+                sourceWorkStarted?.();
                 notify({kind:'pending'});
                 let result:Extract<AuthorBrowserReply,{kind:'author-namespace-mutated'}>;
                 try{
-                    const reply=await transport({action:'mutate-author-namespace',binding:target,request:{
+                    const pending=transport({action:'mutate-author-namespace',binding:target,request:{
                         realmId:row.realmId,operationId:request.operationId,read:basis.read,nextVariables:data.nextVariables,
                         ...data.selector?{selector:data.selector}:{}}});
+                    message?.track?.(pending);
+                    const reply=await pending;
                     if(reply.kind!=='author-namespace-mutated')throw Error('AUTHOR_CHAT_WRITE_ACK_UNKNOWN');result=reply;
-                }catch(error){const code=error instanceof Error?error.message:'AUTHOR_CHAT_WRITE_ACK_UNKNOWN';
-                    const warning=unknown(envelope,code);revoke();notify({kind:'pending',code:warning??code});throw error;}
-                const warning=acknowledge(envelope);adopt(result.snapshot,expectedOwner);
+                }catch(error){
+                    const code=error instanceof Error?error.message:'AUTHOR_CHAT_WRITE_ACK_UNKNOWN';
+                    // The owner refused the entire mutation before admission. Retrying the
+                    // ordinary outbox alone would apply only part of the author's edit.
+                    if(code==='AUTHOR_CHAT_NUMERICAL_KEY_RESERVED'){
+                        notify({kind:ready?'ready':'starting',code:acknowledge(envelope)});
+                    }else{
+                        const warning=unknown(envelope,code);
+                        revoke();notify({kind:'pending',code:warning??code});
+                    }
+                    throw error;
+                }
+                const warning=acknowledge(envelope);
+                adopt(result.snapshot,expectedOwner);
+                if(result.reply.kind!=='no-update')refreshVariableDisplay(envelope);
                 notify({kind:ready?'ready':'starting',code:warning});return response(result.reply,row.realmId);
             }
             if(request.operation==='numerical-replace'){
@@ -588,7 +1042,7 @@ export function createAuthorBrowserSession(options:{
                     ...data.action==='replace-envelope'?{action:'replace-envelope' as const,envelope:data.envelope}
                         :{values:data.values},
                     ...data.target?{target:data.target}:{}},request.operationId);
-                sourceWriteStarted?.();
+                sourceWorkStarted?.();
                 notify({kind:'pending'});
                 let result:Extract<AuthorBrowserReply,{kind:'saved'}>;
                 try{
@@ -596,7 +1050,9 @@ export function createAuthorBrowserSession(options:{
                     if(reply.kind!=='saved')throw Error('BROWSER_SAVE_ACK_UNKNOWN');result=reply;
                 }catch(error){record(()=>store.record(envelope));revoke();notify({kind:'pending',code:'BROWSER_SAVE_ACK_UNKNOWN'});throw error;}
                 const warning=record(()=>store.record(envelope,result.result));
-                if(result.snapshot||result.result.operation?.outcome!=='refused')adopt(result.snapshot,expectedOwner);
+                const outcome=result.result.operation?.outcome;
+                if(result.snapshot||outcome!=='refused')adopt(result.snapshot,expectedOwner);
+                if(outcome==='updated')refreshVariableDisplay();
                 for(const event of result.sourceEvents??[])dispatch(event.type,event.args);
                 notify({kind:terminalBrowserReceipt(result.result)?ready?'ready':'starting':'pending',code:warning??result.result.code});
                 return response(result.result,row.realmId);
@@ -606,41 +1062,69 @@ export function createAuthorBrowserSession(options:{
                     ...data,realmId:row.realmId,operationId:request.operationId,read:basis.read};
                 const book=basis.snapshot.worldbook;
                 if(!book||book.dataSha256!==wire.expectedDataSha256)throw Error('AUTHOR_WORLDBOOK_STALE_BASE');
-                const envelope=store.beginWorldbook(target,wire,book.profileId);notify();
-                sourceWriteStarted?.();
-                let result:Extract<AuthorBrowserReply,{kind:'worldbook-mutated'|'worldbook-managed'}>;
-                try{const reply=request.operation==='worldbook-mutate'
-                    ?await transport({action:'mutate-worldbook',binding:target,request:wire as AuthorNativeWorldbookRequestV1})
-                    :await transport({action:'manage-worldbook',binding:target,request:wire as AuthorNativeWorldbookManagementRequestV1});
-                    if(reply.kind!=='worldbook-mutated'&&reply.kind!=='worldbook-managed')
-                        throw Error('AUTHOR_WORLDBOOK_MUTATION_ACK_UNKNOWN');result=reply;
-                }catch(error){record(()=>store.recordWorldbook(envelope,undefined,String(error)));revoke();notify({kind:'pending'});throw error;}
-                const warning=record(()=>store.recordWorldbook(envelope,result.reply.result));
-                if(result.reply.snapshot||result.reply.result.kind==='committed')adopt(result.reply.snapshot,expectedOwner);
-                notify({...lastStatus,code:warning});
-                const reply={...result.reply,worldbookReadCurrent:result.reply.worldbookReadCurrent
-                    &&captured===result.reply.snapshot?true as const:undefined};
-                return response(reply,row.realmId);
-            }
-            if(request.operation==='persona-mutate'){
-                const wire:AuthorNativePersonaRequestV1={...data,realmId:row.realmId,operationId:request.operationId};
-                const envelope=store.beginPersona(target,wire);notify();
-                sourceWriteStarted?.();
-                let result:Extract<AuthorBrowserReply,{kind:'persona-mutated'}>;
-                try{const reply=await transport({action:'mutate-persona',binding:target,request:wire});
-                    if(reply.kind!=='persona-mutated')throw Error('NATIVE_PERSONA_MUTATION_ACK_UNKNOWN');result=reply;
-                }catch(error){record(()=>store.recordPersona(envelope,undefined,String(error)));revoke();notify({kind:'pending'});throw error;}
-                const warning=record(()=>store.recordPersona(envelope,result.reply.result));
-                if(result.reply.snapshot||result.reply.result.kind==='committed')adopt(result.reply.snapshot,expectedOwner);
-                notify({...lastStatus,code:warning});return response(result.reply,row.realmId);
+                const envelope=store.beginWorldbook(target,wire,book.profileId),
+                    finish=beginWorldbookRequest(envelope.operationId,'saving');
+                let status:AuthorBrowserStatus|undefined;
+                try {
+                    notify();sourceWorkStarted?.('edit');
+                    let result:Extract<AuthorBrowserReply,{kind:'worldbook-mutated'|'worldbook-managed'}>;
+                    try {
+                        const reply=request.operation==='worldbook-mutate'
+                            ?await transport({action:'mutate-worldbook',binding:target,request:wire as AuthorNativeWorldbookRequestV1})
+                            :await transport({action:'manage-worldbook',binding:target,request:wire as AuthorNativeWorldbookManagementRequestV1});
+                        if(reply.kind!=='worldbook-mutated'&&reply.kind!=='worldbook-managed')
+                            throw Error('AUTHOR_WORLDBOOK_MUTATION_ACK_UNKNOWN');
+                        result=reply;
+                    }catch(error){
+                        if(error instanceof Error&&error.message==='AUTHOR_WORLDBOOK_STALE_BASE'){
+                            // Core refuses before admission. Keep this Source's UI.
+                            const refusal={kind:'refused' as const,diagnostics:[{code:error.message}]};
+                            const warning=record(()=>store.recordWorldbook(envelope,refusal));
+                            status={...lastStatus,code:warning};
+                            return response({result:refusal},row.realmId);
+                        }
+                        record(()=>store.recordWorldbook(envelope,undefined,String(error)));
+                        revoke();status={kind:'pending'};throw error;
+                    }
+                    const {snapshot,...reply}=result.reply;
+                    const warning=record(()=>store.recordWorldbook(envelope,reply.result));
+                    if(reply.result.kind==='committed'){
+                        adoptContext(snapshot);
+                        // Replacing a book during startup can retire the opening document.
+                        if(snapshot?.worldbook?.dataSha256!==book.dataSha256)refreshVariableDisplay();
+                    }else if(snapshot)adopt(snapshot,expectedOwner);
+                    status={...lastStatus,code:warning};
+                    return response({...reply,worldbookReadCurrent:reply.worldbookReadCurrent
+                        &&captured===snapshot?true as const:undefined},row.realmId);
+                }finally{
+                    finish();notify(status);
+                }
             }
             if(messagePlan?.kind==='opening'){
+                let opening=basis;
+                if(ready&&basis.read.kind==='snapshot'&&'swipe_id' in messagePlan.row){
+                    const activation={scope:request.readScope};
+                    activations.add(activation);
+                    try{
+                        // A continuation in one Helper can click a control owned
+                        // by another. Flush all ordered ports after each batch.
+                        const controllers=[...realms.values()].map(entry=>entry.controller!);
+                        let pending:boolean[];
+                        do{
+                            pending=await Promise.all(controllers.map(controller=>
+                                controller.waitForAdmittedSourceWrites('opening-context')));
+                        }while(pending.some(Boolean));
+                        // Only a committed edit on this read may advance it.
+                        // An unrelated publication still retires the draft.
+                        opening=readBasis(activation.scope);
+                    }finally{activations.delete(activation);}
+                }
                 const envelope=store.beginOpening(target,row.realmId,{operationId:request.operationId,
-                    readRevision:basis.snapshot.readRevision,rows:[messagePlan.row],refresh:data.refresh});notify();
-                sourceWriteStarted?.();
+                    readRevision:opening.snapshot.readRevision,rows:[messagePlan.row],refresh:data.refresh});notify();
+                sourceWorkStarted?.();
                 let result:Extract<AuthorBrowserReply,{kind:'opening-variants-mutated'}>,sourceTransferred=false;
                 try{const reply=await transport({action:'mutate-opening-variants',binding:target,realmId:row.realmId,
-                    read:basis.read,request:envelope.request});
+                    read:opening.read,request:envelope.request});
                     if(reply.kind!=='opening-variants-mutated')throw Error('READER_WRITE_ACK_UNKNOWN');
                     result=reply;
                     if(reply.result.kind==='prepared'){
@@ -655,8 +1139,10 @@ export function createAuthorBrowserSession(options:{
                 }catch(error){record(()=>store.recordOpening(envelope));revoke();notify({kind:'pending',code:'READER_WRITE_ACK_UNKNOWN'});throw error;}
                 const warning=record(()=>store.recordOpening(envelope,result.result));
                 if(result.snapshot||result.result.kind!=='refused')adopt(result.snapshot,expectedOwner);
-                notify({...lastStatus,code:warning});
-                navigateCommitted(row,result.result,expectedOwner,basis.snapshot,[messagePlan.row],sourceTransferred);
+                notify({...lastStatus,code:warning??(result.result.kind==='refused'?result.result.code:undefined)});
+                if(openingReadExpired(result.result))
+                    void row.controller?.waitForAdmittedSourceWrites().then(()=>refresh()).catch(()=>{});
+                navigateCommitted(row,result.result,expectedOwner,opening.snapshot,[messagePlan.row],sourceTransferred);
                 return response(result.result,row.realmId);
             }
             throw Error('AUTHOR_NATIVE_OPERATION_UNSUPPORTED');
@@ -721,11 +1207,32 @@ export function createAuthorBrowserSession(options:{
         while(current()&&owner===expectedOwner){
             const wait=new AbortController();generationWait=wait;
             try{
+                // A write can adopt fresh DATA while this poll is pending. Keep
+                // the exact worldbook advertised by this request until its reply.
                 const challenge=transport({action:'generation-wait',binding:target,registrations:[...registrations],
-                    registrationRevision,sourceCursor},wait.signal);
-                // Start admission before releasing the Reader's send handoff;
-                // awaiting the challenge itself would deadlock that send.
-                preparation({kind:'waiting'});
+                    registrationRevision,sourceCursor},wait.signal,{worldbook:captured?.worldbook});
+                if(options.preparation&&generationReadyOwner!==expectedOwner){
+                    const confirmation=new AbortController();
+                    try{
+                        // Lifecycle delivery can consume the poll immediately.
+                        // Let that message finish or release the send handoff
+                        // when Core confirms a pending callback waiter.
+                        const first=await Promise.race([
+                            challenge.then(()=> 'invocation' as const),
+                            transport({action:'generation-readiness',binding:target},
+                                AbortSignal.any([wait.signal,confirmation.signal])),
+                        ]);
+                        if(first!=='invocation'){
+                            if(first.kind!=='generation-ready')throw Error('BROWSER_GENERATION_WAIT_FAILED');
+                            if(!current()||owner!==expectedOwner)return;
+                            if(wait.signal.aborted)continue;
+                            generationReadyOwner=expectedOwner;
+                            preparation({kind:'waiting'});
+                        }
+                    }finally{confirmation.abort();}
+                }else if(!options.preparation){
+                    preparation({kind:'waiting'});
+                }
                 const reply=await challenge;
                 if(reply.kind!=='generation-invocation')throw Error('BROWSER_GENERATION_WAIT_FAILED');
                 transportFailures=0;
@@ -824,20 +1331,31 @@ export function createAuthorBrowserSession(options:{
                 const code=error instanceof Error?error.message:'BROWSER_GENERATION_WAIT_FAILED';
                 if(code==='BROWSER_GENERATION_RESOURCE_RETIRED'||code==='BROWSER_GENERATION_INVOCATION_REVOKED')continue;
                 preparation({kind:'failed',code});notify({kind:'ready',code});return;
-            }finally{if(generationWait===wait){generationWait=undefined;generationExecuting=false;}}
+            }finally{
+                wait.abort();
+                if(generationWait===wait){generationWait=undefined;generationExecuting=false;}
+            }
         }
     }
     function startGenerationLoop(expectedOwner:object,target:AuthorNativeBindingV1) {
         if(generationLoopOwner===expectedOwner){
-            if(generationWait&&!generationWait.signal.aborted&&!generationExecuting)preparation({kind:'waiting'});
+            if(generationReadyOwner===expectedOwner&&generationWait&&!generationWait.signal.aborted&&!generationExecuting)
+                preparation({kind:'waiting'});
             return;
         }
         generationLoopOwner=expectedOwner;
         void generationLoop(expectedOwner,target).finally(()=>{
-            if(generationLoopOwner===expectedOwner)generationLoopOwner=undefined;
+            if(generationLoopOwner===expectedOwner){generationLoopOwner=undefined;generationReadyOwner=undefined;}
         });
     }
     async function refreshOnce() {
+        if(!hasFrame()&&worldbookRequests.size) {
+            const writes=[...worldbookRequests.values()].filter(request=>request.sessionId===options.sessionId);
+            if(writes.length) {
+                notify();await Promise.all(writes.map(request=>request.settled));
+                if(!current())return;
+            }
+        }
         const pending=store.read(options.sessionId),opening=store.readOpening(options.sessionId);
         if(!hasFrame()&&store.readCharacterLibrary(options.sessionId).some(row=>row.state!=='terminal')){
             preparation({kind:'blocked',code:'作者角色库操作尚未确认，请先恢复原操作。'});notify({kind:'pending'});return;
@@ -846,21 +1364,48 @@ export function createAuthorBrowserSession(options:{
             ||store.readPersonas(options.sessionId).some(row=>row.state!=='terminal'))){
             preparation({kind:'blocked',code:'作者操作尚未确认，请先处理阅读视图中的提示。'});notify({kind:'pending'});return;
         }
+        // An attach can replace its server-side binding before the reply arrives.
+        await Promise.all([...realms.values()].map(row=>row.controller!.waitForAdmittedSourceWrites()));
+        if(!current())return;
+        // The Reader document has its own writer and receipt. Its old view
+        // cannot refresh this Helper while that opening is being handed off.
+        while(binding){
+            const transition=options.readerOpeningTransition?.();
+            if(!transition)break;
+            if(!await transition||!current())return;
+        }
         const beforeWrite=canonicalRevision,oldBinding=binding,beforeOwner=owner,requestedOpeningIndex=openingIndex;
-        const reply=await transport({action:'attach',sessionId:options.sessionId,
+        const request:AuthorBrowserRequest={action:'attach',sessionId:options.sessionId,
             ...requestedOpeningIndex!==undefined?{openingIndex:requestedOpeningIndex}:{},...oldBinding?{binding:oldBinding,
             ...hasFrame()&&characterLibrary?{characterEpoch:characterLibrary.epoch}:{},
-            ...hasFrame()&&presetLibrary?{presetRevision:presetLibrary.revision}:{}}:{}});
-        await Promise.all([...realms.values()].map(row=>row.controller!.waitForAdmittedSourceWrites()));
+            ...hasFrame()&&presetLibrary?{presetRevision:presetLibrary.revision}:{}}:{}};
+        const retained=oldBinding&&hasFrame()&&buttonProgram&&captured
+            ?{mounted:{program:buttonProgram,snapshot:captured},worldbook:captured.worldbook}:undefined;
+        const reply=await transport(request,undefined,retained).catch(error=>{
+            // A publication superseded an in-flight read before the Host could attach it.
+            // Recapture this same view once while its session and binding are still current.
+            if(error?.message!=='SCHEMA_BROWSER_FACTS_CHANGED'||!current()||owner!==beforeOwner
+                ||binding!==oldBinding||openingIndex!==requestedOpeningIndex)throw error;
+            return transport(request,undefined,retained);
+        });
         if(!current()){if(reply.kind==='attached')release(reply.attachment.binding);return;}
         if(owner!==beforeOwner||binding!==oldBinding||openingIndex!==requestedOpeningIndex){
             if(reply.kind==='attached'&&!sameBinding(binding,reply.attachment.binding))release(reply.attachment.binding);
             refreshAgain=true;return;
         }
-        if(reply.kind==='inactive'){clearDiagnostics();revoke();preparation({kind:'not-required'});notify({kind:'inactive',code:reply.code});return;}
+        if(reply.kind==='inactive'){
+            clearDiagnostics();revoke();
+            if(reply.code==='BROWSER_PROGRAM_UNAVAILABLE')preparation({kind:'not-required'});
+            else preparation({kind:'failed',code:reply.code});
+            notify({kind:'inactive',code:reply.code});return;
+        }
         if(reply.kind!=='attached')throw Error('BROWSER_ATTACHMENT_UNAVAILABLE');
-        let attachment:AuthorBrowserAttachment=reply.attachment;
-        for(const envelope of store.readPresets(options.sessionId).filter(row=>row.state!=='terminal')){
+        let attachment:AuthorBrowserAttachment=reply.attachment,recoveredLoads:Set<string>|undefined;
+        for(const envelope of store.readPresets(options.sessionId)){
+            if(envelope.state==='terminal'){
+                if(envelope.pendingChange)(recoveredLoads??=new Set()).add(envelope.operation.operationId);
+                continue;
+            }
             const realm=attachment.program.realms.find(row=>row.realmId===envelope.operation.origin.realmId
                 &&row.groupId===envelope.operation.origin.groupId);
             if(!realm)throw Error('AUTHOR_NATIVE_PRESET_RECOVERY_REALM_UNAVAILABLE');
@@ -871,12 +1416,35 @@ export function createAuthorBrowserSession(options:{
                 continue;
             }
             if(recovered.kind!=='preset-managed')throw Error('AUTHOR_NATIVE_PRESET_ACK_UNKNOWN');
-            store.recordPreset(envelope,recovered.result);
+            if(recordPresetSuccess(envelope,recovered,true))(recoveredLoads??=new Set()).add(envelope.operation.operationId);
             attachment={...attachment,presetLibrary:recovered.catalog,
                 ...recovered.snapshot?{snapshot:recovered.snapshot}:{}};
         }
+        function announcePublishedSelection(previous?:CommunityAuthorPresetCatalogV1) {
+            const selected=presetLibrary?.loaded?.presetId;
+            let announced=false;
+            // The same ACK can survive other blocked writes and multiple
+            // attachments. Never carry an old Source's change into a new one.
+            if(recoveredLoads)for(const row of store.takePresetChanges(options.sessionId,recoveredLoads)){
+                const {command,origin}=row.operation;
+                if(command.kind!=='load'||command.presetId!==selected
+                    ||row.binding.programSha256!==attachment.program.programSha256
+                    ||realms.get(origin.realmId)?.groupId!==origin.groupId)continue;
+                announcePresetLoad(command.presetId);
+                announced=true;
+            }
+            // The Reader already refreshes the mounted Helper after a panel
+            // save. Catalog edits, cold starts and renamed presets are silent.
+            if(!announced&&previous&&selected&&previous.loaded?.presetId!==selected)announcePresetLoad(selected);
+        }
         if(canonicalRevision!==beforeWrite){
-            if(sameBinding(binding,attachment.binding)&&captured)attachment={...attachment,snapshot:captured,presetLibrary,characterLibrary};
+            if(sameBinding(binding,attachment.binding)&&captured){
+                // A Reader change can postdate the write without a catalog edit.
+                // Pick the newest delivery of each within the same binding.
+                const newerPreset=attachment.presetLibrary&&(!presetLibrary||attachment.presetLibrary.revision>presetLibrary.revision);
+                attachment={...attachment,characterLibrary,presetLibrary:newerPreset?attachment.presetLibrary:presetLibrary,
+                    snapshot:compareSnapshots(attachment.snapshot,captured)>0?attachment.snapshot:captured};
+            }
             else{const fresh=await transport({action:'capture',binding:attachment.binding});
                 if(fresh.kind!=='snapshot'){release(attachment.binding);throw Error('BROWSER_SNAPSHOT_UNAVAILABLE');}
                 attachment={...attachment,snapshot:fresh.snapshot};}
@@ -892,8 +1460,10 @@ export function createAuthorBrowserSession(options:{
             preparation({kind:'blocked',code:'正文保存尚未确认，请先确认或恢复原操作。'});notify({kind:'pending'});return;
         }
         if(sameBinding(binding,attachment.binding)&&hasFrame()){
+            const previous=presetLibrary;
             publishPresetLibrary(attachment.presetLibrary);publishCharacterLibrary(attachment.characterLibrary);
-            publish(attachment.snapshot);notify({kind:ready?'ready':'starting'});
+            if(attachment.snapshot!==captured||!currentSnapshotScope)publish(attachment.snapshot);
+            announcePublishedSelection(previous);notify({kind:ready?'ready':'starting'});
             if(owner)startGenerationLoop(owner,attachment.binding);
             return;
         }
@@ -943,15 +1513,24 @@ export function createAuthorBrowserSession(options:{
             current:()=>current()&&owner===expectedOwner,
             dispatch:(realmId,event)=>realms.get(realmId)?.controller?.dispatchEvent(event,[]),
         });
-        ready=true;notify({kind:'ready'});startGenerationLoop(expectedOwner,target);
+        ready=true;announcePublishedSelection();notify({kind:'ready'});startGenerationLoop(expectedOwner,target);
     }
     function refreshWork():Promise<void> {
         if(!current())return Promise.resolve();
         refreshAgain=true;if(refreshing)return refreshing;
         refreshing=(async()=>{
-            try{while(current()&&refreshAgain){refreshAgain=false;await refreshOnce();}}
-            catch(error){const code=error instanceof Error?error.message:String(error);preparation({kind:'failed',code});notify({kind:'failed',code});throw error;}
-            finally{refreshing=undefined;}
+            try {
+                while(current()&&refreshAgain) {
+                    refreshAgain=false;
+                    try {await refreshOnce();}
+                    catch(error) {
+                        // A Native update can queue a fresher read while the previous attachment is in flight.
+                        if(current()&&refreshAgain)continue;
+                        const code=error instanceof Error?error.message:String(error);
+                        preparation({kind:'failed',code});notify({kind:'failed',code});throw error;
+                    }
+                }
+            }finally{refreshing=undefined;}
         })();return refreshing;
     }
     function refresh():Promise<void> {return refreshWork().catch(()=>{});}
@@ -970,16 +1549,22 @@ export function createAuthorBrowserSession(options:{
         if(checking)return checking;
         checking=(async()=>{
             try{
+                // All confirmed variables on this page share one current display.
+                let changed=false;
+                const markChanged=()=>{changed=true;};
                 const envelope=store.read(options.sessionId);
                 if(envelope&&envelope.state!=='terminal'){
                     const reply=await transport({action:retry?'retry':'confirm',operation:envelope.operation});
                     if(reply.kind!=='saved'&&reply.kind!=='confirmed')throw Error('BROWSER_SAVE_ACK_UNKNOWN');
                     const warning=record(()=>store.record(envelope,reply.result));
                     notify({kind:terminalBrowserReceipt(reply.result)?'loading':'pending',code:warning??reply.result.code});
-                    if(!terminalBrowserReceipt(reply.result))return;revoke();
+                    if(!terminalBrowserReceipt(reply.result))return;
+                    changed=reply.result.operation?.outcome==='updated';
+                    revoke();
                 }
                 for(const operation of ordinaryStore.readHelper(options.sessionId))
-                    if(!operation.manualReleased)await ordinaryRecovery(operation.operation.operationId,false,false);
+                    if(!operation.manualReleased)await ordinaryRecovery(operation.operation.operationId,false,markChanged);
+                if(changed)refreshVariableDisplay();
                 for(const operation of store.readBodies(options.sessionId))
                     if(operation.state!=='terminal')await messageBodyRecovery(operation.request.operationId,false,false);
                 for(const operation of store.readCharacterLibrary(options.sessionId))
@@ -988,7 +1573,7 @@ export function createAuthorBrowserSession(options:{
             }catch(error){notify({kind:'pending',code:error instanceof Error?error.message:String(error)});}
         })().finally(()=>{checking=undefined;});return checking;
     }
-    function ordinaryRecovery(operationId:string,retry:boolean,refreshAfter=true):Promise<void> {
+    function ordinaryRecovery(operationId:string,retry:boolean,batchChanged?:()=>void):Promise<void> {
         return recovery('ordinary:'+operationId,async()=>{
             const envelope=ordinaryStore.readHelper(options.sessionId).find(row=>row.operation.operationId===operationId);
             if(!envelope)return;
@@ -1006,18 +1591,22 @@ export function createAuthorBrowserSession(options:{
                         ||!program.realms.some(row=>row.realmId===cause.realmId&&row.groupId===cause.groupId))
                         throw Error('AUTHOR_CHAT_RECOVERY_SOURCE_CHANGED');
                     const reply=await transport({action:'retry-author-namespace',binding:replacement,realmId:cause.realmId,operation});
-                    if(reply.kind!=='author-namespace-mutated')throw Error('AUTHOR_CHAT_WRITE_ACK_UNKNOWN');warning=acknowledge(envelope);
+                    if(reply.kind!=='author-namespace-mutated')throw Error('AUTHOR_CHAT_WRITE_ACK_UNKNOWN');
+                    warning=acknowledge(envelope);
+                    if(reply.reply.kind!=='no-update')refreshVariableDisplay(envelope,batchChanged);
                 }else{
                     const reply=await transport({action:'confirm-author-namespace',sessionId:options.sessionId,operation:envelope.operation});
                     if(reply.kind!=='author-namespace-confirmed')throw Error('AUTHOR_CHAT_RECEIPT_UNAVAILABLE');
-                    warning=reply.receipt.kind==='applied'?acknowledge(envelope)
-                        :unknown(envelope,reply.receipt.kind==='pending'?'AUTHOR_CHAT_RECEIPT_PENDING':'AUTHOR_CHAT_RECEIPT_UNCONFIRMED');
+                    if(reply.receipt.kind==='applied'){
+                        warning=acknowledge(envelope);
+                        refreshVariableDisplay(envelope,batchChanged);
+                    }else warning=unknown(envelope,reply.receipt.kind==='pending'?'AUTHOR_CHAT_RECEIPT_PENDING':'AUTHOR_CHAT_RECEIPT_UNCONFIRMED');
                 }
                 notify({...lastStatus,code:warning});
             }catch(error){const code=error instanceof Error?error.message:'AUTHOR_CHAT_RECEIPT_UNAVAILABLE';
                 notify({kind:'pending',code:unknown(envelope,code)??code});}
             finally{if(replacement&&!sameBinding(binding,replacement))release(replacement);}
-            if(refreshAfter)await refresh();
+            if(!batchChanged)await refresh();
         });
     }
     function messageBodyRecovery(operationId:string,retry:boolean,refreshAfter=true):Promise<void> {
@@ -1052,20 +1641,26 @@ export function createAuthorBrowserSession(options:{
             if(refreshAfter)await refresh();
         });
     }
-    function retryWorldbook(operationId:string):Promise<void> {
-        return recovery('worldbook:'+operationId,async()=>{
-            const envelope=store.readWorldbooks(options.sessionId).find(row=>row.operationId===operationId);
-            if(!envelope||envelope.state==='terminal')return;
-            try{const locator=worldbookPendingRetryLocator(envelope);
-                const reply=await transport({action:'retry-worldbook',sessionId:options.sessionId,operationId,...locator?{locator}:{}});
-                if(reply.kind!=='worldbook-retried')throw Error('AUTHOR_WORLDBOOK_MUTATION_ACK_UNKNOWN');
-                const code=reply.result.kind==='refused'&&reply.result.diagnostics.some(row=>row.code==='AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED')
-                    ?'AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED':undefined;
-                store.recordWorldbook(envelope,reply.result,code);
-                if(sameBinding(binding,envelope.binding))revoke();
-                notify(hasFrame()?lastStatus:{kind:'failed',code:'BROWSER_GENERATION_REVOKED'});
-            }catch(error){store.recordWorldbook(envelope,undefined,String(error));notify();}
-        });
+    async function retryWorldbook(operationId:string):Promise<void> {
+        const activeRequest=worldbookRequests.get(worldbookRequestKey(operationId));
+        if(activeRequest)return activeRequest.settled;
+        const envelope=store.readWorldbooks(options.sessionId).find(row=>row.operationId===operationId);
+        if(!envelope||envelope.state==='terminal')return;
+        const finish=beginWorldbookRequest(operationId,'recovering');
+        let status:AuthorBrowserStatus|undefined;
+        try {
+            notify();
+            const locator=worldbookPendingRetryLocator(envelope);
+            const reply=await transport({action:'retry-worldbook',sessionId:options.sessionId,operationId,...locator?{locator}:{}});
+            if(reply.kind!=='worldbook-retried')throw Error('AUTHOR_WORLDBOOK_MUTATION_ACK_UNKNOWN');
+            const code=reply.result.kind==='refused'&&reply.result.diagnostics.some(row=>row.code==='AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED')
+                ?'AUTHOR_WORLDBOOK_OPERATION_NOT_RECORDED':undefined;
+            store.recordWorldbook(envelope,reply.result,code);
+            if(sameBinding(binding,envelope.binding))revoke();
+            if(reply.result.kind==='committed')refreshVariableDisplay();
+            status=hasFrame()?lastStatus:{kind:'failed',code:'BROWSER_GENERATION_REVOKED'};
+        }catch(error){store.recordWorldbook(envelope,undefined,String(error));}
+        finally{finish();notify(status);}
     }
     function characterLibraryRecovery(operationId:string,refreshAfter=true):Promise<void> {
         return recovery('character-library:'+operationId,async()=>{
@@ -1140,9 +1735,12 @@ export function createAuthorBrowserSession(options:{
         async showCurrentPageWithOrdinaryUnknown(operationId:string){
             const envelope=ordinaryStore.readHelper(options.sessionId).find(row=>row.operation.operationId===operationId);if(!envelope)return;
             const warning=record(()=>ordinaryStore.release(envelope),'AUTHOR_CHAT_RELEASE_LOCAL_ONLY');
+            refreshVariableDisplay(envelope);
             notify({...lastStatus,code:warning});await refresh();
         },
         hasFrame,
+        // The selected Helper attachment already owns the absolute message indices.
+        selectedSnapshot:()=>ready&&current()?captured:undefined,
         dispose(){if(!active)return;active=false;clearDiagnostics();revoke();if(!options.eventRouter)eventRouter.dispose();},
     };
 }

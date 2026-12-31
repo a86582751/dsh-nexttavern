@@ -600,7 +600,8 @@ export function createTavernEjsHost(deps:{quickjs:QuickJSWASMModule;compiler:Tav
       if(!privateLore.has(key)||lore.has(key))noteRead('lore',key,null,'metadata-read')
       const entry=lore.get(key)??privateLore.get(key)
       if(entry&&!entry.worldInfo)throw Error('TEMPLATE_WORLD_INFO_ENTRY_UNAVAILABLE')
-      return context.newString(JSON.stringify(entry?.worldInfo??null))
+      const metadata=entry?.worldInfo
+      return context.newString(JSON.stringify(metadata?.content===null?{...metadata,content:entry!.content}:metadata??null))
     }
     if(kind==='preset'||kind==='preset-content'||kind==='preset-result') {
       if(!presetCatalog)throw Error('TEMPLATE_PRESET_CAPTURE_REQUIRED')

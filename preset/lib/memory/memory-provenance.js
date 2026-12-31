@@ -1,5 +1,23 @@
 // Generated from runtime/alpha3/src/memory/memory-provenance.ts; edit the TypeScript source.
 import { sessionEvents } from '../core/session-history.js';
+/** Scheduling/read-only setting work can accompany prose; synchronous edits are management turns. */
+export function isSettingManagementCall(data) {
+    if (data?.name !== 'rp_setting')
+        return false;
+    try {
+        const args = typeof data.arguments === 'string' ? JSON.parse(data.arguments) : data.arguments;
+        return !!args && typeof args === 'object' && 'action' in args
+            && ['patch', 'append', 'create'].includes(String(args.action));
+    }
+    catch {
+        return false;
+    }
+}
+/** These calls reclassify even earlier messages in the same turn. */
+export function isTaskManagementCall(data) {
+    return /^(?:rp_card_export_(?:begin|chunk|finalize)|rp_novel_export|rp_diagnose|rp_preset|rp_card_draft_check)$/.test(data?.name ?? '')
+        || isSettingManagementCall(data);
+}
 const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const eventsOf = (session) => {
     if (!record(session))
@@ -18,6 +36,12 @@ export function textOf(content) {
     if (!Array.isArray(content))
         return '';
     return content.filter(record).filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n');
+}
+/** Only the current compactor's single literal summary is reusable as a
+ * prefix. Other checkpoint layouts keep their ordinary full note input. */
+export function checkpointSummaryBlock(content) {
+    const block = content?.length === 3 ? content[1] : undefined;
+    return block?.type === 'text' && typeof block.text === 'string' ? block.text : '';
 }
 export function branchScope(session) {
     const header = record(session) && record(session.header) ? session.header : null;
@@ -126,70 +150,166 @@ export function adaptationToolResult(value) {
         return null;
     return { text: result.content.flatMap(b => record(b) && b.type === 'text' && typeof b.text === 'string' ? [b.text] : []).join('\n'), failed: value.isError === true || result.isError === true };
 }
-export function createAdaptationActivityCursor() {
-    const turns = new Set(), pending = new Map(), closing = new Map();
+/** Read only a matched tool result. A PTC dispatch carries its own result. */
+export function adaptationProof(event) {
+    const data = event.data;
+    const proof = adaptationToolResult(event.type === 'tool/ptc-dispatch'
+        ? { source: { callId: data?.subCallId }, content: data?.content, isError: data?.isError } : data?.message);
+    if (!proof || proof.failed)
+        return;
+    try {
+        const value = JSON.parse(proof.text);
+        if (record(value))
+            return value;
+    }
+    catch {
+        return;
+    }
+}
+export function isAuthoredActivation(result) {
+    return result.ok === true && result.originalSourceKind === 'authored-document' && result.status === 'active';
+}
+export function isSavedAuthoredCard(result) {
+    return result.ok === true && result.originalSourceKind === 'authored-document'
+        && result.status === 'saved' && result.activated === false && typeof result.resourceId === 'string' && typeof result.name === 'string';
+}
+export function createAdaptationActivityCursor(onHandoff) {
+    const turns = new Set(), pending = new Map();
     let active = false, turn = -1;
-    let changed = new Set();
+    let savedCard;
+    let presentedDecision;
+    const unchanged = new Set();
+    let changed = unchanged;
     function mark(value, present = true) {
-        if (present ? !turns.has(value) : turns.has(value))
+        if (present !== turns.has(value)) {
+            if (changed === unchanged)
+                changed = new Set();
             changed.add(value);
+        }
         if (present)
             turns.add(value);
         else
             turns.delete(value);
     }
     function advance(e) {
-        changed = new Set();
+        changed = unchanged;
         if (e.type === 'turn/start') {
+            savedCard = undefined;
+            presentedDecision = undefined;
             turn = Number(e.data?.turn);
             if (active)
                 mark(turn);
         }
-        const callId = e.data?.callId ?? e.data?.id;
-        const name = String(e.data?.name);
-        if (e.type === 'tool/call' && ['rp_source_begin', 'rp_source_library'].includes(name) && typeof callId === 'string') {
-            pending.set(callId, { name, turn: Number(e.data?.turn ?? turn) });
+        // Native separates a root call from its result. PTC logs both in one
+        // settled sub-dispatch and the enclosing run_code owns a different result.
+        const nested = e.type === 'tool/ptc-dispatch';
+        let call;
+        if (e.type === 'tool/call' || nested) {
+            const name = String(e.data?.name), current = Number(e.data?.turn ?? turn);
+            if (/^rp_source_/.test(name))
+                mark(current);
+            if (['rp_source_begin', 'rp_source_library', 'rp_commit_card', 'rp_card_import_begin', 'rp_source_close',
+                'ask_user_decision_pr'].includes(name)) {
+                call = { name, turn: current };
+                const id = e.data?.callId ?? e.data?.id;
+                if (!nested && typeof id === 'string')
+                    pending.set(id, call);
+            }
         }
-        // A source-status consultation is a management turn even though it does
-        // not open persistent research mode or constrain later original writing.
-        if (e.type === 'tool/call' && /^rp_source_/.test(name))
-            mark(Number(e.data?.turn ?? turn));
-        if (e.type === 'tool/call' && ['rp_commit_card', 'rp_card_import_begin', 'rp_source_close'].includes(String(e.data?.name))
-            && typeof callId === 'string')
-            closing.set(callId, { name: String(e.data?.name), turn: Number(e.data?.turn ?? turn) });
         if (e.type === 'tool/result') {
             const message = e.data?.message;
-            const resultId = message?.source?.callId;
-            const start = resultId ? pending.get(resultId) : undefined;
-            if (start) {
-                pending.delete(resultId);
-                try {
-                    const proof = adaptationToolResult(message), result = proof && !proof.failed ? JSON.parse(proof.text) : null;
-                    // begin freezes/chooses a source; library only starts after an explicit attach.
-                    if (result?.sourceId && (start.name === 'rp_source_begin' || result?.attached === true)) {
-                        active = true;
-                        mark(start.turn);
-                    }
-                }
-                catch { }
+            const id = message?.source?.callId;
+            if (id) {
+                call = pending.get(id);
+                pending.delete(id);
             }
-            const close = resultId ? closing.get(resultId) : undefined;
-            if (close) {
-                closing.delete(resultId);
-                // Failed or unproven commits must retain research isolation and allow recovery.
-                try {
-                    const proof = adaptationToolResult(message), result = proof && !proof.failed ? JSON.parse(proof.text) : null;
-                    if (result?.ok === true && (close.name !== 'rp_source_close' || ['roleplay', 'authoring'].includes(result.mode))) {
-                        active = false;
-                        mark(close.turn, false);
-                    }
+        }
+        else if (!nested)
+            return changed;
+        if (call) {
+            const result = adaptationProof(e);
+            if (!result)
+                return changed;
+            // A presented decision ends the request but does not end research or
+            // reclassify accompanying story prose as administrative text.
+            if (call.name === 'ask_user_decision_pr') {
+                if (result.ok === true && result.presented === true)
+                    presentedDecision = call.turn;
+                return changed;
+            }
+            // Opening or leaving research needs a successful result on either transport.
+            if (call.name === 'rp_source_begin' || call.name === 'rp_source_library') {
+                if (result?.sourceId && (call.name === 'rp_source_begin' || result.attached === true)) {
+                    active = true;
+                    mark(call.turn);
                 }
-                catch { }
+            }
+            else if (result.ok === true && (call.name !== 'rp_source_close' || result.mode === 'roleplay' || result.mode === 'authoring')) {
+                active = false;
+                // A portable draft ends research and the questionnaire without
+                // activating a new card. Its confirmation stays out of the story.
+                if (call.name === 'rp_commit_card' && isSavedAuthoredCard(result)) {
+                    savedCard = { turn: call.turn, resourceId: result.resourceId, name: result.name };
+                    mark(call.turn);
+                    onHandoff?.('authored-document');
+                    return changed;
+                }
+                mark(call.turn, false);
+                if (call.name === 'rp_commit_card' && isAuthoredActivation(result)) {
+                    savedCard = undefined;
+                    onHandoff?.('authored-document');
+                }
+                else
+                    onHandoff?.(call.name === 'rp_source_close' && result.mode === 'authoring' ? 'authoring' : 'roleplay');
             }
         }
         return changed;
     }
-    return { turns, get active() { return active; }, advance };
+    return { turns, get savedCard() { return savedCard; }, get presentedDecision() { return presentedDecision; },
+        get active() { return active; }, advance };
+}
+/** Questionnaires span turns, but collaboration tools belong only to the
+ * active authoring turn. A failed handoff never closes either one. */
+export function createManagementActivityCursor() {
+    let questionnaire = false, authoringThisTurn = false;
+    let excluded;
+    const research = createAdaptationActivityCursor(mode => {
+        authoringThisTurn = questionnaire = mode === 'authoring';
+        // A successful Native card receipt concludes the whole management turn.
+        // Its assistant may have included confirmation text before the tool result.
+        if (mode === 'authored-document')
+            excluded = 'turn';
+    });
+    return {
+        turns: research.turns,
+        get savedCard() { return research.savedCard; },
+        get presentedDecision() { return research.presentedDecision; },
+        get active() { return research.active; },
+        get authoringThisTurn() { return authoringThisTurn; },
+        get excluded() { return excluded; },
+        advance(event) {
+            excluded = undefined;
+            const dirty = research.advance(event), data = event.data;
+            if (event.type === 'turn/start' || event.type === 'turn/end')
+                authoringThisTurn = false;
+            if (event.type === 'tool/call' || event.type === 'tool/ptc-dispatch') {
+                if (data?.name === 'rp_card_draft_check')
+                    authoringThisTurn = questionnaire = true;
+                // An import command can still hand off to a selected opening.
+                if (data?.name === 'rp_card_import_begin')
+                    excluded = 'input';
+                else if (isTaskManagementCall(data) || questionnaire && data?.name === 'ask_user_question')
+                    excluded = 'turn';
+            }
+            else if (event.type === 'user/message' && data?.source?.kind === 'roleplay-tasks') {
+                if (data.source.stage === 'after-story')
+                    authoringThisTurn = questionnaire = false;
+                if (data.source.jobKind === 'card-export' || data.source.jobKind === 'novel-export')
+                    excluded = 'turn';
+            }
+            return dirty;
+        },
+    };
 }
 function adaptationActivity(events) {
     const cursor = createAdaptationActivityCursor();

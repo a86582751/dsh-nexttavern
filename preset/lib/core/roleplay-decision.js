@@ -61,7 +61,8 @@ export function createRoleplayDecision(deps) {
             if (current && Number.isFinite(currentTurn) && currentTurn > requestedTurn)
                 return false;
             if (current && currentTurn === requestedTurn) {
-                if (current.answered === true || current.superseded === true)
+                // A tool question can offer free input without listing options.
+                if (current.source === 'tool' || current.answered === true || current.superseded === true)
                     return false;
                 if (Array.isArray(current.options) && current.options.length > 0)
                     return false;
@@ -110,9 +111,15 @@ export function createRoleplayDecision(deps) {
             if (!decisionOptions.length) {
                 if (selection.execution === 'spawn' && deps.advancedCardReady?.(session) === false)
                     return;
+                const notes = ctx.get('compaction')?.directorNotes?.(session);
                 const decisionContext = await buildDecisionContext(T, branchId, { narrative, userText: snapshot.userText,
-                    scene: T.scene.get(keyOf(branchId, 'current')), memory: memoryForContext(session),
-                    directorNotes: ctx.get('compaction')?.directorNotes?.(session)?.text });
+                    scene: T.scene.get(keyOf(branchId, 'current')), directorNotes: notes?.text,
+                    memory: notes?.text == null ? memoryForContext(session) : undefined });
+                const prompt = maintenancePrompt(decisionContext.context, '当前分支的决策依据：\n', '\n\n依据最新正文、人物动机、导演笔记及本轮世界书查询提出可选行动。剧情指引是可能性，不是已发生事实；不要替玩家执行选项，不要泄露角色尚不知道的秘密。只输出决策卡选项 JSON，不输出美化代码。', 'decision');
+                if (selection.execution === 'inline' && typeof notes?.generationId === 'string' && typeof notes.text === 'string') {
+                    prompt.promptContext.notes = { generationId: notes.generationId,
+                        ...notes.appendedToGenerationId ? { appendedToGenerationId: notes.appendedToGenerationId } : {} };
+                }
                 const generated = await llmJson(ctx, resolveRoute(session, snapshot?.agent), {
                     system: DECISION_SYSTEM,
                     signal,
@@ -120,7 +127,7 @@ export function createRoleplayDecision(deps) {
                     selection,
                     source: { events: taskStory(session).filter(e => source.sourceSeqs.includes(e.seq)).map(e => ({ seq: e.seq, hash: sha256(e.text) })), dependencies: decisionContext.dependencies },
                     onResult: task => { executionProvenance = { taskId: task.id, generation: task.generation, actualRoute: task.actualRoute, execution: task.execution }; },
-                    ...maintenancePrompt(decisionContext.context, '当前分支的决策依据：\n', '\n\n依据最新正文、人物动机、导演笔记及本轮世界书查询提出可选行动。剧情指引是可能性，不是已发生事实；不要替玩家执行选项，不要泄露角色尚不知道的秘密。只输出决策卡选项 JSON，不输出美化代码。', 'decision'),
+                    ...prompt,
                     maxTokens: 800,
                     temperature: 0.7,
                     timeoutMs: Number(cfg.decisionWorkerTimeoutMs) || DEFAULT_CONFIG.decisionWorkerTimeoutMs,

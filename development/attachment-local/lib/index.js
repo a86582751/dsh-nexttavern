@@ -42,6 +42,8 @@ export const DEFAULT_NORMALIZED_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_IMAGE_COMPRESSION_CONCURRENCY = 2;
 /** Maximum configurable native image transformations per store. */
 export const MAX_IMAGE_COMPRESSION_CONCURRENCY = 8;
+const DEFAULT_REQUEST_IMAGE_MIN_SHRINK_FACTOR = 1.1;
+const DEFAULT_REQUEST_IMAGE_BYTE_HEADROOM = 0.95;
 function abortReason(signal) {
     const reason = signal.reason;
     return reason instanceof Error
@@ -109,6 +111,8 @@ export class LocalAttachmentStore extends AttachmentStore {
         normalizedImageMaxPixels: z.number().step(1).min(1).default(DEFAULT_NORMALIZED_IMAGE_MAX_PIXELS),
         normalizedImageMaxDimension: z.number().step(1).min(1).default(DEFAULT_NORMALIZED_IMAGE_MAX_DIMENSION),
         normalizedImageMaxBytes: z.number().step(1).min(1).default(DEFAULT_NORMALIZED_IMAGE_MAX_BYTES),
+        requestImageMinShrinkFactor: z.number().min(1 + Number.EPSILON).max(Number.MAX_VALUE).default(DEFAULT_REQUEST_IMAGE_MIN_SHRINK_FACTOR),
+        requestImageByteHeadroom: z.number().min(Number.MIN_VALUE).max(1).default(DEFAULT_REQUEST_IMAGE_BYTE_HEADROOM),
         imageCompressionConcurrency: z.number().step(1).min(1).max(MAX_IMAGE_COMPRESSION_CONCURRENCY)
             .default(DEFAULT_IMAGE_COMPRESSION_CONCURRENCY),
     });
@@ -119,6 +123,7 @@ export class LocalAttachmentStore extends AttachmentStore {
     normalizationPolicy;
     /** Resolved instance-level compression limit. */
     imageCompressionConcurrency;
+    requestImageResizePolicy;
     cacheRoot;
     compression;
     requestInflight = new Map();
@@ -140,6 +145,15 @@ export class LocalAttachmentStore extends AttachmentStore {
             maxDimension: config.normalizedImageMaxDimension ?? DEFAULT_NORMALIZED_IMAGE_MAX_DIMENSION,
             maxBytes: config.normalizedImageMaxBytes ?? DEFAULT_NORMALIZED_IMAGE_MAX_BYTES,
         });
+        const minShrinkFactor = config.requestImageMinShrinkFactor ?? DEFAULT_REQUEST_IMAGE_MIN_SHRINK_FACTOR;
+        const byteHeadroom = config.requestImageByteHeadroom ?? DEFAULT_REQUEST_IMAGE_BYTE_HEADROOM;
+        if (!Number.isFinite(minShrinkFactor) || minShrinkFactor <= 1) {
+            throw new Error('attachment-local: requestImageMinShrinkFactor must be a finite number greater than one');
+        }
+        if (!Number.isFinite(byteHeadroom) || byteHeadroom <= 0 || byteHeadroom > 1) {
+            throw new Error('attachment-local: requestImageByteHeadroom must be a finite number in (0, 1]');
+        }
+        this.requestImageResizePolicy = Object.freeze({ minShrinkFactor, byteHeadroom });
         const compressionConcurrency = config.imageCompressionConcurrency ?? DEFAULT_IMAGE_COMPRESSION_CONCURRENCY;
         if (!Number.isSafeInteger(compressionConcurrency)
             || compressionConcurrency < 1
@@ -187,7 +201,7 @@ export class LocalAttachmentStore extends AttachmentStore {
     }
     requestVersion(ref, target, stored, signal) {
         signal?.throwIfAborted();
-        const variantId = requestImageVariantId(ref, target);
+        const variantId = requestImageVariantId(ref, target, this.requestImageResizePolicy);
         const key = String(variantId);
         let operation = this.requestInflight.get(key);
         if (operation?.controller.signal.aborted) {
@@ -196,7 +210,7 @@ export class LocalAttachmentStore extends AttachmentStore {
         }
         if (operation === undefined) {
             const shared = new SharedRequest(sharedSignal => this.compression.run(async () => {
-                const request = await readRequestImageFile(this.cacheRoot, stored ?? await this.readImage(ref, sharedSignal), target, sharedSignal);
+                const request = await readRequestImageFile(this.cacheRoot, stored ?? await this.readImage(ref, sharedSignal), target, this.requestImageResizePolicy, sharedSignal);
                 return request;
             }));
             operation = shared;

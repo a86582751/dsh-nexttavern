@@ -1,4 +1,5 @@
 import type { ChatNode } from './chat-nodes.ts'
+import { isAtOrOutside } from './group-tree.ts'
 
 /** Current process range and finalized answer boundary derived from one Turn. */
 export interface TurnProcessSpec {
@@ -8,9 +9,9 @@ export interface TurnProcessSpec {
   readonly processStartSeq: number
   readonly answerAnchorSeq: number | null
   readonly answerStep: number | null
-  /** The existing Roleplay phase owns the answer, including an unloaded original. */
+  /** The Roleplay phase owns the answer even when the original is outside the loaded window. */
   readonly roleplayAnswer?: true
-  /** Verified after-story marker; later process rows belong to the same disclosure. */
+  /** Verified after-story marker. */
   readonly maintenanceStartSeq: number | null
   readonly inlineReasoning: boolean
   /** Reply-bearing durable Assistant messages before the final answer. */
@@ -20,22 +21,6 @@ export interface TurnProcessSpec {
   /** Tool calls whose configured name identifies a subagent delegation. */
   readonly subagentCount: number
 }
-
-const TURN_PROCESS_INDEPENDENT_KIND_LIST = [
-  'system-prompt',
-  'user',
-  'steering',
-  'turn-trigger',
-  'turn-process',
-  'turn-error',
-  'turn-max-tokens',
-  'turn-tail',
-] as const satisfies readonly ChatNode['kind'][]
-
-/** Chat Node kinds that remain independent of a Turn's process disclosure. */
-export const TURN_PROCESS_INDEPENDENT_KINDS: ReadonlySet<string> = new Set(
-  TURN_PROCESS_INDEPENDENT_KIND_LIST,
-)
 
 /**
  * Compare immutable Turn-process specifications by their published fields.
@@ -57,12 +42,16 @@ export function sameTurnProcessSpec(left: TurnProcessSpec, right: TurnProcessSpe
     && left.subagentCount === right.subagentCount
 }
 
+/** Treat maintenance as the owning Turn's process even after its final story answer. */
+export function isTurnMaintenance(node: ChatNode, spec: TurnProcessSpec): boolean {
+  return spec.maintenanceStartSeq !== null && node.anchorSeq >= spec.maintenanceStartSeq
+    && (!isAtOrOutside(node, 'turn') || node.kind === 'system-prompt')
+}
+
 export function turnProcessMember(node: ChatNode, spec: TurnProcessSpec): boolean {
-  if (TURN_PROCESS_INDEPENDENT_KINDS.has(node.kind)
-    && !(node.kind === 'system-prompt' && spec.maintenanceStartSeq !== null)) return false
-  return node.anchorSeq >= spec.processStartSeq && (spec.answerAnchorSeq === null
-    || node.anchorSeq < spec.answerAnchorSeq
-    || (spec.maintenanceStartSeq !== null && node.anchorSeq >= spec.maintenanceStartSeq))
+  if (isTurnMaintenance(node, spec)) return true
+  return !isAtOrOutside(node, 'turn') && node.anchorSeq >= spec.processStartSeq
+    && (spec.answerAnchorSeq === null || node.anchorSeq < spec.answerAnchorSeq)
 }
 
 /**
@@ -84,5 +73,5 @@ export function turnProcessAlwaysOpen(node: ChatNode | undefined): boolean {
   const location = node?.location
   if (location?.kind !== 'turn' && location?.kind !== 'step') return false
   const reason = location.turn.end?.data.reason.kind
-  return location.turn.status === 'open' || reason === 'aborted' || reason === 'error'
+  return location.turn.status === 'open' || reason === 'aborted' || reason === 'interrupted' || reason === 'error'
 }

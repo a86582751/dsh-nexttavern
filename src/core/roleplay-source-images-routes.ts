@@ -1,3 +1,4 @@
+import {resourceErrorMessage} from './tavern-library-input.js'
 import {jsonResponse} from './roleplay-state.js'
 import {assertWorkspaceSession} from './roleplay-context.js'
 import type {JobRoutesDependencies} from './roleplay-job-routes-types.js'
@@ -23,7 +24,7 @@ export function registerSourceImagesRoutesV1(deps: {
           ? jsonResponse(200, {ok: true, resource: await deps.images.select(session, body.sourceHash, body.candidateId)})
           : jsonResponse(200, {ok: true, ...deps.images.list(session)}))
       } catch (error) {
-        return jsonResponse(400, {ok: false, error: error instanceof Error ? error.message : String(error)})
+        return jsonResponse(400, {ok: false, error: resourceErrorMessage(error)})
       }
     },
   }), 'roleplay: explicit Source image selection')

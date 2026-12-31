@@ -33,6 +33,6 @@ export interface ResourceRecord extends Record<string, unknown> {
 export interface ResourceBridgeDependencies {
   T: { branch: Omit<LibraryTable, 'entries'> & {
     entries(): Iterable<[string, ResourceRecord]>
-    values?(): Iterable<ResourceRecord>
+    keys?(): Iterable<string>
   } }
 }

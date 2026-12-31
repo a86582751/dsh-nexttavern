@@ -4,9 +4,11 @@
 
 **NextTavern is a long-form roleplay plugin for DeepSeek Harness.** Import a community card, choose an authored opening, and play through the card’s own interface in Tavern. State, Worldbooks, and analysis can carry changes into later scenes. Branch from a saved point or export the manuscript and your character card.
 
-**0.3.0-rc.2** · **DeepSeek Harness 0.2.2-rc.5** or newer · Web / official Windows Desktop · GPL-3.0-only
+**NextTavern [0.3.0-rc.3](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3)** · Requires **DSH 0.4.0-rc.2** or later · Web and official Windows Desktop · GPL-3.0-only
 
-[RC2 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2) · [Install](#one-click-install) · [What’s new](#whats-new-in-03) · [Capabilities](#capabilities) · [Get started](#getting-started) · [Website](https://a86582751.github.io/dsh-nexttavern/) · [Changelog](CHANGELOG.md) · [Screenshots](SCREENSHOTS.md) · [Report an issue](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
+The Web CLI requires Node.js `^24.22.3 || >=26.13.1`. Desktop includes its runtime. The portable installers download and verify Node.js `24.24.0`. [Download the plugin](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz) · [Upgrade notes](CHANGELOG.md#2026-12-31)
+
+[RC3 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) · [Install](#one-click-install) · [What’s new](#whats-new-in-03) · [Capabilities](#capabilities) · [Get started](#getting-started) · [Website](https://a86582751.github.io/dsh-nexttavern/) · [Changelog](https://a86582751.github.io/dsh-nexttavern/changelog.html) · [Screenshots](https://a86582751.github.io/dsh-nexttavern/screenshots.html) · [Report an issue](https://github.com/a86582751/dsh-nexttavern/issues/new/choose)
 
 ![NextTavern 0.3 home with the bundled skin enabled](screenshots/v03-cover.webp)
 
@@ -24,48 +26,53 @@ NextTavern 0.2.9 could already import community cards, preserve the original, co
 | [Community presets and regex](#community-presets-and-regex) | Import community JSON presets and arrange prompts, feature groups, macros, and regex rules at the global or conversation level. |
 | [Native authoring, worldlines, and side chat](#native-authoring-worldlines-and-side-chat) | Edit and share cards in Native 1.2, discuss or revise the setting in side chat, then continue the story and export the selected worldline’s manuscript. |
 
-After the refactor, we ran targeted checks on two randomly selected batches of ten original community cards each. Five additional cards all reached a first story turn from their authored openings, with checks for applicable features such as numerical state, status panels, author terminals, and continued play. Further hands-on testing in the official Desktop app led to fixes and follow-up checks for opening confirmation, character creation screens, and reading layouts. Compatibility depends on the card’s APIs, external resources, and model provider. [Real-card testing coverage](DEVELOPMENT-0.3.md#实卡测试覆盖)
+RC3 lets you choose another file after a failed import, keeps narration at its natural width before dialogue, and fixes a Reader failure after saving a reply in a long session. You can save a new card to the library without replacing your current story. [Test coverage](DEVELOPMENT-0.3.md)
 
 When moving from 0.2.x, keep the original environment, export the cards or manuscripts you need, and use a fresh home and workspace. [Migration and rollback](#update-uninstall-and-rollback)
 
 ## One-click install
 
+**Before upgrading, quit DSH and back up the entire DSH data directory and workspace.** Install a compatible host at version `0.4.0-rc.2` or later before installing RC3. Keep your previous portable directory and install into a fresh one. For supported V3 sessions, confirming migration creates a V4 file and retains the original. Cancelling leaves the original untouched.
+
+Desktop plugin installation does not require npm. Use the GitHub main package URL by default. If you prefer npm, first run `npm view dsh-nexttavern version` and use the short package spec only when the output is exactly `0.3.0-rc.3`.
+
 ### Official Windows Desktop app (recommended)
 
-1. Install and open DeepSeek Harness. This link is pinned to the verified **0.2.2-rc.5** host build. [Download the official Windows x64 installer](https://download.deepseek.com/dsh-desk/bin/win-x64/deepseek-harness-0.2.2-rc.5-win-x64.exe)
-2. Open **Settings → Plugins**, open the dropdown next to **Add plugin**, and select **Install third-party plugin**.
-3. Enter `dsh-nexttavern@0.3.0-rc.2`, select **Install**, then enable the plugin. Quit the app and reopen it.
+1. Install and open DeepSeek Harness `0.4.0-rc.2`. [Download the official Windows x64 installer](https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.4.0-rc.2-win-x64.exe) · [Official release page](https://github.com/DeepSeek-ai/DeepSeek-Harness/releases/tag/dsh-v0.4.0-rc.2)
+2. Open the sidebar **Plugins** panel and choose **Add plugin → Install third-party plugin**.
+3. Paste `https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz` into the installer. If npm already offers RC3, you can also enter `dsh-nexttavern@0.3.0-rc.3`.
 
-The desktop installer accepts npm package specs, Git URLs, and local sources. Use the pinned npm spec above for this release. See [Manual installation](#manual-install) for a local archive or the bundled CLI.
+Enable the plugin, quit the desktop app completely, then reopen it. Select **NextTavern** in the mode menu of a new session.
 
 ### Web CLI
 
-**Web with a compatible Harness.** Stop the host, then install this version and restart:
+Node.js `24.24.0` is a suitable choice. For a new installation, run these commands in order. If you already have a compatible host, stop it and start at the second line.
 
 ```powershell
-dsh plugin --profile web add dsh-nexttavern@0.3.0-rc.2
+npm install -g @deepseek-ai/dsh@0.4.0-rc.2
+dsh plugin --profile web add https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz
 dsh web --host 127.0.0.1
 ```
 
-For a first Web install, use Node.js **24.9+** and install the host with `npm install -g @deepseek-ai/dsh@0.2.2-rc.5`.
-
-If your npm registry has not picked up this version yet, download `dsh-nexttavern.tgz` from the [RC2 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2) and follow the [local archive steps](#manual-install).
-
-Use a fresh directory when migrating from 0.2.x. For a fixed port or local archive, see [manual install](#manual-install).
+After confirming the npm version, you can replace the URL with `dsh-nexttavern@0.3.0-rc.3`. To verify the package first, download it, check its hash against `SHA256SUMS` and follow the [local archive instructions](#manual-install).
 
 ### Windows
 
-Use the [x64 installer](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.exe) or [ARM64 installer](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup-arm64.exe) to prepare a portable Web environment and shortcuts. [Windows guide](INSTALL-WINDOWS.md)
+On Windows ARM64 with native ARM64 Node.js, AnyDoc 0.2.5 has no native binding. Convert DOCX, PDF and similar materials to TXT or Markdown before using them. This release does not promise native document parsing on that architecture.
+
+Choose the Windows x64 or ARM64 installer from the [RC3 Release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3) to prepare a portable Web environment and shortcuts. Portable installers include Node.js `24.24.0`. [Windows guide](https://a86582751.github.io/dsh-nexttavern/install-windows.html)
 
 ### Linux
 
-The [Linux setup script](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.sh) includes glibc recipes for x86_64 and aarch64 and prepares a portable runtime in a separate directory. [Linux guide](INSTALL-LINUX.md)
+Choose the [Linux setup script from the RC3 Release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3). It includes glibc recipes for x86_64 and aarch64 and uses a portable runtime with Node.js `24.24.0` in a separate directory. [Linux guide](https://a86582751.github.io/dsh-nexttavern/install-linux.html)
 
 ### Android
 
-The first Android preview is for **ARM64 phones running Android 11 or newer** (`arm64-v8a`). [Download APK](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.1/NextTavern-0.3.0-rc.1-android-arm64.apk) · [SHA-256 checksum](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.1/NextTavern-0.3.0-rc.1-android-arm64.apk.sha256) · [Source for this APK](https://github.com/a86582751/dsh-nexttavern/tree/f23fe34609ca88eb7fbe15c0e1656cf0c8355f45).
+The RC2 Android preview is for **ARM64 phones running Android 11 or newer** (`arm64-v8a`). [Download APK](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk) · [SHA-256 checksum](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk.sha256) · [Source for this APK](https://github.com/a86582751/dsh-nexttavern/tree/92149cb7fd450104effe1fa171fa664552b63225).
 
-The signed APK installed successfully on a **Redmi K90 Pro Max (Android 16)**. A live model call also succeeded after signing in with an official DeepSeek account. An x86_64 emulator using simulated services verified startup, custom model setup, streaming chat, embedding indexing, and semantic recall after restart. Allow about 2 GB of free space. This build cannot update a differently signed test build in place; export or back up your data before uninstalling the old app. Android background limits may interrupt the app.
+On official RC1, install RC2 over the existing app without uninstalling. A differently signed test build cannot update in place; export or back up your data first. Allow about 2 GB of free space. Android background limits may interrupt the app.
+
+The screenshot shows RC1 on a **Redmi K90 Pro Max (Android 16)**, where installation and a live model call with official DeepSeek sign-in both succeeded. See the [RC2 release](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2) for test coverage.
 
 Android is maintained on the independent [`android/mobile-terminal` branch](https://github.com/a86582751/dsh-nexttavern/tree/android/mobile-terminal).
 
@@ -73,14 +80,14 @@ Android is maintained on the independent [`android/mobile-terminal` branch](http
 
 ### Installation and model costs
 
-Installation and verification use no model calls. Story generation and enabled background tasks use the models you select. [Remote access guide](PUBLIC-ACCESS.md)
+Installation and verification use no model calls. Story generation and enabled background tasks use the models you select. [Remote access guide](https://a86582751.github.io/dsh-nexttavern/public-access.html)
 
 ## Getting started
 
 Once [one-click install](#one-click-install) (or [manual install](#manual-install)) is done and your model is configured:
 
 1. **Create a dedicated workspace.** Give this roleplay its own folder so character cards, story resources and exports live together.
-2. **Pick "roleplay mode" in the preset menu.** Switch to it when creating a session and you are in your story workspace.
+2. **Select NextTavern.** Open the preset menu in a new session and select **NextTavern** to enter your story workspace.
 3. **Upload a character card, or talk one into existence.** SillyTavern / TauriTavern PNG and JSON cards are supported, and you can also describe a genre, characters, relationships and mood and build the card in conversation.
 4. **Start playing.** Follow the opening, type your actions, switch worldlines, or open "tavern management" to adjust settings at any time.
 
@@ -268,11 +275,13 @@ Which one? BGE is fast but weaker across languages; Qwen builds indexes more slo
 
 ## Character cluster
 
-With the **character agent cluster** enabled, major characters reason in separate contexts. Each can have its own model and thinking effort, and they run independently even on the same model. They receive their own persona, the current story, director notes and recently read worldbook material; the main agent then reconciles their suggestions into the story.
+With the **character agent cluster** enabled, major characters reason in separate contexts, even when they use the same model. The main agent reconciles their suggestions into the story.
 
-The development line distinguishes explicit author character fields from mixed community material that needs classification. The former can be read directly; the latter uses a player-selected conversion task to bind characters to source text. Player and disabled rows are excluded from the NPC list. Advanced material reuses worldbook entries actually admitted this turn and already-rendered text; some mixed dynamic rules still have limits. A ready conversion does not establish complete gameplay support for character collaboration.
+Each character receives only settings, perception notes and private records they are allowed to know. Retrieval stays within that material, and private memories are scoped by character and worldline. Appearing in a scene does not grant access to the whole story. The main writer's director notes, Worldbooks and other characters' private information are not shared automatically.
 
-Model configuration has two levels: **a global default plus per-character overrides**. An override belongs to the current visible conversation and is shared across its worldlines, while each actual worldline keeps its inputs and results isolated — preferences are shared, history is written separately.
+The development line distinguishes explicit author character fields from mixed community material that needs classification. The former can be read directly; the latter uses a player-selected conversion task to bind characters to source text. Player and disabled rows are excluded from the NPC list. Advanced context uses only Worldbooks and rendered material prepared and admitted for that character this turn. Material read by the main agent is not shared automatically. Some mixed dynamic rules still have limits. A ready conversion does not establish complete gameplay support for character collaboration.
+
+The cluster switch, per-character model overrides and thinking-effort settings are saved at the visible-conversation root and apply across that conversation's worldlines. The global default model is configured separately and supplies the model for characters without an override. Each worldline keeps its character inputs, private memories and reasoning results scoped to its branch.
 
 Background subagents no longer appear in the conversation list, and draft saving, resource and export replies and task actions no longer submit twice or expire.
 
@@ -321,11 +330,9 @@ Reading presentation improved in the same pass: the author's status HTML/CSS is 
 
 ## The bundled skin
 
-0.3 bundles the Amber skin with warm paper, the NT emblem, and day and night themes. Enable it in Settings.
+The optional Amber skin (`dsh-nexttavern-amber`) has shipped since RC1 and is off by default. Day and night themes use different sidebar illustrations and reading backgrounds. Author pages retain their own styling.
 
-The project provides its **first own skin, `dsh-nexttavern-amber`**: the whole interface redrawn from one design-token set, with **day and night themes** that change the mood in one switch; a chibi tavern keeper sits in the sidebar with a different illustration per theme; the tavern reading mode in the night theme lies on aged parchment while the author's own ink colours are untouched.
-
-The skin is installed with the package but **off by default**, so your interface stays as it was. To switch it on: **Settings → Plugin market → Installed**, find `dsh-nexttavern-amber` and toggle it. It writes to the profile's `cordis.patch.yml` and hot-loads in about a second, **without a restart**; toggle it back whenever you like, and the choice survives restarts. The toggle comes from a third-party plugin market; an existing market is reused and an upstream market is installed only when missing — see [patch and dependency sources](#patch-and-dependency-sources) for its origin, outbound requests and how to turn it off.
+In a NextTavern session, open Tavern Management → User information → Built-in skin (酒馆管理 → 用户信息 → 界面 · 内置皮肤). Turn the skin on and refresh if prompted. You can switch it off here without disabling the rest of NextTavern.
 
 ![The own skin, day theme](screenshots/skin-day.png)
 
@@ -399,47 +406,57 @@ flowchart TD
 
 ## Downloads
 
-- [Main package dsh-nexttavern.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/dsh-nexttavern.tgz) — unified plugin, prebuilt UI, preset, reference cards and runtime dependencies.
-- [Standalone dsh-debug.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/dsh-debug.tgz).
-- [Public-access plugin dsh-auth-webserver.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/dsh-auth-webserver.tgz), see the [public access guide](PUBLIC-ACCESS.md) (Chinese).
+- [Main package dsh-nexttavern.tgz](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz) — unified plugin, prebuilt UI, preset, reference cards and runtime dependencies.
+- npm is optional. See [one-click install](#one-click-install) for the version check.
+- Android remains a separate [RC2 preview package](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-0.3.0-rc.2-android-arm64.apk), unchanged in this release.
 
-Installers: [NextTavern-Setup.exe](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.exe) (Windows x64) · [NextTavern-Setup-arm64.exe](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup-arm64.exe) (Windows on ARM) · [NextTavern-Setup.sh](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/NextTavern-Setup.sh) (Linux x86_64 / aarch64).
-
-Source: [complete public source archive](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/dsh-nexttavern-0.3.0-rc.2-source.tgz) · [release notes](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2) · [exact npm version](https://www.npmjs.com/package/dsh-nexttavern/v/0.3.0-rc.2).
-
-Verification: [SHA256SUMS](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/SHA256SUMS) and [provenance.json](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/provenance.json). The npm package is `dsh-nexttavern`; install it with `dsh plugin --profile web add dsh-nexttavern`.
+Other release assets, installers, checksums and the public source archive are listed on the [RC3 Release page](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.3).
 
 ## Manual install
 
 ### Bundled Desktop CLI
 
-Quit the desktop app, run the following command from its installation directory, and reopen it. For a local archive, download the main package from the release, check it against `SHA256SUMS`, and replace the package spec with `file:` followed by the archive path.
+Quit the desktop app and run the command from its installation directory, then reopen it. Use the GitHub main package URL by default. If the npm check under [one-click install](#one-click-install) confirmed RC3, you may use the npm package spec.
 
 ```powershell
-.\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add dsh-nexttavern@0.3.0-rc.2
+.\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz
+```
+
+Local archive example using an absolute path:
+
+```powershell
+$archivePath = (Resolve-Path -LiteralPath '.\dsh-nexttavern.tgz').Path
+.\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add "file:$archivePath"
+```
+
+npm package name, after confirming the RC3 version:
+
+```powershell
+.\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add dsh-nexttavern@0.3.0-rc.3
 ```
 
 ### Standalone Web setup
 
-For a separate home/workspace and fixed port, use Node.js 24.9+ and npm. These are PowerShell examples; continue only after each command succeeds.
+For a separate home/workspace and fixed port, use Node.js `^24.22.3 || >=26.13.1`. These are PowerShell examples; continue only after each command succeeds.
 
-**Before migrating from 0.2.x, export cards or manuscripts and keep a backup.** Use new paths for the home and workspace. Keep the original host for reading full old sessions.
+**Before updating from RC2 or an older host, quit it and back up the full profile and workspace, then upgrade the host.** Portable installers include Node.js `24.24.0`. The following commands create a separate Web environment and use the GitHub main package URL.
 
 ```powershell
-npm install -g @deepseek-ai/dsh@0.2.2-rc.5
-$env:DSH_HOME = Join-Path $PWD 'nexttavern-03-home'
-$Workspace = Join-Path $PWD 'nexttavern-03-workspace'
+npm install -g @deepseek-ai/dsh@0.4.0-rc.2
+$env:DSH_HOME = Join-Path $PWD 'nexttavern-04-home'
+$Workspace = Join-Path $PWD 'nexttavern-04-workspace'
 New-Item -ItemType Directory -Path $env:DSH_HOME,$Workspace -ErrorAction Stop | Out-Null
-dsh plugin --profile web add dsh-nexttavern@0.3.0-rc.2
+dsh plugin --profile web add https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz
 dsh web --host 127.0.0.1 --port 3510
 ```
 
 Select the new workspace in the browser, configure your provider and pick the roleplay preset for a new session. For later starts, set the same `DSH_HOME` and run the last command.
 
-Alternatively download the main archive from [v0.3.0-rc.2](https://github.com/a86582751/dsh-nexttavern/releases/tag/v0.3.0-rc.2), verify it against `SHA256SUMS`, then replace the npm package name with its local archive:
+For offline use, download and check the archive against `SHA256SUMS`, then replace the package spec with a local absolute archive path:
 
 ```powershell
-dsh plugin --profile web add "file:./dsh-nexttavern.tgz"
+$archivePath = (Resolve-Path -LiteralPath '.\dsh-nexttavern.tgz').Path
+dsh plugin --profile web add "file:$archivePath"
 ```
 
 The old alpha.3 manual preset setup and host byte patches are no longer required. The product uses owned compatibility providers and restores native providers on disable or failed activation. Uploads, attachments and the sidebar use official host capabilities.
@@ -448,16 +465,18 @@ The old alpha.3 manual preset setup and host byte patches are no longer required
 
 Restore network access and retry with the same home. Preparation checks bytes, uses a lock and records transaction checkpoints so interrupted work can recover. Do not edit receipts/pins or delete user directories.
 
-If an unsuccessful official install left the package installed but its bundle unregistered, stop the target host and run these with the same home, then restart:
+If an unsuccessful official install left the package installed but its bundle unregistered, stop the target host, remove the package with the same home, reinstall from the GitHub main package URL, then restart:
 
 ```powershell
 dsh plugin --profile web remove dsh-nexttavern
-dsh plugin --profile web add dsh-nexttavern@0.3.0-rc.2
+dsh plugin --profile web add https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz
 ```
 
 The current npm and Release packages include the complete runtime dependency closure for `@google/genai` and `protobufjs`. Relinking private SDKs at their fixed directories also avoids those install scripts, and the persistence component carries a prebuilt `koffi` bundle. If these packages still trigger build-script permission errors, first verify the actual version and source are the official 0.3 npm package or Release archive. Preserve the error and versions for a report, removing keys and private content first.
 
 ## Document extensions
+
+On Windows ARM64 with native ARM64 Node.js, AnyDoc 0.2.5 has no native binding. Convert DOCX, PDF and similar materials to TXT or Markdown before using them. This release does not promise native document parsing on that architecture.
 
 PNG/JSON card parsing is built in. Uploads and attachments use the native host. The unified plugin prepares the attributed `dsh-nexttavern-anydoc` component for TXT, CSV, DOCX and other document parsing, bounded reading and full Markdown conversion. The old `file-upload` / `read_document` and Office plugins are no longer required.
 
@@ -465,7 +484,9 @@ Upload an original document and explain how it should be used. DOCX reading is c
 
 ## Patch and dependency sources
 
-This release supports Harness **0.2.2-rc.5** and newer and bundles pi-ai **0.85.1**. Owned UI, Session Controller, persistence, projection, metering and pi-ai compatibility providers are verified and prepared as independently versioned components. Players do not need to modify installed host files. Package metadata, `provenance.json` and [NOTICE](NOTICE.md) identify their versions, sources and licenses.
+This release requires Harness **0.4.0-rc.2** or newer and Node.js **^24.22.3 || >=26.13.1**. It bundles pi-ai **1.11.0**. Owned UI, Session Controller, persistence, projection, metering and pi-ai compatibility providers are supplied as separately versioned components. Players do not need to modify installed host files. Package metadata, `provenance.json` and [NOTICE](NOTICE.md) identify their versions, sources and licenses.
+
+The bundled version of pi-ai follows the official host lock. [NOTICE](NOTICE.md) lists the origins and versions for this release and its predecessors.
 
 The release includes Google SDK / protobuf runtime dependencies and the prebuilt `koffi` bundle, with matching private-component dependency declarations. npm metadata adds nine related keywords, the documentation homepage, issue tracker and standard repository URL. English and Simplified Chinese titles and descriptions use the host's official `locale/*` exports. These fields help identify the official package; the third-party market catalog still needs a separate update.
 
@@ -473,25 +494,32 @@ The release includes Google SDK / protobuf runtime dependencies and the prebuilt
 - [pi](https://github.com/a86582751/pi) derives from [earendil-works/pi](https://github.com/earendil-works/pi), preserving MIT attribution; the compatibility layer handles stream completion and cleanup across four protocols.
 - Official uploads, attachments and sidebar replace the retired upload tools and `better-sidebar`.
 
-The independent third-party [dsh-market](https://github.com/dsh-market/dsh-market) (`dshmarket`, MIT) browses community plugins and toggles the [skin](#the-bundled-skin). An existing market is reused unchanged. Only when missing does the product resolve and install an upstream version, recording its version and verification information in the profile. It no longer pins 1.39.0 or requires a market fork. Its directory and comments can access [awesome-dsh-plugin.com](https://awesome-dsh-plugin.com), giscus and GitHub. Disable the market in settings to turn off those market features; NextTavern's own controls do not depend on it.
+[dsh-market](https://github.com/dsh-market/dsh-market) (`dshmarket`, MIT) is an independent community market. On initial setup, NextTavern keeps an existing installation and only installs the upstream package through the host if it is missing. You manage later updates. Listings and comments may contact [awesome-dsh-plugin.com](https://awesome-dsh-plugin.com), giscus and GitHub. You can disable the market independently.
 
-For public access, explicitly configure the bundled auth plugin, your Cloudflare Access, domain and identity according to the [public access guide](PUBLIC-ACCESS.md). Local installs do not expose the network. Review old public-access settings separately for the new host; they are not a session-migration mechanism.
+For public access, explicitly configure the bundled auth plugin, your Cloudflare Access, domain and identity according to the [public access guide](https://a86582751.github.io/dsh-nexttavern/public-access.html). Local installs do not expose the network. Review old public-access settings separately for the new host; they are not a session-migration mechanism.
 
 ## Update, uninstall and rollback
 
-**Keep your old installation when moving from 0.2.x to 0.3.** Export the cards or manuscripts you need, back up the old home and workspace, and choose a fresh directory for the new installation.
+**Quit DSH before upgrading to RC3.** Back up the entire `DSH_HOME` data directory, including sessions and profiles, along with your workspace. The default is `.dsh` in your user directory. Upgrade DSH to `0.4.0-rc.2` or a newer compatible version, then update NextTavern. For a portable install, use a new directory and keep the old one for rollback.
 
-For updates within a compatible version line: stop the host, back up its home/workspace, check the new release notes, use official `plugin add` with the target package version or archive, and restart to load new modules. Preparation refuses corrupt packages and unknown components, retains versioned components, and reports failures. Rollback requires a matching prior package and backup; never mix another instance's receipts or pins.
+Use the [RC3 GitHub main package URL](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.3/dsh-nexttavern.tgz) by default. If you prefer npm, follow the optional version check under [one-click install](#one-click-install). Stop the target host before installing and restart it afterward.
 
-**Disable/re-enable:** toggle `dsh-nexttavern` in official **Settings → Plugins → Plugin configuration**. Disable restores native UI/providers. The skin has a separate toggle and is off by default.
+Supported V3 sessions show a confirmation before migration. Confirming writes new progress to a separate V4 file and keeps the V3 original; cancelling does not alter the original. This does not mean every historical session or archive can be migrated.
 
-**Uninstall the plugin:** stop the target host, ensure `DSH_HOME` points to the intended installation, then run:
+To roll back, stop the new host and restore the host, plugin package and complete profile/workspace backup that match the older version. Do not mix sessions, receipts or pins from different installations.
+
+Open **Plugins → Installed** in the sidebar and use the `dsh-nexttavern` switch. Disabling the plugin restores the native UI and providers. The skin has its own switch and is off by default.
+
+**Uninstall the plugin:** stop the target host. For a Web install, ensure `DSH_HOME` points to the intended profile. For Desktop, use the bundled CLI from its installation directory:
 
 ```powershell
+.\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop remove dsh-nexttavern
 dsh plugin --profile web remove dsh-nexttavern
 ```
 
-Controlled removal unregisters the product and its managed configuration while retaining stories, cards, resources, notes, user preset copies and model settings. It does not remove a preexisting market or the whole home/workspace. Reinstalling can reuse data compatible with that version line. Deleting an installer's root deletes its home/workspace too; back them up before complete removal. See the [Windows](INSTALL-WINDOWS.md) and [Linux](INSTALL-LINUX.md) guides (Chinese).
+Run only the command for the installed profile.
+
+Controlled removal unregisters the product and its managed configuration while retaining stories, cards, resources, notes, user preset copies and model settings. It does not remove a preexisting market or the whole profile/workspace. Back up user data before deleting an installer's root. See the [Windows](https://a86582751.github.io/dsh-nexttavern/install-windows.html) and [Linux](https://a86582751.github.io/dsh-nexttavern/install-linux.html) guides (Chinese).
 
 ## Sources and verification scope
 
@@ -504,13 +532,13 @@ npm ci --prefix ./build-tools --ignore-scripts --no-audit --no-fund
 npm run build
 ```
 
-Public sources rebuild the registered browser bundles, including the product and its compatibility providers; the bundled build map lists the current entry points. If you change the sources, update your own version and provenance rather than passing it off as the original release. Web and official Windows Desktop installation and startup were verified with Harness 0.2.2-rc.5. The platform guides describe installer build, contract test and hardware coverage.
+Public sources rebuild the registered browser bundles, including the product and its compatibility providers; the bundled build map lists the current entry points. If you change the sources, update your own version and provenance rather than passing it off as the original release. The current host and Node.js requirements are listed at the top of this page. The platform guides describe portable installer operation.
 
 ## Community
 
 Thanks to [@ljs1997sh](https://github.com/ljs1997sh) for [dsh-nexttavern-qq-mobile](https://github.com/ljs1997sh/dsh-nexttavern-qq-mobile), which arrived soon after the release with a QQ-style interface, a compact layout and phone, LAN and remote access paths. The 0.2.5 own skin is an independent implementation inside this repository; it does not merge or forward that project's interface or code.
 
-This is a community project maintained by its author; follow its own repository instructions for installation and scope. The optional CF Access auth plugin and the [public access guide](PUBLIC-ACCESS.md) require step-by-step configuration and confirmation.
+This is a community project maintained by its author; follow its own repository instructions for installation and scope. The optional CF Access auth plugin and the [public access guide](https://a86582751.github.io/dsh-nexttavern/public-access.html) require step-by-step configuration and confirmation.
 
 ## Feedback and license
 

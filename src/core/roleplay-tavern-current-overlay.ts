@@ -2,7 +2,8 @@
  * structured editor. These detached origins explain data, never write rights. */
 import {recordSha256,sha256} from './roleplay-data.js'
 import {cloneRoleplayTavernLoreDataV1} from './roleplay-tavern-lore-data.js'
-import {projectStructuredImport,spanText} from './roleplay-import-record.js'
+import {readTavernProjection} from './roleplay-tavern-lore-source.js'
+import {spanText} from './roleplay-import-record.js'
 import {resolveCapturedLegacyContributionDataV1} from './roleplay-tavern-lore-contributions.js'
 import type {TavernLoreContributionInputV1} from './roleplay-tavern-lore-source-types.js'
 import type {TavernLoreCurrentNativeOverlayV1,TavernLoreCurrentNativeOverlayEntryV1,
@@ -20,7 +21,7 @@ export function produceRoleplayTavernCurrentLegacyOverlayV1(input:TavernLoreCont
       .map(([key])=>'/data/character_book/entries/'+key.replace(/~/g,'~0').replace(/\//g,'~1')):[]
   const contributions=resolveCapturedLegacyContributionDataV1(input,{suppressRawEntryPointers,suppressAlwaysOnRowKeys:[]})
   if(contributions.kind!=='proven-consumer-data')fail(contributions.code)
-  const projection=projectStructuredImport(input.activeImport,input.rawDecoded),
+  const projection=readTavernProjection(input.activeImport,input.rawDecoded),
     entries:TavernLoreCurrentNativeOverlayEntryV1[]=[],linkedRowKeys:string[]=[]
   for(const legacy of contributions.overlays) {
     if(legacy.kind!=='exact-current-row-data')continue

@@ -7,6 +7,7 @@ import { simpleTool } from './roleplay-task-tools.js';
 import { randomUUID } from 'node:crypto';
 import { eventsOf } from './roleplay-context.js';
 import { savePanelSetting } from './roleplay-setting-store.js';
+import { recordsAtPrefix } from './roleplay-storage.js';
 const settingTargets = ['core', 'plot', 'narrative', 'reply', 'style', 'character', 'worldbook', 'status'];
 const repairKey = (sid, id) => keyOf(sid, `setting-repair-${id}`);
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) ? v : {};
@@ -382,12 +383,14 @@ export function registerSettingTool(deps) {
             };
         }
         if (a.action === 'list') {
-            const rows = settingTargets.flatMap(t => t === 'character'
-                || t === 'worldbook' ? [...T[t === 'character' ? 'cards' : 'worldbook'].entries()].filter(([k]) => k.startsWith(`${s.id}__`)).map(([, v]) => ({
-                target: t, id: v.id, name: v.name
-            })) : [{
-                    target: t, id: null, name: t
-                }]);
+            const rows = settingTargets.flatMap(target => {
+                if (target !== 'character' && target !== 'worldbook')
+                    return [{ target, id: null, name: target }];
+                const table = T[target === 'character' ? 'cards' : 'worldbook'];
+                return [...recordsAtPrefix(table, keyOf(s.id, ''))].map(([, row]) => ({
+                    target, id: row.id, name: row.name
+                }));
+            });
             const cursor = a.cursor ?? 0;
             if (!Number.isSafeInteger(cursor) || cursor < 0)
                 throw Error('列表游标无效');

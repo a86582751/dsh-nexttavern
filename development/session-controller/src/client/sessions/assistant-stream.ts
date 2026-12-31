@@ -6,7 +6,7 @@ import type {
 } from '../../types.js'
 import { expandAssistantStream } from 'dsh-nexttavern-native-llm/assistant-stream'
 import type { AssistantStreamRecord } from 'dsh-nexttavern-native-llm/assistant-stream'
-import type { LlmAttemptId } from 'dsh-nexttavern-native-llm/brand'
+import type { LlmAttemptId } from 'dsh-nexttavern-native-llm/types'
 import type {
   SessionAssistantSettlementEntry,
   SessionEventLikeEntry,

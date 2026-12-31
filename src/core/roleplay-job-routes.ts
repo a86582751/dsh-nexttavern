@@ -1,55 +1,87 @@
 import { randomUUID } from 'node:crypto'
 import { taskPhaseMessage, taskValidationFailure, isInlinePending } from './tavern-tasks.js'
-import { isTaskRequestRejection, type TaskFailure } from './tavern-task-support.js'
-import { decodeTavernCard } from './tavern-card.js'
-import {libraryContentDisposition} from './tavern-library-input.js'
-import { createCardAttachmentSources, createMusicAttachmentSources } from './roleplay-card-attachment.js'
+import { ownerRetryHint, storedTaskFailure } from './tavern-task-support.js'
+import { previewTavernPng } from './tavern-card.js'
+import {libraryContentDisposition,resourceErrorMessage} from './tavern-library-input.js'
+import {IMPORT_ARCHIVE_WARNING,pendingArchiveImportId} from './roleplay-resource-bridge.js'
+import { createCardAttachmentSources, createMusicAttachmentSources, UploadReceiptUnavailable } from './roleplay-card-attachment.js'
 import { jsonResponse } from './roleplay-state.js'
 import type { CardWorkflowSession } from './roleplay-card-workflow-types.js'
 import type { ContextSession } from './roleplay-context.js'
-import type { HostAgent } from './roleplay-task-host-types.js'
+import type { HostAgent, HostSession, HostSource } from './roleplay-task-host-types.js'
 import { assertWorkspaceSession } from './roleplay-context.js'
 import { assertSteeringAgent } from './roleplay-task-tools.js'
-import type { JobRouteAgent, JobRouteBody, JobRouteRecord, JobRoutesDependencies, MaintenanceRoutesDependencies, MaintenanceRouteJob } from './roleplay-job-routes-types.js'
-
-const schemaMaintenanceRetryHint='此任务不能单独重试。请重新生成该回复，生成新剧情并重新维护变量。'
-
-function ownerRetryHint(job: Pick<JobRouteRecord,'kind'|'status'|'execution'|'failure'>): string | undefined {
-  if (job.kind === 'schema-maintenance') return schemaMaintenanceRetryHint
-  if (job.status !== 'failed' || job.execution !== 'inline' || !job.failure
-      || !isTaskRequestRejection(job.failure as TaskFailure)) return
-  if (job.kind === 'status') return '请在调整模型或设定后，使用状态栏的「重建状态栏」。'
-  if (job.kind === 'memory') return '请在调整模型或设定后，重新运行导演笔记或对应的记忆操作。'
-  return '请在调整模型或设定后，重新执行产生此任务的操作。'
-}
+import type {
+  BackgroundNotesJob, JobRouteAgent, JobRouteBody, JobRouteRecord, JobRoutesDependencies, MaintenanceRoutesDependencies, MaintenanceRouteJob
+} from './roleplay-job-routes-types.js'
 
 export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports, modelPolicy, beginCardWorkflow,
-  resumeCardWorkflows,controlCardWorkflow,cardWorkflows,cardWorkflowKey,tavernTasks,taskAgents,libraryFor,migrateResources,
+  resumeCardWorkflows,controlCardWorkflow,cardWorkflows,findCardWorkflow,tavernTasks,taskAgents,deferJobWake,libraryFor,migrateResources,
   originalCardResource,readOriginalSourceKind,nativeCardStatus,applyNativeCardConversion}: JobRoutesDependencies) {
   const attachmentSources = createCardAttachmentSources({T, libraryFor,
     fileUploads: ctx.fileUploads, attachments: ctx.attachments})
   const musicSources = createMusicAttachmentSources({T, libraryFor,
     fileUploads: ctx.fileUploads, attachments: ctx.attachments})
-  const latestChildJobs=()=>{
+  const latestChildJobs=(rows:readonly unknown[])=>{
     const latest=new Map<string | undefined, JobRouteRecord>()
-    for(const [key,raw] of T.branch.entries()){
-      if(!key.startsWith('tavern_job__'))continue
+    for(const raw of rows){
       const child=raw as JobRouteRecord,parentId=child.source?.workflowId,previous=latest.get(parentId)
+      if(!parentId)continue
       if(!previous||(child.createdAt??0)-(previous.createdAt??0)>0)latest.set(parentId,child)
     }
     return latest
   }
-  const publicJob=(raw: unknown,children?: ReturnType<typeof latestChildJobs>)=>{
+  const publicJob=(raw: unknown,children?:ReturnType<typeof latestChildJobs>)=>{
     const job=raw as JobRouteRecord
-    const child=job.source?.workflowId?null:(children??latestChildJobs()).get(job.id)
+    const child=job.source?.workflowId?null:children?.get(job.id)
     const retryHint=ownerRetryHint(job)
     return {id:job.id,parentJobId:job.source?.workflowId??null,kind:job.kind,status:job.status,progress:job.progress,
       execution:child?.execution??job.execution,actualRoute:child?.actualRoute??job.actualRoute,
       error:job.error??null,failure:taskValidationFailure(job)??job.failure??null,validationFailures:job.validationFailures??0,
       ...(retryHint?{retryable:false,retryHint}:{}),
+      ...(pendingArchiveImportId(job)?{archiveWarning:IMPORT_ARCHIVE_WARNING}:{}),
       requestId:job.clientRequestId??null,
       resourceId:job.resourceId??job.result?.resourceId??null,createdAt:job.createdAt,completedAt:job.completedAt??null,
-      failedAt:job.failedAt??(job.status==='failed'?job.updatedAt??null:null)}
+      failedAt:job.failedAt===undefined&&job.status==='failed'?job.updatedAt??null:job.failedAt??null}
+  }
+  function workflowResponse(session:ContextSession,job:{id:string}) {
+    return publicJob(job,latestChildJobs(tavernTasks.jobRows(session,{workflowId:job.id})))
+  }
+  async function backgroundNotesJobs(session:HostSession):Promise<BackgroundNotesJob[]> {
+    const latest=tavernTasks.latestBackgroundNotes(session)
+    // A running replacement must not reveal an older failed batch as actionable.
+    if(!latest||latest.status!=='failed'&&latest.status!=='completed')return []
+    const events=(latest.source as HostSource|undefined)?.events
+    if(!events?.length)return []
+    const row:BackgroundNotesJob={id:latest.id,status:latest.status,entries:events.length,retryable:false}
+    if(latest.status==='failed')row.failureLabel=storedTaskFailure(latest).label
+    else if(latest.result==null)return [row]
+    // The reader resumes the session before TaskHost necessarily sees its
+    // agent. Share that owner so the source lookup can also read the archive.
+    let agent=taskAgents.get(session.id)
+    if(agent?.session!==session) {
+      agent=(await ctx.sessionController.resolveAgent(session.id))?.agent
+      if(agent?.session!==session)return [row]
+      taskAgents.set(session.id,agent)
+    }
+    const engine=agent.ctx?.get?.('compaction')??ctx.get('compaction')
+    row.retryable=!!engine?.retryBackgroundNotes&&!!engine.isNextNotesBatch?.(session,events)
+      &&await tavernTasks.sourceCurrent(session,latest)
+    return [row]
+  }
+  function wakeJob(session:ContextSession,agent:HostAgent & {steer:NonNullable<HostAgent['steer']>},
+    {id,generation}:{id:string;generation?:string},prompt:string,kind?:string) {
+    const message=taskPhaseMessage('management',prompt,kind?{jobId:id,jobKind:kind}:{})
+    // Keep the HTTP and in-turn tool paths non-blocking. Retain only the
+    // identity of the request, never its source document or task payload.
+    if(agent.status!=='running'||!agent.whenIdle)return void agent.steer(message)
+    void deferJobWake(session,agent,message,()=>{
+      // The active turn may consume the task. Retry and cancellation replace
+      // its generation. Only the owning store selects the current row.
+      const job=kind==='novel-export'?novelExports.find(session,id)
+        :kind?findCardWorkflow(session,id):tavernTasks.contextJob(session,id)
+      return !!job&&job.generation===generation&&['queued','running','waiting-main'].includes(job.status)
+    })
   }
   async function startExportJob(session: ContextSession,kind: string,agent?: HostAgent,
     sourceFile?: unknown,requestId?: string,mode:'original'|'organized'='original') {
@@ -58,13 +90,13 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
     const job=kind==='novel-export'?await novelExports.begin(session,
       mode==='organized'?await modelPolicy.resolve(session,kind,agent):undefined,{mode})
       :await beginCardWorkflow(session,kind,sourceFile,agent,requestId,undefined,mode)
-    if(job.status==='completed')return job
+    if(!['queued','running','waiting-main'].includes(job.status))return job
     if(job.execution==='deterministic'){
       if(kind==='novel-export')return novelExports.drive(session,job.id,agent)
-      if(['queued','running','waiting-main'].includes(job.status)) await resumeCardWorkflows(session,agent)
-      return (T.branch.get(cardWorkflowKey(job.id)) as typeof job | undefined) ?? job
+      await resumeCardWorkflows(session,agent)
+      return findCardWorkflow(session,job.id)??job
     }
-    agent.steer(taskPhaseMessage('management','请完成酒馆管理中刚启动的任务。不要续写剧情。',{jobId:job.id,jobKind:kind}))
+    wakeJob(session,agent,job,'请完成酒馆管理中刚启动的任务。不要续写剧情。',kind)
     return job
   }
   ctx.effect(()=>ctx.connection.fetch.register({requestBody: 'buffered',path:'/api/roleplay/jobs',methods:['GET','POST'],fetch:async request=>{
@@ -73,54 +105,97 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
       const session=await resolveRoleplaySession(body?.sessionId??url.searchParams.get('sessionId'))
       if(!session)return jsonResponse(404,{ok:false,error:'角色扮演会话不存在'})
       if(!body){
-        const jobs=[...cardWorkflows(session),...await novelExports.refresh(session),...tavernTasks.list(session)]
-        const children=jobs.length?latestChildJobs():undefined
+        const workflowId=url.searchParams.get('cardWorkflowId')
+        if(workflowId!==null) {
+          const card=findCardWorkflow(session,workflowId)
+          const jobs=card?[workflowResponse(session,card)]:[]
+          return jsonResponse(200,{ok:true,jobs})
+        }
+        const view=url.searchParams.get('view')
+        if(view==='background-notes')return jsonResponse(200,{ok:true,jobs:await backgroundNotesJobs(session)})
+        const tasks=tavernTasks.jobRows(session,view==='workflows'?'workflows':undefined)
+        const jobs=[...cardWorkflows(session),...await novelExports.refresh(session),...tasks]
+        const children=latestChildJobs(tasks)
         return jsonResponse(200,{ok:true,jobs:jobs.map(job=>publicJob(job,children)),
           originalSourceKind:readOriginalSourceKind?.(session)})
       }
-      const retryTask=body.action==='retry'?T.branch.get('tavern_job__'+body.jobId) as
-        (JobRouteRecord & {sessionId?:string})|undefined:undefined
+      const action=body.action
+      if(action!==undefined&&action!=='retry'&&action!=='cancel')throw new Error('未知任务操作')
+      const retryTask=action==='retry'?tavernTasks.contextJob(session,body.jobId!):undefined
       // A management turn cannot reopen the original Story's closing lease.
       // Reject before retry replaces its generation or resolves a new Agent.
-      if(retryTask?.sessionId===session.id) {
+      if(retryTask) {
         const hint = ownerRetryHint(retryTask)
         if (hint) return jsonResponse(409,{ok:false,error:hint})
       }
+      const novel=action?novelExports.find(session,body.jobId!):undefined
+      const card=action&&!novel?findCardWorkflow(session,body.jobId!):undefined
+      // Cancellation and a published import receipt never drive another turn.
+      // The workflow owner checks the current activation under its start lock.
+      const confirmedImport=card?.kind==='card-import'&&card.result?.importId
       let agent:JobRouteAgent|undefined
-      // Cancellation only retires durable work; it remains available after
-      // the session Agent has stopped or could not be recreated.
-      if(body.action!=='cancel') {
+      if(action!=='cancel'&&!confirmedImport) {
         const found=await ctx.sessionController.resolveAgent(session.id)
         agent=found?.agent
         if(!agent)return jsonResponse(409,{ok:false,error:'当前会话代理尚未就绪'})
         taskAgents.set(session.id,agent)
       }
-      if(body.action) {
-        if(body.action!=='retry'&&body.action!=='cancel')throw new Error('未知任务操作')
-        const novel=novelExports.list(session).find(j=>j.id===body.jobId),card=cardWorkflows(session).find(j=>j.id===body.jobId)
-        let job: {id: string; generation?: string;status?:string}
-        if(novel)job=await novelExports[body.action](session,body.jobId!)
+      if(action) {
+        let job: {id: string; generation?: string;status:string}
+        if(novel)job=await novelExports[action](session,body.jobId!)
         else if(card){
-          const controlled=await controlCardWorkflow(session,card.id,body.action)
-          if(controlled.status==='completed')return jsonResponse(200,{ok:true,job:publicJob(controlled)})
+          const controlled=await controlCardWorkflow(session,card.id,action)
+          if(controlled.status==='completed'||controlled.status==='failed')return jsonResponse(200,{ok:true,job:workflowResponse(session,controlled)})
           job=controlled
         }
-        else job=await tavernTasks[body.action](session,body.jobId!)
-        if(novel||card)for(const task of tavernTasks.list(session).filter(t=>(t.source as {workflowId?: string} | undefined)?.workflowId===job.id&&!['completed','cancelled','stale'].includes(t.status)))await tavernTasks.cancel(session,task.id)
-        if(body.action==='retry'&&novel?.execution==='deterministic'){
-          job=await novelExports.drive(session,novel.id,agent)
-        }else if(body.action==='retry'&&card?.execution==='deterministic'){
-          await resumeCardWorkflows(session,agent)
-          job=T.branch.get(cardWorkflowKey(card.id)) as typeof job
-        }else if(body.action==='retry') {
-          const task=novel||card?undefined:tavernTasks.list(session).find(item=>item.id===job.id)
-          if(task?.kind==='memory'&&task.input?.taskStage==='compaction') {
-            if(job.status!=='completed')await ctx.get('compaction')!.compactNow(agent!)
-            job=tavernTasks.list(session).find(item=>item.id===job.id)!
-          }else agent!.steer(taskPhaseMessage('management','继续尚未完成的酒馆任务。',
-            novel||card?{jobId:job.id,jobKind:novel?'novel-export':card!.kind}:{}))
+        else if(retryTask?.kind==='memory'&&retryTask.input?.taskStage==='background-notes'){
+          const completed=retryTask.status==='completed'
+          if(!completed&&retryTask.status!=='failed')return jsonResponse(409,{ok:false,error:'只有失败的后台笔记任务可以重试。'})
+          // Completion precedes the notes write. Let the writer recover its
+          // saved result, but never run a newer batch on behalf of this id.
+          try {
+            const engine=agent?.ctx?.get?.('compaction')??ctx.get('compaction')
+            if(!engine?.retryBackgroundNotes)return jsonResponse(409,{ok:false,error:'导演笔记服务尚未就绪'})
+            const events=(retryTask.source as HostSource|undefined)?.events
+            if(!events?.length)return jsonResponse(409,{ok:false,error:'该批笔记缺少原始剧情来源，无法重试。'})
+            const result=await engine.retryBackgroundNotes(agent!,{id:retryTask.id,events})
+            if(!result.changed&&!(completed&&result.reason==='already-covered'&&await tavernTasks.sourceCurrent(session,retryTask)))
+              return jsonResponse(409,{ok:false,code:'BACKGROUND_NOTES_SOURCE_CHANGED',error:'后台笔记来源已变化，请从当前剧情重新整理。'})
+          } catch(error) {
+            if((error as {code?:string})?.code==='BACKGROUND_NOTES_SOURCE_CHANGED')
+              return jsonResponse(409,{ok:false,code:'BACKGROUND_NOTES_SOURCE_CHANGED',error:(error as Error).message})
+            const current=tavernTasks.contextJob(session,retryTask.id)
+            if(current?.status!=='failed'||current.generation===retryTask.generation)throw error
+            return jsonResponse(400,{ok:false,code:'BACKGROUND_NOTES_RETRY_FAILED',
+              error:storedTaskFailure(current).label})
+          }
+          return jsonResponse(200,{ok:true,job:publicJob(tavernTasks.contextJob(session,retryTask.id))})
         }
-        return jsonResponse(200,{ok:true,job:publicJob(job)})
+        else if(retryTask?.kind==='memory'&&retryTask.input?.taskStage==='compaction'){
+          // Do not revoke or requeue a paid child before Native can actually
+          // take the maintenance lease. Only the exact task can retry below.
+          if(retryTask.status!=='completed'){
+            if(retryTask.status!=='failed')return jsonResponse(409,{ok:false,error:'只有失败的归档任务可以重试。'})
+            const engine=agent?.ctx?.get?.('compaction')??ctx.get('compaction')
+            if(!engine?.compactNow)return jsonResponse(409,{ok:false,error:'剧情归档服务尚未就绪'})
+            const archived=await engine.compactNow(agent!,undefined,undefined,retryTask.id)
+            if(!archived)throw Error('当前分支没有可归档的剧情。')
+          }
+          return jsonResponse(200,{ok:true,job:workflowResponse(session,tavernTasks.contextJob(session,retryTask.id)!)})
+        }else job=await tavernTasks[action](session,body.jobId!)
+        if(novel||card)for(const task of tavernTasks.jobRows(session,{workflowId:job.id})) {
+          if(!['completed','cancelled','stale'].includes(task.status))await tavernTasks.cancel(session,task.id)
+        }
+        if(action==='retry'&&novel?.execution==='deterministic'){
+          job=await novelExports.drive(session,novel.id,agent)
+        }else if(action==='retry'&&card?.execution==='deterministic'){
+          await resumeCardWorkflows(session,agent)
+          job=findCardWorkflow(session,card.id)!
+        }else if(action==='retry') {
+          if(job.status!=='completed')wakeJob(session,agent!,job,'继续尚未完成的酒馆任务。',
+            novel?'novel-export':card?.kind)
+        }
+        return jsonResponse(200,{ok:true,job:workflowResponse(session,job)})
       }
       if(!['novel-export','card-export','card-import','card-convert'].includes(body.kind))throw new Error('未知任务用途')
       if(body.mode!==undefined&&body.mode!=='original'&&body.mode!=='organized')throw new Error('未知导出模式')
@@ -134,8 +209,11 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
         sourceFile = materialized.sourceFile
       }
       const job=await startExportJob(session,body.kind,agent,sourceFile,body.requestId,body.mode)
-      return jsonResponse(202,{ok:true,job:publicJob(job)})
-    }catch(error){return jsonResponse(400,{ok:false,error:String((error as Error).message)})}
+      return jsonResponse(202,{ok:true,job:workflowResponse(session,job)})
+    }catch(error){
+      if(error instanceof UploadReceiptUnavailable)return jsonResponse(410,{ok:false,code:error.code,error:error.message})
+      return jsonResponse(400,{ok:false,error:resourceErrorMessage(error)})
+    }
   }}),'roleplay: persistent jobs route')
   ctx.effect(()=>ctx.connection.fetch.register({requestBody:'buffered',path:'/api/roleplay/card-conversion',
     methods:['GET','POST'],fetch:async request=>{
@@ -149,7 +227,7 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
           await applyNativeCardConversion(session,body.jobId)
         }
         return jsonResponse(200,{ok:true,capability:nativeCardStatus?.(session)})
-      }catch(error){return jsonResponse(400,{ok:false,error:error instanceof Error?error.message:String(error)})}
+      }catch(error){return jsonResponse(400,{ok:false,error:resourceErrorMessage(error)})}
     }}),'roleplay: native card conversion binding')
   ctx.effect(() => ctx.connection.fetch.register({requestBody: 'buffered',
     path: '/api/roleplay/music', methods: ['POST'], fetch: async request => {
@@ -163,7 +241,7 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
         const {resourceId} = await musicSources.materialize(session, found.agent, body.attachment, body.requestId)
         return jsonResponse(200, {ok: true, resource: libraryFor(session).metadata(resourceId)})
       } catch (error) {
-        return jsonResponse(400, {ok: false, error: String((error as Error).message)})
+        return jsonResponse(400, {ok: false, error: resourceErrorMessage(error)})
       }
     },
   }), 'roleplay: explicit music upload route')
@@ -176,11 +254,21 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
       if(resource.originalContentType)response.headers.set('content-type',resource.originalContentType)
       return response
     }],
-    ['/api/roleplay/resources',async(session)=>{const lib=await migrateResources(session);return jsonResponse(200,{ok:true,...lib.listWithPending()})}],
-    ['/api/roleplay/resource',async(session,url)=>{const lib=libraryFor(session),id=url.searchParams.get('resourceId'),resource=lib.metadata(id);let text
-      if(resource.type==='image/png')text=JSON.stringify(decodeTavernCard(Buffer.from(await lib.openDownload(id).arrayBuffer()),'.png').data,null,2)
-      else try{text=lib.read(id).text}catch{}
-      return jsonResponse(200,{ok:true,resource,text})}],
+    ['/api/roleplay/resources',async(session,url)=>{
+      if(url.searchParams.get('kind')==='audio') {
+        // Music is archived directly. Card migration and non-audio integrity
+        // checks belong to the full library, never to the track selector.
+        const {resources}=await libraryFor(session).browse('audio')
+        return jsonResponse(200,{ok:true,resources:resources.map(({id,name,type})=>({id,name,type}))})
+      }
+      const lib=await migrateResources(session)
+      return jsonResponse(200,{ok:true,...await lib.browse()})
+    }],
+    ['/api/roleplay/resource',async(session,url)=>{
+      const preview=libraryFor(session).preview(url.searchParams.get('resourceId'))
+      const text=preview.png ? JSON.stringify(previewTavernPng(preview.png),null,2) : preview.text
+      return jsonResponse(200,{ok:true,resource:preview.resource,text})
+    }],
     ['/api/roleplay/download',async(session,url)=>libraryFor(session).openDownload(url.searchParams.get('resourceId'))],
   ]
   for(const [path,handler] of resourceRoutes)ctx.effect(()=>ctx.connection.fetch.register({requestBody: 'buffered',path,methods:['GET'],fetch:async request=>{
@@ -193,12 +281,12 @@ export function registerJobRoutes({ctx, T, resolveRoleplaySession, novelExports,
   return { startExportJob }
 }
 
-export function registerMaintenanceRoute({ctx, resolveRoleplaySession, maintenanceJobs, latestStatusEvent, selectedStatusGeneration, runStatusObligation, selectedStatusRecord}: MaintenanceRoutesDependencies) {
+export function registerMaintenanceRoute({ctx, resolveRoleplaySession, maintenanceJobs, retryableArchiveTurn, latestStatusEvent, selectedStatusGeneration, runStatusObligation, selectedStatusRecord}: MaintenanceRoutesDependencies) {
   ctx.effect(() => ctx.connection.fetch.register({requestBody: 'buffered',
     path: '/api/roleplay/maintenance', methods: ['POST'],
     fetch: async (request) => {
       try {
-        const body = await request.json() as {sessionId?: string; action?: unknown}
+        const body = await request.json() as {sessionId?: string; action?: unknown;turnStartSeq?:number}
         const session = await resolveRoleplaySession(body.sessionId)
         if (!session) return jsonResponse(404, { ok: false, error: '角色扮演会话不存在' })
         if (body.action === 'status') return jsonResponse(200, { ok: true, job: maintenanceJobs.get(session.id) ?? null })
@@ -209,14 +297,26 @@ export function registerMaintenanceRoute({ctx, resolveRoleplaySession, maintenan
         const active = maintenanceJobs.get(session.id)
         if (active?.state==='running'||active?.state==='waiting-main') return jsonResponse(200, { ok: true, job: active })
         const found = await ctx.sessionController.resolveAgent(session.id)
+        // Two windows may enter before either agent lookup resolves. Join the
+        // job that won that interval, even if it already finished (e.g. no new story).
+        const started = maintenanceJobs.get(session.id)
+        if (started && started !== active) return jsonResponse(200, {ok: true, job: started})
         if (!found?.agent || 'error' in found) return jsonResponse(404, { ok: false, error: '会话尚未就绪' })
         const agent = found.agent
         if (found.agent.status === 'running') return jsonResponse(409, { ok: false, error: '请等待当前剧情生成结束' })
-        const kind = body.action === 'status-rebuild' ? 'status-rebuild' : 'notes'
+        const kind = body.action==='retry-archive'?'retry-archive':body.action==='status-rebuild'?'status-rebuild':'notes'
+        if(kind==='retry-archive'&&(body.turnStartSeq===undefined||retryableArchiveTurn?.(session)!==body.turnStartSeq))
+          return jsonResponse(409,{ok:false,error:'归档状态已变化，请返回当前世界线检查。'})
         const job: MaintenanceRouteJob = { id: randomUUID(), kind, state: 'running', startedAt: Date.now() }
+        if(kind==='retry-archive')job.atSeq=body.turnStartSeq
         maintenanceJobs.set(session.id, job)
         Promise.resolve().then(async () => {
-          if (kind === 'notes') {
+          if(kind==='retry-archive'){
+            const engine=agent.ctx?.get?.('compaction')??ctx.get('compaction')
+            if(!engine?.compactNow)throw Error('剧情归档服务尚未就绪')
+            const checkpoint=await engine.compactNow(agent,undefined,undefined,true)
+            if(!checkpoint)throw Error('当前分支没有可归档的剧情，请检查记忆设置。')
+          }else if (kind === 'notes') {
             const engine = agent.ctx?.get?.('compaction') ?? ctx.get('compaction')
             if (!engine?.organizeNow) throw new Error('导演笔记服务尚未就绪')
             job.result = await engine.organizeNow(agent)
@@ -233,8 +333,13 @@ export function registerMaintenanceRoute({ctx, resolveRoleplaySession, maintenan
             job.result = { triggerId: (result.trigger as {id: unknown}).id, atSeq: event.seq }
           }
           job.state = 'completed'
-        }).catch((error) => { job.state = isInlinePending(error)?'waiting-main':'failed'; job.error = isInlinePending(error)?null:String((error as {message?: unknown} | null)?.message ?? error) })
-          .finally(() => { job.finishedAt = Date.now() })
+        }).catch(error => {
+          const pending = isInlinePending(error)
+          job.state = pending ? 'waiting-main' : 'failed'
+          job.error = pending ? null : String((error as {message?: unknown} | null)?.message ?? error)
+        }).finally(() => {
+          if (job.state !== 'waiting-main') job.finishedAt = Date.now()
+        })
         return jsonResponse(202, { ok: true, job })
       } catch (error) { return jsonResponse(500, { ok: false, error: String((error as {message?: unknown} | null)?.message ?? error) }) }
     },

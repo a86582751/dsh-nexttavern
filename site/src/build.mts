@@ -455,15 +455,12 @@ const heroTaglines: string[] = (() => {
     problems.push('Skin source not found for HEADLINE_GROUPS');
     return [];
   }
-  const client = readText(skinClient);
-  const anchor = client.indexOf('HEADLINE_GROUPS');
-  const open = anchor === -1 ? -1 : client.indexOf('= [', anchor);
-  const close = open === -1 ? -1 : client.indexOf('\n]', open);
-  if (open === -1 || close === -1) {
+  const groups = readText(skinClient).match(/^\s*const\s+HEADLINE_GROUPS\b[^\n=]*=\s*\[([\s\S]*?)^[ \t]*\]/m);
+  if (!groups) {
     problems.push('HEADLINE_GROUPS not found in the skin source');
     return [];
   }
-  return [...client.slice(open, close).matchAll(/'([^']*)'/g)].map(match => match[1]!);
+  return [...groups[1]!.matchAll(/'([^']*)'/g)].map(match => match[1]!);
 })();
 
 /** Intrinsic WebP size, so the hero art keeps its box before it decodes. */

@@ -5,8 +5,9 @@ import {createTavernSourceRenderCatalogV1,projectTavernSourceRenderLoreV1,projec
   tavernSourceTemplateActivationV1,tavernSourceEntryProgramV1}
   from './tavern-source-render-catalog.mjs'
 import type {TavernSourceRenderCatalogV1} from './tavern-source-render-catalog.mjs'
-import {applyTavernPromptTransformsV1,assertTavernPromptProjectionReadyV1} from './tavern-prompt-transform.mjs'
-import {validateTemplateSnapshotV1} from './tavern-template-data.mjs'
+import {prepareTavernPromptTransformV1,assertTavernPromptProjectionUsableV1,
+  selectTavernPlacementRulesV1} from './tavern-prompt-transform.mjs'
+import {captureTemplateSnapshotV1} from './tavern-template-data.mjs'
 import type {TavernLorePlanV1} from './tavern-lore-plan-types.mjs'
 import type {TavernLoreEvaluationCompositionV1} from './tavern-lore-derived.mjs'
 import type {TavernPromptMacroSnapshotV1,TavernPromptRegexRuleV1,TavernPromptProjectionV1,
@@ -18,6 +19,7 @@ import type {TavernLoreSourceDataV1} from './roleplay-tavern-lore-source-types.j
 import type {TavernInjectionDefinitionV1} from './roleplay-tavern-injections.js'
 import type {TavernEjsResource,TavernEjsHostDiagnostic} from './tavern-template-ejs-host-types.mjs'
 import type {TavernEjsReplayRecord} from './tavern-template-ejs-replay.mjs'
+import {isOwnedTavernEjsCreationCapture} from './roleplay-tavern-ejs-programs.js'
 import type {TavernEjsRuntimeIdentity} from './tavern-template-ejs-runtime-types.mjs'
 import {hasTavernPromptMacroSyntaxV1} from './tavern-prompt-transform-execution.mjs'
 import {ST_LORE_POSITION_V1,ST_LORE_ROLE_V1} from './tavern-lore-fixed-profile.mjs'
@@ -71,6 +73,7 @@ interface Dependencies {
   readonly macros:TavernPromptMacroSnapshotV1
   readonly rules:readonly TavernPromptRegexRuleV1[]
   readonly literalText?:boolean
+  readonly onSelectedLoreReads?:(entryId:string,reads:readonly TavernTemplateReadV1[])=>void
   readonly scriptOrder?:readonly ('global'|'preset'|'scoped')[]
   readonly scopes:readonly TavernTemplateScopeBindingV1[]
   readonly basis:SnapshotBasis
@@ -100,7 +103,10 @@ interface Dependencies {
 }
 function fail(code:string):never {throw Error(code)}
 function freeze<T>(value:T):T {
-  if(value&&typeof value==='object'){for(const child of Object.values(value))freeze(child);Object.freeze(value)}
+  if(value&&typeof value==='object'&&!isOwnedTavernEjsCreationCapture(value)) {
+    for(const child of Object.values(value))freeze(child)
+    Object.freeze(value)
+  }
   return value
 }
 type RenderExecution={
@@ -110,11 +116,59 @@ type RenderExecution={
   readonly conditionResult?:{readonly passed:boolean;readonly outputSha256:string}
 }&({readonly kind:'program-literal';readonly resource:Omit<TavernEjsResource,'text'>;readonly snapshotSha256:string}
   |{readonly kind:'protected-ejs-runtime';readonly record:TavernEjsReplayRecord})
+type EjsCapture=TavernEjsReplayRecord['capture']
+type EjsReplayReference=Omit<TavernEjsReplayRecord,'capture'|'encoding'>&{
+  readonly encoding:'ejs-host-replay-reference-v1'
+  readonly captureIndex:number
+}
+type ArchivedRenderExecution=RenderExecution|(Omit<Extract<RenderExecution,{kind:'protected-ejs-runtime'}>,'record'>&{
+  readonly record:EjsReplayReference
+})
+
+/** Only exact identities captured by the preparation owner may share storage.
+ * Ordinals belong to this immutable Main render SUMMARY, not the active Source. */
+export function shareTavernRenderCapturesV1(records:readonly RenderExecution[]) {
+  const first=new Set<EjsCapture>(),indices=new Map<EjsCapture,number>(),ejsCaptures:EjsCapture[]=[]
+  for(const execution of records) {
+    if(execution.kind!=='protected-ejs-runtime')continue
+    const {capture}=execution.record
+    if(!isOwnedTavernEjsCreationCapture(capture))continue
+    if(first.has(capture)&&!indices.has(capture)) {
+      indices.set(capture,ejsCaptures.length)
+      ejsCaptures.push(capture)
+    }
+    first.add(capture)
+  }
+  if(!ejsCaptures.length)return undefined
+  const executions:ArchivedRenderExecution[]=records.map(execution=>{
+    if(execution.kind!=='protected-ejs-runtime')return execution
+    const {capture,...replay}=execution.record,captureIndex=indices.get(capture)
+    return captureIndex===undefined?execution:{...execution,
+      record:{...replay,encoding:'ejs-host-replay-reference-v1',captureIndex}}
+  })
+  return {schemaVersion:2 as const,encoding:'native-tavern-render-chain-summary-v2' as const,executions,ejsCaptures}
+}
+
+/** Read an audit execution as the unchanged engine replay format on demand. */
+export function readTavernRenderEjsReplayV1(render:{readonly encoding:string
+  readonly executions:readonly ArchivedRenderExecution[];readonly ejsCaptures?:readonly EjsCapture[]},
+  executionIndex:number):TavernEjsReplayRecord|undefined {
+  const execution=render.executions[executionIndex]
+  if(execution?.kind!=='protected-ejs-runtime')return undefined
+  const record=execution.record
+  if(record.encoding==='ejs-host-full-replay-v1')return record
+  const {captureIndex,...replay}=record
+  const capture=render.ejsCaptures?.[captureIndex]
+  if(render.encoding!=='native-tavern-render-chain-summary-v2'||!Number.isSafeInteger(captureIndex)||!capture)
+    fail('INPUT_MATERIAL_EJS_CAPTURE_REFERENCE_INVALID')
+  return {...replay,encoding:'ejs-host-full-replay-v1',capture}
+}
+
 export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
   const {source,plan,basis,signal}=deps,transforms:unknown[]=[],executions:RenderExecution[]=[],scopeSets:unknown[]=[]
   const scopeSetIds=new Set<string>()
-  // Pure catalog work uses captured DATA. The owner closes real awaits and
-  // callbacks; the independent runtime admits its worker at execution gates.
+  // Macro and static regex projections consume captured data. Recheck the live
+  // owner at author execution and publication, not once per matching keyword.
   const checkpoint=()=>signal.throwIfAborted()
   const ownerCheckpoint=()=>{checkpoint();deps.assertCurrent()}
   ownerCheckpoint()
@@ -124,15 +178,30 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
     ||!Number.isSafeInteger(deps.authorsNoteDepth)||deps.authorsNoteDepth<0)fail('INPUT_MATERIAL_RENDER_SOURCE_CHANGED')
   const sourceCatalog=deps.sourceCatalog??createTavernSourceRenderCatalogV1({source,plan})
   const currentMacros=(base=deps.macros)=>deps.ejs.macros(base)
-  const transform=async(rows:readonly TavernPromptTransformEntryV1[],macros=currentMacros(),
-    rules:readonly TavernPromptRegexRuleV1[]=deps.rules)=>{
-    ownerCheckpoint()
-    const result=await applyTavernPromptTransformsV1({schemaVersion:1,encoding:'owned-tavern-prompt-transform-v1',
-      authority:'consumer-data-only',sourceSnapshotSha256:source.sourceSha256,regexDisabled:false,
-      macros,rules:deps.literalText?[]:rules,
-      entries:deps.literalText?rows.map(entry=>({...entry,pipeline:'regex-only' as const})):rows,
-      ...deps.scriptOrder?{scriptOrder:deps.scriptOrder}:{}},{assertCurrent:checkpoint,signal})
-    ownerCheckpoint()
+  const noRules:readonly TavernPromptRegexRuleV1[]=[]
+  // World Info always uses placement 5. Unrelated scripts otherwise generate
+  // one skipped receipt per script per entry, including inactive lore.
+  const sourceRules=deps.literalText?noRules:selectTavernPlacementRulesV1(deps.rules,'source',5)
+  const promptRules=deps.literalText?noRules:selectTavernPlacementRulesV1(deps.rules,'prompt',5)
+  let historyRules=deps.literalText?noRules:undefined
+  const transformsByMacros=new WeakMap<TavernPromptMacroSnapshotV1,
+    Map<readonly TavernPromptRegexRuleV1[],ReturnType<typeof prepareTavernPromptTransformV1>>>()
+  const transform=async(rows:readonly TavernPromptTransformEntryV1[],macros:TavernPromptMacroSnapshotV1,
+    rules:readonly TavernPromptRegexRuleV1[])=>{
+    checkpoint()
+    const activeRules=deps.literalText||!rules.length?noRules:rules
+    let batches=transformsByMacros.get(macros)
+    if(!batches){batches=new Map();transformsByMacros.set(macros,batches)}
+    let apply=batches.get(activeRules)
+    if(!apply){
+      apply=prepareTavernPromptTransformV1({schemaVersion:1,encoding:'owned-tavern-prompt-transform-v1',
+        authority:'consumer-data-only',sourceSnapshotSha256:source.sourceSha256,regexDisabled:false,
+        macros,rules:activeRules,...deps.scriptOrder?{scriptOrder:deps.scriptOrder}:{}})
+      batches.set(activeRules,apply)
+    }
+    const entries=deps.literalText?rows.map(entry=>({...entry,pipeline:'regex-only' as const})):rows
+    const result=await apply(entries,{assertCurrent:checkpoint,signal})
+    checkpoint()
     if(result.kind!=='transformed')fail(result.diagnostics[0]?.code??'INPUT_MATERIAL_PROMPT_TRANSFORM_REFUSED')
     const {entries:fullEntries,...metadata}=result.output
     // Original text is in the captured Source/author fields. Keep each exact
@@ -141,6 +210,8 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
     transforms.push({...metadata,entries:fullEntries.map(({rawText:_raw,storyText:_story,inputText:_input,...entry})=>entry)})
     return result.output
   }
+  const transformSource=(rows:readonly TavernPromptTransformEntryV1[],macros:TavernPromptMacroSnapshotV1)=>
+    transform(rows,macros,sourceRules)
   const entryBooks=new Map(plan.entries.map(entry=>[entry.entryId,entry.bookId??plan.bookId]))
   const row=(key:string,pointer:string,text:string,pipeline:TavernPromptTransformEntryV1['pipeline'],
     channel:TavernPromptTransformEntryV1['channel'],required:boolean,entryId:string|null,
@@ -152,11 +223,14 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
   const evaluationComposition:TavernLoreEvaluationCompositionV1=deps.evaluationComposition
       ??Object.freeze({sourcePlan:plan,entries:plan.entries,planSha256:plan.planSha256}),sourceMacros=currentMacros(),
     {lore,worldInfo,byEntryId:sourceProjections}=await projectTavernSourceRenderLoreV1({catalog:sourceCatalog,
-      authorsNoteDepth:deps.authorsNoteDepth,macros:sourceMacros,evaluationComposition,transform})
-  const snapshotBody={schemaVersion:1 as const,encoding:'owned-template-frozen-snapshot-v1' as const,
-    authority:'consumer-data-only' as const,...basis,defaultVariableScope:'cache' as const,scopes:deps.scopes,
-    scopesSha256:recordSha256(deps.scopes),lore,loreSha256:recordSha256(lore),worldInfo,randomSeedSha256:sha256(basis.randomSeed)}
-  let snapshot=validateTemplateSnapshotV1({...snapshotBody,snapshotSha256:recordSha256(snapshotBody)})
+      authorsNoteDepth:deps.authorsNoteDepth,macros:sourceMacros,evaluationComposition,transform:transformSource})
+  let snapshot=captureTemplateSnapshotV1({schemaVersion:1,encoding:'owned-template-frozen-snapshot-v1',
+    authority:'consumer-data-only',...basis,defaultVariableScope:'cache',scopes:deps.scopes,
+    lore,worldInfo,randomSeedSha256:sha256(basis.randomSeed)})
+  const withScopes=(scopes:readonly TavernTemplateScopeBindingV1[])=>{
+    const {snapshotSha256:_previous,...body}=snapshot
+    return captureTemplateSnapshotV1({...body,scopes})
+  }
   let variablesBound=false,standaloneStarted=false
   let ordinaryPreparation:TavernLoreOrdinaryPreparationV1|undefined
   const ordinaryChanges=new Map<string,TavernLoreOrdinaryFormalChangeV1>()
@@ -200,11 +274,10 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
     const macros=currentMacros(options.macros),
       projection=(await transform([row(`render-${executions.length}`,pointer,text,'macro-only','source',true,
         options.entryId??null,options.placement??5)],macros,[])).entries[0]!
-    assertTavernPromptProjectionReadyV1(projection)
-    let actualSnapshot=snapshot
-    if(options.scopes){const {snapshotSha256:_sha,...body}=snapshot,
-      changed={...body,scopes:options.scopes,scopesSha256:recordSha256(options.scopes)}
-      actualSnapshot=validateTemplateSnapshotV1({...changed,snapshotSha256:recordSha256(changed)})}
+    assertTavernPromptProjectionUsableV1(projection)
+    if(options.phase==='lore-selected'&&options.entryId)
+      deps.onSelectedLoreReads?.(options.entryId,projection.readDependencies)
+    const actualSnapshot=options.scopes?withScopes(options.scopes):snapshot
     let inputText=projection.outputText
     if(deps.dynamicRegex&&options.phase!=='late-author') {
       // Normal WI evaluation uses generate selection without the loader-only
@@ -230,7 +303,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
   const keyProjections=new Map<string,Pick<TavernPromptProjectionV1,'outputText'|'outputSha256'>>()
   let keyMacros:TavernPromptMacroSnapshotV1|undefined,macroSnapshotSha256:string|undefined
   const renderKey=async(request:{entryId:string;pointer:string;text:string},baseMacros?:TavernPromptMacroSnapshotV1)=>{
-      ownerCheckpoint()
+      checkpoint()
       const macros=currentMacros(baseMacros)
       if(keyMacros!==macros) {
         keyMacros=macros;keyProjections.clear();macroSnapshotSha256=undefined
@@ -239,7 +312,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
       if(!projection) {
         const rendered=(await transform([row(`key-${request.pointer}`,request.pointer,request.text,
           'macro-only','source',true,request.entryId)],macros,[])).entries[0]!
-        assertTavernPromptProjectionReadyV1(rendered)
+        assertTavernPromptProjectionUsableV1(rendered)
         projection={outputText:rendered.outputText,outputSha256:rendered.outputSha256}
         keyProjections.set(request.text,projection)
       }
@@ -264,6 +337,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
       const authorText=!request.activationMode&&program&&'private' in program&&program.private
         ?'<% await (async()=>{%>'+request.text+'<%})(); %>':request.text,
         output=await render(entry.sourcePointer+'/content',authorText,{entryId:entry.entryId,phase:'lore-selected'})
+      deps.onSelectedLoreReads?.(entry.entryId,output.readDependencies)
       const activationProposals=output.activationProposals.map(proposal=>{
         const target=sourceCatalog.entryById.get(proposal.entryId)?.entry
         if(!target||proposal.sourceSnapshotSha256!==source.sourceSha256||proposal.branchId!==source.sessionId
@@ -279,7 +353,8 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
     }})
   return {get snapshot(){return snapshot},sourceCatalog,evaluationComposition,loreProducer,render,
     async prepareOrdinaryWorldInfo(input:{readonly phaseId:string;readonly baseMacros:TavernPromptMacroSnapshotV1;
-      readonly sourceEligibility:ReturnType<typeof createTavernLoreSourceEligibilityV1>})
+      readonly sourceEligibility:ReturnType<typeof createTavernLoreSourceEligibilityV1>;
+      readonly excludedEntries?:ReadonlySet<string>})
       :Promise<TavernLoreOrdinaryPreparationV1|undefined> {
       const changes:TavernLoreOrdinaryFormalChangeV1[]=[],activationProposals:TavernLoreOrdinaryPreparationV1['activationProposals'][number][]=[]
       const accept=(proposals:readonly TavernTemplateActivationProposalV1[])=>{
@@ -302,10 +377,10 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
         return {text:result.renderedText,textSha256:result.renderedTextSha256,executionIndex}
       }
       for(let index=sourceCatalog.ordinaryFormalEntries.length-1;index>=0;index--){
-        ownerCheckpoint()
+        checkpoint()
         const row=sourceCatalog.ordinaryFormalEntries[index]!,{entry,formal,semantic}=row,enabled=formal.enabled,
           has=(name:string)=>formal.names.includes(name)
-        if(evaluationComposition.suppressedOriginalEntryIds?.has(entry.entryId))continue
+        if(evaluationComposition.suppressedOriginalEntryIds?.has(entry.entryId)||input.excludedEntries?.has(entry.entryId))continue
         const forced=has('@@activate')&&!has('@@dont_activate')
         if(!enabled&&!forced)continue
         if(!input.sourceEligibility(entry))fail('LORE_COMPILER_INPUT_INELIGIBLE')
@@ -338,8 +413,8 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
         try {
           if(preprocess){
             const macros=currentMacros(input.baseMacros),projection=macros===sourceMacros?early:
-              (await projectTavernSourceRenderEntriesV1({catalog:sourceCatalog,entries:[row],macros,transform})).get(entry.entryId)!
-            assertTavernPromptProjectionReadyV1(projection)
+              (await projectTavernSourceRenderEntriesV1({catalog:sourceCatalog,entries:[row],macros,transform:transformSource})).get(entry.entryId)!
+            assertTavernPromptProjectionUsableV1(projection)
             const body=await field(row,'body',row.resolved.pointer,projection.outputText),
               primaryKeys:TavernLoreOrdinaryPreparedTextV1[]=[],secondaryKeys:TavernLoreOrdinaryPreparedTextV1[]=[]
             for(const [key,text] of semantic.primaryKeys.entries())
@@ -438,7 +513,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
       }
       const projection=(await transform([row(`generate-loader-${executions.length}`,pointer,entry.formal.body,
         'macro-only','source',true,entryId)],currentMacros(baseMacros),[])).entries[0]!
-      assertTavernPromptProjectionReadyV1(projection)
+      assertTavernPromptProjectionUsableV1(projection)
       let text=projection.outputText
       if(deps.dynamicRegex){
         const result=await deps.dynamicRegex.apply('generate',snapshot,[{
@@ -462,7 +537,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
       macros=deps.macros) {
       const output=await transform(rows.map(item=>row(item.key,`/native/injection/${item.key}`,item.content,
         'macro-only','source',true,null,item.role==='user'?1:2,item.depth)),currentMacros(macros),[])
-      return output.entries.map(item=>{assertTavernPromptProjectionReadyV1(item);return {key:item.key,
+      return output.entries.map(item=>{assertTavernPromptProjectionUsableV1(item);return {key:item.key,
         text:item.outputText,textSha256:item.outputSha256,projectionSha256:item.projectionSha256}})
     },
     /** Prompt-only history regex runs on each text block. This preserves
@@ -470,17 +545,26 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
      * messages; it never adds a whole-message macro pass or source regex. */
     async transformHistoryContent(rows:readonly {key:string;text:string;role:'user'|'assistant';depth:number}[],
       macros=deps.macros) {
-      if(!rows.length||!deps.dynamicRegex?.hasBasic()&&!deps.rules.some(rule=>rule.allowed&&!rule.disabled&&rule.promptOnly
-        &&rule.placement.some(placement=>placement===1||placement===2)))return []
-      const output=await transform(rows.map(item=>row(item.key,
-        `/native/history/${item.key}`,item.text,'regex-only','prompt',true,null,
-        item.role==='user'?1:2,item.depth)),currentMacros(macros))
-      const result=output.entries.map(item=>{
-        assertTavernPromptProjectionReadyV1(item)
-        return {key:item.key,text:item.outputText}
-      })
-      if(!deps.dynamicRegex?.hasBasic())return result
-      const changed=await deps.dynamicRegex.apply('basic-prompt',snapshot,result.map((item,index)=>({
+      if(!rows.length)return []
+      historyRules??=selectTavernPlacementRulesV1(deps.rules,'prompt',[1,2])
+      const dynamic=deps.dynamicRegex?.hasBasic()?deps.dynamicRegex:undefined
+      let result:readonly {key:string;text:string}[]=rows
+      if(historyRules.length) {
+        const output=await transform(rows.map(item=>row(item.key,
+          `/native/history/${item.key}`,item.text,'regex-only','prompt',true,null,
+          item.role==='user'?1:2,item.depth)),currentMacros(macros),historyRules)
+        result=output.entries.map(item=>{
+          assertTavernPromptProjectionUsableV1(item)
+          return {key:item.key,text:item.outputText}
+        })
+        if(!dynamic)return result
+      }else{
+        if(!dynamic)return []
+        // Dynamic scripts consume the selected text directly. A static
+        // identity projection would charge every message against its budget.
+        ownerCheckpoint()
+      }
+      const changed=await dynamic.apply('basic-prompt',snapshot,result.map((item,index)=>({
         id:item.key,text:item.text,role:rows[index]!.role,depth:rows[index]!.depth})))
       return changed.map(item=>({key:item.id,text:item.text}))
     },
@@ -495,9 +579,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
       scopeSets.push({scopes:snapshot.scopes,scopesSha256:snapshot.scopesSha256,
         snapshotSha256:snapshot.snapshotSha256})
       scopeSetIds.add(snapshot.scopesSha256)
-      const {snapshotSha256:_old,...body}=snapshot
-      const changed={...body,scopes,scopesSha256:recordSha256(scopes)}
-      snapshot=validateTemplateSnapshotV1({...changed,snapshotSha256:recordSha256(changed)})
+      snapshot=withScopes(scopes)
       checkpoint()
     },
     async renderWithEvidence(pointer:string,text:string,options:Parameters<typeof render>[2]={}) {
@@ -512,7 +594,7 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
     async finalLore(placements:readonly {entryId:string;sourcePointer:string;text:string;effectiveContentSha256:string;
       position?:string;depth?:number}[],
       macros=deps.macros) {
-      if(!deps.rules.length) {
+      if(!promptRules.length) {
         ownerCheckpoint()
         // The evaluator owns the text/hash pair. With no regex rules there
         // is no transformation to execute or projection receipt to publish.
@@ -525,9 +607,10 @@ export async function prepareRoleplayTavernRenderCatalogV1(deps:Dependencies) {
           text:item.text,outputSha256:item.text===placements[index]!.text?placements[index]!.effectiveContentSha256:sha256(item.text)}))
       }
       const output=await transform(placements.map(item=>row(`final-${item.entryId}`,item.sourcePointer,item.text,
-        'regex-only','prompt',true,item.entryId,5,item.position==='at-chat-depth'?item.depth??null:null)),currentMacros(macros))
+        'regex-only','prompt',true,item.entryId,5,item.position==='at-chat-depth'?item.depth??null:null)),
+        currentMacros(macros),promptRules)
       const projected=output.entries.map((projection,index)=>{
-        assertTavernPromptProjectionReadyV1(projection)
+        assertTavernPromptProjectionUsableV1(projection)
         return {entryId:placements[index]!.entryId,inputSha256:placements[index]!.effectiveContentSha256,
           text:projection.outputText,outputSha256:projection.outputSha256}
       })

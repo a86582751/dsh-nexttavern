@@ -1,7 +1,7 @@
 import { renderReaderNarrative, renderReaderNarrativeAsync, projectReaderNarrativeDisplay,
     sanitizeReaderNarrativeHtml } from './reader-rendering.js';
 import type { ReaderMvuDisplayScope } from './reader-rendering.js';
-import type { MvuAcceptedDisplayUpdate } from '../core/roleplay-mvu-display-facts.js';
+import { isMvuDisplayProtocol, isMvuStructuredProtocol, type MvuAcceptedDisplayUpdate, type MvuStructuredProtocol } from '../core/roleplay-mvu-display-facts.js';
 import { createReaderMvuDisplayScope,projectPendingReaderUpdates } from '../core/roleplay-reader-narrative-display.js';
 import type { ReaderDisplayMessageRef, ReaderDisplayResponse,ReaderDisplayExecution,
     ReaderRenderHtmlRequestV1,ReaderRenderHtmlReplyV1,ReaderRenderPhaseBindingV1 } from '../core/roleplay-reader-display.js';
@@ -18,15 +18,15 @@ interface BeautyRendering {
     renderSync?: typeof renderReaderNarrative;
 }
 
-export type FetchReaderDisplay = (sessionId: string, messages: readonly ReaderDisplayMessageRef[],
-    signal: AbortSignal) => Promise<ReaderDisplayResponse>;
-export type FetchReaderRenderHtml=(request:ReaderRenderHtmlRequestV1,signal:AbortSignal)=>Promise<ReaderRenderHtmlReplyV1>;
+export type FetchReaderDisplay = (sessionId: string, messages: readonly ReaderDisplayMessageRef[]) => Promise<ReaderDisplayResponse>;
+export type FetchReaderRenderHtml=(request:ReaderRenderHtmlRequestV1)=>Promise<ReaderRenderHtmlReplyV1>;
 export type ReleaseReaderPhase=(binding:ReaderRenderPhaseBindingV1)=>Promise<void>;
 interface ReaderDisplayRead {
     readonly sessionId: string;
     readonly read: FetchReaderDisplay;
     readonly renderHtml?:FetchReaderRenderHtml;
     readonly releasePhase?:ReleaseReaderPhase;
+    readonly releaseBinding?:(binding:NonNullable<ReaderDisplayExecution['binding']>)=>Promise<void>;
 }
 
 export type ReaderBeautyTask = string | {
@@ -36,10 +36,11 @@ export type ReaderBeautyTask = string | {
     readonly messageId?: string;
     readonly displayUpdate?: MvuAcceptedDisplayUpdate;
     readonly schemaOwned?:boolean;
+    readonly displayProtocol?:MvuStructuredProtocol;
 };
 const rawText = (task: ReaderBeautyTask) => typeof task === 'string' ? task : task.text;
 const taskKey = (task: ReaderBeautyTask) => typeof task === 'string' ? JSON.stringify([task])
-    : JSON.stringify([task.text,task.canonicalText??null, task.seq, task.messageId, task.displayUpdate ?? null,task.schemaOwned??false]);
+    : JSON.stringify([task.text,task.canonicalText??null, task.seq, task.messageId, task.displayUpdate ?? null,task.schemaOwned??false, task.displayProtocol??null]);
 const displayRef = (task: ReaderBeautyTask): ReaderDisplayMessageRef | undefined =>
     typeof task !== 'string' && Number.isSafeInteger(task.seq) && Number(task.seq) >= 0 && task.messageId
         ? {seq: task.seq!, messageId: task.messageId} : undefined;
@@ -53,7 +54,7 @@ async function acceptedDisplayScope(task: ReaderBeautyTask): Promise<ReaderMvuDi
         || !canonical || !Number.isSafeInteger(canonical.seq) || canonical.seq < 0
         || canonical.seq !== task.seq || !canonical.messageId || canonical.messageId !== task.messageId
         || !/^[a-f0-9]{64}$/.test(canonical.versionSha256) || !/^[a-f0-9]{64}$/.test(canonical.narrativeSha256)
-        || !['native-jsonpatch-v1', 'native-mvu-update-v2', 'mvu-196-d03'].includes(update.protocol)) return;
+        || !isMvuDisplayProtocol(update.protocol)) return;
     const canonicalText=task.canonicalText??task.text;
     if (!globalThis.crypto?.subtle) return;
     // A state response can lag a Native edit. Bind the displayed body before
@@ -72,7 +73,7 @@ reportExtensionFailure,
     const cache = new Map<string, {html: string;text: string;css?: string;error?: string;compilerError?:string;
         fragments?: readonly AuthorFrameFragment[];
         readerFragments?: readonly ReaderRegexDocumentRenderFragmentV1[];}>();
-    type Fallback = {schemaOwned:boolean;text:string;html?:string;};
+    type Fallback = {schemaOwned:boolean;protocol?:MvuStructuredProtocol;text:string;html?:string;};
     const fallbackRows = new Map<string,Fallback>();
     let streamFallback: {raw:string;value:Fallback;}|undefined;
     let execution: ReaderDisplayExecution | undefined;
@@ -101,8 +102,9 @@ reportExtensionFailure,
         if(typeof task==='string')return {schemaOwned:false,text:task};
         const {text,schemaOwned=false}=task,committed=displayRef(task)!==undefined;
         const previous=committed?fallbackRows.get(text):streamFallback?.raw===text?streamFallback.value:undefined;
-        const value=previous?.schemaOwned===schemaOwned?previous:{schemaOwned,
-            text:schemaOwned?projectPendingReaderUpdates(text):text};
+        const protocol=isMvuStructuredProtocol(task.displayUpdate?.protocol)?task.displayUpdate.protocol:task.displayProtocol;
+        const value=previous?.schemaOwned===schemaOwned&&previous.protocol===protocol?previous:{schemaOwned,protocol,
+            text:schemaOwned?projectPendingReaderUpdates(text,protocol):text};
         if(committed) {
             fallbackRows.delete(text);
             fallbackRows.set(text,value);
@@ -115,28 +117,42 @@ reportExtensionFailure,
         return value;
     }
 
-    function run(scope: string, tasks: readonly ReaderBeautyTask[], rules: ReaderRule[], changed: () => void,
+    function run(scope: string, inputs: readonly ReaderBeautyTask[], rules: ReaderRule[], changed: () => void,
         display?: ReaderDisplayRead) {
         cancelActive?.();
         if(diagnosticScope!==scope){clearDiagnostics();diagnosticScope=scope;}
-        const pending = tasks.filter(task => !cache.has(taskKey(task)));
         // A compiled Reader program owns this complete visible window. Paging
         // must not mix old document plans with a program for only new rows.
-        const messages = display ? tasks.flatMap(task => {
+        const messages = display ? inputs.flatMap(task => {
             const ref = displayRef(task);
             return ref ? [ref] : [];
         }) : [];
         const windowKey = display && messages.length ? JSON.stringify(messages) : undefined;
-        // Text survives history paging; the single execution owns only the
-        // window that supplied its captured program and Native read facts.
+        // Leaving this window retires its frame and binding, even if the next
+        // read is cancelled. Keep the prose, but recapture on a quick return.
+        if (execution && windowKey !== executionWindowKey) {
+            execution = undefined;
+            executionWindowKey = undefined;
+        }
         const retry=forceRead;forceRead=false;
-        if ((!retry&&!pending.length && windowKey === executionWindowKey) || !rules.length && !messages.length
-            && !pending.some(task => typeof task !== 'string' && task.displayUpdate)) return;
-        let cancelled = false;
+        // With no Source or rules, only the accepted messages can change the
+        // Markdown already visible. A single update must not rerun every row.
+        const tasks=messages.length||rules.length?inputs:inputs.filter(task=>typeof task!=='string'&&task.displayUpdate);
+        if(!tasks.length||(!retry&&windowKey===executionWindowKey&&tasks.every(task=>cache.has(taskKey(task)))))return;
         const controller = new AbortController();
-        const cancel = () => { cancelled = true; controller.abort(); };
+        let preview: ReturnType<typeof setTimeout> | undefined;
+        const cancel = () => {
+            clearTimeout(preview);
+            controller.abort();
+        };
         cancelActive = cancel;
-        const stale = () => cancelled || controller.signal.aborted || currentScope !== scope;
+        const stale = () => controller.signal.aborted || currentScope !== scope;
+        // A worker finishes rows separately, but a refresh lays out the whole
+        // page. Let slow batches show progress without repainting every row.
+        const publishPreview = () => {
+            preview = undefined;
+            if (!stale()) changed();
+        };
         function runBeautyRegex(task: SourceTask): Promise<SourceResult>;
         function runBeautyRegex(task: FallbackTask): Promise<FallbackResult>;
         function runBeautyRegex(task: SourceTask | FallbackTask): Promise<SourceResult | FallbackResult>;
@@ -149,25 +165,20 @@ reportExtensionFailure,
             if (stale()) return;
             let response: ReaderDisplayResponse | undefined, displayError: unknown;
             let phase:ReaderRenderPhaseBindingV1|undefined;
+            let unclaimedBinding:ReaderDisplayExecution['binding'];
             const completedHtml=new Map<string,{whole?:string;slots:string[]}>();
-            try {
-            if (display && messages.length) {
-                try { response = await display.read(display.sessionId, messages, controller.signal); }
-                catch (error) {
-                    // The Worldbook snapshot can advance while this read opens its documents.
-                    // Re-capture it once under the same Reader window and cancellation fence.
-                    if (!stale() && error instanceof Error && error.message==='READER_WORLDBOOK_SCOPE_CHANGED') {
-                        try { response = await display.read(display.sessionId, messages, controller.signal); }
-                        catch (retryError) { displayError = retryError; }
-                    } else displayError = error;
-                }
-            }
-            phase=response?.phase;
-            if (stale()) return;
-            if(phase&&response)try {
-                if(!display?.renderHtml)throw Error('READER_HTML_PHASE_TRANSPORT_UNAVAILABLE');
+            async function readAndRender(owner:ReaderDisplayRead):Promise<ReaderDisplayResponse|undefined> {
+                // Once dispatched, drain the reply: a Host binding can already
+                // exist before the browser receives its handle. The local fence
+                // still prevents a discarded reply from reaching the Reader.
+                const captured=await owner.read(owner.sessionId,messages);
+                phase=captured.phase;
+                unclaimedBinding=captured.execution?.binding;
+                if(stale())return;
+                if(!phase)return captured;
+                if(!owner.renderHtml)throw Error('READER_HTML_PHASE_TRANSPORT_UNAVAILABLE');
                 const rows:ReaderRenderHtmlRequestV1['rows'][number][]=[];
-                for(const row of response.rows){
+                for(const row of captured.rows){
                     const task=tasks.find(task=>typeof task!=='string'&&task.seq===row.seq&&task.messageId===row.messageId);
                     if(!task||row.rawText!==(typeof task==='string'?task:task.canonicalText??task.text)) {
                         throw Error('READER_REGEX_TARGET_CHANGED');
@@ -181,9 +192,13 @@ reportExtensionFailure,
                     if(stale())return;
                     rows.push({seq:row.seq,messageId:row.messageId,messageVersionSha256:row.messageVersionSha256,narrative});
                 }
-                const result=await display.renderHtml({binding:phase,rows},controller.signal);
+                const result=await owner.renderHtml({binding:phase,rows});
+                // Successful renderHtml consumes the Host phase before it
+                // replies. Only an unconfirmed handoff still needs cleanup.
+                phase=undefined;
+                unclaimedBinding=result.display.execution?.binding;
                 if(stale())return;
-                for(const [index,row] of response.rows.entries()){
+                for(const [index,row] of captured.rows.entries()){
                     const slots=result.narrative.filter(slot=>slot.row===index),narrativeHtml:string[]=[];
                     let whole:string|undefined;
                     for(const slot of slots){
@@ -195,8 +210,22 @@ reportExtensionFailure,
                     }
                     completedHtml.set(row.seq+':'+row.messageId,{whole,slots:narrativeHtml});
                 }
-                response=result.display;
-            }catch(error){displayError=error;response=undefined;}
+                return result.display;
+            }
+            try {
+            if(display&&messages.length)for(let attempt=0;attempt<2&&!stale();attempt++) {
+                try {response=await readAndRender(display);break;}
+                catch(error) {
+                    const code=error instanceof Error?error.message:undefined;
+                    const changed=code==='READER_REGEX_PHASE_CHANGED'||code==='READER_WORLDBOOK_SCOPE_CHANGED'
+                        ||code==='READER_REGEX_DOCUMENT_SCOPE_CHANGED'||code==='INPUT_STATE_CAPTURE_CHANGED';
+                    if(attempt!==0||stale()||!changed){displayError=error;break;}
+                    // A read phase can expire when the turn commits. Its binding cannot be reused.
+                    if(phase)await display.releasePhase?.(phase).catch(()=>{});
+                    phase=undefined;
+                }
+            }
+            if(stale())return;
             // Intern only this visible read batch, preferring an unchanged row's
             // existing sheet. Row/scope ownership still lives in the cache.
             const cssPool = new Map<string, string>();
@@ -237,7 +266,8 @@ reportExtensionFailure,
                 const ref = displayRef(task);
                 const projection = projections.get(key);
                 const cached = cache.get(key);
-                if (cached && !projection) continue;
+                const retryFailedRow = retry && cached?.error;
+                if (cached && !retryFailedRow && !projection && !(displayError && ref)) continue;
                 let css = projection?.css;
                 if (css) {css = cssPool.get(css) ?? css;cssPool.set(css, css);}
                 let displayScope: ReaderMvuDisplayScope | undefined;
@@ -251,13 +281,15 @@ reportExtensionFailure,
                     ?projectReaderNarrativeDisplay(rawText(task),displayScope):fallbackFor(task).text;
                 // A successful read after paging can replace a cached fallback.
                 // Reuse rendered output only while its display input is unchanged.
-                const previousDisplay = cached?.text === text ? cached : undefined;
+                const previousDisplay = projection && !retryFailedRow && cached?.text === text ? cached : undefined;
                 const completed=ref?completedHtml.get(ref.seq+':'+ref.messageId):undefined;
                 let value;
                 try {
-                    // Executable documents already have their own admitted plans.
-                    // Their residual text alone belongs to narrative rendering.
-                    value = { text, html: projection?.fragments && acceptedExecution ? ''
+                    // Static and executable documents have their own containers.
+                    const useFragments=projection?.fragments&&(acceptedExecution||!compilerError
+                        &&projection.fragments.some(fragment=>fragment.kind==='author-document'
+                            &&!fragment.documentPending&&!fragment.documentDiagnostics?.length));
+                    value = { text, html: useFragments ? ''
                         : completed?.whole??previousDisplay?.html ?? await renderAsync(text, rules, runBeautyRegex),
                         css };
                     if (projection?.fragments) {
@@ -305,7 +337,7 @@ reportExtensionFailure,
                         }
                         if (documents) value = {...value, fragments};
                         if (readerDocuments || documents) value = {...value, readerFragments};
-                        if(acceptedExecution)value.html=narrativeHtml.join('\n');
+                        if(useFragments)value.html=narrativeHtml.join('\n');
                     }
                 } catch (error) {
                     value = {
@@ -327,50 +359,63 @@ reportExtensionFailure,
                 if (stale()) break;
                 cache.set(key, value);
                 while (cache.size > 500) cache.delete(cache.keys().next().value!);
-                changed();
+                if (tasks.length > 1) preview ??= setTimeout(publishPreview, 100);
             }
             // Publish only after every plan has its actual visible container.
             // Earlier text rendering may complete while this batch is awaiting.
-            if (!stale() && response) {
+            if (!stale()) {
                 execution = acceptedExecution;
-                executionWindowKey=compilerError&&!acceptedExecution?undefined:windowKey;changed();
+                if(execution?.binding===unclaimedBinding)unclaimedBinding=undefined;
+                // A refusal completes this window with readable fallback text.
+                // Paging, a new input or an explicit retry can replace it.
+                // A Source preview still needs a complete execution on reselect.
+                executionWindowKey = response?.sourceOnly || compilerError && !acceptedExecution ? undefined : windowKey;
+                clearTimeout(preview);
+                changed();
             }
             }finally{
                 // Cleanup is independent of the cancelled render's signal.
+                if(unclaimedBinding)await display?.releaseBinding?.(unclaimedBinding).catch(()=>{});
                 if(phase)await display?.releasePhase?.(phase).catch(()=>{});
             }
         })().finally(() => { if (cancelActive === cancel) cancelActive = undefined; });
         return cancel;
     }
 
+    const fallbackHtmlFor = (task: ReaderBeautyTask) => {
+        const fallback=fallbackFor(task);
+        return fallback.html??=renderSync(fallback.text,[]);
+    };
     const htmlFor = (task: ReaderBeautyTask, displayEnabled = false) => {
         const rendered = cache.get(taskKey(task))?.html;
         if (rendered !== undefined) return rendered;
         // The same eligibility used by run owns this asynchronous Source read.
         // Its first render cannot display raw Native text before that read settles.
         if (displayEnabled && displayRef(task)) return pendingDisplayHtml;
-        const fallback=fallbackFor(task);
-        return fallback.html??=renderSync(fallback.text,[]);
+        return fallbackHtmlFor(task);
     };
     const textFor = (task: ReaderBeautyTask, displayEnabled = false) => cache.get(taskKey(task))?.text
         ?? (displayEnabled && displayRef(task) ? pendingDisplayText : fallbackFor(task).text);
-    const errors = (tasks: readonly ReaderBeautyTask[]) => Array.from(new Set(tasks
-        .map(task=>cache.get(taskKey(task))?.error).filter((code):code is string=>!!code))).join(', ');
-    const failed = (tasks: readonly ReaderBeautyTask[]) => !!errors(tasks);
-    const compilerError=(tasks:readonly ReaderBeautyTask[])=>Array.from(new Set(tasks
-        .map(task=>cache.get(taskKey(task))?.compilerError).filter((code):code is string=>!!code))).join(', ');
+    // Read each committed task once. The key includes the entire message and
+    // settlement, so rendering, errors and styles share this window lookup.
+    function pageFor(tasks:readonly ReaderBeautyTask[]) {
+        const sheets=new Set<string>(),errors=new Set<string>(),compilerErrors=new Set<string>();
+        const entries=new Map(tasks.map(task=>{
+            const value=cache.get(taskKey(task));
+            if(value?.css){sheets.delete(value.css);sheets.add(value.css);}
+            if(value?.error)errors.add(value.error);
+            if(value?.compilerError)compilerErrors.add(value.compilerError);
+            return [task,value] as const;
+        }));
+        return {entries,execution:executionFor(tasks),css:[...sheets].join('\n'),
+            errors:[...errors].join(', '),compilerError:[...compilerErrors].join(', ')};
+    }
+    const errors=(tasks:readonly ReaderBeautyTask[])=>pageFor(tasks).errors;
+    const failed=(tasks:readonly ReaderBeautyTask[])=>!!errors(tasks);
+    const compilerError=(tasks:readonly ReaderBeautyTask[])=>pageFor(tasks).compilerError;
     const fragmentsFor = (task: ReaderBeautyTask) => cache.get(taskKey(task))?.fragments;
     const readerFragmentsFor = (task: ReaderBeautyTask) => cache.get(taskKey(task))?.readerFragments;
-    const cssFor = (tasks: readonly ReaderBeautyTask[]) => {
-        const sheets = new Set<string>();
-        for (const task of tasks) {
-            const css = cache.get(taskKey(task))?.css;
-            // Repeated HUD rows share their sheet. Keep the last occurrence's
-            // order so a later row still wins over an intervening author sheet.
-            if (css) {sheets.delete(css);sheets.add(css);}
-        }
-        return Array.from(sheets).join('\n');
-    };
+    const cssFor=(tasks:readonly ReaderBeautyTask[])=>pageFor(tasks).css;
     const hasDocuments = () => Array.from(cache.values()).some(value => value.fragments?.some(fragment => fragment.kind === 'author-document'));
     function executionFor(tasks?: readonly ReaderBeautyTask[]) {
         if (!tasks) return execution;
@@ -379,7 +424,8 @@ reportExtensionFailure,
         });
         return executionWindowKey === JSON.stringify(messages) ? execution : undefined;
     }
-    return { selectScope, run, htmlFor, textFor, cssFor, failed, errors, compilerError,fragmentsFor, hasDocuments, readerFragmentsFor,
+    return { selectScope, run, htmlFor, fallbackHtmlFor, textFor, cssFor, failed, errors, compilerError,fragmentsFor, hasDocuments, readerFragmentsFor,
+        pageFor,
         dispose(){cancelActive?.();clearDiagnostics();},
         retryCompilation(){forceRead=true;},
         execution: executionFor };

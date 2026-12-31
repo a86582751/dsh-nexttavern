@@ -12,5 +12,31 @@
     "Model source continues to require provider and model; system, tool, and other role validation is unchanged",
     "Independent maintained package identity; 31 relative TypeScript import/export specifiers use generated .js paths for the shared compiler"
   ],
-  "formalForkSynchronized": false
+  "formalForkSynchronized": false,
+  "hostUpgrade": {
+    "tag": "dsh-v0.4.0-rc.2",
+    "commit": "29eacede0b60be1d4943f53ab40854d55a207ffd",
+    "upstreamPath": "packages/core/session",
+    "files": [
+      {
+        "source": "src/known-event-types.ts",
+        "sha256": "0d6b7dc98b56cd59a97562ae11d77fa59fce95a644337351dbdf81f4c1c252c8"
+      },
+      {
+        "source": "src/retired-events.ts",
+        "sha256": "ffb4ead6f311c8a8a41ff7e2380c6aa41df3c7cc044ebf7748b52293d0f6838d"
+      },
+      {
+        "source": "src/surface.ts",
+        "sha256": "d2fe0b0833265886141a6700bfae1b4409e9bfb2c787fd2e92ec708580c9b6ed"
+      },
+      {
+        "source": "src/types.ts",
+        "sha256": "2635d0640ed33f72671dabf84035b6f262b3af9b9c1b509fa8975b91ed52ff03"
+      }
+    ],
+    "changes": [
+      "Adopt the environment/change vocabulary and historical Workflow event types. Keep the maintained Session store, programmatic provenance, opening events, fork inbox cancellation, request material and edit replay."
+    ]
+  }
 }

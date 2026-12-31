@@ -78,6 +78,7 @@ export const TAVERN_PROGRAM_INHERITED_ABSENCE_SCOPE_ADAPTER_POLICY_V1=Object.fre
   variables:'readonly-empty-global-chat-card; selected-message-uninitialized; no-genesis-or-numerical-state',
   script:'no-actual-executing-script-supplier',schemaExecution:'none'})
 export interface TavernActualSchemaPromptScopesV1 {
+  readonly currentValuesSha256:string
   readonly data:{readonly schemaVersion:1;readonly encoding:'native-mvu-prompt-scope-read-data-v1';
     readonly authority:'consumer-data-only';readonly basis:{readonly sessionId:string;readonly numericalSnapshotSha256:string};
     readonly frame:MvuScopeReadFrameV1;readonly readDataSha256:string}
@@ -87,6 +88,7 @@ export interface TavernActualSchemaPromptScopesV1 {
   /** Main captures the actual native helper Source alongside this Native
    * scope frame. These readonly facts do not themselves inject any content. */
   readonly authorBrowserV3?:AuthorBrowserPreparationFactsV3
+  requireStoryRuntime?():Promise<void>
   ordinaryMessageView?():AuthorMessageViewV1
 }
 export interface TavernActualSchemaPromptScopesV2 extends Omit<TavernActualSchemaPromptScopesV1,'data'> {
@@ -101,6 +103,7 @@ export interface TavernActualPlainPromptScopesV1 {
     readonly authority:'consumer-data-only';readonly sessionId:string;readonly sourceSha256:string;
     readonly absenceScopeRef:unknown;readonly absenceScopeProof:unknown;readonly nativeOpening:unknown}
   current():boolean
+  readonly opening?:{readonly intent:import('./roleplay-opening-selection.js').OpeningIntentV4}
 }
 export interface TavernActualPromptDomainScopesV1 {
   readonly data:PromptTemplateOnlyScopeFactsV1|PromptInheritedScopeFactsV2
@@ -322,7 +325,10 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
       stateSnapshotSha256=programAbsence.factsSha256
       evidence.push(programAbsence)
     }else {
-      plain=cloneRoleplayTavernLoreDataV1(input.plain.data,8_388_608)
+      // The inherited domain already owns a detached immutable closure. An
+      // older composed proof can exceed the individual raw-data budget.
+      plain=input.plain.data.encoding==='native-prompt-inherited-scope-facts-v2'
+        ?input.plain.data:cloneRoleplayTavernLoreDataV1(input.plain.data,8_388_608)
       if(plain.encoding!=='native-plain-prompt-scope-facts-v1') {
         const {factsSha256,...body}=plain
         if(plain.authority!=='consumer-data-only'||recordSha256(body)!==factsSha256
@@ -331,7 +337,14 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
           fail('INPUT_MATERIAL_PROMPT_DOMAIN_SCOPES_CHANGED')
       }
       stateSnapshotSha256=recordSha256(plain)
-      evidence.push(plain)
+      if(plain.encoding==='native-prompt-inherited-scope-facts-v2') {
+        // Source keeps the complete opening. A per-turn snapshot names that
+        // exact row and the observed child domain, never a live read permit.
+        evidence.push({schemaVersion:1,encoding:'native-prompt-inherited-scope-reference-v1',
+          authority:'consumer-data-only',sessionId:plain.sessionId,sourceSha256:plain.sourceSha256,
+          mode:plain.mode,domainRef:plain.domainRef,scopeFactsRef:plain.sourceProof.input.frozenOpening.scopeFactsRef,
+          sourceProofSha256:plain.sourceProof.proofSha256,factsSha256:plain.factsSha256,stateSnapshotSha256})
+      }else evidence.push(plain)
     }
   }
   const policy=programInheritedAbsence?TAVERN_PROGRAM_INHERITED_ABSENCE_SCOPE_ADAPTER_POLICY_V1:
@@ -461,9 +474,12 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
   }else {
     for(const scope of ['global','chat','card','script'] as const)missing(scope,'actual current variable scope supplier')
   }
-  const currentManualChat=scopeData?.scopes.chat.kind==='available'
-    &&scopeData.scopes.chat.provenance.kind==='published-state'&&scopeData.scopes.chat.provenance.state.kind==='manual'
-    ?scopeData.scopes.chat:undefined
+  // With chat updates disabled a later story leaves the manual chat intact.
+  // Only a manual stat_data matching this view may supersede the message.
+  const schemaChat=scopeData?.scopes.chat.kind==='available'?scopeData.scopes.chat:undefined,
+    manual=schemaChat?.provenance.kind==='published-state'&&schemaChat.provenance.state.kind==='manual'
+      ?schemaChat.provenance.state:undefined,
+    currentManualChat=manual&&manual.valuesSha256===input.schema?.currentValuesSha256?schemaChat:undefined
   const numericalStories=numerical?[...numerical.local.storyPublications,...(numerical.inherited?.storyPublications??[])]:[],
     numericalManuals=numerical?[...numerical.local.manualPublications,...(numerical.inherited?.manualPublications??[])]:[],
     latestManual=numericalManuals.filter(row=>row.resultSnapshotSha256===stateSnapshotSha256)
@@ -482,6 +498,7 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
         snapshotSha256:stateSnapshotSha256,origin,valuesSha256:recordSha256(values)})
     scopes.push({scope:'cache',fact:{kind:'values',values,valuesSha256:recordSha256(values),provenance}})
   }
+  let ordinaryCache:TavernPromptVariableObjectFactV1|undefined
   if(input.ordinaryChat) {
     const ordinary=input.ordinaryChat,chatIndex=scopes.findIndex(row=>row.scope==='chat'),
       prior=chatIndex<0?undefined:scopes[chatIndex]!.fact,
@@ -493,10 +510,7 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
       chat={scope:'chat' as const,fact:{kind:'values' as const,values,valuesSha256,provenance}}
     if(chatIndex<0)scopes.push(chat);else scopes[chatIndex]=chat
     evidence.push(ordinary)
-    if(ordinary.root.head||ordinary.root.base) {
-      const cacheIndex=scopes.findIndex(row=>row.scope==='cache'),cache={scope:'cache' as const,fact:chat.fact}
-      if(cacheIndex<0)scopes.push(cache);else scopes[cacheIndex]=cache
-    }
+    if((ordinary.root.head||ordinary.root.base)&&!currentManualChat&&!manualAfterStory)ordinaryCache=chat.fact
   }
   const latestVariables:{message:TavernPromptMessageVariablesFactV1|null;absence:TavernPromptVariableRefV1[]}=
     {message:null,absence:[]}
@@ -622,7 +636,7 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
           'native-prompt-unpublished-message-variable-ref-v1',messageRef,
           policySha256:policySha256,
           ...selectedData?{scopeReadDataSha256:selectedData.readDataSha256}:
-            {scopeBasisSha256:frame?.frameSha256??recordSha256(plain)},
+            {scopeBasisSha256:frame?.frameSha256??stateSnapshotSha256},
           sourceIdentity:{sessionId:source.sessionId,importId:source.original.activePointer.importId,
             rawSha256:source.original.rawSha256}})
       active={kind:'absent',provenance};initializedRef=provenance
@@ -668,6 +682,13 @@ export function captureRoleplayTavernPromptScopesV1(input:{source:TavernLoreSour
       publication:active?.kind==='values'?active.provenance:null,laterAbsence:latestVariables.absence}),
     values:active?.kind==='values'?active.values:{},
     valuesSha256:active?.kind==='values'?active.valuesSha256:recordSha256({})}
+  if(ordinaryCache) {
+    // InitialVariables runs before the final cache merge. A newer message
+    // supplies its published pack here too. EJS reads the ordinary namespace
+    // separately, while an explicit chat read keeps the original manual pack.
+    const fact=manual&&active?.kind==='values'&&Object.hasOwn(active.values,'stat_data')?active:ordinaryCache
+    scopes.push({scope:'cache',fact})
+  }
   const selectedFact=selectedMessage?.selected
   if(selectedFact)scopes.push({scope:'message',fact:selectedFact})
   else missing('message','no actual selected message-variable fact')

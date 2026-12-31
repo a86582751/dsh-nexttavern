@@ -1,7 +1,7 @@
 /** Native-owned pure request-material planning and historical reconstruction.
  * Data descriptors do not grant live Session/Agent or Source authority. */
 import {createHash} from 'node:crypto'
-import {types as utilTypes} from 'node:util'
+import {isDeepStrictEqual,types as utilTypes} from 'node:util'
 import {brandString} from '@deepseek-ai/dsh-brand'
 import type {Message,RequestMaterialMessageV1,RequestMessageTextProjectionV2,RequestProjectedMessageV1} from 'dsh-nexttavern-native-llm'
 import {deepFreeze} from '@deepseek-ai/dsh-util-values'
@@ -22,7 +22,7 @@ export type {NativeLoreRoleV1,NativeMaterialDataRefV1,NativeMaterialMessageRefV1
 export const NATIVE_REQUEST_MATERIAL_LIMITS_V1 = Object.freeze({
   baseMessages: 4096, insertions: 128, textChars: 65536, renderedBytes: 1048576,
   depth: 4096, dataBytes: 16777216, dataNodes: 131072, dataDepth: 64,
-  prefixEvents: 65536, reconstructionFoldEvents: 131072,
+  prefixEvents: 65536,
 })
 export type NativeRequestMaterialMessageV1=RequestMaterialMessageV1
 /** Existing SystemMessage/AssistantMessage close source types. Host must explicitly
@@ -128,27 +128,27 @@ function ownedData(value: unknown, location: string, copy = true, requireFrozen 
     if (array) {
       const length = descriptors['length']?.value as unknown
       if (!safeInt(length, limits.prefixEvents) || keys.length !== length + 1) fail('DATA_LIMIT', where)
-      const result: Data[] = []
+      const result: Data[] | null = copy ? [] : null
       for (let index = 0; index < length; index++) {
         const descriptor = descriptors[String(index)]
         if (!descriptor || !Object.hasOwn(descriptor, 'value') || !descriptor.enumerable) fail('DATA_UNSAFE', where)
         const entry = visit(descriptor.value, depth + 1, `${where}[${index}]`)
-        if (copy) result.push(entry)
+        if (result) result.push(entry)
       }
       ancestors.delete(item)
-      return copy ? Object.freeze(result) as Data[] : item as Data[]
+      return result ? Object.freeze(result) as Data[] : item as Data[]
     }
-    const result: Obj = Object.create(null) as Obj
+    const result: Obj | null = copy ? Object.create(null) as Obj : null
     for (const key of keys as string[]) {
       const descriptor = descriptors[key]
       if (!descriptor || !Object.hasOwn(descriptor, 'value') || !descriptor.enumerable) fail('DATA_UNSAFE', where)
       bytes += Buffer.byteLength(key, 'utf8')
       if (bytes > limits.dataBytes) fail('DATA_LIMIT', where)
       const entry = visit(descriptor.value, depth + 1, `${where}.${key}`)
-      if (copy) result[key] = entry
+      if (result) result[key] = entry
     }
     ancestors.delete(item)
-    return copy ? Object.freeze(result) as Obj : item as Obj
+    return result ? Object.freeze(result) as Obj : item as Obj
   }
   return visit(value, 0, location)
 }
@@ -179,9 +179,9 @@ export function nativeRequestMaterialSha256V1(value: unknown): string {
 function digest(value: Data): string {
   return createHash('sha256').update(canonical(value), 'utf8').digest('hex')
 }
-function same(left: unknown, right: unknown): boolean {
-  return canonical(left as Data) === canonical(right as Data)
-}
+// Both operands passed ownedData. The same JSON record may have a null
+// prototype after capture. The skipPrototype option postdates our Node types.
+const sameData=isDeepStrictEqual as (left:unknown,right:unknown,skipPrototype:true)=>boolean
 /** Cold DATA reconstruction only. The initial cut precedes material's planned
  * appends, so its recovery cannot depend on the later request/material record. */
 export function reconstructNativeMaterialSelectedCaptureV2(raw:unknown,events:readonly SessionEvent[],
@@ -283,7 +283,7 @@ function validateMessage(value: Data, location: string): Message {
     || value['toolCallId'] !== source['callId'])) fail('MALFORMED', location)
   return value as unknown as Message
 }
-function validateBase(input: NativeMaterialStructureInputV1): void {
+function plannedBase(input:NativeMaterialStructureInputV1):NativeRequestMaterialRecord['base'] {
   if (!safeInt(input.turn) || input.turn<1 || !safeInt(input.step) || input.step<1 || !safeInt(input.boundarySeq)
     || !safeInt(input.contentGeneration) || !safeInt(input.protectedPrefixLength, input.baseMessages.length)
     || !safeInt(input.header.seq, input.boundarySeq) || !sha(input.header.sha256)) fail('MALFORMED', 'base.metadata')
@@ -308,8 +308,13 @@ function validateBase(input: NativeMaterialStructureInputV1): void {
     ids.add(message.id)
     nodeIndex++
   }
+  return {
+    boundarySeq: input.boundarySeq, contentGeneration: input.contentGeneration,
+    surfaceNodes: input.surfaceNodes, messages: input.baseRefs,
+    sha256: digest(input.baseMessages as unknown as Data),
+  }
 }
-function canonicalInsertions(raw: readonly NativeMaterialInsertionV1[]): readonly NativeMaterialInsertionV1[] {
+function canonicalInsertions(raw: readonly NativeMaterialInsertionV1[]): NativeMaterialInsertionV1[] {
   if (raw.length > limits.insertions) fail('DATA_LIMIT', 'insertions')
   let totalBytes = 0
   const identities = new Set<string>()
@@ -319,13 +324,13 @@ function canonicalInsertions(raw: readonly NativeMaterialInsertionV1[]): readonl
       'requestedRole', 'requestedDepth', 'stableOrder'], `insertions[${index}]`)
     if (!identity(item.contributionRef) || !sha(item.sourceSha256) || !sha(item.renderedSha256)
       || typeof item.renderedText !== 'string' || !item.renderedText.trim() || !item.renderedText.isWellFormed()
-      || item.renderedText.length > limits.textChars || !['system', 'user', 'assistant'].includes(item.requestedRole)
+      || !['system', 'user', 'assistant'].includes(item.requestedRole)
       || !safeInt(item.requestedDepth, limits.depth) || !safeInt(item.stableOrder)
       || identities.has(item.contributionRef) || orders.has(item.stableOrder)) fail('INSERTION_MISMATCH', `insertions[${index}]`)
-    const textSha = createHash('sha256').update(item.renderedText, 'utf8').digest('hex')
-    if (item.renderedSha256 !== textSha) fail('INSERTION_MISMATCH', `insertions[${index}].renderedSha256`)
     totalBytes += Buffer.byteLength(item.renderedText, 'utf8')
     if (totalBytes > limits.renderedBytes) fail('DATA_LIMIT', 'insertions.renderedBytes')
+    const textSha = createHash('sha256').update(item.renderedText, 'utf8').digest('hex')
+    if (item.renderedSha256 !== textSha) fail('INSERTION_MISMATCH', `insertions[${index}].renderedSha256`)
     identities.add(item.contributionRef)
     orders.add(item.stableOrder)
   }
@@ -335,8 +340,8 @@ function canonicalInsertions(raw: readonly NativeMaterialInsertionV1[]): readonl
 }
 /** Only the canonical adjacent tool-result group is supported. An orphan,
  * duplicate, missing result or intervening message is not guessed into a group. */
-function forbiddenToolBoundaries(base: readonly Message[]): ReadonlySet<number> {
-  const forbidden = new Set<number>()
+function toolGroupStarts(base: readonly Message[]): ReadonlyMap<number,number> {
+  const starts = new Map<number,number>()
   const globallySeen = new Set<string>()
   for (let index = 0; index < base.length; index++) {
     const message = base[index]
@@ -360,16 +365,17 @@ function forbiddenToolBoundaries(base: readonly Message[]): ReadonlySet<number> 
       if (!result || result.role !== 'tool' || !pending.delete(result.toolCallId)) {
         fail('TOOL_GROUP_UNSUPPORTED', `base[${callIndex}].results`)
       }
-      forbidden.add(index)
+      starts.set(index,callIndex)
     }
   }
-  return forbidden
+  return starts
 }
-function resolveStructure(input:NativeMaterialStructureInputV1) {
-  validateBase(input)
+function resolveStructure(input:NativeMaterialStructureInputV1,base:NativeRequestMaterialRecord['base'],
+  liveDepths?:ReadonlySet<string>,prepared?:ReturnType<typeof validateStoredShape>) {
   if(input.requestLocalSampling) {
     const local=input.requestLocalSampling
-    object(local as unknown as Data,['schemaVersion','base'],'requestLocalSampling')
+    const optional=['omitted','contextLimit','reasoning'].filter(key=>Object.hasOwn(local,key))
+    object(local as unknown as Data,['schemaVersion','base',...optional],'requestLocalSampling')
     if(local.schemaVersion!==1)fail('UNKNOWN_VERSION','requestLocalSampling')
     const base=local.base
     object(base as unknown as Data,['temperature','maxTokens','stop','topP','topK','frequencyPenalty','presencePenalty',
@@ -380,13 +386,11 @@ function resolveStructure(input:NativeMaterialStructureInputV1) {
       fail('MALFORMED','requestLocalSampling.base')
     }
   }
-  const insertions = canonicalInsertions(input.insertions)
-  const base = {
-    boundarySeq: input.boundarySeq, contentGeneration: input.contentGeneration,
-    surfaceNodes: input.surfaceNodes, messages: input.baseRefs,
-    sha256: digest(input.baseMessages as unknown as Data),
+  // Recorded deltas were already canonicalized before replaying their prefix.
+  const {insertions,projections}=prepared??{
+    insertions:canonicalInsertions(input.insertions),
+    projections:input.messageTextProjections?canonicalMessageTextProjections(input.messageTextProjections):undefined
   }
-  const projections=input.messageTextProjections?canonicalMessageTextProjections(input.messageTextProjections):undefined
   const projected=new Map<string,Message|RequestMessageTextProjectionV2>()
   if(projections)for(const projection of projections) {
     const {target}=projection
@@ -398,17 +402,41 @@ function resolveStructure(input:NativeMaterialStructureInputV1) {
       fail('MATERIAL_MISMATCH','projection.output')
     projected.set(target.id,message)
   }
-  const forbidden = insertions.length > 0 ? forbiddenToolBoundaries(input.baseMessages) : new Set<number>()
-  const located = insertions.map((item, insertionOrdinal) => {
-    const baseIndex = Math.max(input.protectedPrefixLength, input.baseMessages.length - item.requestedDepth)
-    if (forbidden.has(baseIndex)) fail('TOOL_GROUP_SPLIT', `insertions[${insertionOrdinal}]`)
+  const starts = insertions.length > 0 ? toolGroupStarts(input.baseMessages) : undefined
+  const chatBoundaries=starts?.size&&liveDepths?.size?[input.baseMessages.length]:undefined
+  if(chatBoundaries&&starts) {
+    // SillyTavern applies chat depth before expanding one assistant invocation
+    // row into its provider messages. Count the whole tool group as one row.
+    for(let end=input.baseMessages.length;end>input.protectedPrefixLength;) {
+      const start=starts.get(end-1)??end-1
+      if(start<input.protectedPrefixLength)break
+      chatBoundaries.push(start)
+      end=start
+    }
+  }
+  const located = insertions.map((original, insertionOrdinal) => {
+    let item=original
+    let baseIndex = Math.max(input.protectedPrefixLength, input.baseMessages.length - item.requestedDepth)
+    if(chatBoundaries&&liveDepths?.has(item.contributionRef)) {
+      const requested=chatBoundaries[item.requestedDepth],oldest=chatBoundaries.at(-1)!
+      if(requested===undefined&&oldest!==input.protectedPrefixLength)
+        fail('TOOL_GROUP_SPLIT', `insertions[${insertionOrdinal}]`)
+      const resolved=requested??oldest
+      if(resolved!==baseIndex) {
+        // Retain the physical depth needed by the strict archive replay.
+        baseIndex=resolved
+        item={...item,requestedDepth:input.baseMessages.length-baseIndex}
+        insertions[insertionOrdinal]=item
+      }
+    }
+    if(starts?.has(baseIndex))fail('TOOL_GROUP_SPLIT', `insertions[${insertionOrdinal}]`)
     const row:StructureRow={role:item.requestedRole,content:[{type:'text',text:item.renderedText}],
       provenance:{kind:'insertion',contributionRef:item.contributionRef,sourceSha256:item.sourceSha256},
       seal:(inputSha,content)=>({id:brandString<Message['id']>(`native-material-${inputSha}-${insertionOrdinal}`),
         role:item.requestedRole,content,source:{kind:'request-material',schemaVersion:1,
           encoding:'native-request-material-message-v1',materialInputSha256:inputSha,
           contributionRef:item.contributionRef,sourceSha256:item.sourceSha256,
-          renderedSha256:textDigest(content[0]?.type==='text'?content[0].text:'')}} as RequestMaterialMessageV1)}
+          renderedSha256:content===row.content?item.renderedSha256:textDigest(content[0]?.type==='text'?content[0].text:'')}} as RequestMaterialMessageV1)}
     return {item,row,insertionOrdinal,placement: {
       contributionRef: item.contributionRef, baseIndex, protectedPrefixLength: input.protectedPrefixLength,
       effectiveDepth: input.baseMessages.length - baseIndex,
@@ -463,8 +491,21 @@ export function projectNativeMaterialTextOutputsV1(surface:NativeMaterialTextSur
   }
   return changed.length?deepFreeze({schemaVersion:1,encoding:'native-request-final-text-projection-v1',textOutputs:changed}):undefined
 }
+/** Canonical text is indexed only by the immutable object which produced it.
+ * Grouping, a projection or a final edit creates a new message and cannot hit. */
+function outputDigest(messages:readonly NativeRequestMessageV1[],messageText?:ReadonlyMap<object,string>) {
+  if(!messageText)return digest(messages as unknown as Data)
+  const hash=createHash('sha256').update('[')
+  for(const [index,message] of messages.entries()) {
+    if(index)hash.update(',')
+    hash.update(messageText.get(message)??canonical(message as unknown as Data))
+  }
+  return hash.update(']').digest('hex')
+}
+type MaterialResultUse = 'snapshot' | 'verify'
 function sealStructure(input:NativeRequestMaterialPlanInputV1|NativeRequestMaterialPlanInputV2,
-  structure:ReturnType<typeof resolveStructure>):NativeRequestMaterialResultV1 {
+  structure:ReturnType<typeof resolveStructure>,messageText?:ReadonlyMap<object,string>,
+  use:MaterialResultUse='snapshot'):NativeRequestMaterialResultV1 {
   ref(input.snapshot as unknown as Data,'snapshot');ref(input.plan as unknown as Data,'plan')
   const {rows,located,base,insertions,projections}=structure,finalTextProjection=input.finalTextProjection
   const contents=rows.map(row=>row.content)
@@ -490,17 +531,16 @@ function sealStructure(input:NativeRequestMaterialPlanInputV1|NativeRequestMater
       ...finalTextProjection?{finalTextProjection}:{}}}
   const inputSha=digest(seed as unknown as Data),messages=rows.map((row,index)=>row.seal(inputSha,contents[index]!))
   const record={...seed,placements:located.map(({placement,insertionOrdinal})=>({...placement,
-    messageId:`native-material-${inputSha}-${insertionOrdinal}`})),outputSha256:digest(messages as unknown as Data)}
-  return ownedData({record,messages},'result') as unknown as NativeRequestMaterialResultV1
-}
-function materialize(input:NativeRequestMaterialPlanInputV1|NativeRequestMaterialPlanInputV2):NativeRequestMaterialResultV1 {
-  return sealStructure(input,resolveStructure(input))
+    messageId:`native-material-${inputSha}-${insertionOrdinal}`})),outputSha256:outputDigest(messages,messageText)}
+  // Keep the same aggregate data budget for verification. Only a result
+  // returned to a caller needs a detached, recursively frozen snapshot.
+  return ownedData({record,messages},'result',use==='snapshot') as unknown as NativeRequestMaterialResultV1
 }
 /** The live draft holds only Native-owned structure; final refs never enter
  * text coordinates and no generated message identity exists before sealing. */
-export function prepareNativeMaterialTextV1(input:NativeMaterialStructureInputV1) {
+export function prepareNativeMaterialTextV1(input:NativeMaterialStructureInputV1, liveDepths?:ReadonlySet<string>) {
   const owned=ownedData(input,'structure') as unknown as NativeMaterialStructureInputV1,
-    structure=resolveStructure(owned),surface=structureSurface(structure.rows)
+    structure=resolveStructure(owned,plannedBase(owned),liveDepths),surface=structureSurface(structure.rows)
   return Object.freeze({surface,seal:(refs:{readonly snapshot:NativeMaterialDataRefV1;readonly plan:NativeMaterialDataRefV1},
     finalTextProjection?:NativeMaterialFinalTextProjectionV1)=>sealStructure({...owned,...refs,
       ...finalTextProjection?{finalTextProjection}:{}},structure)})
@@ -617,11 +657,10 @@ export function planNativeRequestMaterialV1(input: NativeRequestMaterialPlanInpu
   list(owned.baseRefs as unknown as Data, limits.baseMessages, 'baseRefs')
   list(owned.baseMessages as unknown as Data, limits.baseMessages, 'baseMessages')
   list(owned.insertions as unknown as Data, limits.insertions, 'insertions')
-  return materialize(owned)
+  return sealStructure(owned,resolveStructure(owned,plannedBase(owned)))
 }
 
-function recordData(value: unknown): NativeRequestMaterialRecord {
-  const data = ownedData(value, 'record')
+function recordData(data: Data): NativeRequestMaterialRecord {
   if (data === null || typeof data !== 'object' || Array.isArray(data)) fail('MALFORMED', 'record')
   const version=data['schemaVersion']
   if (!(version===1&&data['encoding']==='native-request-material-v1'
@@ -646,25 +685,42 @@ export interface NativeRequestMaterialReconstructionInputV1 {
   /** Actual header digest associated with the inspected request, not latest tail. */
   readonly expectedHeaderSha256: string
 }
+interface ReplayMessage {
+  readonly message: Message
+  readonly text: string
+  readonly sha256: string
+}
+interface MaterialReplay {
+  readonly history: {readonly length:number;at(seq:number):SessionEvent|undefined}
+  readonly cursor: ReturnType<typeof createSurfaceCursor>
+  messages: WeakMap<SessionEvent,ReplayMessage>
+  header: SessionEvent<'request/header'> | undefined
+  step: SessionEvent<'step/start'> | undefined
+}
+function createMaterialReplay(history:MaterialReplay['history'],projections:unknown):MaterialReplay {
+  const cursor=createSurfaceCursor({read:()=>history,projections:projectionDefinitions(projections)})
+  return {history,cursor,messages:new WeakMap(),header:undefined,step:undefined}
+}
 interface MaterialHistoryRead {
-  readonly records: Map<number, NativeRequestMaterialRecord | undefined>
-  readonly verified: Set<number>
+  readonly prefix: SessionEvent[]
+  readonly replay: MaterialReplay
+  // The last selected descriptor has been checked against its preceding cut.
+  // Only a later read can require that event itself to enter the frozen prefix.
+  pending?: NativeRequestMaterialEventV1
+}
+function descriptorHistory(projections:unknown):MaterialHistoryRead {
+  const prefix:SessionEvent[]=[]
+  return {prefix,replay:createMaterialReplay(prefix,projections)}
 }
 const sessionMaterialHistory=new WeakMap<Session,{
   readonly events:NativeRequestMaterialReconstructionInputV1['events']
   readonly projections:readonly SessionMessageProjection[]
   readonly read:MaterialHistoryRead
 }>()
-interface NativeSessionMaterialHistory {
-  readonly projections: readonly SessionMessageProjection[]
-  readonly cursor: ReturnType<typeof createSurfaceCursor>
-  readonly verified: Set<number>
-  header: SessionEvent<'request/header'> | undefined
-  step: SessionEvent<'step/start'> | undefined
-  /** Sum of prior material cuts, preserving the standalone replay budget. */
-  materialPrefixEvents: number
-}
-const nativeSessionMaterialHistory=new WeakMap<Session,NativeSessionMaterialHistory>()
+const nativeSessionMaterialHistory=new WeakMap<Session,{
+  readonly projections:readonly SessionMessageProjection[]
+  readonly replay:MaterialReplay
+}>()
 /** Historical DATA from the actual Session's immutable log. Only unseen events
  * advance the canonical interpreter; earlier and unordered selections reuse
  * facts at their original cuts and never consume an unrelated later tail. */
@@ -679,10 +735,9 @@ export function verifyNativeSessionRequestMaterialHistoryV1(input: {
   let read=nativeSessionMaterialHistory.get(session)
   if(!read||read.projections.length!==input.projections.length
     ||read.projections.some((projection,index)=>projection!==input.projections[index])) {
-    const projections=[...input.projections],definitions=projectionDefinitions(projections)
-    read={projections,cursor:createSurfaceCursor({read:()=>({length:Number(session.seq),
-      at:seq=>session.eventAt(seq as SessionSeq)}),projections:definitions}),verified:new Set(),
-      header:undefined,step:undefined,materialPrefixEvents:0}
+    const projections=[...input.projections]
+    read={projections,replay:createMaterialReplay({get length(){return Number(session.seq)},
+      at:seq=>session.eventAt(seq as SessionSeq)},projections)}
     nativeSessionMaterialHistory.set(session,read)
   }
   for(const material of input.materials) {
@@ -692,44 +747,38 @@ export function verifyNativeSessionRequestMaterialHistoryV1(input: {
     if(event?.type!=='request/material')fail('BOUNDARY_MISMATCH','history.materialEvent')
     if(!sha(material.expectedHeaderSha256)||event.data.header.sha256!==material.expectedHeaderSha256)
       fail('HEADER_MISMATCH','expectedHeaderSha256')
-    if(!read.verified.has(material.seq))advanceNativeMaterialHistory(session,read,material.seq)
+    if(read.replay.cursor.length<=material.seq)advanceMaterialHistory(read.replay,material.seq+1)
   }
 }
-function advanceNativeMaterialHistory(session:Session,read:NativeSessionMaterialHistory,through:number):void {
+/** Each log event advances the cursor once. Later records share that prefix.
+ * The insertion budget applies to a single request. A failed material remains
+ * the next work on retry, including after a partial advance. */
+function advanceMaterialHistory(read:MaterialReplay,end:number,pending?:NativeRequestMaterialEventV1):void {
   const accept=(event:SessionEvent)=>{
     if(event.type==='request/header')read.header=event
     else if(event.type==='step/start')read.step=event
   }
-  const advance=(end:number)=>{
-    try{read.cursor.advanceTo(end,undefined,accept)}
+  const advance=(cut:number)=>{
+    try{read.cursor.advanceTo(cut,undefined,accept)}
     catch(error){
       if(error instanceof NativeRequestMaterialFailure)throw error
       fail('SURFACE_RECONSTRUCTION_FAILED','canonicalFold')
     }
   }
-  for(let seq=read.cursor.length;seq<=through;seq++) {
-    const event=session.eventAt(seq as SessionSeq)
+  for(let seq=read.cursor.length;seq<end;seq++) {
+    const event=read.history.at(seq)
     if(!event)fail('BOUNDARY_MISMATCH',`events[${seq}]`)
     if(event.type!=='request/material')continue
-    // Complete this record against the strict preceding cut before allowing
-    // the cursor past it. A failed record remains the next work on retry.
     advance(seq)
-    const record=recordData(event.data)
-    validateStoredShape(record)
-    if(record.base.boundarySeq!==seq-1)fail('BOUNDARY_MISMATCH','materialEvent.seq')
-    if(read.verified.size>limits.insertions)fail('DATA_LIMIT','events.priorMaterials')
-    if(seq+read.materialPrefixEvents>limits.reconstructionFoldEvents)
-      fail('DATA_LIMIT','events.reconstructionFoldEvents')
-    reconstructAgainstSurface(record,{nodes:read.cursor.nodes,contentGeneration:read.cursor.contentGeneration,
-      messageAt:node=>{
-        const actual=session.eventAt(node as SessionSeq)
-        if(!actual)fail('BOUNDARY_MISMATCH','fold.nodes')
-        return read.cursor.deriveEventMessage(actual)
-      }},read.header,read.step)
+    if(pending?.seq!==seq||!sameData(pending,event,true)) {
+      const record=recordData(ownedData(event.data,'record'))
+      const delta=validateStoredShape(record)
+      if(record.base.boundarySeq!==seq-1)fail('BOUNDARY_MISMATCH','materialEvent.seq')
+      reconstructAgainstSurface(record,read,delta,'verify')
+    }
     advance(seq+1)
-    read.verified.add(seq)
-    read.materialPrefixEvents+=seq
   }
+  if(read.cursor.length<end)advance(end)
 }
 /** A standalone read owns its complete frozen prefix. An actual Session may
  * retain the same verified historical DATA across append-only captures; a
@@ -749,14 +798,8 @@ export function verifyNativeRequestMaterialHistoryV1(input: {
     &&previous.projections.every((projection,index)=>projection===projections[index])
     &&(previous.events.length<=events.length?previous.events.every((event,index)=>event===events[index]):
       events.every((event,index)=>event===previous.events[index]))
-  const read: MaterialHistoryRead = reusable?{records:new Map(previous.read.records),verified:new Set(previous.read.verified)}
-    :{records:new Map(),verified:new Set()}
+  const read = reusable?previous.read:descriptorHistory(projections)
   for (const material of input.materials) {
-    // Membership in the actual Session snapshot supplies the trusted index;
-    // an arbitrary descriptor must still enter the standalone decoder first.
-    const seq=owner?events.indexOf(material.materialEvent):-1,record=read.records.get(seq)
-    if(seq>=0&&read.verified.has(seq)
-      &&record?.header.sha256===material.expectedHeaderSha256)continue
     reconstructMaterial({materialEvent:material.materialEvent,expectedHeaderSha256:material.expectedHeaderSha256,
       events,projections},read)
   }
@@ -780,8 +823,8 @@ function reconstructMaterial(input: NativeRequestMaterialReconstructionInputV1,
   if (event['type'] !== 'request/material' || !safeInt(event['seq']) || !safeInt(event['time'])) {
     fail('MALFORMED', 'materialEvent')
   }
-  const record = recordData(event['data'])
-  validateStoredShape(record)
+  const record = recordData(event['data'] as Data)
+  const delta=validateStoredShape(record)
   if (!safeInt(record.base.boundarySeq, limits.prefixEvents - 1)
     || event['seq'] !== record.base.boundarySeq + 1) fail('BOUNDARY_MISMATCH', 'materialEvent.seq')
   const expectedHeader = desc['expectedHeaderSha256']?.value as unknown
@@ -791,146 +834,109 @@ function reconstructMaterial(input: NativeRequestMaterialReconstructionInputV1,
   const eventLength = Object.getOwnPropertyDescriptor(rawEvents, 'length')?.value as unknown
   const prefixLength = record.base.boundarySeq + 1
   if (!safeInt(eventLength) || eventLength < prefixLength) fail('BOUNDARY_MISMATCH', 'events.length')
-  if (eventLength > prefixLength) {
-    const logged = Object.getOwnPropertyDescriptor(rawEvents, String(event['seq']))
-    if (!logged || !Object.hasOwn(logged, 'value')
-      || !same(ownedData(logged.value, 'events.material'), envelope)) fail('BOUNDARY_MISMATCH', 'events.material')
-  }
-  // Only a shallow reference array is allocated. Validate/fold the actual immutable
-  // prefix, never structuredClone the history or read arbitrary later tail.
-  const prefix: (SessionEvent | NativeRequestMaterialEventV1)[] = []
-  for (let seq = 0; seq < prefixLength; seq++) {
-    const item = Object.getOwnPropertyDescriptor(rawEvents, String(seq))
-    if (!item || !Object.hasOwn(item, 'value')) fail('DATA_UNSAFE', `events[${seq}]`)
-    prefix.push(item.value as SessionEvent | NativeRequestMaterialEventV1)
-  }
-  const priorMaterials: {seq: number; record: NativeRequestMaterialRecord}[] = []
-  for (const [seq, item] of prefix.entries()) {
-    if (read?.records.has(seq)) {
-      const priorRecord = read.records.get(seq)
-      if (priorRecord) priorMaterials.push({seq, record: priorRecord})
-      if (priorMaterials.length > limits.insertions) fail('DATA_LIMIT', 'events.priorMaterials')
-      continue
+  const logged=eventLength>prefixLength
+  if (logged) {
+    const entry = Object.getOwnPropertyDescriptor(rawEvents, String(event['seq']))
+    if (!entry || !Object.hasOwn(entry, 'value')
+      || (entry.value!==desc['materialEvent']?.value&&!sameData(ownedData(entry.value, 'events.material'), envelope,true))) {
+      fail('BOUNDARY_MISMATCH', 'events.material')
     }
-    ownedData(item, `events[${seq}]`, false, true)
-    if (item.seq !== seq) fail('BOUNDARY_MISMATCH', `events[${seq}].seq`)
-    if (item.type === 'request/material') {
-      const prior = object(item as unknown as Data, ['type', 'seq', 'time', 'data'], `events[${seq}]`)
-      const priorRecord = recordData(prior['data'])
-      if (priorRecord.base.boundarySeq !== seq - 1) fail('BOUNDARY_MISMATCH', `events[${seq}].data.base`)
-      // Required record validated separately but never projected. An unknown or
-      // malformed prior material cannot be quietly skipped as ordinary history.
-      validateStoredShape(priorRecord)
-      priorMaterials.push({seq, record: priorRecord})
-      read?.records.set(seq, priorRecord)
-      if (priorMaterials.length > limits.insertions) fail('DATA_LIMIT', 'events.priorMaterials')
-    } else read?.records.set(seq, undefined)
+    if(read&&(read.replay.cursor.length>prefixLength||read.pending?.seq===prefixLength&&sameData(read.pending,envelope,true)))return
   }
-  const projections = projectionDefinitions(desc['projections']?.value)
-  let foldedEvents = prefix.length
-  for (const prior of priorMaterials) {
-    foldedEvents += prior.seq
-    if (foldedEvents > limits.reconstructionFoldEvents) fail('DATA_LIMIT', 'events.reconstructionFoldEvents')
-    // Verify each required prior material against its own base, but never apply
-    // that overlay to another base. Bounded shallow prefixes share frozen data.
-    if (!read?.verified.has(prior.seq)) {
-      reconstructAgainstPrefix(prior.record, prefix.slice(0, prior.seq), projections)
-      read?.verified.add(prior.seq)
-    }
+  // An unappended candidate may target an older cut of an actual Session.
+  // It has no log identity and cannot borrow the later cursor's verdict.
+  const active=read&&read.replay.cursor.length<=prefixLength?read:descriptorHistory(desc['projections']?.value)
+  const {replay,prefix}=active
+  for(let seq=replay.cursor.length;seq<prefixLength;seq++) {
+    const entry=Object.getOwnPropertyDescriptor(rawEvents,String(seq))
+    if(!entry||!Object.hasOwn(entry,'value'))fail('DATA_UNSAFE',`events[${seq}]`)
+    const item=ownedData(entry.value,`events[${seq}]`,false,true) as unknown as SessionEvent
+    if(item.seq!==seq)fail('BOUNDARY_MISMATCH',`events[${seq}].seq`)
+    if(item.type==='request/material')object(item as unknown as Data,['type','seq','time','data'],`events[${seq}]`)
+    prefix[seq]=item
   }
-  // Reuse only an already-appended log identity. An unappended candidate at
-  // the cut must still be reconstructed, even after another candidate there.
-  if (eventLength > prefixLength && read?.verified.has(event['seq'])) return
-  const result = reconstructAgainstPrefix(record, prefix, projections)
-  if (eventLength > prefixLength&&read) {
-    read.records.set(event['seq'],record)
-    read.verified.add(event['seq'])
-  }
+  if(replay.cursor.length<prefixLength)advanceMaterialHistory(replay,prefixLength,active.pending)
+  const result=reconstructAgainstSurface(record,replay,delta,read?'verify':'snapshot')
+  if(logged&&read)read.pending=envelope as unknown as NativeRequestMaterialEventV1
   return result
 }
-function reconstructAgainstPrefix(record: NativeRequestMaterialRecord,
-  prefix: readonly (SessionEvent | NativeRequestMaterialEventV1)[],
-  projections: readonly SessionMessageProjection[]): NativeRequestMaterialResultV1 {
-  let folded: ReturnType<typeof foldSurface>
-  try{folded=foldSurface(prefix as readonly SessionEvent[],projections)}
-  catch(error){
-    if(error instanceof NativeRequestMaterialFailure)throw error
-    fail('SURFACE_RECONSTRUCTION_FAILED','canonicalFold')
-  }
-  let headerEvent: SessionEvent | NativeRequestMaterialEventV1 | undefined
-  let stepEvent: SessionEvent | NativeRequestMaterialEventV1 | undefined
-  for(const event of prefix) {
-    if(event.type==='request/header')headerEvent=event
-    else if(event.type==='step/start')stepEvent=event
-  }
-  return reconstructAgainstSurface(record,{nodes:folded.nodes,contentGeneration:folded.contentGeneration,
-    messageAt:seq=>{
-      const actual=prefix[seq]
-      if(!actual)fail('BOUNDARY_MISMATCH','fold.nodes')
-      return deriveEventMessage(actual as SessionEvent,folded.projectedMessages)
-    }},headerEvent,stepEvent)
+/** Only immutable log messages can be reused across cuts. Projection code
+ * may replace a message at its original sequence, including nested content. */
+function replayMessage(read:MaterialReplay,seq:number,retained:MaterialReplay['messages']):ReplayMessage|null {
+  const event=read.history.at(seq)
+  if(!event)fail('BOUNDARY_MISMATCH','fold.nodes')
+  const fromLog=read.cursor.projectedMessageAt(seq)===undefined
+  const prior=fromLog?read.messages.get(event):undefined
+  if(prior){retained.set(event,prior);return prior}
+  const raw=read.cursor.deriveEventMessage(event)
+  if(raw===null)return null
+  const location=`projection.message[${seq}]`,data=ownedData(raw,location)
+  const message=validateMessage(data,location),text=canonical(data)
+  const fact={message,text,sha256:textDigest(text)}
+  if(fromLog)retained.set(event,fact)
+  return fact
 }
-/** Both descriptor replay and the Session cursor use this complete semantic
- * comparison/materialization. A new record still pays for its exact current
- * base messages and output; no previous full event prefix is replayed here. */
-function reconstructAgainstSurface(record:NativeRequestMaterialRecord,folded:{
-  readonly nodes:readonly number[]
-  readonly contentGeneration:number
-  messageAt(seq:number):Message|null
-},headerEvent:SessionEvent|NativeRequestMaterialEventV1|undefined,
-  stepEvent:SessionEvent|NativeRequestMaterialEventV1|undefined):NativeRequestMaterialResultV1 {
-  let baseMessages: Message[]
-  let baseRefs: NativeMaterialMessageRefV1[]
+function reconstructAgainstSurface(record:NativeRequestMaterialRecord,read:MaterialReplay,
+  delta:ReturnType<typeof validateStoredShape>,use:MaterialResultUse):NativeRequestMaterialResultV1 | undefined {
+  const {cursor,header:headerEvent,step:stepEvent}=read
+  const baseMessages:Message[]=[],baseRefs=record.base.messages
+  const messageText=new Map<object,string>()
+  const {contentGeneration,nodes}=cursor
+  if(contentGeneration!==record.base.contentGeneration||nodes.length!==record.base.surfaceNodes.length
+    ||nodes.some((seq,index)=>seq!==record.base.surfaceNodes[index]))fail('BASE_MISMATCH','record.base')
+  const baseHash=createHash('sha256').update('[')
+  // A Session keeps its entire event log. Carry only messages still on this
+  // surface so compaction can release obsolete clones and canonical text.
+  const retained=new WeakMap<SessionEvent,ReplayMessage>()
   try {
-    if (!safeInt(folded.contentGeneration)) fail('SURFACE_RECONSTRUCTION_FAILED', 'canonicalFold.contentGeneration')
-    baseMessages = []
-    baseRefs = []
-    for (const seq of folded.nodes) {
-      const projected=folded.messageAt(seq)
-      if (projected !== null) {
-        const message = ownedData(projected, `projection.message[${seq}]`) as unknown as Message
-        validateMessage(message as unknown as Data, `projection.message[${seq}]`)
-        baseMessages.push(message)
-        baseRefs.push({seq, id: message.id, role: message.role, messageSha256: digest(message as unknown as Data)})
-      }
+    for(const seq of nodes) {
+      const fact=replayMessage(read,seq,retained)
+      if(!fact)continue
+      const expected=baseRefs[baseMessages.length],{message}=fact
+      if(!expected||expected.seq!==seq||expected.id!==message.id||expected.role!==message.role
+        ||expected.messageSha256!==fact.sha256)fail('BASE_MISMATCH','record.base')
+      if(baseMessages.length)baseHash.update(',')
+      baseHash.update(fact.text)
+      baseMessages.push(message)
+      messageText.set(message,fact.text)
     }
   } catch (error) {
     if (error instanceof NativeRequestMaterialFailure) throw error
     fail('SURFACE_RECONSTRUCTION_FAILED', 'canonicalFold')
   }
-  const contentGeneration = folded.contentGeneration
-  if (contentGeneration !== record.base.contentGeneration || !same(folded.nodes, record.base.surfaceNodes)
-    || !same(baseRefs, record.base.messages) || digest(baseMessages as unknown as Data) !== record.base.sha256) {
-    fail('BASE_MISMATCH', 'record.base')
-  }
+  if(baseMessages.length!==baseRefs.length||baseHash.update(']').digest('hex')!==record.base.sha256)
+    fail('BASE_MISMATCH','record.base')
+  read.messages=retained
   if (!headerEvent || headerEvent.type !== 'request/header' || headerEvent.seq !== record.header.seq
     || digest(headerEvent.data.header as unknown as Data) !== record.header.sha256) fail('HEADER_MISMATCH', 'record.header')
   // Exact turn/step identity is supplied by the historical Native step bracket.
   if (!stepEvent || stepEvent.type !== 'step/start' || stepEvent.data.turn !== record.turn
     || stepEvent.data.step !== record.step) fail('BOUNDARY_MISMATCH', 'record.turnStep')
   if(record.schemaVersion===3){
-    const messages=ownedData(record.orderedMessages,'record.orderedMessages')
+    const messages=ownedData(record.orderedMessages,'record.orderedMessages',use==='snapshot')
     if(!Array.isArray(messages)||digest(messages)!==record.outputSha256)fail('MATERIAL_MISMATCH','orderedMessages')
-    return {record,messages:messages as unknown as readonly NativeRequestMessageV1[]}
+    if(use==='snapshot')return {record,messages:messages as unknown as readonly NativeRequestMessageV1[]}
+    return
   }
-  const rebuilt = materialize({turn: record.turn, step: record.step, header: record.header,
+  const input={turn: record.turn, step: record.step, header: record.header,
     snapshot: record.snapshot, plan: record.plan, boundarySeq: record.base.boundarySeq,
-    contentGeneration, surfaceNodes: folded.nodes, baseMessages, baseRefs,
+    contentGeneration, surfaceNodes: nodes, baseMessages, baseRefs,
     protectedPrefixLength: record.delta.protectedPrefixLength, insertions: record.delta.insertions,
     ...record.schemaVersion===2?{messageTextProjections:record.delta.messageTextProjections}:{},
     ...record.delta.finalTextProjection?{finalTextProjection:record.delta.finalTextProjection}:{},
     ...record.delta.messageProjection?{messageProjection:record.delta.messageProjection}:{},
-    ...record.delta.requestLocalSampling?{requestLocalSampling:record.delta.requestLocalSampling}:{}})
-  if (!same(rebuilt.record, record)) fail('MATERIAL_MISMATCH', 'record.rebuilt')
-  return rebuilt
+    ...record.delta.requestLocalSampling?{requestLocalSampling:record.delta.requestLocalSampling}:{}}
+  const rebuilt=sealStructure(input,resolveStructure(input,record.base,undefined,delta),messageText,use)
+  if (!sameData(rebuilt.record,record,true)) fail('MATERIAL_MISMATCH','record.rebuilt')
+  if(use==='snapshot')return rebuilt
 }
-function validateStoredShape(record: NativeRequestMaterialRecord): void {
-  if (!safeInt(record.turn) || !safeInt(record.step) || !safeInt(record.base.boundarySeq)
+function validateStoredShape(record: NativeRequestMaterialRecord) {
+  if (!safeInt(record.turn) || record.turn<1 || !safeInt(record.step) || record.step<1 || !safeInt(record.base.boundarySeq)
     || !safeInt(record.base.contentGeneration) || !sha(record.base.sha256) || !sha(record.outputSha256)
     || !safeInt(record.header.seq, record.base.boundarySeq) || !sha(record.header.sha256)) fail('MALFORMED', 'priorMaterial')
   ref(record.snapshot as unknown as Data, 'priorMaterial.snapshot')
   ref(record.plan as unknown as Data, 'priorMaterial.plan')
-  if(record.schemaVersion===2)canonicalMessageTextProjections(record.delta.messageTextProjections)
+  const projections=record.schemaVersion===2?canonicalMessageTextProjections(record.delta.messageTextProjections):undefined
   const nodes = list(record.base.surfaceNodes as unknown as Data, limits.baseMessages, 'priorMaterial.nodes')
   const refs = list(record.base.messages as unknown as Data, limits.baseMessages, 'priorMaterial.refs')
   if (!safeInt(record.delta.protectedPrefixLength, refs.length) || new Set(nodes).size !== nodes.length
@@ -947,7 +953,9 @@ function validateStoredShape(record: NativeRequestMaterialRecord): void {
   }
   const inserts = list(record.delta.insertions as unknown as Data, limits.insertions, 'priorMaterial.insertions')
   const canonicalItems = canonicalInsertions(inserts as unknown as NativeMaterialInsertionV1[])
-  if (!same(canonicalItems, inserts) || record.placements.length !== inserts.length) fail('MALFORMED', 'priorMaterial.placements')
+  // Sorting preserves element identity. The order is unique by stableOrder.
+  if (canonicalItems.some((item,index)=>item!==record.delta.insertions[index])
+    || record.placements.length!==inserts.length) fail('MALFORMED','priorMaterial.placements')
   for (const placement of record.placements) {
     object(placement as unknown as Data, ['contributionRef', 'baseIndex', 'protectedPrefixLength',
       'effectiveDepth', 'messageId'], 'priorMaterial.placement')
@@ -957,6 +965,7 @@ function validateStoredShape(record: NativeRequestMaterialRecord): void {
       fail('MALFORMED', 'priorMaterial.placement')
     }
   }
+  return {insertions:canonicalItems,projections}
 }
 /** Definitions are trusted code, not JSON. Reject proxy/getter registries and
  * duplicate types before canonical fold chooses its single interpreter. */

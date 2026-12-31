@@ -1,7 +1,7 @@
 /** The admitted catalog binds each V4 epoch to its actual implementation. */
 import {cloneSchemaData} from './tavern-mvu-schema-data.js'
 import {validateMvuExecutableProgramV4} from './tavern-mvu-schema-program-v4.js'
-import {MVU_SCHEMA_LIBRARY_PINS} from './tavern-mvu-schema-types.js'
+import {MVU_SCHEMA_LIBRARY_PINS,schemaLibrarySlot} from './tavern-mvu-schema-types.js'
 import type {MvuSchemaRunnerIdentity,MvuSchemaCompilerIdentity,MvuSchemaImplementationIdentity,
   MvuSchemaLibraryIdentity,MvuSchemaRealmReadBinding} from './tavern-mvu-schema-types.js'
 import type {MvuJsonObject} from './tavern-mvu-initvar.js'
@@ -100,7 +100,7 @@ export function validateSchemaExecutorIdentityTuple(input:unknown):SchemaExecuto
   if(tuple.compiler.version!==tuple.runner.version||tuple.bridge.version!==tuple.runner.version
     ||tuple.compiler.typescriptVersion!=='5.9.3'||tuple.runner.quickjsVersion!=='0.32.0'
     ||!Array.isArray(tuple.libraries)||tuple.libraries.length!==3
-    ||new Set(tuple.libraries.map(library=>library.kind)).size!==3)fail()
+    ||new Set(tuple.libraries.map(schemaLibrarySlot)).size!==3)fail()
   for(const library of tuple.libraries) {
     exact(library,['kind','packageName','version','bundleSha256','globalName'])
     const pin=MVU_SCHEMA_LIBRARY_PINS[library.kind]

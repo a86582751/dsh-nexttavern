@@ -34,7 +34,8 @@ export interface SideChatReference {
   release(): void
 }
 export interface SideChatSessions {
-  retain(id: string, options: {source: 'nexttavernSideChat'}): SideChatReference
+  prepareOpen(id: string, signal: AbortSignal): true | Promise<boolean>
+  retain(id: string, options: {source: 'nexttavernSideChat', facets: {conversation: true}}): SideChatReference
 }
 export interface SideChatRenderScope {
   SessionProvider: ReactAPI.ComponentType<{session: SideChatReference; children?: ReactAPI.ReactNode}>
@@ -58,13 +59,14 @@ interface Dependencies {
   sessions: SideChatSessions
   jsonFetch<T>(url: string, init?: RequestInit): Promise<T>
   confirm(message: string): Promise<boolean>
+  recordSideChatSession?(id: string): void
 }
 const failure = (error: unknown) => error instanceof Error ? error.message : String(error)
 
 export type SideChatMenu = typeof NativeMenu
 
 /** A retained native Session owns transport and history; this surface owns only its presentation. */
-export function createSideChat({React, Menu, sessions, jsonFetch, confirm}: Dependencies) {
+export function createSideChat({React, Menu, sessions, jsonFetch, confirm, recordSideChatSession}: Dependencies) {
   const h = React.createElement
   let opened = false
   let position: {left: number; top: number} | null = null
@@ -106,6 +108,9 @@ export function createSideChat({React, Menu, sessions, jsonFetch, confirm}: Depe
     jsonFetch<SideChatBinding>('/api/roleplay/side-chat', {
       method: 'POST', headers: {'content-type': 'application/json'},
       body: JSON.stringify({sessionId, action, ...body}),
+    }).then(binding => {
+      if (binding.sideSessionId) recordSideChatSession?.(binding.sideSessionId)
+      return binding
     })
 
   function Selector({label, title, value, name, items, selectedId, disabled, onSelect, className = ''}: {
@@ -205,13 +210,26 @@ export function createSideChat({React, Menu, sessions, jsonFetch, confirm}: Depe
     const [ready, setReady] = React.useState<{binding: SideChatNativeBinding; reference: SideChatReference} | null>(null)
     const [error, setError] = React.useState('')
     React.useEffect(() => {
-      let active = true
-      const reference = sessions.retain(sessionId, {source: 'nexttavernSideChat'})
-      void reference.ready.then(binding => {if (active) setReady({binding, reference})}, error => {if (active) setError(failure(error))})
-      return () => {active = false; reference.release()}
+      const controller = new AbortController()
+      const {signal} = controller
+      let reference: SideChatReference | undefined
+      const open = async () => {
+        setError('')
+        const prepared = sessions.prepareOpen(sessionId, signal)
+        if (prepared !== true && !await prepared) {
+          if (!signal.aborted) setError('已取消迁移。重新打开侧聊可再次确认。')
+          return
+        }
+        if (signal.aborted) return
+        reference = sessions.retain(sessionId, {source: 'nexttavernSideChat', facets: {conversation: true}})
+        const binding = await reference.ready
+        if (!signal.aborted) setReady({binding, reference})
+      }
+      void open().catch(error => {if (!signal.aborted) setError(failure(error))})
+      return () => {controller.abort(); reference?.release()}
     }, [sessionId])
     if (error) return h('div', {className: 'dsh-rp-side-error', role: 'alert'}, error)
-    return ready ? h(scope.SessionProvider, {session: ready.reference}, scope.renderSession(ready.binding, controls))
+    return ready?.reference.sessionId === sessionId ? h(scope.SessionProvider, {session: ready.reference}, scope.renderSession(ready.binding, controls))
       : h('div', {className: 'dsh-rp-side-loading', role: 'status'}, '正在连接侧聊…')
   }
 
@@ -392,7 +410,8 @@ export function createSideChat({React, Menu, sessions, jsonFetch, confirm}: Depe
       void (async () => {
         let value = await jsonFetch<SideChatBinding>('/api/roleplay/side-chat?sessionId=' + encodeURIComponent(sessionId))
         if (!active) return
-        if (!value.sideSessionId) value = await request(sessionId, 'ensure', {expectedRevision: value.revision})
+        if (value.sideSessionId) recordSideChatSession?.(value.sideSessionId)
+        else value = await request(sessionId, 'ensure', {expectedRevision: value.revision})
         if (active) setBinding(value)
       })().catch(error => {if (active) setError(failure(error))})
       void jsonFetch<{catalog?: CatalogModel[]}>('/api/roleplay/models?sessionId=' + encodeURIComponent(sessionId))

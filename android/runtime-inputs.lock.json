@@ -7,9 +7,9 @@
   },
   {
     "name": "ca-certificates",
-    "version": "1:2026.10.20-1",
-    "url": "https://mirror.nyist.edu.cn/termux/apt/termux-main/pool/main/c/ca-certificates/ca-certificates_1:2026.10.20-1_all.deb",
-    "sha256": "ab8a7fe63293b455c02399ee125eb8a0041e430ccfdf89a5be8317522fdf9107"
+    "version": "1:2026.12.03",
+    "url": "https://packages.termux.dev/apt/termux-main/pool/main/c/ca-certificates/ca-certificates_1:2026.12.03_all.deb",
+    "sha256": "88f0589eed0543064cf74b3c327e5dfe17a83dd00081e285c778872fddce7540"
   },
   {
     "name": "libc++",
@@ -19,43 +19,43 @@
   },
   {
     "name": "libicu",
-    "version": "78.3",
-    "url": "https://mirror.nyist.edu.cn/termux/apt/termux-main/pool/main/libi/libicu/libicu_78.3_aarch64.deb",
-    "sha256": "f536403f65a08fe0df6e7304184e902d54def77d5c3bd5edfd9109d57601d276",
+    "version": "79.1",
+    "url": "https://packages.termux.dev/apt/termux-main/pool/main/libi/libicu/libicu_79.1_aarch64.deb",
+    "sha256": "83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c",
     "notice": {
-      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-78.3/LICENSE",
-      "sha256": "e55522d81edc687a341a4411e0776e54ca654e90147f354a90458aaced4116af"
+      "url": "https://raw.githubusercontent.com/unicode-org/icu/release-79.1/LICENSE",
+      "sha256": "e09827667e0bb3c808b2a463548ba814a5e6249b67353234d70c8dfc2bcc417d"
     }
   },
   {
     "name": "libsqlite",
-    "version": "3.54.1",
-    "url": "https://mirror.nyist.edu.cn/termux/apt/termux-main/pool/main/libs/libsqlite/libsqlite_3.54.1_aarch64.deb",
-    "sha256": "0856cac8cc87f6e112f2eef4fcac6ad5cb08209ecb7cc260f997874fc186a3c0"
+    "version": "3.55.0",
+    "url": "https://packages.termux.dev/apt/termux-main/pool/main/libs/libsqlite/libsqlite_3.55.0_aarch64.deb",
+    "sha256": "0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a"
   },
   {
     "name": "nodejs-lts",
-    "version": "24.22.1",
-    "url": "https://mirror.nyist.edu.cn/termux/apt/termux-main/pool/main/n/nodejs-lts/nodejs-lts_24.22.1_aarch64.deb",
-    "sha256": "c4aae57009e4398613807d77ff395026455fe03b6d9d8a29f929212b04f74719"
+    "version": "24.24.0-1",
+    "url": "https://packages.termux.dev/apt/termux-main/pool/main/n/nodejs-lts/nodejs-lts_24.24.0-1_aarch64.deb",
+    "sha256": "b7c171b8f490714933be33d522877fd933c49383e75646bb362019b2154a8678"
   },
   {
     "name": "openssl",
-    "version": "1:3.6.5",
-    "url": "https://packages.termux.dev/apt/termux-main/pool/main/o/openssl/openssl_1:3.6.5_aarch64.deb",
-    "sha256": "a2fb7856875e63ef6b90442752e05974813372c3ca86d2513a78ea43c67a0f8b"
+    "version": "1:4.1.1",
+    "url": "https://packages.termux.dev/apt/termux-main/pool/main/o/openssl/openssl_1:4.1.1_aarch64.deb",
+    "sha256": "7fc9cc8ce4e8212cabb70d782dbfdebffab1a42a5f9aee15b706be19e51a5368"
   },
   {
     "name": "resolv-conf",
-    "version": "1.3",
-    "url": "https://packages.termux.dev/apt/termux-main/pool/main/r/resolv-conf/resolv-conf_1.3_aarch64.deb",
-    "sha256": "ab541abac8e0c81709cd7ca4a02bcfa0d60ba1f4bfe7fd6dce4a694a4a9dfffa"
+    "version": "1.3-1",
+    "url": "https://packages.termux.dev/apt/termux-main/pool/main/r/resolv-conf/resolv-conf_1.3-1_all.deb",
+    "sha256": "0305ab0dfde3fdc5adafb673f4b920d20f4532a19cbfa9981429e2428601e974"
   },
   {
     "name": "zlib",
-    "version": "1.3.2",
-    "url": "https://mirror.nyist.edu.cn/termux/apt/termux-main/pool/main/z/zlib/zlib_1.3.2_aarch64.deb",
-    "sha256": "75e7d0af17fcc3b40004309fdc00a1ddb9ae08346dce5e269902c34ac3966ac9"
+    "version": "1.4",
+    "url": "https://packages.termux.dev/apt/termux-main/pool/main/z/zlib/zlib_1.4_aarch64.deb",
+    "sha256": "e3027565ae50bcd8ba5113c988b589754ae192c9cc3e6afbe3e4ed7c06b2598e"
   },
   {
     "name": "termux-licenses",

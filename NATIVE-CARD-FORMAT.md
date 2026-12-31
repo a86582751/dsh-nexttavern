@@ -8,7 +8,7 @@
 
 快速查阅：[完整示例](#1-从一份能继续创作的卡开始) · [完整 Native 1.2 参考卡](preset/reference/README.md) · [字段参考](#2-文档结构与校验边界) · [世界书控制](COMMUNITY-CARDS.md#4-世界书怎样进入本轮剧情) · [开场](#5-开场正文模板和目录) · [作者正文与分类](#7-单份作者正文与可选分类) · [EJS 模板与 API](#8-ejs-作者模板动态文本与世界书联动) · [导入与导出](#10-导入互动写卡转换与导出)
 
-完整卡例属于 **0.3 开发线作者参考**，不包含在当前正式版 0.2.9 中：[龙女皇：查看 JSON](preset/reference/dragon-empress.native.json) · [下载 JSON](https://raw.githubusercontent.com/a86582751/dsh-nexttavern/main/preset/reference/dragon-empress.native.json)；[Steam Tide：查看 JSON](preset/reference/steam-tide.native.json) · [下载 JSON](https://raw.githubusercontent.com/a86582751/dsh-nexttavern/main/preset/reference/steam-tide.native.json)。
+完整卡例属于 **0.3 Native 1.2 作者参考**，两张卡随 RC2 与 RC3 主包提供。下列“查看”链接跟随公开 `main`，会随开发更新；要核对固定 RC2 内容，请使用[该版源码归档](https://github.com/a86582751/dsh-nexttavern/releases/download/v0.3.0-rc.2/dsh-nexttavern-0.3.0-rc.2-source.tgz)：[龙女皇：查看 JSON](preset/reference/dragon-empress.native.json) · [下载 JSON](https://raw.githubusercontent.com/a86582751/dsh-nexttavern/main/preset/reference/dragon-empress.native.json)；[Steam Tide：查看 JSON](preset/reference/steam-tide.native.json) · [下载 JSON](https://raw.githubusercontent.com/a86582751/dsh-nexttavern/main/preset/reference/steam-tide.native.json)。
 
 ## 1. 从一份能继续创作的卡开始
 
@@ -287,7 +287,7 @@ Native 文档显式填写的作者字段会保留，包括 `false`、`0` 和空�
 
 ## 8. EJS 作者模板：动态文本与世界书联动
 
-0.3 开发源码使用固定 EJS 3.1.10 编译作者模板，并在隔离 Worker 的 QuickJS 中执行。模板负责按已捕获的资料组织文本和受支持的作者效果；它不会让模型代替程序解释模板。正常／重试／回退不会因此增加模板专用的模型推理步骤。
+当前版本使用 EJS 7.0.2 编译作者模板，在隔离 Worker 的 QuickJS 中执行。恢复已保存的模板时，系统按记录中的引擎标识选择对应版本。0.3.0-rc.1 和 0.3.0-rc.2 的历史记录仍使用随原版发布的 EJS 3.1.10。模板根据已捕获的资料组织文本和受支持的作者效果，正常执行、重试和回退都不会增加模型请求。
 
 EJS 的执行由材料来源和实际消费动作决定，不会扫描卡片的每个字符串。存档正文与请求文本投影分开：正常 Main 的最终请求 slot 可以执行模板，原始消息记录保持不变；只读历史恢复不会因此重跑作者程序。
 
@@ -376,7 +376,7 @@ getter 的默认 scope 是 `cache`。支持的 scope 字符串为 `cache`、`glo
 
 这段写入示例仅用于有写权限的 Main 模板。`getvar` 返回的 captured 对象默认只读；`clone:true` 只给局部副本，不会写回。完整 key 优先于点号／方括号路径；`index` 用于解析变量内保存的 JSON 字符串后选取属性，不是任意对象下标。`variables` 是只读 cache 属性视图，按字面属性访问，不支持 `getvar` 的路径语法。
 
-读取当前数值时可用 `getvar('stat_data.角色.体力', {scope:'local'})`，前提是 owner 已提供该快照。读取不授予写入权限；`setvar` 对 `stat_data` 的写入会拒绝。
+读取当前数值时可用默认合并 cache scope 的 `getvar('stat_data.角色.体力')`，前提是数值 owner 已把快照交给本轮模板。`local`／`chat` scope 只读普通聊天变量。若当前数值没有同步到普通聊天变量，在这些 scope 中本轮值会缺失；不要把 `local` 当作 MVU 数值读取方式。读取不授予写入权限，`setvar` 对 `stat_data` 的写入会拒绝。
 
 ### `setvar`：普通变量写入
 
@@ -426,6 +426,8 @@ AuthorDialog 使用只读模板计算来准备作者资料与 World Info 证据�
 
 ### 浏览器 Helper：等待真实读取与保存结果
 
+隔离作者页面内置 jQuery 4.1.0。旧脚本若使用 `$.trim`、`$.isArray` 或 `$.parseJSON`，请分别改用 `String(value ?? '').trim()`、`Array.isArray` 或 `JSON.parse`。给普通的 `data-*` 属性传入布尔值 `false` 会删除该属性，要保留文本请传字符串 `"false"`。更多差异见 [jQuery 4 升级指南](https://jquery.com/upgrade-guide/4.0/)。
+
 上面的 EJS helpers 在模板 guest 中运行。作者页面使用另一套浏览器 SDK；名称相近也不具有相同返回类型或写权限。例如 EJS `await getwi(...)` 返回正文字符串，浏览器 `await getWorldbook(name)` 返回当前主书条目数组。
 
 | 浏览器 API | 返回与使用方式 |
@@ -441,6 +443,8 @@ AuthorDialog 使用只读模板计算来准备作者资料与 World Info 证据�
 | `triggerSlash(command)` | Promise，成功返回 pipe 字符串；拒绝／未知结果抛错。支持 `/send`、`/trigger` 及[有限 Ruby 命令](NATIVE-STATE.md#作者命令读取手动分析与切换方案)，不等于支持任意 ST slash |
 | `generateRaw(options)` | 显式生成请求；由作者操作触发并按实际模型调用计费，普通页面刷新不必调用 |
 
+`generateRaw` 可以直接传入按顺序排列的消息。未启用社区预设、也未设置字段映射时，Native 卡里的 NPC 段落不会自动拆成 `char_description` 和 `char_personality`。不存在的槽位会跳过。需要特定背景时，通过 `ordered_prompts` 的角色消息或 `overrides` 明确提供。已保存的映射仍按当前字段生效。
+
 ```js
 async function readNotes(worldbookName) {
   const entries = await getWorldbook(worldbookName);
@@ -449,6 +453,8 @@ async function readNotes(worldbookName) {
 ```
 
 保存后需要刷新页面内容时，也要等待重新读取完成，并把异步失败放在实际调用链的错误处理中。事件注册与页面生命周期配合清理；数值页面使用 `nextTavern.getNumericalState()` 提供的当前 `values`、`expected` 和可编辑状态，再调用数值写入口检查真实回执。不能把 ordinary 变量里的 `stat_data` 副本当作数值已提交。浏览器 API 的实际入口见 [author-native-helper-frame.ts](https://github.com/a86582751/dsh-nexttavern/blob/main/src/ui/author-native-helper-frame.ts)。
+
+需要独立作者面板时，脚本启动时可在共享阅读页面挂载隐藏的同源 iframe，再由按钮显示。子页面通过 `window.frameElement` 读取当前脚本传入的 API；在收起、Escape 和 `pagehide` 时分别管理可见状态与资源清理。龙女皇案卷和 Steam Tide 值班台参考卡展示了该模式。
 
 ## 9. 兼容资料与开放扩展
 
@@ -473,6 +479,10 @@ async function readNotes(worldbookName) {
 | 导出上传源文件 | 当时上传的文件名、类型和原始字节 | 后来的作者编辑不会合并进原件 |
 | 导出当前原生卡 | 当前已保存的单份作者设定、有效分类及归档 | 检查编辑后的 `opening.text` 是否保留，以及另存的原件是否仍能下载 |
 
+互动写卡可以省略 `data.status` 和 `data.opening`；提供时分别使用对象并包含字符串 `text`。旧工具参数 `statusSpec` 不是 Native 字段。`rp_commit_card` 也是可选的应用动作，不构成草稿必填项。文件稿先交付给玩家审阅，获得应用授权后才定稿；人物唯一身份应使用可移植 `characterId`，运行时 `id` 会在导出时去掉。成功工具结果直接结束当前写卡轮次，不再额外调用模型，也不会自动开局或生成剧情。
+
+如果当前会话还没有开局，定稿后可直接选择开场。已有开场或剧情时，定稿会结束本次写卡或改编，把新卡放进同一工作区的资源库，同时提供“下载成稿”。你可以继续原故事。想玩新卡时，请在同一工作区新建会话，从酒馆管理的资源库里选中成稿并点“载入当前”，或重新上传下载的 JSON。
+
 转换并应用不重新导入原件、不重插开场、不新增剧情轮次，也不改写旧正文。有效原生结构的读取、合并和导出由程序完成，不需要为了识别已有栏目再调用模型。混合社区资料需要语义归属时才运行分类任务；一次任务可能包含续步或重试，不能将“一次转换”等同于一次 HTTP 请求。
 
 没有上传原件的互动写卡，两种导出入口都提供当前原生卡。DOCX 的原始文件字节与抽取文本分别保存。把导出的 JSON 上传到另一工作区后，这份 JSON 成为那次上传的原件；不能从中声称恢复更早的 PNG 文件字节。
@@ -488,7 +498,7 @@ async function readNotes(worldbookName) {
 5. **需要角色协作时再检查高级视图。** 看人物名称、正文和知识边界是否正确。社区卡通过转换建立分类后，编辑相关来源时留意失效提示。
 6. **导出并重新导入。** 下载当前卡，在另一个创作会话载入，检查人物、规则、世界书和开场选项。要交付原始素材时另外下载原件；外部素材单独说明依赖。
 
-通过互动写卡定稿时，可让助手使用 `rp_card_draft_check` 检查工作区 JSON 草稿。该工具要求对整体概述、世界观、势力、地点、人物、剧情、文风、开场、状态、规则、美化与正则共 12 项提交实际栏目引用与审阅依据；不需要的状态、美化或正则可明确标为不需要。它检查结构、人物身份及实际配置，**不会激活卡，也不能代替创作质量和视觉检查**。已有应用授权时，由共同定稿入口 `rp_commit_card(native_document)` 直接保存和激活，不再做一次语义分类；没有应用授权时先交付文件。提交不会自动重复开场。
+通过互动写卡定稿时，可让助手使用 `rp_card_draft_check` 检查工作区 JSON 草稿。该工具要求对整体概述、世界观、势力、地点、人物、剧情、文风、开场、状态、规则、美化与正则共 12 项提交实际栏目引用与审阅依据；不需要的状态、美化或正则可明确标为不需要。它检查结构、人物身份及实际配置，**不会激活卡，也不能代替创作质量和视觉检查**。没有应用授权时只交付文件。获得授权后，`rp_commit_card(native_document)` 在未开局时保存并激活，在已开局时只另存到同一工作区的资源库。定稿不重复分类，也不自动开场。
 
 ### 常见问题
 

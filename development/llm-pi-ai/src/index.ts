@@ -11,7 +11,7 @@
  *
  * ```yaml
  * - id: llm
- *   name: '@deepseek-ai/dsh-llm-pi-ai'
+ *   name: 'dsh-nexttavern-llm-pi-ai'
  *   config:
  *     providers:
  *       # Catalog route: everything but the credential comes from pi-ai.
@@ -24,7 +24,7 @@
  *       anthropic:
  *         apiKeyEnv: ANTHROPIC_API_KEY
  *         models:
- *           - id: claude-sonnet-4-5
+ *           - id: claude-sonnet-4-6
  *             contextWindow: 200000
  *       # Hand-declared route: pi-ai ships nothing under this key.
  *       acme-gateway:
@@ -45,14 +45,35 @@
  *             contextWindow: 262144
  *             maxTokens: 32768
  *             # key = selectable level, value = wire spelling; only off may
- *             # leave the value empty (supported, send nothing).
+ *             # leave the value empty (the protocol's own off instruction).
  *             reasoningEfforts:
  *               off:
  *               high: high
  *               max: ultra
  * ```
  *
- * @module @deepseek-ai/dsh-llm-pi-ai
+ * A composition layer that adds a route without restating this dict writes a
+ * row of `dsh-nexttavern-llm-pi-ai/provider` instead: its config is the route
+ * key in `provider` and the profile fields beside it. This plugin serves the
+ * routes of those rows together with the dict's. Of the declarations that name
+ * one route, the one that comes last in the composed entry list is in effect,
+ * and the dict takes the position of this plugin's row, so a row that a home
+ * patch adds replaces the dict entry of the same route.
+ *
+ * ```yaml
+ * - id: llm-pi-ai-team-gateway
+ *   name: 'dsh-nexttavern-llm-pi-ai/provider'
+ *   config:
+ *     provider: team-gateway
+ *     displayName: Team Gateway
+ *     apiKeyEnv: TEAM_GATEWAY_API_KEY
+ *     api: openai-completions
+ *     baseURL: https://gateway.team.example/v1
+ *     models:
+ *       - id: team-large
+ * ```
+ *
+ * @module dsh-nexttavern-llm-pi-ai
  */
 import type {} from '@deepseek-ai/dsh-settings'
 
@@ -61,21 +82,26 @@ import type {} from '@deepseek-ai/cordis-plugin-loader'
 import type { Context } from '@deepseek-ai/cordis'
 import { launchEnvironmentOf } from '@deepseek-ai/dsh-launch-environment'
 import { assertUsableApiKey, LlmError, resolveImageAttachmentAccess } from 'dsh-nexttavern-native-llm'
+import { createNativeHttpTransport } from 'dsh-nexttavern-native-http'
 import type { AdapterRegistrationHandle, DirectoryRegistrationHandle, LlmConfigurableProvider } from 'dsh-nexttavern-native-llm'
 import type {} from '@deepseek-ai/dsh-fs'
 import { deepEqualJson } from '@deepseek-ai/dsh-util-values'
 import { PiAiAdapter } from './adapter.js'
 import { authContextFrom, credentialStoreFrom } from './auth.js'
-import { catalogProviderIds } from './catalog.js'
+import { catalogProvider, catalogProviderIds } from './catalog.js'
 import { assertServiceable, Config, resolveProfiles } from './config.js'
 import type { ResolvedPiAiProviderProfile } from './config.js'
 import { discoverModels } from './discovery.js'
-import { createNativeHttpTransport } from 'dsh-nexttavern-native-http'
 import type { StoredModelDiscoveryProfile } from './discovery.js'
 import { registerPiAiFlows } from './login.js'
+import { providerDefaultsOf } from './provider-data.js'
+import { PiAiProviderRegistry, routesInEffect } from './registry.js'
+import type { PiAiRowRoutes } from './registry.js'
+import type { PiAiRequestHeaderContext } from './types.js'
 
 export { PiAiAdapter } from './adapter.js'
 export type { PiAiAdapterOptions } from './adapter.js'
+export type { PiAiRequestHeaderContext } from './types.js'
 export { Config } from './config.js'
 export type {
   Options,
@@ -86,13 +112,34 @@ export type {
   PiAiProviderProfile,
   PiAiReasoningEfforts,
   PiAiThinkingFormat,
+  ProviderRowConfig,
   ResolvedPiAiProviderProfile,
 } from './config.js'
+export type { PiAiProviderRegistration, PiAiProviders } from './registry.js'
 export { recordKeyFor } from './auth.js'
 export { supportedProtocols } from './provider.js'
 
 export const name = 'nexttavern-llm-pi-ai'
 export const inject = ['llm']
+
+declare module '@deepseek-ai/cordis' {
+  interface Events {
+    /**
+     * Prepare headers for one pi-ai inference call, excluding model discovery.
+     * Listeners run synchronously and must call next(); they may edit only the
+     * request-owned headers and must not retain them. Throws fail the call with
+     * REQUEST_HEADERS before inference I/O. Harness attribution wins afterward.
+     * Non-TypeError messages are user-visible and must exclude secrets. TypeError
+     * details and non-Error values are replaced with safe guidance.
+     * @mode waterfall
+     * @param request - immutable routing metadata from the exact prepared call.
+     * @param headers - fresh profile headers, shared only within this dispatch.
+     * @param next - continue header preparation through the remaining listeners.
+     * @returns headers passed to pi-ai after Harness attribution is applied.
+     */
+    'llm-pi-ai/request-headers'(request: PiAiRequestHeaderContext, headers: Headers, next: () => Headers): Headers
+  }
+}
 
 const NS = 'llm-pi-ai'
 
@@ -110,7 +157,7 @@ function registrationFacts(profiles: ReadonlyMap<string, ResolvedPiAiProviderPro
       provider,
       displayName: profile.displayName,
       retryPolicy: profile.retryPolicy,
-      requestMaterialSerialization:profile.requestMaterialSerialization,
+      requestMaterialSerialization: profile.requestMaterialSerialization,
     }))
     .sort((left, right) => left.provider.localeCompare(right.provider))
 }
@@ -119,53 +166,63 @@ function registrationFacts(profiles: ReadonlyMap<string, ResolvedPiAiProviderPro
  * The configurable-provider directory: every installed catalog route, plus
  * every route the current profiles declare. A hand-declared route has no
  * catalog entry, so without this union it would have no settings address and
- * configuration surfaces could neither show nor edit it.
+ * configuration surfaces could neither show nor edit it. A route that a
+ * provider row serves is addressed by that row, whose whole config section is
+ * the profile; every other route by its entry of this plugin's dict, where a
+ * configuration surface adds a catalog route. A catalog route also
+ * carries its catalog endpoint and native authentication, which a settings
+ * editor shows while the profile leaves the endpoint or the credential
+ * reference unset.
  * @param profiles - the currently resolved provider profiles.
+ * @param rows - entry id of the provider row in effect for each route that one serves.
+ * @param settingsNs - entry id of this plugin's row.
  * @returns the directory entries in catalog order, declared routes last.
  */
 function directoryEntries(
   profiles: ReadonlyMap<string, ResolvedPiAiProviderProfile>,
+  rows: ReadonlyMap<string, string>,
   settingsNs: string,
 ): LlmConfigurableProvider[] {
-  const catalog = new Set(catalogProviderIds())
   const entries = new Map<string, LlmConfigurableProvider>()
   const declare = (provider: string, displayName: string, error?: string): void => {
+    const installed = catalogProvider(provider)
+    const row = rows.get(provider)
     entries.set(provider, {
       provider,
       displayName,
-      settingsNs,
-      settingsPath: ['providers', provider],
+      ...row === undefined ? { settingsNs, settingsPath: ['providers', provider] } : { settingsNs: row, settingsPath: [] },
       // Membership of the installed catalog, not of the settings document:
       // narrowing a shipped provider's models stores a profile too, and that
       // route is still one pi-ai knows.
-      declared: !catalog.has(provider),
+      declared: installed === undefined,
+      ...installed === undefined ? {} : providerDefaultsOf(installed),
       ...error === undefined ? {} : { error },
     })
   }
-  for (const provider of catalog) declare(provider, provider)
+  for (const provider of catalogProviderIds()) declare(provider, provider)
   for (const [provider, profile] of profiles) declare(provider, profile.displayName, profile.catalogError)
   return [...entries.values()]
 }
 
-/** Register one generic pi-ai adapter for all configured provider routes. */
+/** Register one generic pi-ai adapter for the routes of its dict and of the provider rows. */
 export function apply(ctx: Context, config: Config): void {
   const transport = createNativeHttpTransport()
   ctx.effect(() => () => transport.close(), 'llm-pi-ai.http()')
-  ctx.inject(['settings'], child => { child.effect(() => child.settings.configure({auto: false}, ctx.fiber)) })
+  ctx.inject(['settings'], (child) => { child.effect(() => child.settings.configure({ auto: false }, ctx.fiber)) })
   const settingsNs = ctx.fiber.entry?.options.id ?? NS
   const readProviders = () => structuredClone(config.providers.get()) as import('./config.js').Options['providers']
   let acceptedRaw = readProviders()
-  let acceptedProfiles: ReadonlyMap<string, ResolvedPiAiProviderProfile> = resolveProfiles(acceptedRaw, 'deferred')
-  // Loader config is a draft until both registries accept the same generation.
-  // Requests and credential snapshots keep using the last accepted generation.
-  const profiles = () => acceptedProfiles
-  ctx.on('internal/config', function (this: import('@deepseek-ai/cordis').Fiber, _raw, next) {
+  let own = resolveProfiles(acceptedRaw, 'deferred')
+  let rows: PiAiRowRoutes = { before: new Map(), after: new Map() }
+  let active = routesInEffect(own, rows)
+  const profiles = () => active.profiles
+  ctx.on('internal/config', (fiber, next) => {
     const raw: unknown = next()
-    if (this !== ctx.fiber) return raw
+    if (fiber !== ctx.fiber) return raw
     const candidate = Config(raw as import('./config.js').Options)
     assertServiceable(
-      {providers: structuredClone(candidate.providers.get())} as import('./config.js').Options,
-      {providers: acceptedRaw},
+      { providers: structuredClone(candidate.providers.get()) } as import('./config.js').Options,
+      { providers: acceptedRaw },
     )
     return raw
   })
@@ -200,10 +257,11 @@ export function apply(ctx: Context, config: Config): void {
   // a configuration change causes, and a sign-in survives one.
   const auth = { credentials: credentialStoreFrom(ctx), authContext: authContextFrom(ctx) }
   const adapter = new PiAiAdapter({
-    fetch: transport.fetch,
     profiles,
+    fetch: transport.fetch,
     resolveApiKey,
     auth,
+    prepareHeaders: (request, headers) => ctx.waterfall('llm-pi-ai/request-headers', request, headers, () => headers),
     resolveAttachments: () => ctx.get('attachments'),
     resolveImageAccess: (attachments, ref) => resolveImageAttachmentAccess(
       attachments,
@@ -215,6 +273,9 @@ export function apply(ctx: Context, config: Config): void {
         `llm-pi-ai: unusable replay state on assistant history for route "${provider}/${model}";`
         + ` sending that message as provider-neutral content (${reason})`,
       )
+    },
+    onThinkingOmitted: ({ provider, model, count }) => {
+      ctx.logger.debug(`llm-pi-ai: omitted stale thinking from ${count} assistant message(s) for route "${provider}/${model}"`)
     },
   })
   // Independent of the route set: signing in is what makes a route worth
@@ -230,7 +291,7 @@ export function apply(ctx: Context, config: Config): void {
   let directory: DirectoryRegistrationHandle | undefined
   let directoryFacts: unknown
   const ensureDirectory = (): void => {
-    const entries = directoryEntries(profiles(), settingsNs)
+    const entries = directoryEntries(profiles(), active.rows, settingsNs)
     if (deepEqualJson(entries, directoryFacts)) return
     // Atomic replace, never dispose-then-register: a route another adapter
     // family already declares (a profile keyed `deepseek-official`) would
@@ -269,9 +330,10 @@ export function apply(ctx: Context, config: Config): void {
     transport.fetch,
   ))
   // Route effects bind to this apply fiber via the stable `ctx` reference,
-  // even when a swap runs inside the scoped settings callback below. A bare
+  // even when a provider row's registration causes the swap. A bare
   // mount (zero routes) is the dormant posture: nothing registers until a
-  // settings section supplies profiles, and routes drop when it empties.
+  // settings section or a provider row supplies a profile, and routes drop
+  // when both are empty.
   let registration: AdapterRegistrationHandle | undefined
   let registeredFacts: unknown
   const ensureRegistrationFacts = (): void => {
@@ -285,8 +347,8 @@ export function apply(ctx: Context, config: Config): void {
     // new set — so returning to a working configuration always re-applies.
     const routes = [...profiles().keys()]
     if (registration === undefined) {
-      // Dormant bare mount: nothing is registered until a section supplies
-      // profiles, and an empty section keeps it that way.
+      // Dormant bare mount: nothing is registered until a section or a
+      // provider row supplies a profile, and without either it stays that way.
       if (routes.length === 0) {
         registeredFacts = facts
         return
@@ -299,24 +361,36 @@ export function apply(ctx: Context, config: Config): void {
   }
   ensureRegistrationFacts()
 
+  // Both registries read the same snapshot. Publish it only as long as both
+  // owners accept it, so failed writes cannot leak into subsequent requests.
+  const commit = (next: ReturnType<typeof routesInEffect>) => {
+    const previous = active
+    active = next
+    try {
+      ensureRegistrationFacts()
+      ensureDirectory()
+    } catch (error) {
+      active = previous
+      ensureRegistrationFacts()
+      ensureDirectory()
+      throw error
+    }
+  }
   ctx.on('loader/volatile-update', () => {
     const raw = readProviders()
     if (deepEqualJson(raw, acceptedRaw)) return
-    const previous = acceptedProfiles
     try {
-      acceptedProfiles = resolveProfiles(raw, 'deferred')
-      ensureDirectory()
-      ensureRegistrationFacts()
+      const candidate = resolveProfiles(raw, 'deferred')
+      commit(routesInEffect(candidate, rows))
+      own = candidate
       acceptedRaw = raw
     } catch (error) {
-      acceptedProfiles = previous
-      // Directory replacement is silent; route publication is the commit point.
-      // Restore both if a route collision or a synchronous observer rejects it.
-      ensureDirectory()
-      registration?.replace([...previous.keys()])
-      registeredFacts = registrationFacts(previous)
       ctx.logger.error('llm-pi-ai: keeping the previous configuration after a refused registry update')
       ctx.logger.error(error)
     }
+  })
+  new PiAiProviderRegistry(ctx, next => {
+    commit(routesInEffect(own, next))
+    rows = next
   })
 }

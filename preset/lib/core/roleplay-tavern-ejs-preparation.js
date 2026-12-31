@@ -16,7 +16,9 @@ export function createRoleplayTavernEjsPreparation(deps) {
         }, beginPlan(ordinary, options) {
             const token = ++activePlan;
             let cursor = 0, finalized = false;
-            let initialBinding;
+            let initialBinding, previousCapture;
+            let usedSharedCapture = false;
+            const capturedResources = new WeakMap();
             const current = () => {
                 checkpoint();
                 if (token !== activePlan)
@@ -26,9 +28,15 @@ export function createRoleplayTavernEjsPreparation(deps) {
                 const ordinaryMessageView = await options?.ordinaryMessageView?.(), presetCatalog = options?.presetCatalog?.(), helperMessages = options?.helperMessages?.(), generationModel = options?.generationModel?.();
                 if (!initialBinding)
                     initialBinding = snapshot.scopes.find(row => row.scope === 'initial');
+                let resources = capturedResources.get(snapshot);
+                if (!resources) {
+                    resources = deps.resources?.(snapshot) ?? [];
+                    if (options?.shareRenderCaptures)
+                        capturedResources.set(snapshot, resources);
+                }
                 return { snapshot, macros: options?.shared?.macros(macros) ?? macros,
                     ...initialBinding ? { initialBinding } : {},
-                    resources: deps.resources?.(snapshot) ?? [], context: deps.context,
+                    resources, context: deps.context,
                     ...deps.worldInfoSettings ? { worldInfoSettings: deps.worldInfoSettings } : {},
                     ...options?.namedQueues ? { namedPromptQueues: options.namedQueues() } : {},
                     ...ordinaryMessageView ? { ordinaryMessageView } : {},
@@ -38,6 +46,18 @@ export function createRoleplayTavernEjsPreparation(deps) {
                     ...generationModel ? { generationModel } : {},
                     ordinaryNamespace: { root: ordinary.initialRoot, values: ordinary.values } };
             };
+            function ownCreationCapture(data) {
+                const view = data.ordinaryMessageView, model = data.generationModel;
+                const keys = [data.snapshot, data.macros, data.initialBinding, data.resources, data.context, data.worldInfoSettings,
+                    data.namedPromptQueues, view?.messages, view?.captures, view?.current, model?.model, model?.source, data.presetCatalog,
+                    data.helperMessages, data.currentCharacterReference, data.ordinaryNamespace?.root, data.ordinaryNamespace?.values];
+                if (previousCapture && keys.every((key, index) => key === previousCapture.keys[index]))
+                    return previousCapture;
+                const owned = deps.programs.ownCreationCapture(data);
+                // Pricing retries still need a content commitment across different live
+                // plan owners. Within an admitted frame this is computed only once.
+                return previousCapture = { keys, data: owned, sha256: recordSha256(owned) };
+            }
             async function memo(input, run) {
                 current();
                 if (finalized)
@@ -100,18 +120,19 @@ export function createRoleplayTavernEjsPreparation(deps) {
                 macros: (base) => options?.shared?.macros(ordinary.macros(base)) ?? ordinary.macros(base),
                 async execute(input) {
                     const ordinal = cursor, programInstanceId = 'ejs-program-' + recordSha256({ identity: deps.identity,
-                        ordinal, definition: input.definition }), runtimeInput = {
-                        capture: { ...await capture(input.snapshot, input.macros),
-                            ...input.context ? { context: { ...deps.context, ...input.context } } : {} }, resource: input.resource
-                    };
+                        ordinal, definition: input.definition }), data = await capture(input.snapshot, input.macros);
+                    // Loader callbacks own their contextual values. A matching base frame
+                    // does not imply that these per-execution values are interchangeable.
+                    const shared = options?.shareRenderCaptures && !input.context ? ownCreationCapture(data) : undefined;
+                    usedSharedCapture ||= !!shared;
+                    const runtimeInput = { capture: shared?.data ?? (input.context
+                            ? { ...data, context: { ...deps.context, ...input.context } } : data), resource: input.resource };
                     programIds.add(programInstanceId);
-                    const record = await memo({ kind: 'creation', input, runtimeInput }, async () => {
+                    const packet = { kind: 'creation', programInstanceId, phase: input.phase, ...shared
+                            ? { captureSha256: shared.sha256, resource: input.resource } : { runtimeInput } };
+                    const record = await memo(packet, async () => {
                         const result = await deps.programs.prepare(programInstanceId, runtimeInput, deps.identity.attemptGeneration, deps.signal, options?.readCaptured?.(runtimeInput.capture));
-                        const record = result.creation;
-                        if (record.creation.kind !== 'rendered' || !record.creation.output.injections.length
-                            && !record.creation.output.regexEffects?.length)
-                            deps.programs.retire(programInstanceId);
-                        return record;
+                        return result.creation;
                     });
                     creationIds.set(record, programInstanceId);
                     if (record.creation.kind === 'rendered')
@@ -147,7 +168,8 @@ export function createRoleplayTavernEjsPreparation(deps) {
                     if (cursor !== packets.length)
                         throw Error('TEMPLATE_EJS_PREPARATION_PACKET_CHANGED');
                     finalized = true;
-                    return { identity: deps.identity, packets: packets.map(packet => packet.sha256) };
+                    return { identity: deps.identity, packets: packets.map(packet => packet.sha256),
+                        ...usedSharedCapture ? { schemaVersion: 2, encoding: 'native-tavern-ejs-preparation-v2' } : {} };
                 },
             };
         } };

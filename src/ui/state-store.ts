@@ -1,30 +1,66 @@
-import {fetchRoleplayText as readRoleplayText} from './panel-state.js'
+import {fetchRoleplayText as readRoleplayText,RoleplayResponseTimeout} from './panel-state.js'
+import type {OpeningSourceView} from './opening-panel.js'
+import type {ActivityState} from './activity-view.js'
 
 export interface StateReply extends Record<string, unknown> {
   ok?: boolean
   sessionId?: string
   preset?: string
   error?: unknown
+  openingSource?:OpeningSourceView | null
+  activity?:ActivityState
 }
+export type StateView = 'display' | 'full'
+export type StateInvalidationScope = 'full' | 'display'
+export type StateChangeListener = (scope?: StateInvalidationScope, cause?: 'activity') => void
+export type StatePollRead = () => Promise<StateReply | undefined>
+type StatePoll = (read: StatePollRead) => void
 export interface StateSessionService {
   using<T>(sessionId: string, options: {source: 'nexttavernState'}, operation: () => T | Promise<T>): Promise<T>
 }
 interface StateStoreDependencies {
   sessionsService?: StateSessionService | null
   isRoleplaySession(sessionId: string): boolean
+  beforeProjection?(sessionId: string): Promise<void> | undefined
   fetchRoleplayText?: typeof readRoleplayText
   fetch?: typeof globalThis.fetch
   now?(): number
   wait?(ms: number): Promise<void>
 }
 
-export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetchRoleplayText=readRoleplayText,fetch=globalThis.fetch,now=Date.now,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}: StateStoreDependencies) {
+export function createRoleplayStateStore({sessionsService,isRoleplaySession,beforeProjection,
+  fetchRoleplayText=readRoleplayText,fetch=globalThis.fetch,now=Date.now,
+  wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}: StateStoreDependencies) {
   const STATE_TTL_MS = 8000
   const stateCache = new Map<string, {at: number; data: StateReply}>()
   const stateInflight = new Map<string, {epoch: number; pending: Promise<StateReply>}>()
   const stateEpoch = new Map<string, number>()
-  const stateListeners = new Map<string, Set<() => void>>()
-  const subscribeState = (sessionId: string, listener: () => void) => {
+  const stateVersion = (id: string) => stateEpoch.get(id) ?? 0
+  let opening: {sessionId: string; ready: boolean} | undefined
+  const stateListeners = new Map<string, Set<StateChangeListener>>()
+  const peekState = (sessionId: string) => {
+    const entry = stateCache.get(sessionId)
+    if (!entry) return undefined
+    if (now() - entry.at < STATE_TTL_MS) return entry.data
+    stateCache.delete(sessionId)
+    return undefined
+  }
+  const rememberState = (sessionId: string, data: StateReply) => {
+    const at = now()
+    // Keep insertion order equal to refresh order. Switching through old
+    // sessions can then release their expired Reader snapshots in one pass.
+    for (const [id, entry] of stateCache) {
+      if (at - entry.at < STATE_TTL_MS) break
+      stateCache.delete(id)
+    }
+    stateCache.delete(sessionId)
+    stateCache.set(sessionId, {at, data})
+    if (opening?.sessionId === sessionId) opening.ready = true
+  }
+  // Align the two projections' periodic and reconnect reads so they join
+  // one request. Message action rows only need explicit invalidations.
+  const pollers = new Map<string, {views: Set<StatePoll>; close(): void}>()
+  const subscribeState = (sessionId: string, listener: StateChangeListener, poll?: StatePoll) => {
     if (!sessionId || typeof listener !== 'function') return () => {}
     let listeners = stateListeners.get(sessionId)
     if (!listeners) {
@@ -32,23 +68,58 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetc
       stateListeners.set(sessionId, listeners)
     }
     listeners.add(listener)
+    let group = pollers.get(sessionId)
+    if (poll) {
+      if (!group) {
+        const views = new Set<StatePoll>()
+        const refresh = () => {
+          if (document.hidden) return
+          const epoch = stateVersion(sessionId)
+          const inflight = stateInflight.get(sessionId)
+          const prior = inflight?.epoch === epoch ? inflight.pending : undefined
+          let pending: ReturnType<StatePollRead> | undefined
+          const current = () => !document.hidden && views.size > 0 && stateVersion(sessionId) === epoch
+          const read: StatePollRead = async () => {
+            if (!current()) return
+            // An in-flight success serves this poll. After a failure both views
+            // can consume the same due read, even if one has already settled.
+            pending ??= prior ? prior.catch(() => current() ? fetchState(sessionId, true) : undefined)
+              : fetchState(sessionId, true)
+            return pending
+          }
+          for (const request of views) request(read)
+        }
+        const timer = setInterval(refresh, 30000)
+        document.addEventListener('visibilitychange', refresh)
+        group = {views, close: () => {
+          clearInterval(timer)
+          document.removeEventListener('visibilitychange', refresh)
+        }}
+        pollers.set(sessionId, group)
+      }
+      group.views.add(poll)
+    }
     return () => {
+      if (poll && group?.views.delete(poll) && !group.views.size) {
+        group.close()
+        pollers.delete(sessionId)
+      }
       listeners.delete(listener)
       if (!listeners.size) stateListeners.delete(sessionId)
     }
   }
-  const invalidateState = (sessionId: string) => {
+  const invalidateState = (sessionId: string, scope: StateInvalidationScope = 'full', cause?: 'activity') => {
     stateCache.delete(sessionId)
-    stateEpoch.set(sessionId, (stateEpoch.get(sessionId) ?? 0) + 1)
+    stateEpoch.set(sessionId, stateVersion(sessionId) + 1)
     // Message action rows are long-lived slot instances.  They used to retain
     // the pre-fork snapshot until an unrelated remount, which made a newly
     // settled 3/3 branch pager appear intermittently.  Wake every mounted row
     // so it fetches the same authoritative branch index immediately.
     for (const listener of [...(stateListeners.get(sessionId) ?? [])]) {
-      try { listener() } catch {}
+      try { listener(scope, cause) } catch {}
     }
   }
-  const wakeSessionForState = async (sessionId: string) => {
+  const wakeSessionForState = async (sessionId: string, current?: () => boolean) => {
     // The state route is owned by the roleplay Agent preset and therefore does
     // not exist until a cold persisted Session is resumed. Ask the always-on
     // Host bridge to resume exactly this Session; this activates no turn and
@@ -64,32 +135,53 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetc
       if (response.ok && payload?.ok) return true
     } catch {}
 
+    // The bridge can fail after a newer selection has already opened this
+    // session. Only the originating read can decide to try a native fallback.
+    if (current && !current()) return false
     // A transient native acquisition opens history without changing the main
     // view. The Controller releases it on success and on opening failure.
     try {
       return await sessionsService?.using(sessionId, {source: 'nexttavernState'}, () => true) ?? false
     } catch { return false }
   }
-  const fetchState = async (sessionId: string, force = false): Promise<StateReply> => {
+  const fetchState = async (sessionId: string, force = false, view: StateView = 'display'): Promise<StateReply> => {
     if (!isRoleplaySession(sessionId)) return { ok: true, sessionId, preset: 'other' }
-    const hit = stateCache.get(sessionId)
-    if (!force && hit && now() - hit.at < STATE_TTL_MS) return hit.data
+    const hit = force ? undefined : peekState(sessionId)
+    if (hit && (view === 'display' || hit.worldbook !== undefined)) return hit
+    const childSubmission = beforeProjection?.(sessionId)
+    if (childSubmission) await childSubmission
     // `force` bypasses only the short-lived cache.  All callers still share the
     // same in-flight request so Reader, status bar and per-message controls do
     // not stampede the connection after a reconnect.
     const inflight = stateInflight.get(sessionId)
-    const epoch = stateEpoch.get(sessionId) ?? 0
+    const epoch = stateVersion(sessionId)
     if (inflight) {
-      if (inflight.epoch === epoch) return inflight.pending
-      // A completed turn invalidates a request another mounted reader started.
-      // Wait for that request to release its slot, then read the new epoch.
-      await inflight.pending.catch(() => {})
+      if (inflight.epoch === epoch) {
+        if (view === 'display') return inflight.pending
+        // Opening an editor can overlap a Reader request. Reuse a full
+        // reply, including a legitimately empty book. Otherwise take the
+        // rows and their versions together from the next full read.
+        const data = await inflight.pending
+        if (data.worldbook !== undefined) return data
+      } else {
+        // A completed turn invalidated a request another view started.
+        await inflight.pending.catch(() => {})
+      }
       if (stateInflight.get(sessionId) === inflight) stateInflight.delete(sessionId)
-      return fetchState(sessionId, force)
+      return fetchState(sessionId, force, view)
     }
     const pending = (async () => {
+      const url='/api/roleplay/state?sessionId='+encodeURIComponent(sessionId)+(view === 'display' ? '&view=display' : '')
+      const current = () => stateVersion(sessionId) === epoch
+      let retriedTimeout=false
       for (let attempt = 0; attempt < 4; attempt += 1) {
-        const {response:res,raw} = await fetchRoleplayText('/api/roleplay/state?sessionId=' + encodeURIComponent(sessionId))
+        const {response:res,raw} = await fetchRoleplayText(url).catch(error=>{
+          if (!(error instanceof RoleplayResponseTimeout) || retriedTimeout || !current()) throw error
+          // Reader and the status panel share this read. Let the current
+          // session try once immediately instead of waiting for their polls.
+          retriedTimeout=true
+          return fetchRoleplayText(url)
+        })
         let data: StateReply | null = null
         let parseError = false
         try {
@@ -97,9 +189,14 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetc
         } catch {
           parseError = true
         }
-        if (res.status === 404 && attempt < 3 && await wakeSessionForState(sessionId)) {
-          await wait(220 * (attempt + 1))
-          continue
+        // A 404 can outlive the selection during either the wake or
+        // backoff. Leave retries to the new view as soon as it takes over.
+        if (res.status === 404 && attempt < 3 && current()) {
+          const awake = await wakeSessionForState(sessionId, current)
+          if (awake && current()) {
+            await wait(220 * (attempt + 1))
+            if (current()) continue
+          }
         }
         if (parseError) {
           // A proxy or an unmounted preset may return a plain-text error page.
@@ -118,7 +215,7 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetc
           error.status = res.status
           throw error
         }
-        if ((stateEpoch.get(sessionId) ?? 0) === epoch) stateCache.set(sessionId, { at: now(), data })
+        if (current()) rememberState(sessionId, data)
         return data
       }
       throw new Error('状态接口在唤醒会话后仍不可用')
@@ -131,5 +228,19 @@ export function createRoleplayStateStore({sessionsService,isRoleplaySession,fetc
     }
   }
 
-  return {fetchState,subscribeState,invalidateState,wakeSessionForState,peekState:(id: string)=>stateCache.get(id)?.data,stateVersion:(id: string)=>stateEpoch.get(id)??0}
+  const selectSession = (sessionId: string | null) => {
+    opening = sessionId ? {sessionId, ready: false} : undefined
+    // A → B → A must not queue behind the abandoned A. Detach it before
+    // notifying views so the new epoch can open one shared request now.
+    if (sessionId && stateInflight.delete(sessionId)) invalidateState(sessionId)
+  }
+  const fetchReaderState = (sessionId: string, force = true) => {
+    // Status can finish before the Reader mounts. Share just that selection's
+    // first projection through the existing TTL and invalidation rules.
+    const selected = opening?.sessionId === sessionId ? opening : undefined
+    if (selected) opening = undefined
+    return fetchState(sessionId, force || !selected?.ready || stateInflight.has(sessionId))
+  }
+  return {fetchState,fetchReaderState,selectSession,subscribeState,invalidateState,wakeSessionForState,peekState,
+    stateVersion}
 }

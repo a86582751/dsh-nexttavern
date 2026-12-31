@@ -1,6 +1,6 @@
 // Generated from runtime/alpha3/src/memory/memory-history.ts; edit the TypeScript source.
 import { createHash } from 'node:crypto';
-import { durableSeq, textOf, adaptationTurns, importedStoryProjection, createAdaptationActivityCursor, createImportedStorySelectionCursor, createImportedStorySelectionIndex } from './memory-provenance.js';
+import { durableSeq, textOf, createManagementActivityCursor, importedStoryProjection, createImportedStorySelectionCursor, createImportedStorySelectionIndex } from './memory-provenance.js';
 import { projectStoryEvent, messageViewGeneration } from '../core/roleplay-message-view.js';
 import { sessionEvents } from '../core/session-history.js';
 function eventsOf(session) {
@@ -21,49 +21,53 @@ export function contentOfEvent(event) {
         return event.data?.message?.content ?? event.data?.content;
     return [];
 }
-export function importManagementInputs(session, evidence = eventsOf(session)) {
+function managementSelection(session, evidence) {
     const inputs = new Map(), management = new Set();
-    const exportTurns = new Set();
-    for (const turn of adaptationTurns(evidence))
-        exportTurns.add(turn);
-    let authoring = false;
+    const exportTurns = new Set(), publishedInputTurns = new Set();
+    const activity = createManagementActivityCursor();
     let turn = null;
     for (const event of evidence) {
         if (event.type === 'turn/start')
             turn = Number(event.data?.turn);
-        if (event.type === 'user/message' && event.data?.source?.kind === 'user' && turn !== null)
+        if (event.type === 'user/message' && event.data?.source?.kind === 'user' && !isPublishedPlayer(event) && turn !== null)
             inputs.set(turn, event.seq);
-        if (event.type === 'tool/call' && event.data?.name === 'rp_card_import_begin') {
-            const seq = inputs.get(Number(event.data?.turn));
-            if (Number.isSafeInteger(seq))
-                management.add(seq);
+        activity.advance(event);
+        if (activity.excluded) {
+            const id = event.data?.turn ?? turn;
+            if (typeof id === 'number') {
+                if (activity.excluded === 'turn')
+                    exportTurns.add(id);
+                else {
+                    const seq = inputs.get(id);
+                    if (seq !== undefined)
+                        management.add(seq);
+                    else
+                        publishedInputTurns.add(id);
+                }
+            }
         }
-        if (event.type === 'tool/call' && event.data?.name === 'rp_card_draft_check')
-            authoring = true;
-        if (event.type === 'tool/call' && ['rp_card_import_begin', 'rp_commit_card'].includes(event.data?.name ?? ''))
-            authoring = false;
-        if (event.type === 'user/message' && event.data?.source?.kind === 'roleplay-tasks' && event.data.source.stage === 'after-story')
-            authoring = false;
-        if (authoring && event.type === 'tool/call' && event.data?.name === 'ask_user_question')
-            exportTurns.add(Number(event.data?.turn ?? turn));
-        if (event.type === 'tool/call' && /^(?:rp_card_export_(begin|chunk|finalize)|rp_novel_export|rp_diagnose|rp_preset|rp_card_draft_check)$/.test(event.data?.name ?? ''))
-            exportTurns.add(Number(event.data?.turn ?? turn));
-        if (event.type === 'user/message' && event.data?.source?.kind === 'roleplay-tasks' && ['card-export', 'novel-export'].includes(event.data?.source?.jobKind ?? ''))
-            exportTurns.add(turn);
         if (event.type === 'turn/end')
             turn = null;
     }
-    const resumed = importedStoryProjection(evidence, surfaceSeqsOf(session)).prose;
-    for (const event of evidence) {
-        if (event.type === 'assistant/message' && !resumed.has(event.seq) && exportTurns.has(Number(event.data?.turn)))
-            management.add(event.seq);
+    for (const turn of activity.turns)
+        exportTurns.add(turn);
+    // Imported prose can only exempt an assistant from a whole-turn exclusion.
+    if (exportTurns.size) {
+        const resumed = importedStoryProjection(evidence, surfaceSeqsOf(session)).prose;
+        for (const event of evidence) {
+            if (event.type === 'assistant/message' && !resumed.has(event.seq) && exportTurns.has(Number(event.data?.turn)))
+                management.add(event.seq);
+        }
+        for (const turnId of exportTurns) {
+            const seq = inputs.get(turnId);
+            if (Number.isSafeInteger(seq))
+                management.add(seq);
+        }
     }
-    for (const turnId of exportTurns) {
-        const seq = inputs.get(turnId);
-        if (Number.isSafeInteger(seq))
-            management.add(seq);
-    }
-    return management;
+    return { management, exportTurns, publishedInputTurns };
+}
+export function importManagementInputs(session, evidence = eventsOf(session)) {
+    return managementSelection(session, evidence).management;
 }
 export function isStoryEvent(event, canonicalAssistantSeqs = null, management = new Set()) {
     if (!event)
@@ -85,6 +89,71 @@ export function isCompletedTurnEnd(event) {
     // assistant message or serve as an archive boundary.
     return event?.type === 'turn/end' && event.data?.reason?.kind === 'completed';
 }
+export function isPublishedPlayer(event) {
+    return event.type === 'user/message' && event.data?.source?.kind === 'user' && event.data.source.authorPublication !== undefined;
+}
+/** The selected log owns the original floor, including inherited reads. A
+ * new attempt can claim it again. A failed dispatch can identify a chat input
+ * but never supersedes the accepted turn or becomes story evidence. */
+function createPublishedStoryTurns(eventAt, observeSplice) {
+    const candidates = new Map(), accepted = new Map();
+    const attempted = new Set(), failed = new Map();
+    return {
+        candidates,
+        observe(event) {
+            if (event.type !== 'turn/start') {
+                if (event.type !== 'assistant/attempt' && event.type !== 'assistant/message')
+                    return;
+                // Native settles an interrupted stream with partial output as an
+                // assistant/message instead of an assistant/attempt.
+                const turn = event.data?.turn;
+                if (typeof turn === 'number' && candidates.has(turn))
+                    attempted.add(turn);
+                return;
+            }
+            const link = event.data?.nativeInputLink, turn = event.data?.turn;
+            if (typeof turn !== 'number' || link?.mode !== 'claim')
+                return;
+            let seqs;
+            let last, users;
+            for (const ref of link.refs) {
+                const splice = eventAt(ref.insertSeq), marker = splice?.data?.publishedInput;
+                if (splice?.type !== 'agent/inbox/spliced')
+                    continue;
+                // Native already bound the inserted batch to these floor identities.
+                // Resolve the marker once, without hashing or copying either message body.
+                if (last !== splice) {
+                    observeSplice?.(splice);
+                    users = marker && new Map(marker.users.map(user => [user.messageId, user]));
+                    last = splice;
+                }
+                const original = users?.get(ref.messageId);
+                if (!original || original.messageSha256 !== ref.messageSha256)
+                    continue;
+                const floor = eventAt(original.userSeq);
+                if (floor && isPublishedPlayer(floor) && floor.data?.id === ref.messageId)
+                    (seqs ??= []).push(floor.seq);
+            }
+            if (seqs)
+                candidates.set(turn, seqs);
+        },
+        turn(seq) { return accepted.get(seq) ?? failed.get(seq) ?? null; },
+        settle(turn, isStory, ended, dirty) {
+            for (const seq of candidates.get(turn) ?? []) {
+                // A management call can hide an already proved floor without
+                // changing its turn. Published floors live outside byTurn.
+                dirty?.add(seq);
+                const prior = accepted.get(seq);
+                if (isStory && prior === undefined)
+                    accepted.set(seq, turn);
+                else if (!isStory && prior === turn)
+                    accepted.delete(seq);
+                if (!isStory && ended && attempted.has(turn) && (failed.get(seq) ?? -1) < turn)
+                    failed.set(seq, turn);
+            }
+        },
+    };
+}
 /**
  * A roleplay-tasks after-story phase is emitted only after the core has chosen
  * and appended its visible story response.  It is therefore a narrow durable
@@ -93,17 +162,19 @@ export function isCompletedTurnEnd(event) {
  * state: malformed, hidden, interrupted, cross-turn, or off-surface markers
  * are ignored.
  */
-function afterStoryProofs(session, visible = new Set(surfaceSeqsOf(session)), evidence = eventsOf(session)) {
+function afterStoryProofs(session, evidence, visibleFor) {
     const log = eventsOf(session), committed = new Set(), turns = new Set();
     for (const marker of evidence) {
         const source = marker?.type === 'user/message' ? marker.data?.source : null;
         if (source?.kind !== 'roleplay-tasks' || source?.form !== 'phase' || source?.stage !== 'after-story')
             continue;
         const seq = Number(source.storySeq), turn = Number(source.turn);
+        const visible = visibleFor(turn);
+        if (!visible?.has(marker.seq) || !visible.has(seq) || marker.seq <= seq)
+            continue;
         const original = Number.isSafeInteger(seq) ? log[seq] : null;
         const story = original ? projectStoryEvent(session, original) : null;
-        if (!visible.has(Number(marker.seq)) || !visible.has(seq) || Number(marker.seq) <= seq ||
-            !story || story.type !== 'assistant/message' || Number(story.seq) !== seq ||
+        if (!story || story.type !== 'assistant/message' || Number(story.seq) !== seq ||
             story.data?.interrupted === true || !textOf(contentOfEvent(story)).trim() ||
             !Number.isFinite(turn) || Number(story.data?.turn) !== turn)
             continue;
@@ -113,29 +184,33 @@ function afterStoryProofs(session, visible = new Set(surfaceSeqsOf(session)), ev
     return { committed, turns };
 }
 export function canonicalAssistantSeqsOf(session, seqs = surfaceSeqsOf(session), evidence = eventsOf(session)) {
+    return assistantSelection(session, seqs, evidence).canonical;
+}
+function assistantSelection(session, seqs, evidence) {
     const visible = new Set(seqs);
     const internal = new Set();
+    const completed = new Set(), failed = new Set();
     let inTask = false;
     for (const event of evidence) {
         if (event?.type === 'turn/start' || event?.type === 'turn/end')
             inTask = false;
+        if (event?.type === 'turn/end') {
+            const turns = isCompletedTurnEnd(event) ? completed : failed;
+            turns.add(Number(event.data?.turn));
+        }
         if (event?.type === 'user/message' && event.data?.source?.kind === 'roleplay-tasks' && event.data?.source?.form === 'phase')
             inTask = event.data.source.stage !== 'story';
         if (inTask && event?.type === 'assistant/message')
             internal.add(event.seq);
     }
-    const completedTurns = new Set(evidence
-        .filter(isCompletedTurnEnd)
-        .map((event) => Number(event.data?.turn)));
-    const afterStory = afterStoryProofs(session, visible, evidence);
+    const afterStory = afterStoryProofs(session, evidence, () => visible);
     const lastByTurn = new Map();
     for (const original of evidence) {
+        if (original.type !== 'assistant/message' || !visible.has(original.seq) ||
+            internal.has(original.seq) || original.data?.interrupted === true)
+            continue;
         const event = projectStoryEvent(session, original);
-        if (event?.type !== 'assistant/message' ||
-            !visible.has(Number(event.seq)) ||
-            internal.has(event.seq) ||
-            event.data?.interrupted === true ||
-            !textOf(contentOfEvent(event)).trim())
+        if (!textOf(contentOfEvent(event)).trim())
             continue;
         const turn = Number(event.data?.turn);
         if (afterStory.committed.has(Number(event.seq)))
@@ -145,18 +220,25 @@ export function canonicalAssistantSeqsOf(session, seqs = surfaceSeqsOf(session),
         // a second canonical response merely because the enclosing turn completed.
         else if (afterStory.turns.has(turn))
             continue;
-        else if (Number.isFinite(turn) && completedTurns.has(turn))
+        else if (Number.isFinite(turn) && completed.has(turn))
             lastByTurn.set(turn, Number(event.seq));
     }
-    return new Set(lastByTurn.values());
+    return { canonical: new Set(lastByTurn.values()), completed, failed, proved: afterStory.turns, visible };
 }
-/** Restore only archived plot on the selected surface, never edited/deleted alternatives. */
+function settlePublishedSelection(published, { completed, failed, proved }, { exportTurns, publishedInputTurns }) {
+    for (const turn of published.candidates.keys())
+        published.settle(turn, completed.has(turn) || proved.has(turn), failed.has(turn));
+    return (seq) => {
+        const turn = published.turn(seq);
+        return turn !== null && (exportTurns.has(turn) || publishedInputTurns.has(turn)) ? undefined : turn;
+    };
+}
 const selectedStoryCache = new WeakMap();
 const selectedChatCache = new WeakMap();
 const ownedStoryRows = new WeakSet();
 const storySourceKeys = new WeakMap();
 const immutableStoryValues = new WeakSet();
-const storyDataTypes = new Set(['turn/start', 'turn/end', 'user/message', 'assistant/message', 'tool/call', 'compaction/end', 'compaction/summary']);
+const storyDataTypes = new Set(['turn/start', 'turn/end', 'user/message', 'assistant/message', 'tool/call', 'tool/ptc-dispatch', 'compaction/end', 'compaction/summary']);
 function immutableStoryValue(value) {
     if (value === null || typeof value !== 'object')
         return true;
@@ -169,42 +251,62 @@ function immutableStoryValue(value) {
 }
 function expandSelectedHistorySeqs(surface, eventAt, ended, summaries) {
     const expanded = [], visited = new Set();
-    function expand(seq, depth = 0) {
-        if (typeof seq !== 'number' || durableSeq(seq) === null || visited.has(seq) || depth > 256)
-            return;
-        visited.add(seq);
-        const event = eventAt(seq);
-        if (!event || Number(event.seq) !== seq)
-            return;
-        if (!isCompactedStoryEvent(event)) {
-            expanded.push(seq);
-            return;
+    // A hard window can contain its predecessor. Walk the selected receipts
+    // in order without a recursion limit that loses the oldest playable turns.
+    const pending = [];
+    for (const head of surface) {
+        pending.push(head);
+        while (pending.length) {
+            const seq = pending.pop();
+            if (typeof seq !== 'number' || durableSeq(seq) === null || visited.has(seq))
+                continue;
+            visited.add(seq);
+            const event = eventAt(seq);
+            if (!event || event.seq !== seq)
+                continue;
+            if (!isCompactedStoryEvent(event)) {
+                expanded.push(seq);
+                continue;
+            }
+            let sources = event.sourceEventSeqs;
+            if (event.data?.source?.kind !== 'roleplay-context-window') {
+                const id = String(event.data?.source?.compactionId ?? ''), summary = summaries.get(id);
+                if (!id || !ended.has(id) || !summary || summary.seq >= seq)
+                    continue;
+                sources = summary.data?.shadowedSeqs;
+                if (!Array.isArray(sources) || sources.some(source => durableSeq(source) === null || source >= seq))
+                    continue;
+            }
+            if (Array.isArray(sources))
+                for (let i = sources.length - 1; i >= 0; i--)
+                    pending.push(sources[i]);
         }
-        if (event.data?.source?.kind === 'roleplay-context-window') {
-            for (const source of Array.isArray(event.sourceEventSeqs) ? event.sourceEventSeqs : [])
-                expand(source, depth + 1);
-            return;
-        }
-        const id = String(event.data?.source?.compactionId ?? ''), summary = summaries.get(id);
-        if (!id || !ended.has(id) || !summary || summary.seq >= seq)
-            return;
-        const archived = summary.data?.shadowedSeqs;
-        if (!Array.isArray(archived) || archived.some(source => durableSeq(source) === null || source >= seq))
-            return;
-        for (const source of archived)
-            expand(source, depth + 1);
     }
-    for (const seq of surface)
-        expand(seq);
     return expanded;
 }
-function expandedHistorySeqs(session, evidence = eventsOf(session)) {
-    const log = eventsOf(session), surface = surfaceSeqsOf(session);
-    const ended = new Set(evidence.filter((event) => event?.type === 'compaction/end' && !event.data?.error)
-        .map((event) => String(event.data?.compactionId ?? '')));
-    const summaries = new Map(evidence.filter((event) => event?.type === 'compaction/summary')
-        .map((event) => [String(event.data?.compactionId ?? ''), event]));
+function selectedSequences(log, surface, evidence = log) {
+    const ended = new Set(), summaries = new Map();
+    for (const event of evidence) {
+        if (event?.type === 'compaction/end' && !event.data?.error)
+            ended.add(String(event.data?.compactionId ?? ''));
+        if (event?.type === 'compaction/summary')
+            summaries.set(String(event.data?.compactionId ?? ''), event);
+    }
     return expandSelectedHistorySeqs(surface, seq => log[seq], ended, summaries);
+}
+function expandedHistorySeqs(session, evidence = eventsOf(session)) {
+    return selectedSequences(eventsOf(session), surfaceSeqsOf(session), evidence);
+}
+/** Archive selection belongs to one observation. Reuse the mounted
+ * selection, or expand a detached surface once for all opening outputs. */
+export function createSelectedHistoryReader(events, surface, archivedMessage) {
+    let expanded;
+    return (seq) => {
+        const index = surface.indexOf(seq);
+        if (index !== -1)
+            return surface.indexOf(seq, index + 1) === -1;
+        return archivedMessage?.(seq) ?? (expanded ??= selectedSequences(events, surface)).includes(seq);
+    };
 }
 const chatSize = (tree) => tree?.size ?? 0;
 function chatNode(item, left, right, priority) {
@@ -267,15 +369,16 @@ function chatSplice(tree, index, count, items) {
  * Token cuts retain a root pointer, and row updates copy only tree paths. */
 export function createSelectedCanonicalChatCursor(options) {
     const owner = options.read().owner;
-    let cut = options.read(), root, disposed = false, currentTurn = null, internal = false, authoring = false;
+    let cut = options.read(), root, disposed = false, currentTurn = null, internal = false;
     const surface = options.surface, eventAt = (seq) => seq >= 0 && seq < surface.length ? cut.at(seq) : undefined;
-    const adaptation = createAdaptationActivityCursor(), importSelection = createImportedStorySelectionIndex(eventAt);
+    const published = createPublishedStoryTurns(eventAt);
+    const adaptation = createManagementActivityCursor(), importSelection = createImportedStorySelectionIndex(eventAt);
     const makeSegment = () => ({ events: [], cursor: createImportedStorySelectionCursor(importSelection.visible, importSelection.selected), processed: -1 });
-    let segment = makeSegment(), expanded = [];
-    const segments = new Map(), resumed = new Set(), turnAt = new Map(), originalTurns = new Map(), inputs = new Map(), inputTurns = new Map(), bannedUsers = new Set(), exports = new Set(), nativeTurnEnds = new Map(), provedTurns = new Set(), taskInternal = new Set(), starts = new Set(), closes = new Set(), endedCompactions = new Set(), summaries = new Map(), markers = new Map(), byTurn = new Map(), selected = new Set(), order = new Map(), indices = new Map(), entries = new Map(), canonical = new Map();
+    let segment = makeSegment(), expanded = [], lastArchive = -1;
+    const segments = new Map(), resumed = new Set(), turnAt = new Map(), originalTurns = new Map(), inputs = new Map(), inputTurns = new Map(), bannedUsers = new Set(), exports = new Set(), publishedInputTurns = new Set(), nativeTurnEnds = new Map(), provedTurns = new Set(), taskInternal = new Set(), starts = new Set(), closes = new Set(), endedCompactions = new Set(), summaries = new Map(), markers = new Map(), byTurn = new Map(), selected = new Set(), order = new Map(), indices = new Map(), entries = new Map(), canonical = new Map();
     const roots = [undefined], versions = [0], changes = [];
     function turnOf(event, seen = new Set()) {
-        if (!event || seen.has(event.seq))
+        if (!event || seen.has(event.seq) || isPublishedPlayer(event))
             return null;
         const cached = originalTurns.get(event.seq);
         if (cached !== undefined)
@@ -293,10 +396,10 @@ export function createSelectedCanonicalChatCursor(options) {
         const event = eventAt(seq);
         if (!event || event.type !== 'user/message' && event.type !== 'assistant/message')
             return;
-        const message = surface.deriveEventMessage(cut.at(seq)), prior = entries.get(seq);
-        if (prior?.message === message)
+        const message = surface.deriveEventMessage(cut.at(seq)), prior = entries.get(seq), turn = isPublishedPlayer(event) ? published.turn(seq) : turnOf(event);
+        if (prior?.message === message && prior.item.row.turn === turn)
             return prior.item;
-        const projected = projectStoryEvent({ deriveEventMessage: () => message }, event), turn = turnOf(projected), row = Object.freeze({ id: `${options.sessionId}:${seq}`, seq, turn, role: event.type === 'user/message' ? 'user' : 'assistant',
+        const projected = projectStoryEvent({ deriveEventMessage: () => message }, event), row = Object.freeze({ id: `${options.sessionId}:${seq}`, seq, turn, role: event.type === 'user/message' ? 'user' : 'assistant',
             messageId: projected.data?.message?.id ?? projected.data?.id ?? null, text: textOf(contentOfEvent(projected)), time: event.time ?? null });
         ownedStoryRows.add(row);
         const item = { row, message };
@@ -311,6 +414,10 @@ export function createSelectedCanonicalChatCursor(options) {
     function management(seq) {
         const event = eventAt(seq);
         if (event.type === 'user/message') {
+            if (isPublishedPlayer(event)) {
+                const turn = published.turn(seq);
+                return turn !== null && (exports.has(turn) || adaptation.turns.has(turn) || publishedInputTurns.has(turn));
+            }
             const inputTurn = inputTurns.get(seq);
             return bannedUsers.has(seq) || inputTurn !== undefined
                 && (exports.has(inputTurn) || adaptation.turns.has(inputTurn)) && inputs.get(inputTurn) === seq;
@@ -321,8 +428,14 @@ export function createSelectedCanonicalChatCursor(options) {
         if (!selected.has(seq))
             return;
         const event = eventAt(seq), item = itemAt(seq);
-        if (!event || !item || item.row.turn === null || !item.row.text.trim() || management(seq))
+        if (!event || !item || !item.row.text.trim() || management(seq))
             return;
+        if (item.row.turn === null) {
+            // A Helper may publish a complete user floor before starting a turn.
+            // The Native surface already has this message; triggering does not append it again.
+            return options.includeOpenUsers !== false && event.type === 'user/message' && event.data?.source?.kind === 'user'
+                && event.data.source.authorPublication?.messageData !== undefined ? item : undefined;
+        }
         if (event.type === 'user/message')
             return event.data?.source?.kind === 'user'
                 && (options.includeOpenUsers !== false || isCompletedTurnEnd(nativeTurnEnds.get(item.row.turn)) || provedTurns.has(item.row.turn)) ? item : undefined;
@@ -383,6 +496,7 @@ export function createSelectedCanonicalChatCursor(options) {
             provedTurns.add(turn);
         else
             provedTurns.delete(turn);
+        published.settle(turn, proofs.size > 0 || isCompletedTurnEnd(nativeTurnEnds.get(turn)), nativeTurnEnds.has(turn), dirty);
         let last;
         for (const seq of byTurn.get(turn) ?? []) {
             dirty.add(seq);
@@ -426,15 +540,42 @@ export function createSelectedCanonicalChatCursor(options) {
         for (const [index, item] of target.entries())
             indices.set(item.row.seq, index);
     }
+    function replaceContextNode(row, removed, dirtyTurns) {
+        if (removed.length !== 1 || !isContextOnlyMessage(row))
+            return false;
+        const prior = removed[0], previous = eventAt(prior);
+        // Only later nodes are known to have no second path through an archive.
+        // Receipt ancestry and management changes have already been processed.
+        if (prior <= lastArchive || !isContextOnlyMessage(previous))
+            return false;
+        const index = order.get(prior);
+        expanded[index] = row.seq;
+        order.delete(prior);
+        order.set(row.seq, index);
+        selected.delete(prior);
+        selected.add(row.seq);
+        const source = previous.data?.source;
+        if (source?.kind === 'roleplay-tasks' && source.form === 'phase' && source.stage === 'after-story')
+            dirtyTurns.add(Number(source.turn));
+        return true;
+    }
     function advance(event, transition) {
         const row = event, type = row.type, dirtyTurns = new Set(), dirty = new Set();
+        const dirtyEntry = (value) => {
+            if (value && isPublishedPlayer(value))
+                dirty.add(value.seq);
+            else
+                dirtyTurns.add(turnOf(value));
+        };
         if (type === 'turn/start') {
             currentTurn = Number(row.data?.turn);
             internal = false;
             segment = makeSegment();
         }
-        if (type !== 'assistant/chunk')
+        if (type !== 'assistant/chunk') {
             turnAt.set(row.seq, currentTurn);
+            published.observe(row);
+        }
         const callId = row.data?.callId ?? row.data?.id, name = row.data?.name ?? '';
         if (type === 'tool/call' && typeof callId === 'string') {
             if (['rp_source_begin', 'rp_source_library'].includes(name))
@@ -448,7 +589,7 @@ export function createSelectedCanonicalChatCursor(options) {
             segments.set(row.seq, segment);
             for (const turn of adaptation.advance(row))
                 dirtyTurns.add(turn);
-            if (type === 'user/message' && row.data?.source?.kind === 'user' && currentTurn !== null) {
+            if (type === 'user/message' && row.data?.source?.kind === 'user' && !isPublishedPlayer(row) && currentTurn !== null) {
                 const previous = inputs.get(currentTurn);
                 if (previous !== undefined)
                     dirty.add(previous);
@@ -456,30 +597,25 @@ export function createSelectedCanonicalChatCursor(options) {
                 inputs.set(currentTurn, row.seq);
                 dirtyTurns.add(currentTurn);
             }
-            if (type === 'tool/call' && name === 'rp_card_import_begin') {
-                const input = inputs.get(Number(row.data?.turn));
-                if (input !== undefined) {
-                    bannedUsers.add(input);
-                    dirty.add(input);
+            if (adaptation.excluded) {
+                const id = row.data?.turn ?? currentTurn;
+                if (typeof id === 'number') {
+                    if (adaptation.excluded === 'input') {
+                        const input = inputs.get(id);
+                        if (input !== undefined) {
+                            bannedUsers.add(input);
+                            dirty.add(input);
+                        }
+                        else if (!publishedInputTurns.has(id)) {
+                            publishedInputTurns.add(id);
+                            dirtyTurns.add(id);
+                        }
+                    }
+                    else if (!exports.has(id)) {
+                        exports.add(id);
+                        dirtyTurns.add(id);
+                    }
                 }
-            }
-            if (type === 'tool/call' && name === 'rp_card_draft_check')
-                authoring = true;
-            if (type === 'tool/call' && ['rp_card_import_begin', 'rp_commit_card'].includes(name))
-                authoring = false;
-            if (type === 'user/message' && row.data?.source?.kind === 'roleplay-tasks' && row.data.source.stage === 'after-story')
-                authoring = false;
-            let exported;
-            if (authoring && type === 'tool/call' && name === 'ask_user_question')
-                exported = Number(row.data?.turn ?? currentTurn);
-            if (type === 'tool/call' && /^(?:rp_card_export_(begin|chunk|finalize)|rp_novel_export|rp_diagnose|rp_preset|rp_card_draft_check)$/.test(name))
-                exported = Number(row.data?.turn ?? currentTurn);
-            if (type === 'user/message' && row.data?.source?.kind === 'roleplay-tasks'
-                && ['card-export', 'novel-export'].includes(row.data.source.jobKind ?? ''))
-                exported = currentTurn;
-            if (exported !== undefined && !exports.has(exported)) {
-                exports.add(exported);
-                dirtyTurns.add(exported);
             }
             if (type === 'turn/end') {
                 nativeTurnEnds.set(Number(row.data?.turn), row);
@@ -498,7 +634,7 @@ export function createSelectedCanonicalChatCursor(options) {
             if (type === 'assistant/message' && internal)
                 taskInternal.add(row.seq);
         }
-        if (type === 'user/message' || type === 'assistant/message') {
+        if ((type === 'user/message' || type === 'assistant/message') && !isPublishedPlayer(row)) {
             const turn = turnOf(row), bucket = byTurn.get(turn) ?? new Set();
             bucket.add(row.seq);
             byTurn.set(turn, bucket);
@@ -539,8 +675,11 @@ export function createSelectedCanonicalChatCursor(options) {
         // inside an archive, so a new head cannot shift or rebuild every chat row.
         const systemOnlyReplacement = transition?.kind === 'replace' && type === 'system/message'
             && transition.removed.every(seq => eventAt(seq)?.type === 'system/message');
-        let positional = transition?.kind === 'replace' && !systemOnlyReplacement
-            || transition?.kind === 'append' && isCompactedStoryEvent(row);
+        const archive = isCompactedStoryEvent(row);
+        if (archive)
+            lastArchive = row.seq;
+        let positional = transition?.kind === 'replace' && !systemOnlyReplacement && !replaceContextNode(row, removed, dirtyTurns)
+            || transition?.kind === 'append' && archive;
         if (type === 'compaction/summary') {
             summaries.set(String(row.data?.compactionId ?? ''), row);
             positional = true;
@@ -554,14 +693,14 @@ export function createSelectedCanonicalChatCursor(options) {
                 .filter(seq => eventAt(seq)?.type !== 'system/message');
             if (next.length !== expanded.length || next.some((seq, index) => seq !== expanded[index])) {
                 for (const seq of expanded)
-                    dirtyTurns.add(turnOf(eventAt(seq)));
+                    dirtyEntry(eventAt(seq));
                 expanded = next;
                 selected.clear();
                 order.clear();
                 for (const [index, seq] of expanded.entries()) {
                     selected.add(seq);
                     order.set(seq, index);
-                    dirtyTurns.add(turnOf(eventAt(seq)));
+                    dirtyEntry(eventAt(seq));
                 }
             }
             else
@@ -571,12 +710,12 @@ export function createSelectedCanonicalChatCursor(options) {
             selected.add(row.seq);
             order.set(row.seq, expanded.length);
             expanded.push(row.seq);
-            dirtyTurns.add(turnOf(row));
+            dirtyEntry(row);
         }
         if (transition?.kind === 'project')
             for (const seq of transition.changedSeqs) {
                 entries.delete(seq);
-                dirtyTurns.add(turnOf(eventAt(seq)));
+                dirtyEntry(eventAt(seq));
             }
         for (const turn of dirtyTurns) {
             if (turn !== null) {
@@ -633,7 +772,15 @@ export function createSelectedCanonicalChatCursor(options) {
             }
             return [...latest.values()];
         },
+        // A non-chat append retains the exact immutable root. A splice, edit or
+        // reordering replaces it even when the number of messages stays the same.
+        sameSelection(from, through) {
+            return roots[from] === roots[through];
+        },
         /** Current selected DATA after atCut; retained cut views keep their own root. */
+        // Selection precedes chat filtering. A management message can be
+        // physically archived without ever being a canonical story row.
+        currentMessageSelected(seq) { return selected.has(seq); },
         currentPosition(seq) { return indices.get(seq); },
         currentEntries(seqs) {
             const positions = [];
@@ -648,8 +795,7 @@ export function createSelectedCanonicalChatCursor(options) {
     };
 }
 function selectedCanonicalHistory(session, includeOpenUsers) {
-    const log = eventsOf(session);
-    const surface = surfaceSeqsOf(session), surfaceKey = surface.join(',');
+    const log = eventsOf(session), surface = surfaceSeqsOf(session), surfaceKey = surface.join(',');
     const generation = messageViewGeneration(session);
     // Native snapshots are immutable and replaced on every append. Cache only
     // that contract, never mutable legacy/mock logs; selection is a separate key.
@@ -657,80 +803,150 @@ function selectedCanonicalHistory(session, includeOpenUsers) {
     const cached = cache.get(session);
     if (generation !== null && cached?.generation === generation && cached.log === log &&
         cached.id === session.id && cached.surfaceKey === surfaceKey)
-        return cached.rows;
-    // Token chunks contribute only immutable type/seq, not their payload. Story
-    // evidence payloads must also be deeply immutable, including legacy callers.
+        return cached.history;
+    // Only the attempt's turn and the splice's published references affect
+    // selection. Neither the raw stream nor the inbox copy owns story text.
     let cacheable = generation !== null && Object.isFrozen(log);
     const evidence = [];
     const turnBySeq = new Map();
-    const researchClosures = new Set(), researchStarts = new Set();
+    const published = createPublishedStoryTurns(seq => log[seq], event => {
+        const marker = event.data?.publishedInput;
+        if (cacheable && (!Object.isFrozen(event.data) || !Object.isFrozen(marker) || !immutableStoryValue(marker?.users)))
+            cacheable = false;
+    });
+    const researchCalls = new Set();
     let turn = null;
     // Scan token-heavy history once; keep full seq addressing for replacement
     // provenance while subsequent evidence passes visit only relevant events.
     for (const event of log) {
         const type = event?.type;
-        const nativeCallId = event?.data?.callId ?? event?.data?.id;
-        if (type === 'tool/call' && ['rp_source_begin', 'rp_source_library'].includes(event.data?.name ?? '') && typeof nativeCallId === 'string')
-            researchStarts.add(nativeCallId);
-        if (type === 'tool/call' && ['rp_source_close', 'rp_commit_card', 'rp_card_import_begin'].includes(event.data?.name ?? '') && typeof nativeCallId === 'string')
-            researchClosures.add(nativeCallId);
-        const callId = event?.data?.message?.source?.callId;
-        const relevant = storyDataTypes.has(type) || (type === 'tool/result' && !!callId && (researchStarts.has(callId) || researchClosures.has(callId)));
+        if (cacheable && !Object.isFrozen(event))
+            cacheable = false;
+        if (type === 'assistant/chunk')
+            continue;
+        if (type === 'tool/call') {
+            const id = event.data?.callId ?? event.data?.id;
+            if (typeof id === 'string' && ['rp_source_begin', 'rp_source_library', 'rp_source_close',
+                'rp_commit_card', 'rp_card_import_begin'].includes(event.data?.name ?? ''))
+                researchCalls.add(id);
+        }
+        const callId = type === 'tool/result' ? event.data?.message?.source?.callId : undefined;
+        const relevant = storyDataTypes.has(type) || (!!callId && researchCalls.has(callId));
         if (relevant)
             evidence.push(event);
-        if (cacheable && (!Object.isFrozen(event) || (relevant && !immutableStoryValue(event))))
+        if (cacheable && relevant && !immutableStoryValue(event))
             cacheable = false;
+        if (cacheable && type === 'assistant/attempt' && !Object.isFrozen(event.data))
+            cacheable = false;
+        published.observe(event);
         if (type === 'turn/start')
             turn = Number(event.data?.turn);
-        if (event)
+        if (event && turn !== null && !Number.isSafeInteger(event.data?.turn))
             turnBySeq.set(event.seq, turn);
         if (type === 'turn/end')
             turn = null;
     }
-    const management = importManagementInputs(session, evidence);
-    const expanded = expandedHistorySeqs(session, evidence);
-    const canonical = canonicalAssistantSeqsOf(session, expanded, evidence);
-    const completed = new Set(evidence.filter(isCompletedTurnEnd).map((event) => Number(event.data?.turn)));
-    const afterStory = afterStoryProofs(session, new Set(expanded), evidence);
-    const originalTurn = (event, seen = new Set()) => {
-        if (!event || seen.has(event.seq))
+    const activity = managementSelection(session, evidence);
+    const expanded = selectedSequences(log, surface, evidence);
+    const assistants = assistantSelection(session, expanded, evidence);
+    const publishedTurn = settlePublishedSelection(published, assistants, activity);
+    const { canonical, completed, failed, proved } = assistants;
+    const originalTurn = (event, seen) => {
+        if (!event || isPublishedPlayer(event))
             return null;
-        seen.add(event.seq);
         const direct = Number.isSafeInteger(event.data?.turn) ? Number(event.data?.turn) : turnBySeq.get(event.seq);
-        if (direct !== null && direct !== undefined)
+        if (direct !== undefined)
             return direct;
-        if (typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace')
-            return originalTurn(log[event.surfaceOp.startSeq], seen);
+        if (typeof event.surfaceOp === 'object' && event.surfaceOp.op === 'replace') {
+            if (seen?.has(event.seq))
+                return null;
+            return originalTurn(log[event.surfaceOp.startSeq], (seen ?? new Set()).add(event.seq));
+        }
         return null;
     };
-    const rows = expanded.map((seq) => {
+    const rows = [], retrievalInputs = [];
+    let visible;
+    for (const seq of expanded) {
         const event = log[seq];
-        return event ? projectStoryEvent(session, event) : undefined;
-    }).filter((event) => {
-        if (!isStoryEvent(event, canonical, management))
-            return false;
-        const turn = originalTurn(event);
-        return turn !== null && (completed.has(turn) || afterStory.turns.has(turn)
-            || includeOpenUsers && event.type === 'user/message');
-    }).map((event) => ({
-        id: `${session.id}:${event.seq}`,
-        seq: event.seq,
-        turn: originalTurn(event),
-        role: event.type === 'user/message' ? 'user' : 'assistant',
-        messageId: event.data?.message?.id ?? event.data?.id ?? null,
-        text: textOf(contentOfEvent(event)),
-        time: event.time ?? null,
-    }));
-    const snapshot = Object.freeze(rows.map(row => {
-        const owned = Object.freeze(row);
-        ownedStoryRows.add(owned);
-        return owned;
-    }));
+        if (activity.management.has(seq))
+            continue;
+        const user = event.type === 'user/message' && event.data?.source?.kind === 'user';
+        if (!user && !canonical.has(seq))
+            continue;
+        const turn = isPublishedPlayer(event) ? publishedTurn(seq) : originalTurn(event);
+        if (turn === undefined)
+            continue;
+        const accepted = turn === null
+            ? includeOpenUsers && user && event.data?.source?.authorPublication?.messageData !== undefined
+            : completed.has(turn) || proved.has(turn) || (includeOpenUsers && user);
+        const text = textOf(contentOfEvent(projectStoryEvent(session, event)));
+        const story = accepted && text.trim().length > 0;
+        // Retrieval also accepts visible player inputs from ended failures and
+        // non-story content blocks such as input_text. Never expand a failed
+        // input from an archive or include it in the evidence for notes.
+        if (!story && (includeOpenUsers || !user || turn === null || (!failed.has(turn) && !completed.has(turn))
+            || !(visible ??= new Set(surface)).has(seq)))
+            continue;
+        const row = Object.freeze({
+            id: `${session.id}:${seq}`, seq, turn, role: user ? 'user' : 'assistant',
+            messageId: event.data?.message?.id ?? event.data?.id ?? null, text, time: event.time ?? null,
+        });
+        if (story) {
+            ownedStoryRows.add(row);
+            rows.push(row);
+        }
+        else {
+            // Only expansion knows where an archived row or a later replacement
+            // belongs. Keep this position separate from the evidence for notes.
+            retrievalInputs.push(Object.freeze({ precedingStories: rows.length, row }));
+        }
+    }
+    const history = Object.freeze({ rows: Object.freeze(rows), retrievalInputs: Object.freeze(retrievalInputs) });
     if (cacheable && generation !== null)
         cache.set(session, {
-            log, id: session.id, surfaceKey, generation, rows: snapshot,
+            log, id: session.id, surfaceKey, generation, history,
         });
-    return snapshot;
+    return history;
+}
+/** The compactor's live window keeps its ordinary-input policy. A published
+ * floor is plot only if the same selected history accepts its original seq. */
+export function captureCompactionStorySelection(session, log, surface) {
+    const evidence = log.filter(event => event.type !== 'assistant/chunk');
+    const activity = managementSelection(session, evidence), assistants = assistantSelection(session, surface, evidence);
+    function resolvePublished() {
+        const published = createPublishedStoryTurns(seq => log[seq]);
+        // Only successful assignments matter here. The live floor's text has
+        // already been projected and checked by the compactor.
+        for (const event of evidence)
+            if (event.type === 'turn/start')
+                published.observe(event);
+        const needsProof = (turn) => !assistants.completed.has(turn) && !assistants.proved.has(turn)
+            && published.candidates.get(turn)?.some(seq => assistants.visible.has(seq));
+        function unresolvedLiveFloor() {
+            for (const turn of published.candidates.keys())
+                if (needsProof(turn))
+                    return true;
+            return false;
+        }
+        if (unresolvedLiveFloor() && surface.some(seq => isCompactedStoryEvent(log[seq]))) {
+            // An older window may contain the proof but leave its floor live.
+            // Expand only for an actual marker that can change a live assignment.
+            let selected;
+            const archived = afterStoryProofs(session, evidence, turn => {
+                if (!needsProof(turn))
+                    return;
+                return selected ??= new Set(selectedSequences(log, surface, evidence));
+            });
+            for (const turn of archived.turns)
+                assistants.proved.add(turn);
+        }
+        return settlePublishedSelection(published, assistants, activity);
+    }
+    let publishedTurn;
+    return {
+        management: activity.management, canonicalAssistants: assistants.canonical, completedTurns: assistants.completed,
+        publishedStory(seq) { return (publishedTurn ??= resolvePublished())(seq) != null; },
+    };
 }
 export function selectedStoryHistory(session) {
     return selectedStoryHistorySnapshot(session).map(row => ({ ...row }));
@@ -738,6 +954,9 @@ export function selectedStoryHistory(session) {
 /** The history owner retains this immutable view until its actual log,
  * selection or projection changes. Export readers can reuse its text index. */
 export function selectedStoryHistorySnapshot(session) {
+    return selectedCanonicalHistory(session, false).rows;
+}
+export function selectedRetrievalHistory(session) {
     return selectedCanonicalHistory(session, false);
 }
 /** Full logical selected chat: canonical completed prose plus still selected
@@ -745,7 +964,7 @@ export function selectedStoryHistorySnapshot(session) {
  * events; tool commentary, management and alternative/deleted replies remain
  * governed by the same owner policy used for the original story history. */
 export function selectedCanonicalChatHistory(session) {
-    return selectedCanonicalHistory(session, true).map(row => ({ ...row }));
+    return selectedCanonicalHistory(session, true).rows.map(row => ({ ...row }));
 }
 function queryHistoryRows(session, scope) {
     if (scope === 'story' || scope === undefined)
@@ -801,11 +1020,15 @@ export function queryStoryHistory(session, { query = '', beforeSeq, limit = 12, 
     return { sessionId: session.id, totalEntries: all.length, matchedEntries: candidates.length, entries: results,
         nextBeforeSeq: candidates.length > results.length ? results[0]?.seq ?? null : null };
 }
+export class StoryHistoryEntryUnavailable extends Error {
+    code = 'STORY_HISTORY_ENTRY_UNAVAILABLE';
+    constructor() { super('历史条目不属于当前选中分支'); }
+}
 export function readStoryHistory(session, { seq, offset = 0, maxChars = 12000, scope = 'story' } = {}, storyRows) {
     const rows = scope === 'story' && storyRows ? storyRows : queryHistoryRows(session, scope);
     const entry = rows.find((entry) => entry.seq === durableSeq(seq));
     if (!entry)
-        throw new Error('历史条目不属于当前选中分支');
+        throw new StoryHistoryEntryUnavailable();
     const start = Math.max(0, Math.min(entry.text.length, Number.isSafeInteger(offset) ? Number(offset) : 0));
     const budget = Math.max(256, Math.min(60000, Number(maxChars) || 12000));
     const end = Math.min(entry.text.length, start + budget);
@@ -890,6 +1113,13 @@ export function directorNotesForBranch(value, session, entries = selectedStoryHi
         }
     }
     return notes ? { ...notes, pendingEntries: entries.length - notes.sourceKeys.length } : null;
+}
+/** Context anchors do not add history. Phase markers can establish a
+ * completed response, and an archive can change the selected sequence. */
+export function isContextOnlyMessage(event) {
+    const source = event.data?.source;
+    return event.type === 'user/message' && source?.kind !== 'user' && !isCompactedStoryEvent(event)
+        && !(source?.kind === 'roleplay-tasks' && source.form === 'phase');
 }
 export function isCompactedStoryEvent(event) {
     return event?.type === 'user/message'

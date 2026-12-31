@@ -5,9 +5,11 @@
  */
 
 import type { Branded } from '@deepseek-ai/dsh-brand'
-import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import type { MessageId, ToolCallId, ProviderRequestId, ReasoningEffortId } from './brand.js'
+import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment/types'
+import type { MessageId, ToolCallId, ProviderRequestId, ProviderTraceId, ReasoningEffortId } from './brand.js'
 import type { Message, UserMessage } from './message.js'
+
+export type { MessageId, ToolCallId, ProviderRequestId, ProviderTraceId, LlmAttemptId, ReasoningEffortId } from './brand.js'
 
 /** Numeric estimate of one complete projected request. The token-meter service
  * computes this shared DTO; Native consumes it without importing the plugin. */
@@ -37,6 +39,7 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'llm/adapters-updated'(): void
+    'llm/models-updated'(provider: string): void
   }
 }
 
@@ -44,6 +47,8 @@ export type {
   AssistantMessage,
   DeveloperMessage,
   AssistantProviderMetadata,
+  ContextFormed,
+  SystemMessage,
   Message,
   MessageSource,
   MessageSourceMap,
@@ -53,6 +58,8 @@ export type {
   ToolResultMessage,
   UserMessage,
 } from './message.js'
+export type { AssistantStreamRecord } from './assistant-stream.js'
+export type { LlmCallConfig, LlmCallConfigAdapterDefaults } from './call-config.js'
 
 /** Serializable provider or transport failure facts; policy decides whether they are retryable. */
 export interface LlmFailure {
@@ -66,6 +73,7 @@ export interface LlmFailure {
   readonly providerRetryAfterMs?: number
   /** Opaque provider-issued request identifier for diagnostics. */
   readonly requestId?: ProviderRequestId
+  readonly traceId?: ProviderTraceId
   /**
    * With code `IMAGE_OFFLOAD_REQUIRED`: how many more of the oldest retained
    * image occurrences the route needs offloaded before the same request fits
@@ -217,7 +225,7 @@ export type NativeStoryResponseMaterial=NativeStoryResponseMaterialV1|NativeStor
 export interface FinishReasonMap {
   'stop': { kind: 'stop' }
   'tool-calls': { kind: 'tool-calls' }
-  'max-tokens': { kind: 'max-tokens' }
+  'max-tokens': { kind: 'max-tokens'; maxTokens?: number }
   'aborted': { kind: 'aborted'; failure: LlmFailure }
   'error': { kind: 'error'; failure: LlmFailure }
 }
@@ -324,6 +332,10 @@ export interface LlmConfigurableProvider {
    * from outside.
    */
   declared?: boolean
+  /** Endpoint defaults and authentication exposed to the Models editor. */
+  defaultBaseURL?: string
+  baseURLEnv?: readonly string[]
+  nativeAuth?: LlmNativeAuth
   /** Configuration diagnostic for repair; unaffected models may remain serviceable. */
   error?: string
 }
@@ -491,6 +503,26 @@ export interface RequestMaterialTextCapabilityV1 {
   readonly systemAtDepth:'role-and-position'|'unsupported'
 }
 
+/** Only limitations of the selected serializer. Absence does not certify
+ * remote acceptance. Explicit caller options still go to the serializer. */
+export type RequestSamplingFieldV1='topP'|'topK'|'frequencyPenalty'|'presencePenalty'
+export interface RequestSamplingCapabilityV1 {
+  readonly schemaVersion:1
+  readonly unsupported:readonly (RequestSamplingFieldV1|'stop')[]
+  readonly ignored?:readonly RequestSamplingFieldV1[]
+  /** Effective effort must be explicitly off on this prepared route. */
+  readonly namedToolWhenOff?:true
+}
+/** Model policy is not part of the provider-neutral sampling payload. */
+export interface RequestLocalModelPolicyV1 {
+  readonly maxContext?:number
+  readonly reasoningEffort?:string
+}
+export interface RequestModelPolicyResultV1 {
+  readonly contextLimit?:number
+  readonly reasoning?:'preset'|'explicit'|'unsupported'
+}
+
 /** Exact-route model metadata resolved by its owning adapter. */
 export interface LlmResolvedModelInfo extends LlmModelInfo {
   /** Provider-owned context capacity when known. */
@@ -505,6 +537,8 @@ export interface LlmResolvedModelInfo extends LlmModelInfo {
   toolUpdate?: ToolUpdate
   /** Exact route serialization support for request-only text insertions. */
   requestMaterialText?: RequestMaterialTextCapabilityV1
+  /** Request-time serialization support. Catalog reads may omit it. */
+  requestSampling?: RequestSamplingCapabilityV1
 }
 
 /**
@@ -557,6 +591,8 @@ export type StreamChunk =
     reason: FinishReason
     /** Replay metadata for a successful response; see {@link ReplayEnvelope}. */
     replayState?: ReplayEnvelope
+    requestId?: ProviderRequestId
+    traceId?: ProviderTraceId
   }
 
 /**
@@ -676,8 +712,12 @@ export interface RequestLocalSamplingV1 extends LlmGenerationOptions {
   readonly maxTokens?:number
   readonly stop?:readonly string[]
 }
+/** Auxiliary callers can extend this map from their own purpose declarations. */
+export interface LlmRequestPurposeMap {}
+export type LlmRequestPurpose = Extract<keyof LlmRequestPurposeMap, string> | 'compaction' | 'session-title'
+
 /** A single model request, fully assembled. */
-export interface GenerateOptions<Purpose extends string = 'compaction' | 'session-title'> extends LlmGenerationOptions {
+export interface GenerateOptions<Purpose extends string = LlmRequestPurpose> extends LlmGenerationOptions {
   /** Registered provider route selecting the adapter instance. */
   provider: string
   model: string

@@ -1,17 +1,16 @@
 /** Original author provenance and current story material are separate facts.
  * Neither descriptor can recreate Core's private Native publication owner. */
+import {isDeepStrictEqual} from 'node:util'
 import {recordSha256} from './roleplay-data.js'
 import {readFrozenMvuEffectiveBookV1} from './roleplay-tavern-lore-edits.js'
 import {validateMvuEffectiveLoreSourceV1} from './roleplay-tavern-lore-edits-data.js'
-import {readStructuredImportDataV1} from './roleplay-import-record.js'
-import {compileTavernOpeningCandidates} from './tavern-card.js'
-import type {TavernOpeningCandidate,TavernOpeningContext} from './tavern-card.js'
-import type {ImportRecord} from './roleplay-import-types.js'
+import type {TavernOpeningCandidate} from './tavern-card.js'
 import {createRoleplayMvuSource,readMvuSchemaCurrentAuthorMaterial} from './roleplay-mvu-source.js'
 import {freezeSchemaJournalData,createRoleplayMvuSchemaJournal,isAuthorHostJournalReadyV5}
   from './roleplay-mvu-schema-journal.js'
 import {validateMvuSchemaOpeningPreparation,openingInitializationCut} from './roleplay-mvu-schema-opening-types.js'
-import {cloneSchemaEnvelopeV4,captureSchemaMaterialV4} from './tavern-mvu-schema-data.js'
+import {captureSchemaMaterialV4,schemaRecordSha256} from './tavern-mvu-schema-data.js'
+import {freezeImmutableSchemaDescriptorDataV4} from './roleplay-mvu-schema-descriptor-data.js'
 import {combinedCompilationInputForProgram} from './tavern-author-combined-data.mjs'
 import {buildSchemaScopeReadFrame,schemaScopeSource,schemaScopeVisibleMessages}
   from './roleplay-mvu-schema-scope-facts.js'
@@ -76,13 +75,27 @@ const codeOf=(error:unknown)=>error instanceof Error&&/^[A-Z][A-Z0-9_]{0,95}$/.t
   ?error.message:'SCHEMA_SOURCE_INVALID'
 const hash=(input:unknown)=>typeof input==='string'&&/^[a-f0-9]{64}$/.test(input)
 function exact(input:object,keys:readonly string[]) {
-  if(!same(Object.keys(input).sort(),[...keys].sort()))fail('SCHEMA_CURRENT_MATERIAL_INVALID')
+  const actual=Object.keys(input)
+  if(actual.length!==keys.length||keys.some(key=>!actual.includes(key)))fail('SCHEMA_CURRENT_MATERIAL_INVALID')
+}
+// Frames with different settings can share the card and individual rows.
+// Only the DATA owner's deeply frozen material reaches this digest map.
+// Match each current reference and membership independently of the bytes.
+const materialDigests=new WeakMap<object,string>()
+function frozenSourceSha256(value:unknown):string {
+  if(!value||typeof value!=='object')return recordSha256(value)
+  const previous=materialDigests.get(value)
+  if(previous)return previous
+  const digest=recordSha256(value)
+  materialDigests.set(value,digest)
+  return digest
 }
 /** Bounded data validation only. A matching checksum does not establish the
  * original program, a current Source observation or publication permission. */
 export function validateSchemaStorySourceFrame(input:SchemaStorySourceFrame):SchemaStorySourceFrame {
   try {
-    const frame=cloneSchemaEnvelopeV4(input,8*1048576),snapshot=frame.snapshot,material=frame.material
+    const frame=freezeImmutableSchemaDescriptorDataV4(input,8*1048576)
+    const {snapshot,material}=frame
     exact(frame,['schemaVersion','encoding','sessionId','material','materialSha256','snapshot','snapshotSha256'])
     exact(material,['card','rows','openingContext'])
     exact(snapshot,['schemaVersion','encoding','source','pointerSha256','importRecordSha256','coverageSha256','materialRows',
@@ -96,7 +109,7 @@ export function validateSchemaStorySourceFrame(input:SchemaStorySourceFrame):Sch
       ||snapshot.schemaVersion!==1||snapshot.encoding!=='native-mvu-author-source-snapshot-v1'
       ||snapshot.source.sessionId!==frame.sessionId||!hash(snapshotSha256)||recordSha256(body)!==snapshotSha256
       ||frame.snapshotSha256!==snapshotSha256||frame.materialSha256!==captureSchemaMaterialV4(material).sha256
-      ||snapshot.documentSha256!==recordSha256(material.card)
+      ||snapshot.documentSha256!==frozenSourceSha256(material.card)
       ||!Array.isArray(material.rows)||!Array.isArray(snapshot.materialRows)
       ||material.rows.length!==snapshot.materialRows.length||material.rows.length>4096) {
       fail('SCHEMA_CURRENT_MATERIAL_INVALID')
@@ -112,7 +125,7 @@ export function validateSchemaStorySourceFrame(input:SchemaStorySourceFrame):Sch
       const ref=refs.get(`${row.table}:${row.key}`)
       if(!ref||!['branch','cards','worldbook','rules','status','opening'].includes(row.table)
         ||!row.key.startsWith(`${frame.sessionId}__`)||typeof row.exists!=='boolean'||ref.exists!==row.exists
-        ||!row.exists&&row.value!==null||ref.sha256!==recordSha256(row.exists?row.value:undefined)) {
+        ||!row.exists&&row.value!==null||ref.sha256!==frozenSourceSha256(row.exists?row.value:undefined)) {
         fail('SCHEMA_CURRENT_MATERIAL_INVALID')
       }
       if((row.table==='branch'&&row.key!==`${frame.sessionId}__settings`)
@@ -145,18 +158,19 @@ export function validateSchemaStorySourceFrame(input:SchemaStorySourceFrame):Sch
       :snapshot.macroContext.bindingSha256!==null||snapshot.macroContext.valuesSha256!==null)) {
       fail('SCHEMA_CURRENT_MATERIAL_INVALID')
     }
-    return freezeSchemaJournalData(frame)
+    return frame
   } catch(error) {fail(codeOf(error))}
 }
 
 export function createRoleplayMvuSchemaSource(deps:MvuSourceDeps&{
-  inputState:RoleplayInputStateOwner;scopeStore?:RoleplayMvuScopeStoreV2},markers:typeof mvuSchemaMarkers,
+  inputState:RoleplayInputStateOwner;scopeStore?:RoleplayMvuScopeStoreV2
+  observeOriginal?:import('./roleplay-tavern-lore-source.js').ObserveLoreOriginal},markers:typeof mvuSchemaMarkers,
   projectPrefix?:WorldlineMessageEdits['projectPrefix']) {
   // This marks only immutable DATA constructed by this factory's complete
   // parser. Version/currentness and all captured results belong to inputState.
   // It cannot recreate a Native execution or a publication lease.
-  const parsedOriginals=new WeakMap<SchemaFrozenOriginal,RoleplayInputStateRead<SchemaFrozenOriginal>|undefined>()
-  const originalOpeningCandidates=new WeakMap<SchemaFrozenOriginal,readonly TavernOpeningCandidate[]>()
+  const parsedOriginals=new WeakMap<SchemaFrozenOriginal,{openingCandidates:readonly TavernOpeningCandidate[];
+    read?:RoleplayInputStateRead<SchemaFrozenOriginal>}>()
   const openingVariantOriginals=new WeakMap<OpeningVariantDonorV1,AuthorFrozenOriginalV5>()
   type FrameCapture={readonly frame:SchemaStorySourceFrame;readonly macroInput?:MvuSchemaCurrentAuthorMaterial['macroInput']}
   const frameReads=new WeakMap<SchemaStorySourceFrame,{original:SchemaFrozenOriginal;
@@ -186,15 +200,18 @@ export function createRoleplayMvuSchemaSource(deps:MvuSourceDeps&{
       if(byKey.has(key)||!row.exists&&row.value!==null)fail('SCHEMA_FROZEN_MATERIAL_INVALID')
       byKey.set(key,row)
     }
-    // These are recorded inputs for historical reconstruction, not today's row
-    // reads. The real immutable ImportRecord still supplies envelope/coverage.
-    return {...deps,
+    // Catalog collections were admitted by Lore. Reuse its decoded ImportRecord
+    // at the recorded address. Pointer, rows and book cuts stay historical.
+    const frozenImport=snapshot.effectiveLore?.kind==='catalog-collection'
+      ?deps.observeOriginal?.(sid,snapshot.source.sourceRecordSessionId,snapshot.source.importId).original:undefined
+    return {...deps,frozenImport,
       captureOriginal:undefined,
       readAuthorCapture:undefined,
       readFrozenEffectiveLore:snapshot.effectiveLore?input=>{
         const cut=snapshot.effectiveLore!
         if(cut.kind==='catalog-collection') {
-          if(!deps.readFrozenAuthorBook||recordSha256(input.decoded.document)!==cut.originalDocumentSha256)
+          const documentSha256=frozenImport?.documentSha256??recordSha256(input.decoded.document)
+          if(!deps.readFrozenAuthorBook||documentSha256!==cut.originalDocumentSha256)
             fail('SCHEMA_FROZEN_MATERIAL_INVALID')
           const resolve=deps.readFrozenAuthorBook
           return {effectiveLore:cut,book:undefined,books:cut.books.map(book=>({binding:book.binding,
@@ -217,22 +234,21 @@ export function createRoleplayMvuSchemaSource(deps:MvuSourceDeps&{
       readFreshNativeBasis:()=>{fail('SCHEMA_FRESH_BASIS_UNSUPPORTED')},
     }
   }
-  function reconstruct(preparation:MvuSchemaOpeningPreparation,material:MvuJsonObject):MvuSchemaAuthorSource {
+  function reconstruct(preparation:MvuSchemaOpeningPreparation,material:MvuJsonObject) {
     const snapshot=preparation.sourceSnapshot,sid=preparation.identity.sessionId
     const historical=historicalDeps(snapshot,material)
     // Recover the original DATA without applying today's opening admission to
     // an already executed initialization. Journal owns its actual load inputs.
     const found=createRoleplayMvuSource(historical).readAuthorSource(sid,preparation.identity.index)
     if(found.kind!=='author-source'||!same(found.source.snapshot,snapshot)
-      ||!same(found.source.material,material)
       ||found.source.authorSourceSha256!==preparation.authorSourceSha256)fail('SCHEMA_ORIGINAL_SOURCE_UNPROVEN')
-    return found.source
+    return found
   }
   function readFrozenJournal(preparation:MvuSchemaOpeningPreparation,frozen:SchemaJournalFrozenCut,
     actualEvents:readonly SessionEvent[]):SchemaJournalReady {
     const sid=preparation.identity.sessionId
     const records=new Map(frozen.records.map(row=>[row.key,row.record]))
-    const journal=createRoleplayMvuSchemaJournal({markers,table:{
+    const journal=createRoleplayMvuSchemaJournal({markers,recordOwner:deps.inputState.schemaJournal,table:{
       get:key=>records.get(key),entries:()=>records.entries(),put:async()=>{fail('SCHEMA_SOURCE_READ_ONLY')},
     }})
     if(frozen.nativeCut>actualEvents.length)fail('SCHEMA_NATIVE_CUT_UNPROVEN')
@@ -273,7 +289,8 @@ export function createRoleplayMvuSchemaSource(deps:MvuSourceDeps&{
     actual:AuthorHostJournalReadyV5,
     actualEvents:readonly SessionEvent[]):AuthorFrozenOriginalV5 {
     const sid=preparation.identity.sessionId,{epoch}=actual,first=actual.steps[0]!,cut=openingInitializationCut(preparation),
-      {original,author}=hostOriginalFromSource(preparation,epoch),load=epoch.server.loadFrame,frame=first.step.frame
+      {original,author,openingCandidates}=hostOriginalFromSource(preparation,epoch),
+      load=epoch.server.loadFrame,frame=first.step.frame
     if(first.dispatch.batchId!==preparation.selector.batchId
       ||!same(first.dispatch.sourceNativeCut.anchor,preparation.selector.anchor)
       ||first.dispatchMarker.seq!==cut.nativeCut
@@ -282,10 +299,10 @@ export function createRoleplayMvuSchemaSource(deps:MvuSourceDeps&{
       fail('SCHEMA_ORIGINAL_LOAD_UNPROVEN')
     }
     if(load.ownerSessionId!==sid||frame.ownerSessionId!==sid
-      ||!same(load.material,author.material)||!same(frame.material,author.material)
+      ||schemaRecordSha256(load.material)!==author.materialSha256
+      ||first.dispatch.sourceNativeCut.materialSha256!==author.materialSha256
       ||!same(load.values,frame.input.values)||!same(load.context,frame.input.context)
       ||frame.input.phase!=='initialization'||frame.input.base!==null
-      ||load.sourceNativeCutSha256!==recordSha256(first.dispatch.sourceNativeCut)
       ||frame.sourceNativeCutSha256!==load.sourceNativeCutSha256
       ||load.clockEpochMs!==preparation.clockEpochMs||load.randomSeed!==preparation.randomSeed
       ||frame.input.clockEpochMs!==load.clockEpochMs||frame.input.randomSeed!==load.randomSeed) {
@@ -295,13 +312,15 @@ export function createRoleplayMvuSchemaSource(deps:MvuSourceDeps&{
       fail('SCHEMA_ORIGINAL_SCOPE_UNPROVEN')
     }
     const originalCut=first.dispatch.sourceNativeCut,scopeSource=schemaScopeSource(preparation.sourceSnapshot)
-    const expected=buildSchemaScopeReadFrame(scopeSource,recordSha256(originalCut),schemaOriginalServerScripts(original),
+    // The checked Journal binds this dispatch to its Native cut and validates
+    // both scope frames. Their published frame digests identify the full DATA.
+    const expected=buildSchemaScopeReadFrame(scopeSource,frame.sourceNativeCutSha256,schemaOriginalServerScripts(original),
       load.scopeReadFrame.scopes.chat,
       schemaScopeVisibleMessages(actualEvents.slice(0,originalCut.nativeCut),projectPrefix,scopeSource,()=>sid,new Map()))
-    if(!same(load.scopeReadFrame,expected)||!same(frame.input.scopeReadFrame,expected)) {
+    if(load.scopeReadFrame.frameSha256!==expected.frameSha256||frame.input.scopeReadFrame.frameSha256!==expected.frameSha256) {
       fail('SCHEMA_ORIGINAL_SCOPE_UNPROVEN')
     }
-    parsedOriginals.set(original,undefined)
+    parsedOriginals.set(original,{openingCandidates})
     return original
   }
   /** Rebuild Original DATA from its actual frozen program and immutable Import.
@@ -309,10 +328,10 @@ export function createRoleplayMvuSchemaSource(deps:MvuSourceDeps&{
   function hostOriginalFromSource(preparation:AuthorOpeningPreparationV6,epoch:AuthorHostEpochV5) {
     const sid=preparation.identity.sessionId,combined=epoch.program,program=combined.serverProgram
     if(!program||epoch.sessionId!==sid||epoch.realmEpoch!==preparation.realmEpoch||!same(epoch.host,preparation.host)
-      ||!same(preparation.compilation,combinedCompilationInputForProgram(combined)))fail('SCHEMA_ORIGINAL_LOAD_UNPROVEN')
-    // Compare the complete raw descriptor set. Server-only projection omits
-    // Browser/Prompt/disabled author DATA and cannot establish this identity.
-    const author=reconstruct(preparation,combined.original.source.material),binding=combined.original.source,
+      ||!isDeepStrictEqual(preparation.compilation,combinedCompilationInputForProgram(combined)))fail('SCHEMA_ORIGINAL_LOAD_UNPROVEN')
+    // Journal validated the recorded material against this binding. Reuse
+    // that digest and the reconstructed Source's digest at their join.
+    const {source:author,openingCandidates}=reconstruct(preparation,combined.original.source.material),binding=combined.original.source,
       source=author.snapshot.source
     if(binding.ownerSessionId!==sid||binding.importId!==source.importId||binding.sourceSha256!==source.rawSha256
       ||binding.importRecordSha256!==author.snapshot.importRecordSha256
@@ -325,7 +344,7 @@ export function createRoleplayMvuSchemaSource(deps:MvuSourceDeps&{
       preparation,combinedProgramSha256:combined.combinedProgramSha256,executionPlan:combined.executionPlan,
       serverProgramSha256:program.programSha256,realmEpoch:epoch.realmEpoch},
       original=freezeSchemaJournalData({...body,originalSha256:recordSha256(body)})
-    return {original,author}
+    return {original,author,openingCandidates}
   }
   /** The immutable donor owner already selected historical execution. This
    * Source-only constructor neither reads parent Native nor grants publication. */
@@ -338,10 +357,9 @@ export function createRoleplayMvuSchemaSource(deps:MvuSourceDeps&{
       }
       if(donor.original.schemaVersion!==5||donor.epoch.schemaVersion!==5)fail('SCHEMA_HOST_ORIGINAL_UNPROVEN')
       const preparation=validateMvuSchemaOpeningPreparation(donor.original.preparation)
-      const {original}=hostOriginalFromSource(preparation,donor.epoch)
+      const {original,openingCandidates}=hostOriginalFromSource(preparation,donor.epoch)
       if(!same(donor.original,original))fail('SCHEMA_ORIGINAL_SOURCE_UNPROVEN')
-      readOriginalOpeningCandidates(original)
-      parsedOriginals.set(original,undefined)
+      parsedOriginals.set(original,{openingCandidates})
       openingVariantOriginals.set(donor,original)
       return original
     }catch(error){fail(codeOf(error))}
@@ -377,7 +395,7 @@ export function createRoleplayMvuSchemaSource(deps:MvuSourceDeps&{
         for(const ref of refs)current.table.get(ref.key)
         return originalFromCheckedJournal(preparation,ready,events)
       }),original=originalRead.data
-      parsedOriginals.set(original,originalRead)
+      parsedOriginals.get(original)!.read=originalRead
       return {ready,original}
     } catch(error) {fail(codeOf(error))}
   }
@@ -386,11 +404,12 @@ export function createRoleplayMvuSchemaSource(deps:MvuSourceDeps&{
    * Native cut; later parent activation must not rewrite the child's program. */
   function originalFactsCurrent(original:SchemaFrozenOriginal):boolean {
     try {
-      if(parsedOriginals.has(original)) {
+      const parsed=parsedOriginals.get(original)
+      if(parsed) {
         // This same read already owns the exact Import dependency and connects
         // it to any outer capture. A dirty live read does not invalidate old
         // historical DATA; it only requires the actual Import fallback below.
-        if(parsedOriginals.get(original)?.current())return true
+        if(parsed.read?.current())return true
         // This factory already constructed or completely parsed the immutable
         // Original. Only its actual ImportRecord can change; historical rows,
         // pointer, settings and macros are captured DATA, not today's inputs.
@@ -498,18 +517,9 @@ export function createRoleplayMvuSchemaSource(deps:MvuSourceDeps&{
     return resources
   }
   function readOriginalOpeningCandidates(original:SchemaFrozenOriginal):readonly TavernOpeningCandidate[] {
-    let candidates=originalOpeningCandidates.get(original)
-    if(!candidates) {
-      // Original already owns the checked immutable import and macro inputs.
-      // Its full author catalog is separate from selected-only initialization.
-      const source=schemaOriginalSnapshot(original).source
-      const record=deps.readImportRecord(source.sourceRecordSessionId,source.importId) as ImportRecord
-      const decoded=readStructuredImportDataV1(record).decoded
-      const context=schemaOriginalCompilationInput(original).source.material.openingContext as TavernOpeningContext
-      candidates=Object.freeze(compileTavernOpeningCandidates(decoded,context).map(candidate=>Object.freeze(candidate)))
-      originalOpeningCandidates.set(original,candidates)
-    }
-    return candidates
+    // Source reconstruction compiled the full catalog with this Original's
+    // frozen macro context. The initialization input owns the selected swipe.
+    return parsedOriginals.get(original)?.openingCandidates??fail('SCHEMA_HOST_ORIGINAL_UNPROVEN')
   }
   return {readFrozenOriginal,recoverFrozenOriginal,captureCurrentOriginal,readOpeningVariantOriginal,captureFrame,originalCurrent,readOriginalOpeningCandidates,
     originalFactsCurrent,frameCurrent,frameIdentityCurrent,verifyFrozenFrame,captureScriptResources,captureMacroInput}

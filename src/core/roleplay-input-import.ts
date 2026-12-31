@@ -4,6 +4,8 @@ import {recordSha256} from './roleplay-data.js'
 import {extname} from 'node:path'
 import type {CardImportDependencies,ImportSession,ImportExec,ImportRecord,ImportTransaction,ImportPointer,ImportArguments} from './roleplay-import-types.js'
 import type {ChatCardNativeContext,ChatCardProof,ChatCardSourceResult} from './roleplay-chat-card-source.js'
+import {chatCardPathAlias} from './roleplay-chat-card-source.js'
+import type {NativeFileRef} from './roleplay-card-attachment.js'
 import type {CardWorkflowJob} from './roleplay-card-workflow-types.js'
 import type {InputObservation,InputTransitionProof,RoleplayInputBinding,RoleplayInputTransitionLease,
   createRoleplayInputPreparation} from './roleplay-input-preparation.js'
@@ -12,18 +14,29 @@ interface TransitionAdapterDeps {
   owner():Pick<ReturnType<typeof createRoleplayInputPreparation>,'transitionForJob' | 'transitionForRequest'> | undefined
   binding(agent:object):RoleplayInputBinding | undefined
   nativeContext(session:ImportSession,exec:ImportExec):ChatCardNativeContext
+  fileHostPath?(ref:NativeFileRef):string|undefined
   chatProof(session:ImportSession,requestId:string):ChatCardProof
   job(id:string):CardWorkflowJob | undefined
   pointer(sessionId:string):unknown
   observe(session:ImportSession):InputObservation
   row(table:string,key:string):unknown
   callOwnsInput(session:ImportSession,callId:string):boolean
+  assertExternalSourceAccess?(session:ImportSession):void
 }
 function fail(code:string):never {throw new Error(code)}
 const same = (a:unknown,b:unknown) => recordSha256(a) === recordSha256(b)
 const activationProof = (record:ImportRecord,transaction:ImportTransaction) => ({importId:record.importId,
   transactionId:transaction.transactionId,oldPointerSha256:recordSha256(transaction.activePointerPrev ?? null),
   writeDigests:Object.fromEntries(transaction.writes.map(write => [`${write.tableName}:${write.key}`,write.nextSha256]))})
+
+function suppliedPath(text:string,path:string) {
+  for(let index=text.indexOf(path);index!==-1;index=text.indexOf(path,index+path.length)) {
+    const before=text[index-1]??'',after=text[index+path.length]??''
+    if ((!before||/[\s`'"“‘(<\[（《「『【：:]/u.test(before))
+      && (!after||/[\s`'"”’)>\]）》，,。；;」』】]/u.test(after))) return true
+  }
+  return false
+}
 
 export function createRoleplayImportInputTransition(deps:TransitionAdapterDeps):NonNullable<CardImportDependencies['inputTransition']> {
   const legacyRecords=new Map<string,RoleplayInputTransitionLease>()
@@ -35,7 +48,9 @@ export function createRoleplayImportInputTransition(deps:TransitionAdapterDeps):
     const step=binding.currentStep(),current=binding.current()
     if (!step || !current) fail('INPUT_STEP_PROOF_MISSING')
     const actual=deps.nativeContext(session,exec)
-    const message=actual.intent.originalMessage as {id?:unknown}
+    const message=actual.intent.originalMessage as {id?:unknown;content?:readonly {type:string;text?:string}[];
+      source?:{rpcId?:unknown;principal?:unknown};
+      sourceMaterial?:{rawSource?:readonly {type:string;text?:string}[]}}
     const original=binding.originalMessages(step).filter(row => row.id === message.id)
     const refs=current.refs.filter(ref => ref.messageId === message.id)
     if (original.length!==1 || refs.length!==1 || !same(original[0],actual.intent.originalMessage)) fail('INPUT_PLAYER_REF_UNPROVEN')
@@ -56,6 +71,25 @@ export function createRoleplayImportInputTransition(deps:TransitionAdapterDeps):
       state.proof=proof
     }
     return {
+      chatPathAlias(path:string) {
+        return deps.fileHostPath?chatCardPathAlias(actual.intent,path,deps.fileHostPath):undefined
+      },
+      authorizeExternalSource(path:string) {
+        exec.signal?.throwIfAborted()
+        if (state.duplicate?.channel==='chat-attachment' || session.header.origin==='subagent'
+          || Number(exec.agent?.options?.subagentDepth)>0) {
+          fail('本轮没有新的工作区外角色卡导入授权')
+        }
+        if(typeof message.source?.rpcId!=='string'||message.source.principal!==undefined) {
+          fail('只有当前宿主所有者的聊天请求可从工作区外导入，请上传角色卡原件')
+        }
+        const content=message.sourceMaterial?.rawSource??message.content??[]
+        if(!content.some(block=>block.type==='text'&&typeof block.text==='string'&&suppliedPath(block.text,path))) {
+          fail('请在当前导入请求中提供角色卡原件的完整绝对路径')
+        }
+        deps.assertExternalSourceAccess?.(session)
+        return state.duplicate?.rawSourceSha256
+      },
       async reserve(source:ChatCardSourceResult) {
         const proof=deps.chatProof(session,source.requestId)
         if (proof.intent.messageId!==message.id || proof.intent.turn!==actual.turn

@@ -29,7 +29,7 @@ const {planProtectedPackages, prepareProtectedPackages, protectedGeneration, rec
       clientClaims: readonly string[]): boolean}
 const yaml = require('yaml') as {parse(text: string): unknown[]}
 const include = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis-plugin-include')).href) as
-  {applyEntryPatches(data: unknown[], patches: unknown[] | undefined, warn: (message: string) => void): {id: string}[]}
+  {applyEntryPatches(data: unknown[], patches: unknown[] | undefined, warn: (message: string) => void): {data: {id: string}[]}}
 const write = (file: string, value: unknown) => {
   fs.mkdirSync(path.dirname(file), {recursive: true})
   fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value, null, 2) + '\n')
@@ -76,6 +76,20 @@ test('pnpm hardlinked regular files survive misleading Android shared-storage Di
   assert.equal(fs.readdirSync(input.source, {withFileTypes: true})
     .find(entry => entry.name === 'LICENSE')!.isSymbolicLink(), true)
   verifyProtectedPackage(input.source, input)
+})
+
+test('a linked package directory cannot supply the bytes for a prepared profile', () => {
+  const f = fixture('linked-directory')
+  const input = source(f.root)
+  const outside = path.join(f.root, 'external')
+  const actual = path.join(outside, 'index.js')
+  write(actual, 'export default 1\n')
+  fs.symlinkSync(outside, path.join(input.source, 'nested'), process.platform === 'win32' ? 'junction' : 'dir')
+  input.files.push({path: 'nested/index.js', sha256: digest(fs.readFileSync(actual))})
+  const before = fs.readFileSync(f.manifest)
+  assert.throws(() => prepareProtectedPackages({...f, packages: [input]}), /contains a link/)
+  assert.deepEqual(fs.readFileSync(f.manifest), before)
+  assert.equal(fs.existsSync(f.backup), false)
 })
 
 test('preparation writes versioned payloads and owned refs, preserving user state and requiring relink', () => {
@@ -280,13 +294,13 @@ test('a client-only child is claimed in the profile patch layer, once, without r
   // The template ships a bare empty document; appending after it would leave
   // two top-level YAML nodes in one file, which no profile boots from.
   assert.ok(claimed.startsWith('# user-owned comment\n# []\n'), claimed)
-  assert.ok(claimed.includes(`    - id: ${input.name}\n      disabled: true\n`), claimed)
+  assert.ok(claimed.includes(`    - id: ${input.name}\n      name: ${input.name}\n      disabled: true\n`), claimed)
   assert.ok(!claimed.includes(plain.name), 'a package with a host half of its own is never claimed')
   // The claim is also a real Loader row source: composed on its own it adds one
   // disabled row and warns about nothing, so it can never mount anything.
   const warnings: string[] = []
-  assert.deepEqual(include.applyEntryPatches([], yaml.parse(claimed), (message) => warnings.push(message)),
-    [{id: input.name, disabled: true}])
+  assert.deepEqual(include.applyEntryPatches([], yaml.parse(claimed), (message) => warnings.push(message)).data,
+    [{id: input.name, name: input.name, disabled: true}])
   assert.deepEqual(warnings, [])
   // Repeating the round writes nothing at all: the layer is append-only, and a
   // name it already holds stays exactly as the person wrote it.
@@ -309,6 +323,37 @@ test('a client-only child is claimed in the profile patch layer, once, without r
   assert.equal(prepareProtectedPackages({...bare, packages: [bareInput]}).clientClaims.state, 'declared')
   assert.match(fs.readFileSync(path.join(bare.home, 'profiles/web/cordis.patch.yml'), 'utf8'),
     new RegExp(`^    - id: ${bareInput.name}$`, 'mu'))
+})
+
+test('restore released client-only claims appended in separate rounds beside a user override', () => {
+  const f = fixture('split-client-claims')
+  const layer = path.join(f.home, 'profiles/web/cordis.patch.yml')
+  const [a, b, c] = ['session-controller', 'ui-chat', 'ui-workspace']
+    .map(id => ({...source(f.root, 'dsh-nexttavern-' + id), client: true as const}))
+  const manual = `- id: ${a.name}\n  disabled: true\n`
+  write(layer, manual)
+  prepareProtectedPackages({...f, packages: [a, b]})
+  prepareProtectedPackages({...f, backup: path.join(f.root, 'add-third'), packages: [a, b, c]})
+  const named = fs.readFileSync(layer, 'utf8').replaceAll('\n', '\r\n')
+  const previous = named.replaceAll(/^      name: dsh-nexttavern-.+\r\n/gm, '')
+  write(layer, previous)
+  const prepared = readPreparedProfile(f.home, 'web')!
+  assert.equal(durableReferencesIntact(f.home, 'web', prepared.references.values(), prepared.clientClaims), false)
+  prepareProtectedPackages({...f, backup: path.join(f.root, 'upgrade'), packages: [a, b, c]})
+  assert.equal(fs.readFileSync(layer, 'utf8'), named)
+  assert.equal(durableReferencesIntact(f.home, 'web', prepared.references.values(), prepared.clientClaims), true)
+
+  // A user can have supplied a name for one row to satisfy the new Loader.
+  // That edit does not release ownership of its unmodified siblings.
+  const together = fixture('partially-named-claims')
+  const children = [a, b, c].map(({name}) => ({...source(together.root, name), client: true as const}))
+  const patch = path.join(together.home, 'profiles/web/cordis.patch.yml')
+  prepareProtectedPackages({...together, packages: children})
+  const complete = fs.readFileSync(patch, 'utf8').replace(`      name: ${a.name}\n`,
+    `      name: ${a.name} # local override\n`)
+  write(patch, complete.replaceAll(/^      name: dsh-nexttavern-ui-.+\n/gm, ''))
+  prepareProtectedPackages({...together, backup: path.join(together.root, 'upgrade'), packages: children})
+  assert.equal(fs.readFileSync(patch, 'utf8'), complete)
 })
 
 test('a patch layer that cannot take an appended block is reported, never rewritten', () => {

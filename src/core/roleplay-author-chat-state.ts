@@ -90,6 +90,9 @@ const forkBaseKey=(namespace:AuthorChatNamespaceV3,namespaceSha256:string)=>
   `${namespace.sessionId}__author-chat-fork-base-v3_${namespaceSha256}`
 export const authorChatEventKeyV3=(namespace:AuthorChatNamespaceV3,operationId:string)=>
   `${namespace.sessionId}__author-chat-key-event-v3_${recordSha256({namespace,operationId})}`
+export const isAuthorChatRowSuffixV3=(suffix:string)=>
+  /^author-chat-(?:key-event|publication|fork-base)-v3_[a-f0-9]{64}$/.test(suffix)
+  ||/^author-chat-(?:root|key-event|publication|fork-base)-v3-/.test(suffix)
 export const authorChatContributionIdV3=(namespace:AuthorChatNamespaceV3,inputId:string)=>
   recordSha256({namespace,inputId})
 
@@ -591,9 +594,15 @@ export function createCanonicalAuthorChatStateV1(options:{readonly table:AuthorC
       readonly base:AuthorChatRefV1|null}[];
     pending:readonly {request:OrdinaryAuthorChatUpdateV3|OrdinaryAuthorChatBatchUpdateV3|AcceptedAuthorChatContributionV3;
       root:AuthorChatNamespaceRootV3}[];
-    forks:readonly {seed:AuthorChatForkBaseV3;prepared:AuthorChatRefV1}[]}):readonly OwnedRowFactV3[] {
+    forks:readonly {seed:AuthorChatForkBaseV3;prepared:AuthorChatRefV1}[]},
+    archiveRow?:(ownerSessionId:string,key:string)=>void):readonly OwnedRowFactV3[] {
     const facts=new Map<string,OwnedRowFactV3>(),visited=new Set<string>(),collectedPublications=new Set<string>()
-    function include(key:string,value:Stored):OwnedRowFactV3 {
+    function include(key:string,value:Stored) {
+      if(archiveRow) {
+        archiveRow(value.encoding==='native-author-chat-fork-base-record-v3'
+          ?value.seed.childNamespace.sessionId:value.namespace.sessionId,key)
+        return
+      }
       let fact=rowFacts.get(value)
       if(!fact) {
         fact=Object.freeze({table:'branch',key,value:value as unknown as Readonly<Record<string,unknown>>,
@@ -654,7 +663,7 @@ export function createCanonicalAuthorChatStateV1(options:{readonly table:AuthorC
       visited.add(digest)
       // Foreign ancestry is append-only owner DATA. Its first cold traversal
       // certifies the pinned cut; a later parent head does not change that cut.
-      if(root.namespace.sessionId!==input.sessionId&&certifiedRoots.has(digest))return
+      if(!archiveRow&&root.namespace.sessionId!==input.sessionId&&certifiedRoots.has(digest))return
       if(root.base)visitFork(root.base,root.namespace)
       // Cached closure links avoid replaying old prefixes for every historical
       // root. Complete facts still read each required actual row once per call.
@@ -680,7 +689,7 @@ export function createCanonicalAuthorChatStateV1(options:{readonly table:AuthorC
       if(existing?.sha256===sha256) {
         visitFork(ref,seed.childNamespace)
         visitRoot({namespace:seed.childNamespace,head:null,base:ref})
-      }
+      }else if(archiveRow)fail('AUTHOR_CHAT_HISTORY_MISSING')
     }
     for(const {request,root} of input.pending) {
       if(!same(request.namespace,root.namespace))fail('AUTHOR_CHAT_BINDING_CHANGED')
@@ -757,3 +766,14 @@ export function createCanonicalAuthorChatStateV1(options:{readonly table:AuthorC
     freezeForkBaseV3,applyForkBaseV3}
 }
 export type CanonicalAuthorChatStateV1=ReturnType<typeof createCanonicalAuthorChatStateV1>
+
+/** Read immutable branch records selected by already committed Source
+ * publications. A cold archive collector has no active Native namespace. */
+export function readAuthorChatArchiveRowsV3(table:Pick<AuthorChatTableV1,'get'>,sessionId:string,
+  forks:Parameters<CanonicalAuthorChatStateV1['readOwnedRowFactsV3']>[0]['forks'],
+  visit:(ownerSessionId:string,key:string)=>void) {
+  const unavailable=()=>fail('AUTHOR_CHAT_ARCHIVE_READ_ONLY')
+  const owner=createCanonicalAuthorChatStateV1({table:{get:key=>table.get(key),put:unavailable},roots:{
+    currentRoot:unavailable,cutRoot:unavailable,markerHeadsAtCut:unavailable,publish:unavailable,flush:unavailable}})
+  owner.readOwnedRowFactsV3({sessionId,roots:[],pending:[],forks},visit)
+}

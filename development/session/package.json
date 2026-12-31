@@ -1,7 +1,7 @@
 {
   "name": "dsh-nexttavern-native-session",
   "description": "NextTavern maintained DSH session compat fork; not an upstream release",
-  "version": "0.3.0-dev.1",
+  "version": "0.4.0-dev.1",
   "private": true,
   "type": "module",
   "main": "lib/index.js",
@@ -44,11 +44,12 @@
   ],
   "license": "MIT",
   "peerDependencies": {
-    "@deepseek-ai/dsh-scope": ">=0.2.2-rc.5",
-    "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-brand": ">=0.2.2-rc.5",
-    "@deepseek-ai/dsh-util-values": ">=0.2.2-rc.5",
-    "dsh-nexttavern-native-llm": "0.3.0-dev.1"
+    "@deepseek-ai/dsh-session-data": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-scope": ">=0.4.0-rc.2",
+    "@deepseek-ai/cordis": "^4.3.0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-brand": ">=0.4.0-rc.2",
+    "@deepseek-ai/dsh-util-values": ">=0.4.0-rc.2",
+    "dsh-nexttavern-native-llm": "0.4.0-dev.1"
   }
 }

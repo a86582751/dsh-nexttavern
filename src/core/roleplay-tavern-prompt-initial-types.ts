@@ -1,5 +1,5 @@
 import type {MvuJsonValue} from './tavern-mvu-initvar.js'
-import type {TavernLorePlanV1,TavernLoreDiagnosticV1,TavernLoreEntryPlanV1,
+import type {TavernLorePlanV1,TavernLoreEntryPlanV1,
   TavernLoreCurrentNativeMemberReferenceV1} from './tavern-lore-plan-types.mjs'
 import type {TavernLoreSourceDataV1} from './roleplay-tavern-lore-source-types.js'
 import type {TavernPromptVariableCatalogV1} from './roleplay-tavern-prompt-variables-types.js'
@@ -45,9 +45,9 @@ export interface TavernPromptInitialCatalogEntryReceiptV1 {
   readonly initialSelected:boolean
   readonly initialBodySha256:string
 }
-export interface TavernPromptInitialCatalogLegacyReceiptV1 {
-  readonly schemaVersion:1
-  readonly encoding:'owned-source-prompt-initial-catalog-receipt-v1'
+export interface TavernPromptInitialCatalogReceiptV2 {
+  readonly schemaVersion:2
+  readonly encoding:'owned-source-prompt-initial-catalog-receipt-v2'
   readonly authority:'consumer-data-only'
   readonly sessionId:string
   readonly sourceSha256:string
@@ -64,16 +64,9 @@ export interface TavernPromptInitialCatalogLegacyReceiptV1 {
   readonly boundBookCount?:number
   readonly selectedInitialEntryIds:readonly string[]
   readonly entries:readonly TavernPromptInitialCatalogEntryReceiptV1[]
-  readonly diagnostics:readonly TavernLoreDiagnosticV1[]
+  readonly loreDiagnosticsSha256:string
   readonly receiptSha256:string
 }
-export interface TavernPromptInitialCatalogReceiptV2 extends Omit<TavernPromptInitialCatalogLegacyReceiptV1,
-  'schemaVersion'|'encoding'|'diagnostics'> {
-  readonly schemaVersion:2
-  readonly encoding:'owned-source-prompt-initial-catalog-receipt-v2'
-  readonly loreDiagnosticsSha256:string
-}
-export type TavernPromptInitialCatalogReceiptV1=TavernPromptInitialCatalogLegacyReceiptV1|TavernPromptInitialCatalogReceiptV2
 /** Consumer catalog/receipt are frozen. The retained actual closure remains
  * the only currentness authority; hashes and refs do not substitute for it. */
 export interface TavernPromptInitialCatalogCaptureV1 {
@@ -81,7 +74,7 @@ export interface TavernPromptInitialCatalogCaptureV1 {
    * explicit resources. They do not also execute as ordinary selected WI. */
   readonly standaloneExclusionEntryIds:readonly string[]
   readonly catalog:TavernPromptVariableCatalogV1
-  readonly receipt:TavernPromptInitialCatalogReceiptV1
+  readonly receipt:TavernPromptInitialCatalogReceiptV2
   readonly policySha256:string
   readonly assertCurrent:()=>void
 }

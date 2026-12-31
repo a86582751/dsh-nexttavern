@@ -1,9 +1,8 @@
 // Generated from runtime/alpha3/compat/token-meter/src/surface-fold.ts; edit the TypeScript source.
 /**
- * Positional pricing shared by measurement and the context-breakdown fold:
- * measurement retains attachment details for route pricing; breakdown keeps
- * only retained node identities, heuristic prices, and system classification.
- * The occupancy projection uses the scalar shadow-price protocol instead.
+ * Positional pricing shared by measurement and the pressure/breakdown folds.
+ * Measurement retains attachment details for route pricing; both projections
+ * keep only retained prices, edit identities, and system classification.
  *
  * The fold is a plan/commit pair: {@link planSurfaceTokens} runs every
  * fallible step read-only and {@link commitSurfaceTokens} mutates in place,
@@ -17,7 +16,7 @@
 import { deriveEventMessage, isSurfaceEvent, SessionSeq } from 'dsh-nexttavern-native-session';
 import { z } from 'zod';
 import { assertMessageEdit, isMessageEdit } from 'dsh-nexttavern-session-format/projection';
-import { estimateContent, estimateMessage, estimateStructuralBlock } from './estimate.js';
+import { estimateContent, estimateMessage, estimateStructuralBlock } from 'dsh-nexttavern-native-llm/output-cap';
 // Edits replace top-level text only. Keep its price and identity, never a copy
 // of the story; reasoning, nested tool output and attachments keep their price.
 const editPriceSchema = z.object({
@@ -107,13 +106,21 @@ export function planRetainedSurface(nodes, event) {
         return planMessageEdit(nodes, event);
     if (!isSurfaceEvent(event))
         return undefined;
-    const plan = planSurfaceTokens(nodes, event);
-    return { ...plan, node: {
-            seq: event.seq,
-            heuristicTokens: plan.tokens,
-            system: event.type === 'system/message',
-            ...(plan.node.edit === undefined ? {} : { edit: plan.node.edit }),
-        } };
+    const message = deriveEventMessage(event);
+    const edit = message && editablePrice(message);
+    return placePrice(nodes, event, {
+        seq: event.seq,
+        heuristicTokens: message ? estimateMessage(message) : 0,
+        system: event.type === 'system/message',
+        ...(edit ? { edit } : {}),
+    });
+}
+/** A pure projection keeps its previous checkpoint intact. Allocate the final
+ * length directly, without growing or splicing a freshly copied array. */
+export function nextRetainedPrices(nodes, { target, node }) {
+    return target === 'append'
+        ? nodes.toSpliced(nodes.length, 0, node)
+        : nodes.toSpliced(target.startIdx, target.endIdx - target.startIdx + 1, node);
 }
 /**
  * Validate and price one surface event without mutating the surface.
@@ -125,7 +132,9 @@ export function planRetainedSurface(nodes, event) {
  *   corruption and must fail loud rather than skip the event.
  */
 export function planSurfaceTokens(nodes, event) {
-    const node = analyzeNode(event.seq, deriveEventMessage(event));
+    return placePrice(nodes, event, analyzeNode(event.seq, deriveEventMessage(event)));
+}
+function placePrice(nodes, event, node) {
     const tokens = node.heuristicTokens;
     const op = event.surfaceOp;
     if (op === 'append') {
@@ -136,9 +145,9 @@ export function planSurfaceTokens(nodes, event) {
     if (startIdx === -1 || endIdx === -1 || startIdx > endIdx) {
         throw new Error(`token surface: replace at seq ${event.seq} has invalid current range ${op.startSeq}-${op.endSeq}`);
     }
-    const removed = nodes
-        .slice(startIdx, endIdx + 1)
-        .reduce((total, candidate) => total + candidate.heuristicTokens, 0);
+    let removed = 0;
+    for (let index = startIdx; index <= endIdx; index++)
+        removed += nodes[index].heuristicTokens;
     return { tokens, deltaTokens: tokens - removed, node, target: { startIdx, endIdx } };
 }
 /**

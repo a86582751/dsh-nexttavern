@@ -2,10 +2,11 @@
 import { randomUUID } from 'node:crypto';
 import { taskHash, isInlinePending, decodeTaskRecord, untilAborted } from './tavern-task-primitives.js';
 export { taskHash, isInlinePending, decodeTaskRecord };
-import { TaskValidationError, taskValidationFailure, FAILURE_LABELS, taskFailureDetails, isTaskRequestRejection, withTavernLock, nativeTaskOutputBudget } from './tavern-task-support.js';
+import { TaskValidationError, taskValidationFailure, FAILURE_LABELS, taskFailureDetails, isTaskRequestRejection, ownerRetryHint, remainingValidationAttempts, storedTaskFailure, withTavernLock, nativeTaskOutputBudget } from './tavern-task-support.js';
 import { PURPOSES, selectedMainRoute, createModelPolicy } from './tavern-model-policy.js';
+import { isTavernTaskRecordKey, readTavernTaskLocatorAddress, tavernTaskLocatorKey, tavernTaskRecordPrefixes } from './roleplay-storage.js';
 export { TaskValidationError, taskValidationFailure, FAILURE_LABELS, taskFailureDetails, withTavernLock, nativeTaskOutputBudget, PURPOSES, selectedMainRoute, createModelPolicy };
-import { storedTask, executableTask, taskObject } from './tavern-task-types.js';
+import { storedTask, executableTask, taskObject, isTelemetryJob, taskRecordOwner, taskLocatorChildren } from './tavern-task-types.js';
 const copy = (value) => value == null ? value : structuredClone(value);
 function batchEntries(raw, field) {
     if (raw == null)
@@ -25,84 +26,454 @@ function taskResultText(result, format) {
         throw Object.assign(new Error('模型返回空结果'), { code: 'EMPTY_TASK_RESULT' });
     return text;
 }
+function parseTaskJson(text, mode) {
+    try {
+        return JSON.parse(text);
+    }
+    catch {
+        if (mode === 'text')
+            return undefined;
+        // SyntaxError may quote the private response. Inline submissions keep
+        // their validation retry contract, while failed child results are terminal
+        // for this dispatch and must not consume a validation attempt.
+        const message = FAILURE_LABELS['invalid-json'];
+        if (mode === 'inline')
+            throw new TaskValidationError(message, [
+                { path: 'result', rule: 'json', expected: 'valid-json', actual: 'invalid-json' },
+            ]);
+        throw Object.assign(new Error(message), { code: 'INVALID_TASK_JSON' });
+    }
+}
+function taskResultJson(result, text, allowPlainText = false) {
+    return result.structured ?? parseTaskJson(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ''), allowPlainText ? 'text' : 'result');
+}
 import { InlinePending, awaitTaskAdmissions, taskPhaseMessage, inlineTaskInstruction, inlineTaskMessages, taskStorySeqs, retireCompletedTaskContexts, internalTaskSeqs, tavernTaskToolBoundary, maintenanceTaskInputs } from './tavern-task-context.js';
 export { InlinePending, awaitTaskAdmissions, taskPhaseMessage, inlineTaskInstruction, inlineTaskMessages, taskStorySeqs, retireCompletedTaskContexts, internalTaskSeqs, tavernTaskToolBoundary };
 const keyOf = (id) => `tavern_job__${id}`;
+const cardWorkflowPrefix = 'tavern_cardjob__';
+const activityKey = isTavernTaskRecordKey;
+/** Only actual task writers use this table view. Locate ownership before
+ * publishing the body so an interrupted write cannot hide an admitted task. */
+export function createTavernTaskRecordOwner(table, withSource) {
+    const enabled = !!table.keys && !!table.keysPrefix;
+    const publications = new Map();
+    let repairs = Promise.resolve();
+    function locate(key, value) {
+        if (!enabled || !isTavernTaskRecordKey(key))
+            return undefined;
+        const owner = taskRecordOwner(value);
+        if (!owner)
+            return undefined;
+        const child = taskObject(value)?.childSessionId;
+        return { key: tavernTaskLocatorKey(owner, key), owner, ...typeof child === 'string' && child ? { child } : {} };
+    }
+    function missing(location) {
+        const previous = table.get(location.key);
+        return !previous || !!location.child && !taskLocatorChildren(previous).includes(location.child);
+    }
+    async function writeLocation(location) {
+        const old = table.get(location.key);
+        const children = taskLocatorChildren(old);
+        if (old && (!location.child || children.includes(location.child)))
+            return;
+        const row = { schemaVersion: 1, encoding: 'tavern-task-locator-v1',
+            ...location.child ? { children: [...children, location.child] } : {} };
+        await table.put(location.key, row);
+    }
+    function put(key, value) {
+        const location = locate(key, value);
+        if (!location)
+            return table.put(key, value);
+        // Archive waits for admitted task writers, including updates to an
+        // existing body. A late completion must not recreate an unlinked job.
+        if (!publications.has(key) && !missing(location))
+            return withSource(location.owner, async () => table.put(key, value));
+        return publish(location, key, value);
+    }
+    async function publish(location, key, value) {
+        publications.set(key, (publications.get(key) ?? 0) + 1);
+        try {
+            return await withSource(location.owner, () => withTavernLock(table, key, async () => {
+                await writeLocation(location);
+                return await table.put(key, value);
+            }));
+        }
+        finally {
+            const remaining = publications.get(key) - 1;
+            if (remaining)
+                publications.set(key, remaining);
+            else
+                publications.delete(key);
+        }
+    }
+    function recoverTaskLocator(key, value) {
+        const location = locate(key, value);
+        if (!location)
+            return;
+        // An older opaque address is already read once to establish ownership.
+        // Keep only the compact facts in the optional recovery queue.
+        repairs = repairs.then(() => withSource(location.owner, () => withTavernLock(table, key, async () => {
+            if (table.keysPrefix?.(key).next().value === key)
+                await writeLocation(location);
+        }))).catch(() => { });
+    }
+    return { table: new Proxy(table, { get(target, property) {
+                if (property === 'put')
+                    return put;
+                const value = Reflect.get(target, property, target);
+                return typeof value === 'function' ? value.bind(target) : value;
+            } }), recoverTaskLocator, whenRecovered: () => repairs };
+}
+// Both published and live jobs freeze the raw user input. Ignore the same
+// prompt fences when deriving either a task identity or a lookup hint.
+export const taskRequestUser = (user) => String(user).replace(/(<\/?rp-content:)[0-9a-f]{36}(>)/g, '$1NONCE$2');
 const terminal = new Set(['completed', 'cancelled', 'stale', 'failed']);
+export const unknownCompletionFailure = taskFailureDetails({ code: 'TASK_COMPLETION_UNKNOWN' });
+const unknownCompletion = { status: 'failed', error: unknownCompletionFailure.code, failure: unknownCompletionFailure };
+const statusOutcome = (state) => state === 'completed' || state === 'failed' || state === 'cancelled';
+export class StoppedStatusTask extends Error {
+}
 const privateCharacterTask = (kind) => kind === 'character' || kind === 'character-perception' || kind === 'character-offscreen';
 /**
  * Both execution paths use these exact records. Inline request NEVER waits for
  * a future main-loop step: it persists and yields InlinePending to the stage
  * controller. Only native, independently executing children may be awaited.
  */
-export function createTavernTasks({ table, policy, subagents, isCurrent = () => true, isHistoricalResultCurrent, canPublishResult, observeRecords, inspectAuthorGeneration, auxiliaryInstructions }) {
+export function createTavernTasks({ table, policy, subagents, isCurrent = () => true, isHistoricalResultCurrent, canPublishResult, observeRecords, recoverTaskLocator, inspectAuthorGeneration, auxiliaryInstructions }) {
     const nativeResults = new WeakMap();
     const nativeResult = (id, generation) => { const token = {}; nativeResults.set(token, { id, generation }); return token; };
     const liveHistoricalResult = (session, job) => job.background === true && job.status === 'running'
         && controllers.get(job.id)?.generation === job.generation && running.get(job.id)?.generation === job.generation
         && isHistoricalResultCurrent?.(session, job);
-    const validators = new Map();
+    // An ordinary inline retry can submit without re-entering request(). Its
+    // callback belongs to the live Session, never to another instance with that id.
+    let registrations = new WeakMap();
     const running = new Map(), controllers = new Map(), locks = new Map(), batches = new Map(), admissions = new Map(), holds = new Map();
     // Character inputs and lifecycle remain private to their owner.
-    const list = (session) => [...(table.entriesPrefix?.('tavern_job__') ?? table.entries())]
-        .flatMap(([key, value]) => { const job = key.startsWith('tavern_job__') ? storedTask(value) : null; return job?.sessionId === session.id && !privateCharacterTask(job.kind) ? [copy(job)] : []; });
-    // Only the Domain owns these rows. The index retains membership and original
-    // insertion order; every consumer still reads the current record and applies
-    // its own execution/source contract. Completed history is not a hot query.
-    const positions = new Map(), members = new Map(), activeBySession = new Map();
-    let nextPosition = 0, indexReady = false, closed = false;
+    function* sessionRecords(session, select) {
+        for (const [, value] of activityRows(session.id, 'tavern_job__', false, select)) {
+            const job = storedTask(value);
+            if (job?.sessionId === session.id && !privateCharacterTask(job.kind))
+                yield taskForRead(job);
+        }
+    }
+    const list = (session) => [...sessionRecords(session)].map(copy);
+    function isNotesJob(job) {
+        return job.kind === 'memory' && job.background === true && taskObject(job.input)?.taskStage === 'background-notes';
+    }
+    function detachedSpawn(job) {
+        return job.status === 'running' && job.execution === 'spawn' && running.get(job.id)?.generation !== job.generation
+            && admissions.get(job.id)?.generation !== job.generation;
+    }
+    function notesDispatchOwned(job) {
+        return controllers.get(job.id)?.generation === job.generation;
+    }
+    function interruptedNotes(job) {
+        return detachedSpawn(job) && isNotesJob(job) && job.branchId === job.sessionId && !notesDispatchOwned(job)
+            && !!job.main && !!job.actualRoute && !!job.generation;
+    }
+    function interruptedOnRead(job) {
+        // A reader may see the admission put before its lock releases.
+        return 'background' in job && interruptedNotes(job) && !locks.has(job.id);
+    }
+    function taskForRead(job) {
+        // Never write on a poll or invent a failure time that would reorder the latest batch.
+        return interruptedOnRead(job) ? { ...job, ...unknownCompletion, failedAt: null } : job;
+    }
+    function latestBackgroundNotes(session) {
+        let latest;
+        // Cold locators have no hints. On warm reads skip unrelated job bodies
+        // and never clone the stored prompts just to inspect one batch.
+        for (const job of sessionRecords(session, (_, row) => !!row.notes)) {
+            if (!isNotesJob(job))
+                continue;
+            if (!latest || (job.updatedAt ?? job.createdAt ?? 0) >= (latest.updatedAt ?? latest.createdAt ?? 0))
+                latest = job;
+        }
+        return latest;
+    }
+    // Route projection only. Public responses never include the task inputs,
+    // so avoid copying large prompts merely to select a child or show progress.
+    function jobRows(session, scope) {
+        if (!scope)
+            return [...sessionRecords(session)];
+        const selected = (parent) => scope === 'workflows' ? !!parent : parent === scope.workflowId;
+        // A cold locator has no membership hint. Its body (and a plain table
+        // without change events) still decides which workflow owns this step.
+        const rows = sessionRecords(session, (_, row) => selected(row.workflowId));
+        return [...rows].filter(job => selected(taskObject(job.source)?.workflowId));
+    }
+    // During interrupted admission the durable job can precede its binding.
+    // Read only its frozen input, without cloning other tasks' prompts.
+    function pendingSchemaMaintenance(session, basisSha256) {
+        for (const [, value] of activityRows(session.id, 'tavern_job__')) {
+            const job = executableTask(value);
+            if (job?.sessionId === session.id && job.kind === 'schema-maintenance' && !terminal.has(job.status)
+                && taskObject(taskObject(job.source)?.schemaMaintenance)?.basisSha256 === basisSha256)
+                return job;
+        }
+    }
+    function earlier(a, b) {
+        const order = Number(a.createdAt ?? 0) - Number(b.createdAt ?? 0) || a.id.localeCompare(b.id);
+        return order < 0;
+    }
+    function recoverStatusSource(session, input, fixedHash) {
+        // A prompt can survive its hot input preparation. A failed or cancelled
+        // task then forbids automatic dispatch under a newly computed source.
+        const candidates = sessionRecords(session, (_, row) => row.statusLength === null || row.statusLength === input.user.length);
+        let completed, stopped = false;
+        for (const job of candidates) {
+            if (job.kind !== 'status' || !statusOutcome(job.status) || taskObject(job.source)?.fixedHash !== fixedHash)
+                continue;
+            // Length is only an index hint. The original id binds the normalized
+            // prompt, system, generation and source to the same author context.
+            if (taskHash({ sessionId: session.id, kind: 'status', source: job.source, input }) !== job.id)
+                continue;
+            if (job.status !== 'completed') {
+                stopped = true;
+                continue;
+            }
+            if (!completed || earlier(job, completed))
+                completed = job;
+        }
+        // Older sessions may already have recovered the same work successfully.
+        if (completed)
+            return copy(completed.source);
+        if (stopped)
+            throw new StoppedStatusTask('本轮状态栏任务已失败或取消，请手动刷新状态栏');
+    }
+    const time = (value) => typeof value === 'number' && Number.isFinite(value) ? value : null;
+    function recentBackgroundJobs(session) {
+        return [...sessionRecords(session)].filter(job => job.background === true)
+            .sort((a, b) => (time(b.updatedAt) ?? time(b.failedAt) ?? time(b.createdAt) ?? 0)
+            - (time(a.updatedAt) ?? time(a.failedAt) ?? time(a.createdAt) ?? 0)).slice(0, 8).map(job => {
+            const createdAt = time(job.createdAt), startedAt = time(job.startedAt), finishedAt = time(job.completedAt) ?? time(job.failedAt);
+            const from = startedAt ?? createdAt;
+            const failure = job.status === 'failed' ? storedTaskFailure(job) : null;
+            return { id: job.id, kind: job.kind, purpose: job.input?.taskStage === 'background-notes' ? 'director-notes' : job.kind,
+                status: job.status, execution: job.execution ?? null, provider: job.actualRoute?.provider ?? null,
+                model: job.actualRoute?.model ?? null, createdAt, startedAt, finishedAt,
+                durationMs: from !== null && finishedAt !== null ? Math.max(0, finishedAt - from) : null,
+                failure };
+        });
+    }
+    const positions = new Map(), members = new Map(), recordsBySession = new Map();
+    const childMembers = new Map(), recordsByChild = new Map();
+    const compactLocators = new Map();
+    const childObservers = new Set();
+    const taskRows = () => table.entriesPrefix?.(tavernTaskRecordPrefixes) ?? table.entries();
+    let nextPosition = 0, indexReady = false, childrenReady = false, closed = false;
     function removeMember(key) {
         const sessionId = members.get(key);
         if (sessionId === undefined)
             return;
-        const keys = activeBySession.get(sessionId);
+        const keys = recordsBySession.get(sessionId);
         keys.delete(key);
         members.delete(key);
         if (!keys.size)
-            activeBySession.delete(sessionId);
+            recordsBySession.delete(sessionId);
     }
-    function indexRecord(key, value) {
+    function removeChildMember(key, old) {
+        removeChildAddress(key, old.child);
+        childMembers.delete(key);
+    }
+    function removeChildAddress(key, child) {
+        const keys = recordsByChild.get(child);
+        keys?.delete(key);
+        if (!keys?.size)
+            recordsByChild.delete(child);
+    }
+    function addChildAddress(key, child) {
+        let keys = recordsByChild.get(child);
+        if (!keys)
+            recordsByChild.set(child, keys = new Set());
+        keys.add(key);
+    }
+    function indexChild(key, value, notify) {
+        const old = childMembers.get(key), child = taskObject(value)?.childSessionId;
+        if (typeof child !== 'string' || !child || !isTelemetryJob(value)) {
+            if (old)
+                removeChildMember(key, old);
+            return;
+        }
+        const owner = value.sessionId ?? value.branchId;
+        if (old?.child === child && old.id === value.id && old.owner === owner)
+            return;
+        if (old)
+            removeChildMember(key, old);
+        addChildAddress(key, child);
+        childMembers.set(key, { child, id: value.id, owner });
+        // Older stream receipts keep their historical job IDs. Only a new
+        // association needs reconciliation with already accepted calls.
+        if (notify)
+            for (const observe of childObservers)
+                observe(child);
+    }
+    function indexRecord(key, value, notify = false) {
+        indexChild(key, value, notify);
+        // Deterministic card workflows have their own execution schema. Only
+        // their owner and status participate in the shared activity index.
+        const job = key.startsWith(cardWorkflowPrefix) ? taskObject(value) : storedTask(value);
+        const owner = typeof job?.sessionId === 'string' ? job.sessionId : isTelemetryJob(value) ? taskRecordOwner(value) : undefined;
+        let statusLength;
+        if (job?.kind === 'status' && statusOutcome(job.status)) {
+            const user = taskObject(job.input)?.user;
+            statusLength = typeof user === 'string' ? taskRequestUser(user).length : null;
+        }
+        const parent = taskObject(job?.source)?.workflowId;
+        indexAddress(key, owner, typeof job?.status === 'string' ? !terminal.has(job.status) : false, statusLength, typeof parent === 'string' ? parent : undefined, job != null && isNotesJob(job));
+    }
+    function indexAddress(key, owner, active, statusLength, workflowId, notes) {
         removeMember(key);
         if (!positions.has(key))
             positions.set(key, nextPosition++);
-        const job = storedTask(value);
-        if (!job || terminal.has(job.status))
+        if (!owner)
             return;
-        let keys = activeBySession.get(job.sessionId);
+        let keys = recordsBySession.get(owner);
         if (!keys)
-            activeBySession.set(job.sessionId, keys = new Map());
-        keys.set(key, positions.get(key));
-        members.set(key, job.sessionId);
+            recordsBySession.set(owner, keys = new Map());
+        keys.set(key, { order: positions.get(key), active, statusLength, workflowId, notes });
+        members.set(key, owner);
     }
     const stopObserving = observeRecords?.(change => {
-        if (!indexReady || change.table !== 'branch')
+        if (change.table !== 'branch' || !activityKey(change.key))
             return;
         if (change.operation === 'deleted') {
+            const child = childMembers.get(change.key);
+            if (child)
+                removeChildMember(change.key, child);
+            const locator = compactLocators.get(change.key);
+            if (locator && childrenReady)
+                for (const candidate of taskLocatorChildren(table.get(locator)))
+                    removeChildAddress(change.key, candidate);
+            compactLocators.delete(change.key);
             removeMember(change.key);
             positions.delete(change.key);
         }
-        else
-            indexRecord(change.key, change.value);
-    });
-    function activeRecords(session, taskKeysOnly) {
-        if (!observeRecords || closed)
-            return taskKeysOnly ? list(session).filter(job => !terminal.has(job.status))
-                : [...table.entries()].flatMap(([, value]) => {
-                    const job = storedTask(value);
-                    return job?.sessionId === session.id && !terminal.has(job.status) ? [job] : [];
-                });
-        if (!indexReady) {
-            for (const [key, value] of table.entries())
-                indexRecord(key, value);
-            indexReady = true;
+        else if (indexReady)
+            indexRecord(change.key, change.value, true);
+        else {
+            // A direct player request may use jobs published in this process without
+            // opening the archived task ledger.
+            if (!positions.has(change.key))
+                positions.set(change.key, nextPosition++);
+            indexChild(change.key, change.value, true);
         }
-        const keys = [...(activeBySession.get(session.id) ?? [])].sort((left, right) => left[1] - right[1]), jobs = [];
-        for (const [key] of keys) {
-            if (taskKeysOnly && !key.startsWith('tavern_job__'))
+    });
+    function seedActivityIndex() {
+        if (indexReady)
+            return;
+        // Restore physical ordering for live writes observed before the seed.
+        positions.clear();
+        nextPosition = 0;
+        if (table.keys && recoverTaskLocator) {
+            const keys = [...table.keys()], owners = new Map();
+            for (const locator of keys) {
+                const address = readTavernTaskLocatorAddress(locator);
+                if (!address)
+                    continue;
+                const current = owners.get(address.taskKey);
+                owners.set(address.taskKey, current === undefined ? { owner: address.sessionId, locator } : null);
+            }
+            for (const key of keys) {
+                if (!activityKey(key))
+                    continue;
+                const address = owners.get(key);
+                if (address) {
+                    compactLocators.set(key, address.locator);
+                    indexAddress(key, address.owner, undefined);
+                }
+                else {
+                    const value = table.get(key);
+                    indexRecord(key, value);
+                    recoverTaskLocator(key, value);
+                }
+            }
+        }
+        else {
+            for (const [key, value] of taskRows())
+                if (activityKey(key))
+                    indexRecord(key, value);
+        }
+        indexReady = true;
+    }
+    function seedChildIndex() {
+        seedActivityIndex();
+        if (childrenReady)
+            return;
+        for (const [key, locator] of compactLocators)
+            for (const child of taskLocatorChildren(table.get(locator)))
+                addChildAddress(key, child);
+        childrenReady = true;
+    }
+    function* activityRows(sessionId, recordPrefix, activeOnly = true, select) {
+        const matches = (key) => recordPrefix === undefined ? activityKey(key) : key.startsWith(recordPrefix);
+        if (!observeRecords || closed) {
+            for (const row of recordPrefix === undefined ? taskRows() : table.entriesPrefix?.(recordPrefix) ?? table.entries()) {
+                if (matches(row[0]))
+                    yield row;
+            }
+            return;
+        }
+        seedActivityIndex();
+        // Locators without a body have no hints until first read. Subsequent
+        // publications and deletions go through the same membership observer.
+        const rows = [...(recordsBySession.get(sessionId) ?? [])].filter(([key, row]) => matches(key)
+            && (!activeOnly || row.active !== false) && (!select || row.active === undefined || select(key, row)));
+        rows.sort(([, left], [, right]) => left.order - right.order);
+        for (const [key, row] of rows) {
+            const value = table.get(key);
+            if (row.active === undefined)
+                indexRecord(key, value);
+            if (taskRecordOwner(value) !== sessionId)
                 continue;
-            const job = storedTask(table.get(key));
-            if (job?.sessionId === session.id && !terminal.has(job.status) && (!taskKeysOnly || !privateCharacterTask(job.kind)))
-                jobs.push(taskKeysOnly ? copy(job) : job);
+            if (activeOnly && terminal.has(String(taskObject(value)?.status)))
+                continue;
+            yield [key, value];
+        }
+    }
+    function telemetryJobs(rows, sessionId, child) {
+        const jobs = [];
+        for (const [key, value] of rows) {
+            if (!activityKey(key) || !isTelemetryJob(value))
+                continue;
+            if (sessionId !== undefined && taskRecordOwner(value) !== sessionId || child !== undefined && value.childSessionId !== child)
+                continue;
+            jobs.push(taskForRead(value));
+        }
+        return jobs;
+    }
+    const telemetryRecords = {
+        all: () => telemetryJobs(taskRows()),
+        byOwner: (sessionId, child) => telemetryJobs(activityRows(sessionId, undefined, false, child === undefined ? undefined : key => childMembers.get(key)?.child === child), sessionId, child),
+        byChild: (child, readArchive) => {
+            if (!observeRecords || closed)
+                return readArchive ? telemetryJobs(taskRows(), undefined, child) : [];
+            if (readArchive)
+                seedChildIndex();
+            const keys = [...(recordsByChild.get(child) ?? [])].sort((a, b) => positions.get(a) - positions.get(b));
+            return telemetryJobs(keys.map(key => [key, table.get(key)]), undefined, child);
+        },
+        observeChild: (observe) => {
+            childObservers.add(observe);
+            return () => { childObservers.delete(observe); };
+        },
+    };
+    function activeRecords(session, view) {
+        const jobs = [];
+        for (const [, value] of activityRows(session.id, view === 'activity' ? undefined : 'tavern_job__')) {
+            const job = storedTask(value);
+            if (job?.sessionId !== session.id || terminal.has(job.status))
+                continue;
+            if (view !== 'activity' && privateCharacterTask(job.kind))
+                continue;
+            if ((view === 'activity' || view === 'active') && interruptedOnRead(job))
+                continue;
+            if (view === 'inline' && job.execution !== 'inline')
+                continue;
+            // Projection consumers only borrow rows. Do not clone long inputs when
+            // checking tool availability, reading activity or preparing a dispatch.
+            jobs.push(view === 'tasks' || view === 'active' ? copy(job) : job);
         }
         return jobs;
     }
@@ -167,21 +538,17 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
             const failure = taskFailureDetails(raw);
             if (failure.code === 'INVALID_REQUEST') {
                 const now = Date.now();
-                await table.put(keyOf(live.id), { ...live, status: 'failed', error: failure.label, failure, failedAt: now, updatedAt: now });
+                await saveOutcome(session, { ...live, status: 'failed', error: failure.label, failure, failedAt: now, updatedAt: now });
                 throw Object.assign(new Error(failure.label), { failure });
             }
             const next = { ...live, generation: randomUUID(), execution: 'inline', actualRoute: copy(live.main), status: 'queued',
                 fallback: { from: item.job.actualRoute, to: copy(live.main), at: Date.now(), reason: failure.category === 'timeout' ? 'timeout' : 'failed', failure }, error: `${failure.label}，已交回主循环`, updatedAt: Date.now() };
             await table.put(keyOf(live.id), next);
-            const registration = validators.get(live.id);
+            const registration = registrations.get(session)?.get(live.id);
             if (registration?.generation === live.generation)
                 registration.generation = next.generation;
             return failure;
         });
-    }
-    function resultValue(item, result) {
-        const text = taskResultText(result, item.spec.format);
-        return item.spec.format === 'workflow' ? { finished: true } : item.spec.format === 'text' ? text : result.structured ?? JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ''));
     }
     function batchPrompt(active) {
         if (active.length === 1) {
@@ -255,21 +622,14 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                 const end = sessionEvents(child.localAgent?.session).findLast(event => event.type === 'turn/end');
                 throw Object.assign(new Error('辅助模型未完成'), { failure: end?.data?.reason ?? { code: result.stopReason } });
             }
-            let payload = result.structured;
-            if (payload == null) {
-                const text = taskResultText(result).replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, '');
-                try {
-                    payload = JSON.parse(text);
-                }
-                catch (error) {
-                    if (active.length > 1 || active[0].spec.format !== 'text')
-                        throw error;
-                }
-            }
+            const single = active.length === 1 ? active[0] : undefined;
+            const plain = single?.spec.format === 'text';
+            const text = result.structured == null || plain ? taskResultText(result) : '';
+            const payload = taskResultJson(result, text, plain);
             const envelope = taskObject(payload);
-            if (active.length === 1 && (!payload || (!Array.isArray(envelope?.results) && !Array.isArray(envelope?.failures)))) {
-                const value = resultValue(active[0], result);
-                active[0].resolve(await submit({ session: batch.session, id: active[0].job.id, generation: active[0].job.generation, value }));
+            if (single && !Array.isArray(envelope?.results) && !Array.isArray(envelope?.failures)) {
+                const value = plain ? text : payload;
+                single.resolve(await submit({ session: batch.session, id: single.job.id, generation: single.job.generation, value }));
                 return;
             }
             const results = new Map(batchEntries(envelope?.results, 'value'));
@@ -404,13 +764,25 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
             abortControl(session, item.job.id, control);
         item.reject(new InlinePending(item.job.id));
     }
-    async function cancelJob(session, id) {
+    // Workflow retries go through their parent and spawn retries re-enter
+    // request(). Only a standalone inline retry still needs its live validator.
+    function canRetryInline(job) {
+        return job.execution === 'inline' && !taskObject(job.source)?.workflowId && !ownerRetryHint(job);
+    }
+    async function saveOutcome(session, job, reason) {
+        // Replays consume the stored result. A failed put must still allow the
+        // same generation to submit with its original validator.
+        await table.put(keyOf(job.id), job);
+        if (job.status === 'completed' || reason === 'superseded' || terminal.has(job.status) && !canRetryInline(job))
+            registrations.get(session)?.delete(job.id);
+    }
+    async function cancelJob(session, id, reason) {
         const result = await lock(id, async () => {
             const job = ownedRecord(session, id);
             if (job.status === 'completed')
                 return job;
             const next = { ...job, status: 'cancelled', generation: job.kind === 'author-dialog' ? job.generation : randomUUID(), updatedAt: Date.now() };
-            await table.put(keyOf(id), next);
+            await saveOutcome(session, next, reason);
             return next;
         });
         const control = controllers.get(id);
@@ -425,7 +797,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
             if (job.generation !== generation || ['cancelled', 'stale'].includes(job.status))
                 throw new Error('任务已取消或结果已失效');
             if (job.status === 'failed')
-                throw new Error('该任务已失败，请在酒馆管理中重试');
+                throw new Error(ownerRetryHint(job) ?? '该任务已失败，请勿重复提交。重试请使用原任务入口。');
             const proof = nativeToken ? nativeResults.get(nativeToken) : undefined;
             const fromNativeResult = proof?.id === id && proof.generation === generation;
             if ((job.kind === 'author-dialog' || job.kind === 'ruby-analysis' || privateCharacterTask(job.kind))
@@ -434,20 +806,20 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
             if (!await isCurrent(session, job)
                 && !(job.status === 'completed' && await isHistoricalResultCurrent?.(session, job))
                 && !(fromNativeResult && await liveHistoricalResult(session, job))) {
-                await table.put(keyOf(id), { ...job, status: 'stale', updatedAt: Date.now() });
+                await saveOutcome(session, { ...job, status: 'stale', updatedAt: Date.now() });
                 throw new Error('任务来源已变化，请按当前分支重建');
             }
             if (job.status === 'completed')
                 return copy(job.result);
-            const registration = validators.get(id);
+            const registration = registrations.get(session)?.get(id);
             if (!registration)
                 throw new Error('任务尚未恢复来源校验，请先继续任务');
             let result;
             try {
                 // Spawn paths already decode JSON; parsing again would reinterpret string values.
-                const submitted = job.execution === 'inline' && registration.spec.format === 'json' && typeof value === 'string'
-                    ? JSON.parse(value) : value;
-                result = await registration.validate(copy(submitted));
+                const submitted = job.execution === 'inline' && registration.format === 'json' && typeof value === 'string'
+                    ? parseTaskJson(value, 'inline') : copy(value);
+                result = registration.validate ? await registration.validate(submitted) : submitted;
                 if (result === undefined || result === null)
                     throw new Error('任务结果没有通过校验');
             }
@@ -455,10 +827,14 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                 const failures = (job.validationFailures ?? 0) + 1;
                 const rejected = error instanceof TaskValidationError ? error : new TaskValidationError(String(taskObject(error)?.message), [{ path: 'result', rule: 'result-contract', expected: 'valid-result', actual: 'invalid-result' }]);
                 const now = Date.now();
-                const exhausted = job.validationFailurePolicy === 'terminal' || failures >= 3;
-                await table.put(keyOf(id), { ...job, validationFailures: failures, failure: rejected.failure, status: exhausted ? 'failed' : job.status,
-                    error: rejected.message, ...(exhausted ? { failedAt: now } : {}), updatedAt: now });
-                throw new TaskValidationError(`${rejected.message}${exhausted ? '；已保留检查点，请在酒馆管理中重试' : '；请按 rp_task_read 中的结果契约修正，不要检查实现代码'}`, rejected.failure.issues, rejected.code);
+                const exhausted = remainingValidationAttempts(job, failures) === 0;
+                const outcome = { ...job, validationFailures: failures, failure: rejected.failure, status: exhausted ? 'failed' : job.status,
+                    error: isNotesJob(job) ? rejected.failure.label : rejected.message, ...(exhausted ? { failedAt: now } : {}), updatedAt: now };
+                await saveOutcome(session, outcome);
+                const hint = exhausted
+                    ? ownerRetryHint(outcome) ?? '已保留检查点，请勿重复提交。重试请使用原任务入口。'
+                    : '请按 rp_task_read 中的结果契约修正，不要检查实现代码';
+                throw new TaskValidationError(`${rejected.message}；${hint}`, rejected.failure.issues, rejected.code);
             }
             // A validator can await I/O while stop/Source/attempt changes. The result
             // token is private to the already completed native child, never a tool DTO.
@@ -482,7 +858,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                 promptPlanSha256: String(taskObject(job.input?.authorDialog)?.promptSha256), resultSha256: resultHash,
                 native: job.authorNativeResult,
             } : undefined;
-            await table.put(keyOf(id), { ...job, status: 'completed', result: copy(result), resultHash,
+            await saveOutcome(session, { ...job, status: 'completed', result: copy(result), resultHash,
                 ...(authorDialogCompletion ? { authorDialogCompletion } : {}), progress: { done: 1, total: 1 },
                 ...(rubyTaskCompletion ? { rubyTaskCompletion } : {}),
                 completedAt: Date.now(), updatedAt: Date.now(), error: null, failure: null, failedAt: null });
@@ -491,7 +867,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
     }
     async function request(spec) {
         const { session, agent, kind, source, input, signal } = spec;
-        const backgroundNotes = kind === 'memory' && spec.background === true && input.taskStage === 'background-notes';
+        const backgroundNotes = isNotesJob(spec);
         const isolatedCompaction = kind === 'memory' && input.taskStage === 'compaction';
         const independent = spec.executionPolicy === 'independent';
         const authorDialog = kind === 'author-dialog' && input?.taskStage === 'author-dialog-submit' ? spec.authorDialog : undefined;
@@ -509,23 +885,25 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
         if (spec.maxTokens !== undefined && (!Number.isSafeInteger(spec.maxTokens) || spec.maxTokens < 1))
             throw new Error('辅助任务输出上限必须是正整数');
         const id = taskHash({ sessionId: session.id, kind, source, input: spec.requestKey ?? input }), key = keyOf(id);
-        // A restart may be followed by newer canonical prose before idle recovery.
-        // Rebuild that batch from the new snapshot instead of leaving an orphaned
-        // old "running" row forever. Live in-process work is never superseded here.
-        if ((spec.background || isolatedCompaction) && !authorDialog)
-            for (const previous of activeRecords(session, true)) {
-                const obsoleteCompaction = isolatedCompaction && previous.kind === 'memory'
-                    && previous.input?.taskStage === 'compaction' && !terminal.has(previous.status);
-                const interruptedBackground = spec.background && previous.background && previous.status === 'running';
-                if (previous.id === id || !(obsoleteCompaction || interruptedBackground)
-                    || running.has(previous.id) || admissions.has(previous.id)
-                    || (['author-dialog', 'ruby-analysis'].includes(kind) || ['author-dialog', 'ruby-analysis'].includes(previous.kind))
-                        && previous.kind !== kind)
+        const retryNotes = backgroundNotes && typeof spec.retryBackground === 'string';
+        if (retryNotes && spec.retryBackground !== id)
+            throw Object.assign(Error('后台笔记来源已变化，请从当前剧情重新整理。'), { code: 'BACKGROUND_NOTES_SOURCE_CHANGED' });
+        if (isolatedCompaction && typeof spec.retryCompaction === 'string' && spec.retryCompaction !== id)
+            throw Error('归档来源已变化，请从当前回合继续。');
+        // Only a new snapshot of the same work supersedes an interrupted one.
+        // Independent requests (including two setting repairs) recover by their
+        // own task id. One starting first says nothing about the other's source.
+        const replacesSnapshot = isolatedCompaction || (backgroundNotes && !retryNotes) || rubyTask;
+        if (replacesSnapshot)
+            for (const previous of activeRecords(session, 'tasks')) {
+                if (previous.id === id || previous.kind !== kind || previous.input?.taskStage !== input.taskStage
+                    || !isolatedCompaction && (!previous.background || previous.status !== 'running')
+                    || running.has(previous.id) || admissions.has(previous.id))
                     continue;
                 await lock(previous.id, async () => {
                     const live = owned(session, previous.id);
                     if ((isolatedCompaction ? !terminal.has(live.status) : live.status === 'running') && !running.has(live.id))
-                        await table.put(keyOf(live.id), {
+                        await saveOutcome(session, {
                             ...live, status: 'stale', generation: randomUUID(), supersededBy: id,
                             recovery: isolatedCompaction ? 'compaction-new-snapshot' : 'runtime-restart-new-snapshot', updatedAt: Date.now(),
                         });
@@ -538,20 +916,29 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
             await spec.onResult?.(copy(live));
             return result;
         };
-        let job = await lock(id, async () => {
+        let notesControl;
+        const job = await lock(id, async () => {
             const raw = table.get(key);
             let found = raw === undefined ? null : copy(executableTask(raw));
             if (raw !== undefined && (!found || found.id !== id || found.sessionId !== session.id))
                 throw new Error('任务记录损坏或归属不符，保留原记录以便恢复');
             if (found && found.executionPolicy !== spec.executionPolicy)
                 throw Error('任务执行策略不同，请先完成或取消现有任务');
-            if (found?.background && found.status === 'failed' && spec.retryBackground === true) {
+            // The original task id has already matched the reconstructed input.
+            // Recheck the generation under the lock before spending an explicit retry.
+            if (retryNotes && found && interruptedNotes(found))
+                found = { ...found, ...unknownCompletion };
+            if (retryNotes && found?.status !== 'failed' && found?.status !== 'completed')
+                throw Error('只有失败的后台笔记任务可以重试。');
+            if (found?.status === 'failed' && (found.background && (backgroundNotes ? retryNotes : spec.retryBackground === true)
+                || isolatedCompaction && spec.retryCompaction)) {
                 found = { ...found, generation: randomUUID(), status: 'queued', validationFailures: 0, error: null, failure: null, failedAt: null, updatedAt: Date.now() };
-                await table.put(key, found);
+                if (!backgroundNotes)
+                    await table.put(key, found);
             }
-            if (found?.execution === 'spawn' && found.status === 'running' && !running.has(id) && !admissions.has(id)) {
-                // A started Ruby child may have spent its sole request before restart.
-                // Keep that unknown outcome for explicit retry instead of spending again.
+            if (found && detachedSpawn(found) && !(backgroundNotes && notesDispatchOwned(found))) {
+                // A started child may already have spent its request. For director
+                // notes, preserve the job for explicit retry when no result survived.
                 const inspected = authorDialog && (!found.authorNativeResult || !found.authorNativeTerminal)
                     ? await inspectAuthorGeneration?.(found) : undefined, recovered = authorDialog ? found.authorNativeResult ?? inspected?.completion : undefined;
                 if (inspected?.terminal)
@@ -569,13 +956,15 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                         : independent
                             ? { ...found, status: 'failed', error: 'INDEPENDENT_TASK_COMPLETION_UNKNOWN',
                                 failure: { code: 'INDEPENDENT_TASK_COMPLETION_UNKNOWN' }, failedAt: Date.now(), updatedAt: Date.now() }
-                            : rubyTask
-                                ? { ...found, status: 'failed', error: 'RUBY_NATIVE_COMPLETION_UNKNOWN',
-                                    failure: { code: 'RUBY_NATIVE_COMPLETION_UNKNOWN' }, failedAt: Date.now(), updatedAt: Date.now() }
-                                : found.background || isolatedCompaction
-                                    ? { ...found, generation: randomUUID(), status: 'queued', recoveredAt: Date.now(), updatedAt: Date.now() }
-                                    : { ...found, generation: randomUUID(), execution: 'inline', actualRoute: copy(found.main), status: 'queued',
-                                        fallback: { from: found.actualRoute, reason: 'runtime-restart', at: Date.now() }, updatedAt: Date.now() };
+                            : found.fallbackToMain === false || backgroundNotes
+                                ? { ...found, ...unknownCompletion, failedAt: Date.now(), updatedAt: Date.now() }
+                                : rubyTask
+                                    ? { ...found, status: 'failed', error: 'RUBY_NATIVE_COMPLETION_UNKNOWN',
+                                        failure: { code: 'RUBY_NATIVE_COMPLETION_UNKNOWN' }, failedAt: Date.now(), updatedAt: Date.now() }
+                                    : found.background || isolatedCompaction
+                                        ? { ...found, generation: randomUUID(), status: 'queued', recoveredAt: Date.now(), updatedAt: Date.now() }
+                                        : { ...found, generation: randomUUID(), execution: 'inline', actualRoute: copy(found.main), status: 'queued',
+                                            fallback: { from: found.actualRoute, reason: 'runtime-restart', at: Date.now() }, updatedAt: Date.now() };
                 await table.put(key, found);
             }
             if (!found) {
@@ -591,8 +980,25 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                     ...(isolatedCompaction || independent ? { execution: 'spawn' } : {}),
                     generationOptions: spec.maxTokens === undefined ? {} : { maxTokens: spec.maxTokens },
                     ...(spec.validationFailurePolicy ? { validationFailurePolicy: spec.validationFailurePolicy } : {}),
+                    ...(spec.fallbackToMain === false ? { fallbackToMain: false } : {}),
                     status: 'queued', generation: randomUUID(), progress: { done: 0, total: 1 }, createdAt: Date.now(), updatedAt: Date.now() };
+                if (!backgroundNotes)
+                    await table.put(key, found);
+            }
+            if (backgroundNotes && found.status === 'queued') {
+                // One child returns one answer. Invalid notes cannot be revised via
+                // an inline tool. Publish one terminal failure, not a running draft.
+                found.validationFailurePolicy = 'terminal';
+                if (spec.renderSystem)
+                    found.input.system = spec.renderSystem(String(found.input.system));
+                // Native can consume the prompt inside start(), before returning its
+                // child id. Use the admission write as the dispatch boundary. A failed
+                // write sends nothing, and a restart after ACK cannot spend it again.
+                found.status = 'running';
+                found.startedAt = Date.now();
+                delete found.childSessionId;
                 await table.put(key, found);
+                notesControl = { generation: found.generation, controller: new AbortController() };
             }
             if (isolatedCompaction && found.execution === 'inline' && !terminal.has(found.status)) {
                 found = { ...found, execution: 'spawn', status: 'queued', generation: randomUUID(),
@@ -603,12 +1009,25 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                 found = { ...found, allowedTools: copy(spec.tools ?? []) };
                 await table.put(key, found);
             }
+            // Order admission and completion on the same task lock. Keep only the
+            // retry contract. Only import tools need the actual Agent and Session.
+            let active = registrations.get(session);
+            if (found.status === 'completed')
+                active?.delete(id);
+            else if (!terminal.has(found.status) || found.status === 'failed' && canRetryInline(found) && !active?.has(id)) {
+                if (!active) {
+                    active = new Map();
+                    registrations.set(session, active);
+                }
+                active.set(id, { generation: found.generation, format: spec.format, validate: spec.validate,
+                    ...(kind === 'card-import' ? { cardImport: { agent, source } } : {}) });
+            }
+            // Logs have only the session id. Hand the lock's live generation to the
+            // same controller that owns Native start, before admission can suspend.
+            if (notesControl)
+                controllers.set(id, notesControl);
             return found;
         });
-        // The existing validator lifetime also retains the actual request owner.
-        // Inline tools consume this registration, never a phase label or pending
-        // workflow selected independently of the Native task that requested them.
-        validators.set(id, { spec, generation: job.generation, validate: spec.validate ?? (value => value) });
         if (authorDialog && job.authorNativeTerminal && !job.authorEffectsTerminalRef) {
             const terminalRef = await spec.authorOwner?.terminal?.(job.authorNativeTerminal, new AbortController().signal);
             if (terminalRef)
@@ -618,9 +1037,22 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                         await table.put(key, { ...live, authorEffectsTerminalRef: terminalRef });
                 });
         }
-        if (!await isCurrent(session, job) && !(job.status === 'completed' && await isHistoricalResultCurrent?.(session, job))) {
-            await lock(id, async () => { await table.put(key, { ...owned(session, id), status: 'stale', updatedAt: Date.now() }); });
-            throw new Error('任务来源已变化');
+        try {
+            if (!await isCurrent(session, job) && !(job.status === 'completed' && await isHistoricalResultCurrent?.(session, job))) {
+                await lock(id, async () => {
+                    const current = owned(session, id);
+                    if (current.generation === job.generation && current.status === job.status)
+                        await saveOutcome(session, { ...current, status: 'stale', updatedAt: Date.now() });
+                });
+                throw new Error('任务来源已变化');
+            }
+            if (notesControl)
+                await spec.onAdmission?.(copy(job));
+        }
+        catch (error) {
+            if (notesControl && controllers.get(id) === notesControl)
+                controllers.delete(id);
+            throw error;
         }
         if (job.status === 'completed') {
             await spec.onAdmission?.(copy(job));
@@ -637,7 +1069,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
         // Normal non-main work is admitted for one event-loop turn.  A caller can
         // hold the session gate while it admits a dependent status/decision pair;
         // this never waits for a native result and background memory is excluded.
-        if (!job.background && !isolatedCompaction && !independent && spec.format !== 'workflow') {
+        if (!job.background && !isolatedCompaction && !independent && job.fallbackToMain !== false && spec.format !== 'workflow') {
             const admission = enqueue(session, job, spec);
             await spec.onAdmission?.(copy(job));
             admission.readyForDispatch();
@@ -652,12 +1084,14 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                 signal?.removeEventListener('abort', abort);
             }
         }
-        await spec.onAdmission?.(copy(job));
+        if (!notesControl)
+            await spec.onAdmission?.(copy(job));
         if (running.get(id)?.generation === job.generation)
             return deliver(await running.get(id).promise);
         const run = (async () => {
-            const ac = new AbortController();
-            controllers.set(id, { generation: job.generation, controller: ac });
+            const ac = notesControl?.controller ?? new AbortController();
+            if (!notesControl)
+                controllers.set(id, { generation: job.generation, controller: ac });
             const abort = () => ac.abort(signal?.reason);
             signal?.addEventListener('abort', abort, { once: true });
             if (signal?.aborted)
@@ -810,8 +1244,13 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                     Promise.resolve().then(() => late.dispose()).catch(() => { }); }, () => { });
                 child = await untilAborted(starting, ac.signal);
                 await ensureSessionHistory(child.localAgent?.session, ac.signal);
-                await lock(id, async () => { const live = owned(session, id); if (live.generation === job.generation && !terminal.has(live.status))
-                    await table.put(key, { ...live, status: 'running', childSessionId: child.id, startedAt: Date.now() }); });
+                await lock(id, async () => {
+                    const live = owned(session, id);
+                    if (live.generation === job.generation && !terminal.has(live.status))
+                        await table.put(key, {
+                            ...live, status: 'running', childSessionId: child.id, startedAt: backgroundNotes ? live.startedAt : Date.now(),
+                        });
+                });
                 const result = await untilAborted(child.result, ac.signal);
                 ac.signal.throwIfAborted();
                 if (authorDialog) {
@@ -826,7 +1265,13 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                     throw Object.assign(new Error('辅助模型未完成'), { failure: end?.data?.reason ?? { code: result.stopReason } });
                 }
                 const text = taskResultText(result, spec.format);
-                const value = spec.format === 'workflow' ? { finished: true } : spec.format === 'text' ? text : result.structured ?? JSON.parse(text.replace(/^\s*```(?:json)?\s*|\s*```\s*$/g, ''));
+                let value;
+                if (spec.format === 'workflow')
+                    value = { finished: true };
+                else if (spec.format === 'text')
+                    value = text;
+                else
+                    value = taskResultJson(result, text);
                 return await submit({ session, id, generation: job.generation, value }, nativeResult(id, job.generation));
             }
             catch (error) {
@@ -839,9 +1284,19 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                         return;
                     }
                     const failure = taskFailureDetails(ac.signal.aborted ? ac.signal.reason : error);
-                    terminalFailure = live.background === true || isolatedCompaction || independent || failure.code === 'INVALID_REQUEST';
+                    terminalFailure = live.background === true || live.fallbackToMain === false || isolatedCompaction || independent
+                        || failure.code === 'INVALID_REQUEST';
                     if (terminalFailure) {
-                        await table.put(key, { ...live, status: 'failed', failure, error: failure.label, failedAt: Date.now(), updatedAt: Date.now() });
+                        try {
+                            await saveOutcome(session, { ...live, status: 'failed', failure, error: failure.label, failedAt: Date.now(), updatedAt: Date.now() });
+                        }
+                        catch (writeError) {
+                            // A failed terminal write leaves a durable running row. The
+                            // finished notes run no longer owns a live dispatch admission.
+                            if (backgroundNotes)
+                                registrations.get(session)?.delete(id);
+                            throw writeError;
+                        }
                         return;
                     }
                     await table.put(key, { ...live, execution: 'inline', actualRoute: copy(live.main), status: 'queued', fallback: { from: job.actualRoute, to: copy(live.main), at: Date.now(), reason: failure.category === 'timeout' ? 'timeout' : 'failed', failure }, error: `${failure.label}，已交回主循环`, updatedAt: Date.now() });
@@ -871,9 +1326,13 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
         }
     }
     function resolveRegisteredCardImport(session, agent, reference) {
-        const matches = [...validators.entries()].filter(([id, registration]) => {
-            const spec = registration.spec, source = taskObject(spec.source);
-            if (spec.session !== session || spec.agent !== agent || spec.kind !== 'card-import' || source?.workflowType !== 'card')
+        const active = registrations.get(session);
+        const matches = [...active ?? []].filter(([id, registration]) => {
+            const owner = registration.cardImport;
+            if (!owner || owner.agent !== agent)
+                return false;
+            const source = taskObject(owner.source);
+            if (source?.workflowType !== 'card')
                 return false;
             if (reference.taskId)
                 return id === reference.taskId;
@@ -884,10 +1343,10 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
         });
         if (matches.length !== 1)
             throw Error('CARD_IMPORT_TASK_OWNER_UNAVAILABLE');
-        const [id, registration] = matches[0], source = taskObject(registration.spec.source), generation = registration.generation;
+        const [id, registration] = matches[0], source = taskObject(registration.cardImport.source), generation = registration.generation;
         const assertCurrent = () => {
-            const current = validators.get(id), task = table.get(keyOf(id));
-            if (task?.id !== id || task.sessionId !== session.id || current?.spec.session !== session || current.spec.agent !== agent
+            const current = registrations.get(session)?.get(id), task = table.get(keyOf(id));
+            if (task?.id !== id || task.sessionId !== session.id || current?.cardImport?.agent !== agent
                 || current.generation !== generation || task.generation !== generation
                 || reference.generation !== undefined && task.generation !== reference.generation
                 || terminal.has(task.status) || task.kind !== 'card-import'
@@ -902,7 +1361,8 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
         };
         return { task: assertCurrent(), assertCurrent };
     }
-    return { list, request, submit, holdBatch, resolveRegisteredCardImport,
+    return { list, jobRows, latestBackgroundNotes, recoverStatusSource, pendingSchemaMaintenance, recentBackgroundJobs, request, submit, sourceCurrent: isCurrent,
+        holdBatch, resolveRegisteredCardImport, telemetryRecords,
         async recordAuthorGenerationEffects(session, id, generation, progress, terminalRef) {
             await lock(id, async () => {
                 const job = owned(session, id);
@@ -916,25 +1376,39 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                     ...terminalRef ? { authorEffectsTerminalRef: terminalRef } : {}, updatedAt: Date.now() });
             });
         },
-        active: (session) => activeRecords(session, true),
+        active: (session) => activeRecords(session, 'active'),
+        activeCardWorkflowRows: (sessionId) => activityRows(sessionId, cardWorkflowPrefix),
+        cardWorkflowRows: (sessionId) => activityRows(sessionId, cardWorkflowPrefix, false),
+        novelExportRows: (sessionId) => activityRows(sessionId, 'tavern_novel__', false),
         /** Current DATA for a visible context's referenced task. Missing or foreign
          * records preserve the context; this read grants no publication authority. */
         contextJob(session, id) {
             const job = storedTask(table.get(keyOf(id)));
-            return job?.id === id && job.sessionId === session.id && !privateCharacterTask(job.kind) ? job : undefined;
+            return job?.id === id && job.sessionId === session.id && !privateCharacterTask(job.kind) ? taskForRead(job) : undefined;
         },
-        dispose() { closed = true; stopObserving?.(); positions.clear(); members.clear(); activeBySession.clear(); },
-        activity: (session) => activeRecords(session, false).flatMap(j => ['queued', 'running'].includes(j.status)
+        dispose() {
+            closed = true;
+            stopObserving?.();
+            registrations = new WeakMap();
+            positions.clear();
+            members.clear();
+            recordsBySession.clear();
+            childMembers.clear();
+            recordsByChild.clear();
+            compactLocators.clear();
+            childObservers.clear();
+        },
+        activity: (session, includePrivate = true) => activeRecords(session, 'activity').flatMap(j => (includePrivate || !privateCharacterTask(j.kind)) && ['queued', 'running'].includes(j.status)
             ? [{ sessionId: j.sessionId, kind: j.kind, status: j.status, execution: j.execution, background: j.background === true, createdAt: j.createdAt }] : []),
         async invalidate(session) {
-            for (const job of activeRecords(session, true))
+            for (const job of activeRecords(session, 'tasks'))
                 if (!await isCurrent(session, job)
                     && !await liveHistoricalResult(session, owned(session, job.id))) {
                     const admission = admissions.get(job.id), control = controllers.get(job.id);
                     await lock(job.id, async () => {
                         const live = ownedRecord(session, job.id);
-                        if (!terminal.has(live.status))
-                            await table.put(keyOf(job.id), {
+                        if (live.generation === job.generation && !terminal.has(live.status))
+                            await saveOutcome(session, {
                                 ...live, status: 'stale', generation: live.kind === 'author-dialog' ? live.generation : randomUUID(), updatedAt: Date.now()
                             });
                     });
@@ -944,13 +1418,13 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                         admission.reject(new Error('任务来源已变化'));
                 }
         },
-        async fail(session, id, error) {
+        async fail(session, id, error, generation) {
             return lock(id, async () => {
                 const job = publicRecord(session, id);
-                if (terminal.has(job.status))
+                if (terminal.has(job.status) || generation !== undefined && job.generation !== generation)
                     return job;
                 const next = { ...job, status: 'failed', error: String(error), failure: taskFailureDetails(error), failedAt: Date.now(), updatedAt: Date.now() };
-                await table.put(keyOf(id), next);
+                await saveOutcome(session, next);
                 return next;
             });
         },
@@ -964,11 +1438,14 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                     || terminal.has(job.status))
                     return;
                 const now = Date.now();
-                await table.put(keyOf(id), { ...job, status: 'failed', error: failure.label, failure, failedAt: now, updatedAt: now });
+                await saveOutcome(session, { ...job, status: 'failed', error: failure.label, failure, failedAt: now, updatedAt: now });
             })));
         },
-        read(session, id, offset = 0, maxChars = 64000) {
-            const job = publicRecord(session, id), text = JSON.stringify(job.input);
+        read(session, id, offset = 0, maxChars = 64000, generation) {
+            const job = publicRecord(session, id);
+            if (generation !== undefined && generation !== job.generation)
+                throw new Error('维护任务已替换');
+            const text = JSON.stringify(job.input);
             if (text === undefined)
                 throw new Error('任务记录缺少来源输入');
             const start = Number(offset), cap = Math.max(256, Math.min(128000, Number(maxChars) || 64000));
@@ -976,9 +1453,10 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                 throw new Error('任务读取游标无效');
             const end = Math.min(text.length, start + cap);
             return { id: job.id, generation: job.generation, kind: job.kind, branchId: job.branchId, sourceHash: job.sourceHash, offset: start, text: text.slice(start, end), nextOffset: end < text.length ? end : null, totalChars: text.length,
-                failure: taskValidationFailure(job), validationFailures: job.validationFailures ?? 0, remainingValidationAttempts: Math.max(0, 3 - (job.validationFailures ?? 0)) };
+                failure: taskValidationFailure(job), validationFailures: job.validationFailures ?? 0,
+                remainingValidationAttempts: remainingValidationAttempts(job) };
         },
-        async cancel(session, id) { publicRecord(session, id); return cancelJob(session, id); },
+        async cancel(session, id, reason) { publicRecord(session, id); return cancelJob(session, id, reason); },
         async retry(session, id) {
             const result = await lock(id, async () => {
                 const job = publicRecord(session, id);
@@ -990,7 +1468,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
                     throw new Error('来源已变化，需要新快照');
                 const next = { ...job, status: 'queued', generation: randomUUID(), validationFailures: 0, error: null, failure: null, failedAt: null, updatedAt: Date.now() };
                 await table.put(keyOf(id), next);
-                const registration = validators.get(id);
+                const registration = registrations.get(session)?.get(id);
                 if (registration && registration.generation === job.generation)
                     registration.generation = next.generation;
                 return next;
@@ -1005,7 +1483,7 @@ export function createTavernTasks({ table, policy, subagents, isCurrent = () => 
             }
             return result;
         },
-        pending(session) { return activeRecords(session, true).filter(j => j.execution === 'inline'); },
+        pending(session) { return activeRecords(session, 'inline'); },
     };
 }
 import { ensureSessionHistory, sessionEvents } from './session-history.js';

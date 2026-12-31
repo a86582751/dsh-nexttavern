@@ -1,7 +1,7 @@
 /** The Source owner captures rules and macros once for an actual write.
  * Native stores the raw stream and the resulting canonical message together;
  * historical readers never invoke this processor with today's rules. */
-import {applyTavernPromptTransformsV1,tavernPromptRegexAppliesToChannelV1} from './tavern-prompt-transform.mjs'
+import {applyTavernPromptTransformsV1,selectTavernPlacementRulesV1} from './tavern-prompt-transform.mjs'
 import {nativeInputSha256} from 'dsh-nexttavern-native-agent-loop'
 import type {ContentBlock} from 'dsh-nexttavern-native-llm'
 import type {UserSourceOperation,UserSourceOperationInput} from 'dsh-nexttavern-session-controller/types'
@@ -35,9 +35,7 @@ export interface RoleplaySourceMessageCaptureV1 {
  * catalogs and disabled rules do not make a Source write launch a Worker. */
 export function roleplaySourceMessageRulesV1(rules:readonly TavernPromptRegexRuleV1[],
   placement:1|2,isEdit=false):readonly TavernPromptRegexRuleV1[] {
-  return rules.filter(rule=>rule.allowed&&!rule.disabled&&rule.findRegex
-    &&rule.placement.includes(placement)&&(!isEdit||rule.runOnEdit)
-    &&tavernPromptRegexAppliesToChannelV1(rule,'source'))
+  return selectTavernPlacementRulesV1(rules,'source',placement,isEdit)
 }
 
 export function createRoleplaySourceMessageProcessorV1(capture:RoleplaySourceMessageCaptureV1) {

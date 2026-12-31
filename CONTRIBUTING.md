@@ -1,9 +1,20 @@
 # Contributing
 
-NextTavern `0.3.0-rc.2` requires Harness `0.2.2-rc.5` or newer and covers Web and
-official Windows Desktop. Use the complete public source archive or tag
-`v0.3.0-rc.2` for a release rebuild; the `main` branch continues to change. See
-[CHANGELOG](CHANGELOG.md) for version details.
+The published NextTavern release is `0.3.0-rc.3` and requires Harness
+`0.4.0-rc.2` or a compatible newer release. Node.js must satisfy
+`^24.22.3 || >=26.13.1`. Use the complete public source archive or tag
+`v0.3.0-rc.3` for an RC3 release rebuild. The `main` branch continues to change.
+See the [CHANGELOG](CHANGELOG.md) for dated release and development scope.
+
+Match the host to the source revision you are testing. The [development log](https://a86582751.github.io/dsh-nexttavern/development-0.3.html) records which host, packages and workflows were verified for each revision.
+
+Issue [#27](https://github.com/a86582751/dsh-nexttavern/issues/27) concerns the
+alignment of ordinary Tavern narration and forced new-line dialogue. The fix
+preserves author-owned pages and editor styling. Thanks to [SachaHu](https://github.com/SachaHu)
+for [PR #29](https://github.com/a86582751/dsh-nexttavern/pull/29). We
+adapted its author notifications and the change that opens the current decision
+card on the first click. We addressed the other issues independently and did
+not merge the full branch.
 
 This package carries TypeScript/MTS sources and their generated JavaScript/MJS so contributors can verify the files it ships. Its local mapping is `tools/build-map.json`; the quality registry and projection map are `tools/check-registry.json` and `tools/check-map.json`.
 

@@ -208,7 +208,7 @@ try {
  assert.equal((await service.adaptation(session,legacyId,'status',[migratedSource],'',session.id,undefined,migrationOriginal)).progress.covered,0,'legacy import block survives restart')
  // The local character target is independent of the tokenizer's total input budget.
  // Inspect the real worker recipe without loading/downloading an encoder; actual tokenizer
- // segmentation and encoding guards are exercised in memory-retrieval.test.mjs.
+ // segmentation and encoding guards are exercised in memory-retrieval.test.mts.
  const localConfig=structuredClone(table.get('memory-retrieval-settings-v1'))
  const localProvider=localConfig.providers.find(p=>p.id===localConfig.activeProviderId)
  Object.assign(localProvider,{kind:'local',model:'bge-small-zh',revision:'local-geometry-fixture',dimensions:384})

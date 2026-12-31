@@ -42,13 +42,20 @@ export function communityDisplayPolicy(policy:CommunityPresetPolicy):CommunityPr
 export function createCommunityPresetDisplay() {
   const cache=new Map<string,{text:string;bytes:number}>()
   let bytes=0
-  function remember(key:string,text:string,active:ReadonlySet<string>) {
-    const size=Buffer.byteLength(text)
-    bytes-=cache.get(key)?.bytes??0
-    cache.set(key,{text,bytes:size});bytes+=size
-    while(cache.size>COMMUNITY_READER_WINDOW_MESSAGES||bytes>8_388_608) {
-      const oldest=[...cache.keys()].find(key=>!active.has(key))??cache.keys().next().value!
-      bytes-=cache.get(oldest)!.bytes;cache.delete(oldest)
+  function trim(keys:readonly string[]) {
+    const withinBudget=()=>cache.size<=COMMUNITY_READER_WINDOW_MESSAGES&&bytes<=8_388_608
+    if(withinBudget())return
+    // Prefer retaining the visible page, then remove its oldest rows only
+    // if that page alone exceeds the row or byte limit.
+    const active=new Set(keys)
+    for(const [key,row] of cache){
+      if(active.has(key))continue
+      cache.delete(key);bytes-=row.bytes
+      if(withinBudget())return
+    }
+    for(const [key,row] of cache){
+      cache.delete(key);bytes-=row.bytes
+      if(withinBudget())return
     }
   }
   async function render(policy:CommunityPresetPolicy,input:CommunityDisplayInput,
@@ -59,7 +66,6 @@ export function createCommunityPresetDisplay() {
       global:input.global,scopedRules:input.scopedRules})
     const messages=refs.map(ref=>current.get(`${ref.seq}:${ref.messageId}`)).filter((row):row is CommunityDisplayMessage=>!!row)
     const keys=messages.map(message=>recordSha256({basis,message}))
-    const active=new Set(keys)
     const results=new Map(keys.flatMap(key=>cache.has(key)?[[key,cache.get(key)!.text] as const]:[]))
     const missing=messages.flatMap((message,index)=>results.has(keys[index]!)?[]:[{message,index,key:keys[index]!}])
     if(missing.length) {
@@ -67,7 +73,13 @@ export function createCommunityPresetDisplay() {
         {channel:'display',placement:message.role==='user'?1:2,depth:message.depth,isEdit:message.isEdit})),
       communityRegexMacros(input.aliases,input.chat,input.global,basis),input.scopedRules,signal)
       signal?.throwIfAborted()
-      for(const [index,item] of missing.entries()){results.set(item.key,output[index]!);remember(item.key,output[index]!,active)}
+      for(const [index,{key}] of missing.entries()){
+        const text=output[index]!,size=Buffer.byteLength(text)
+        results.set(key,text)
+        bytes+=size-(cache.get(key)?.bytes??0)
+        cache.set(key,{text,bytes:size})
+      }
+      trim(keys)
     }
     return {fingerprint:basis,results:messages.map((message,index)=>({seq:message.seq,messageId:message.messageId,
       sourceText:message.text,text:results.get(keys[index]!)!,depth:message.depth})),

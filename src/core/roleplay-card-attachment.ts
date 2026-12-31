@@ -21,8 +21,16 @@ export interface CardAttachmentAgent {
   ctx: object
 }
 export interface CardAttachmentServices {
-  fileUploads: {resolve(agent: CardAttachmentAgent, receiptId: string): NativeFileRef | undefined}
-  attachments: {readFileStream(ref: NativeFileRef, signal?: AbortSignal): AsyncIterable<Uint8Array>}
+  fileUploads: {resolve(agent: CardAttachmentAgent, receiptId: string): NativeFileRef
+    | {type:'file';attachment:NativeFileRef} | {type:'image';attachment:unknown} | undefined}
+  attachments: {
+    readFileStream(ref: NativeFileRef, signal?: AbortSignal): AsyncIterable<Uint8Array>
+    fileHostPath?(ref:NativeFileRef):string|undefined
+  }
+}
+export class UploadReceiptUnavailable extends Error {
+  readonly code='CARD_UPLOAD_RECEIPT_UNAVAILABLE'
+  constructor() {super('原上传回执已失效，未开始导入。请重新选择角色卡文件。')}
 }
 interface AdmissionFields {
   sessionId: string
@@ -200,8 +208,11 @@ function createAttachmentSources({T, libraryFor, fileUploads, attachments}: Depe
       if (previous !== undefined && previous !== null) row = admissionOf(previous, expected, policy, chat?.proof)
       else {
         const resolved = chat ? chat.proof.file : fileUploads.resolve(agent, receiptId!)
-        if (resolved === undefined) fail('文件未上传到当前会话或 receipt 已失效')
-        const file = fileOf(resolved, policy)
+        // Only the absence of both this durable admission and its Host receipt
+        // authorizes the panel to replace the pending request.
+        if (resolved === undefined) throw new UploadReceiptUnavailable()
+        if ('type' in resolved && resolved.type !== 'file') fail('上传回执没有指向原件文件')
+        const file = fileOf('type' in resolved ? resolved.attachment : resolved, policy)
         const identity = chat ? {schemaVersion:2 as const,...expected,file,chatProof:chat.proof}
           : {schemaVersion:1 as const,...expected,file,receiptId:receiptId!}
         row = {...identity, authorizationSha256: authorizationOf(identity), state: 'admitted'}

@@ -114,15 +114,6 @@ export interface SchemaMvuInitDataSource {
   macros: 'none' | 'verified-identity-rendering'
   initSourceSha256: string
 }
-export interface SchemaMvuInitDataSourceV2 extends Omit<SchemaMvuInitDataSource,'schemaVersion'|'encoding'> {
-  schemaVersion:2
-  encoding:'native-mvu-schema-opening-init-source-v2'
-}
-export interface SchemaMvuInitDataSourceV3 extends Omit<SchemaMvuInitDataSourceV2,'schemaVersion'|'encoding'> {
-  schemaVersion:3
-  encoding:'native-mvu-schema-opening-init-source-v3'
-  parserPolicy:'analysis-alias-v1'
-}
 export type SchemaMvuInitDataResult =
   | {kind: 'parsed'; values: MvuJsonObject; valuesSha256: string; context: MvuJsonObject;
       baseline: MvuInitStateResult; swipes: MvuInitSwipePlan[]; initSourceSha256: string}
@@ -837,19 +828,15 @@ function prepareCalculationData(input: RawCalculationData,
 
 /** Compile only raw pre-transform initialization data. Source ownership,
  * schema execution and a fresh Native publication lease are separate proofs. */
-export function compileSchemaMvuInitData(input: SchemaMvuInitDataSource|SchemaMvuInitDataSourceV2|SchemaMvuInitDataSourceV3): SchemaMvuInitDataResult {
+export function compileSchemaMvuInitData(input: SchemaMvuInitDataSource): SchemaMvuInitDataResult {
   let inputHash: string | undefined
   try {
     const checked = finiteJson(input, '', undefined, BOUNDS.descriptorDepth)
     if (!isObject(checked)) reject('DESCRIPTOR_SHAPE', '')
     inputHash = dataHash(checked)
     exact(checked, ['schemaVersion', 'encoding', 'grammar', 'books', 'bookStatData', 'initializedBooks',
-      'messageIndex', 'selectedSwipeIdentity', 'swipes', 'macros', 'initSourceSha256',
-      ...(checked.schemaVersion===3?['parserPolicy']:[])], [], '')
-    if (!(checked.schemaVersion === 1 && checked.encoding === 'native-mvu-schema-opening-init-source-v1')
-      && !(checked.schemaVersion === 2 && checked.encoding === 'native-mvu-schema-opening-init-source-v2')
-      && !(checked.schemaVersion === 3 && checked.encoding === 'native-mvu-schema-opening-init-source-v3'
-        && checked.parserPolicy==='analysis-alias-v1')) {
+      'messageIndex', 'selectedSwipeIdentity', 'swipes', 'macros', 'initSourceSha256'], [], '')
+    if (checked.schemaVersion !== 1 || checked.encoding !== 'native-mvu-schema-opening-init-source-v1') {
       reject('INPUT_VERSION', '/schemaVersion')
     }
     requireContentHash(checked, 'initSourceSha256', 'INIT_SOURCE_HASH', '/initSourceSha256')
@@ -886,7 +873,7 @@ export function compileSchemaMvuInitData(input: SchemaMvuInitDataSource|SchemaMv
       hash(swipe.sourceSha256, `/swipes/${index}/sourceSha256`)
       hash(swipe.renderedSha256, `/swipes/${index}/renderedSha256`)
     }
-    const source = checked as unknown as SchemaMvuInitDataSource|SchemaMvuInitDataSourceV2|SchemaMvuInitDataSourceV3
+    const source = checked as unknown as SchemaMvuInitDataSource
     const selectedPolicy = selectNativeMvuInitializationPolicy(source)
     if (selectedPolicy.kind === 'unsupported') reject(selectedPolicy.diagnostics[0]!.code, selectedPolicy.diagnostics[0]!.pointer)
     const {safe, existing} = prepareCalculationData(source)

@@ -91,17 +91,15 @@ export class ChatMessageEditProjector {
     edits = new Map();
     raw = new Map();
     keysByTarget = new Map();
-    targetByKey = new Map();
     replace(nodes) {
         this.raw.clear();
         this.keysByTarget.clear();
-        this.targetByKey.clear();
         // The tail page can hold an edit whose target is loaded by a later page.
         // Keep newest known decisions for this Session across window replacement.
         return this.apply(nodes);
     }
     apply(nodes) {
-        const dirty = new Set();
+        const dirty = new Map();
         const changedTargets = new Set();
         for (const raw of nodes) {
             const node = raw;
@@ -113,35 +111,40 @@ export class ChatMessageEditProjector {
                 }
                 continue;
             }
-            this.raw.set(node.key, raw);
-            dirty.add(node.key);
-            const oldTarget = this.targetByKey.get(node.key);
+            dirty.set(node.key, raw);
+            const previous = this.raw.get(node.key);
+            const oldTarget = previous === undefined ? undefined : targetSeq(previous);
             const target = targetSeq(raw);
             if (oldTarget !== target && oldTarget !== undefined) {
                 const keys = this.keysByTarget.get(oldTarget);
                 keys?.delete(node.key);
                 if (!keys?.size)
                     this.keysByTarget.delete(oldTarget);
-                this.targetByKey.delete(node.key);
             }
-            if (target !== undefined) {
-                this.targetByKey.set(node.key, target);
+            if (target === undefined) {
+                this.raw.delete(node.key);
+            }
+            else {
+                this.raw.set(node.key, raw);
                 let keys = this.keysByTarget.get(target);
                 if (keys === undefined)
                     this.keysByTarget.set(target, keys = new Set());
                 keys.add(node.key);
             }
         }
-        for (const target of changedTargets)
+        for (const target of changedTargets) {
             for (const key of this.keysByTarget.get(target) ?? [])
-                dirty.add(key);
-        return [...dirty].map(key => {
-            const raw = this.raw.get(key);
-            const target = this.targetByKey.get(key);
+                dirty.set(key, this.raw.get(key));
+        }
+        return [...dirty.values()].map(raw => {
+            const target = targetSeq(raw);
             return project(raw, target === undefined ? undefined : this.edits.get(target));
         });
     }
 }
 export function registerMessageEdits(ctx) {
-    ctx.uiConversation.events.register(messageEditDefinition);
+    ctx.uiConversation.events.register({
+        ...messageEditDefinition,
+        match: { 'roleplay/message-edit': messageEditDefinition.match },
+    });
 }

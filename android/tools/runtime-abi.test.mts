@@ -40,7 +40,7 @@ test('x64 selects fixed x86 inputs and target, isolated from arm64 outputs', () 
   assert.equal(runtime.inputs.length, 10);
   assert.ok(runtime.inputs.every((input: {url: string}) => /_(x86_64|all)\.deb$/.test(input.url)));
   assert.equal(runtime.inputs.find((input: {name: string}) => input.name === 'nodejs-lts').sha256,
-    '0e485c9bb50bab5be692c6f8cbdec3934bb66795f089af2b67274c4583b85767');
+    '5ab4f9fc2fd971f2e9648c285c0b8399cd96e10bbfdd9efa61c5e6e35d6d1374');
   const arm = JSON.parse(readFileSync(path.join(root, 'runtime-inputs.lock.json'), 'utf8'));
   assert.deepEqual(runtime.inputs.find((input: {name: string}) => input.name === 'libicu').notice,
     arm.find((input: {name: string}) => input.name === 'libicu').notice);

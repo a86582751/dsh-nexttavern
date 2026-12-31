@@ -2,13 +2,13 @@
  * This owner does not read storage, grant a capability or execute templates. */
 import {recordSha256} from './roleplay-data.js'
 import {cloneSchemaData,schemaTextSha256} from './tavern-mvu-schema-data.js'
-import {parseMvuYamlData} from './tavern-mvu-yaml.js'
+import {isMvuYamlPrototypeKey,parseMvuYamlData} from './tavern-mvu-yaml.js'
 import {ST_LORE_ENTRY_DEFAULTS_V1} from './tavern-lore-fixed-profile.mjs'
 import {tavernLoreEntrySemanticSha256V1} from './tavern-lore-timed.mjs'
 import {validateTavernLoreAbsentSourceReferenceV1} from './tavern-lore-compiler.mjs'
 import {validateTavernSourceInheritanceDescriptorV1,validateTavernSourceLegacyCopyV1}
   from './roleplay-tavern-source-inheritance-data.js'
-import type {MvuJsonObject,MvuJsonValue} from './tavern-mvu-initvar.js'
+import type {MvuJsonObject} from './tavern-mvu-initvar.js'
 import type {TavernLoreSourceDataV1} from './roleplay-tavern-lore-source-types.js'
 import type {TavernTemplateScopeBindingV1,TavernTemplateScopeV1} from './tavern-template-types.mjs'
 import type {TavernPromptVariableCatalogV1,TavernPromptVariableCatalogEntryV1,
@@ -100,12 +100,15 @@ export function mergePromptInitialDataV1(destination:MvuJsonObject,source:MvuJso
   const target=promptValues(destination),incoming=promptValues(source)
   function merge(dst:MvuJsonObject,src:MvuJsonObject):void {
     for(const [key,value] of Object.entries(src)) {
+      let merged=value
       if(promptObject(value)) {
-        const existing=dst[key]
+        const existing=Object.hasOwn(dst,key)?dst[key]:undefined
         if(Array.isArray(existing))promptFail('PROMPT_INITIAL_MERGE_NON_JSON_TARGET',key)
         const next=promptObject(existing)?existing:{}
-        merge(next,value);dst[key]=next
-      } else dst[key]=value as MvuJsonValue
+        merge(next,value)
+        merged=next
+      }
+      Object.defineProperty(dst,key,{value:merged,enumerable:true,writable:true,configurable:true})
     }
   }
   merge(target,incoming)
@@ -118,7 +121,15 @@ export function parsePromptInitialDataV1(text:string):{data:MvuJsonObject;parser
     promptFail('PROMPT_INITIAL_TEXT_LIMIT')
   }
   let parsed:unknown
-  try {parsed=JSON.parse(text)}catch {
+  try {
+    parsed=JSON.parse(text,(key,value:unknown)=>{
+      if(isMvuYamlPrototypeKey(key))promptFail('PROMPT_INITIAL_JSON_PROTOTYPE_KEY',key)
+      return value
+    })
+  }catch(error) {
+    // Deep JSON may exhaust the reviver before the bounded schema clone runs.
+    if(error instanceof RangeError)promptFail('SCHEMA_DATA_DEPTH_LIMIT')
+    if(!(error instanceof SyntaxError))throw error
     const yaml=parseMvuYamlData(text)
     if(yaml.kind!=='parsed')promptFail(`PROMPT_INITIAL_${yaml.code}`,yaml.pointer??'')
     return {data:promptValues(yaml.data),parser:yaml.parserPolicy}
@@ -183,7 +194,10 @@ export function promptInitialEntryV1(entry:TavernPromptVariableCatalogEntryV1,in
 }
 /** Verify consumer-data completeness and original/current hash links. Actual
  * owner reads, physical scope identity and currentness stay with the supplier. */
-export function validatePromptVariableSourceV1(source:TavernLoreSourceDataV1):void {
+export function validatePromptVariableSourceV1(source:TavernLoreSourceDataV1,ownsSource?:(value:TavernLoreSourceDataV1)=>boolean):void {
+  // Core already produced the hashes from this exact frozen capture. A
+  // restored packet still requires decoding. Currentness belongs to assertCurrent.
+  if(ownsSource?.(source))return
   promptExact(source,['schemaVersion','encoding','authority','sessionId','sourceRecordSessionId','normalizer',
     'original','current','sourceSha256',...(Object.hasOwn(source,'inheritance')?['inheritance']:[]),
     ...(Object.hasOwn(source,'legacyInheritance')?['legacyInheritance']:[])])
@@ -255,8 +269,9 @@ export function validatePromptVariableSourceV1(source:TavernLoreSourceDataV1):vo
     }
   }
 }
-export function validatePromptVariableCatalogV1(source:TavernLoreSourceDataV1,catalog:TavernPromptVariableCatalogV1):void {
-  validatePromptVariableSourceV1(source)
+export function validatePromptVariableCatalogV1(source:TavernLoreSourceDataV1,catalog:TavernPromptVariableCatalogV1,
+  ownsSource?:(value:TavernLoreSourceDataV1)=>boolean):void {
+  validatePromptVariableSourceV1(source,ownsSource)
   const typedCatalog=catalog
   const sourceSha256=source.sourceSha256,primary=source.original.primary,entries=catalog.entries
   const currentMembers=catalog.schemaVersion===2

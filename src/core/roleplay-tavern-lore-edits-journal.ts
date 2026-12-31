@@ -129,10 +129,10 @@ export function readJournal(deps:TavernLoreEditsDepsV1,source:TavernLoreSourceDa
 }
 /** Read and validate the actual whole edit namespace once. Source currency
  * belongs to the surrounding input Owner or the live wrapper above. */
-export function readJournalData(deps:Pick<TavernLoreEditsDepsV1,'branch'>,source:TavernLoreSourceDataV1):LoreEditJournalV1 {
-  const identity=identityOf(source),identitySha256=recordSha256(identity),prefix=namespace(identitySha256)
+export function readJournalData(deps:Pick<TavernLoreEditsDepsV1,'branch'>&Partial<Pick<TavernLoreEditsDepsV1,'source'>>,
+  source:TavernLoreSourceDataV1):LoreEditJournalV1 {
+  const identity=identityOf(source,deps.source),identitySha256=recordSha256(identity)
   const metadata=createAuthorMetadataOverlayV1(),acceptMetadata=(event:TavernLoreJournalEventV2)=>metadata.accept(event.request)
-  const values=new Map<string,unknown>(),refs:TavernLoreEditRefV1[]=[]
   let inherited:LoreEditJournalV1['inherited']
   if(source.inheritance) {
     try {
@@ -148,11 +148,22 @@ export function readJournalData(deps:Pick<TavernLoreEditsDepsV1,'branch'>,source
       inherited={baseline,baselineRef,slotRef}
     }catch {fail('JOURNAL_INHERITANCE_INVALID')}
   }
+  const journal=readJournalNamespaceV1(deps,identity,identitySha256,acceptMetadata,source,inherited)
+  return {...journal,identity,identitySha256,refsSha256:journalReferencesShaV1(journal.refs,inherited),
+    authorMetadataOverlay:metadata.data(),...(inherited?{inherited}:{})}
+}
+
+function readJournalNamespaceV1(deps:Pick<TavernLoreEditsDepsV1,'branch'>,identity:TavernLoreEditIdentityV1,
+  identitySha256:string,acceptMetadata:(event:TavernLoreJournalEventV2)=>void,
+  source?:TavernLoreSourceDataV1,inherited?:LoreEditJournalV1['inherited']):
+    Pick<LoreEditJournalV1,'head'|'headRef'|'events'|'published'|'pending'|'refs'> {
+  const prefix=namespace(identitySha256),headAddress=headKey(identitySha256)
+  const values=new Map<string,unknown>(),refs:TavernLoreEditRefV1[]=[]
   let bytes=0,seenInheritedSlot=false
   try {
     // The prefix declares membership to the central read Owner. Iteration and
     // this parser's filtering/order stay identical for ordinary table adapters.
-    for(const [key,raw] of deps.branch.entries(prefix)) {
+    for(const [key,raw] of deps.branch.entriesPrefix?.(prefix)??deps.branch.entries(prefix)) {
       if(typeof key!=='string')fail('STORAGE_READ_FAILED')
       if(!key.startsWith(prefix))continue
       if(inherited&&key===inherited.slotRef.key) {
@@ -164,23 +175,30 @@ export function readJournalData(deps:Pick<TavernLoreEditsDepsV1,'branch'>,source
       }
       if(values.has(key))fail('JOURNAL_ORPHAN_CONFLICT')
       if(values.size>=TAVERN_LORE_EDITS_BOUNDS_V1.events+1)fail('JOURNAL_LIMIT')
-      const value=strictData(raw,TAVERN_LORE_EDITS_BOUNDS_V1.recordBytes)
-      bytes+=Buffer.byteLength(JSON.stringify(value),'utf8')
-      if(bytes>TAVERN_LORE_EDITS_BOUNDS_V1.journalBytes)fail('JOURNAL_LIMIT')
-      if(key!==headKey(identitySha256)&&!/^event__[a-f0-9]{64}$/.test(key.slice(prefix.length))) {
+      const value=source?strictData(raw,TAVERN_LORE_EDITS_BOUNDS_V1.recordBytes):raw
+      if(source) {
+        bytes+=Buffer.byteLength(JSON.stringify(value),'utf8')
+        if(bytes>TAVERN_LORE_EDITS_BOUNDS_V1.journalBytes)fail('JOURNAL_LIMIT')
+      }
+      if(key!==headAddress&&!/^event__[a-f0-9]{64}$/.test(key.slice(prefix.length))) {
         fail('JOURNAL_SCHEMA_INVALID')
       }
-      const actual=deps.branch.get(key)
-      if(actual===undefined||!same(value,strictData(actual,TAVERN_LORE_EDITS_BOUNDS_V1.recordBytes)))fail('HEAD_CHANGED')
-      values.set(key,value);refs.push(rowRef(key,value))
+      if(source) {
+        const actual=deps.branch.get(key),sha256=recordSha256(value)
+        if(actual===undefined||sha256!==recordSha256(strictData(actual,TAVERN_LORE_EDITS_BOUNDS_V1.recordBytes)))
+          fail('HEAD_CHANGED')
+        refs.push({key,sha256})
+      }
+      values.set(key,value)
     }
     if(inherited&&!seenInheritedSlot)fail('JOURNAL_INHERITANCE_INVALID')
-    // get()/entries() must agree even for an absent head. Otherwise a partial
-    // inventory could create a fresh genesis over evidence it failed to see.
-    const actual=deps.branch.get(headKey(identitySha256))
-    if((actual===undefined)!==!values.has(headKey(identitySha256))
-      ||actual!==undefined&&!same(strictData(actual,TAVERN_LORE_EDITS_BOUNDS_V1.recordBytes),
-        values.get(headKey(identitySha256))))fail('HEAD_CHANGED')
+    if(source) {
+      // A writer must never publish a fresh genesis over a head the inventory missed.
+      const actual=deps.branch.get(headAddress)
+      if((actual===undefined)!==!values.has(headAddress)
+        ||actual!==undefined&&!same(strictData(actual,TAVERN_LORE_EDITS_BOUNDS_V1.recordBytes),
+          values.get(headAddress)))fail('HEAD_CHANGED')
+    }
   }catch(error) {
     if(error instanceof LoreEditFailureV1)throw error
     fail('STORAGE_READ_FAILED')
@@ -188,24 +206,23 @@ export function readJournalData(deps:Pick<TavernLoreEditsDepsV1,'branch'>,source
   // Charge complete journal shape/nodes once, not just individual records.
   strictData([...values],TAVERN_LORE_EDITS_BOUNDS_V1.journalBytes)
   refs.sort((a,b)=>a.key<b.key?-1:a.key>b.key?1:0)
-  const rawHead=values.get(headKey(identitySha256)),exists=rawHead!==undefined
+  const rawHead=values.get(headAddress),exists=rawHead!==undefined
   const head=exists?parseHead(rawHead,identity):genesis(identity)
   if(exists&&head.revision===0)fail('JOURNAL_CHAIN_INVALID')
   const events=new Map<string,TavernLoreJournalEventV2>()
-  for(const [key,value] of values)if(key!==headKey(identitySha256)) {
+  for(const [key,value] of values)if(key!==headAddress) {
     const event=parseEvent(value,key,identity)
-    if(event.schemaVersion===1)validateFields(source,event.request)
+    if(source&&event.schemaVersion===1)validateFields(source,event.request)
     events.set(key,event)
   }
   const {published,seen}=readPublishedChainV1(identity,head,key=>events.get(key),acceptMetadata)
   const extras=[...events].filter(([key])=>!seen.has(key)).map(([,event])=>event)
   if(extras.length>1)fail('JOURNAL_ORPHAN_CONFLICT')
   const pending=extras[0]??null
-  if(pending&&(!same(pending.baseHead,head)||pending.baseHeadRowSha256!==headRef(head,exists).sha256
+  const ref=headRef(head,exists)
+  if(pending&&(!same(pending.baseHead,head)||pending.baseHeadRowSha256!==ref.sha256
     ||pending.revision!==head.revision+1))fail('JOURNAL_ORPHAN_CONFLICT')
-  return {identity,identitySha256,head,headRef:headRef(head,exists),events,published,pending,
-    refs:freeze(refs),refsSha256:journalReferencesShaV1(refs,inherited),authorMetadataOverlay:metadata.data(),
-    ...(inherited?{inherited}:{})}
+  return {head,headRef:ref,events,published,pending,refs:freeze(refs)}
 }
 /** Validate the exact planned namespace and consumer envelope before intent
  * append. These are prospective hashes, never returned as live publication. */
@@ -327,22 +344,33 @@ export function readFrozenPublishedCutV1(branch:Pick<TavernLoreEditsDepsV1['bran
     refsSha256:journalReferencesShaV1(refs,inherited),authorMetadataOverlay:metadata.data(),
     ...inherited?{inherited}:{}}
 }
-/** Project effective fields and reuse the journal owner's accepted identity
- * and head. Metadata consumers need no second history inventory or digest. */
+type CharacterLibraryMetadataV1=Pick<TavernAuthorMetadataDataV1,
+  'identity'|'identitySha256'|'revision'|'head'|'headRef'|'extensions'>
+
+/** Read the publication of the exact original import addressed by the library. */
+export function readCharacterLibraryMetadataV1(deps:Pick<TavernLoreEditsDepsV1,'branch'>,
+  identity:TavernLoreEditIdentityV1,baseExtensions:unknown):CharacterLibraryMetadataV1 {
+  const identitySha256=recordSha256(identity),metadata=createAuthorMetadataOverlayV1()
+  const journal=readJournalNamespaceV1(deps,identity,identitySha256,event=>metadata.accept(event.request))
+  return projectPublishedAuthorMetadataV1(baseExtensions,{...journal,identity,identitySha256,
+    authorMetadataOverlay:metadata.data()})
+}
+
+function projectPublishedAuthorMetadataV1(original:unknown,journal:Pick<LoreEditJournalV1,
+  'identity'|'identitySha256'|'head'|'headRef'|'pending'|'authorMetadataOverlay'>):CharacterLibraryMetadataV1 {
+  if(journal.pending)fail('PENDING_INTENT')
+  let extensions:Readonly<Record<string,unknown>>|undefined
+  try {extensions=materializeAuthorMetadataExtensionsV1(original,journal.authorMetadataOverlay??createAuthorMetadataOverlayV1().data())}
+  catch(error){fail('FIELDS_INVALID',error instanceof Error?error.message:undefined)}
+  return Object.freeze({identity:journal.identity,identitySha256:journal.identitySha256,
+    revision:journal.head.revision,head:journal.head,headRef:journal.headRef,extensions})
+}
+
 export function publishedAuthorMetadataDataV1(captured:TavernLoreEditSourceDataCaptureV1,journal:LoreEditJournalV1)
   :TavernAuthorMetadataDataV1 {
-  if(journal.pending)fail('PENDING_INTENT')
   const source=captured.source
-  let extensions:Readonly<Record<string,unknown>>|undefined
-  try {extensions=materializeAuthorMetadataExtensionsV1(captured.contributionInput.rawDecoded.data.extensions,
-    journal.authorMetadataOverlay??createAuthorMetadataOverlayV1().data())}
-  catch(error){fail('FIELDS_INVALID',error instanceof Error?error.message:undefined)}
-  // Source and event values are already immutable owner DATA. Freeze only this
-  // projection's new containers, without revisiting the unchanged author tree.
   return Object.freeze({schemaVersion:1,encoding:'tavern-author-metadata-current-data-v1',authority:'consumer-data-only',
-    sessionId:source.sessionId,source,identity:journal.identity,identitySha256:journal.identitySha256,
-    revision:journal.head.revision,head:journal.head,
-    headRef:journal.headRef,extensions})
+    sessionId:source.sessionId,source,...projectPublishedAuthorMetadataV1(captured.contributionInput.rawDecoded.data.extensions,journal)})
 }
 export function publishedData(source:TavernLoreSourceDataV1,journal:LoreEditJournalV1,
   editorBaseOverlay?:TavernLoreCurrentNativeOverlayV1,selection?:TavernLoreEditorSelectionV1)

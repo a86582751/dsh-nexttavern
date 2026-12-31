@@ -47,49 +47,84 @@ async function assertDraftSurvivesRemount(Panel,buttonLabel,fieldType,kind){
 }
 await assertDraftSurvivesRemount(author.WorldbookPanel,'＋ 新增','textarea','worldbook')
 await assertDraftSurvivesRemount(author.CardsPanel,'＋ 新增人物','textarea','cards')
-// The budget shares the settings tab draft while saving its own Source row.
-const budgetRunner=runner(),budgetDrafts=new Map(),budgetWrites=[]
-let budgetPost=deferred()
-const budgetState={ok:true,sessionId:'budget-session',settings:{worldbookBudgetTokens:4096},
-  recordVersions:{settings:'budget-v1',rules:'rules-v1'},rules:{narrative:'Saved narrative'}}
-const budgetPanels=createAuthorPanels({React:budgetRunner.React,sessionDrafts:budgetDrafts,
-  fetchState:async()=>budgetState,invalidateState(){},saveState:async body=>{
-    budgetWrites.push(body);return budgetPost.promise
-  },runMaintenance:async()=>{},jsonFetch:async()=>({}),toast(){}})
-const budgetInput=()=>walk(budgetRunner.seat).find(n=>n?.props?.['aria-label']==='世界书自动注入总预算')
-const budgetSave=()=>walk(budgetRunner.seat).find(n=>n?.type==='button'&&text(n)==='保存世界书预算')
-const budgetMount=async()=>{budgetRunner.mount(budgetPanels.SettingsPanel,
-  {scope:{sessionId:'budget-session'},visible:true});await budgetRunner.flush()}
-await budgetMount()
-assert.equal(budgetInput().props.value,'4096')
-budgetInput().props.onChange({target:{value:'8192'}});await budgetRunner.flush()
-// Keep another field dirty while the budget POST is in flight.
-walk(budgetRunner.seat).find(n=>n?.type==='textarea'&&n.props.value==='Saved narrative')
-  .props.onChange({target:{value:'Unsaved narrative'}});await budgetRunner.flush()
-budgetSave().props.onClick();await budgetRunner.flush()
-assert.equal(budgetWrites[0].kind,'settings');assert.equal(budgetWrites[0].expectedRevision,'budget-v1')
-assert.equal(budgetWrites[0].worldbookBudgetTokens,'8192')
-await budgetMount()
-assert.equal(budgetInput().props.value,'8192','the pending budget draft survives remount')
-budgetInput().props.onChange({target:{value:'12288'}});await budgetRunner.flush()
-budgetState.settings.worldbookBudgetTokens=8192;budgetState.recordVersions.settings='budget-v2'
+const budgetRunner=runner(),budgetWrites=[],budgetReads=[],budgetInvalidations=[]
+let budgetPost=deferred(),budgetStatsError
+const budgetState={budgetTokens:50_000,defaultTokens:50_000,maxTokens:10_000_000,revision:0}
+const budgetUsage={current:{books:3,entries:1000,tokens:5000},last:{turn:4,
+  requested:{entries:5,tokens:1000},sent:{entries:3,tokens:560},budgetTokens:1000}}
+const budgetUsageByChat=new Map([['first chat',budgetUsage],['another-chat',{
+  current:{books:0,entries:0,tokens:0},last:null
+}]])
+const budgetPanels=createAuthorPanels({React:budgetRunner.React,sessionDrafts:new Map(),
+  fetchState:async()=>({ok:true,worldbook:[]}),invalidateState:sid=>budgetInvalidations.push(sid),
+  runMaintenance:async()=>{},toast(){},
+  async jsonFetch(url,init){
+    if(init?.method!=='POST'){
+      budgetReads.push(url)
+      const parsed=new URL(url,'http://localhost')
+      assert.equal(parsed.pathname,'/api/roleplay/worldbook-budget')
+      if(budgetStatsError)return {...budgetState,statsError:budgetStatsError}
+      return {...budgetState,stats:budgetUsageByChat.get(parsed.searchParams.get('sessionId'))}
+    }
+    assert.equal(url,'/api/roleplay/worldbook-budget')
+    budgetWrites.push(JSON.parse(init.body));return budgetPost.promise
+  }})
+const budgetInput=()=>walk(budgetRunner.seat).find(n=>n?.type==='input'&&n.props.type==='number')
+const budgetButton=label=>walk(budgetRunner.seat).find(n=>n?.type==='button'&&text(n)===label)
+const budgetMetric=label=>walk(budgetRunner.seat).find(n=>n?.props?.className==='dsh-rp-worldbook-budget-metric'
+  &&text(n.props.children[0])===label)
+const budgetProgress=()=>walk(budgetRunner.seat).find(n=>n?.type==='progress')
+const budgetMount=async sid=>{
+  budgetRunner.mount(budgetPanels.WorldbookPanel,{scope:{sessionId:sid},visible:true});await budgetRunner.flush()
+  const modes=walk(budgetRunner.seat).find(n=>n?.props?.['aria-label']==='世界书管理方式')
+  assert.deepEqual(walk(modes).filter(n=>n?.type==='button').map(text),['补充条目','结构化世界书','世界书库','世界书预算'])
+  budgetButton('世界书预算').props.onClick();await budgetRunner.flush()
+}
+await budgetMount('first chat')
+assert.equal(budgetInput().props.value,'50000')
+assert.equal(budgetReads.at(-1),'/api/roleplay/worldbook-budget?sessionId=first%20chat')
+assert.match(text(budgetMetric('当前激活世界书')),/1,000 条.*约 5,000 token.*共 3 本/)
+assert.match(text(budgetMetric('上一轮按激活规则拟发送')),/5 条.*约 1,000 token/)
+assert.match(text(budgetMetric('上一轮实际发送')),/3 条.*约 560 token/)
+assert.equal(budgetProgress().props['aria-valuetext'],'56%')
+budgetInput().props.onChange({target:{value:'16384'}});await budgetRunner.flush()
+walk(budgetRunner.seat).find(n=>n?.type==='form').props.onSubmit({preventDefault(){}});await budgetRunner.flush()
+assert.deepEqual(budgetWrites[0],{budgetTokens:16384,expectedRevision:0})
+assert.equal(budgetInput().props.disabled,true)
+Object.assign(budgetState,{budgetTokens:16384,revision:1})
 budgetPost.resolve(budgetState);await budgetRunner.flush()
-assert.equal(budgetInput().props.value,'12288','late ACK preserves a newer budget draft')
-assert.equal(budgetDrafts.get('budget-session:settings').narrative,'Unsaved narrative')
-assert.equal(budgetDrafts.get('budget-session:settings').baseVersions.settings,'budget-v2')
-budgetPost=deferred();budgetSave().props.onClick();await budgetRunner.flush()
-assert.equal(budgetWrites[1].expectedRevision,'budget-v2')
-budgetState.settings.worldbookBudgetTokens=12288;budgetState.recordVersions.settings='budget-v3'
+assert.equal(budgetReads.length,1,'global writes do not rescan worldbook usage')
+assert.deepEqual(budgetInvalidations,['first chat'],'saving refreshes the current tavern projection')
+assert.equal(budgetProgress().props['aria-valuetext'],'56%','history uses the prior round budget after a global save')
+await budgetMount('another-chat')
+assert.equal(budgetInput().props.value,'16384')
+assert.match(text(budgetMetric('当前激活世界书')),/0 条.*约 0 token/)
+assert.match(text(budgetMetric('上一轮实际发送')),/暂无数据/)
+assert.equal(budgetProgress(),undefined)
+budgetPost=deferred();budgetButton('恢复默认').props.onClick();await budgetRunner.flush()
+assert.deepEqual(budgetWrites[1],{budgetTokens:null,expectedRevision:1})
+Object.assign(budgetState,{budgetTokens:50_000,revision:2})
 budgetPost.resolve(budgetState);await budgetRunner.flush()
-assert.equal(budgetDrafts.get('budget-session:settings').dirtyFields.includes('worldbookBudgetTokens'),false)
-assert.equal(budgetDrafts.get('budget-session:settings').narrative,'Unsaved narrative')
-budgetInput().props.onChange({target:{value:''}});await budgetRunner.flush()
-budgetPost=deferred();budgetSave().props.onClick();await budgetRunner.flush()
-assert.equal(budgetWrites[2].worldbookBudgetTokens,'','blank is sent to the settings owner to clear the override')
-budgetState.settings.worldbookBudgetTokens=null;budgetState.recordVersions.settings='budget-v4'
-budgetPost.resolve(budgetState);await budgetRunner.flush()
+assert.equal(budgetInput().props.value,'50000')
+assert.deepEqual(budgetInvalidations,['first chat','another-chat'],'restoring defaults refreshes the current tavern projection')
+budgetUsageByChat.set('another-chat',{current:{books:1,entries:3,tokens:1600},last:{turn:5,
+  requested:{entries:3,tokens:null},sent:{entries:3,tokens:1200},budgetTokens:1000}})
+budgetButton('刷新用量').props.onClick();await budgetRunner.flush()
+assert.match(text(budgetMetric('上一轮按激活规则拟发送')),/3 条.*token 暂无数据/)
+assert.equal(budgetProgress().props['aria-valuetext'],'120%')
+assert.equal(budgetProgress().props.value,1)
+budgetStatsError='当前世界书用量暂不可读。'
+budgetButton('刷新用量').props.onClick();await budgetRunner.flush()
+assert.equal(budgetInput().props.value,'50000')
+assert.equal(budgetInput().props.disabled,false,'a statistics failure leaves the global budget editable')
+assert.equal(text(walk(budgetRunner.seat).find(n=>n?.props?.role==='alert')),budgetStatsError)
+assert.equal(budgetProgress(),undefined,'previous statistics are cleared when the refresh reports unavailable usage')
+budgetStatsError=undefined
+budgetButton('刷新用量').props.onClick();await budgetRunner.flush()
+assert.equal(walk(budgetRunner.seat).some(n=>n?.props?.role==='alert'),false)
+assert.equal(budgetProgress().props['aria-valuetext'],'120%')
 budgetRunner.unmount()
-console.log('worldbook-budget-ui=ok (saved value, CAS, remount, late ACK, separate drafts, clear)')
+console.log('worldbook-budget-ui=ok (tab order, scoped metrics, global write/reset, refresh, statistics failure, overflow and empty history)')
 const r=runner();let post=deferred();const toasts=[]
 const personaStorageBytes=new Map(),personaStorage={getItem:key=>personaStorageBytes.get(key)??null,setItem:(key,value)=>personaStorageBytes.set(key,value),removeItem:key=>personaStorageBytes.delete(key)}
 const personaData={schemaVersion:1,encoding:'native-account-persona-data-v1',revision:0,dataSha256:'a'.repeat(64),selectedId:'legacy.png',defaultId:null,avatarIds:['legacy.png'],profiles:[{avatar_id:'legacy.png',avatar:'legacy.png',name:'旧名',gender:'保密',title:'',description:'',position:0,depth:2,role:0,lorebook:'',connections:[],is_default:false}]}

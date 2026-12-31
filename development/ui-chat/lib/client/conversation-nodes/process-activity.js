@@ -1,4 +1,6 @@
 // Generated from runtime/alpha3/compat/ui-chat/src/client/conversation-nodes/process-activity.ts; edit the TypeScript source.
+/** Tool-category and live-detail interpretation owned by Chat grouping. */
+import { reasoningText } from "../reasoning-text.js";
 import { isRunningTool } from "../contract/chat-nodes.js";
 function activity(name) {
     if (name === 'read')
@@ -13,7 +15,7 @@ function activity(name) {
         return 'edit';
     if (['bash', 'pwsh', 'exec_command', 'write_stdin'].includes(name) || name.startsWith('terminal_'))
         return 'commands';
-    if (name === 'run_code')
+    if (name === 'run_code' || name === 'cua_run_code')
         return 'code';
     if (name === 'web_search')
         return 'webSearch';
@@ -28,22 +30,60 @@ function activity(name) {
     return 'tools';
 }
 const LIVE_TOOL_DETAIL_MAX_CHARS = 160;
+const LIVE_TOOL_DETAIL_PREFIX_CHARS = 512;
 const LIVE_TOOL_DETAIL_SEGMENTER = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const LIVE_TOOL_DETAIL_KEYS = [
     'title', 'description', 'objective', 'task', 'task_name', 'name', 'question', 'questions', 'prompt', 'message',
     'command', 'cmd', 'queries', 'query', 'pattern', 'url', 'uri', 'file_path', 'path', 'target', 'action', 'status',
 ];
+function normalizeLiveToolText(text) {
+    const normalized = text.replace(/\s+/g, ' ').trim();
+    if (normalized.length <= LIVE_TOOL_DETAIL_MAX_CHARS)
+        return { text: normalized, truncated: false };
+    const chars = [];
+    for (const { segment } of LIVE_TOOL_DETAIL_SEGMENTER.segment(normalized)) {
+        if (chars.length === LIVE_TOOL_DETAIL_MAX_CHARS) {
+            return {
+                text: `${chars.slice(0, LIVE_TOOL_DETAIL_MAX_CHARS - 1).join('').trimEnd()}…`,
+                truncated: true,
+            };
+        }
+        chars.push(segment);
+    }
+    return { text: normalized, truncated: false };
+}
 function normalizeLiveToolDetail(value) {
     const text = typeof value === 'string'
         ? value
         : Array.isArray(value) && value.every(item => typeof item === 'string')
             ? value.join(', ')
             : '';
-    const normalized = text.replace(/\s+/g, ' ').trim();
-    const chars = Array.from(LIVE_TOOL_DETAIL_SEGMENTER.segment(normalized), part => part.segment);
-    return chars.length <= LIVE_TOOL_DETAIL_MAX_CHARS
-        ? normalized
-        : `${chars.slice(0, LIVE_TOOL_DETAIL_MAX_CHARS - 1).join('').trimEnd()}…`;
+    return normalizeLiveToolText(text).text;
+}
+function argumentTextDetail(args, key) {
+    let limit = LIVE_TOOL_DETAIL_PREFIX_CHARS;
+    while (true) {
+        let prefix = args.textPrefix(key, limit);
+        if (prefix === undefined)
+            return undefined;
+        const last = prefix.charCodeAt(prefix.length - 1);
+        if (last >= 0xd800 && last <= 0xdbff) {
+            // The extra prefix read also observes a low surrogate arriving in a later delta.
+            const extended = args.textPrefix(key, limit + 1);
+            const next = extended.charCodeAt(prefix.length);
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                prefix = extended;
+                limit++;
+            }
+            else if (extended.length === prefix.length && !args.isSealed && !args.complete(key)) {
+                prefix = prefix.slice(0, -1);
+            }
+        }
+        const detail = normalizeLiveToolText(prefix);
+        if (detail.truncated || !args.stringExceeds(key, limit))
+            return detail.text;
+        limit *= 2;
+    }
 }
 function questionDetail(value) {
     if (!Array.isArray(value))
@@ -66,7 +106,7 @@ function liveReasoningDetail(nodes) {
             const block = node.data.blocks[blockIndex];
             if (block?.kind !== 'reasoning')
                 continue;
-            const paragraphs = block.text.split(/\r?\n[\t ]*\r?\n/);
+            const paragraphs = reasoningText(block.text).split(/\r?\n[\t ]*\r?\n/);
             for (let paragraphIndex = paragraphs.length - 1; paragraphIndex >= 0; paragraphIndex--) {
                 const detail = normalizeLiveToolDetail(paragraphs[paragraphIndex]?.replaceAll('**', ''));
                 if (detail !== '')
@@ -76,29 +116,27 @@ function liveReasoningDetail(nodes) {
     }
     return '';
 }
-function liveToolDetail(name, argsRaw) {
-    let args;
-    try {
-        args = JSON.parse(argsRaw);
-    }
-    catch (_error) {
-        // Partial or free-form arguments have no safe one-line task detail.
-        return normalizeLiveToolDetail(name);
-    }
-    if (args === null || typeof args !== 'object')
-        return normalizeLiveToolDetail(name);
+/**
+ * One-line task detail from the argument view, read the same way while the
+ * arguments stream and after dispatch: the first detail key present with text
+ * so far or a closed value. Without one, the tool name stands in once no further
+ * field can arrive; a field still to come is not named early.
+ */
+function liveToolDetail(name, args) {
     for (const key of LIVE_TOOL_DETAIL_KEYS) {
-        if (key in args) {
-            const value = Reflect.get(args, key);
-            const detail = key === 'questions' ? questionDetail(value) : normalizeLiveToolDetail(value);
-            if (detail !== '')
-                return detail;
-        }
+        if (!args.has(key))
+            continue;
+        const detail = key === 'questions'
+            ? questionDetail(args.value(key))
+            : argumentTextDetail(args, key) ?? normalizeLiveToolDetail(args.value(key));
+        if (detail !== '')
+            return detail;
     }
-    return normalizeLiveToolDetail(name);
+    return args.closed() ? normalizeLiveToolDetail(name) : '';
 }
 /**
  * Rank categories by distinct call count, breaking ties by first appearance.
+ * A group whose members are all Context reports one `context` category counting those members; Context beside other members adds no count.
  * @param nodes - process members, including recursive tools.
  * @returns all ranked categories and the latest running tool category and bounded task detail.
  */
@@ -119,9 +157,7 @@ export function processActivity(nodes) {
             if (isRunningTool(tool) && tool.time >= runningTime) {
                 running = kind;
                 preparing = tool.phase === 'preparing';
-                runningDetail = tool.phase === 'preparing'
-                    ? kind === 'tools' ? tool.name : ''
-                    : liveToolDetail(tool.name, tool.argsRaw);
+                runningDetail = liveToolDetail(tool.name, tool.args);
                 runningTime = tool.time;
             }
             counts.set(kind, (counts.get(kind) ?? 0) + 1);
@@ -135,6 +171,8 @@ export function processActivity(nodes) {
     }
     if (running === undefined)
         runningDetail = liveReasoningDetail(nodes);
+    if (nodes.length > 0 && nodes.every(node => node.kind === 'context'))
+        counts.set('context', nodes.length);
     return {
         counts: [...counts].map(([kind, count]) => ({ kind, count })).sort((a, b) => b.count - a.count),
         running,

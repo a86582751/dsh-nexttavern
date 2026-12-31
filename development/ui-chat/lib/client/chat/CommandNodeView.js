@@ -14,7 +14,8 @@ export const CommandNodeView = memo(function CommandNodeView({ node, renderSlot,
         }) }));
 });
 /** One integrated `/compact` command and compaction transaction renderer. */
-export const ManualCompactionNodeView = memo(function ManualCompactionNodeView({ node, t, }) {
+export const ManualCompactionNodeView = memo(function ManualCompactionNodeView({ node, openCompaction, useCompactionPreview, t, }) {
+    const available = useCompactionPreview(value => value);
     const data = node.data;
-    return (_jsx("div", { className: css.callRow, children: _jsx(CompactionCommandCard, { node: data.command, ...data.compaction === null ? {} : { compaction: data.compaction }, t: t }) }));
+    return (_jsx("div", { className: css.callRow, children: _jsx(CompactionCommandCard, { node: data.command, ...data.compaction === null ? {} : { compaction: data.compaction }, openCompaction: available ? openCompaction : undefined, t: t }) }));
 });

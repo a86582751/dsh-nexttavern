@@ -1,7 +1,6 @@
 import type {AuthorNativeLifecyclePacketV1} from './author-native-lifecycle.js'
-/** Live Browser generation DATA shares the actual Core preparation capture.
- * Its binding and receipts locate an invocation; the pending Core owner decides
- * whether an execution result may enter the injection registry. */
+/** A callback receives its snapshot and registrations. The pending Core owner
+ * uses the preparation capture to settle its result for the injection registry. */
 import type {AuthorNativeBindingV1 as BrowserBindingV1} from './author-native-helper-types.js'
 import type {AuthorNativeRealmLibraryReadV1,AuthorNativeResolvedLibraryReadV1} from './author-native-helper-types.js'
 import type {AuthorNativeProgramV1,AuthorNativeRealmV1} from './author-native-program.mjs'
@@ -10,7 +9,7 @@ import type {AuthorNativeFilterInvocationV1,AuthorNativeHelperSnapshotV1,AuthorN
 import type {AuthorInjectionResourceV1} from 'dsh-nexttavern-session-format/author-injection-cleanup'
 import type {AuthorPromptOpeningFactsV1} from './roleplay-author-prompt-capture.js'
 import type {MvuScopeReadFrameV1} from './tavern-mvu-scope-read-types.js'
-import type {AuthorPromptInjectionV1,PromptCaptureV1,PromptDiagnosticV1} from './tavern-author-prompt-types.mjs'
+import type {AuthorPromptInjectionV1,PromptDiagnosticV1} from './tavern-author-prompt-types.mjs'
 import type {AuthorNativeMvuHookRequest,AuthorNativeMvuHookIdentity,AuthorNativeMvuHookResult}
   from './author-native-mvu-hook-types.js'
 
@@ -44,10 +43,8 @@ export interface BrowserGenerationInvocationV3 {
   readonly schemaVersion:1
   readonly encoding:'author-native-generation-invocation-v1'
   readonly invocationId:string
-  readonly attemptId:string
   readonly binding:BrowserBindingV1
   readonly registrations:readonly BrowserCallbackRegistrationV3[]
-  readonly capture:PromptCaptureV1
   readonly snapshot:AuthorNativeHelperSnapshotV1
 }
 export interface BrowserGenerationOutputV3 {

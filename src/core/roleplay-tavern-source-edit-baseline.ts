@@ -84,10 +84,12 @@ export function validateFrozenPublishedEditLayerV1(raw:unknown,
   return inheritanceFreezeV1(layer)
 }
 export function frozenEditOverlayV1(layers:readonly TavernSourcePublishedEditLayerV1[]):TavernLoreCurrentNativeOverlayV1 {
+  return overlayFromValidatedLayers(layers.map(layer=>validateFrozenPublishedEditLayerV1(layer)))
+}
+function overlayFromValidatedLayers(layers:readonly TavernSourcePublishedEditLayerV1[]):TavernLoreCurrentNativeOverlayV1 {
   const effective=new Map<string,TavernLoreCurrentNativeOverlayV1['entries'][number]>()
   const provenance=new Map<string,unknown[]>()
-  for(const input of layers) {
-    const layer=validateFrozenPublishedEditLayerV1(input)
+  for(const layer of layers) {
     for(const entry of layer.overlay.entries) {
       const previous=effective.get(entry.rawEntryPointer)
       if(previous&&previous.rawEntrySha256!==entry.rawEntrySha256)inheritanceFailV1('SOURCE_INHERITANCE_JOURNAL_INVALID')
@@ -115,7 +117,8 @@ export function validateFrozenSourceEditBaselineV1(raw:unknown,
   const layers=value.layers.map(layer=>validateFrozenPublishedEditLayerV1(layer,onPublished))
   if(layers.reduce((sum,layer)=>sum+layer.events.length,0)>TAVERN_SOURCE_INHERITANCE_BOUNDS_V1.events)
     inheritanceFailV1('SOURCE_INHERITANCE_BUDGET')
-  if(!inheritanceSameV1(value.effectiveOverlay,frozenEditOverlayV1(layers)))inheritanceFailV1('SOURCE_INHERITANCE_JOURNAL_INVALID')
+  if(!inheritanceSameV1(value.effectiveOverlay,overlayFromValidatedLayers(layers)))
+    inheritanceFailV1('SOURCE_INHERITANCE_JOURNAL_INVALID')
   return inheritanceFreezeV1(value as unknown as TavernSourceEditBaselineV1)
 }
 export function validateInheritanceEditSlotV1(raw:unknown):TavernSourceEditBaselineSlotV1 {

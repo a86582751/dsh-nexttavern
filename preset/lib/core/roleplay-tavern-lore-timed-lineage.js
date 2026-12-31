@@ -69,7 +69,7 @@ function publicationEpoch(read) {
     const raw = read.publication.snapshot.payload.source;
     if (!object(raw))
         fail('INPUT_MATERIAL_TIMED_SOURCE_EPOCH_UNPROVEN');
-    const source = raw, epoch = epochOf(source), plan = tavernLoreConsumerSourceV1(read.compilation.plan.source);
+    const source = raw, epoch = epochOf(source), plan = read.source;
     if (source.sessionId !== read.plan.sessionId || plan.ownerSessionId !== read.plan.sessionId
         || plan.sourceRecordSessionId !== epoch.sourceRecordSessionId || plan.importId !== epoch.importId
         || plan.rawSourceSha256 !== epoch.rawSha256 || plan.importRecordSha256 !== epoch.importRecordSha256
@@ -273,7 +273,10 @@ export function captureRoleplayTavernTimedHistoryV2(deps) {
         return left;
     }
     const coreRefsAt = (owner, cut) => catalog.core.get(owner).cuts[before(catalog.rows, cut, row => row.publication.event.seq)];
-    const knownEntries = new Map(deps.compilation.plan.entries.map(entry => [address(entry).addressSha256, address(entry)]));
+    const knownEntries = new Map(deps.compilation.plan.entries.map(entry => {
+        const entryAddress = address(entry);
+        return [entryAddress.addressSha256, entryAddress];
+    }));
     const foldIdentity = recordSha256({ epochSha256, entryAddresses: [...knownEntries.values()],
         lineage: [...transactions.values()].map(transaction => transaction.inheritance.commitRef) });
     function fullAt(read) {
@@ -367,11 +370,14 @@ export function captureRoleplayTavernTimedHistoryV2(deps) {
                 // The baseline consumes the actual original Import and lineage rows.
                 // Later states depend on this immutable baseline through InputState.
                 deps.table?.get(deps.source.original.importRecordRef.key);
-                for (const row of transactions.values())
-                    for (const ref of [row.inheritance.preparedRef,
-                        row.inheritance.applyIntentRef, row.inheritance.commitRef, row.inheritance.readyRef,
-                        row.inheritance.editBaselineRef, row.inheritance.materialBaselineRef, row.inheritance.originalBinding.importRecordRef])
-                        deps.table?.get(ref.key);
+                if (deps.sourceLineage?.assertClosedRowsCurrent)
+                    deps.sourceLineage.assertClosedRowsCurrent();
+                else
+                    for (const row of transactions.values())
+                        for (const ref of [row.inheritance.preparedRef,
+                            row.inheritance.applyIntentRef, row.inheritance.commitRef, row.inheritance.readyRef,
+                            row.inheritance.editBaselineRef, row.inheritance.materialBaselineRef, row.inheritance.originalBinding.importRecordRef])
+                            deps.table?.get(ref.key);
                 let intervals = new Map(), origins = new Map(), baseline;
                 const mode = historicalLegacy ? 'legacy' : 'full';
                 if (historicalLegacy)
@@ -448,7 +454,7 @@ export function captureRoleplayTavernTimedHistoryV2(deps) {
                     applyTavernTimedActionV1(state.intervals, action);
                     const key = `${action.entryId}:${action.effect}`;
                     if (action.after) {
-                        const entry = read.compilation.plan.entries.find(row => row.entryId === action.entryId);
+                        const entry = read.entries.find(row => row.entryId === action.entryId);
                         if (!entry)
                             fail();
                         state.origins.set(key, { ownerSessionId: owner, nativeSeq: Number(publication.event.seq),

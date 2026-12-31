@@ -1,6 +1,9 @@
 import type * as ReactAPI from 'react';
-import type { StateReply } from './state-store.js';
+import type { StateReply, StateView } from './state-store.js';
+import type { MaintenanceJob } from './session-actions.js';
+import type { BackgroundNotesJob } from '../core/roleplay-job-routes-types.js';
 import {
+    createRefreshScheduler,
     updatePanelDraft,
     markPanelDraftFields,
     settlePanelDraftFields,
@@ -54,20 +57,25 @@ interface CardForm {
     locked: boolean;
 }
 interface AuthorDraft extends PanelDraft {
-    summary?: string | null;
     form?: WorldbookForm | CardForm;
     values?: Record<string, number | null>;
-    statusText?: string | null;
-    core?: string | null;
-    plot?: string | null;
-    narrative?: string | null;
-    reply?: string | null;
-    styleKw?: string | null;
-    opening?: string | null;
-    beautyCss?: string | null;
-    beautyJs?: string | null;
-    beautyRules?: string | null;
-    worldbookBudgetTokens?: string | null;
+}
+interface WorldbookBudgetStats {
+    current: {books: number; entries: number; tokens: number} | null;
+    last: {
+        turn: number;
+        requested: {entries: number; tokens: number | null};
+        sent: {entries: number; tokens: number};
+        budgetTokens: number;
+    } | null;
+}
+interface WorldbookBudget {
+    budgetTokens: number;
+    defaultTokens: number;
+    maxTokens: number;
+    revision: number;
+    stats?: WorldbookBudgetStats;
+    statsError?: string;
 }
 interface MemoryPolicy {
     defaults: Record<string, number>;
@@ -82,12 +90,11 @@ interface MemoryPolicy {
 }
 export interface AuthorState extends StateReply {
     recordVersions?: RecordVersions;
-    settings?: {
-        worldbookBudgetTokens?: number | null;
-    };
     directorNotes?: {
         text?: string;
-    };
+        sourceEntryCount?: number;
+        pendingEntries?: number;
+    } | null;
     memory?: {
         summary?: string;
         lockedFacts?: (string | {
@@ -121,6 +128,16 @@ export interface AuthorState extends StateReply {
         text?: string;
     };
 }
+// The server orders entries by unique table key. The version map covers
+// every key, including disabled entries, so additions and removals also matter.
+function sameWorldbook(previous: AuthorState, current: AuthorState): boolean {
+    const before = previous.recordVersions?.worldbook;
+    const after = current.recordVersions?.worldbook;
+    if (!before || !after) return false;
+    const ids = Object.keys(before);
+    return ids.length === Object.keys(after).length && ids.every(id => before[id] === after[id]);
+}
+
 interface PanelProps {
     scope?: {
         sessionId: string;
@@ -141,12 +158,12 @@ interface ShellProps {
 interface AuthorDependencies {
     React: typeof ReactAPI;
     sessionDrafts: Map<string, AuthorDraft>;
-    fetchState(id: string, force?: boolean): Promise<AuthorState>;
+    fetchState(id: string, force?: boolean, view?: StateView): Promise<AuthorState>;
     invalidateState(id: string | undefined): void;
-    saveState(body: Record<string, unknown>): Promise<{
+    saveState(body: Record<string, unknown>, view: StateView): Promise<AuthorState & {
         recordVersions: RecordVersions;
     }>;
-    runMaintenance(id: string | undefined, action: string): Promise<unknown>;
+    runMaintenance(id: string | undefined, action: 'notes'): Promise<MaintenanceJob>;
     jsonFetch<T>(url: string, init?: RequestInit): Promise<T>;
     toast(text: string): void;
 }
@@ -160,7 +177,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
     ) => React.createElement('button', {
         type: 'button', className: 'dsh-rp-btn', onClick, ...extra
     }, label);
-    const useRoleplayState = (sessionId: string | undefined, visible: boolean | undefined) => {
+    const useRoleplayState = (sessionId: string | undefined, visible: boolean | undefined, view: StateView = 'display') => {
         const [data, setData] = React.useState<AuthorState | null>(null);
         const [error, setError] = React.useState<unknown>(null);
         const [loading, setLoading] = React.useState(false);
@@ -176,38 +193,73 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                 setError(null);
             }
             setLoading(true);
-            const load = () => {
-                fetchState(sessionId, rev > 0).then((d) => {
-                    if (!alive)
-                        return;
-                    if (d?.sessionId !== sessionId) {
+            const page = globalThis.document;
+            let previous = view === 'full' && data?.sessionId === sessionId && data.worldbook ? data : undefined;
+            let timer: ReturnType<typeof setInterval> | undefined;
+            // Resuming during an older read needs a fresh cut once that request
+            // settles. A concurrent forced fetch would join the pre-hide read.
+            let refreshOnResume = rev > 0;
+            const scheduler = createRefreshScheduler(async () => {
+                if (!alive || page?.hidden) return;
+                const force = refreshOnResume;
+                refreshOnResume = false;
+                try {
+                    const retained = previous;
+                    let next = await fetchState(sessionId, force, retained ? 'display' : view);
+                    if (!alive || refreshOnResume) return;
+                    // A poll already brings the authoritative entry revisions. Reuse the
+                    // displayed rows only for that same book. Changes need one full cut.
+                    if (retained && next.ok && next.sessionId === sessionId && !next.worldbook) {
+                        if (sameWorldbook(retained, next)) next = {...next, worldbook: retained.worldbook};
+                        else next = await fetchState(sessionId, false, 'full');
+                        if (!alive || refreshOnResume) return;
+                    }
+                    if (next.sessionId !== sessionId) {
                         setError('会话数据与当前选择不一致，请重新加载');
                         return;
                     }
-                    setData(d);
-                    setError(d && d.ok ? null : (d?.error ?? '会话不存在或非角色扮演会话'));
-                }).catch((e) => {
-                    if (alive)
-                        setError(String(errorMessage(e)));
-                }).finally(() => {
-                    if (alive)
-                        setLoading(false);
-                });
+                    previous = view === 'full' && next.worldbook ? next : undefined;
+                    setData(next);
+                    setError(next.ok ? null : (next.error ?? '会话不存在或非角色扮演会话'));
+                } catch (error) {
+                    if (alive && !refreshOnResume) setError(String(errorMessage(error)));
+                } finally {
+                    if (alive && !refreshOnResume) setLoading(false);
+                }
+            });
+            const schedule = () => {
+                clearInterval(timer);
+                if (page?.hidden) return;
+                scheduler.request();
+                timer = setInterval(scheduler.request, 10000);
             };
-            load();
-            const timer = setInterval(load, 10000);
+            const resume = () => {
+                refreshOnResume = true;
+                schedule();
+            };
+            schedule();
+            page?.addEventListener('visibilitychange', resume);
             return () => {
                 alive = false;
+                scheduler.close();
                 clearInterval(timer);
+                page?.removeEventListener('visibilitychange', resume);
             };
-        }, [sessionId, visible, rev]);
+        }, [sessionId, visible, rev, view]);
+        // Maintenance already invalidates the shared store on completion.
+        const reload = () => setRev((r) => r + 1);
         const refresh = () => {
             invalidateState(sessionId);
-            setRev((r) => r + 1);
+            reload();
         };
-        return {
-            data: data?.sessionId === sessionId ? data : null, error, loading, refresh
+        const accepted = (saved: AuthorState) => {
+            // /set returns the committed panel view. Keep it during invalidation
+            // so a failed refresh cannot roll the form back to its pre-save text.
+            if (saved.sessionId === sessionId) setData(saved);
+            refresh();
         };
+        const save = (body: Record<string, unknown>) => saveState(body, view);
+        return {data: data?.sessionId === sessionId ? data : null, error, loading, refresh, reload, save, accepted};
     };
     const PanelShell = ({ title, children, visible, sessionId, error, loading, refresh, extra }: ShellProps) => React.createElement('div', {
         className: 'dsh-rp-panel'
@@ -395,79 +447,93 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
     function MemoryPanel(props: PanelProps) {
         const { scope, visible } = props;
         const sessionId = scope?.sessionId;
-        const { data, error, refresh } = useRoleplayState(sessionId, visible);
-        const [summary, setSummary] = React.useState<string | null | undefined>(null);
-        const [saving, setSaving] = React.useState(false);
-        const [organizing, setOrganizing] = React.useState(false);
-        const [dirty, setDirty] = React.useState(false);
-        const rememberMemory = (patch: PanelDraft) => {
-            const prior = sessionDrafts.get(`${sessionId}:memory`);
-            markPanelDraftFields(sessionDrafts, sessionId, 'memory', patch);
-            if (!prior?.dirty)
-                updatePanelDraft(sessionDrafts, sessionId, 'memory', {
-                    baseVersions: data?.recordVersions
-                });
-            setDirty(true);
-        };
-        React.useEffect(() => {
-            const draft = sessionDrafts.get(`${sessionId}:memory`);
-            if (draft?.dirty && Object.prototype.hasOwnProperty.call(draft, 'summary')) {
-                setSummary(draft.summary);
-                setDirty(true);
-            }
-            else {
-                setSummary(null);
-                setDirty(false);
-            }
+        const state = useRoleplayState(sessionId, visible);
+        const {data, loading, error, refresh} = state;
+        const record = useRecordEditor(sessionId, state);
+        const memory = record('memory');
+        const summary = memory.input('summary', data?.directorNotes?.text ?? data?.memory?.summary, 14, {
+            placeholder: '尚无导演笔记',
+            style: {minHeight: '260px', height: 'clamp(260px, 45vh, 460px)', resize: 'vertical'},
+        });
+        const [work, setWork] = React.useState<'organize' | 'lookup' | 'retry' | null>(null);
+        const [lookup, setLookup] = React.useState<{revision: unknown; job?: BackgroundNotesJob} | null>(null);
+        const active = React.useRef(sessionId);
+        React.useLayoutEffect(() => {
+            active.current = sessionId;
+            return () => { active.current = undefined; };
         }, [sessionId]);
-        React.useEffect(() => {
-            if (!data || data.sessionId !== sessionId)
-                return;
-            if (!dirty)
-                setSummary(data.directorNotes?.text ?? data.memory?.summary ?? '');
-        }, [data, dirty, sessionId]);
-        const organize = async () => {
-            setOrganizing(true);
+        const revision = data?.recordVersions?.memory;
+        const latest = lookup?.revision === revision ? lookup : null;
+        const batch = latest?.job;
+        const disabled = !!work || memory.saving || loading || !data;
+        const run = async (action: NonNullable<typeof work>) => {
+            if (disabled || !sessionId || active.current !== sessionId) return;
+            setWork(action);
+            setLookup(null);
             try {
-                await runMaintenance(sessionId, 'notes');
-                setDirty(false);
-                refresh();
-                toast('导演笔记已保存');
+                if (action === 'lookup') {
+                    const url = '/api/roleplay/jobs?sessionId=' + encodeURIComponent(sessionId) + '&view=background-notes';
+                    const {jobs} = await jsonFetch<{jobs: BackgroundNotesJob[]}>(url, {cache: 'no-store'});
+                    if (active.current === sessionId) setLookup({revision, job: jobs[0]});
+                    return;
+                }
+                if (action === 'retry') {
+                    if (!batch?.retryable) return;
+                    await jsonFetch('/api/roleplay/jobs', {
+                        method: 'POST', headers: {'content-type': 'application/json'},
+                        body: JSON.stringify({sessionId, action: 'retry', jobId: batch.id})
+                    });
+                    invalidateState(sessionId);
+                    if (active.current !== sessionId) return;
+                    state.reload();
+                    toast('这批导演笔记已保存');
+                    return;
+                }
+                const job = await runMaintenance(sessionId, 'notes');
+                if (active.current !== sessionId) return;
+                // An organizer publishes a separate revision. Leave any manual
+                // draft at its own base so the user can compare both texts.
+                state.reload();
+                const result = job.kind === 'notes' ? job.result : undefined;
+                if (!result) toast('导演笔记整理已结束');
+                else if (result.changed) toast('导演笔记已保存');
+                else toast(result.reason === 'no-completed-story' ? '当前分支暂无已完成的剧情' : '导演笔记已是最新状态');
             }
             catch (error) {
-                toast('记忆整理失败：' + String(errorMessage(error)));
+                if (active.current !== sessionId) return;
+                if (action === 'lookup') toast('暂时无法查看后台笔记任务');
+                else if (action === 'retry') {
+                    const code = (error as {code?: string})?.code;
+                    if (code === 'BACKGROUND_NOTES_RETRY_FAILED' && batch) {
+                        setLookup({revision, job: {...batch, failureLabel: String(errorMessage(error))}});
+                        toast('这批笔记重试失败，本次请求可能已收费。');
+                        return;
+                    }
+                    refresh();
+                    toast(code === 'BACKGROUND_NOTES_SOURCE_CHANGED'
+                        ? '这批笔记的来源已变化，请按当前剧情重新整理。'
+                        : '未能确认保存结果，请重新查看后台笔记任务。');
+                } else toast('记忆整理失败：' + String(errorMessage(error)));
             }
             finally {
-                setOrganizing(false);
+                if (active.current === sessionId) setWork(null);
             }
         };
-        const save = async () => {
-            setSaving(true);
-            try {
-                const draft = sessionDrafts.get(`${sessionId}:memory`), expectedSeq = draft?.fieldSeqs?.summary;
-                const updated = await saveState({
-                    sessionId,
-                    kind: 'memory',
-                    summary,
-                    directorNotes: true,
-                    expectedRevision: draft?.baseVersions?.memory ?? data?.recordVersions?.memory ?? 'missing'
-                });
-                const remaining = settlePanelDraftFields(sessionDrafts, sessionId, 'memory', ['summary'], {
-                    memory: updated.recordVersions.memory
-                }, {
-                    summary: expectedSeq
-                });
-                setDirty(Boolean(remaining?.dirty));
-                toast('记忆已保存');
-                refresh();
-            }
-            catch (e) {
-                toast('保存失败：' + String(errorMessage(e)));
-            }
-            finally {
-                setSaving(false);
-            }
-        };
+        const {sourceEntryCount, pendingEntries} = data?.directorNotes ?? {};
+        const progress = [
+            typeof sourceEntryCount === 'number' && `已整理 ${sourceEntryCount} 条`,
+            typeof pendingEntries === 'number' && `待整理 ${pendingEntries} 条`
+        ].filter(Boolean).join(' · ');
+        const failed = batch?.status === 'failed';
+        const taskRow = React.createElement('div', {className: 'dsh-rp-row'},
+            progress && React.createElement('span', {className: 'dsh-rp-muted'}, progress),
+            btn(work === 'lookup' ? '查询中…' : '查看后台笔记任务', () => run('lookup'), {disabled}),
+            latest && React.createElement('span', {role: 'status', className: failed ? 'dsh-rp-error' : 'dsh-rp-muted'},
+                batch ? `最近一批（${batch.entries} 条）` : '暂无已结束的后台笔记任务',
+                batch && (failed ? `整理失败，${batch.failureLabel}` : '已生成'),
+                batch && !batch.retryable && '。这批笔记已覆盖或暂时无法恢复。'),
+            batch?.retryable && btn(failed ? '仅重试这批（可能收费）' : '恢复已生成结果', () => run('retry'), {disabled}),
+            work === 'retry' && React.createElement('span', {role: 'status'}, '正在处理这批笔记…'));
         const facts = data?.memory?.lockedFacts ?? [];
         const deltas = data?.memory?.deltas ?? [];
         return React.createElement(PanelShell, {
@@ -476,26 +542,11 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
             sessionId,
             error,
             refresh,
-            extra: btn(organizing ? '整理中…' : '立即整理', organize, {
-                disabled: organizing
-            }),
-        }, React.createElement('textarea', {
-            className: 'dsh-rp-textarea',
-            rows: 14,
-            style: {
-                minHeight: '260px', height: 'clamp(260px, 45vh, 460px)', resize: 'vertical'
-            },
-            value: summary ?? '',
-            onChange: (e: ReactAPI.ChangeEvent<HTMLTextAreaElement>) => {
-                setSummary(e.target.value);
-                rememberMemory({
-                    summary: e.target.value
-                });
-            },
-            placeholder: '尚无导演笔记'
-        }), React.createElement('div', {
-            className: 'dsh-rp-row'
-        }, btn(saving ? '保存中…' : '保存总结', save)), React.createElement('h4', null, '锁定事实（压缩时永不被改写）'), facts.length
+            loading,
+            extra: btn(work === 'organize' ? '整理中…' : '立即整理', () => run('organize'), {disabled}),
+        }, taskRow, summary.node, memory.submit('保存总结', [summary], () =>
+            ({summary: summary.value, directorNotes: true}), '记忆已保存', !!work),
+        React.createElement('h4', null, '锁定事实（压缩时永不被改写）'), facts.length
             ? facts.map((f, i) => React.createElement('div', {
                 key: i, className: 'dsh-rp-item'
             }, typeof f === 'string' ? f : f.text))
@@ -509,6 +560,110 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
             className: 'dsh-rp-muted'
         }, 'seq ' + d.evidenceSeq + ' · ' + (d.status ?? '')), d.summary)));
     }
+    function WorldbookBudgetPanel({sessionId}: {sessionId?: string}) {
+        const endpoint = '/api/roleplay/worldbook-budget';
+        const [settings, setSettings] = React.useState<WorldbookBudget>();
+        const [usage, setUsage] = React.useState<Pick<WorldbookBudget, 'stats' | 'statsError'>>({});
+        const [draft, setDraft] = React.useState<string | null>(null);
+        const [loading, setLoading] = React.useState(true);
+        const [saving, setSaving] = React.useState(false);
+        const [error, setError] = React.useState('');
+        const input = draft ?? settings?.budgetTokens.toString() ?? '';
+        const load = async (signal?: AbortSignal) => {
+            setError('');
+            setLoading(true);
+            try {
+                const url = sessionId ? `${endpoint}?sessionId=${encodeURIComponent(sessionId)}` : endpoint;
+                const next = await jsonFetch<WorldbookBudget>(url, {signal});
+                if (signal?.aborted) return;
+                setSettings(next);
+                setUsage({stats: next.stats, statsError: next.statsError});
+            } catch (e) {
+                if (!signal?.aborted) setError(String(errorMessage(e)));
+            } finally {
+                if (!signal?.aborted) setLoading(false);
+            }
+        };
+        React.useEffect(() => {
+            const controller = new AbortController();
+            void load(controller.signal);
+            return () => controller.abort();
+        }, [sessionId]);
+        const save = async (budgetTokens: number | null) => {
+            if (!settings) return;
+            setError('');
+            setSaving(true);
+            try {
+                setSettings(await jsonFetch<WorldbookBudget>(endpoint, {method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({budgetTokens, expectedRevision: settings.revision})}));
+                setDraft(null);
+                if (sessionId) invalidateState(sessionId);
+                toast('全局世界书预算已保存');
+            } catch (e) {
+                setError(String(errorMessage(e)));
+            } finally {
+                setSaving(false);
+            }
+        };
+        const h = React.createElement;
+        const disabled = loading || saving || !settings;
+        const format = (number: number) => number.toLocaleString('zh-CN');
+        const {stats, statsError} = usage;
+        const last = stats?.last;
+        const ratio = last && last.budgetTokens > 0 ? last.sent.tokens / last.budgetTokens : null;
+        const percent = ratio === null ? undefined : ratio.toLocaleString('zh-CN', {
+            style: 'percent', maximumFractionDigits: 1
+        });
+        const metric = (label: string, row: {entries: number; tokens: number | null} | null | undefined,
+            detail?: string) => h('div', {className: 'dsh-rp-worldbook-budget-metric'}, h('dt', null, label),
+            h('dd', null, row ? h(React.Fragment, null, h('strong', null, `${format(row.entries)} 条`),
+                h('span', {className: 'dsh-rp-muted'}, row.tokens === null ? 'token 暂无数据' : `约 ${format(row.tokens)} token`))
+                : h('span', {className: 'dsh-rp-muted'}, '暂无数据'),
+                detail && h('span', {className: 'dsh-rp-muted'}, detail)));
+        const settingsForm = h('form', {className: 'dsh-rp-item dsh-rp-worldbook-budget', onSubmit: (event: ReactAPI.FormEvent) => {
+            event.preventDefault();
+            void save(Number(input));
+        }}, h('h4', null, '全局世界书预算'),
+        h('p', {className: 'dsh-rp-muted', id: 'dsh-rp-worldbook-budget-help'},
+            '限制每次生成自动注入的世界书条目总量。保存后对所有对话的后续生成生效。'),
+        h('label', {className: 'dsh-rp-worldbook-budget-field'}, '预算（token）',
+            h('input', {className: 'dsh-rp-input', type: 'number', inputMode: 'numeric', required: true,
+                min: 1, max: settings?.maxTokens, step: 1, value: input, disabled,
+                'aria-describedby': 'dsh-rp-worldbook-budget-help',
+                onChange: (e: ReactAPI.ChangeEvent<HTMLInputElement>) => setDraft(e.target.value)})),
+        settings && h('p', {className: 'dsh-rp-muted'},
+            `当前全局 ${format(settings.budgetTokens)} token · 默认 ${format(settings.defaultTokens)} token`),
+        error && h('p', {role: 'alert', className: 'dsh-rp-error'}, error),
+        h('div', {className: 'dsh-rp-row'},
+            h('button', {className: 'dsh-rp-btn dsh-rp-primary', type: 'submit', disabled},
+                saving ? '保存中…' : '保存预算'),
+            btn('恢复默认', () => save(null), {disabled})));
+        return h('div', {className: 'dsh-rp-worldbook-budget-grid'},
+            h('section', {className: 'dsh-rp-item dsh-rp-worldbook-budget', 'aria-label': '当前对话的世界书用量',
+                'aria-busy': loading},
+                h('div', {className: 'dsh-rp-item-head'}, h('h4', null, '当前对话的世界书用量'),
+                    btn('刷新用量', () => load(), {disabled: loading || saving})),
+                loading && h('p', {role: 'status', className: 'dsh-rp-muted'}, '正在读取世界书预算与用量…'),
+                statsError && h('p', {role: 'alert', className: 'dsh-rp-error'}, statsError),
+                (stats || !statsError) && h('dl', {className: 'dsh-rp-worldbook-budget-metrics'},
+                    metric('当前激活世界书', stats?.current,
+                        stats?.current ? `共 ${format(stats.current.books)} 本，含额外绑定的世界书` : undefined),
+                    metric('上一轮按激活规则拟发送', last?.requested),
+                    metric('上一轮实际发送', last?.sent),
+                    h('div', {className: 'dsh-rp-worldbook-budget-metric'},
+                        h('dt', null, '上一轮实际发送占预算'),
+                        h('dd', null, ratio !== null && last ? h(React.Fragment, null,
+                            h('strong', null, percent),
+                            h('progress', {max: 1, value: Math.min(ratio, 1), 'aria-label': '上一轮实际发送占预算',
+                                'aria-valuetext': percent}),
+                            h('span', {className: 'dsh-rp-muted'}, `当轮预算 ${format(last.budgetTokens)} token`))
+                            : h('span', {className: 'dsh-rp-muted'}, '暂无数据')))),
+                (stats || !statsError) && h('p', {className: 'dsh-rp-muted'}, last ? `上一轮记录来自第 ${format(last.turn)} 轮剧情。`
+                    : '暂无可统计的剧情轮次。',
+                    ' 实际发送量按可归因的自动注入统计。token 为估算，超预算的候选条目可能按源文估算。')),
+            settingsForm);
+    }
     // ── 世界书面板 ──
     function WorldbookPanel(props: PanelProps) {
         const { scope, visible } = props;
@@ -517,7 +672,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         const scrollPanel = React.useRef<HTMLElement>(null);
         const [worldbookView, setWorldbookView] = React.useState<{
             sessionId: string | undefined;
-            kind: 'supplemental' | 'structured' | 'library';
+            kind: 'supplemental' | 'structured' | 'library' | 'budget';
             visitedLibrary: boolean;
             visitedStructured: boolean;
         }>(() => {
@@ -527,7 +682,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         // The manager keys panels by Session. This render guard also hides the
         // previous editor before effects if another caller keeps the panel mounted.
         const view = worldbookView.sessionId === sessionId ? worldbookView.kind : 'supplemental';
-        const { data, error, refresh } = useRoleplayState(sessionId, view === 'supplemental' && visible);
+        const { data, error, loading, refresh, accepted, save: saveBook } = useRoleplayState(sessionId, view === 'supplemental' && visible, 'full');
         const [editing, setEditing] = React.useState<WorldbookEntry | WorldbookForm | 'new' | null>(null);
         const [formValue, setFormState] = React.useState<WorldbookForm | null>(null);
         // Editing and form are initialized together before these controls mount.
@@ -550,7 +705,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                 setEditing(draft.form as WorldbookForm);
             }
         }, [sessionId]);
-        const entries = data?.worldbook ?? [];
+        const entries = data?.worldbook;
         const startEdit = (entry: WorldbookEntry | 'new') => {
             rememberForm(entry === 'new'
                 ? {
@@ -581,7 +736,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
             setSaving(true);
             const draftAtSubmit = sessionDrafts.get(sessionId + ':worldbook');
             try {
-                await saveState({
+                const updated = await saveBook({
                     sessionId,
                     kind: 'worldbook',
                     id: String(form.id).trim(),
@@ -599,7 +754,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                 if (sessionDrafts.get(sessionId + ':worldbook') === draftAtSubmit)
                     sessionDrafts.delete(sessionId + ':worldbook');
                 setEditing(null);
-                refresh();
+                accepted(updated);
             }
             catch (e) {
                 toast('保存失败：' + String(errorMessage(e)));
@@ -610,11 +765,12 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         };
         const remove = async (id: string) => {
             try {
-                await saveState({
-                    sessionId, kind: 'worldbook-delete', id
+                const updated = await saveBook({
+                    sessionId, kind: 'worldbook-delete', id,
+                    expectedRevision: data?.recordVersions?.worldbook?.[id] ?? 'missing'
                 });
                 toast('已删除');
-                refresh();
+                accepted(updated);
             }
             catch (e) {
                 toast('删除失败：' + String(errorMessage(e)));
@@ -635,7 +791,8 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         if (!visible) return null;
         const modes = React.createElement('div', {
             className: 'dsh-rp-subtabs', role: 'group', 'aria-label': '世界书管理方式'
-        }, ([['supplemental', '补充条目'], ['structured', '结构化世界书'], ['library', '世界书库']] as const)
+        }, ([['supplemental', '补充条目'], ['structured', '结构化世界书'], ['library', '世界书库'],
+            ['budget', '世界书预算']] as const)
             .map(([kind, label]) => btn(label, () => {
                 if (scrollPanel.current) scrollPanel.current.scrollTop = 0;
                 setWorldbookView(previous => ({
@@ -644,7 +801,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                     visitedStructured: kind === 'structured' || previous.sessionId === sessionId && previous.visitedStructured
                 }));
             }, {
-                key: kind, disabled: saving || !sessionId, 'aria-pressed': view === kind
+                key: kind, disabled: saving || (!sessionId && kind !== 'budget'), 'aria-pressed': view === kind
             })));
         const library = sessionId && worldbookView.sessionId === sessionId && worldbookView.visitedLibrary
             ? React.createElement('div', {hidden: view !== 'library', key: sessionId},
@@ -658,18 +815,15 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
             : null;
         const content=view==='supplemental' ? React.createElement(PanelShell, {
             title: '补充条目与旧记录',
-            visible,
-            sessionId,
-            error,
-            refresh,
+            visible, sessionId, error, loading, refresh,
             extra: btn('＋ 新增', () => startEdit('new'), {
-                disabled: saving
+                disabled: saving || loading || !entries || !!editing
             }),
         }, React.createElement('p', {
             className: 'dsh-rp-muted'
         }, '在这里添加补充资料。原卡条目的内容、启用和常驻状态可在「结构化世界书」中编辑。'), editing
             ? React.createElement('fieldset', {
-                disabled: saving, style: {
+                disabled: saving || loading || !entries, style: {
                     border: 0, padding: 0, margin: 0
                 }
             }, React.createElement('div', {
@@ -715,7 +869,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                 sessionDrafts.delete(sessionId + ':worldbook');
                 setEditing(null);
             }))))
-            : entries.length
+            : !entries ? null : entries.length
                 ? entries.map((e) => React.createElement('div', {
                     key: e.id, className: 'dsh-rp-item'
                 }, React.createElement('div', {
@@ -730,20 +884,21 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                     }
                 }, String(e.content ?? '').slice(0, 120)), React.createElement('div', {
                     className: 'dsh-rp-row'
-                }, btn('编辑', () => startEdit(e)), btn('删除', () => remove(e.id)))))
+                }, btn('编辑', () => startEdit(e), {disabled: loading}), btn('删除', () => remove(e.id), {disabled: loading}))))
                 : React.createElement('div', {
                     className: 'dsh-rp-muted'
                 }, '暂无补充条目。点击「＋ 新增」添加。')) : null;
         return React.createElement('section', {
             ref: scrollPanel, className: 'dsh-rp-panel dsh-rp-management-page dsh-rp-worldbook',
             'aria-label': '世界书', tabIndex: 0
-        }, React.createElement('h3', {className: 'dsh-rp-management-title'}, '世界书'), modes, library, structured, content);
+        }, React.createElement('h3', {className: 'dsh-rp-management-title'}, '世界书'), modes, library, structured,
+            view === 'budget' ? React.createElement(WorldbookBudgetPanel, {sessionId}) : content);
     }
     // ── 角色卡面板 ──
     function CardsPanel(props: PanelProps) {
         const { scope, visible } = props;
         const sessionId = scope?.sessionId;
-        const { data, error, refresh } = useRoleplayState(sessionId, visible);
+        const { data, error, loading, refresh, accepted, save: saveCard } = useRoleplayState(sessionId, visible);
         const [editing, setEditing] = React.useState<CardEntry | CardForm | 'new' | null>(null);
         const [formValue, setFormState] = React.useState<CardForm | null>(null);
         // Editing and form are initialized together before these controls mount.
@@ -766,7 +921,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                 setEditing(draft.form as CardForm);
             }
         }, [sessionId]);
-        const cards = data?.cards ?? [];
+        const cards = data?.cards;
         const startEdit = (card: CardEntry | 'new') => {
             rememberForm(card === 'new'
                 ? {
@@ -781,7 +936,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
             setSaving(true);
             const draftAtSubmit = sessionDrafts.get(sessionId + ':cards');
             try {
-                await saveState({
+                const updated = await saveCard({
                     sessionId,
                     kind: 'card',
                     card_id: String(form.card_id).trim(),
@@ -795,7 +950,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                 if (sessionDrafts.get(sessionId + ':cards') === draftAtSubmit)
                     sessionDrafts.delete(sessionId + ':cards');
                 setEditing(null);
-                refresh();
+                accepted(updated);
             }
             catch (e) {
                 toast('保存失败：' + String(errorMessage(e)));
@@ -817,16 +972,13 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         }));
         return React.createElement(PanelShell, {
             title: '人物设定',
-            visible,
-            sessionId,
-            error,
-            refresh,
+            visible, sessionId, error, loading, refresh,
             extra: btn('＋ 新增人物', () => startEdit('new'), {
-                disabled: saving
+                disabled: saving || loading || !cards || !!editing
             }),
         }, editing
             ? React.createElement('fieldset', {
-                disabled: saving, style: {
+                disabled: saving || loading || !cards, style: {
                     border: 0, padding: 0, margin: 0
                 }
             }, React.createElement('div', {
@@ -872,7 +1024,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                 sessionDrafts.delete(sessionId + ':cards');
                 setEditing(null);
             }))))
-            : cards.length
+            : !cards ? null : cards.length
                 ? cards.map((c) => React.createElement('div', {
                     key: c.id, className: 'dsh-rp-item'
                 }, React.createElement('div', {
@@ -887,12 +1039,82 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
                     }
                 }, String(c.content ?? '').slice(0, 120)), React.createElement('div', {
                     className: 'dsh-rp-row'
-                }, btn('编辑', () => startEdit(c)))))
+                }, btn('编辑', () => startEdit(c), {disabled: loading}))))
                 : React.createElement('div', {
                     className: 'dsh-rp-muted'
                 }, '（暂无人物设定；点击「＋ 新增人物」或让 AI 用 rp_card_set 写入）'));
     }
-    // ── 规则切片面板：与世界书并列的一级入口，共用设定草稿/CAS ──
+    // Tabs share a rules record. Reviewing one field must not authorize an
+    // older draft in another tab, even when both will write the same record.
+    function useRecordEditor(sessionId: string | undefined, state: ReturnType<typeof useRoleplayState>) {
+        const {data, loading, accepted} = state;
+        const [, edited] = React.useState(0);
+        const [saving, setSaving] = React.useState(false);
+        const h = React.createElement;
+        return function record(kind: 'rules' | 'status' | 'opening' | 'memory') {
+            const tab = 'settings:' + kind;
+            const key = `${sessionId}:${tab}`;
+            const draft = sessionDrafts.get(key);
+            const revision = data?.recordVersions?.[kind] ?? 'missing';
+
+            function input(field: string, stored: string | undefined, rows: number,
+                appearance?: Pick<ReactAPI.TextareaHTMLAttributes<HTMLTextAreaElement>, 'placeholder' | 'style'>) {
+                const pending = draft?.[field];
+                const value = typeof pending === 'string' ? pending : stored ?? '';
+                const conflict = !!data && pending !== undefined && draft?.baseVersions?.[field] !== revision;
+                const edit = (text: string, reviewed = false) => {
+                    const next = markPanelDraftFields(sessionDrafts, sessionId, tab, {[field]: text});
+                    if (pending === undefined || reviewed)
+                        next.baseVersions = {...next.baseVersions, [field]: revision};
+                    edited(n => n + 1);
+                };
+                const node = h(React.Fragment, null,
+                    h('textarea', {
+                        className: 'dsh-rp-textarea', value, disabled: loading || !data,
+                        style: {minHeight: rows * 20 + 'px'}, ...appearance,
+                        onChange: (event: ReactAPI.ChangeEvent<HTMLTextAreaElement>) => edit(event.target.value)
+                    }),
+                    conflict && h('div', {className: 'dsh-rp-item', role: 'alert'},
+                        h('p', null, kind === 'memory' ? '导演笔记' : '设定',
+                            '已在别处更新。上方保留了你的草稿，请对照下方最新内容合并后再保存。'),
+                        h('pre', {style: {whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}}, stored || '（空）'),
+                        btn('保留草稿，按此版本继续编辑', () => edit(value, true), {disabled: saving || loading})));
+                return {field, value, conflict, node};
+            }
+
+            function submit(label: string, inputs: ReturnType<typeof input>[],
+                build: () => Record<string, unknown> | undefined, message: string, busy = false) {
+                const disabled = busy || saving || loading || !data || inputs.some(item => item.conflict);
+                const save = async () => {
+                    if (disabled) return;
+                    const body = build();
+                    if (!body) return;
+                    const fields = inputs.map(item => item.field);
+                    // An untouched field may receive its first edit while the POST is in flight.
+                    const submitted = Object.fromEntries(fields.map(field => [field, draft?.fieldSeqs?.[field] ?? 0]));
+                    setSaving(true);
+                    try {
+                        const updated = await state.save({sessionId, ...body, kind, expectedRevision: revision});
+                        // Only drafts at the submitted revision follow our own partial write.
+                        const bases = sessionDrafts.get(key)?.baseVersions;
+                        const advanced = Object.fromEntries(Object.entries(bases ?? {})
+                            .filter(([, base]) => base === revision)
+                            .map(([field]) => [field, updated.recordVersions[kind]]));
+                        settlePanelDraftFields(sessionDrafts, sessionId, tab, fields, advanced, submitted);
+                        toast(message);
+                        accepted(updated);
+                    } catch (error) {
+                        toast('保存失败：' + String(errorMessage(error)));
+                    } finally {
+                        setSaving(false);
+                    }
+                };
+                return h('div', {className: 'dsh-rp-row'}, btn(saving ? '保存中…' : label, save, {disabled}));
+            }
+            return {input, submit, saving};
+        };
+    }
+
     function RuleSlicePanel({ scope, visible, field, title, guidance, rows }: PanelProps & {
         field: 'core' | 'plot' | 'styleKw';
         title: string;
@@ -900,61 +1122,12 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         rows: number;
     }) {
         const sessionId = scope?.sessionId;
-        const { data, error, loading, refresh } = useRoleplayState(sessionId, visible);
-        const [value, setValue] = React.useState<string | null>(null);
-        const [saving, setSaving] = React.useState(false);
-        const remember = (next: string) => {
-            const prior = sessionDrafts.get(`${sessionId}:settings`);
-            markPanelDraftFields(sessionDrafts, sessionId, 'settings', {
-                [field]: next
-            });
-            if (!prior?.dirty)
-                updatePanelDraft(sessionDrafts, sessionId, 'settings', {
-                    baseVersions: data?.recordVersions
-                });
-        };
-        React.useEffect(() => {
-            setValue(null);
-            setSaving(false);
-        }, [sessionId, field]);
-        React.useEffect(() => {
-            const draft = sessionDrafts.get(`${sessionId}:settings`);
-            if (draft?.dirty && draft[field] !== undefined)
-                setValue(draft[field]);
-        }, [sessionId, field]);
-        React.useEffect(() => {
-            const draft = sessionDrafts.get(`${sessionId}:settings`);
-            if (data && value === null)
-                setValue(draft?.[field] ?? data.rules?.[field === 'styleKw' ? 'style' : field] ?? '');
-        }, [data, value, sessionId, field]);
-        const save = async () => {
-            if (saving)
-                return;
-            const draft = sessionDrafts.get(`${sessionId}:settings`);
-            const rules = data?.rules ?? {};
-            const body = buildRulesSaveBody(field, value, rules);
-            setSaving(true);
-            try {
-                const updated = await saveState({
-                    sessionId,
-                    ...body,
-                    expectedRevision: draft?.baseVersions?.rules ?? data?.recordVersions?.rules ?? 'missing'
-                });
-                settlePanelDraftFields(sessionDrafts, sessionId, 'settings', [field], {
-                    rules: updated.recordVersions.rules
-                }, {
-                    [field]: draft?.fieldSeqs?.[field]
-                });
-                toast(`${title}已保存`);
-                refresh();
-            }
-            catch (e) {
-                toast('保存失败：' + String(errorMessage(e)));
-            }
-            finally {
-                setSaving(false);
-            }
-        };
+        const view = field === 'core' ? 'full' : 'display';
+        const state = useRoleplayState(sessionId, visible, view);
+        const {data, error, loading, refresh} = state;
+        const record = useRecordEditor(sessionId, state);
+        const rules = record('rules');
+        const entry = rules.input(field, data?.rules?.[field === 'styleKw' ? 'style' : field], rows);
         const legacyEntries = field === 'core' ? data?.worldbook?.filter(entry => entry.enabled !== false && entry.alwaysOn === true) ?? [] : [];
         return React.createElement(PanelShell, {
             title, visible, sessionId, error, loading, refresh
@@ -962,18 +1135,7 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         field==='core'&&data?.rules?.coreOrigin==='legacy-edited-unsplit'
           ?React.createElement('p',{className:'dsh-rp-muted'},
             '这份旧核心正文曾整段修改，尚未分离世界书内容；此处保存会将全文作为独立核心设定。'):null,
-        React.createElement('textarea', {
-            className: 'dsh-rp-textarea',
-            style: {
-                minHeight: `${rows * 20}px`
-            },
-            value: value ?? '',
-            disabled: loading || !data,
-            onChange: (e: ReactAPI.ChangeEvent<HTMLTextAreaElement>) => {
-                setValue(e.target.value);
-                remember(e.target.value);
-            }
-        }),
+        entry.node,
              legacyEntries.length ? React.createElement('details',
              null,
              React.createElement('summary',
@@ -990,11 +1152,8 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
             style: {
                 whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: '8px 0 0'
             }
-        }, String(entry.content ?? ''))))) : null, React.createElement('div', {
-            className: 'dsh-rp-row'
-        }, btn(`保存${title}`, save, {
-            disabled: saving || loading || !data
-        })));
+        }, String(entry.content ?? ''))))) : null,
+        rules.submit(`保存${title}`, [entry], () => buildRulesSaveBody(field, entry.value), `${title}已保存`));
     }
     function CoreRulesPanel(props: PanelProps) {
         return React.createElement(RuleSlicePanel, {
@@ -1013,233 +1172,62 @@ export function createAuthorPanels({ React, sessionDrafts, fetchState, invalidat
         });
     }
     // ── 自定义规则面板（状态栏 / 叙事规则 / 回复规则 / 初始剧情）──
-    function SettingsPanel(props: PanelProps) {
-        const { scope, visible } = props;
+    function SettingsPanel({ scope, visible }: PanelProps) {
         const sessionId = scope?.sessionId;
-        const { data, error, refresh } = useRoleplayState(sessionId, visible);
-        const [statusText, setStatusText] = React.useState<string | null>(null);
-        const [core, setCore] = React.useState<string | null>(null);
-        const [plot, setPlot] = React.useState<string | null>(null);
-        const [narrative, setNarrative] = React.useState<string | null>(null);
-        const [reply, setReply] = React.useState<string | null>(null);
-        const [styleKw, setStyleKw] = React.useState<string | null>(null);
-        const [opening, setOpening] = React.useState<string | null>(null);
-        const [beautyCss, setBeautyCss] = React.useState<string | null>(null);
-        const [beautyJs, setBeautyJs] = React.useState<string | null>(null);
-        const [beautyRules, setBeautyRules] = React.useState<string | null>(null);
-        const [worldbookBudgetTokens, setWorldbookBudgetTokens] = React.useState<string | null>(null);
-        const [saving, setSaving] = React.useState(false);
-        const rememberSettings = (patch: PanelDraft) => {
-            const prior = sessionDrafts.get(`${sessionId}:settings`);
-            const next = markPanelDraftFields(sessionDrafts, sessionId, 'settings', patch);
-            if (!prior?.dirty)
-                updatePanelDraft(sessionDrafts, sessionId, 'settings', {
-                    baseVersions: data?.recordVersions
-                });
-            return next;
-        };
-        React.useEffect(() => {
-            const draft = sessionDrafts.get(`${sessionId}:settings`);
-            if (!draft?.dirty)
-                return;
-            for (const [key, setter] of [
-                ['statusText', setStatusText],
-                ['core', setCore],
-                ['plot', setPlot],
-                ['narrative', setNarrative],
-                ['reply', setReply],
-                ['styleKw', setStyleKw],
-                ['opening', setOpening],
-                ['beautyCss', setBeautyCss],
-                ['beautyJs', setBeautyJs],
-                ['beautyRules', setBeautyRules],
-                ['worldbookBudgetTokens', setWorldbookBudgetTokens]
-            ] as const)
-                if (draft[key] !== undefined)
-                    setter(draft[key]);
-        }, [sessionId]);
-        React.useEffect(() => {
-            if (!data)
-                return;
-            if (!sessionDrafts.get(`${sessionId}:settings`)?.dirty) {
-                setStatusText(data.statusSpec?.text ?? '');
-                setCore(data.rules?.core ?? '');
-                setPlot(data.rules?.plot ?? '');
-                setNarrative(data.rules?.narrative ?? '');
-                setReply(data.rules?.reply ?? '');
-                setStyleKw(data.rules?.style ?? '');
-                setOpening(data.opening?.text ?? '');
-                setBeautyCss(data.rules?.beauty?.css ?? '');
-                setBeautyJs(data.rules?.beauty?.js ?? '');
-                setWorldbookBudgetTokens(data.settings?.worldbookBudgetTokens?.toString() ?? '');
-            }
-            if (statusText === null)
-                setStatusText(data.statusSpec?.text ?? '');
-            if (core === null)
-                setCore(data.rules?.core ?? '');
-            if (plot === null)
-                setPlot(data.rules?.plot ?? '');
-            if (narrative === null)
-                setNarrative(data.rules?.narrative ?? '');
-            if (reply === null)
-                setReply(data.rules?.reply ?? '');
-            if (styleKw === null)
-                setStyleKw(data.rules?.style ?? '');
-            if (opening === null)
-                setOpening(data.opening?.text ?? '');
-            if (beautyCss === null)
-                setBeautyCss(data.rules?.beauty?.css ?? '');
-            if (beautyJs === null)
-                setBeautyJs(data.rules?.beauty?.js ?? '');
-            if (worldbookBudgetTokens === null)
-                setWorldbookBudgetTokens(data.settings?.worldbookBudgetTokens?.toString() ?? '');
-            if (beautyRules === null) {
-                const rr = Array.isArray(data.rules?.beauty?.regexRules) ? data.rules.beauty.regexRules : [];
-                setBeautyRules(rr.length ? JSON.stringify(rr,
-                     null,
-                     2) : '[\n  { "match": "【心理】([\\\\s\\\\S]+?)【/心理】", "replace": "<span class=\\"rp-thought\\">$1</span>" }\n]');
-            }
-        }, [data]);
-        const save = async (body: {
-            kind: string;
-            expectedRevision?: unknown;
-        } & Record<string, unknown>, msg: string) => {
-            setSaving(true);
+        const state = useRoleplayState(sessionId, visible);
+        const {data, error, loading, refresh} = state;
+        const record = useRecordEditor(sessionId, state);
+        const status = record('status'), opening = record('opening'), rules = record('rules');
+        const statusText = status.input('statusText', data?.statusSpec?.text, 8);
+        const openingText = opening.input('opening', data?.opening?.text, 8);
+        const narrative = rules.input('narrative', data?.rules?.narrative, 5);
+        const reply = rules.input('reply', data?.rules?.reply, 5);
+        const beauty = data?.rules?.beauty;
+        const css = rules.input('beautyCss', beauty?.css, 10);
+        const js = rules.input('beautyJs', beauty?.js, 6);
+        const serialized = React.useMemo(() => JSON.stringify(beauty?.regexRules ?? [], null, 2), [beauty?.regexRules]);
+        const patterns = rules.input('beautyRules', serialized, 8);
+        const beautyBody = () => {
+            let regexRules;
             try {
-                const draft = sessionDrafts.get(`${sessionId}:settings`);
-                const fields = body.kind === 'settings' ? ['worldbookBudgetTokens'] :
-                    body.kind === 'status' ? ['statusText'] : body.kind === 'opening' ? ['opening'] : body.beauty ? ['beautyRules',
-                     'beautyCss',
-                     'beautyJs'] : [
-                    ...(body.core !== undefined ? ['core'] : []),
-                    ...(body.plot !== undefined ? ['plot'] : []),
-                    ...(body.narrative !== undefined ? ['narrative'] : []),
-                    ...(body.reply !== undefined ? ['reply'] : []),
-                    ...(body.style !== undefined ? ['styleKw'] : [])
-                ];
-                const expectedSeqs = Object.fromEntries(fields.map(field => [field, draft?.fieldSeqs?.[field]]));
-                const updated = await saveState({
-                    sessionId, ...body, expectedRevision: draft?.baseVersions?.[body.kind] ?? body.expectedRevision ?? 'missing'
-                });
-                settlePanelDraftFields(sessionDrafts, sessionId, 'settings', fields, {
-                    [body.kind]: updated.recordVersions[body.kind]
-                }, expectedSeqs);
-                toast(msg);
-                refresh();
-            }
-            catch (e) {
-                toast('保存失败：' + String(errorMessage(e)));
-            }
-            finally {
-                setSaving(false);
-            }
-        };
-        const ta = (value: string | null, onChange: (value: string) => void, rows = 6) => React.createElement('textarea', {
-            className: 'dsh-rp-textarea',
-            style: {
-                minHeight: rows * 20 + 'px'
-            },
-            value: value ?? '',
-            onChange: (e: ReactAPI.ChangeEvent<HTMLTextAreaElement>) => onChange(e.target.value)
-        });
-        return React.createElement(PanelShell, {
-            title: '自定义规则', visible, sessionId, error, refresh
-        }, React.createElement('h4', null, '世界书自动注入预算'),
-        React.createElement('p', null, '留空或填 0 使用默认 2048 tokens。提高预算可容纳更多条目，也会增加模型输入和费用；从下一次生成起生效。'),
-        React.createElement('input', {
-            type: 'number', min: 0, max: 10000000, step: 1,
-            'aria-label': '世界书自动注入总预算',
-            value: worldbookBudgetTokens ?? '',
-            onChange: (e: ReactAPI.ChangeEvent<HTMLInputElement>) => {
-                setWorldbookBudgetTokens(e.target.value);
-                rememberSettings({ worldbookBudgetTokens: e.target.value });
-            }
-        }), React.createElement('div', { className: 'dsh-rp-row' },
-        btn(saving ? '…' : '保存世界书预算', () => save({
-            kind: 'settings', worldbookBudgetTokens: worldbookBudgetTokens ?? '',
-            expectedRevision: data?.recordVersions?.settings ?? 'missing'
-        }, '世界书预算已保存'), { disabled: saving })),
-        React.createElement('h4', null, '状态栏设定（正文后生成状态栏的格式）'), ta(statusText, value => {
-            setStatusText(value);
-            rememberSettings({
-                statusText: value
-            });
-        }, 8), React.createElement('div', {
-            className: 'dsh-rp-row'
-        }, btn(saving ? '…' : '保存状态栏', () => save({
-            kind: 'status', text: statusText, expectedRevision: data?.recordVersions?.status ?? null
-        }, '状态栏已保存'))), React.createElement('h4', null, '叙事规则'), ta(narrative, value => {
-            setNarrative(value);
-            rememberSettings({
-                narrative: value
-            });
-        }, 5), React.createElement('h4', null, '回复规则'), ta(reply, value => {
-            setReply(value);
-            rememberSettings({
-                reply: value
-            });
-        }, 5), React.createElement('div', {
-            className: 'dsh-rp-row'
-        }, btn(saving ? '…' : '保存规则', () => save({
-            ...buildCustomRulesSaveBody(narrative, reply), expectedRevision: data?.recordVersions?.rules ?? null
-        }, '规则已保存'), {
-            disabled: saving
-        })), React.createElement('h4', null, '初始剧情（仅故事开始时注入一次）'), ta(opening, value => {
-            setOpening(value);
-            rememberSettings({
-                opening: value
-            });
-        }, 8), React.createElement('div', {
-            className: 'dsh-rp-row'
-        }, btn(saving ? '…' : '保存开场', () => save({
-            kind: 'opening', text: opening, expectedRevision: data?.recordVersions?.opening ?? null
-        },
-             '开场已保存'))),
-             React.createElement('h4',
-             null,
-             '排版美化 · 正则规则（阅读视图正文特效；JSON 数组 [{match, replace}]）'),
-             React.createElement('p',
-             null,
-             '先匹配原文；未命中时匹配 Markdown 渲染后的 HTML。中文双引号规则也兼容正文中的成对直引号，不改写剧情记录。'),
-             ta(beautyRules,
-             value => {
-            setBeautyRules(value);
-            rememberSettings({
-                beautyRules: value
-            });
-        }, 8), React.createElement('h4', null, '排版美化 · CSS（选择器自动加 .rp-reader-view 作用域；可覆盖默认奶油纸感主题）'), ta(beautyCss, value => {
-            setBeautyCss(value);
-            rememberSettings({
-                beautyCss: value
-            });
-        }, 10), React.createElement('h4', null, '排版美化 · JS（渲染后执行；沙箱参数 root=阅读容器, fill=填入输入框）'), ta(beautyJs, value => {
-            setBeautyJs(value);
-            rememberSettings({
-                beautyJs: value
-            });
-        }, 6), React.createElement('div', {
-            className: 'dsh-rp-row'
-        }, btn(saving ? '…' : '保存排版美化', () => {
-            let rr;
-            try {
-                rr = JSON.parse(beautyRules ?? '[]');
-            }
-            catch {
+                regexRules = JSON.parse(patterns.value);
+            } catch {
                 toast('正则规则不是合法 JSON');
                 return;
             }
-            if (!Array.isArray(rr)) {
+            if (!Array.isArray(regexRules)) {
                 toast('正则规则必须是数组');
                 return;
             }
-            save({
-                kind: 'rules',
-                beauty: {
-                    regexRules: rr, css: beautyCss ?? '', js: beautyJs ?? ''
-                },
-                expectedRevision: data?.recordVersions?.rules ?? null
-            }, '排版美化已保存');
-        })));
+            return {beauty: {regexRules, css: css.value, js: js.value}};
+        };
+        return React.createElement(PanelShell, {
+            title: '自定义规则', visible, sessionId, error, loading, refresh
+        },
+            React.createElement('h4', null, '状态栏设定（正文后生成状态栏的格式）'),
+        statusText.node,
+        status.submit('保存状态栏', [statusText], () => ({text: statusText.value}), '状态栏已保存'),
+            React.createElement('h4', null, '叙事规则'),
+        narrative.node,
+            React.createElement('h4', null, '回复规则'),
+        reply.node,
+        rules.submit('保存规则', [narrative, reply], () => buildCustomRulesSaveBody(narrative.value, reply.value), '规则已保存'),
+            React.createElement('h4', null, '初始剧情（仅故事开始时注入一次）'),
+        openingText.node,
+        opening.submit('保存开场', [openingText], () => ({text: openingText.value}), '开场已保存'),
+            React.createElement('h4', null, '排版美化 · 正则规则（阅读视图正文特效；JSON 数组 [{match, replace}]）'),
+            React.createElement('p', null,
+                '先匹配原文；未命中时匹配 Markdown 渲染后的 HTML。中文双引号规则也兼容正文中的成对直引号，不改写剧情记录。'),
+        React.createElement('details', null, React.createElement('summary', null, '查看规则示例'),
+            React.createElement('pre', {style: {whiteSpace: 'pre-wrap', overflowWrap: 'anywhere'}},
+                '[\n  { "match": "【心理】([\\\\s\\\\S]+?)【/心理】", "replace": "<span class=\\"rp-thought\\">$1</span>" }\n]')),
+        patterns.node,
+            React.createElement('h4', null, '排版美化 · CSS（选择器自动加 .rp-reader-view 作用域；可覆盖默认奶油纸感主题）'),
+        css.node,
+            React.createElement('h4', null, '排版美化 · JS（渲染后执行；沙箱参数 root=阅读容器, fill=填入输入框）'),
+        js.node,
+        rules.submit('保存排版美化', [patterns, css, js], beautyBody, '排版美化已保存')
+        );
     }
     return {
         btn,
