@@ -1201,7 +1201,7 @@ async function ordinaryNativeStop():Promise<void> {
   await press(['停止并收尾']);
   await until(()=>visibleNamed(['启动'],node=>button(node)&&!inWebView(node)).length===1,180,'PACED_ORDINARY_STOP_NOT_SETTLED');
 }
-async function reopenNamedConversation(confirmHistoricalMigration=false):Promise<void> {
+async function reopenNamedConversation(expectCurrentHistoricalSession=false):Promise<void> {
   // Native READY precedes the new authenticated origin's asynchronous page load.
   await until(()=>!onboarding()&&has(webChrome),180,'RESTART_WEBVIEW_APP_CONTROLS_NOT_EXPOSED');
   await showSidebar();
@@ -1216,32 +1216,19 @@ async function reopenNamedConversation(confirmHistoricalMigration=false):Promise
     return rows.length===1;
   },60,'PERSISTED_SYNTHETIC_SESSION_ROW_NOT_EXPOSED');
   showControl(rows[0]);controlAction(rows[0],'click-control');
-  if(confirmHistoricalMigration) {
-    const legacyPrompt=()=>current.some(node=>node.package===pkg&&!inWebView(node)
-      &&[node.text,node['content-desc']].some(value=>value?.includes('使用旧版会话格式')
-        &&value.includes('保留原文件')));
-    const modalButtons=(names:string[])=>visibleNamed(names,node=>button(node)&&!inWebView(node));
-    const cancel=['取消','Cancel','CANCEL'],okay=['确定','OK','确认'];
-    stage='historical-rc2-session-migration-cancel';
-    await until(()=>legacyPrompt()&&modalButtons(cancel).length===1,60,'LEGACY_SESSION_MIGRATION_CONFIRM_NOT_OBSERVED');
-    tapNode(modalButtons(cancel)[0]);
-    await until(()=>!legacyPrompt(),45,'LEGACY_SESSION_MIGRATION_CANCEL_NOT_DISMISSED');
-    requireUi(leafTexts(memorySeedPrompt).length===0,'LEGACY_SESSION_OPENED_AFTER_CANCEL');
-    // Re-open the same named conversation; the second prompt proves the
-    // cancelled selection did not migrate it through ordinary UI.
-    await showSidebar();
+  if(expectCurrentHistoricalSession) {
+    // Both pinned NextTavern native Session providers write v4. An actual
+    // RC2→RC3 overlay upgrade must reopen this current-format history without
+    // asking for a conversion; this is distinct from legacy V3 migration.
+    stage='historical-rc2-current-format-reopen';
     await until(()=>{
-      rows=current.filter(node=>node.package===pkg&&node.class==='android.view.View'
-        &&[node.text,node['content-desc']].some(value=>value===stableTitle||value?.startsWith(stableTitle+' ')));
-      return rows.length===1;
-    },60,'LEGACY_SESSION_NOT_REOPENABLE_AFTER_CANCEL');
-    showControl(rows[0]);controlAction(rows[0],'click-control');
-    stage='historical-rc2-session-migration-confirm';
-    await until(()=>legacyPrompt()&&modalButtons(okay).length===1,60,'LEGACY_SESSION_MIGRATION_NOT_REQUIRED_AFTER_CANCEL');
-    tapNode(modalButtons(okay)[0]);
-    await until(()=>!legacyPrompt()&&leafTexts(memorySeedPrompt).length===1,120,'MIGRATED_SESSION_CONTENT_NOT_RESTORED');
-    emit('passed',{scope:'historical-rc2-legacy-session-confirmation',cancelledThenPromptedAgain:true,
-      confirmedAndContentRestored:true,originalFileBytesVerified:false});
+      requireUi(!current.some(node=>node.package===pkg&&!inWebView(node)
+        &&[node.text,node['content-desc']].some(value=>value?.includes('使用旧版会话格式'))),
+        'RC2_V4_SESSION_UNEXPECTEDLY_REQUESTED_MIGRATION');
+      return leafTexts(memorySeedPrompt).length===1;
+    },120,'RC2_V4_SESSION_CONTENT_NOT_RESTORED');
+    emit('passed',{scope:'historical-rc2-current-session-reopen',storedFormat:4,
+      formatConversionNeeded:false,originalFileBytesVerified:false});
   }
   await hideSidebar();
 }
@@ -1601,7 +1588,7 @@ async function onlineMemoryRestartAndRecall(eventsFile:string,expectedSource=fix
     semanticQuality:false,separateChunkRanking:false,localModel:false,liveProvider:false});
   if(upgrade)emit('passed',{scope:'historical-rc2-x86-package-upgrade-with-data-retention',
     ...upgrade,persistedConversation:true,persistedIndex:true,freshSemanticRecall:true,
-    exactRc2SourcePredecessor:true,legacyMigrationConfirmed:true,originalFileBytesVerified:false,releaseSigner:false,arm64Qualified:false});
+    exactRc2SourcePredecessor:true,storedFormat:4,legacyMigrationTested:false,originalFileBytesVerified:false,releaseSigner:false,arm64Qualified:false});
 }
 
 

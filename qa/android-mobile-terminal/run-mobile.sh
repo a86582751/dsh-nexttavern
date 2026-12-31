@@ -188,6 +188,17 @@ NODE
     next_code="${next_header#"$prefix"}"; next_code="${next_code%%\'*}"
     [[ "$next_code" == 5 ]]
     printf 'X64_HISTORICAL_RC2_ID_AND_VERSION_TRANSITION_VERIFIED\n'
+    phase=X64_HISTORICAL_RC2_SESSION_FORMAT_CHECK
+    node --input-type=module - "$baseline_src/development/session/src/types.ts" "$repo/development/session/src/types.ts" <<'NODE'
+import {readFileSync} from 'node:fs';
+// Exact RC2 and candidate NextTavern native Session providers, not the
+// upstream Harness version label, determine the format written by this test.
+for(const source of process.argv.slice(2)) {
+  const rows=[...readFileSync(source,'utf8').matchAll(/^export const SESSION_FORMAT_VERSION = (\d+)\s*$/gm)];
+  if(rows.length!==1||rows[0][1]!=='4')throw Error('Expected both pinned Android Session providers to write V4');
+}
+console.log('X64_HISTORICAL_RC2_AND_RC3_NATIVE_SESSION_FORMAT_V4_VERIFIED');
+NODE
     phase=X64_HISTORICAL_RC2_DISTINCT_HOST_SLOT_CHECK
     base_version="$(unzip -p "$upgrade_from_apk" assets/host-version.txt)"
     next_version="$(unzip -p "$apk" assets/host-version.txt)"
