@@ -289,7 +289,7 @@ function readerNativeParentBootstrap(createControls:typeof createAuthorDomContro
         node.textContent='作者文档不可用：'+data.code+'。请修复失败文档后刷新视图。'
         node.style.cssText='position:absolute;margin:0;z-index:1'
         node.style.visibility='hidden'
-        document.body.append(node);children.set(data.id,{node,frame:node})
+        documents.append(node);children.set(data.id,{node,frame:node})
         control.postMessage({op:'scene-attached',id:data.id})
       }else if(data.op==='scene-box'){
         const child=children.get(data.id)
