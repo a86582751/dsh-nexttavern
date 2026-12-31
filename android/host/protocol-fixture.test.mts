@@ -165,8 +165,9 @@ test('plain-card fixture submits real current identities over both protocols and
       const phase=maintenanceMessage()
       const current=phase.content.replace('当前是系统维护阶段，尚不能生成或续写剧情。',
         '当前为维护阶段。回复正文保持为空，使用原生工具调用 rp_task_submit 逐项提交。')
-      const messages=[{role:'user',content:PACED_STREAM_MARKER},stream?
-        {role:'user',content:[{type:'text',text:'Synthetic worldbook preface'},{type:'text',text:current}]}:phase]
+      const messages=stream?[{role:'user',content:PACED_STREAM_MARKER},{role:'assistant',content:FIXTURE_REPLY},
+        {role:'user',content:[{type:'text',text:'Synthetic worldbook preface'},{type:'text',text:current}]},
+        {role:'system',content:'A trailing synthetic context note'}]:[{role:'user',content:PACED_STREAM_MARKER},phase]
       const response=await post({stream,tools:maintenanceTools,messages})
       assert.equal(response.status,200)
       const raw=await response.text()

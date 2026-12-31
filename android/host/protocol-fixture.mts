@@ -23,6 +23,7 @@ interface ChatBody {model?:string;messages?:ChatMessage[];stream?:boolean;tools?
 const maintenancePrefixes=['当前是系统维护阶段，尚不能生成或续写剧情。',
   '当前为维护阶段。回复正文保持为空，使用原生工具调用 rp_task_submit 逐项提交。']
 const taskMarker='\n待办：\n'
+const maintenanceOffset=(text:string)=>Math.max(...maintenancePrefixes.map(prefix=>text.lastIndexOf(prefix)))
 const sharedMarker='\n资料引用：currentContextRef 指当前请求已有的同名上下文，不必重读；sharedContextRef 指以下公共资料，分别应用各任务规则。\n'
 const messageText=(message:ChatMessage|undefined):string=>typeof message?.content==='string'?message.content
   :Array.isArray(message?.content)?message.content.filter(part=>part?.type==='text'&&typeof part.text==='string').map(part=>part.text).join(''):''
@@ -113,8 +114,14 @@ function fixturePlan(body:ChatBody,requestNumber:number):FixturePlan {
   }
   // RC3 may put the worldbook in a separate preceding text part. Match the
   // exact trusted instruction, not the first character of the merged message.
-  const maintenanceStart=Math.max(...maintenancePrefixes.map(prefix=>text.lastIndexOf(prefix)));
-  if(latest?.role!=='user'||maintenanceStart<0) {
+  const storyBoundary=messages.findLastIndex(message=>message.role==='assistant'&&messageText(message).includes(FIXTURE_REPLY))
+  const scopedTools=body.tools?.some(tool=>tool.function?.name==='rp_task_submit')
+    &&body.tools.every(tool=>['rp_task_submit','rp_task_read','rp_setting'].includes(tool.function?.name??''))
+  const trailingPhase=scopedTools&&storyBoundary>=0?messages.slice(storyBoundary+1).findLast(message=>
+    ['user','system','developer'].includes(message.role??'')&&maintenanceOffset(messageText(message))>=0):undefined
+  const phaseText=latest?.role==='user'&&maintenanceOffset(text)>=0?text:messageText(trailingPhase||undefined)
+  const maintenanceStart=maintenanceOffset(phaseText)
+  if(maintenanceStart<0) {
     // Spawned workers return JSON content; only synthetic background notes are supported.
     if(latest?.role==='user') {
       let envelope:Record<string,unknown>|undefined
@@ -156,8 +163,8 @@ function fixturePlan(body:ChatBody,requestNumber:number):FixturePlan {
     return {mode:'story'}
   }
   const submit=body.tools?.find(tool=>tool.type==='function'&&tool.function?.name==='rp_task_submit')?.function
-  const start=text.indexOf(taskMarker,maintenanceStart);if(start<0)return fixtureFailure()
-  const tail=text.slice(start+taskMarker.length),split=tail.indexOf(sharedMarker)
+  const start=phaseText.indexOf(taskMarker,maintenanceStart);if(start<0)return fixtureFailure()
+  const tail=phaseText.slice(start+taskMarker.length),split=tail.indexOf(sharedMarker)
   let tasks:unknown
   try {
     tasks=JSON.parse(split<0?tail:tail.slice(0,split))
@@ -219,6 +226,7 @@ export interface FixtureRequestCounter {
   streamRequested:boolean
   mode:FixtureMode
   toolcallCount:number
+  phaseShape?:{latestRole:string;maintenanceTools:boolean;knownInstruction:boolean;taskMarker:boolean;reminder:boolean}
   paced:boolean
   contentDeltas:number
   completed:boolean
@@ -314,6 +322,15 @@ export function createProtocolFixture(options:FixtureOptions={}) {
         &&typeof part.text==='string'&&part.text.includes(PACED_STREAM_MARKER))
     const counter:FixtureRequestCounter={schemaVersion:1,fixture:PROTOCOL_FIXTURE_ID,request:requests.length+1,
       streamRequested:body.stream===true,mode:plan.mode,toolcallCount:plan.calls?.length??0,paced:plan.mode==='story'&&body.stream===true&&marked,contentDeltas:0,completed:false,aborted:false}
+    if(plan.mode==='story' && body.tools?.some(tool=>tool.function?.name==='rp_task_submit')) {
+      const parts=body.messages.map(messageText)
+      const role=body.messages.at(-1)?.role
+      counter.phaseShape={latestRole:role&&['user','assistant','system','developer','tool'].includes(role)?role:'other',
+        maintenanceTools:body.tools.every(tool=>['rp_task_submit','rp_task_read','rp_setting'].includes(tool.function?.name??'')),
+        knownInstruction:parts.some(part=>maintenanceOffset(part)>=0),
+        taskMarker:parts.some(part=>part.includes(taskMarker)),
+        reminder:parts.some(part=>part.includes('上一步未提交待办。现在调用原生函数 rp_task_submit。'))}
+    }
     requests.push(counter)
     const report=(event:'accepted'|'content-delta'|'completed'|'aborted')=>options.onRequestEvent?.({...counter,event})
     let timer:ReturnType<typeof setTimeout>|undefined
