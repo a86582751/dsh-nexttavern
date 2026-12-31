@@ -1122,10 +1122,21 @@ async function backgroundStopStartAndRecover():Promise<void> {
     fixtureCorePlayable:true,liveModel:false,fullG0:false,arm64Qualified:false});
 }
 async function runContiguousCreate(workDir:string):Promise<void> {
-  if(!seededCreate)await configureFixtureProvider();
-  // Companion mode skips only QA provider typing. The actual UI still
-  // selects the exact registered provider/model before every business gate.
-  await prepareRoleplaySessionAndCardPage(true,!seededCreate);
+  if(seededCreate) {
+    // The diagnostic companion creates and selects the synthetic route via
+    // the actual native controller. Card SAF, opening, turn and recovery
+    // remain on the ordinary WebView, without pre-supplied story data.
+    stage='ordinary-view-of-official-synthetic-roleplay-session';
+    stableTitle='Android synthetic roleplay card session';
+    await reopenNamedConversation();
+    await openManager();await pressManagerTab(['角色卡导入']);
+    stage='card-import-page';
+    await until(()=>has(['上传角色卡'])&&current.filter(cardFileControl).length===1,
+      60,'CARD_UPLOAD_PAGE_NOT_EXPOSED');
+  } else {
+    await configureFixtureProvider();
+    await prepareRoleplaySessionAndCardPage();
+  }
   await selectSyntheticCard(workDir);
   await submitSelectedCard();
   await chooseOpeningAndChat();
@@ -1893,7 +1904,7 @@ try {
   labels();
   } else {
     stage='x86-synthetic-provider-companion';
-    emit('observed',{officialSettingsService:true,actualPickerStillRequired:seededCreate,productionPackage:false});
+    emit('observed',{officialSettingsService:true,officialSessionService:true,webViewBusinessStillRequired:true,productionPackage:false});
   }
   if(standardOnly) {
     if(seededStandard)await verifySeededStandardService();

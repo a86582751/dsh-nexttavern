@@ -159,8 +159,7 @@ if(fixtureSeed) {
       throw Error('Unexpected pinned Android Host entry for synthetic QA')
     const wrapper=`
 const standardServiceFixture = ${JSON.stringify(standardServiceFixture)};
-export const inject = [...productionInject, 'settings', 'credentials', 'llm',
-  ...(standardServiceFixture ? ['sessionController', 'workspaceRegistry'] : [])];
+export const inject = [...productionInject, 'settings', 'credentials', 'llm', 'sessionController', 'workspaceRegistry'];
 export function apply(ctx) {
   productionApply(ctx);
   const id = 'nexttavern-fixture', ref = 'NEXTTAVERN_FIXTURE_API_KEY';
@@ -182,20 +181,29 @@ export function apply(ctx) {
     if (!llm.listProviders().some(row => row.id === id) ||
         !(await llm.listModels(id)).some(row => row.id === id)) throw Error('Synthetic fixture model not registered');
     process.stderr.write('NEXTTAVERN_X86_QA_SYNTHETIC_PROVIDER_REGISTERED\\n');
+    const host = ctx.sessionController;
+    const workspace = await ctx.workspaceRegistry.initializeDefault(async () => process.cwd());
+    if (!workspace) throw Error('Synthetic fixture requires the real default Workspace');
+    const preset = standardServiceFixture ? 'standard' : 'roleplay';
+    const fixtureSession = standardServiceFixture ? 'nexttavern-qa-standard-tools' : 'nexttavern-qa-roleplay-card';
+    // On ordinary Stop/Start, reopen the existing real session; never seed
+    // a second title, send a second prompt, or overwrite story data.
+    if (workspace.sessionIds.includes(fixtureSession)) return;
+    const { sessionId, agentPreset } = await host.create({ cwd: process.cwd(), sessionId: fixtureSession, agentPreset: preset });
+    if (agentPreset !== preset || sessionId !== fixtureSession) throw Error('Synthetic fixture session or preset not active');
+    await workspace.attachSession(sessionId);
+    const { selected } = await host.selectModelForSession({ sessionId, provider: id, model: id });
+    if (selected.provider !== id || selected.model !== id) throw Error('Synthetic fixture model not selected');
+    await host.rename({ sessionId, title: standardServiceFixture
+      ? 'Android synthetic standard tool session' : 'Android synthetic roleplay card session' });
     if (standardServiceFixture) {
-      const host = ctx.sessionController;
-      const workspace = await ctx.workspaceRegistry.initializeDefault(async () => process.cwd());
-      if (!workspace) throw Error('Synthetic Standard fixture requires the real default Workspace');
-      const { sessionId, agentPreset } = await host.create({ workspaceId: workspace.id, agentPreset: 'standard' });
-      if (agentPreset !== 'standard') throw Error('Synthetic Standard preset not active');
-      const { selected } = await host.selectModelForSession({ sessionId, provider: id, model: id });
-      if (selected.provider !== id || selected.model !== id) throw Error('Synthetic Standard model not selected');
-      await host.rename({ sessionId, title: 'Android synthetic standard tool session' });
       const ack = await host.prompt({ sessionId, requestId: 'qa-' + globalThis.crypto.randomUUID(),
         mode: 'queue', content: [{ type: 'text', text: 'NEXTTAVERN_QA_STANDARD_WORKSPACE_TOOLS' }] },
         new AbortController().signal);
       if (!ack.accepted) throw Error('Synthetic Standard prompt was not accepted');
       process.stderr.write('NEXTTAVERN_X86_QA_STANDARD_REAL_SESSION_ACCEPTED\\n');
+    } else {
+      process.stderr.write('NEXTTAVERN_X86_QA_ROLEPLAY_REAL_SESSION_READY\\n');
     }
   }).catch(() => process.stderr.write('NEXTTAVERN_X86_QA_SYNTHETIC_PROVIDER_FAILED\\n'));
 }
